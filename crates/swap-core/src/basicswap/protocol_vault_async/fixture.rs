@@ -1296,3 +1296,6 @@ mod successor_tests {
         assert!(h.backend.borrow_mut().restart_after_known_release().is_err());
     }
 }
+
+#[cfg(all(test, feature = "basicswap-owned-reverse"))]
+mod reverse;

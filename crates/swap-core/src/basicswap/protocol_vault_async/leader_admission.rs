@@ -6,6 +6,7 @@ use super::super::{
     verification::{NegotiatedProofRole, VerifiedNegotiatedDleag},
 };
 use super::own_offer_admission::{FrozenResponderRoute, MakerApproval};
+use super::leader_approval::{LeaderApproval,LeaderApprovalSource};
 use super::*;
 use bitcoin::{
     absolute::LockTime, consensus::encode::serialize, hashes::Hash, transaction::Version, Amount,
@@ -47,7 +48,7 @@ pub(super) struct LeaderTemplateApproval {
 }
 impl LeaderTemplateApproval {
     pub(super) fn new(
-        maker: &MakerApproval,
+        maker: &(impl LeaderApprovalSource + ?Sized),
         approval: [u8; 32],
         destination: [u8; 20],
         inputs: Vec<ApprovedInput>,
@@ -67,16 +68,16 @@ impl LeaderTemplateApproval {
         value.validate(maker)?;
         Ok(value)
     }
-    fn validate(&self, maker: &MakerApproval) -> Result<()> {
+    fn validate(&self, maker: &(impl LeaderApprovalSource + ?Sized)) -> Result<()> {
         maker.validate().map_err(Failure::Protocol)?;
-        FeeRate::sat_per_kvb(maker.fee_from).map_err(Failure::Protocol)?;
+        FeeRate::sat_per_kvb(maker.script_fee()).map_err(Failure::Protocol)?;
         CsvDelay::seconds(u32::try_from(maker.terms().lock_value).map_err(|_| Failure::Identity)?)
             .map_err(Failure::Protocol)?;
         if self.maker != maker.commitment()
             || self.approval == [0; 32]
             || self.destination == [0; 20]
             || self.deadline == 0
-            || self.deadline > maker.deadline
+            || self.deadline > maker.deadline()
             || self.inputs.is_empty()
             || self.inputs.len() > 256
             || self.outputs.is_empty()
@@ -105,7 +106,7 @@ impl LeaderTemplateApproval {
             let (value, len) = match o {
                 ApprovedOutput::Swap => {
                     swaps += 1;
-                    (maker.terms().amount_from, 34)
+                    (maker.script_amount(), 34)
                 }
                 ApprovedOutput::Change { value, script } => {
                     if *value == 0 || script.is_empty() || script.len() > 10_000 {
@@ -165,7 +166,7 @@ impl LeaderTemplateApproval {
     }
     pub(super) fn resolve(
         &self,
-        maker: &MakerApproval,
+        maker: &(impl LeaderApprovalSource + ?Sized),
         kal: [u8; 33],
         kaf: [u8; 33],
         follower_destination: [u8; 20],
@@ -177,10 +178,10 @@ impl LeaderTemplateApproval {
         let terms = Terms::new(
             kal,
             kaf,
-            t.amount_from,
+            maker.script_amount(),
             delay,
             delay,
-            FeeRate::sat_per_kvb(maker.fee_from).map_err(Failure::Protocol)?,
+            FeeRate::sat_per_kvb(maker.script_fee()).map_err(Failure::Protocol)?,
             Destination::p2wpkh(self.destination),
             Destination::p2wpkh(follower_destination),
         )
@@ -268,7 +269,7 @@ pub(super) struct AdmissionBounds {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct LeaderPublicContext {
-    pub(in crate::basicswap) maker: MakerApproval,
+    pub(in crate::basicswap) maker: LeaderApproval,
     pub(super) template: LeaderTemplateApproval,
     pub(in crate::basicswap) owner_scope: [u8; 32],
     pub(in crate::basicswap) offer_event: [u8; 32],
@@ -372,6 +373,34 @@ fn inspect_peer_candidate(
 }
 
 impl AdmittedLeaderBid {
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(super) fn from_reverse(origin:super::reverse_admission::AdmittedReverseLeader,
+        template:LeaderTemplateApproval,now:u64)->Result<Self> {
+        template.validate(&origin.approval)?;
+        if now<origin.checked_at || origin.session.direction!=Direction::WowForLtc
+            || origin.session.role!=SignerRole::Leader {return Err(Failure::Identity);}
+        let deadline=origin.session.deadline.min(template.deadline);
+        if now>=deadline {return Err(Failure::Clock);}
+        let admission_until=origin.initial_cutoff.map(|_|deadline);
+        let effective_deadline=origin.initial_cutoff.unwrap_or(deadline);
+        let bid_id=origin.bid_id();
+        let NegotiationPayload::ReverseIntentAccept(parent)=origin.parent.payload() else {return Err(Failure::Identity);};
+        let mut h=Sha256::new();h.update(b"Smirk/reverse-requester-leader/graph-session/v1\0");
+        h.update(origin.session.scope);h.update(template.commitment());
+        let session=ImmutableSession::new(origin.approval.wallet(),h.finalize().into(),Network::Mainnet,
+            Direction::WowForLtc,SignerRole::Leader,origin.session.offer_id,origin.session.leader_messaging,
+            origin.session.follower_messaging,origin.session.leader_route,origin.session.follower_route,effective_deadline)
+            .map_err(Failure::Protocol)?;
+        let template_until=template.deadline;
+        let public=LeaderPublicContext {maker:LeaderApproval::Reverse(origin.approval),template,
+            owner_scope:origin.owner_scope,offer_event:origin.offer_event,request_event:origin.request_event,
+            ack_event:origin.ack_event,transcript:origin.transcript,bid_id,peer_proof:*origin.proof.proof_sha256(),
+            kaf:parent.pkaf.to_vec(),peer_p:origin.proof.encryption_public_key().to_vec(),peer_q:*origin.proof.spend_public_key(),
+            destination:parent.dest_af.as_slice().try_into().map_err(|_|Failure::Identity)?,checked_at:now,deadline:effective_deadline,
+            admission_valid_until:admission_until,bounds:origin.initial_cutoff.map(|_|AdmissionBounds {route:origin.session.deadline,
+                template:template_until,proof:origin.proof.valid_until(),bid_transport:origin.parent.expires(),bid_semantic:origin.session.deadline})};
+        Ok(Self {session,public,peer_view:Zeroizing::new(*parent.kbvf.expose_view_share())})
+    }
     // Consume the authenticated parent and its verified receipt as one admission.
     #[allow(clippy::needless_pass_by_value)]
     pub(super) fn new(
@@ -431,7 +460,7 @@ impl AdmittedLeaderBid {
                 bid_semantic: parent.sent().checked_add(b.time_valid).ok_or(Failure::Clock)? })
         } else { None };
         let public = LeaderPublicContext {
-            maker,
+            maker: LeaderApproval::Forward(maker),
             template,
             owner_scope: route.scope,
             offer_event: route.offer_event,
@@ -566,10 +595,10 @@ impl LeaderPublicContext {
                 .as_slice()
                 .try_into()
                 .map_err(|_| Failure::Identity)?,
-            t.amount_from,
+            self.maker.script_amount(),
             delay,
             delay,
-            FeeRate::sat_per_kvb(self.maker.fee_from).map_err(Failure::Protocol)?,
+            FeeRate::sat_per_kvb(self.maker.script_fee()).map_err(Failure::Protocol)?,
             Destination::p2wpkh(self.template.destination),
             Destination::p2wpkh(self.destination),
         )
@@ -579,12 +608,11 @@ impl LeaderPublicContext {
     }
     #[cfg(any(test, feature = "basicswap-native-lock-spend-fixtures"))]
     pub(super) fn lock_spend_public_terms(&self) -> (u64, u64, u64, u64, [u8; 20], [u8; 20]) {
-        let t = self.maker.terms();
         (
-            t.amount_from,
-            t.amount_to,
-            self.maker.fee_from,
-            self.maker.fee_to,
+            self.maker.script_amount(),
+            self.maker.scriptless_amount(),
+            self.maker.script_fee(),
+            self.maker.scriptless_fee(),
             self.template.destination,
             self.destination,
         )

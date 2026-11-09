@@ -31,7 +31,7 @@ pub(super) fn hex32(value: &str) -> Result<[u8; 32]> {
         .and_then(|v| v.try_into().ok())
         .ok_or(Error("owner identity encoding refused"))
 }
-fn number(value: &str) -> Result<u64> {
+pub(super) fn number(value: &str) -> Result<u64> {
     if value.is_empty()
         || value.len() > 20
         || (value.len() > 1 && value.starts_with('0'))

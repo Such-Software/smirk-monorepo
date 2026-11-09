@@ -3,7 +3,9 @@ import './_chrome-stub';
 import {before,after,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
-import {build} from 'esbuild';
+import {build as esbuild,type BuildOptions} from 'esbuild';
+// Match the owning browser module alias in nested source-only fixture bundles.
+const build=(options:BuildOptions)=>esbuild({...options,plugins:[{name:'fixed-browser-platform',setup(builder){builder.onResolve({filter:/^@smirk\/internal\/native-ordinary-leader-platform$/},()=>({path:fileURLToPath(new URL('../native-ordinary-leader-platform.ts',import.meta.url))}));}},...(options.plugins??[])]});
 import ts from 'typescript';
 import {spawnSync} from 'node:child_process';
 import {resolve,dirname,join} from 'node:path';
@@ -12,7 +14,7 @@ import {homedir} from 'node:os';
 import {initialize} from '@smirk/wasm';
 import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
-import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
+import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
 import {advanceBackendGeneration} from '../backend-generation';
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -85,19 +87,20 @@ test('copied historical labels cannot import custody and malformed locator refus
  await assert.rejects(openHistoricalPrepared('PRIVATE_CANARY'),check('arguments'));
  assert.equal(body.childNodes.length,0);
 });
-test('maker factory rejects noncanonical relay and recipient input before wallet capture or a prompt',async()=>{
+test('closed maker refuses before caller arguments, wallet prompts or cancellation listeners are inspected',async()=>{
+ let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
+ await assert.rejects(createNativeMaker(poison as never,poison as never,poison as never,poison as never),check('capability'));
  for(const relays of [[],['https://relay.example.invalid'],['wss://relay.example.invalid','wss://relay.example.invalid']])
-   await assert.rejects(createNativeMaker(p(),relays,'02'+'11'.repeat(32)));
- await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'PRIVATE_CANARY'),check('arguments'));
- assert.equal(body.childNodes.length,0);
+  await assert.rejects(createNativeMaker(p(),relays,'02'+'11'.repeat(32)),check('capability'));
+ assert.equal(reads,0);assert.equal(body.childNodes.length,0);
 });
-test('maker factory uses the original saved backend and actual pending wallet confirmation',async()=>{
- await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+test('trade journal uses the original saved backend and actual pending wallet confirmation',async()=>{
+ await select();const opening=createTradeOwnedJournal(p());
  const refused=assert.rejects(opening,check('canceled'));const cancel=await prompt();click(cancel);await refused;
  assert.equal(body.childNodes.length,0);
 });
-test('maker confirmation cannot revive the original backend after an A-B-A generation change',async()=>{
- await select();const opening=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+test('trade journal confirmation cannot revive the original backend after an A-B-A generation change',async()=>{
+ await select();const opening=createTradeOwnedJournal(p());
  const refused=assert.rejects(opening,check('backend'));await prompt();advanceBackendGeneration();
  const confirm=byTestId(body,'protocol-owner-confirm');assert.ok(confirm);click(confirm);await refused;
 });
@@ -106,7 +109,7 @@ test('blur cancels pending native confirmation without renewing or locking the w
  Object.defineProperty(globalThis,'window',{configurable:true,value:surface});
  try{
   const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
-  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const pending=createTradeOwnedJournal(p());
   const refused=assert.rejects(pending,check('canceled'));await prompt();surface.dispatchEvent(new Event('blur'));await refused;
   assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
   assert.equal(walletKeystore.captureSessionGeneration(),generation);
@@ -122,7 +125,7 @@ test('blur cancels the actual native password wait before any actor is created',
  await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
  try{
   const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
-  const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32));
+  const pending=createTradeOwnedJournal(p());
   const refused=assert.rejects(pending,check('password'));await prompt();
   const approve=byTestId(body,'protocol-owner-confirm');assert.ok(approve);click(approve);
   let password:ReturnType<typeof byTestId>=null;
@@ -137,24 +140,19 @@ test('blur cancels the actual native password wait before any actor is created',
   if(previousFocus)Object.defineProperty(MiniElement.prototype,'focus',previousFocus);else Reflect.deleteProperty(MiniElement.prototype,'focus');
  }
 });
-test('manager cancellation retires an initial factory before exposing native custody',async()=>{
+test('closed maker never exposes initial custody for either canceled or live manager signals',async()=>{
  await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
- const canceled=new AbortController();canceled.abort();
- await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),canceled.signal),check('canceled'));
- assert.equal(body.childNodes.length,0);
- const active=new AbortController();
- const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),active.signal);
- const refused=assert.rejects(pending,check('canceled'));await prompt();active.abort();await refused;
- assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
- assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ const canceled=new AbortController();canceled.abort();const active=new AbortController();
+ for(const signal of [canceled.signal,active.signal])await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),signal),check('capability'));
+ assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);assert.equal(walletKeystore.captureSessionGeneration(),generation);
 });
-test('failed factory detaches its manager cancellation listener',async context=>{
- await select();const controller=new AbortController();let detached=false;
- const remove=controller.signal.removeEventListener.bind(controller.signal);
+test('closed maker does not attach a manager cancellation listener or require later detachment',async context=>{
+ await select();const controller=new AbortController();let attached=false,detached=false;
+ const add=controller.signal.addEventListener.bind(controller.signal),remove=controller.signal.removeEventListener.bind(controller.signal);
+ context.mock.method(controller.signal,'addEventListener',(...args:Parameters<AbortSignal['addEventListener']>)=>{attached=true;add(...args);});
  context.mock.method(controller.signal,'removeEventListener',(...args:Parameters<AbortSignal['removeEventListener']>)=>{detached=true;remove(...args);});
- const pending=createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal);
- const refused=assert.rejects(pending,check('canceled'));const cancel=await prompt();click(cancel);await refused;
- assert.equal(detached,true);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
+ await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal),check('capability'));
+ assert.equal(attached,false);assert.equal(detached,false);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
 });
 test('manager cancellation retires historical opening without waiting for a hidden prompt',async()=>{
  for(const open of [openNativeSettlement,openNativeFundedSettlement]){
@@ -516,7 +514,7 @@ async function privateFundingControllerMethods() {
  const owned=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ownedSettlement');assert(owned);
  const actions=new Map<string,ts.Node>();const visit=(node:ts.Node)=>{if(ts.isPropertyAssignment(node)&&['fundLock','verifyReadyBackupFile'].includes(node.name.getText(ast))&&ts.isArrowFunction(node.initializer)&&ts.isCallExpression(node.initializer.body)){const work=node.initializer.body.arguments[0];assert(work&&ts.isArrowFunction(work));actions.set(node.name.getText(ast),work);}ts.forEachChild(node,visit);};visit(owned);
  const compile=async(name:string)=>{const work=actions.get(name);assert(work);return(await import('esbuild')).transform('const operation='+work.getText(ast)+';', {loader:'ts',format:'esm',target:'node22'});};
- return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap();'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup;'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
+ return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap(),ordinarySettlementOwners=new WeakMap(),reverseLeaderOwners={settlements:new WeakMap()},handle={};'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup;'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
 }
 test('funding continuity fixed initial maker path refuses before source prompts or signing',async()=>{
  const helper=await privateFundingControllerMethods(),factory=await helper.funding();const {assertMakerInitialFundingAdmission,NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy');
@@ -684,9 +682,9 @@ test('actual publication failure has no public case and a changed client cannot 
 /** Actual source bodies under synthetic sessions/native dependencies, no browser or original-wallet qualification. */
 async function followerBridgeFixture() {
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower'];
+ const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower','configureFollowerRecovery','followerOwnedHandle'];
  const nodes=source.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.includes(n.name?.text??''));for(const name of functions)assert(nodes.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
- const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createFollower')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;const recoveryFunctions:ts.FunctionDeclaration[]=[];
+ const factory=nodes.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='followerOwnedHandle')!;let run:ts.FunctionDeclaration|undefined,handle:ts.VariableDeclaration|undefined;const recoveryFunctions:ts.FunctionDeclaration[]=[];
  const visit=(n:ts.Node)=>{if(ts.isFunctionDeclaration(n)&&n.name?.text==='run')run=n;if(ts.isFunctionDeclaration(n)&&['configureRecovery','recoveryAction','economicAction','withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit'].includes(n.name?.text??''))recoveryFunctions.push(n);if(ts.isVariableDeclaration(n)&&n.name.getText(source)==='handle')handle=n;ts.forEachChild(n,visit);};visit(factory);assert(run&&handle?.initializer);
  const refusal=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeFollowerRefusal');assert(refusal);
  let causes:ts.VariableDeclaration|undefined;for(const n of source.statements)if(ts.isVariableStatement(n))for(const d of n.declarationList.declarations)if(d.name.getText(source)==='followerNativeCauses')causes=d;assert(causes);
@@ -695,7 +693,7 @@ const followerOwners=new WeakMap(),followerParents=new WeakMap(),followerStages=
 const followerActions=new Set(['prepare-connect','prepare-bid','materialize-bid','prepare-msg3','retain-msg4','retain-ltc-evidence']);const ${causes.getText(source)};
 ${refusal.getText(source)}
 ${nodes.map(n=>n.getText(source).replace(/^export /,'')).join('\n')}
-function handles(current,native,managed){const s=current.session,observe=()=>({prepareConnectBinding32:'66'.repeat(32),materializeBidBinding32:'77'.repeat(32)});
+function handles(current,native,managed){const p={},wallet={};const configureRecovery=maximum=>configureFollowerRecovery(current,p,wallet,()=>managed.close(),maximum,native);const s=current.session,observe=()=>({prepareConnectBinding32:'66'.repeat(32),materializeBidBinding32:'77'.repeat(32)});
 const ack=value=>followerCandidate(native.inspectAck(value),'ack',s),candidate=parts=>followerCandidate(native.inspectAcceptCandidate(parts[0],parts.slice(1)),'accept',s);
 ${run.getText(source)}
 ${recoveryFunctions.map(n=>n.getText(source)).join('\n')}
@@ -712,6 +710,112 @@ claimStage:claimFollowerStage,create:createFollower,owner:state=>{const cap={};f
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${code}`)(deps);
  return {api,wallet,captures,artifactReads:()=>artifactReads,utils,hashes};
 }
+test('ordinary reverse maker is closed before input getters, wallet prompts or network',async()=>{
+ let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
+ await assert.rejects(createNativeReverseMaker(poison,poison as never,poison as never),check('capability'));
+ assert.equal(reads,0);assert.equal(body.childNodes.length,0);assert.equal(outbound,0);
+});
+test('ordinary reverse requester is closed before input getters, wallet prompts or network',async()=>{
+ let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
+ await assert.rejects(createNativeReverseRequester(poison as never,poison as never),check('capability'));
+ assert.equal(reads,0);assert.equal(body.childNodes.length,0);assert.equal(outbound,0);
+});
+/** Actual private lifecycle bodies; inert native actors supply no protocol or financial authority. */
+test('reverse continuation reentrant close joins native retirement before free and preserves failure',async()=>{
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8');
+ const ast=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['manage','reverseLeaderContinuation'];
+ const declarations=names.map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast);});
+ const js=ts.transpileModule(declarations.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ for(const failure of [false,true]){
+  let release!:()=>void,closed=0,freed=0,revoked=false,policy=false,registered=false,child:any,reentered:Promise<void>|undefined;
+  const terminal=new Promise<void>(resolve=>{release=resolve;});const controller=new AbortController();
+  const native={async close(){closed++;await terminal;if(failure)throw Error('Controlled native retirement failure');},free(){assert.equal(closed,1);freed++;}};
+  const session={controller,dispose(){if(!revoked){revoked=true;controller.abort();reentered=child.close();}},async drain(){},checkOwner(){if(revoked)throw Error('Revoked');}};
+  const deps={ProtocolOwnerRefusal,firstMakerCases:new WeakMap(),WalletKeystore:{},configureMakerPolicy(){policy=true;},
+   reversePublication:()=>({clear(){},authorize(){},assertIdle(){}}),reverseLeaderOwners:{registerContinuation(){assert(policy);registered=true;}},
+   fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
+  const create=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return (...args)=>reverseLeaderContinuation(...args,manage(args[0],args[1]));`)(deps);
+  child=create(native,session,{}, {}, {}, [],{check(){}},()=>{},async()=>{});assert(registered);
+  const closing=child.close();assert.equal(reentered,closing);assert.equal(child.close(),closing);assert.equal(closed,1);assert.equal(freed,0);
+  let finished=false;void closing.then(()=>{finished=true;},()=>{finished=true;});await Promise.resolve();assert.equal(finished,false);release();
+  if(failure)await assert.rejects(closing,error=>error instanceof AggregateError&&error.errors.some(value=>value instanceof ProtocolOwnerRefusal&&value.cause==='retirement'));
+  else await closing;assert.equal(freed,1);assert.equal(child.close(),closing);
+ }
+});
+test('reverse factory parent retains a late raw child or failed constructed wrapper through retirement',async()=>{
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const manageNode=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='manage');assert(manageNode);
+ for(const factory of ['createNativeReverseMaker','createNativeReverseRequester'])for(const failedClose of [false,true])for(const beforeCopy of [false,true]){
+  const owner=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===factory);assert(owner&&ts.isFunctionDeclaration(owner)&&owner.body);
+  const declarations=owner.body.statements.filter(ts.isVariableStatement).flatMap(node=>[...node.declarationList.declarations]);
+  const closeNode=declarations.find(node=>node.name.getText(ast)==='close');assert(closeNode?.initializer);
+  const wrapper=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===(factory==='createNativeReverseMaker'?'followerOwnedHandle':'reverseLeaderContinuation'));assert(wrapper);
+  const js=ts.transpileModule(manageNode.getText(ast)+'\n'+wrapper.getText(ast)+'\nconst close='+closeNode.initializer.getText(ast)+';',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  const constructionFailure=Error('Controlled wrapper construction failure');
+  let release!:()=>void,calls=0,frees=0,coreCloses=0,retired=false;const terminal=new Promise<void>(yes=>{release=yes;}),controller=new AbortController();
+  const nativeChild={observe(){throw constructionFailure;},async close(){calls++;await terminal;retired=true;if(failedClose)throw Error('Controlled child retirement failure');},free(){assert(retired);frees++;}};
+  const s={controller,dispose(){controller.abort();},async drain(){}};
+  const deps={ProtocolOwnerRefusal,firstMakerCases:new WeakMap(),WalletKeystore:{},s,nativeChild,constructionFailure,configureMakerPolicy(){throw constructionFailure;},followerRead:(run:()=>unknown)=>run(),followerMetadata:(value:unknown)=>value,retireReverseOwnerCapability:async()=>{coreCloses++;}};
+  const construct=factory==='createNativeReverseMaker'?'followerOwnedHandle(nativeChild,{session:s},childManaged,{},{})':'reverseLeaderContinuation(nativeChild,s,{},{},{},[],{},()=>{},async()=>{},childManaged)';
+  const create=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;let closing,child,managed,native,root,cancelSignal;const cap={},abort=()=>{};const childNative=nativeChild;${js};const childManaged=${beforeCopy?'undefined':'manage(nativeChild,s)'};let refused=false;try{${beforeCopy?'throw constructionFailure':construct};}catch(error){if(error!==constructionFailure)throw error;refused=true;}if(!refused)throw Error('Construction unexpectedly succeeded');return close;`);
+  const close=create(deps);const pending=close();assert.equal(close(),pending);assert.equal(calls,1);assert.equal(frees,0);release();
+  if(failedClose)await assert.rejects(pending,check('retirement'));else await pending;
+  assert.equal(calls,1);assert.equal(frees,1);assert.equal(coreCloses,1);
+ }
+});
+test('reverse publication requires exact issued frames and a live bounded approval lease',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='reversePublication');assert(node);
+ const js=ts.transpileModule(node.getText(ast),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const {NativeMakerIssuedFrames}=await import('../native-maker-issued-frames'),{sha256}=await import('@noble/hashes/sha256'),{bytesToHex}=await import('@noble/hashes/utils');
+ for(const mode of ['approved','denied','revoked','changed','expired']){
+  let wall=100000,mono=1000,prompts=0,authorizations=0,live=true;const timers=new Set<unknown>(),controller=new AbortController();
+  const current=()=>{if(!live||controller.signal.aborted)throw new ProtocolOwnerRefusal('canceled');};
+  const scope={signal:controller.signal,assertCurrent:current};const session={controller,wallet:{},deadline:1000,foregroundEpoch:{capture:()=>scope},checkOwner(){current();return Math.floor(wall/1000);}};
+  const frame={wire:new TextEncoder().encode(JSON.stringify({id:'12'.repeat(32),created_at:90})),eventId:'12'.repeat(32),expires:500,semanticDeadline:500};
+  const deps={MakerFrames:NativeMakerIssuedFrames,sha256,bytesToHex,clock:()=>wall,performance:{now:()=>mono},fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);},
+   setTimeout(run:()=>void){const ticket={run};timers.add(ticket);return ticket;},clearTimeout(ticket:unknown){timers.delete(ticket);},
+   async confirmTradeStage(){prompts++;if(mode==='denied')throw new ProtocolOwnerRefusal('canceled');},
+   async authorizeSwapSettlement(){authorizations++;if(mode==='revoked')live=false;}};
+  const create=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return reversePublication;`)(deps),publication=create(session,[],current);
+  publication.remember('offer',[frame]);const submitted={...frame,wire:new Uint8Array(frame.wire)};
+  if(mode==='changed')submitted.wire[0]^=1;
+  if(['denied','revoked','changed'].includes(mode)){
+   await assert.rejects(publication.authorize([submitted]));assert.equal(timers.size,0);
+   if(mode==='changed')assert.equal(prompts,0);if(mode==='denied')assert.equal(authorizations,0);
+  }else{
+   const lease=await publication.authorize([submitted]);lease.assertCurrent();assert.equal(authorizations,1);
+   assert.throws(()=>publication.assertIdle(),check('busy'));assert.throws(()=>publication.remember('ack',[frame]),check('busy'));
+   if(mode==='expired'){wall+=30000;mono+=30000;assert.throws(()=>lease.assertCurrent(),check('clock'));}
+   else{controller.abort();assert.throws(()=>lease.assertCurrent(),check('capability'));}
+   lease.close();assert.equal(timers.size,0);assert.throws(()=>lease.assertCurrent(),check('capability'));
+  }
+  publication.clear();assert.equal(timers.size,0);assert.equal(frame.wire[0],123);
+ }
+});
+test('reverse public projections preserve offer order and independently bind the actual native role',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const functions=new Set(['plain','uint','h32','followerJson','followerDeadline','reverseProposal','reverseView','reverseTransport']);
+ const constants=new Set(['digits','proposalKeys','MAX_U64']);
+ const nodes=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name&&functions.has(node.name.text)||ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&constants.has(d.name.text)));
+ const js=ts.transpileModule(nodes.map(node=>node.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const {hexToBytes}=await import('@noble/hashes/utils');const deps={encoder:new TextEncoder(),hexToBytes,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
+ const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {reverseProposal,reverseView,reverseTransport};`)(deps);
+ const proposal={...p(),coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',fee_from:'260000000',fee_to:'1000',deadline:'10000'};
+ const checked=api.reverseProposal(proposal);assert(Object.isFrozen(checked));assert.equal(checked.amount_from,proposal.amount_from);
+ for(const wrong of [{...proposal,coin_from:'3',coin_to:'9'},{...proposal,amount_from:proposal.amount_to,amount_to:proposal.amount_from},{...proposal,approved:true},{...proposal,fee_to:'0'}])assert.throws(()=>api.reverseProposal(wrong));
+ let invoked=0;const getter={...proposal};Object.defineProperty(getter,'fee_to',{get(){invoked++;return '1000';}});assert.throws(()=>api.reverseProposal(getter));assert.equal(invoked,0);
+ const session={deadline:10000,checkOwner:()=>9000};
+ for(const [participant,origin,role] of [['maker','reverse-maker-follower-v1','follower'],['requester','reverse-requester-leader-v1','leader']]){
+  const raw={schema:1,origin,direction:'wow-for-ltc',protocolRole:role,economicAmounts:{ltcAtoms:proposal.amount_to,wowAtoms:proposal.amount_from},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:proposal.amount_from,amountTo:proposal.amount_to},phase:'fresh',validUntil:'10000'};
+  const view=api.reverseView(JSON.stringify(raw),checked,session,participant);assert.equal(view.validUntil,10000);assert.equal(view.economicAmounts.ltcAtoms,proposal.amount_to);assert(Object.isFrozen(view.economicAmounts));
+  for(const wrong of [{...raw,direction:'ltc-for-wow'},{...raw,protocolRole:role==='leader'?'follower':'leader'},{...raw,validUntil:'10001'},{...raw,economicAmounts:{ltcAtoms:proposal.amount_from,wowAtoms:proposal.amount_to}},{...raw,origin:'copied-forward-record'}])assert.throws(()=>api.reverseView(JSON.stringify(wrong),checked,session,participant));
+ }
+ const transport={offerEventId32:'11'.repeat(32),peerAuthor32:'22'.repeat(32)};assert.deepEqual(api.reverseTransport(JSON.stringify(transport),session),transport);
+ assert.throws(()=>api.reverseTransport(JSON.stringify({...transport,peerAuthor32:'00'.repeat(32)}),session));
+ assert.throws(()=>api.reverseTransport(JSON.stringify(transport),{...session,checkOwner(){throw new ProtocolOwnerRefusal('backend');}}),check('backend'));
+});
 test('fresh active follower stays source-closed before argument or custody access',async()=>{
  let reads=0;const poison=new Proxy({},{get(){reads++;throw Error('PRIVATE_CANARY');}});
  await assert.rejects(createInitialActiveOwnedFollower(poison as never),check('capability'));assert.equal(reads,0);
@@ -836,11 +940,19 @@ test('actual follower projections cannot widen the original parent cutoff',async
 
 test('active follower failures retain only fixed source-known native causes',async()=>{
  const f=await followerBridgeFixture();
- for(const cause of ['initial active follower identity differs','initial active follower policy differs','initial active follower clock overflow','initial active follower cutoff is not later']){
+ for(const cause of ['initial active follower identity differs','initial active follower policy differs','initial active follower clock overflow','initial active follower cutoff is not later','reverse requester checkpoint uncertain','reverse follower origin refused','reverse leader proof parent differs']){
   const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause};};
   await assert.rejects(m.handle.prepareRefundOnce(...m.parts),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal((error as any).nativeCause,cause);return true;});
  }
+ for(const cause of ['reverse leader origin already consumed or missing','reverse requester checkpoint uncertain','reverse connection delivery admission differs','reverse connection delivery reservation missing','reverse connection delivery readback differs','reverse connection delivery owner changed']){
+  const model=followerBridgeModel(f,990);model.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',cause,operation:0n,notWritten:null};};
+  await assert.rejects(model.handle.prepareRefundOnce(...model.parts),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage?.cause,cause);return true;});
+ }
+ let coerced=0;const foreign=followerBridgeModel(f,990);foreign.native.prepareRefundOnce=async()=>{throw{schema:1,kind:{toString(){coerced++;return 'Refused';}},cause:'reverse follower origin refused',operation:0n,notWritten:null};};
+ await assert.rejects(foreign.handle.prepareRefundOnce(...foreign.parts),check('artifact'));assert.equal(coerced,0);
  const m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw{kind:'Refused',cause:'PRIVATE_CANARY'};};await assert.rejects(m.handle.prepareRefundOnce(...m.parts),check('artifact'));
+ const prefixOnly=followerBridgeModel(f,990);prefixOnly.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',cause:'reverse connection delivery PRIVATE_CANARY',operation:0n,notWritten:null};};await assert.rejects(prefixOnly.handle.prepareRefundOnce(...prefixOnly.parts),check('artifact'));
+ let getters=0;const accessor=followerBridgeModel(f,990);accessor.native.prepareRefundOnce=async()=>{throw{schema:1,kind:'Refused',get cause(){getters++;return 'reverse connection delivery owner changed';},operation:0n,notWritten:null};};await assert.rejects(accessor.handle.prepareRefundOnce(...accessor.parts),check('artifact'));assert.equal(getters,0);
 });
 
 test('actual Rust follower control retires external cancellation without joining itself',async()=>{
@@ -1161,4 +1273,35 @@ test('cancel during synthetic settlement suspension joins native retirement and 
  const suspended=handle.suspendForeground(),refused=assert.rejects(suspended);cancel.abort();let retired=false;const closing=handle.close().then(()=>{retired=true;});
  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(closed,1);assert.equal(freed,0);assert.equal(retired,false);assert.throws(()=>handle.resumeForeground());
  release();await Promise.all([refused,closing]);assert.equal(freed,1);assert.equal(retired,true);assert.equal(resumed,0);await handle.close();assert.equal(freed,1);
+});
+
+
+test('reverse leader tail preserves fixed native leader and catalog causes after awaited retirement',async()=>{
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['plain','refusal','makerPolicyFailure','followerRefusal','throwReverseLeaderFailure'];
+ const declarations=names.map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast);});
+ const nativeClass=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='NativeFollowerRefusal');assert(nativeClass);
+ let causes:ts.VariableDeclaration|undefined,owned:ts.VariableDeclaration|undefined;
+ for(const node of ast.statements)if(ts.isVariableStatement(node))for(const declaration of node.declarationList.declarations)if(declaration.name.getText(ast)==='followerNativeCauses')causes=declaration;
+ const continuation=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='reverseLeaderContinuation');assert(continuation);
+ const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='failOwned')owned=node;ts.forEachChild(node,visit);};visit(continuation);assert(causes&&owned?.initializer);
+ const source=`const MAX_U64=(1n<<64n)-1n,followerFailures=new WeakMap();const ${causes.getText(ast)};${nativeClass.getText(ast)};${declarations.join('\n')}
+ return {async run(primary,retireParent){const failOwned=${owned.initializer.getText(ast)};return failOwned(primary);},record:error=>followerFailures.get(error)};`;
+ const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const {NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy'),{NativeSwapForegroundRefusal}=await import('../native-swap-foreground');
+ const deps={ProtocolOwnerRefusal,NativeMakerSettlementPolicyRefusal,NativeSwapForegroundRefusal,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
+ const f=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js}`)(deps);
+ const envelope=(cause:string)=>({schema:1,kind:'Refused',cause,operation:0n,notWritten:null});
+ for(const cause of ['leader admission differs','leader preparation refused','catalog identity','catalog unknown','reverse connection delivery owner changed']){
+  const primary=envelope(cause),cleanup=Error('Controlled cleanup failure');let release!:()=>void,finished=false;
+  const terminal=new Promise<void>(resolve=>{release=resolve;});const pending=f.run(primary,async()=>{await terminal;throw cleanup;});
+  const checked=assert.rejects(pending,(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage?.cause,cause);assert.equal(f.record(error).primary,primary);assert.deepEqual(f.record(error).cleanup,[cleanup]);return true;});void checked.then(()=>{finished=true;});
+  await Promise.resolve();assert.equal(finished,false);release();await checked;
+ }
+ let getters=0;
+ for(const primary of [envelope('catalog PRIVATE_CANARY'),envelope('leader PRIVATE_CANARY'),envelope('reverse PRIVATE_CANARY'),{schema:1,kind:'Refused',get cause(){getters++;return 'catalog identity';},operation:0n,notWritten:null}]){
+  await assert.rejects(f.run(primary,async()=>{}),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage,undefined);assert.ok(!error.message.includes('PRIVATE_CANARY'));assert.equal(f.record(error).primary,primary);return true;});
+ }
+ assert.equal(getters,0);
+ const branded=new ProtocolOwnerRefusal('capability');await assert.rejects(f.run(branded,async()=>{}),error=>error===branded);
 });

@@ -4,7 +4,7 @@ import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES,admitEncryptedBackupSize,exerciseNativeErrorRetirement,NATIVE_ERROR_CASES} from './basicswap-native-follower-wallet.mjs';
+import {admit,allowedRequest,activateFixtureSource,admitExports,closedFailure,ARTIFACT_PINS,assertArtifactPins,activateFundingQualificationSource,projectFixtureRoleSource,instrumentFollowerFixtureModule,projectFollowerFixtureAdmission,projectFollowerFixtureRuntime,normalizedFixtureFailure,closedCosts,namespacedSubmitAck,closedNativeRefusal,activatePortableFixtureSource,PORTABLE_CASES,observePortableCaptureSource,CAPTURE_PHASES,admitEncryptedBackupSize,exerciseNativeErrorRetirement,NATIVE_ERROR_CASES} from './basicswap-native-follower-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const base=['--admission','/public/admission.json','--admission-sha256','a'.repeat(64),'--fixture-pkg','/public/native-fixture','--wallet-pkg','/public/wallet','--out','/public/new-case'];
 test('fixed CLI refuses selectors, inherited overrides and occupied-input output identities',()=>{
@@ -25,7 +25,7 @@ test('only reviewed installer and initial follower initializers change and every
  }
 });
 test('artifact surface requires actual follower product, actual leader fixture and scoped wallet signing',()=>{
- const product=['platformownedfollower_createInitialActive','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'],fixture=['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'],wallet=['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
+ const product=['platformownedfollower_createInitialActive','__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformownedfollower_issueRecovery','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce'],fixture=['platformleadersettlement_fixtureLtcEvidence','platformleadersettlement_fixtureWowEvidence'],wallet=['prepare_wallet_wow_spend','validate_wallet_wow_spend_preparation','sign_wallet_wow_spend_exact','validate_wallet_wow_spend_signed'];
  assert.doesNotThrow(()=>admitExports(product,fixture,wallet));
  for(const [p,f,w]of [[product.slice(1),fixture,wallet],[product,fixture.slice(1),wallet],[product,fixture,wallet.slice(1)],[product.concat('get_private_key'),fixture,wallet]])assert.throws(()=>admitExports(p,f,w));
 });
@@ -183,7 +183,7 @@ test('runtime popup modules load after the fixture platform has been installed',
 test('the fixed economic workload admits actual recovery and exact public-deposit fixture exports',async()=>{
  const {admitEconomicExports,ECONOMIC_CASES}=await import('./basicswap-native-follower-wallet.mjs');
  assert.ok(ECONOMIC_CASES.includes('follower-economic-live'));assert.ok(ECONOMIC_CASES.includes('follower-economic-cold'));assert.ok(Object.isFrozen(ECONOMIC_CASES));
- const product=['platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim','platformfollowerrecovery_dispatchPreparedRecovery'];
+ const product=['platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim','platformfollowerrecovery_dispatchPreparedRecovery'];
  const fixture=['platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_releaseCachedMsg5','platformleadersettlement_observeClaimAndPrepareWowSweep','platformleadersettlement_dispatchPreparedRecovery'];
  assert.doesNotThrow(()=>admitEconomicExports(product,fixture));for(const name of product)assert.throws(()=>admitEconomicExports(product.filter(value=>value!==name),fixture));for(const name of fixture)assert.throws(()=>admitEconomicExports(product,fixture.filter(value=>value!==name)));
 });
@@ -321,4 +321,40 @@ test('native failure observation preserves actual receiver, arguments and falsy 
  const failed=function(value){observedThis=this;observedArg=value;throw null;};let caught=false;
  try{fixture.call(failed,receiver,[argument]);}catch(error){caught=true;assert.equal(error,null);}assert.equal(caught,true);assert.equal(observedThis===receiver,true);assert.equal(observedArg===argument,true);
  await assert.rejects(fixture.call(()=>Promise.reject(0),receiver,[]),value=>value===0);const facts=fixture.facts();assert.equal(facts.calls,2);assert.equal(facts.refusals,2);assert.ok(!JSON.stringify(facts).includes('public'));
+});
+
+
+test('synthetic native instrumentation delegates return values and preserves refusal',async()=>{
+ const source=`export class PlatformOwnedFollower {close(){return 1} free(){return 2}}
+ export class PlatformFollowerRecoveryIssued {free(){return 3}}
+ export class PlatformFollowerRecovery {static restore(){return Promise.resolve(4)} close(){return 5} free(){return 6} fundingCurrent(){return 7} fundingMetadata(){return 8} metadata(){return 9} previewAction(){throw Error("synthetic failure")} prepareClaim(){return 10}}`;
+ const projected=instrumentFollowerFixtureModule(source);assert.notEqual(projected,source);let calls=0;
+ globalThis.__smirkFollowerFixtureInvoke=(_owner,_name,method,receiver,args)=>{calls++;return Reflect.apply(method,receiver,args)};
+ try{const product=await import('data:text/javascript;base64,'+Buffer.from(projected).toString('base64'));
+  const actor=new product.PlatformFollowerRecovery();assert.equal(actor.metadata(),9);assert.throws(()=>actor.previewAction(),/synthetic failure/);assert.equal(await product.PlatformFollowerRecovery.restore(),4);assert.equal(calls,3);
+ }finally{delete globalThis.__smirkFollowerFixtureInvoke;}
+});
+
+
+test('forward follower source projections remain bounded to synthetic loopback and leave source selectors closed',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const policy=await readFile(new URL('../../core/src/internal/native-ordinary-follower-admission.ts',import.meta.url),'utf8');
+ const facts={nativeInputsDigest32:'12'.repeat(32),productWasmDigest32:'23'.repeat(32),productGlueDigest32:'34'.repeat(32),walletWasmDigest32:'45'.repeat(32)};
+ const projected=projectFollowerFixtureAdmission(policy,facts);assert(projected.provenance.syntheticOnly);assert.notEqual(projected.source,policy);
+ assert.match(policy,/reviewedOrdinaryBrowserFollowerAdmission[^=]+= null/);assert.match(policy,/reviewedHistoricalBrowserFollowerSupport[^=]+= null/);
+ const host=await readFile(new URL('../../core/src/swaps/basicswap/protocol-bridge-host.ts',import.meta.url),'utf8');
+ const result=projectFollowerFixtureRuntime(host,'protocol-bridge-host.ts','http://127.0.0.1:9080');assert(result.provenance.syntheticOnly);assert.notEqual(result.source,host);
+ assert.throws(()=>projectFollowerFixtureRuntime(host,'protocol-bridge-host.ts','https://example.invalid'));
+ assert.throws(()=>projectFollowerFixtureRuntime(host,'unrelated.ts','http://127.0.0.1:9080'));
+});
+
+
+test('synthetic LTC projection names absent requested recovery roles without fabricating transactions',async()=>{
+ const {requestedLtcEvidence}=await import('./basicswap-native-follower-wallet.mjs');
+ const source={schema_version:1,claim:{transaction:'PUBLIC_DUMMY_AUTHENTICATED_CLAIM'}};
+ const projected=requestedLtcEvidence(source,{refund_spend_txid:'PUBLIC_DUMMY',swipe_txid:'PUBLIC_DUMMY'});
+ assert.equal(projected.refund_spend,null);assert.equal(projected.swipe,null);assert.deepEqual(projected.claim,source.claim);assert.equal(Object.hasOwn(source,'refund_spend'),false);
+ const present={...source,refund_spend:{transaction:'PUBLIC_DUMMY_REFUND'},swipe:{transaction:'PUBLIC_DUMMY_SWIPE'}};
+ assert.deepEqual(requestedLtcEvidence(present,{refund_spend_txid:'PUBLIC_DUMMY'}),present);
+ const ordinary=requestedLtcEvidence(present,{});assert.equal(Object.hasOwn(ordinary,'refund_spend'),false);assert.equal(Object.hasOwn(ordinary,'swipe'),false);assert.deepEqual(ordinary.claim,source.claim);
 });

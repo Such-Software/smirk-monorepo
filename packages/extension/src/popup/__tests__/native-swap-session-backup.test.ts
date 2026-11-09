@@ -10,7 +10,7 @@ function gate(){let resolve!:()=>void,reject!:(value:unknown)=>void;const promis
 async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const cleanup:Array<()=>void>=[];
  const wallet={seed:new Uint8Array(64),sessionExpiresAtMs:expiry},walletAbort=new AbortController(),binding:{client?:unknown}={},provider={};
- const m={wallet,walletAbort,phase,available:true,current:true,suspended:false,makerClosed:false,metadataReads:0,calls:[]as string[],save:gate(),reopen:gate(),verify:gate(),pause:gate(),closing:gate(),holdClose:false,
+ const m={wallet,walletAbort,phase,available:true,current:true,suspended:false,makerClosed:false,metadataReads:0,calls:[]as string[],save:gate(),reopen:gate(),verify:gate(),pause:gate(),closing:gate(),observation:gate(),holdClose:false,
   changed:undefined as ((key?:string)=>void)|undefined};
  const api={getBackendGeneration:()=>1,getBaseUrl:()=> 'https://inert.example.invalid',getWalletApiStyle:()=> 'namespaced'};binding.client=api;
  const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
@@ -22,7 +22,10 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const body=ast.statements.filter(node=>!ts.isImportDeclaration(node)).map(node=>{
   const text=node.getText(ast);if(!ts.isClassDeclaration(node)||node.name?.text!=='NativeSwapSession')return text;
   // Test-only attachment to the actual private lifecycle, never part of production compilation.
-  const attach=`fixtureFile(handle:OwnedSettlementHandle,maker:NativeMakerCoordinator){this.#settlement=handle;this.#maker=maker;this.#readBackupFile(handle);this.#removeMakerListener=maker.subscribe(()=>this.#emit());}`;
+  const attach=`fixtureFile(handle:OwnedSettlementHandle,maker:NativeMakerCoordinator){this.#settlement=handle;this.#maker=maker;this.#readBackupFile(handle);this.#removeMakerListener=maker.subscribe(()=>this.#emit());}
+  fixtureReadonly(handle:OwnedSettlementHandle){this.#settlement=undefined;this.#maker=undefined;this.#fundedRecovery=handle;this.#fundedRecoveryView={id:'02'.repeat(32),result:{state:'checking'}};this.#recoveries={state:'ready',summaries:[{id:'02'.repeat(32),phase:'Ready',backendIdentity32:'01'.repeat(32),unsignedLockTxid:'03'.repeat(32),fundingValidUntil:'2000000000'}]};}
+  fixtureCold(handle:OwnedSettlementHandle){this.#maker=undefined;this.#settlement=handle;m.coldHandle=handle;}
+  fixtureRevision(){this.#emit();}`;
   return text.slice(0,-1)+attach+'}';
  }).join('\n');
  const prefix=`const{m,api,provider,binding}=globalThis[${JSON.stringify(key)}];
@@ -30,9 +33,10 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
+ const historicalLeaderPresentation=handle=>({settlementPreparation:handle===m.coldHandle?'available':'unavailable',settlementActions:[]});const refreshHistoricalLeaderPresentation=async()=>{};const dispatchHistoricalLeaderSettlement=async()=>{throw Error('Inert historical dispatch unavailable');};
  const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
- const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[]});const isActionPopup=()=>false;
- class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
+ const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
+ class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}class NativeReverseRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});
  const loaded=await import('data:text/javascript;base64,'+Buffer.from(output.code).toString('base64')+'#'+identity++);
@@ -115,4 +119,36 @@ test('inert original file/controller closure never leaves a cached verified view
   if(cause==='maker')assert.throws(()=>manager.saveReadyBackupFile(),{cause:'closed'});else await assert.rejects(manager.saveReadyBackupFile(),{cause:'phase'});
   assert.deepEqual(m.calls,[]);
  });
+});
+
+test('repeated public view reads preserve the actual active or unavailable backup phase',async t=>{
+ for(const phase of ['unavailable','ready-to-save','needs-reopen','pending-verification','verified'])await t.test(phase,async t=>{
+  const{m,manager}=await model(t,phase);if(phase==='unavailable')m.available=false;
+  for(let read=0;read<3;read++){const view=manager.view();assert.equal(view.backupFile.phase,phase);assert.equal(view.closed,false);assert.equal(view.fundedRecovery,null);}
+  assert.deepEqual(m.calls,[]);assert.equal(m.metadataReads,0);
+ });
+});
+
+test('read-only recovery view clears and joins its owner on foreground, wallet or backend loss',async t=>{
+ for(const cause of ['foreground','wallet','backend'])await t.test(cause,async t=>{
+  const{m,manager,handle}=await model(t);manager.fixtureReadonly(handle);m.holdClose=true;
+  assert.equal(manager.view().fundedRecovery.result.state,'checking');
+  if(cause==='foreground')void manager.suspendForeground();else if(cause==='wallet')m.walletAbort.abort();else{m.current=false;manager.view();}
+  const closing=manager.close();let done=false;void closing.then(()=>{done=true;});await turn();
+  assert.equal(done,false);assert.equal(manager.view().fundedRecovery,null);assert(m.calls.includes('handle-close'));
+  m.closing.resolve();await closing;assert.equal(manager.view().fundedRecovery,null);
+ });
+});
+test('a read-only result cannot publish through a changed manager revision',async t=>{
+ const{m,manager,handle}=await model(t);manager.fixtureReadonly(handle);
+ const pending=manager.checkReceivedWow('02'.repeat(32),[]);const refused=assert.rejects(pending,{cause:'changed'});await turn();
+ manager.fixtureRevision();m.observation.resolve();await refused;
+ assert.notEqual(manager.view().fundedRecovery?.result.state,'verified');assert(m.calls.includes('handle-close'));
+});
+
+
+test('cold manager presentation remains separate from disabled original authoring',async t=>{
+ const {m,manager,handle}=await model(t);manager.fixtureCold(handle);m.available=false;
+ const view=manager.view();assert.equal(view.settlementPreparation,'available');
+ assert.deepEqual(view.settlementActions,[]);assert.equal(m.metadataReads,0);assert.deepEqual(m.calls,[]);
 });

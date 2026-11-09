@@ -18,6 +18,7 @@ export interface NativeSwapRecoveryProps {
   readonly openingReason?: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
   readonly onRefresh: () => void;
   readonly onOpen: (id: string) => void;
+  readonly onInspectFunded?: (id:string)=>void;
 }
 const hash = (value: string) => /^[0-9a-f]{64}$/.test(value) && /[1-9a-f]/.test(value);
 const valid = (row: NativeSwapRecoverySummary) => hash(row.id) && hash(row.backendIdentity32) && hash(row.unsignedLockTxid)
@@ -30,7 +31,7 @@ const unavailable = {
   corrupt: 'Recovery records could not be authenticated. Keep the wallet data available for recovery.',
 };
 /** Controlled presentation only. Loading and opening require explicit user actions. */
-export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen }: NativeSwapRecoveryProps) {
+export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen, onInspectFunded }: NativeSwapRecoveryProps) {
   const rows = result.state === 'ready' ? result.summaries : null;
   const malformed = rows !== null && (rows.some(row => !valid(row)) || new Set(rows.map(row => row.id)).size !== rows.length);
   return <section data-testid="native-swap-recovery" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -56,6 +57,7 @@ export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: 
           {row.phase === 'Pending' && <p>This preparation cannot be opened as a ready recovery record.</p>}
           {!sameBackend && <p>Cannot resume with the chosen backend. Select the original backend before opening this record.</p>}
           <Button testid={`native-recovery-open-${row.id}`} disabled={!canOpen} onClick={() => { if (canOpen) onOpen(row.id); }}>Open recovery record</Button>
+          {onInspectFunded && <Button testid={`native-recovery-credit-${row.id}`} variant="secondary" disabled={!canOpen} onClick={() => { if(canOpen)onInspectFunded(row.id); }}>Check received WOW</Button>}
         </li>;
       })}</ul>)}
     <Button testid="native-recovery-refresh" variant="secondary" disabled={result.state === 'loading'} onClick={() => { if (result.state !== 'loading') onRefresh(); }}>

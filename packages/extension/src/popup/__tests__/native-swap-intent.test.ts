@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InMemoryStorage } from '@smirk/core';
-import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, readNativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, writeNativeSwapIntent, readNativeSwapHandoff } from '../native-swap-intent';
+import { emptyNativeSwapDraft, nativeSwapDraft, nativeSwapIntent, readNativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, writeNativeSwapIntent, readNativeSwapHandoff } from '../native-swap-intent';
 const now = 1800000000000;
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1.234', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
 const context = { fingerprint: 'public_wallet', backendUrl: 'https://backend.example.invalid/api/v1', apiStyle: 'namespaced', backendChosenAt: now - 1000 };
@@ -59,4 +59,11 @@ test('recovery-profile maker and follower deadlines overlap the unchanged native
  assert.equal(Number(nativeSwapProposal(draft(),now,expires).deadline),Math.floor(now/1000)+1800);
  for(const expiry of [undefined,now+11400*1000,now+60*60*1000])assert.throws(()=>nativeSwapRecoveryProposal(draft(),now,expiry));
  assert.equal(expires,now+4*60*60*1000);
+});
+test('reverse maker terms keep WOW-first amounts and fees with an explicit finite completion window',()=>{
+ const proposal=nativeReverseMakerProposal(draft(),now,now+14400*1000);
+ assert.equal(proposal.coin_from,'9');assert.equal(proposal.coin_to,'3');assert.equal(proposal.amount_from,'2000000000');assert.equal(proposal.amount_to,'200000');
+ assert.equal(proposal.min_bid_amount,proposal.amount_from);assert.equal(proposal.fee_from,'40000000');assert.equal(proposal.fee_to,'1234');
+ for(const expiry of [undefined,now+11400*1000])assert.throws(()=>nativeReverseMakerProposal(draft(),now,expiry));
+ assert.throws(()=>nativeReverseMakerProposal({...draft(),feeWow:'0'},now,now+14400*1000));
 });

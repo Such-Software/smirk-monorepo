@@ -10,8 +10,8 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
-import { nativeSwapProductPlugin, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
-import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
+import { nativeSwapProductPlugin, freezeFollowerOriginModule, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
+import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, nativeReverseExports, REVERSE_PRODUCT_SELECTOR, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
@@ -135,7 +135,7 @@ async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): numbe
   visit(owner); assert.equal(hooks.length, 1, 'one source-owned provenance hook must be found');
   // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
   const diagnostic = `import {createHash} from 'node:crypto';
-    const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40)}};
+    const ordinaryProductIdentity=metadata=>JSON.stringify(metadata);const ORDINARY_PRODUCT_DEFINE='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:JSON.stringify({schema:1,scope:'inert-build-metadata-only'})}};
     let checked=0;const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     function need(value,cause){if(!value)throw new Error(cause);}
@@ -327,12 +327,15 @@ test('fixed config hook alone binds identical Core and readonly client identitie
     // Function body transpilation retains the same source-owned methods without importing a native product.
     const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
     const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
-    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT',
+    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity',
       'let admitted,clientSource,command,resolvedConfiguration;const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
-    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product');
+    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify);
     assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
     const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
     assert.equal(selected.define[key],JSON.stringify(expected));
+    const artifactKey='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';assert.equal(selected.define[artifactKey],JSON.stringify({buildSourceCommit:'b'.repeat(40)}));
+    assert.throws(()=>actual.config({define:{[artifactKey]:'{}'}},{command:'build'}));
+    const changedArtifact={command:'build',define:{...selected.define,[artifactKey]:'{}'}};assert.throws(()=>actual.configResolved(changedArtifact));
     const resolved = {command:'build',define:{...selected.define}};actual.configResolved(resolved);
     resolved.define[key]=JSON.stringify('e'.repeat(40));assert.throws(()=>actual.load('config'));
     actual.configResolved({command:'build',define:selected.define});
@@ -399,8 +402,8 @@ test('recovery ABI requires its separate explicit profile and complete custody l
  const entries=[...full(),...follower,...recovery];
  assertNativeProductExports(entries,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
  for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
- for(const name of ['platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create',
-   'platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim',
+ for(const name of ['__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create',
+   'platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim',
    'platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
    'platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata']){
    assert(recovery.some(row=>row.name===name));
@@ -408,6 +411,68 @@ test('recovery ABI requires its separate explicit profile and complete custody l
  }
  for(const name of ['platformfollowerrecovery_exportRoot','platformfollowerrecovery_rawViewKey','platformfollowerrecovery_rearmBroadcast'])
    assert.throws(()=>assertNativeProductExports([...entries,{name,kind:'function'}],FOLLOWER_RECOVERY_PRODUCT_SELECTOR));
+ assert(nativeProductModuleNames(FOLLOWER_RECOVERY_PRODUCT_SELECTOR).includes('PlatformFollowerFundingOrigin'));
+ assert(!nativeProductModuleNames(FOLLOWER_PRODUCT_SELECTOR).includes('PlatformFollowerFundingOrigin'));
  assert(nativeProductModuleNames(FOLLOWER_RECOVERY_PRODUCT_SELECTOR).includes('PlatformFollowerRecovery'));
  assert(!nativeProductModuleNames(FOLLOWER_PRODUCT_SELECTOR).includes('PlatformFollowerRecovery'));
+});
+
+
+test('fixed product module seals the follower classes before any importer can substitute methods or wrappers',async()=>{
+ const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw']};
+ const original=Object.entries(classes).map(([name,methods])=>`export class ${name} { static __wrap(){} ${methods.map(method=>`${method}(){return "original"}`).join(' ')} }`).join('\n');
+ const transformed=freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
+ assert.notEqual(transformed,original);assert.equal(freezeFollowerOriginModule(original,FOLLOWER_PRODUCT_SELECTOR),original);
+ const product=await import('data:text/javascript;base64,'+Buffer.from(transformed).toString('base64'));
+ for(const [name,methods] of Object.entries(classes)){
+  const cls=product[name],proto=cls.prototype;assert(Object.isFrozen(cls));assert(Object.isFrozen(proto));
+  assert.equal(Reflect.set(cls,'__wrap',()=>null),false);assert.equal(Reflect.set(proto,methods[0],()=>null),false);
+  assert.equal(new cls()[methods[0]](),'original');
+ }
+ const absent=freezeFollowerOriginModule('export const unrelated=true;',FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
+ await assert.rejects(import('data:text/javascript;base64,'+Buffer.from(absent).toString('base64')));
+});
+
+test('sealed native class checks refuse copied objects and method shadows without reading getters',async()=>{
+ const source=await readFile(new URL('../native-swap-product-loader.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('loader.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='assertSealedInstance');assert(fn);
+ const code=ts.transpileModule(fn.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const check=new Function(code+';return assertSealedInstance;')() as (value:unknown,cls:Function,methods:string[])=>void;
+ class Native {method(){return true;}} Object.freeze(Native.prototype);Object.freeze(Native);
+ const native=new Native();assert.doesNotThrow(()=>check(native,Native,['method']));
+ assert.throws(()=>check({...native},Native,['method']));let reads=0;
+ Object.defineProperty(native,'method',{configurable:true,get(){reads++;throw Error('must not run');}});
+ assert.throws(()=>check(native,Native,['method']));assert.equal(reads,0);
+ class Unsealed {method(){return true;}}assert.throws(()=>check(new Unsealed(),Unsealed,['method']));
+});
+
+
+test('reverse ABI is an exact new profile preserving forward recovery and excluding unknown authority',()=>{
+ const entries=[...full(),...Object.entries({...nativeFollowerExports,...nativeFollowerRecoveryExports,...nativeReverseExports}).map(([name,kind])=>({name,kind}))];
+ assertNativeProductExports(entries,REVERSE_PRODUCT_SELECTOR);
+ for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR,FOLLOWER_RECOVERY_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
+ for(const name of ['platformreversemaker_fromOwner','platformreverserequester_acceptReverseOnce','platformreverseleader_inspectLeaderRecovery','platformreverseleader_prepareFundedLeader',
+   'platformreversefollowerfundingorigin_consumeWithActor','platformreverseleaderfundingorigin_consumeWithActor','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_restore']){
+  assert(entries.some(entry=>entry.name===name));assert.throws(()=>assertNativeProductExports(entries.filter(entry=>entry.name!==name),REVERSE_PRODUCT_SELECTOR));
+ }
+ for(const name of ['platformreverseleader_exportRoot','platformreversemaker_createFromRole','platformfollowerfundingorigin_mint'])assert.throws(()=>assertNativeProductExports([...entries,{name,kind:'function'}],REVERSE_PRODUCT_SELECTOR));
+ assert.throws(()=>assertNativeProductExports(entries,(REVERSE_PRODUCT_SELECTOR+',browser-funded-leader-fixtures') as typeof REVERSE_PRODUCT_SELECTOR));
+});
+
+test('combined product seals distinct reverse origins and all retained follower classes before import',async()=>{
+ const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
+ PlatformReverseMaker:['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'],
+ PlatformReverseRequester:['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close','free','__destroy_into_raw'],
+ PlatformReverseLeader:['preview','completeInitialLeader','materializeLeader','inspectLeaderRecovery','prepareLeaderRecovery','previewFundedLeader','prepareFundedLeader','recoveryCatalogSupported','close','free','__destroy_into_raw'],
+ PlatformReverseFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformReverseLeaderFundingOrigin:['consumeWithActor','free','__destroy_into_raw']};
+ const original=Object.entries(classes).map(([name,methods])=>`export class ${name} { static __wrap(){} ${methods.map(method=>`${method}(){return ${JSON.stringify(name)}}`).join(' ')} }`).join('\n');
+ const transformed=freezeFollowerOriginModule(original,REVERSE_PRODUCT_SELECTOR),product=await import('data:text/javascript;base64,'+Buffer.from(transformed).toString('base64'));
+ for(const [name,methods] of Object.entries(classes)){
+  const cls=product[name];assert(Object.isFrozen(cls));assert(Object.isFrozen(cls.prototype));
+  assert.equal(Reflect.set(cls,'__wrap',()=>null),false);assert.equal(Reflect.set(cls.prototype,methods[0],()=>null),false);assert.equal(new cls()[methods[0]](),name);
+ }
+ const oldProduct=await import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR)).toString('base64'));
+ assert(Object.isFrozen(oldProduct.PlatformOwnedFollower));assert(!Object.isFrozen(oldProduct.PlatformReverseLeader));
+ await assert.rejects(import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule('export const absent=true;',REVERSE_PRODUCT_SELECTOR)).toString('base64')));
 });

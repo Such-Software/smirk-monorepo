@@ -787,7 +787,7 @@ mod tests {
             let raw = backend.borrow().record.clone().unwrap();
             let acknowledgement = owned_leader_recovery::PreparedAcknowledgement::issue(&descriptor, &v.state, hash(&raw)).unwrap();
             let mut root = Zeroizing::new([0u8;32]); Rng::new(Rc::new(Cell::new(0))).fill_bytes(root.as_mut());
-            let wallet = v.original.admission.public.maker.wallet;
+            let wallet = v.original.admission.public.maker.wallet();
             let text = descriptor.json().unwrap();
             let descriptor = owned_leader_recovery::Descriptor::parse(&text, wallet).unwrap();
             let historical = owned_leader_recovery::HistoricalPrepared::open(&descriptor, &acknowledgement, &raw, &root, wallet).unwrap();
@@ -1435,7 +1435,7 @@ mod funded_tests {
             let text = ack.json().unwrap();
             let (source_v5, ready_prepared) = ack.settlement_source(&descriptor, &v.state).unwrap();
             let a = settlement::Association {
-                wallet: v.original.admission.public.maker.wallet,
+                wallet: v.original.admission.public.maker.wallet(),
                 protocol_namespace: e.namespace().0,
                 session: e.session.digest(),
                 graph: v.state.own.graph.digest,

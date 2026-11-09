@@ -70,10 +70,18 @@ async function wallet() {
 test('normal manager construction and view subscriptions do not create an actor, enroll or dial out', async () => {
   const actual = await wallet(), manager = new module.NativeSwapSession(actual), first = manager.view();
   assert.equal(first.maker, null); assert.equal(first.availability.state, 'unavailable');
-  assert.equal(first.firstMaker,null);
+  assert.equal(first.firstMaker,null);assert.equal(first.fundedRecovery,null);
+  for(let read=0;read<3;read++)assert.equal(manager.view().backupFile.phase,'unavailable');
+  await assert.rejects(manager.checkReceivedWow('11'.repeat(32),['wss://relay.example.invalid/']),{cause:'unavailable'});
+  assert.equal(manager.view().fundedRecovery,null);
   await assert.rejects(manager.initializeFirstMaker(),{cause:'unavailable'});
   await assert.rejects(manager.initializeFirstDesktopMaker(),{cause:'unavailable'});
   assert.equal(first.taker,null);assert.deepEqual(first.offers,[]);assert.equal(first.offerScan,'idle');assert.equal(first.takerAvailability,'unavailable');
+  assert.equal(first.reverseMaker,null);assert.equal(first.reverseRequester,null);assert.equal(first.reverseLeader,null);assert.deepEqual(first.reverseOffers,[]);assert.equal(first.captureCase32,null);
+  assert.deepEqual(first.reverseAvailability,{maker:false,requester:false});
+  await assert.rejects(manager.scanReverseOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
+  await assert.rejects(manager.initializeReverseMaker({},['wss://selected.example.invalid/'],{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
+  await assert.rejects(manager.takeReverseOffer('11'.repeat(32),{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.scanOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
   await assert.rejects(manager.takeOffer('11'.repeat(32),'1',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.requestTaker('broadcast-deposit',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
@@ -103,6 +111,7 @@ test('backend A-B-A cannot restore manager authority or admit a saved-record ope
   const actual = await wallet(), manager = new module.NativeSwapSession(actual);
   module.advanceBackendGeneration();
   assert.throws(() => manager.openRecovery('11'.repeat(32), ['wss://relay.example.invalid/']));
+  assert.throws(() => manager.checkReceivedWow('11'.repeat(32), ['wss://relay.example.invalid/']));
   await manager.close(); assert.equal(manager.view().closed, true);
 });
 

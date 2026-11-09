@@ -1,0 +1,37 @@
+import {Button} from './Button';
+import {formatAmountWithTicker} from '../format';
+
+export type NativeSwapReceivedWowResult =
+ | Readonly<{state:'checking'}>
+ | Readonly<{state:'waiting';reason:'confirmations';observedConfirmations:number;minimumConfirmations:number}>
+ | Readonly<{state:'unknown';reason:'evidence-unavailable'|'verification-refused'}>
+ | Readonly<{state:'verified';receipt:Readonly<{
+   transaction32:string;receivedAtoms:string;feeAtoms:string;confirmations:number;
+   chainTrust:'selected-backend-daemon';chainworkVerified:false;financialAuthority:false;
+ }>} >;
+export interface NativeSwapReceivedWowProps {
+ readonly result:NativeSwapReceivedWowResult;
+ readonly backendLabel:string;
+ readonly busy:boolean;
+ readonly onCheck:()=>void;
+ readonly onClose:()=>void;
+}
+/** Presentation only. The wallet owner supplies a locally verified recipient receipt. */
+export function NativeSwapReceivedWow({result,backendLabel,busy,onCheck,onClose}:NativeSwapReceivedWowProps){
+ return <section data-testid="native-received-wow">
+  <h2>Received WOW</h2>
+  <p>This checks a saved payment without signing or sending transactions.</p>
+  {result.state==='checking'&&<p role="status">Checking the authenticated saved transaction…</p>}
+  {result.state==='waiting'&&<p role="status">The payment matches your wallet. {result.observedConfirmations} of {result.minimumConfirmations} required confirmations observed.</p>}
+  {result.state==='unknown'&&<p role="alert">{result.reason==='evidence-unavailable'?'Chain evidence is unavailable. Receipt of this payment is unknown.':'A submitted payment could not be verified. A saved recovery record alone does not prove receipt.'}</p>}
+  {result.state==='verified'&&<dl data-testid="native-received-wow-verified">
+   <dt>Verified received amount</dt><dd>{formatAmountWithTicker(BigInt(result.receipt.receivedAtoms),'wow')}</dd>
+   <dt>Transaction fee</dt><dd>{formatAmountWithTicker(BigInt(result.receipt.feeAtoms),'wow')}</dd>
+   <dt>Confirmations observed</dt><dd>{result.receipt.confirmations}</dd>
+   <dt>Transaction</dt><dd>{result.receipt.transaction32}</dd>
+  </dl>}
+  <p>The selected backend, {backendLabel}, reports confirmations. Your wallet verifies that the matching payment belongs to you. The chain is not independently verified.</p>
+  <Button testid="native-received-wow-check" disabled={busy} onClick={()=>{if(!busy)onCheck();}}>Check again</Button>
+  <Button testid="native-received-wow-close" variant="secondary" disabled={busy} onClick={()=>{if(!busy)onClose();}}>Close payment check</Button>
+ </section>;
+}

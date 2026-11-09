@@ -5,6 +5,11 @@ import {dirname,resolve,join,isAbsolute,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspectBuildIdentity} from './release-admission.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
+// Exact transport profiles only. A profile never activates wallet authority.
+const releaseSelectors = new Set([
+ 'browser-funded-leader,browser-owned-follower-recovery',
+ 'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',
+]);
 const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
 const fixedFiles=['original/admission.json','original/source-manifest.json','original/qualification.json',...productNames.map(name=>'product/'+name)].sort();
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -40,7 +45,7 @@ export async function nativeBundleInventory(directory,includeManifest=false){
 }
 export function validatePortableNativeBundle(manifest,inventory,expectedCommit){
  const v=closed(manifest,['schema','kind','buildCommit40','selector','originalAdmissionSha256','files']);
- need(v.schema===1&&v.kind==='native-release-product-bundle'&&hex(expectedCommit,40)&&v.buildCommit40===expectedCommit&&v.selector==='browser-funded-leader,browser-owned-follower-recovery'&&hex(v.originalAdmissionSha256)&&Array.isArray(v.files),'bundle identity differs');
+ need(v.schema===1&&v.kind==='native-release-product-bundle'&&hex(expectedCommit,40)&&v.buildCommit40===expectedCommit&&releaseSelectors.has(v.selector)&&hex(v.originalAdmissionSha256)&&Array.isArray(v.files),'bundle identity differs');
  const rows=inventory.rows.filter(row=>row.path!=='manifest.json');need(v.files.length===fixedFiles.length&&JSON.stringify(v.files)===JSON.stringify(rows),'bundle inventory differs');
  const parse=name=>JSON.parse(inventory.bytes.get(name).toString('utf8'));
  const original=closed(parse('original/admission.json'),['schema','selector','bindingsVersion','buildSourceCommit','directory','moduleSha256','wasmSha256','sourceManifest','qualification']);
@@ -55,7 +60,7 @@ export function validatePortableNativeBundle(manifest,inventory,expectedCommit){
 }
 async function checkedSource(commit){need(hex(commit,40),'expected build commit missing');const identity=inspectBuildIdentity(ROOT,commit);need(identity.sourceCommit===commit,'checked source differs');return identity;}
 export async function packNativeReleaseProduct(options){
- await checkedSource(options.commit);const {readNativeProductAdmission}=await nativePolicy(),admitted=readNativeProductAdmission(options.admission,options.digest);need(admitted.metadata.buildSourceCommit===options.commit&&admitted.metadata.selector==='browser-funded-leader,browser-owned-follower-recovery','producer identity differs');
+ await checkedSource(options.commit);const {readNativeProductAdmission}=await nativePolicy(),admitted=readNativeProductAdmission(options.admission,options.digest);need(admitted.metadata.buildSourceCommit===options.commit&&releaseSelectors.has(admitted.metadata.selector),'producer identity differs');
  const raw=await read(options.admission,128*1024),original=JSON.parse(raw),source=await read(original.sourceManifest.path,256*1024),qualification=await read(original.qualification.path,256*1024);
  await newDirectory(options.out);for(const name of ['original','product'])await mkdir(join(options.out,name),{mode:0o700});
  await write(join(options.out,'original/admission.json'),raw);await write(join(options.out,'original/source-manifest.json'),source);await write(join(options.out,'original/qualification.json'),qualification);

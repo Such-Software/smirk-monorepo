@@ -2,11 +2,12 @@
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
-import {restoreFollowerRecovery,captureFollowerRecoveryAction,executeFollowerRecoveryAction,
- type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import {restoreFollowerRecovery,restoredFollowerOrigin,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
+ type FollowerClaimCredit,type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
 import {walletKeystore} from './singletons';
+import {captureReverseHistoricalSource} from './native-reverse-historical-source';
 import {authorizeOperation} from './operation-auth';
 import {NativeSwapForeground,type NativeSwapForegroundScope} from './native-swap-foreground';
 import {NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
@@ -18,9 +19,10 @@ import {promptOperationPassword} from './operation-password-dialog';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
  readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
- readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'closed';
+ readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'completed'|'closed';
  readonly metadata:NativeFollowerRecoveryMetadata;
  readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+ readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
 }
@@ -41,10 +43,11 @@ export class NativeFollowerRecoveryController {
  readonly #messages=new Map<string,Uint8Array>();readonly #relays=new Set<NativeMakerRelay>();
  readonly #dispatchAttempts=new Set<FollowerEconomicAction>();
  #codec:NativeFollowerBackupCodec|undefined;#handle:Awaited<ReturnType<typeof restoreFollowerRecovery>>|undefined;
- #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;
+ #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;#claimCredit:FollowerClaimCredit|null=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
  #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
  #checkingHistorical=false;
+ #reverseSource:Awaited<ReturnType<typeof captureReverseHistoricalSource>>|undefined;
  #lastWall:number;#lastMono:number;#actionTimer:ReturnType<typeof setTimeout>|undefined;readonly #abort=()=>{void this.close().catch(()=>{});};
  private constructor(wallet:UnlockedWallet|undefined,historical:PortableFollowerHistoricalHandle|undefined,scope:NativeFollowerRecoveryScope){
   if(wallet)walletKeystore.assertUnlockedWallet(wallet);else historical?.assertCurrent();this.#wallet=wallet;this.#historical=historical;this.#scope=scope;
@@ -66,7 +69,11 @@ export class NativeFollowerRecoveryController {
     action:()=>{const current=controller.#active;if(!current)return fail('no active recovery action');current.assertCurrent();return current;},
     transport:Object.freeze({client:api,signal:scope.signal,assertCurrent:()=>controller.#check(),trackTerminal:(terminal:Promise<void>)=>controller.#trackTerminal(terminal)}),
    });
-   controller.#check();controller.#metadata=controller.#handle.metadata;
+   controller.#check();
+   if(restoredFollowerOrigin(controller.#handle.host)==='reverse-maker-follower-v1'){
+    controller.#reverseSource=await captureReverseHistoricalSource(wallet,'maker');controller.#check();
+   }
+   controller.#metadata=controller.#handle.metadata;
   });
   controller.#opening=opening;controller.#track(opening);
   try{await opening;controller.#check();return controller;}
@@ -98,7 +105,7 @@ export class NativeFollowerRecoveryController {
  #check():void {
   if(this.#closing||this.#scope.signal.aborted)return fail('closed');if(this.#wallet)walletKeystore.assertUnlockedWallet(this.#wallet);
   else if(this.#historical&&!this.#checkingHistorical){this.#checkingHistorical=true;try{this.#historical.assertCurrent();}finally{this.#checkingHistorical=false;}}
-  this.#scope.assertCurrent();
+  this.#scope.assertCurrent();this.#reverseSource?.check(false);
   const wall=Date.now(),mono=performance.now();if(!Number.isSafeInteger(wall)||wall<this.#lastWall||!Number.isFinite(mono)||mono<this.#lastMono||wall>=this.#until*1000||mono>=this.#monoUntil)return fail('deadline');
   this.#lastWall=wall;this.#lastMono=mono;
  }
@@ -106,7 +113,7 @@ export class NativeFollowerRecoveryController {
  #trackTerminal(terminal:Promise<void>):void{this.#terminals.add(terminal);this.#scope.trackTerminal(terminal);void terminal.then(()=>this.#terminals.delete(terminal),()=>{void this.close().catch(()=>{});});}
  #emit():void{if(this.#emitting||!this.#metadata)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation cannot authorize recovery. */}}finally{this.#emitting=false;}}
  view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,mode:this.#historical?'historical-only':'same-profile',
-  phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,listening:this.#listening,messageScan:this.#messageScan,messages:Object.freeze([...this.#messages.keys()].map(digest32=>Object.freeze({digest32})))});}
+  phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,listening:this.#listening,messageScan:this.#messageScan,messages:Object.freeze([...this.#messages.keys()].map(digest32=>Object.freeze({digest32})))});}
  subscribe(listener:(view:NativeFollowerRecoveryView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
   this.#check();epoch.assertCurrent();const host=document.createElement('div');document.body.appendChild(host);
@@ -175,6 +182,25 @@ export class NativeFollowerRecoveryController {
    .finally(()=>{frame?.fill(0);clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();}).then(()=>{this.#check();});
   this.#emit();return result;
  }
+ /** The same-profile native recovery owner remains read-only for this observation. */
+ observeClaimCredit():Promise<void>{
+  this.#check();if(this.#busy||this.#suspended||this.#emitting||!this.#handle||this.#historical)return Promise.reject(new Error('Claim observation is unavailable.'));
+  const host=this.#handle.host;this.#busy=true;this.#claimCredit=null;if(this.#phase==='completed')this.#phase='broadcast';
+  const work=Promise.resolve().then(async()=>{
+   this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture(),wall=Date.now(),mono=performance.now();
+   const deadline=Math.min(wall+30000,this.#until*1000),monotonicDeadline=mono+deadline-wall;let lastWall=wall,lastMono=mono;
+   const action:FollowerFundingActionScope=Object.freeze({kind:'observe-claim-credit',signal:epoch.signal,deadline,monotonicDeadline,assertCurrent:()=>{
+    epoch.assertCurrent();this.#check();const now=Date.now(),nowMono=performance.now();
+    if(this.#active!==action||!this.#busy||!Number.isSafeInteger(now)||now<lastWall||now>=deadline||!Number.isFinite(nowMono)||nowMono<lastMono||nowMono>=monotonicDeadline)return fail('claim observation expired');
+    lastWall=now;lastMono=nowMono;
+   }});
+   this.#active=action;this.#actionTimer=setTimeout(()=>{this.#suspended=true;this.#foreground.suspend();this.#emit();},Math.max(0,deadline-Date.now()));
+   action.assertCurrent();this.#claimCredit=await observeFollowerClaimCredit(host);action.assertCurrent();
+   this.#phase=this.#claimCredit.state==='verified'?'completed':this.#phase==='completed'?'broadcast':this.#phase;
+  });
+  this.#track(work);const result=work.catch(async primary=>{try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Claim observation and retirement failed');}throw primary;})
+   .finally(()=>{clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();});this.#emit();return result;
+ }
  addMessage(text:string):void{this.#check();this.#foreground.assertCurrent();if(this.#busy||typeof text!=='string')return fail('message unavailable');
   const wire=new TextEncoder().encode(text);let retained=false;
   try{if(!wire.length||wire.length>72*1024)return fail('message bounds');const event=json(text,72*1024);if(typeof event.id!=='string'||!/^[0-9a-f]{64}$/.test(event.id))return fail('message encoding');
@@ -194,11 +220,11 @@ export class NativeFollowerRecoveryController {
    })();this.#trackTerminal(terminal);this.#emit();
   }catch(primary){this.#messageScan='unknown';const terminal=relay.close().then(()=>{this.#relays.delete(relay);});this.#trackTerminal(terminal);throw primary;}
  }
- async suspendForeground():Promise<void>{if(this.#closing)return this.#closing;this.#suspended=true;this.#foreground.suspend();
+ async suspendForeground():Promise<void>{if(this.#closing)return this.#closing;this.#suspended=true;this.#claimCredit=null;if(this.#phase==='completed')this.#phase='broadcast';this.#foreground.suspend();
   const results=await Promise.allSettled([...[...this.#relays].map(relay=>relay.close()),...this.#terminals]);if(results.some(row=>row.status==='rejected'))return fail('relay retirement');this.#listening=false;this.#emit();}
  resumeForeground():void{this.#check();if(this.#busy||this.#relays.size||this.#terminals.size)return fail('retirement pending');this.#foreground.resume();this.#suspended=false;this.#emit();}
  close():Promise<void>{if(this.#closing)return this.#closing;let resolve!:()=>void,reject!:(error:unknown)=>void;this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});
-  clearTimeout(this.#timer);clearTimeout(this.#actionTimer);this.#foreground.close();this.#scope.signal.removeEventListener('abort',this.#abort);
+  this.#claimCredit=null;clearTimeout(this.#timer);clearTimeout(this.#actionTimer);this.#foreground.close();this.#scope.signal.removeEventListener('abort',this.#abort);
   for(const wire of this.#messages.values())wire.fill(0);this.#messages.clear();this.#emit();
   void(async()=>{await this.#opening?.catch(()=>{});await Promise.all([...this.#jobs]);
    const results=await Promise.allSettled([this.#handle?this.#handle.close():this.#historical?this.#historical.close():Promise.resolve(),...[...this.#relays].map(relay=>relay.close()),...this.#terminals]);

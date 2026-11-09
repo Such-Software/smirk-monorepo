@@ -569,7 +569,7 @@ test('synthetic leader creation is closed before storage or mnemonic work and co
  assert.throws(()=>WalletKeystore.consumeSyntheticLeaderInstallation(wallet,owner,storage));assert.equal(touched,0);
 });
 
-async function syntheticCreationModel(){
+async function syntheticCreationModel(purpose='synthetic-native-leader-postsign'){
  const ts=(await import('typescript')).default,{readFile}=await import('node:fs/promises');
  const source=ts.createSourceFile('keystore.ts',await readFile(new URL('../keystore.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const owner=source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='WalletKeystore');assert(owner&&ts.isClassDeclaration(owner));
@@ -578,7 +578,7 @@ async function syntheticCreationModel(){
  const globals=['revokeSyntheticLeaderCreation','syntheticLeaderCurrent'].map(name=>{const declaration=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(declaration);return declaration.getText(source);}).join('\n');
  const marker=source.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&item.name.text==='FOLLOWER_ONLY_MARKER'));assert(marker);
  const code=ts.transpileModule(marker.getText(source)+'\n'+globals+`\nclass WalletKeystore {cached=null;lockGeneration=0;sessionResources=new AbortController();constructor(storage){this.storage=storage;}captureSessionGeneration(){return this.lockGeneration;}captureSessionSignal(wallet){this.assertUnlockedWallet(wallet);return this.sessionResources.signal;}assertUnlockedWallet(wallet){if(this.cached!==wallet||this.sessionResources.signal.aborted)throw Error('Stale inert custody');}async loadKeystore(){return this.storage.value;}revokeSessionResources(){this.sessionResources.abort();this.sessionResources=new AbortController();return this.sessionResources.signal;}\n${members}\n}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const config=Object.freeze({purpose:'synthetic-native-leader-postsign'});let cleared=0,hold:Promise<void>|undefined,entered:(()=>void)|undefined;
+ const config=Object.freeze({purpose});let cleared=0,hold:Promise<void>|undefined,entered:(()=>void)|undefined;
  class Area {value:unknown=undefined;listeners=new Set<unknown>();async assertEmpty(){assert.equal(this.value,undefined);}async readPresence(key:string){return key==='keystore'&&this.value!==undefined?{present:true,value:this.value}:{present:false};}async set(_key:string,value:unknown){this.value=value;}subscribe(fn:unknown){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}}
  const values={currentNativeLeaderFundingQualification:()=>config,ChromeLocalStorage:Area,WALLET_SPEND_PROFILE_LOCK,followerBackupFail,WalletLockedError,syntheticLeaderCreations:new WeakMap(),syntheticLeaderWallets:new WeakMap(),syntheticLeaderAttempts:new WeakSet(),ltcWalletOwners:new WeakMap(),KEYSTORE_KEY:'keystore',PBKDF2_ITERATIONS:1,generateMnemonicPhrase:()=>'',createKeystore:async()=>Object.freeze({schema:1}),unlockKeystore:async()=>{entered?.();await hold;return {};},clearUnlockedWallet:()=>{cleared++;},canonicalJson:JSON.stringify};
  const Actual=new Function(...Object.keys(values),code+';return WalletKeystore;')(...Object.values(values));
@@ -668,4 +668,15 @@ test('actual persistent-surface guard rejects foreign storage wrong extension an
  class Area{};class Derived extends Area{};const id='a'.repeat(32),runtime={id,getManifest:()=>({manifest_version:3})},location={protocol:'chrome-extension:',hostname:id};
  const guard=new Function('ChromeLocalStorage','location','globalThis','FirstNativeLeaderRefusal',code+';return firstNativeLeaderSurface;')(Area,location,{chrome:{runtime}},FirstNativeLeaderRefusal);
  guard(new Area(),{extensionId:id});assert.throws(()=>guard(new Derived(),{extensionId:id}));assert.throws(()=>guard({}, {extensionId:id}));runtime.id='b'.repeat(32);assert.throws(()=>guard(new Area(),{extensionId:id}));runtime.id=id;runtime.getManifest=()=>({manifest_version:2});assert.throws(()=>guard(new Area(),{extensionId:id}));
+});
+
+test('maker I/O creation can install its actual ledger but cannot claim or consume any funding host',async t=>{
+ profileWriteLocks(t);const f=await syntheticCreationModel('synthetic-native-maker-io'),storage=new f.Area(),owner=new f.Actual(storage),signal=new AbortController();
+ const reference=await owner.createSyntheticLeaderQualification(crypto.randomUUID(),signal.signal),wallet=owner.cached,host={};
+ f.Actual.consumeSyntheticLeaderInstallation(wallet,owner,storage);
+ assert.throws(()=>f.Actual.claimSyntheticLeaderHost(reference,wallet,host));
+ assert.throws(()=>f.Actual.consumeSyntheticLeaderFunding(reference,wallet,host));
+ assert.throws(()=>f.Actual.assertSyntheticLeaderFunding(reference,wallet,host));
+ assert.throws(()=>f.Actual.assertSyntheticLeaderCreation({...reference},owner,wallet));
+ f.Actual.assertSyntheticLeaderCreation(reference,owner,wallet);signal.abort();assert.throws(()=>f.Actual.assertSyntheticLeaderCreation(reference,owner,wallet));
 });

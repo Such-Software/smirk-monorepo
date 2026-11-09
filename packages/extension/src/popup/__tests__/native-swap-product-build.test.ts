@@ -266,3 +266,11 @@ test('actual producer cause formatter preserves genuine policy cause before insp
   assert.equal(formatter(caught), expected); assert.equal(reads, 0);
   assert.notEqual(formatter(new Error(expected)), expected);
 });
+
+
+test('reverse producer selects only its exact separately reviewed combined profile',()=>{
+ const full=args('/unavailable/new-reverse-output');
+ assert.equal(parseNativeProductBuildArguments([...full,'--profile','reverse-settlement']).profile,'reverse-settlement');
+ assert.equal(parseNativeProductBuildArguments([...full,'--profile','follower-recovery']).profile,'follower-recovery');
+ for(const profile of ['reverse','reverse-settlement,fixtures','follower-recovery,browser-owned-reverse'])assert.throws(()=>parseNativeProductBuildArguments([...full,'--profile',profile]),refusal);
+});

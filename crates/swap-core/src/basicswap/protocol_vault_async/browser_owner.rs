@@ -146,8 +146,51 @@ fn refused(cause: &'static str, storage: Option<StoreError>) -> JsValue {
 fn field(value: &JsValue, key: &str) -> std::result::Result<JsValue, JsValue> {
     Reflect::get(value, &key.into()).map_err(|_| refused("claim", None))
 }
+// Native origins remain distinct. A reverse requester cannot initialize or
+// restore the forward maker journal, but can own the same leader economic tail.
+enum OriginalOwnerBinding {
+    Forward(Box<OwnedStoreBinding>),
+    #[cfg(feature="browser-owned-reverse")]
+    Reverse(Rc<super::reverse_import::RequesterBinding>),
+}
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum OriginalDescriptor<'a> {
+    Forward(&'a super::owner_keys::Descriptor),
+    #[cfg(feature="browser-owned-reverse")]
+    Reverse(&'a super::reverse_owner_keys::Descriptor),
+}
+impl OriginalDescriptor<'_> {
+    fn json(&self)->Result<String> {match self {Self::Forward(v)=>v.json(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.json()}}
+    fn approval(&self)->[u8;32] {match self {Self::Forward(v)=>v.approval(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.approval()}}
+    #[cfg(feature="browser-funded-leader")]
+    fn backend_identity(&self)->[u8;32] {match self {Self::Forward(v)=>v.backend_identity(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.backend_identity()}}
+}
+impl OriginalOwnerBinding {
+    fn namespace(&self)->[u8;32] {match self {Self::Forward(v)=>v.namespace(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().namespace()}}
+    fn session(&self)->[u8;32] {match self {Self::Forward(v)=>v.session(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().session()}}
+    fn generation(&self)->u64 {match self {Self::Forward(v)=>v.generation(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().generation()}}
+    fn descriptor(&self)->OriginalDescriptor<'_> {match self {Self::Forward(v)=>OriginalDescriptor::Forward(v.descriptor()),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>OriginalDescriptor::Reverse(v.context().descriptor())}}
+    fn is_initial_trade(&self)->bool {match self {Self::Forward(v)=>v.is_initial_trade(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(_)=>true}}
+    fn approval(&self)->Option<&super::own_offer_admission::MakerApproval> {match self {Self::Forward(v)=>v.approval(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(_)=>None}}
+    fn take_initial_trade_policy(&self)->Option<super::owner_keys::InitialTradePolicy> {match self {Self::Forward(v)=>v.take_initial_trade_policy(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(_)=>None}}
+    #[cfg(feature="browser-owned-leader-preparation")]
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="browser-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    fn protocol_protector(&self,sibling:Zeroizing<[u8;32]>,session:&super::ImmutableSession)->Result<Zeroizing<[u8;32]>> {
+        match self {Self::Forward(v)=>Ok(v.protocol_protector(sibling,session)),#[cfg(feature="browser-owned-reverse")]
+            Self::Reverse(_)=>Err(Error("reverse leader requires original requester handoff"))}
+    }
+    #[cfg(feature="browser-owned-leader-recovery")]
+    fn issue_recovery(&self,original:&super::state_leader::V3Engine,source:[u8;32],created:[u8;32],revision:u64,
+        reservation:super::owned_leader_recovery::Reservation,frame:&[u8])->super::Result<super::owned_leader_recovery::Descriptor> {
+        match self {Self::Forward(v)=>super::owned_leader_recovery::Descriptor::issue(v.descriptor(),original,source,created,revision,reservation,frame),
+            #[cfg(feature="browser-owned-reverse")]
+            Self::Reverse(v)=>super::owned_leader_recovery::Descriptor::issue_reverse(v.context().descriptor(),original,source,created,revision,reservation,frame)}
+    }
+}
 struct Lifetime {
-    binding: OwnedStoreBinding,
+    binding: OriginalOwnerBinding,
     store: Store,
     live: BrowserLiveContext,
     closed: Cell<bool>,
@@ -294,8 +337,11 @@ impl Lifetime {
         if !self.binding.is_initial_trade() { return Ok(()); }
         if self.stage_deadline.get().is_some() { return Err(Error("trade stage already active")); }
         let now = self.observe()?.now;
-        let value = claim_trade_stage(&hex::encode(self.binding.session()), action, binding)
-            .map_err(|_| Error("trade stage refused"))?.as_string().ok_or(Error("trade stage refused"))?;
+        let value = match &self.binding {
+            OriginalOwnerBinding::Forward(_)=>claim_trade_stage(&hex::encode(self.binding.session()),action,binding),
+            #[cfg(feature="browser-owned-reverse")]
+            OriginalOwnerBinding::Reverse(_)=>reverse::claim_trade_stage(&hex::encode(self.binding.session()),action,binding),
+        }.map_err(|_| Error("trade stage refused"))?.as_string().ok_or(Error("trade stage refused"))?;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Receipt { session: String, generation: String, action: String, deadline: String }
@@ -312,6 +358,24 @@ impl Lifetime {
     }
 }
 impl Control {
+    #[cfg(feature = "browser-funded-leader")]
+    fn inspect_leader_recovery(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
+        let c = self;
+        if c.abort.borrow().is_some() { return Err(refused("leader busy", None)); }
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        let bytes = leader_bytes(input).map_err(|_| refused("messaging peer rejected", None))?;
+        let actor = c.leader.borrow().clone().ok_or_else(|| refused("leader phase", None))?;
+        let inspected = actor.inspect_leader_recovery(&bytes);
+        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
+        match inspected {
+            Ok(inspected) => Ok(serde_json::json!({"schema":1,"kind":"msg3","digest32":hex::encode(inspected.digest),"validUntil":inspected.valid_until.min(c.deadline.get())}).to_string()),
+            Err(error @ (super::Failure::Revoked | super::Failure::Poisoned)) => { c.stop(); Err(leader_failure(error)) }
+            Err(error) if actor.0.status.get() == super::Status::Revoked => { c.stop(); Err(leader_failure(error)) }
+            Err(super::Failure::Busy) => Err(refused("leader busy", None)),
+            Err(super::Failure::NotInitialized | super::Failure::AlreadyInitialized) => Err(refused("leader phase", None)),
+            Err(_) => Err(refused("messaging peer rejected", None)),
+        }
+    }
     fn stop(&self) {
         self.closed.set(true);
         self.store.revoke();
@@ -425,7 +489,7 @@ impl PlatformOwnedJournal {
             let deadline = binding.deadline();
             let lifetime = Rc::new(Lifetime {
                 store: Store::new(store, &binding),
-                binding,
+                binding:OriginalOwnerBinding::Forward(Box::new(binding)),
                 live,
                 closed: Cell::new(false),
                 deadline: Cell::new(deadline),
@@ -580,21 +644,7 @@ impl PlatformOwnedJournal {
     #[cfg(feature = "browser-funded-leader")]
     #[wasm_bindgen(js_name = inspectLeaderRecovery)]
     pub fn inspect_leader_recovery(&self, input: &JsValue) -> std::result::Result<String, JsValue> {
-        let c = &self.control;
-        if c.abort.borrow().is_some() { return Err(refused("leader busy", None)); }
-        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
-        let bytes = leader_bytes(input).map_err(|_| refused("messaging peer rejected", None))?;
-        let actor = c.leader.borrow().clone().ok_or_else(|| refused("leader phase", None))?;
-        let inspected = actor.inspect_leader_recovery(&bytes);
-        if c.observe().is_err() { c.stop(); return Err(refused("owner revoked", c.store.failure())); }
-        match inspected {
-            Ok(inspected) => Ok(serde_json::json!({"schema":1,"kind":"msg3","digest32":hex::encode(inspected.digest),"validUntil":inspected.valid_until.min(c.deadline.get())}).to_string()),
-            Err(error @ (super::Failure::Revoked | super::Failure::Poisoned)) => { c.stop(); Err(leader_failure(error)) }
-            Err(error) if actor.0.status.get() == super::Status::Revoked => { c.stop(); Err(leader_failure(error)) }
-            Err(super::Failure::Busy) => Err(refused("leader busy", None)),
-            Err(super::Failure::NotInitialized | super::Failure::AlreadyInitialized) => Err(refused("leader phase", None)),
-            Err(_) => Err(refused("messaging peer rejected", None)),
-        }
+        self.control.inspect_leader_recovery(input)
     }
     #[cfg(feature = "browser-owned-leader-preparation")]
     #[wasm_bindgen(js_name = prepareLeaderOnce)]
@@ -634,32 +684,7 @@ impl PlatformOwnedJournal {
             Err(error) => Promise::reject(&refused(error.0, None)),
         }
     }
-    pub fn close(&self) -> Promise {
-        self.control.stop();
-        let c = Rc::clone(&self.control);
-        future_to_promise(async move {
-            #[cfg(feature = "browser-owned-leader-preparation")]
-            let leader_result = {
-                let actor = c.leader.borrow().clone();
-                match actor { Some(actor) => actor.quiesce_and_release().await.map_err(leader_failure), None => Ok(()) }
-            };
-            #[cfg(feature="browser-funded-leader")]
-            let settlement_result={
-                use super::state_leader_settlement::SettlementStore;
-                let pending=c.settlement_acquisition.borrow().clone();
-                match pending{Some(pending)=>match pending.await{Ok(store)=>store.close().await.map_err(leader_failure),Err(_)=>Ok(())},None=>Ok(())}
-            };
-            let outbox_result = c.store.close().await.map_err(|e| refused("terminal cleanup", Some(e)));
-            #[cfg(feature="browser-funded-leader")]
-            settlement_result?;
-            #[cfg(feature = "browser-owned-leader-preparation")]
-            leader_result?;
-            outbox_result?;
-            Ok(js(
-                &serde_json::json!({"schema":1,"tag":"closed","fundingReady":false}),
-            ))
-        })
-    }
+    pub fn close(&self) -> Promise {self.control.close()}
 }
 impl Drop for PlatformOwnedJournal {
     fn drop(&mut self) {
@@ -921,7 +946,7 @@ impl Control {
             }
             let store = BrowserFencedStore::claim_leader(host, session, self.binding.generation()).map_err(super::Failure::Storage)?;
             let sibling = self.protocol_sibling.borrow_mut().take().ok_or(super::Failure::AlreadyInitialized)?;
-            let protector = self.binding.protocol_protector(sibling, session);
+            let protector = self.binding.protocol_protector(sibling, session).map_err(super::Failure::Protocol)?;
             let context = Rc::new(LeaderLifetime { original: Rc::clone(&self.lifetime), store: store.clone(), template: template_commitment });
             let actor = Rc::new(super::AsyncVault::new_leader(store, context, admitted.admitted, admitted.messaging, self.binding.generation(), protector, rng));
             self.leader.replace(Some(Rc::clone(&actor)));
@@ -1089,7 +1114,7 @@ impl Control {
                                 let super::StateEngine::LeaderV3(v) = &engine.flavor else { return Err(super::Failure::Identity); };
                                 let completion = control.completion.borrow();
                                 let completion = completion.as_ref().ok_or(super::Failure::Identity)?;
-                                super::owned_leader_recovery::Descriptor::issue(control.binding.descriptor(), v,
+                                control.binding.issue_recovery(v,
                                     engine.revision.ok_or(super::Failure::NotInitialized)?,
                                     super::owner_keys::hex32(&completion.checkpoint).map_err(super::Failure::Protocol)?,
                                     completion.checkpoint_revision.parse().map_err(|_| super::Failure::Revision)?,
@@ -1128,7 +1153,7 @@ impl Control {
                         actor.0.guard(engine)?;
                         let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
                         let descriptor = control.recovery_descriptor.borrow();
-                        let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet)?;
+                        let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet())?;
                         super::owned_leader_recovery::PreparedAcknowledgement::issue(&descriptor, &v.state,
                             engine.revision.ok_or(super::Failure::NotInitialized)?)?.json()?
                     };
@@ -1138,7 +1163,7 @@ impl Control {
                     let mut engine = actor.0.engine.borrow_mut(); let engine = engine.as_mut().ok_or(super::Failure::NotInitialized)?;
                     actor.0.guard(engine)?;
                     let super::StateEngine::LeaderRecoveryV5(v) = &engine.flavor else { return Err(super::Failure::Identity); };
-                    let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet)?;
+                    let descriptor = super::owned_leader_recovery::Descriptor::parse(descriptor.as_ref().ok_or(super::Failure::Identity)?, v.original.admission.public.maker.wallet())?;
                     if result.as_string() != Some(hex::encode(descriptor.locator()?)) { return Err(super::Failure::Identity); }
                     #[cfg(feature = "browser-funded-leader")]
                     control.recovery_acknowledgement.replace(Some(text));
@@ -1304,7 +1329,7 @@ impl Control {
             return Err(super::Failure::Reserved);
         }
         let policy = super::leader_settlement::FundingPolicy::parse(policy_json)?;
-        policy.assert_preview(now, v.state.own.context.maker.terms().amount_to)?;
+        policy.assert_preview(now, v.state.own.context.maker.scriptless_amount())?;
         let ready = self.recovery_acknowledgement.borrow();
         let ready = ready.as_ref().ok_or(super::Failure::Identity)?;
         let completion = self.completion.borrow();
@@ -1391,7 +1416,7 @@ impl Control {
                 let super::StateEngine::LeaderRecoveryV5(v) = &e.flavor else {
                     return Err(super::Failure::Identity);
                 };
-                let wallet = v.original.admission.public.maker.wallet;
+                let wallet = v.original.admission.public.maker.wallet();
                 let text = self
                     .recovery_descriptor
                     .borrow()
@@ -1596,3 +1621,36 @@ impl Control {
         })
     }
 }
+
+impl Control {
+    fn close(self:&Rc<Self>)->Promise {
+        self.stop();
+        let c = Rc::clone(self);
+        future_to_promise(async move {
+            #[cfg(feature = "browser-owned-leader-preparation")]
+            let leader_result = {
+                let actor = c.leader.borrow().clone();
+                match actor { Some(actor) => actor.quiesce_and_release().await.map_err(leader_failure), None => Ok(()) }
+            };
+            #[cfg(feature="browser-funded-leader")]
+            let settlement_result={
+                use super::state_leader_settlement::SettlementStore;
+                let pending=c.settlement_acquisition.borrow().clone();
+                match pending{Some(pending)=>match pending.await{Ok(store)=>store.close().await.map_err(leader_failure),Err(_)=>Ok(())},None=>Ok(())}
+            };
+            let outbox_result = c.store.close().await.map_err(|e| refused("terminal cleanup", Some(e)));
+            #[cfg(feature="browser-funded-leader")]
+            settlement_result?;
+            #[cfg(feature = "browser-owned-leader-preparation")]
+            leader_result?;
+            outbox_result?;
+            Ok(js(
+                &serde_json::json!({"schema":1,"tag":"closed","fundingReady":false}),
+            ))
+        })
+    }
+}
+
+#[cfg(feature="browser-owned-reverse")]
+#[path="browser_reverse_requester.rs"]
+pub(super) mod reverse;

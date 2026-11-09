@@ -1,10 +1,15 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
+/// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
 import { currentFirstDesktopLeaderAdmission, firstDesktopLeaderRequiresLedger, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 import type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 import { currentFirstNativeLeaderAdmission, firstNativeLeaderRequiresLedger, FirstNativeLeaderRefusal, type FirstNativeLeaderAdmission } from './internal/native-first-leader-admission';
 import { currentNativeLeaderFundingQualification, type NativeLeaderFundingQualification } from './internal/native-leader-funding-qualification';
 import { currentPortableFollowerImportSource } from './internal/portable-follower-import-source';
 import { canonicalJson } from './state/session-state';
+import {currentHistoricalReverseMakerSupport,currentHistoricalReverseRequesterSupport,type OrdinaryReverseSupport} from './internal/native-ordinary-reverse-admission';
+import { currentHistoricalLeaderSupport,type OrdinaryLeaderSupport } from './internal/native-ordinary-leader-admission';
+import { currentHistoricalFollowerSupport,type OrdinaryFollowerSupport } from './internal/native-ordinary-follower-admission';
 /**
  * Wallet keystore: encrypted seed storage + unlock state machine.
  *
@@ -74,7 +79,7 @@ import {
   wowAddress,
   xmrAddress,
 } from './address';
-import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad,
+import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
@@ -131,6 +136,15 @@ export interface WalletWowLedgerCodec {
 }
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
+type OrdinaryDesktopContext={readonly owner:WalletKeystore;current():Readonly<DesktopRuntimeIdentity>;close():void};
+const ordinaryDesktopContexts=new WeakMap<UnlockedWallet,OrdinaryDesktopContext>();
+const ordinaryDesktopAcquisitions=new WeakMap<UnlockedWallet,Promise<void>>();
+const ordinaryFollowerDesktopContexts=new WeakMap<UnlockedWallet,OrdinaryDesktopContext>();
+const ordinaryFollowerDesktopAcquisitions=new WeakMap<UnlockedWallet,Promise<void>>();
+type ReverseDesktopParticipant='maker'|'requester';
+const reverseDesktopContexts={maker:new WeakMap<UnlockedWallet,OrdinaryDesktopContext>(),requester:new WeakMap<UnlockedWallet,OrdinaryDesktopContext>()};
+const reverseDesktopAcquisitions={maker:new WeakMap<UnlockedWallet,Promise<void>>(),requester:new WeakMap<UnlockedWallet,Promise<void>>()};
+const reverseDesktopSupport=(participant:ReverseDesktopParticipant)=>participant==='maker'?currentHistoricalReverseMakerSupport('desktop'):currentHistoricalReverseRequesterSupport('desktop');
 
 /** Fixed encrypted archive primitive only. Never a completed-backup or funding admission. */
 export interface NativeSettlementBackupCodec {
@@ -1619,7 +1633,7 @@ export class WalletKeystore {
             if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
             authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check();
             // Header always comes from the actual captured encrypted wallet record, never caller data.
-            const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40), aad = backupAad(header);
+            const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40,nativeSettlementBackupDirection(bundle)), aad = backupAad(header);
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
             return use(key => encodeNativeBackup(header, encryptWithAad(body, key, aad)));
           } finally { body.fill(0); }
@@ -1635,7 +1649,9 @@ export class WalletKeystore {
             try {
               const bundle = decodeBackupBody(bytes);
               if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
-              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check(); return bundle;
+              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement);
+              if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
+              check(); return bundle;
             } finally { bytes.fill(0); }
           });
         },
@@ -1990,6 +2006,181 @@ export class WalletKeystore {
     });
   }
 
+  /** Runtime/storage identity only. This does not admit signing, funding or package authenticity. */
+  async prepareOrdinaryDesktopContext(wallet:UnlockedWallet):Promise<void>{
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this)throw new Error('Ordinary desktop wallet custody refused.');
+    const pending=ordinaryDesktopAcquisitions.get(wallet);if(pending)return pending;
+    const work=this.captureOrdinaryDesktopContext(wallet);ordinaryDesktopAcquisitions.set(wallet,work);
+    try{await work;}finally{if(ordinaryDesktopAcquisitions.get(wallet)===work)ordinaryDesktopAcquisitions.delete(wallet);}
+  }
+  private async captureOrdinaryDesktopContext(wallet:UnlockedWallet):Promise<void>{
+    const support=currentHistoricalLeaderSupport('desktop');
+    if(!support||support.surface!=='native-desktop')throw new Error('Ordinary desktop source support is closed.');
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this||Object.getPrototypeOf(this.storage)!==ChromeLocalStorage.prototype)throw new Error('Ordinary desktop wallet custody refused.');
+    const existing=ordinaryDesktopContexts.get(wallet);
+    if(existing){try{existing.current();return;}catch(error){try{existing.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary desktop context retirement refused.');}throw error;}}
+    const storage=this.storage,signal=this.captureSessionSignal(wallet),generation=this.lockGeneration;
+    const identity=canonicalJson(support),platform=await import('@smirk/internal/native-ordinary-leader-platform');
+    let reference:object|undefined,detach:(()=>void)|undefined,state:OrdinaryDesktopContext|undefined,closed=false;
+    const close=()=>{
+      if(state&&ordinaryDesktopContexts.get(wallet)===state)ordinaryDesktopContexts.delete(wallet);
+      if(closed)return;closed=true;const failures:unknown[]=[];
+      try{detach?.();}catch(error){failures.push(error);}
+      try{if(reference)platform.closeOrdinaryLeaderStorage(reference);}catch(error){failures.push(error);}
+      if(failures.length)throw new AggregateError(failures,'Ordinary desktop context retirement refused.');
+    };
+    const current=()=>{
+      this.assertUnlockedWallet(wallet);
+      const selected=currentHistoricalLeaderSupport('desktop');
+      if(closed||signal.aborted||this.storage!==storage||this.lockGeneration!==generation||this.captureSessionSignal(wallet)!==signal
+        ||ltcWalletOwners.get(wallet)!==this||!selected||selected.surface!=='native-desktop'||canonicalJson(selected)!==identity||!reference)throw new Error('Ordinary desktop context changed.');
+      const value=platform.readOrdinaryLeaderStorage(reference,storage);
+      if(value.appIdentifier!==selected.appIdentifier||value.appVersion!==selected.appVersion||value.windowLabel!==selected.windowLabel||!selected.bundleTypes.includes(value.bundleType))throw new Error('Ordinary desktop runtime differs from source support.');
+      return value;
+    };
+    try{
+      await platform.initializeOrdinaryLeaderPlatform();this.assertUnlockedWallet(wallet);
+      if(signal.aborted||generation!==this.lockGeneration||this.storage!==storage||this.captureSessionSignal(wallet)!==signal)throw new Error('Ordinary desktop context acquisition was revoked.');
+      reference=platform.captureOrdinaryLeaderStorage(storage,signal);
+      const unsubscribe=storage.subscribe(key=>{if(key===KEYSTORE_KEY)close();});
+      detach=()=>{const failures:unknown[]=[];try{unsubscribe();}catch(error){failures.push(error);}try{signal.removeEventListener('abort',close);}catch(error){failures.push(error);}if(failures.length)throw new AggregateError(failures,'Ordinary desktop context listener retirement refused.');};
+      signal.addEventListener('abort',close,{once:true});current();
+      state={owner:this,current,close};ordinaryDesktopContexts.set(wallet,state);current();
+    }catch(error){try{close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary desktop context retirement refused.');}throw error;}
+  }
+
+  /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
+  static assertOrdinaryDesktopContext(wallet:UnlockedWallet,policy:OrdinaryLeaderSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
+    const state=ordinaryDesktopContexts.get(wallet);
+    if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='native-desktop')throw new Error('Ordinary desktop context is unavailable.');
+    if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary desktop session uses a different storage adapter.');
+    try{
+      const value=state.current();
+      if(value.appIdentifier!==policy.appIdentifier||value.appVersion!==policy.appVersion||value.windowLabel!==policy.windowLabel||!policy.bundleTypes.includes(value.bundleType))throw new Error('Ordinary desktop runtime differs from admission.');
+      return value;
+    }catch(error){try{state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary desktop context retirement refused.');}throw error;}
+  }
+
+  /** Runtime/storage identity only. This does not admit signing, funding or package authenticity. */
+  async prepareOrdinaryFollowerDesktopContext(wallet:UnlockedWallet):Promise<void>{
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this)throw new Error('Ordinary follower desktop wallet custody refused.');
+    const pending=ordinaryFollowerDesktopAcquisitions.get(wallet);if(pending)return pending;
+    const work=this.captureOrdinaryFollowerDesktopContext(wallet);ordinaryFollowerDesktopAcquisitions.set(wallet,work);
+    try{await work;}finally{if(ordinaryFollowerDesktopAcquisitions.get(wallet)===work)ordinaryFollowerDesktopAcquisitions.delete(wallet);}
+  }
+  private async captureOrdinaryFollowerDesktopContext(wallet:UnlockedWallet):Promise<void>{
+    const support=currentHistoricalFollowerSupport('desktop');
+    if(!support||support.surface!=='desktop')throw new Error('Ordinary follower desktop source support is closed.');
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this||Object.getPrototypeOf(this.storage)!==ChromeLocalStorage.prototype)throw new Error('Ordinary follower desktop wallet custody refused.');
+    const existing=ordinaryFollowerDesktopContexts.get(wallet);
+    if(existing){try{existing.current();return;}catch(error){try{existing.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary follower desktop context retirement refused.');}throw error;}}
+    const storage=this.storage,signal=this.captureSessionSignal(wallet),generation=this.lockGeneration;
+    const identity=canonicalJson(support),platform=await import('@smirk/internal/native-ordinary-leader-platform');
+    let reference:object|undefined,detach:(()=>void)|undefined,state:OrdinaryDesktopContext|undefined,closed=false;
+    const close=()=>{
+      if(state&&ordinaryFollowerDesktopContexts.get(wallet)===state)ordinaryFollowerDesktopContexts.delete(wallet);
+      if(closed)return;closed=true;const failures:unknown[]=[];
+      try{detach?.();}catch(error){failures.push(error);}
+      try{if(reference)platform.closeOrdinaryLeaderStorage(reference);}catch(error){failures.push(error);}
+      if(failures.length)throw new AggregateError(failures,'Ordinary follower desktop context retirement refused.');
+    };
+    const current=()=>{
+      this.assertUnlockedWallet(wallet);
+      const selected=currentHistoricalFollowerSupport('desktop');
+      if(closed||signal.aborted||this.storage!==storage||this.lockGeneration!==generation||this.captureSessionSignal(wallet)!==signal
+        ||ltcWalletOwners.get(wallet)!==this||!selected||selected.surface!=='desktop'||canonicalJson(selected)!==identity||!reference)throw new Error('Ordinary follower desktop context changed.');
+      const value=platform.readOrdinaryLeaderStorage(reference,storage);
+      if(value.appIdentifier!==selected.appIdentifier||value.appVersion!==selected.appVersion||value.windowLabel!==selected.windowLabel||!selected.bundleTypes.includes(value.bundleType))throw new Error('Ordinary follower desktop runtime differs from source support.');
+      return value;
+    };
+    try{
+      await platform.initializeOrdinaryLeaderPlatform();this.assertUnlockedWallet(wallet);
+      if(signal.aborted||generation!==this.lockGeneration||this.storage!==storage||this.captureSessionSignal(wallet)!==signal)throw new Error('Ordinary follower desktop context acquisition was revoked.');
+      reference=platform.captureOrdinaryLeaderStorage(storage,signal);
+      const unsubscribe=storage.subscribe(key=>{if(key===KEYSTORE_KEY)close();});
+      detach=()=>{const failures:unknown[]=[];try{unsubscribe();}catch(error){failures.push(error);}try{signal.removeEventListener('abort',close);}catch(error){failures.push(error);}if(failures.length)throw new AggregateError(failures,'Ordinary follower desktop context listener retirement refused.');};
+      signal.addEventListener('abort',close,{once:true});current();
+      state={owner:this,current,close};ordinaryFollowerDesktopContexts.set(wallet,state);current();
+    }catch(error){try{close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary follower desktop context retirement refused.');}throw error;}
+  }
+
+  /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
+  static assertOrdinaryFollowerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryFollowerSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
+    const state=ordinaryFollowerDesktopContexts.get(wallet);
+    if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='desktop')throw new Error('Ordinary follower desktop context is unavailable.');
+    if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary follower desktop session uses a different storage adapter.');
+    try{
+      const value=state.current();
+      if(value.appIdentifier!==policy.appIdentifier||value.appVersion!==policy.appVersion||value.windowLabel!==policy.windowLabel||!policy.bundleTypes.includes(value.bundleType))throw new Error('Ordinary follower desktop runtime differs from admission.');
+      return value;
+    }catch(error){try{state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary follower desktop context retirement refused.');}throw error;}
+  }
+
+  async prepareOrdinaryReverseMakerDesktopContext(wallet:UnlockedWallet):Promise<void>{return this.prepareOrdinaryReverseDesktopContext(wallet,'maker');}
+  async prepareOrdinaryReverseRequesterDesktopContext(wallet:UnlockedWallet):Promise<void>{return this.prepareOrdinaryReverseDesktopContext(wallet,'requester');}
+  private async prepareOrdinaryReverseDesktopContext(wallet:UnlockedWallet,participant:ReverseDesktopParticipant):Promise<void>{
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this)throw new Error('Ordinary reverse desktop wallet custody refused.');
+    const acquisitions=reverseDesktopAcquisitions[participant],pending=acquisitions.get(wallet);if(pending)return pending;
+    const work=this.captureOrdinaryReverseDesktopContext(wallet,participant);acquisitions.set(wallet,work);
+    try{await work;}finally{if(acquisitions.get(wallet)===work)acquisitions.delete(wallet);}
+  }
+  private async captureOrdinaryReverseDesktopContext(wallet:UnlockedWallet,participant:ReverseDesktopParticipant):Promise<void>{
+    const contexts=reverseDesktopContexts[participant],support=reverseDesktopSupport(participant);
+    if(!support||support.surface!=='desktop')throw new Error('Ordinary reverse desktop source support is closed.');
+    this.assertUnlockedWallet(wallet);
+    if(ltcWalletOwners.get(wallet)!==this||Object.getPrototypeOf(this.storage)!==ChromeLocalStorage.prototype)throw new Error('Ordinary reverse desktop wallet custody refused.');
+    const existing=contexts.get(wallet);
+    if(existing){try{existing.current();return;}catch(error){try{existing.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary reverse desktop context retirement refused.');}throw error;}}
+    const storage=this.storage,signal=this.captureSessionSignal(wallet),generation=this.lockGeneration;
+    const identity=canonicalJson(support),platform=await import('@smirk/internal/native-ordinary-leader-platform');
+    let reference:object|undefined,detach:(()=>void)|undefined,state:OrdinaryDesktopContext|undefined,closed=false;
+    const close=()=>{
+      if(state&&contexts.get(wallet)===state)contexts.delete(wallet);
+      if(closed)return;closed=true;const failures:unknown[]=[];
+      try{detach?.();}catch(error){failures.push(error);}
+      try{if(reference)platform.closeOrdinaryLeaderStorage(reference);}catch(error){failures.push(error);}
+      if(failures.length)throw new AggregateError(failures,'Ordinary reverse desktop context retirement refused.');
+    };
+    const current=()=>{
+      this.assertUnlockedWallet(wallet);
+      const selected=reverseDesktopSupport(participant);
+      if(closed||signal.aborted||this.storage!==storage||this.lockGeneration!==generation||this.captureSessionSignal(wallet)!==signal
+        ||ltcWalletOwners.get(wallet)!==this||!selected||selected.surface!=='desktop'||canonicalJson(selected)!==identity||!reference)throw new Error('Ordinary reverse desktop context changed.');
+      const value=platform.readOrdinaryLeaderStorage(reference,storage);
+      if(value.appIdentifier!==selected.appIdentifier||value.appVersion!==selected.appVersion||value.windowLabel!==selected.windowLabel||!selected.bundleTypes.includes(value.bundleType))throw new Error('Ordinary reverse desktop runtime differs from source support.');
+      return value;
+    };
+    try{
+      await platform.initializeOrdinaryLeaderPlatform();this.assertUnlockedWallet(wallet);
+      if(signal.aborted||generation!==this.lockGeneration||this.storage!==storage||this.captureSessionSignal(wallet)!==signal)throw new Error('Ordinary reverse desktop context acquisition was revoked.');
+      reference=platform.captureOrdinaryLeaderStorage(storage,signal);
+      const unsubscribe=storage.subscribe(key=>{if(key===KEYSTORE_KEY)close();});
+      detach=()=>{const failures:unknown[]=[];try{unsubscribe();}catch(error){failures.push(error);}try{signal.removeEventListener('abort',close);}catch(error){failures.push(error);}if(failures.length)throw new AggregateError(failures,'Ordinary reverse desktop context listener retirement refused.');};
+      signal.addEventListener('abort',close,{once:true});current();
+      state={owner:this,current,close};contexts.set(wallet,state);current();
+    }catch(error){try{close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary reverse desktop context retirement refused.');}throw error;}
+  }
+
+  /** The Core consumer rechecks its own wallet-bound context; caller labels never create one. */
+  private static assertOrdinaryReverseDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,participant:ReverseDesktopParticipant,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{
+    const state=reverseDesktopContexts[participant].get(wallet);
+    if(!state||ltcWalletOwners.get(wallet)!==state.owner||policy.surface!=='desktop'||!policy.purpose.endsWith('-'+participant))throw new Error('Ordinary reverse desktop context is unavailable.');
+    if(storage!==undefined&&state.owner.storage!==storage)throw new Error('Ordinary reverse desktop session uses a different storage adapter.');
+    try{
+      const value=state.current();
+      if(value.appIdentifier!==policy.appIdentifier||value.appVersion!==policy.appVersion||value.windowLabel!==policy.windowLabel||!policy.bundleTypes.includes(value.bundleType))throw new Error('Ordinary reverse desktop runtime differs from admission.');
+      return value;
+    }catch(error){try{state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Ordinary reverse desktop context retirement refused.');}throw error;}
+  }
+
+  static assertOrdinaryReverseMakerDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'maker',storage);}
+  static assertOrdinaryReverseRequesterDesktopContext(wallet:UnlockedWallet,policy:OrdinaryReverseSupport,storage?:PlatformStorage):Readonly<DesktopRuntimeIdentity>{return WalletKeystore.assertOrdinaryReverseDesktopContext(wallet,policy,'requester',storage);}
+
   /** Resource leases belong to this exact live session and end on revocation. */
   captureSessionSignal(expectedWallet: UnlockedWallet): AbortSignal {
     this.assertUnlockedWallet(expectedWallet);
@@ -2333,7 +2524,7 @@ export class WalletKeystore {
   }
   static claimSyntheticLeaderHost(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):void {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||!state.installationUsed||state.host)throw new Error('Synthetic leader host refused.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||!state.installationUsed||state.host)throw new Error('Synthetic leader host refused.');
     state.host=host;
   }
   static observeSyntheticLeaderFunding(wallet:UnlockedWallet,label:'signer-entered'|'intent-readback'|'post-entered'|'outcome-readback'):void {
@@ -2350,12 +2541,12 @@ export class WalletKeystore {
   }
   static assertSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||!state.fundingUsed)throw new Error('Synthetic leader funding is not claimed.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||state.host!==host||!state.fundingUsed)throw new Error('Synthetic leader funding is not claimed.');
     return state.configuration;
   }
   static consumeSyntheticLeaderFunding(reference:SyntheticLeaderCreation,wallet:UnlockedWallet,host:object):Readonly<NativeLeaderFundingQualification> {
     const state=syntheticLeaderCreations.get(reference);
-    if(!state||syntheticLeaderCurrent(state)!==wallet||state.host!==host||state.fundingUsed)throw new Error('Synthetic leader funding refused.');
+    if(!state||state.configuration.purpose==='synthetic-native-maker-io'||syntheticLeaderCurrent(state)!==wallet||state.host!==host||state.fundingUsed)throw new Error('Synthetic leader funding refused.');
     state.fundingUsed=true;return state.configuration;
   }
 

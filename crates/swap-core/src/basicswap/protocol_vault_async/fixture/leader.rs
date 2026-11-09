@@ -578,7 +578,7 @@ fn complete(advance: bool) -> ([u8; 32], String) {
         };
         hex::encode(&v.state.as_ref().unwrap().proof)
     };
-    let packet=serde_json::json!({"proof":proof,"leader":hex::encode(accept.pkal),"follower":hex::encode(&h.public.kaf),"lock":hex::encode(&graph.lock),"refund":hex::encode(&graph.refund),"refund_spend":hex::encode(&graph.refund_spend),"lock_script":hex::encode(&graph.lock_script),"refund_script":hex::encode(&graph.refund_script),"signature":hex::encode(&accept.leader_refund_signature),"amount":h.public.maker.terms().amount_from,"fee_rate":h.public.maker.fee_from,"delay":(1u32<<22)|15,"leader_destination":hex::encode([31;20]),"sighash":hex::encode(graph.sighash)}).to_string();
+    let packet=serde_json::json!({"proof":proof,"leader":hex::encode(accept.pkal),"follower":hex::encode(&h.public.kaf),"lock":hex::encode(&graph.lock),"refund":hex::encode(&graph.refund),"refund_spend":hex::encode(&graph.refund_spend),"lock_script":hex::encode(&graph.lock_script),"refund_script":hex::encode(&graph.refund_script),"signature":hex::encode(&accept.leader_refund_signature),"amount":h.public.maker.script_amount(),"fee_rate":h.public.maker.script_fee(),"delay":(1u32<<22)|15,"leader_destination":hex::encode([31;20]),"sighash":hex::encode(graph.sighash)}).to_string();
     assert!(run(
         &h.backend,
         h.vault.begin(Request::MaterializeLeader).unwrap()

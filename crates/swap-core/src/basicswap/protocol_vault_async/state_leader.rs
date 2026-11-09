@@ -275,7 +275,7 @@ pub(super) fn create(v: &mut V3Engine, now: u64, rng: &mut impl CryptoRngCore) -
         c.destination,
     )?;
     v.state = Some(State {
-        version: 3,
+        version: if v.admission.public.maker.reverse() {7} else {3},
         session: v.admission.session.digest(),
         context: c.clone(),
         revision: 0,
@@ -302,12 +302,16 @@ pub(super) fn create(v: &mut V3Engine, now: u64, rng: &mut impl CryptoRngCore) -
 }
 pub(super) fn namespace(session: &ImmutableSession) -> Namespace {
     let mut h = Sha256::new();
-    h.update(b"Smirk/protocol-vault/async-namespace/v3\0");
+    h.update(if session.direction==super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/reverse-requester-leader/protocol-namespace/v1\0".as_slice()
+    } else {b"Smirk/protocol-vault/async-namespace/v3\0".as_slice()});
     h.update(session.digest());
     Namespace(h.finalize().into())
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut b = b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v3\0".to_vec();
+    let mut b = if session.direction == super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/BasicSwap/v7/mainnet/reverse-requester-leader/checkpoint/v1\0".to_vec()
+    } else { b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v3\0".to_vec() };
     b.extend_from_slice(&session.digest());
     b
 }
@@ -347,7 +351,8 @@ pub(super) fn validate_observed(
     session: &ImmutableSession,
     c: &LeaderPublicContext,
 ) -> Result<()> {
-    if s.version != 3
+    if s.version != if session.direction==super::super::negotiation::Direction::WowForLtc {7} else {3}
+        || c.maker.reverse() != (session.direction == super::super::negotiation::Direction::WowForLtc)
         || s.session != session.digest()
         || &s.context != c
         || s.revision == 0

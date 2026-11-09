@@ -16,6 +16,8 @@
 # reaches a command line. A temporary keychain is created for this step and
 # removed on every exit.
 set -euo pipefail
+set +x
+build_umask=$(umask)
 umask 077
 
 fail() { echo "sign-macos-dmg: $1" >&2; exit 1; }
@@ -30,49 +32,16 @@ for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY 
 done
 [ -f "$APPLE_API_KEY_PATH" ] || fail 'the notarization API key file is missing'
 
-work="$(mktemp -d "$RUNNER_TEMP/smirk-dmg-sign.XXXXXX")"
-keychain="$work/signing.keychain-db"
-original_keychains=()
-while IFS= read -r line; do
-  line="${line#"${line%%[![:space:]]*}"}"; line="${line%\"}"; line="${line#\"}"
-  [ -n "$line" ] && original_keychains+=("$line")
-done < <(security list-keychains -d user)
-
-cleanup() {
-  if [ "${#original_keychains[@]}" -gt 0 ]; then
-    security list-keychains -d user -s "${original_keychains[@]}" >/dev/null 2>&1 || true
-  fi
-  security delete-keychain "$keychain" >/dev/null 2>&1 || true
-  rm -rf "$work"
-}
-trap cleanup EXIT HUP INT TERM
-
-# Re-wrap the identity under a one-use random password so the real certificate
-# password is read from the environment only (openssl env:), never from argv.
-# System LibreSSL with SHA-1/3DES keeps the re-wrapped file importable by
-# `security`, which rejects some newer PKCS#12 encodings.
-transfer="$(/usr/bin/openssl rand -hex 24)"
-keychain_password="$(/usr/bin/openssl rand -hex 24)"
-printf '%s' "$APPLE_CERTIFICATE" | /usr/bin/openssl base64 -d -A > "$work/identity.p12"
-/usr/bin/openssl pkcs12 -in "$work/identity.p12" -passin env:APPLE_CERTIFICATE_PASSWORD \
-  -nodes -out "$work/identity.pem" 2>/dev/null \
-  || fail 'the Developer ID identity does not open with its password'
-TRANSFER_PASSWORD="$transfer" /usr/bin/openssl pkcs12 -export -in "$work/identity.pem" -out "$work/transfer.p12" \
-  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -passout env:TRANSFER_PASSWORD 2>/dev/null \
-  || fail 'could not re-wrap the Developer ID identity for import'
-rm -f "$work/identity.p12" "$work/identity.pem"
-
-security create-keychain -p "$keychain_password" "$keychain"
-security set-keychain-settings -lut 1800 "$keychain"
-security unlock-keychain -p "$keychain_password" "$keychain"
-security import "$work/transfer.p12" -k "$keychain" -P "$transfer" -T /usr/bin/codesign >/dev/null \
-  || fail 'could not import the Developer ID identity into the temporary keychain'
-rm -f "$work/transfer.p12"
-security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null \
-  || fail 'could not authorize codesign for the temporary keychain'
-security list-keychains -d user -s "$keychain" ${original_keychains[@]+"${original_keychains[@]}"}
-security find-identity -v -p codesigning "$keychain" | grep -qF "\"$APPLE_SIGNING_IDENTITY\"" \
-  || fail 'the expected Developer ID Application identity is not in the imported certificate'
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$script_dir/macos-signing-common.sh"
+trap smirk_macos_signing_cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+smirk_macos_signing_prepare
+smirk_macos_notary_prepare
+unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+umask "$build_umask"
 
 # Build the image from the notarized app (pure CLI; Tauri's bundle_dmg.sh needs
 # a WindowServer the daemon runner does not have).
@@ -92,9 +61,8 @@ details="$(codesign --display --verbose=4 "$DMG" 2>&1)" || fail 'codesign could 
   || fail 'the disk image signer does not match the expected Apple team'
 
 result="$work/notarytool.json"
-xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
-  --issuer "$APPLE_API_ISSUER" --wait --timeout 45m --output-format json > "$result" \
-  || fail 'notarytool submission failed; see its diagnostic above'
+smirk_macos_notary_submit "$DMG" "$result" \
+  || fail 'private-profile notarization submission failed'
 status="$(/usr/bin/plutil -extract status raw -o - "$result" 2>/dev/null || true)"
 submission="$(/usr/bin/plutil -extract id raw -o - "$result" 2>/dev/null || true)"
 [ "$status" = Accepted ] || fail "notarization returned status '${status:-unknown}' for submission ${submission:-unknown}"

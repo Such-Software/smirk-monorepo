@@ -260,9 +260,15 @@ export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBun
   // Core binds opaque child bytes to the retained original V6 readback. Later historical opening validates
   // capsule/effects; it does not independently authenticate the unused released child.
 }
+export type NativeSettlementDirection = 'ltc-for-wow' | 'wow-for-ltc';
+/** A public header projection, never a funding admission. Seal/open callers authenticate the bundle first. */
+export function nativeSettlementBackupDirection(bundle:NativeSettlementBackupBundle):NativeSettlementDirection {
+  const descriptor=validateSettlementDescriptor(bundle.selected.descriptorJson),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  return recovery.schema===2?'wow-for-ltc':'ltc-for-wow';
+}
 export interface NativeSettlementBackupHeader {
   readonly schema: 1; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_SETTLEMENT_BACKUP_PURPOSE;
-  readonly network: 'mainnet'; readonly direction: 'ltc-for-wow'; readonly role: 'leader'; readonly fingerprint: string;
+  readonly network: 'mainnet'; readonly direction: NativeSettlementDirection; readonly role: 'leader'; readonly fingerprint: string;
   readonly encryptedKeystoreJson: string; readonly encryptedKeystoreDigest32: string; readonly ciphertextBytes: number;
 }
 export function backupEncryptedKeystore(input: unknown): string {
@@ -273,12 +279,13 @@ export function backupEncryptedKeystore(input: unknown): string {
   integer(value.iterations, 1, 0xffff_ffff); integer(value.createdAt); digest(value.fingerprint);
   return canonicalJson(value);
 }
-export function backupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number): NativeSettlementBackupHeader {
+export function backupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number, direction:NativeSettlementDirection='ltc-for-wow'): NativeSettlementBackupHeader {
+  if(direction!=='ltc-for-wow'&&direction!=='wow-for-ltc')return backupFail('direction');
   let parsed: unknown;
   try { parsed = JSON.parse(text(encryptedKeystoreJson, 8192)); } catch { return backupFail('encrypted_keystore'); }
   if (backupEncryptedKeystore(parsed) !== encryptedKeystoreJson || (parsed as { fingerprint: unknown }).fingerprint !== fingerprint)
     return backupFail('encrypted_keystore');
-  return Object.freeze({ schema: 1, kdfVersion: 1, purpose: NATIVE_SETTLEMENT_BACKUP_PURPOSE, network: 'mainnet', direction: 'ltc-for-wow', role: 'leader',
+  return Object.freeze({ schema: 1, kdfVersion: 1, purpose: NATIVE_SETTLEMENT_BACKUP_PURPOSE, network: 'mainnet', direction, role: 'leader',
     fingerprint: digest(fingerprint), encryptedKeystoreJson, encryptedKeystoreDigest32: hash(encoder.encode(encryptedKeystoreJson)),
     ciphertextBytes: integer(ciphertextBytes, 40, MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) });
 }
@@ -302,7 +309,8 @@ export function decodeNativeBackup(input: unknown): Readonly<{ header: NativeSet
   try { headerText = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, start + length)); raw = JSON.parse(headerText); }
   catch { return backupFail('encoding'); }
   const value = object(raw, ['schema', 'kdfVersion', 'purpose', 'network', 'direction', 'role', 'fingerprint', 'encryptedKeystoreJson', 'encryptedKeystoreDigest32', 'ciphertextBytes']);
-  const header = backupHeader(digest(value.fingerprint), text(value.encryptedKeystoreJson, 8192), integer(value.ciphertextBytes, 40));
+  if(value.direction!=='ltc-for-wow'&&value.direction!=='wow-for-ltc')return backupFail('direction');
+  const header = backupHeader(digest(value.fingerprint), text(value.encryptedKeystoreJson, 8192), integer(value.ciphertextBytes, 40),value.direction);
   if (headerText !== canonicalJson(header) || header.ciphertextBytes !== bytes.length - start - length) return backupFail('header');
   return Object.freeze({ header, ciphertext: bytes.slice(start + length) });
 }

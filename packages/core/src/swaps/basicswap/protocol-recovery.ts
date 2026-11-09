@@ -59,9 +59,10 @@ export interface NativeRecoverySession {
   readonly walletScope32: string; readonly scope32: string; readonly offerId28: string;
   readonly leaderMessaging33: string; readonly followerMessaging33: string;
   readonly leaderRoute32: string; readonly followerRoute32: string; readonly deadline: string;
+  readonly reverseOrigin?: 'reverse-requester-leader-v1';
 }
 export interface NativeRecoveryDescriptor {
-  readonly schema: 1; readonly ownerDescriptorJson: string; readonly session: NativeRecoverySession;
+  readonly schema: 1 | 2; readonly ownerDescriptorJson: string; readonly session: NativeRecoverySession;
   readonly publicContextJson: string; readonly session32: string; readonly protocolNamespace32: string;
   readonly graphDigest32: string; readonly templateCommitment32: string; readonly peerViewCommitment32: string;
   readonly createdCheckpointDigest32: string; readonly createdCheckpointRevision: string;
@@ -78,14 +79,16 @@ function json(value: unknown, maximum: number): { text: string; parsed: unknown 
 }
 export function validateRecoveryDescriptor(text: unknown): NativeRecoveryDescriptor {
   const encoded = json(text, MAX_RECOVERY_DESCRIPTOR), v = recoveryObject(encoded.parsed, descriptorKeys);
-  if (v.schema !== 1) return recoveryFail('schema');
-  const session = recoveryObject(v.session, sessionKeys);
+  if (v.schema !== 1 && v.schema !== 2) return recoveryFail('schema');
+  const reverse=v.schema===2;
+  const session = recoveryObject(v.session, reverse?[...sessionKeys,'reverseOrigin']:sessionKeys);
+  if(reverse&&session.reverseOrigin!=='reverse-requester-leader-v1')return recoveryFail('identity');
   for (const key of ['walletScope32', 'scope32', 'leaderRoute32', 'followerRoute32']) recoveryHash(session[key]);
   hex(session.offerId28, 28); hex(session.leaderMessaging33, 33); hex(session.followerMessaging33, 33); recoveryU64(session.deadline);
   const owner = recoveryObject(json(v.ownerDescriptorJson, 1024).parsed, ['schema', 'kdfVersion', 'codec', 'network', 'role', 'direction',
     'walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']);
-  if (owner.schema !== 1 || owner.kdfVersion !== 1 || owner.codec !== 'owned-offer-v2' || owner.network !== 'mainnet'
-    || owner.role !== 'leader' || owner.direction !== 'ltc-for-wow' || owner.walletScope32 !== session.walletScope32) return recoveryFail('identity');
+  if (owner.schema !== 1 || owner.kdfVersion !== 1 || owner.codec !== (reverse?'owned-reverse-request-v1':'owned-offer-v2') || owner.network !== 'mainnet'
+    || owner.role !== 'leader' || owner.direction !== (reverse?'wow-for-ltc':'ltc-for-wow') || owner.walletScope32 !== session.walletScope32) return recoveryFail('identity');
   for (const key of ['walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']) recoveryHash(owner[key]);
   const context = json(v.publicContextJson, MAX_RECOVERY_DESCRIPTOR).parsed;
   if (!context || typeof context !== 'object' || Array.isArray(context)) return recoveryFail('schema');
@@ -94,13 +97,13 @@ export function validateRecoveryDescriptor(text: unknown): NativeRecoveryDescrip
   recoveryU64(v.createdCheckpointRevision); recoveryU64(v.sourceV3Revision);
   const reservation = recoveryObject(v.reservation, ['operationId', 'planDigest', 'authorityHistory']);
   for (const key of ['operationId', 'planDigest', 'authorityHistory']) recoveryHash(reservation[key]);
-  const expected = recoveryDigest(concatBytes(encoder.encode('Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(v.session32 as string)));
+  const expected = recoveryDigest(concatBytes(encoder.encode(reverse?'Smirk/reverse-requester-leader/protocol-namespace/v1\0':'Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(v.session32 as string)));
   if (v.protocolNamespace32 !== expected) return recoveryFail('identity');
   return Object.freeze({ ...v, session: Object.freeze({ ...session }), reservation: Object.freeze({ ...reservation }) }) as unknown as NativeRecoveryDescriptor;
 }
 export function nativeRecoveryLocatorId(text: string): string {
   const d = validateRecoveryDescriptor(text), owner = JSON.parse(d.ownerDescriptorJson) as { storeNamespace32: string };
-  return recoveryDigest(concatBytes(encoder.encode('Smirk/native-recovery-locator/id/v1\0'), hexToBytes(d.session.walletScope32),
+  return recoveryDigest(concatBytes(encoder.encode(d.schema===2?'Smirk/reverse-requester-leader/recovery-locator/v1\0':'Smirk/native-recovery-locator/id/v1\0'), hexToBytes(d.session.walletScope32),
     hexToBytes(owner.storeNamespace32), hexToBytes(d.protocolNamespace32), hexToBytes(d.session32), hexToBytes(d.reservation.operationId)));
 }
 export interface NativePreparedAcknowledgement {

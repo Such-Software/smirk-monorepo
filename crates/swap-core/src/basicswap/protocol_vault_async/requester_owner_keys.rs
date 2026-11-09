@@ -322,7 +322,6 @@ pub(super) fn recovery_from_protocol(original:&[u8;32],wallet:[u8;32],session:[u
     let mut info=b"Smirk/native-follower-recovery-protector/v1\0".to_vec();info.extend(session);hkdf(original,&wallet,&info)
 }
 
-#[cfg(feature="basicswap-owned-follower-recovery")]
 impl RequesterBinding {
     pub(super) fn backend(&self)->Result<[u8;32]>{hex32(&self.descriptor.backend_identity32)}
 }

@@ -1140,6 +1140,18 @@ export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventor
   if (!value) return fail('backup_inventory_required');
   value.current(); assertNativeBackupReservation(value.state, descriptor); value.current();
 }
+/** Public state of one authenticated association. No wire, signer, retry or release permit. */
+export function leaderSettlementFundingPhase(inventory:LtcBackupInventory,descriptor:SettlementDescriptor):Readonly<{state:'ReservedUnsigned'|'ExactBroadcastIntent'|'Unknown'|'Submitted';capsuleDigest32:string|null}> {
+  const owned=backupInventories.get(inventory);if(!owned)return fail('backup_inventory_required');owned.current();
+  authenticateNativeBackupAssociation(owned.state,descriptor);
+  const matches=owned.state.operations.filter(row=>row.id===descriptor.reservationOperation32);
+  if(matches.length!==1)return fail('historical_funding_required');const row=matches[0]!;
+  if(row.state==='ReservedUnsigned'){assertNativeBackupUnsignedOperation(row);owned.current();return Object.freeze({state:'ReservedUnsigned',capsuleDigest32:null});}
+  if(!['ExactBroadcastIntent','Unknown','Submitted'].includes(row.state)||!row.attempted||!row.wire||!row.wireDigest||!row.funding
+    ||row.txid!==descriptor.unsignedLockTxid||row.funding.unsignedLockTxid!==row.txid||row.funding.authorityHistory32!==descriptor.authorityHistory32
+    ||row.authority.url!==api.getBaseUrl()||row.authority.dialect!==api.getWalletApiStyle())return fail('historical_funding_required');
+  owned.current();return Object.freeze({state:row.state as 'ExactBroadcastIntent'|'Unknown'|'Submitted',capsuleDigest32:row.funding.capsuleDigest32});
+}
 /** Authenticated retained funding facts only. This is not a signer, retry, or hold-release capability. */
 export function historicalSettlementFunding(inventory:LtcBackupInventory,descriptor:SettlementDescriptor) {
   const owned=backupInventories.get(inventory);if(!owned)return fail('backup_inventory_required');owned.current();

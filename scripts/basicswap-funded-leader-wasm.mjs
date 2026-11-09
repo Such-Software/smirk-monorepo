@@ -8,6 +8,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const ROOT=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const FEATURES=['basicswap-funded-leader','browser-funded-leader','browser-funded-leader-fixtures'];
+const REVERSE_FEATURES=['basicswap-owned-reverse','browser-owned-reverse'];
 const FOLLOWER_FEATURES=['basicswap-owned-follower','basicswap-owned-follower-fixtures','browser-owned-follower','browser-owned-follower-fixtures','basicswap-owned-follower-recovery','browser-owned-follower-recovery'];
 const FUNDED_PRIOR=['basicswap-funded-leader','browser-funded-leader','browser-funded-leader-fixtures'];
 const FOLLOWER=['__wbg_platformownedfollower_free','platformownedfollower_new','platformownedfollower_inspectOffer',
@@ -15,14 +16,29 @@ const FOLLOWER=['__wbg_platformownedfollower_free','platformownedfollower_new','
   'platformownedfollower_acceptAckOnce','platformownedfollower_materializeBid','platformownedfollower_inspectLeaderMessage',
   'platformownedfollower_inspectAcceptCandidate','platformownedfollower_prepareRefundOnce','platformownedfollower_close',
   'platformownedfollower_createInitialActive','platformownedfollower_retainLockSpend','platformownedfollower_ltcLockEvidenceRequest','platformownedfollower_retainLtcLockEvidenceOnce'];
-const RECOVERY=['platformownedfollower_recoveryPreparation','platformownedfollower_recoveryLtcRequest','platformownedfollower_recoveryWatchRequest','platformownedfollower_issueRecovery',
+const RECOVERY=['__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor',
+  'platformownedfollower_recoveryPreparation','platformownedfollower_recoveryLtcRequest','platformownedfollower_recoveryWatchRequest','platformownedfollower_issueRecovery',
   '__wbg_platformfollowerrecoveryissued_free','platformfollowerrecoveryissued_locator','platformfollowerrecoveryissued_create',
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
-  'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeDeposit',
+  'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close'];
+const REVERSE=[
+  '__wbg_platformreversemaker_free','platformreversemaker_fromOwner','platformreversemaker_observe',
+  'platformreversemaker_transportBinding','platformreversemaker_prepareOfferOnce','platformreversemaker_inspectConnect',
+  'platformreversemaker_answerConnectOnce','platformreversemaker_inspectIntent','platformreversemaker_acceptIntentOnce',
+  'platformreversemaker_close','__wbg_platformreverserequester_free','platformreverserequester_fromOwner',
+  'platformreverserequester_observe','platformreverserequester_transportBinding','platformreverserequester_inspectOffer',
+  'platformreverserequester_prepareConnectOnce','platformreverserequester_inspectAck','platformreverserequester_acceptAckOnce',
+  'platformreverserequester_prepareIntentOnce','platformreverserequester_inspectReverseAcceptFrame','platformreverserequester_acceptReverseOnce',
+  'platformreverserequester_close','__wbg_platformreverseleader_free','platformreverseleader_preview',
+  'platformreverseleader_completeInitialLeader','platformreverseleader_materializeLeader','platformreverseleader_inspectLeaderRecovery',
+  'platformreverseleader_prepareLeaderRecovery','platformreverseleader_previewFundedLeader','platformreverseleader_prepareFundedLeader',
+  'platformreverseleader_recoveryCatalogSupported','platformreverseleader_close','__wbg_platformreversefollowerfundingorigin_free',
+  'platformreversefollowerfundingorigin_consumeWithActor','__wbg_platformreverseleaderfundingorigin_free','platformreverseleaderfundingorigin_consumeWithActor',
+];
 const PRIOR=[null,'browser-interop','browser-protocol-owner','browser-protocol-owner-fixtures',
   'browser-owned-messaging','browser-owned-messaging-fixtures','browser-owned-leader-preparation',
   'browser-owned-leader-preparation-fixtures','browser-owned-leader-continuation',
@@ -53,6 +69,7 @@ export function validateFollowerFeatures(metadata){
   requireThat(item,'Current-worktree swap-core manifest is absent');
   const node=metadata.resolve.nodes.find(v=>v.id===item.id);
   requireThat(node&&Array.isArray(node.features)&&node.features.every(v=>typeof v==='string'),'Resolved swap-core features are absent');
+  requireThat(!REVERSE_FEATURES.some(v=>node.features.includes(v)),'Prior/default selector enables reverse authority');
   requireThat(!FOLLOWER_FEATURES.some(v=>node.features.includes(v)),'Prior/default selector enables follower authority');
   return node.features;
 }
@@ -61,20 +78,22 @@ export function validateFeatures(metadata){
   requireThat(!FEATURES.some(v=>features.includes(v)),'Prior/default selector enables funded authority');
 }
 export function validateExports(mode,names){
-  requireThat(['prior-product','product','fixture','f1-product','f1-fixture','recovery-product','recovery-fixture'].includes(mode),'Unknown artifact mode');
+  requireThat(['prior-product','product','fixture','f1-product','f1-fixture','recovery-product','recovery-fixture','reverse-product','reverse-fixture'].includes(mode),'Unknown artifact mode');
   requireThat(Array.isArray(names)&&names.every(v=>typeof v==='string'),'WASM export metadata is malformed');
   const has=name=>names.includes(name);
   for(const name of FUNDED)requireThat(has(name)===(mode!=='prior-product'),'Funded API differs from the selected boundary');
-  const recovery=mode==='recovery-product'||mode==='recovery-fixture';
-  const fixture=mode==='fixture'||mode==='f1-fixture'||mode==='recovery-fixture',follower=mode==='f1-product'||mode==='f1-fixture'||recovery;
+  const reverse=mode==='reverse-product'||mode==='reverse-fixture';
+  const recovery=mode==='recovery-product'||mode==='recovery-fixture'||reverse;
+  const fixture=mode==='fixture'||mode==='f1-fixture'||mode==='recovery-fixture'||mode==='reverse-fixture',follower=mode==='f1-product'||mode==='f1-fixture'||recovery;
   for(const name of FIXTURE)requireThat(has(name)===fixture,'Fixture API differs from the selected boundary');
   for(const name of FOLLOWER)requireThat(has(name)===follower,'Follower API differs from the selected boundary');
   for(const name of RECOVERY)requireThat(has(name)===recovery,'Recovery API differs from the selected boundary');
-  const allowed=new Set(mode==='prior-product'?[]:[...FUNDED,...(fixture?FIXTURE:[]),...(follower?FOLLOWER:[]),...(recovery?RECOVERY:[])]);
-  const governed=name=>/^(?:__wbg_)?platform(?:ownedfollower|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
+  for(const name of REVERSE)requireThat(has(name)===reverse,'Reverse API differs from the selected boundary');
+  const allowed=new Set(mode==='prior-product'?[]:[...FUNDED,...(fixture?FIXTURE:[]),...(follower?FOLLOWER:[]),...(recovery?RECOVERY:[]),...(reverse?REVERSE:[])]);
+  const governed=name=>/^(?:__wbg_)?platformreverse/i.test(name)||/^(?:__wbg_)?platform(?:ownedfollower|followerfundingorigin|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
   requireThat(!names.some(name=>governed(name)&&!allowed.has(name)),'Artifact exposes an unadmitted funded entry');
   // Legacy public fixture constructors must also stay out of a funded product build.
-  if(mode==='product'||mode==='f1-product'||mode==='recovery-product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')||v.startsWith('owned_follower_')),'Product exposes a legacy fixture constructor');
+  if(mode==='product'||mode==='f1-product'||mode==='recovery-product'||mode==='reverse-product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')||v.startsWith('owned_follower_')),'Product exposes a legacy fixture constructor');
 }
 export async function inspectArtifact(mode,file){
   const info=await lstat(file);
@@ -162,15 +181,15 @@ function closures(){
 export async function main(args){
   const options=new Map();
   for(let at=0;at<args.length;at++){
-    const name=args[at];requireThat(['--check-features','--codec-vector','--prior-product','--product','--fixture','--f1-product','--f1-fixture','--recovery-product','--recovery-fixture','--output'].includes(name)&&!options.has(name),'Unknown or repeated guard option');
+    const name=args[at];requireThat(['--check-features','--codec-vector','--prior-product','--product','--fixture','--f1-product','--f1-fixture','--recovery-product','--recovery-fixture','--reverse-product','--reverse-fixture','--output'].includes(name)&&!options.has(name),'Unknown or repeated guard option');
     if(name==='--check-features'||name==='--codec-vector')options.set(name,true);
     else{requireThat(at+1<args.length&&!args[at+1].startsWith('--'),'Guard option is missing a path');options.set(name,args[++at]);}
   }
-  requireThat(options.has('--check-features')||options.has('--codec-vector')||['--prior-product','--product','--fixture','--f1-product','--f1-fixture','--recovery-product','--recovery-fixture'].some(v=>options.has(v)),'Select a feature or compiled artifact check');
+  requireThat(options.has('--check-features')||options.has('--codec-vector')||['--prior-product','--product','--fixture','--f1-product','--f1-fixture','--recovery-product','--recovery-fixture','--reverse-product','--reverse-fixture'].some(v=>options.has(v)),'Select a feature or compiled artifact check');
   const result={schema:1,kind:'fundless_funded_leader_boundaries',closures:[],artifacts:[],walletExecution:false,network:false};
   if(options.has('--check-features'))result.closures=closures();
   if(options.has('--codec-vector'))result.codecVector=await codecVector();
-  for(const mode of ['prior-product','product','fixture','f1-product','f1-fixture','recovery-product','recovery-fixture'])if(options.has('--'+mode))result.artifacts.push(await inspectArtifact(mode,options.get('--'+mode)));
+  for(const mode of ['prior-product','product','fixture','f1-product','f1-fixture','recovery-product','recovery-fixture','reverse-product','reverse-fixture'])if(options.has('--'+mode))result.artifacts.push(await inspectArtifact(mode,options.get('--'+mode)));
   if(options.has('--output'))await writeFile(options.get('--output'),JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
   return result;
 }

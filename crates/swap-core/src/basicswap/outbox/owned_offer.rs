@@ -23,6 +23,10 @@ pub(in crate::basicswap) struct AuthenticatedRecoveryMessage {
 }
 #[cfg(feature = "basicswap-native-leader-recovery")]
 impl AuthenticatedRecoveryMessage {
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(super) fn from_reverse(received:crate::basicswap::envelope::Authenticated<crate::basicswap::refund_messages::RefundMessage>,checked_at:u64)->Self {
+        Self {metadata:received.metadata,message:received.payload,checked_at}
+    }
     pub(in crate::basicswap) fn into_parts(
         self,
     ) -> (
@@ -89,6 +93,54 @@ fn direct_nostr_leader_payload(plaintext: &[u8], bid: [u8; 28]) -> Result<[u8; 3
     }
     Ok(digest(plaintext))
 }
+// The untagged forward variant preserves the exact existing approval encoding.
+// Reverse has a mandatory distinct codec and a separate checkpoint AAD.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+enum OwnedApproval {
+    Forward(MakerApproval),
+    #[cfg(feature = "basicswap-owned-reverse")]
+    Reverse(crate::basicswap::protocol_vault_async::reverse_admission::ReverseMakerApproval),
+}
+impl OwnedApproval {
+    fn validate(&self) -> Result<()> { match self {
+        Self::Forward(a) => a.validate(),
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(a) => a.validate(),
+    }}
+    fn commitment(&self) -> [u8;32] { match self {
+        Self::Forward(a) => a.commitment(),
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(a) => a.commitment(),
+    }}
+    fn terms(&self) -> crate::basicswap::Offer { match self {
+        Self::Forward(a) => a.terms(),
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(a) => a.terms(),
+    }}
+    fn deadline(&self) -> u64 { match self {
+        Self::Forward(a) => a.deadline,
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(a) => a.deadline(),
+    }}
+    fn fees(&self) -> (u64,u64) { match self {
+        Self::Forward(a) => (a.fee_from,a.fee_to),
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(a) => a.fees(),
+    }}
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="basicswap-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    fn forward(&self)->Result<&MakerApproval> { match self {
+        Self::Forward(a)=>Ok(a),
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(_)=>Err(Error("forward maker approval required")),
+    }}
+    fn reverse(&self) -> bool { match self {
+        Self::Forward(_) => false,
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Self::Reverse(_) => true,
+    }}
+}
 const HEADER: &[u8] = b"smirk-basicswap-outbox-own-offer-v2";
 #[derive(Clone, Copy)]
 pub(in crate::basicswap) struct OwnerObservation {
@@ -104,12 +156,12 @@ pub(in crate::basicswap) trait OwnerContext {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
-    id: [u8; 28],
-    event_id: [u8; 32],
-    event: Vec<u8>,
-    sent: u64,
-    expires: u64,
-    deadline: u64,
+    pub(super) id: [u8; 28],
+    pub(super) event_id: [u8; 32],
+    pub(super) event: Vec<u8>,
+    pub(super) sent: u64,
+    pub(super) expires: u64,
+    pub(super) deadline: u64,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,7 +189,7 @@ pub(super) struct OwnedState {
     scope: [u8; 32],
     generation: u64,
     clock: u64,
-    approval: MakerApproval,
+    approval: OwnedApproval,
     offer: Option<OfferRecord>,
     ack: Option<AckRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,7 +208,7 @@ pub(super) enum OwnerFormat {
 // Constructors remain in this owner module. Projection fields contain public facts only.
 pub(in crate::basicswap) struct CheckedOwnOffer {
     view: OfferView,
-    approval: MakerApproval,
+    approval: OwnedApproval,
     checked_at: u64,
     bytes: Vec<u8>,
 }
@@ -168,6 +220,7 @@ pub(in crate::basicswap) struct OfferView {
     pub sender: [u8; 33],
     pub route: [u8; 32],
     pub discovery: [u8; 33],
+    pub expires: u64,
     pub deadline: u64,
 }
 pub(in crate::basicswap) struct CommittedResponderConnection {
@@ -188,6 +241,7 @@ pub(in crate::basicswap) struct AckView {
     pub maker_route: [u8; 32],
     pub requested_key: [u8; 32],
     pub sent: u64,
+    pub expires: u64,
     pub deadline: u64,
     pub checked_at: u64,
 }
@@ -195,8 +249,21 @@ impl CheckedOwnOffer {
     pub(in crate::basicswap) fn view(&self) -> &OfferView {
         &self.view
     }
-    pub(in crate::basicswap) fn approval(&self) -> &MakerApproval {
-        &self.approval
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="basicswap-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    pub(in crate::basicswap) fn approval(&self) -> Result<&MakerApproval> {
+        match &self.approval {
+            OwnedApproval::Forward(a) => Ok(a),
+            #[cfg(feature = "basicswap-owned-reverse")]
+            OwnedApproval::Reverse(_) => Err(Error("forward maker approval required")),
+        }
+    }
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(in crate::basicswap) fn reverse_approval(&self) -> Result<&crate::basicswap::protocol_vault_async::reverse_admission::ReverseMakerApproval> {
+        match &self.approval {
+            OwnedApproval::Reverse(a) => Ok(a),
+            _ => Err(Error("reverse maker approval required")),
+        }
     }
     pub(in crate::basicswap) fn checked_at(&self) -> u64 {
         self.checked_at
@@ -220,11 +287,14 @@ pub(in crate::basicswap) struct OwnedObservation {
     pub scope: [u8; 32],
 }
 fn aad(scope: &[u8; 32]) -> Vec<u8> {
-    let mut b = HEADER.to_vec();
+    aad_kind(scope, false)
+}
+fn aad_kind(scope: &[u8;32], reverse: bool) -> Vec<u8> {
+    let mut b = if reverse { b"smirk-basicswap-outbox-reverse-offer-v1".to_vec() } else { HEADER.to_vec() };
     b.extend_from_slice(scope);
     b
 }
-pub(super) fn secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
+pub(in crate::basicswap) fn secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
     let mut raw = Zeroizing::new([0; 32]);
     for _ in 0..128 {
         rng.try_fill_bytes(raw.as_mut())
@@ -238,7 +308,7 @@ pub(super) fn secret(rng: &mut impl CryptoRngCore) -> Result<SecretKey> {
 fn key(raw: &[u8; 32]) -> Result<SecretKey> {
     SecretKey::from_slice(raw).map_err(|_| Error("owned offer stored key invalid"))
 }
-fn record(p: &PreparedEnvelope, sent: u64) -> Record {
+pub(super) fn record(p: &PreparedEnvelope, sent: u64) -> Record {
     Record {
         id: *p.id(),
         event_id: *p.event_id(),
@@ -248,7 +318,7 @@ fn record(p: &PreparedEnvelope, sent: u64) -> Record {
         deadline: p.valid_until(),
     }
 }
-fn verify_record(r: &Record, route: [u8; 32], deadline: u64) -> Result<()> {
+pub(super) fn verify_record(r: &Record, route: [u8; 32], deadline: u64) -> Result<()> {
     if r.event.len() > MAX_EVENT_BYTES
         || r.event.is_empty()
         || r.sent >= r.deadline
@@ -303,15 +373,23 @@ fn verify_record(r: &Record, route: [u8; 32], deadline: u64) -> Result<()> {
     Ok(())
 }
 fn decode(raw: &[u8], protector: &[u8; 32], scope: &[u8; 32]) -> Result<OwnedState> {
+    decode_kind(raw, protector, scope, false)
+}
+fn decode_kind(raw: &[u8], protector: &[u8;32], scope: &[u8;32], reverse: bool) -> Result<OwnedState> {
     let s: OwnedState =
-        super::super::checkpoint::decode(raw, protector, &aad(scope)).map_err(codec_error)?;
+        super::super::checkpoint::decode(raw, protector, &aad_kind(scope, reverse)).map_err(codec_error)?;
+    validate_owned_state(&s,scope,reverse)?;
+    Ok(s)
+}
+fn validate_owned_state(s:&OwnedState,scope:&[u8;32],reverse:bool)->Result<()> {
     s.approval.validate()?;
-    if s.version != 2
+    if s.version != if reverse { 3 } else { 2 }
+        || s.approval.reverse() != reverse
         || s.scope != *scope
         || s.generation == 0
-        || s.clock >= s.approval.deadline
+        || s.clock >= s.approval.deadline()
         || s.ack.is_some() && s.offer.is_none()
-        || s.initial_trade.as_ref().is_some_and(|p| p.session == [0; 32] || p.deadline != s.approval.deadline)
+        || s.initial_trade.as_ref().is_some_and(|p| p.session == [0; 32] || p.deadline != s.approval.deadline())
     {
         return Err(Error("owned state scope or lifetime differs"));
     }
@@ -323,7 +401,7 @@ fn decode(raw: &[u8], protector: &[u8; 32], scope: &[u8; 32]) -> Result<OwnedSta
         if xonly(&m) == xonly(&r) || o.record.sent > s.clock {
             return Err(Error("owned offer key roles differ"));
         }
-        verify_record(&o.record, xonly(&r), s.approval.deadline)?;
+        verify_record(&o.record, xonly(&r), s.approval.deadline())?;
         if let Some(a) = &s.ack {
             let ar = key(&a.route)?;
             let _taker = PublicKey::from_sec1_bytes(&a.taker)
@@ -341,7 +419,7 @@ fn decode(raw: &[u8], protector: &[u8; 32], scope: &[u8; 32]) -> Result<OwnedSta
             verify_record(&a.record, xonly(&ar), o.record.deadline)?;
         }
     }
-    Ok(s)
+    Ok(())
 }
 struct YieldOnce(bool);
 impl Future for YieldOnce {
@@ -382,7 +460,7 @@ impl<S: CheckpointStore> Outbox<S> {
             || o.approval != s.approval.commitment()
             || o.generation != s.generation
             || o.now < s.clock
-            || o.now >= s.approval.deadline
+            || o.now >= s.approval.deadline()
         {
             return Err(Error("owned offer live authority changed"));
         }
@@ -415,7 +493,7 @@ impl<S: CheckpointStore> Outbox<S> {
             return Err(Error("owned offer checkpoint changed"));
         }
         let raw =
-            super::super::checkpoint::encode(self.owned()?, &self.key, &aad(&self.scope), rng)
+            super::super::checkpoint::encode(self.owned()?, &self.key, &aad_kind(&self.scope, self.owned()?.approval.reverse()), rng)
                 .map_err(codec_error)?;
         self.store.replace(self.revision, &raw).await?;
         self.guard_owned(c)?;
@@ -428,7 +506,7 @@ impl<S: CheckpointStore> Outbox<S> {
         if actual != raw {
             return Err(Error("owned offer exact readback differs"));
         }
-        let restored = decode(&actual, &self.key, &self.scope)?;
+        let restored = decode_kind(&actual, &self.key, &self.scope, self.owned()?.approval.reverse())?;
         self.revision = Some(digest(&actual));
         self.owner_format = OwnerFormat::OwnOfferV2(Box::new(restored));
         self.guard_owned(c)?;
@@ -442,7 +520,7 @@ impl<S: CheckpointStore> Outbox<S> {
         c: &impl OwnerContext,
         rng: &mut impl CryptoRngCore,
     ) -> Result<Self> {
-        Self::create_owned_inner(store, protector, scope, approval, c, rng, None).await
+        Self::create_owned_inner(store, protector, scope, OwnedApproval::Forward(approval), c, rng, None).await
     }
     #[cfg(feature = "basicswap-fenced-outbox")]
     pub(in crate::basicswap) async fn create_owned_trade(
@@ -452,12 +530,12 @@ impl<S: CheckpointStore> Outbox<S> {
     ) -> Result<Self> {
         let o = c.observe()?;
         if !policy.matches(scope, approval.commitment(), o.generation, approval.deadline) { return Err(Error("initial trade owner differs")); }
-        Self::create_owned_inner(store, protector, scope, approval, c, rng,
+        Self::create_owned_inner(store, protector, scope, OwnedApproval::Forward(approval), c, rng,
             Some(InitialTradeRecord { session: policy.session(), deadline: policy.deadline() })).await
     }
     #[allow(clippy::too_many_arguments)]
     async fn create_owned_inner(
-        mut store: S, protector: Zeroizing<[u8; 32]>, scope: [u8; 32], approval: MakerApproval,
+        mut store: S, protector: Zeroizing<[u8; 32]>, scope: [u8; 32], approval: OwnedApproval,
         c: &impl OwnerContext, rng: &mut impl CryptoRngCore,
         initial_trade: Option<InitialTradeRecord>,
     ) -> Result<Self> {
@@ -469,7 +547,7 @@ impl<S: CheckpointStore> Outbox<S> {
             || o.scope != scope
             || o.approval != approval.commitment()
             || o.generation == 0
-            || o.now >= approval.deadline
+            || o.now >= approval.deadline()
         {
             return Err(Error("owned offer creation context differs"));
         }
@@ -489,7 +567,7 @@ impl<S: CheckpointStore> Outbox<S> {
             #[cfg(feature = "basicswap-native-follower")]
             protocol_pins: Vec::new(),
             owner_format: OwnerFormat::OwnOfferV2(Box::new(OwnedState {
-                version: 2,
+                version: if approval.reverse() { 3 } else { 2 },
                 scope,
                 generation: o.generation,
                 clock: o.now,
@@ -504,6 +582,26 @@ impl<S: CheckpointStore> Outbox<S> {
         owner.guard_owned(c)?;
         owner.poisoned = false;
         Ok(owner)
+    }
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(in crate::basicswap) async fn create_reverse_owned(
+        store:S, protector:Zeroizing<[u8;32]>, scope:[u8;32],
+        approval:crate::basicswap::protocol_vault_async::reverse_admission::ReverseMakerApproval,
+        c:&impl OwnerContext, rng:&mut impl CryptoRngCore,
+    )->Result<Self> {
+        Self::create_owned_inner(store,protector,scope,OwnedApproval::Reverse(approval),c,rng,None).await
+    }
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(in crate::basicswap) async fn enqueue_reverse_owned_offer(&mut self,
+        approval:&crate::basicswap::protocol_vault_async::reverse_admission::ReverseMakerApproval,
+        discovery:&PublicKey,c:&impl OwnerContext,rng:&mut impl CryptoRngCore)->Result<CheckedOwnOffer> {
+        self.enqueue_offer_inner(&OwnedApproval::Reverse(approval.clone()),discovery,c,rng).await
+    }
+    #[cfg(feature = "basicswap-owned-reverse")]
+    pub(in crate::basicswap) async fn enqueue_reverse_owned_ack(&mut self,offer:&CheckedOwnOffer,request:&CheckedConnect,
+        approval:&crate::basicswap::protocol_vault_async::reverse_admission::ReverseMakerApproval,
+        c:&impl OwnerContext,rng:&mut impl CryptoRngCore)->Result<CommittedResponderConnection> {
+        self.enqueue_ack_inner(offer,request,&OwnedApproval::Reverse(approval.clone()),c,rng).await
     }
     async fn finish_owned(
         &mut self,
@@ -529,6 +627,10 @@ impl<S: CheckpointStore> Outbox<S> {
         c: &impl OwnerContext,
         rng: &mut impl CryptoRngCore,
     ) -> Result<CheckedOwnOffer> {
+        self.enqueue_offer_inner(&OwnedApproval::Forward(approval.clone()), discovery, c, rng).await
+    }
+    async fn enqueue_offer_inner(&mut self, approval: &OwnedApproval, discovery: &PublicKey,
+        c: &impl OwnerContext, rng: &mut impl CryptoRngCore) -> Result<CheckedOwnOffer> {
         let sent = self.begin_owned(c)?;
         if &self.owned()?.approval != approval || self.owned()?.offer.is_some() {
             return Err(Error("owned offer approval changed or already used"));
@@ -537,7 +639,7 @@ impl<S: CheckpointStore> Outbox<S> {
         let expires = sent
             .checked_add(terms.time_valid)
             .ok_or(Error("owned offer lifetime overflow"))?;
-        if expires > approval.deadline {
+        if expires > approval.deadline() {
             return Err(Error("owned offer exceeds approval deadline"));
         }
         let m = secret(rng)?;
@@ -557,8 +659,8 @@ impl<S: CheckpointStore> Outbox<S> {
         let draft = super::super::prepare_offer(
             &OfferPublication {
                 terms: &terms,
-                fee_rate_from: approval.fee_from,
-                fee_rate_to: approval.fee_to,
+                fee_rate_from: approval.fees().0,
+                fee_rate_to: approval.fees().1,
             },
             &context,
             rng,
@@ -587,6 +689,7 @@ impl<S: CheckpointStore> Outbox<S> {
                     .as_slice()
                     .try_into()
                     .map_err(|_| Error("owned discovery length"))?,
+                expires: o.record.expires,
                 deadline: o.record.deadline,
             },
             approval: s.approval.clone(),
@@ -636,13 +739,17 @@ impl<S: CheckpointStore> Outbox<S> {
         c: &impl OwnerContext,
         rng: &mut impl CryptoRngCore,
     ) -> Result<CommittedResponderConnection> {
+        self.enqueue_ack_inner(offer, request, &OwnedApproval::Forward(approval.clone()), c, rng).await
+    }
+    async fn enqueue_ack_inner(&mut self, offer: &CheckedOwnOffer, request: &CheckedConnect,
+        approval: &OwnedApproval, c: &impl OwnerContext, rng: &mut impl CryptoRngCore) -> Result<CommittedResponderConnection> {
         let sent = self.begin_owned(c)?;
         let s = self.owned()?;
         let o = s.offer.as_ref().ok_or(Error("owned offer missing"))?;
         let r = &request.connection;
         if s.ack.is_some()
             || approval != &s.approval
-            || approval != offer.approval()
+            || approval != &offer.approval
             || offer.view.scope != s.scope
             || offer.view.event_id != o.record.event_id
             || offer.bytes != o.record.event
@@ -680,7 +787,7 @@ impl<S: CheckpointStore> Outbox<S> {
         draft.valid_until = draft
             .valid_until
             .min(o.record.deadline)
-            .min(approval.deadline);
+            .min(approval.deadline());
         let prepared = self.finish_owned(draft, &route, c, rng).await?;
         self.owned_mut()?.ack = Some(AckRecord {
             record: record(&prepared, sent),
@@ -715,6 +822,7 @@ impl<S: CheckpointStore> Outbox<S> {
                 maker_route: xonly(&key(&a.route)?),
                 requested_key: a.requested_key,
                 sent: a.record.sent,
+                expires: a.record.expires,
                 deadline: a.record.deadline,
                 checked_at,
             },
@@ -887,7 +995,7 @@ mod leader_owner {
                 let proof = verification::verify_negotiated_dleag(&mut assembly, &parent, self.guard()?)?;
                 let now = self.guard()?;
                 let (_, valid_until) = crate::basicswap::protocol_vault_async::leader_admission::inspect_peer_candidate_for_preview(
-                    &self.route, &self.owner.owned()?.approval, &parent, &proof, now,
+                    &self.route, self.owner.owned()?.approval.forward()?, &parent, &proof, now,
                 )?;
                 Ok(valid_until)
             })();
@@ -1006,6 +1114,7 @@ mod leader_owner {
             context: Rc<C>,
         ) -> Result<OwnedResponderMessaging<S, C>> {
             let context = SharedContext(context);
+            if self.owned()?.approval.reverse() { return Err(Error("forward responder origin required")); }
             let now = self.begin_owned(&context)?;
             let raw = self.store.load().await?;
             self.guard_owned(&context)?;
@@ -1431,3 +1540,6 @@ mod leader_owner {
     feature = "basicswap-owned-messaging"
 ))]
 pub(in crate::basicswap) use leader_owner::OwnedResponderMessaging;
+
+#[cfg(feature = "basicswap-owned-reverse")]
+pub(in crate::basicswap) mod reverse;

@@ -4,7 +4,7 @@ import{createHash}from'node:crypto';
 import{spawnSync}from'node:child_process';
 import{fileURLToPath}from'node:url';
 import{firstNativeCreditFixture,creditFixtureBlock}from'../packages/e2e/fixtures/native-first-leader-credit-fixture.ts';
-import{inspectWowneroCreditBlock}from'../packages/e2e/fixtures/native-first-leader-credit.ts';
+import{inspectWowneroCreditBlock}from'../packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts';
 const root=fileURLToPath(new URL('../',import.meta.url)),args=process.argv.slice(2),sha=x=>createHash('sha256').update(x).digest('hex');
 if(args.length!==2||args[0]!=='--rust-reference'||!args[1].startsWith('/'))throw Error('Exact fundless Rust reference required.');
 const fixture=firstNativeCreditFixture(),publicBlocks=JSON.parse(readFileSync(root+'crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json','utf8')).blocks;
@@ -21,7 +21,7 @@ for(const [name,options,owned] of [['monero-full',{rctType:6},true],['wownero-wr
  if(r.status!==0)throw Error('Fundless format control refused: '+name);const v=JSON.parse(r.stdout);
  if(v.financialAuthority!==false||v.transaction32!==f.identity.transaction32||(owned?v.outputs.length!==2:v.outputs.length!==0))throw Error('Fundless format control differs: '+name);
 }
-const sources=['scripts/fixtures/first-native-credit-cross-check.rs','scripts/generate-native-credit-fixture.mjs','packages/e2e/fixtures/native-first-leader-credit-fixture.ts','crates/monero-oxide/monero-oxide/src/block.rs','crates/monero-oxide/monero-oxide/src/merkle.rs','crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json','crates/monero-oxide/monero-oxide/src/transaction.rs','crates/monero-oxide/monero-oxide/src/ringct.rs','crates/monero-oxide/monero-oxide/wallet/src/lib.rs','crates/monero-oxide/monero-oxide/wallet/src/scan.rs','crates/monero-oxide/monero-oxide/wallet/src/send/tx.rs','crates/monero-oxide/monero-oxide/ed25519/src/commitment.rs'];
+const sources=['packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts','scripts/fixtures/first-native-credit-cross-check.rs','scripts/generate-native-credit-fixture.mjs','packages/e2e/fixtures/native-first-leader-credit-fixture.ts','crates/monero-oxide/monero-oxide/src/block.rs','crates/monero-oxide/monero-oxide/src/merkle.rs','crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json','crates/monero-oxide/monero-oxide/src/transaction.rs','crates/monero-oxide/monero-oxide/src/ringct.rs','crates/monero-oxide/monero-oxide/wallet/src/lib.rs','crates/monero-oxide/monero-oxide/wallet/src/scan.rs','crates/monero-oxide/monero-oxide/wallet/src/send/tx.rs','crates/monero-oxide/monero-oxide/ed25519/src/commitment.rs'];
 const value={schema:1,purpose:'fundless-wownero-type8-reference-recipient-credit',signatureValid:false,financialAuthority:false,sources:Object.fromEntries(sources.map(p=>[p,sha(readFileSync(root+p))])),reference};
 writeFileSync(root+'packages/e2e/fixtures/native-first-leader-credit-reference.json',JSON.stringify(value,null,2)+'\n');
 process.stdout.write(JSON.stringify({state:'fundless-reference-regenerated',transaction32:reference.transaction32,financialAuthority:false})+'\n');

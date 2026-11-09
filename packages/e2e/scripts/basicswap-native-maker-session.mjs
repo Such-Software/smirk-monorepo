@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir, lstat, mkdtemp, rm, realpath } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { readFile, writeFile, mkdir, lstat, mkdtemp, rm, realpath, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { spawn, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { resolve, join, isAbsolute, dirname } from 'node:path';
@@ -391,8 +392,37 @@ export function makerCoordinatorDiagnostic(value) {
  const kinds=new Set(['Refused','Conflict','LeaseLost','ConfirmedNotWritten','OutcomeUnknown']);
  return {sourceCause:causes.has(sourceCause)?sourceCause:null,storageKind:kinds.has(storageKind)?storageKind:null};
 }
+/** Bounded bytes from one unchanged evidence inode, including an exact EOF check. */
+export async function readMakerEvidence(path,maximum){
+ const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);try{
+  const before=await file.stat({bigint:true});assert.ok(before.isFile()&&before.nlink===1n&&before.size>0n&&before.size<=BigInt(maximum));
+  const bytes=Buffer.alloc(Number(before.size));let at=0;while(at<bytes.length){const {bytesRead}=await file.read(bytes,at,bytes.length-at,at);assert.ok(bytesRead>0);at+=bytesRead;}
+  assert.equal((await file.read(Buffer.alloc(1),0,1,at)).bytesRead,0);
+  const after=await file.stat({bigint:true}),named=await lstat(path,{bigint:true});for(const key of ['dev','ino','size','mtimeNs','ctimeNs'])assert.ok(before[key]===after[key]&&after[key]===named[key]);assert.ok(!named.isSymbolicLink());return bytes;
+ }finally{await file.close();}
+}
+export async function verifyMakerCompletion(source,readArtifacts,admitted,hash,checkNativeAdmission){
+ for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');
+ assert.deepEqual((await readArtifacts()).manifest,admitted.manifest);checkNativeAdmission();
+}
+const makerQualificationServers=new WeakSet();
+export async function listenMakerQualification(server){
+ assert.equal(server.listening,false);await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});makerQualificationServers.add(server);return makerQualificationOrigin(server);
+}
+export function makerQualificationOrigin(server){
+ assert.ok(makerQualificationServers.has(server)&&server.listening);const address=server.address();assert.equal(address.address,'127.0.0.1');assert.ok(Number.isInteger(address.port)&&address.port>0&&address.port<=65535);return 'http://127.0.0.1:'+address.port;
+}
+export function activateMakerIoQualification(source,configuration,server){
+ assert.equal(configuration.schema,1);assert.equal(configuration.purpose,'synthetic-native-maker-io');assert.equal(configuration.origin,makerQualificationOrigin(server));
+ assert.deepEqual(Object.keys(configuration).sort(),['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].sort());
+ assert.match(configuration.clientSourceCommit40,/^[0-9a-f]{40}$/);for(const key of ['nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'])assert.match(configuration[key],/^[0-9a-f]{64}$/);
+ const ts=createRequire(import.meta.url)('typescript'),tree=ts.createSourceFile('qualification.ts',source,ts.ScriptTarget.Latest,true),nodes=[];
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='nativeLeaderFundingQualification')nodes.push(node.initializer);ts.forEachChild(node,visit);};visit(tree);assert.equal(nodes.length,1);const node=nodes[0];assert.equal(node.kind,ts.SyntaxKind.NullKeyword);
+ const start=node.getStart(tree),end=node.end,projected=source.slice(0,start)+'Object.freeze('+JSON.stringify(configuration)+')'+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
+ return {source:projected,provenance:{purpose:configuration.purpose,syntheticOnly:true,financialAuthority:false,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
+}
 /** Read-only preparation for reviewed source/bundle equivalence, no service or browser startup. */
-export async function prepareFixture(options) {
+export async function prepareFixture(options,server) {
 const {nativeWalletBundle}=await import('./basicswap-browser-builders.mjs');
 const root=canonicalRoot,pkg=options.pkg,walletPkg=options.walletPkg;
 const require=createRequire(root+'/package.json');const {chromium,firefox}=require('@playwright/test'),{WebSocketServer}=require('ws'),{Transaction}=require('@scure/btc-signer');
@@ -408,15 +438,25 @@ async function readArtifacts(){
  return{...counterpart,js,wasm,counterpartyJs:counterpart.js,counterpartyWasm:counterpart.wasm,manifest:{javascript:entry(js),wasm:entry(wasm),walletJavascript:entry(counterpart.walletJs),walletWasm:entry(counterpart.walletWasm),counterparty:counterpart.manifest}};
 }
 const admitted=await readArtifacts();
+const {tsImport}=require('tsx/esm/api'),{readNativeProductAdmission}=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
+const admissionPath=join(dirname(pkg),'admission.json'),admissionBytes=await readMakerEvidence(admissionPath,128*1024),native=readNativeProductAdmission(admissionPath,hash(admissionBytes));
+assert.equal(native.metadata.selector,'browser-funded-leader');assert.equal(native.metadata.moduleSha256,hash(admitted.js));assert.equal(native.metadata.wasmSha256,hash(admitted.wasm));
+const qualificationBytes=await readMakerEvidence(JSON.parse(admissionBytes).qualification.path,256*1024);assert.equal(hash(qualificationBytes),native.metadata.qualificationSha256,'Qualification evidence changed during admission');native.check();
+const qualification=JSON.parse(qualificationBytes),fixtureRow=qualification.artifacts.find(row=>row.mode==='fixture');
+for(const [name,bytes]of [['swap_core.js',admitted.counterpartyJs],['swap_core_bg.wasm',admitted.counterpartyWasm]])assert.ok(fixtureRow?.files?.some(row=>row.path===join(counterpartPkg,name)&&row.sha256===hash(bytes)&&row.bytes===bytes.length),'Peer must belong to the same admitted maker product');
+const qualificationPath=join(root,'packages/core/src/internal/native-leader-funding-qualification.ts'),qualificationSource=await readFile(qualificationPath,'utf8');
+const clientSourceCommit40=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',timeout:5000}).trim();
+const ioQualification=server?activateMakerIoQualification(qualificationSource,{schema:1,purpose:'synthetic-native-maker-io',origin:makerQualificationOrigin(server),clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)},server):undefined;
 admitExports(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(value=>value.name),
  WebAssembly.Module.exports(await WebAssembly.compile(admitted.counterpartyWasm)).map(value=>value.name));
 const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');const ledgerSource=await readFile(ledger,'utf8');const activation=common.activateLedgerFixture(ledgerSource,ledger);
 const driver=join(root,'packages/e2e/fixtures/native-maker-session.ts');
-const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};const coordinatorDiagnostic=${makerCoordinatorDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure={...normalize(error,performance.now()-start),coordinator:coordinatorDiagnostic(error)};if(error instanceof Error&&new Set(["offer_clock_boundary_missing", "fixture_password", "fixture_route_refused", "control_missing", "password_control_missing", "fixture_event_shape", "fixture_event_bound", "wallet_artifact", "ledger_open", "ledger_read", "ledger_reservation_missing", "offer_not_published", "offer_retry_changed", "connect_not_authenticated", "ack_not_published", "bid_not_collected", "accept_batch_missing", "accept_batch_not_submitted", "msg3_not_authenticated", "native_settlement_missing", "retained_catalog_missing", "retained_store_missing", "backend_aba_revived", "physical_close_not_joined", "native_not_freed_after_terminal", "wallet_funding_signature", "unexpected_funding", "factory_terms_missing", "factory_password_missing", "factory_cancel_not_settled", "factory_cancel_exposed_actor", "factory_cancel_prompt_retained", "foreground_wallet_replaced", "foreground_original_actor_replaced", "foreground_password_missing", "foreground_dom_blur_missing", "foreground_pause_missing", "foreground_password_not_canceled", "foreground_canceled_publication_sent", "foreground_focus_not_restored", "foreground_focus_resumed_automatically", "foreground_focus_started_io", "foreground_offer_identity_changed", "foreground_resume_sent_without_approval", "foreground_cached_retry_changed", "foreground_selected_listener_missing", "foreground_resume_before_terminal", "foreground_browser_close_missing"]).has(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.makerSessionFixture={run:input=>perform(()=>run(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};const coordinatorDiagnostic=${makerCoordinatorDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure={...normalize(error,performance.now()-start),coordinator:coordinatorDiagnostic(error)};if(error instanceof Error&&new Set(["offer_clock_boundary_missing", "fixture_password", "fixture_route_refused", "control_missing", "password_control_missing", "fixture_event_shape", "fixture_event_bound", "wallet_artifact", "ledger_open", "ledger_read", "ledger_reservation_missing", "offer_not_published", "offer_retry_changed", "connect_not_authenticated", "ack_not_published", "bid_not_collected", "accept_batch_missing", "accept_batch_not_submitted", "msg3_not_authenticated", "native_settlement_missing", "retained_catalog_missing", "retained_store_missing", "backend_aba_revived", "physical_close_not_joined", "native_not_freed_after_terminal", "wallet_funding_signature", "unexpected_funding", "public_factory_not_closed", "fixture_wallet_missing", "factory_terms_missing", "factory_password_missing", "factory_cancel_not_settled", "factory_cancel_exposed_actor", "factory_cancel_prompt_retained", "foreground_wallet_replaced", "foreground_original_actor_replaced", "foreground_password_missing", "foreground_dom_blur_missing", "foreground_pause_missing", "foreground_password_not_canceled", "foreground_canceled_publication_sent", "foreground_focus_not_restored", "foreground_focus_resumed_automatically", "foreground_focus_started_io", "foreground_offer_identity_changed", "foreground_resume_sent_without_approval", "foreground_cached_retry_changed", "foreground_selected_listener_missing", "foreground_resume_before_terminal", "foreground_browser_close_missing"]).has(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.makerSessionFixture={run:input=>perform(()=>run(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
  plugins:[nativeMakerPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
+  builder.onLoad({filter:/native-leader-funding-qualification\.ts$/},args=>{assert.equal(args.path,qualificationPath);return {contents:ioQualification?.source??qualificationSource,loader:'ts'};});
   builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{assert.equal(resolve(args.path),ledger);return{contents:activation.source,loader:'ts'};});
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-counterparty$/},()=>({path:'counterparty',namespace:'admitted'}));
@@ -429,7 +469,7 @@ const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.st
 for(const name of ['packages/e2e/fixtures/native-maker-session.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
  'packages/core/src/keystore.ts','packages/core/src/payments/utxo-spend-ledger.ts','packages/core/src/api/client.ts','packages/core/src/chain/registry.ts','packages/wasm/src/index.ts'])if(!source.some(row=>row.path===join(root,name)))throw Error('Actual source closure is incomplete');
-return {admitted,built,source,activation,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash};
+return {admitted,built,source,activation,ioQualification,nativeAdmission:native.metadata,checkNativeAdmission:native.check,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash};
 }
 export async function main(args=process.argv.slice(2),env=process.env) {
 const options=admit(args,env),q=options.out;
@@ -437,13 +477,11 @@ if(options.browser==='firefox')assertFirefoxFocusPlatform();
 // Refuse existing output before loading build/browser dependencies. Never remove caller paths.
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
-const {admitted,built,source,activation,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
+let {admitted,built,source,activation,ioQualification,nativeAdmission,checkNativeAdmission,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
 const focusedFirefox=options.browser==='firefox'?await prepareFirefoxNativeFocus(firefox,q):undefined;
 const common=await import('./basicswap-protocol-owner.mjs');
 const peerArtifacts={...admitted,js:admitted.counterpartyJs,wasm:admitted.counterpartyWasm,manifest:admitted.manifest.counterparty};
 let publicPeers=[];
-await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance},null,2)+'\n');
-await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
 const subscriptions=new Map();let paused=[],foregroundPage;
 let state;const reset=()=>{state={fundingUnknown:false,refundUnknown:false,fundingPosts:0,refundPosts:0,watchPosts:0,wowPosts:0,capabilitiesReads:0,ltcReads:0,relayConnections:0,events:[],headers:new Map(),wireDigests:[],fundingWire:undefined,ltc:undefined};};reset();
 const send=(res,status,value)=>{const bytes=typeof value==='string'?value:JSON.stringify(value);res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json','Cache-Control':'no-store'});res.end(bytes);};
@@ -507,9 +545,13 @@ ws.on('connection',socket=>{state.relayConnections++;subscriptions.set(socket,ne
  assert.equal(frame[0],'EVENT');assert.equal(frame[1]?.kind,4859);assert.ok(frame[1]?.tags?.some(tag=>tag[0]==='t'&&tag[1]==='bsx'));
  const wire=data.toString();assert.ok(wire.startsWith('["EVENT",')&&wire.endsWith(']'));state.events.push(wire.slice(9,-1));socket.send(JSON.stringify(['OK',frame[1].id,true,'']));
  }catch{socket.close();}});});
-await bounded(new Promise(resolve=>server.listen(0,'127.0.0.1',resolve)),'loopback listen');const origin=`http://127.0.0.1:${server.address().port}`,relay=`ws://127.0.0.1:${server.address().port}/relay`;
+const origin=await bounded(listenMakerQualification(server),'loopback listen'),relay=origin.replace('http:','ws:')+'/relay';
 let password=randomBytes(32).toString('hex'),activePage,blocked=0;const started=performance.now();
 try{
+ // Bind the named synthetic initializer only after the actual loopback listener owns its port.
+ const final=await prepareFixture(options,server);assert.deepEqual(final.admitted.manifest,admitted.manifest);({built,source,ioQualification,nativeAdmission,checkNativeAdmission}=final);checkNativeAdmission();
+ await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,nativeAdmission,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance,ioQualification:ioQualification.provenance},null,2)+'\n');
+ await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
  const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work,receipt=>writeReport(q+'/browser-terminal.json',JSON.stringify(receipt,null,2)+'\n')):work=>withProfile(focusedFirefox,work);
  const result=await profileRunner(async(context)=>{
   const peers=[];let pageError='none';try{
@@ -525,15 +567,15 @@ try{
    const browser=await page.evaluate(()=>navigator.userAgent);
    const expected=await bounded(page.evaluate(input=>makerSessionFixture.run(input),{password,relay}),'genuine original Session maker',240000);
    assert.equal(expected.schema,1);assert.deepEqual(expected.platformStorage,{local:'indexeddb-backed-e2e-adapter',session:'memory',privilegedChromeStorage:false});assert.equal(expected.walletSigns,0);assert.ok(expected.passwordApprovals>0);assert.equal(blocked,0);
-   return{ok:true,mode:'genuine-maker-session',platform:process.platform,node:process.version,browser,engine:'headless ephemeral '+options.browser,chromiumFocusMode:options.browser==='chromium'?'owned-loopback-cdp-noDefaults':'not-applicable',actualWalletKeystore:true,actualChromeLocalStorageWrapper:true,platformStorage:expected.platformStorage,actualIndexedDB:true,actualNativeOwner:true,shippingProductActor:true,separateSyntheticCounterparty:true,actualSessionFactory:true,loopbackOnly:true,blocked,properties:expected.properties,passwordApprovals:expected.passwordApprovals,nativeLifecycle:expected.nativeLifecycle,walletSigns:expected.walletSigns,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};
+   return{ok:true,mode:'genuine-maker-session',platform:process.platform,node:process.version,browser,engine:'headless ephemeral '+options.browser,chromiumFocusMode:options.browser==='chromium'?'owned-loopback-cdp-noDefaults':'not-applicable',actualWalletKeystore:true,actualChromeLocalStorageWrapper:true,platformStorage:expected.platformStorage,actualIndexedDB:true,actualNativeOwner:true,shippingProductActor:true,separateSyntheticCounterparty:true,actualSessionFactory:true,publicFactoryClosed:true,syntheticMakerIoConstructor:true,ordinaryFundingQualified:false,loopbackOnly:true,blocked,properties:expected.properties,passwordApprovals:expected.passwordApprovals,nativeLifecycle:expected.nativeLifecycle,walletSigns:expected.walletSigns,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};
   }catch{let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.makerSessionFixture?.phase()??'before_fixture',failure:globalThis.makerSessionFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return{ok:false,mode:'genuine-maker-session',phase,pageError,failure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}
   finally{const outcomes=await Promise.allSettled(peers.map(peer=>peer.close()));publicPeers=peers.map(peer=>peer.metadata());const failed=outcomes.filter(row=>row.status==='rejected');if(failed.length)throw new AggregateError(failed.map(row=>row.reason),'Public counterparty retirement refused');}
  });
  result.publicPeers=publicPeers;result.firefoxFocusMode=options.browser==='firefox'?'pinned-official-public-bidi':'not-applicable';
  await writeReport(q+'/case.json',JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result));
  if(!result.ok)throw Error('Genuine original Session maker qualification refused');
- for(const row of source)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during qualification');assert.deepEqual((await readArtifacts()).manifest,admitted.manifest);
- await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Fundless synthetic peer and selected-node source only','Synthetic counterparty CONNECT, BID and MSG3 run in separate Node workers; no Firefox follower performance claim','One focused original Session maker/foreground flow, not canonical11','Foreground covers actual DOM blur and cancellation, not an elapsed30second publication grant-timeout claim','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
+ await verifyMakerCompletion(source,readArtifacts,admitted,hash,checkNativeAdmission);
+ await writeReport(q+'/results.json',JSON.stringify({ok:true,sourceBeforeAfterMatch:true,results:[result],limits:['Public factory closure and explicit synthetic maker-I/O constructor are separate checks; no ordinary source admission','Fundless synthetic peer and selected-node source only','Synthetic counterparty CONNECT, BID and MSG3 run in separate Node workers; no Firefox follower performance claim','One focused original Session maker/foreground flow, not canonical11','Foreground covers actual DOM blur and cancellation, not an elapsed30second publication grant-timeout claim','Headless source fixture; no packaged/signed/mainnet/release/video qualification','No privileged Chrome storage service qualification; local Chrome API is an IDB-backed E2E adapter and session storage is RAM','No runtime activation']},null,2)+'\n');
 }finally{password='';for(const socket of paused)socket._socket.resume();for(const client of ws.clients)client.terminate();await bounded(new Promise(resolve=>ws.close(resolve)),'relay cleanup',5000);server.closeAllConnections();await bounded(new Promise(resolve=>server.close(resolve)),'HTTP cleanup',5000);}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await main();

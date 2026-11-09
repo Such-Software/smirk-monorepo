@@ -140,7 +140,7 @@ impl FrozenResponderRoute {
         let o = offer.view();
         let a = ack.view();
         let r = &request.connection;
-        if approval != offer.approval()
+        if approval != offer.approval()?
             || o.scope != a.scope
             || o.approval != approval.commitment()
             || a.approval != o.approval

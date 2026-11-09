@@ -4,11 +4,28 @@ import { lstatSync, readFileSync, realpathSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
-import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
+import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
 import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTINUITY_MODULE } from './native-swap-product-disabled-config';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
+const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
+/** Freeze the generated origin entry before the evaluated product module can escape. */
+export function freezeFollowerOriginModule(source:string,selector:string):string {
+  if(selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&selector!==REVERSE_PRODUCT_SELECTOR)return source;
+  const reverse=selector===REVERSE_PRODUCT_SELECTOR;
+  return source+`
+;for(const [cls,required] of [
+  [PlatformFollowerFundingOrigin,["consumeWithActor","free","__destroy_into_raw"]],
+  [PlatformOwnedFollower,["recoveryPreparation","recoveryLtcRequest","recoveryWatchRequest","issueRecovery"]],
+  [PlatformFollowerRecoveryIssued,["locator","create","free","__destroy_into_raw"]],
+  [PlatformFollowerRecovery,["metadata","archive","authenticateArchive","fundingCurrent","fundingMetadata","reserveOnce","signedDepositOnce","close","free","__destroy_into_raw"]],
+  ${reverse?'[PlatformReverseMaker,["observe", "transportBinding", "prepareOfferOnce", "inspectConnect", "answerConnectOnce", "inspectIntent", "acceptIntentOnce", "close", "free", "__destroy_into_raw"]],\n  [PlatformReverseRequester,["observe", "transportBinding", "prepareConnectOnce", "inspectAck", "acceptAckOnce", "prepareIntentOnce", "inspectReverseAcceptFrame", "acceptReverseOnce", "close", "free", "__destroy_into_raw"]],\n  [PlatformReverseLeader,["preview", "completeInitialLeader", "materializeLeader", "inspectLeaderRecovery", "prepareLeaderRecovery", "previewFundedLeader", "prepareFundedLeader", "recoveryCatalogSupported", "close", "free", "__destroy_into_raw"]],\n  [PlatformReverseFollowerFundingOrigin,["consumeWithActor", "free", "__destroy_into_raw"]],\n  [PlatformReverseLeaderFundingOrigin,["consumeWithActor", "free", "__destroy_into_raw"]]':''}
+]){for(const name of required)if(typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=="function")throw new Error("Native follower class ABI refused.");Object.freeze(cls.prototype);Object.freeze(cls);}
+`;
+}
+
+const ordinaryProductIdentity=(metadata:NativeProductMetadata)=>JSON.stringify({sourceCommit40:metadata.buildSourceCommit,nativeInputsDigest32:metadata.sourceManifestSha256,productWasmDigest32:metadata.wasmSha256,productGlueDigest32:metadata.moduleSha256});
 const CLIENT_SOURCE_DEFINE = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const hex = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
@@ -100,7 +117,7 @@ export function readNativeProductAdmission(path: string, expected: string): Admi
   need(digest(admissionBytes) === expected, 'Native product admission digest differs.');
   const value: unknown = parse(admissionBytes);
   exact(value, ['schema', 'selector', 'bindingsVersion', 'buildSourceCommit', 'directory', 'moduleSha256', 'wasmSha256', 'sourceManifest', 'qualification']);
-  need(value.schema === 1 && (value.selector === 'browser-funded-leader' || value.selector === FOLLOWER_PRODUCT_SELECTOR || value.selector === FOLLOWER_RECOVERY_PRODUCT_SELECTOR) && value.bindingsVersion === '0.2.121'
+  need(value.schema === 1 && (value.selector === 'browser-funded-leader' || value.selector === FOLLOWER_PRODUCT_SELECTOR || value.selector === FOLLOWER_RECOVERY_PRODUCT_SELECTOR || value.selector === REVERSE_PRODUCT_SELECTOR) && value.bindingsVersion === '0.2.121'
     && typeof value.buildSourceCommit === 'string' && /^[0-9a-f]{40}$/.test(value.buildSourceCommit)
     && typeof value.directory === 'string' && hex(value.moduleSha256) && hex(value.wasmSha256), 'Native product selector or build identity differs.');
   const source = referenced(value.sourceManifest, 256 * 1024), qualification = referenced(value.qualification, 256 * 1024);
@@ -189,29 +206,29 @@ export function nativeSwapProductPlugin(): Plugin {
   return {
     name: 'native-swap-product',
     config(config, environment) {
-      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE), 'Client source define is owned by the fixed producer.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       if (!admissionPath) return;
       need(environment.command === 'build', 'Native product admission supports explicit builds only.');
       admitted = readNativeProductAdmission(admissionPath, admissionSha!);
       clientSource = captureNativeClientSource(ROOT);
-      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40) } };
+      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata) } };
     },
     configResolved(config) {
       resolvedConfiguration = config;
       command = config.command;
       if (admitted) {
-        need(clientSource && config.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40),
+        need(clientSource && config.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&config.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata),
           'Client source define changed after fixed producer selection.');
         clientSource.check();
-      } else need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE), 'Disabled product has no client source define.');
+      } else need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE), 'Disabled product has no client source define.');
     },
     buildStart() {
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       if (!admissionPath) return;
       need(command === 'build', 'Native product admission supports explicit builds only.');
       need(admitted && clientSource, 'Native product source was not captured by the fixed producer.');
-      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
       clientSource.check(); admitted.check();
       wasmAsset = this.emitFile({ type: 'asset', fileName: 'native-swap/swap_core_bg.wasm', source: admitted.wasm });
       this.emitFile({ type: 'chunk', id: PRODUCT, fileName: 'native-swap/swap_core.js' });
@@ -219,6 +236,7 @@ export function nativeSwapProductPlugin(): Plugin {
     async resolveId(id, importer) {
       // App aliases run first; custom source-owned builders default to the fixed browser leaf.
       if (id === '@smirk/internal/native-first-leader-platform') return resolve(ROOT, 'packages/extension/src/popup/native-first-leader-platform.ts');
+      if (id === '@smirk/internal/native-ordinary-leader-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ordinary-leader-platform.ts');
       if (id === '@smirk/internal/ready-backup-file-platform') return resolve(ROOT, 'packages/extension/src/popup/native-ready-backup-file-platform.ts');
       if (id === '@smirk/internal/protocol-owner-wasm') return resolve(ROOT, 'packages/extension/src/popup/native-swap-product-loader.ts');
       if (id === '@smirk/internal/ready-backup-continuity-qualification') return '\0ready-backup-continuity-qualification';
@@ -227,11 +245,11 @@ export function nativeSwapProductPlugin(): Plugin {
       if (id === PRODUCT || id === CONFIG) return id;
       if (importer !== PRODUCT) return null;
       if (id === '@smirk/internal/protocol-owner') return resolve(ROOT, 'packages/extension/src/popup/protocol-owner.tsx');
-      if (id === '@smirk/internal/protocol-bridge-host') {
+      if (id === '@smirk/internal/protocol-bridge-host' || id === '@smirk/internal/protocol-reverse-owner') {
         const core = await this.resolve('@smirk/core', resolve(ROOT, 'packages/extension/src/popup/protocol-owner.tsx'), { skipSelf: true });
         const expected = resolve(ROOT, 'packages/core/dist/index.js');
         need(core && realpathSync(core.id) === realpathSync(expected), 'Native product requires the current compiled core authority.');
-        return resolve(dirname(expected), 'swaps/basicswap/protocol-bridge-host.js');
+        return resolve(dirname(expected), id==='@smirk/internal/protocol-reverse-owner'?'swaps/basicswap/protocol-reverse-owner.js':'swaps/basicswap/protocol-bridge-host.js');
       }
       throw new Error('Native product bindings contain an unadmitted import.');
     },
@@ -239,11 +257,11 @@ export function nativeSwapProductPlugin(): Plugin {
       if (id === '\0ready-backup-continuity-qualification') return DISABLED_READY_BACKUP_CONTINUITY_MODULE;
       if (id === PRODUCT) {
         need(admitted, 'Native product was not admitted.');
-        return { code: admitted.module.toString('utf8'), map: null };
+        return { code: freezeFollowerOriginModule(admitted.module.toString('utf8'),admitted.metadata.selector), map: null };
       }
       if (id === CONFIG) {
         if (admitted) { need(clientSource, 'Client source identity is missing.');
-          need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+          need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
           clientSource.check(); }
         return admitted
         ? `export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(clientSource!.sourceCommit40)},metadata:Object.freeze(${JSON.stringify(admitted.metadata)}),wasmUrl:import.meta.ROLLUP_FILE_URL_${wasmAsset}});export const loadProduct=()=>import(${JSON.stringify(PRODUCT)});`
@@ -254,7 +272,7 @@ export function nativeSwapProductPlugin(): Plugin {
     generateBundle: { order: 'post', handler(_options, bundle) {
       if (!admitted) return;
       need(clientSource, 'Client source identity is missing.');
-      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40), 'Client source define changed during build.');
+      need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
       clientSource.check();
       admitted.check();
       const output = bundle['native-swap/swap_core.js'];

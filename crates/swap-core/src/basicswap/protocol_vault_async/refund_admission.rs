@@ -23,6 +23,12 @@ impl CheckedOfferFeePolicy {
         let offer = CheckedOffer::from_received(received, now).map_err(Failure::Protocol)?;
         let from = received.message().integer(15).map_err(Failure::Protocol)?;
         let to = received.message().integer(16).map_err(Failure::Protocol)?;
+        let (from,to)=match (offer.advertisement.terms.coin_from,offer.advertisement.terms.coin_to) {
+            (3,9)=>(from,to),
+            #[cfg(feature = "basicswap-owned-reverse")]
+            (9,3)=>(to,from),
+            _=>return Err(Failure::Identity),
+        };
         FeeRate::sat_per_kvb(from).map_err(Failure::Protocol)?;
         if from == 0 || to == 0 || to > 2_000_000_000 {
             return Err(Failure::Identity);
@@ -107,6 +113,7 @@ pub(super) trait RefundHostContext {
 }
 /// Produced only from the actual authenticated, read-back committed v2 state.
 pub(in crate::basicswap) struct CommittedFollowerParent {
+    pub(in crate::basicswap) direction: super::super::negotiation::Direction,
     pub(in crate::basicswap) id: [u8; 28],
     pub(in crate::basicswap) event: [u8; 32],
     pub(in crate::basicswap) sent: u64,
@@ -127,33 +134,37 @@ impl CommittedFollowerParent {
             return Err(Failure::Reserved);
         }
         let e = &s.envelopes[0];
-        if e.kind != materializer::EnvelopeKind::Bid || e.sent >= e.valid_until {
-            return Err(Failure::Identity);
-        }
-        // Recover the exact nonsecret Bid projection committed by the original
-        // materializer. This does not manufacture an authenticated peer token.
-        let mut projection = Sha256::new();
+        if e.sent>=e.valid_until {return Err(Failure::Identity);}
+        // Bind the exact native-produced parent. In reverse mode kind 13 points
+        // to the requester's committed kind-12 bid, not to its own message ID.
+        let mut projection=Sha256::new();
         projection.update(b"Smirk/native-follower/public-payload/v1\0");
-        projection.update([1]);
-        projection.update(7u64.to_be_bytes());
-        projection.update(original.session.offer_id);
-        projection.update((e.valid_until - e.sent).to_be_bytes());
-        projection.update(original.terms.amount_from.to_be_bytes());
-        projection.update(original.terms.amount_to.to_be_bytes());
-        projection.update(&s.public);
-        projection.update(original.destination);
-        projection.update(hash(
-            s.proof
-                .get(..super::super::negotiation::PREFIX_BYTES)
-                .ok_or(Failure::Identity)?,
-        ));
-        projection.update(b"nostr");
+        let bid_id=match original.reverse_bid() {
+            #[cfg(feature = "basicswap-owned-reverse")]
+            Some(bid)=>{
+                if e.kind!=(materializer::EnvelopeKind::ReverseAccept {bid}) {return Err(Failure::Identity);}
+                projection.update([13]);projection.update(bid);projection.update(&s.public);
+                projection.update(original.destination);
+                projection.update(hash(s.proof.get(..super::super::negotiation::PREFIX_BYTES).ok_or(Failure::Identity)?));
+                bid
+            },
+            _=>{
+                if e.kind!=materializer::EnvelopeKind::Bid {return Err(Failure::Identity);}
+                projection.update([1]);projection.update(7u64.to_be_bytes());projection.update(original.session.offer_id);
+                projection.update((e.valid_until-e.sent).to_be_bytes());
+                projection.update(original.terms.amount_from.to_be_bytes());projection.update(original.terms.amount_to.to_be_bytes());
+                projection.update(&s.public);projection.update(original.destination);
+                projection.update(hash(s.proof.get(..super::super::negotiation::PREFIX_BYTES).ok_or(Failure::Identity)?));
+                projection.update(b"nostr");e.id
+            },
+        };
         let expected: [u8; 32] = projection.finalize().into();
         if expected != e.public_projection {
             return Err(Failure::Identity);
         }
         Ok(Self {
-            id: e.id,
+            direction: original.session.direction,
+            id: bid_id,
             event: e.event_id,
             sent: e.sent,
             expires: e.expires,
@@ -164,7 +175,7 @@ impl CommittedFollowerParent {
                 .try_into()
                 .map_err(|_| Failure::Identity)?,
             destination: original.destination,
-            amount: original.terms.amount_from,
+            amount: original.script_amount(),
             proof: hash(&s.proof),
             created_at: s.refund_created_at(),
         })

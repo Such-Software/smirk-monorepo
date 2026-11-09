@@ -75,7 +75,7 @@ fn lease(locator: recovery::RecoveryLocator, now: u64) -> Rc<Lease> {
         hook: RefCell::new(None),
     })
 }
-fn chain(
+pub(in crate::basicswap::protocol_vault_async::fixture) fn chain(
     graph: &follower_funding::FixtureGraph,
     refund: Option<&[u8]>,
     spend: Option<&[u8]>,
@@ -207,6 +207,14 @@ pub(super) fn exercise(
     )
     .unwrap();
     let locator = issued.locator().unwrap();
+    // A new reverse routing marker must not alter any original forward archive bytes.
+    #[derive(serde::Serialize)]
+    struct LegacyLocator {wallet32:String,scope32:String,session32:String,capsule32:String,namespace32:String}
+    let legacy_locator=LegacyLocator {wallet32:hex::encode(locator.wallet),scope32:hex::encode(locator.scope),
+        session32:hex::encode(locator.session),capsule32:hex::encode(locator.capsule),namespace32:hex::encode(locator.namespace)};
+    assert_eq!(serde_json::to_vec(&locator).unwrap(),serde_json::to_vec(&legacy_locator).unwrap());
+    let mut namespace_hash=Sha256::new();namespace_hash.update(b"Smirk/protocol-vault/async-namespace/v2\0");namespace_hash.update(locator.session);
+    assert_eq!(locator.original_namespace(),Namespace(namespace_hash.finalize().into()));
     let backend = Rc::new(RefCell::new(Backend::new()));
     let ctx = lease(locator.clone(), 4000);
     let fail_entropy = Rc::new(Cell::new(false));
@@ -878,6 +886,46 @@ pub(super) fn exercise(
     let tx: Transaction = deserialize(wire).unwrap();
     assert_eq!(identity["wireDigest32"], hex::encode(hash(wire)));
     assert_eq!(identity["localId"], tx.compute_txid().to_string());
+    // The observation is read-only and binds the actual retained signed wire and graph.
+    let mut credit = claim_chain.clone();
+    credit["prior_anchor"] = anchor(&claim_chain);
+    let before_credit = backend.borrow().record.clone();
+    let waiting = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    assert_eq!(waiting["status"], "waiting");
+    assert_eq!(waiting["transaction32"], tx.compute_txid().to_string());
+    assert_eq!(waiting["wireDigest32"], hex::encode(hash(wire)));
+    assert_eq!(backend.borrow().record, before_credit);
+    credit["claim"] = json!({"transaction":tx.compute_txid().to_string(),"raw":hex::encode(wire),"inclusion":null,"birth_previous_headers":[]});
+    assert_eq!(recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap()["confirmations"],0);
+    credit["claim"]["raw"] = json!("00");
+    assert!(recovered.observe_claim_credit(credit.to_string().as_bytes()).is_err());
+    credit["claim"]["raw"] = json!(hex::encode(wire));
+    let header = bitcoin::block::Header {
+        version: bitcoin::block::Version::ONE,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::from_byte_array(tx.compute_txid().to_byte_array()),
+        time: 10000, bits: bitcoin::CompactTarget::from_consensus(0x1e0ffff0), nonce: 0,
+    };
+    credit["claim"]["inclusion"] = json!({"height":"100","header":hex::encode(serialize(&header)),
+        "block_hash":header.block_hash().to_string(),"position":"0","merkle":[]});
+    credit["claim"]["inclusion"]["height"] = json!("101");
+    let immature = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    assert_eq!(immature["status"], "waiting");
+    assert_eq!(immature["confirmations"], 5);
+    credit["claim"]["inclusion"]["height"] = json!("100");
+    let verified = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    assert_eq!(verified["status"], "verified");
+    assert_eq!(verified["confirmations"], 6);
+    assert_eq!(verified["receivedAtoms"], tx.output[0].value.to_sat().to_string());
+    let input = graph.lock.output[tx.input[0].previous_output.vout as usize].value.to_sat();
+    assert_eq!(verified["feeAtoms"], (input - tx.output[0].value.to_sat()).to_string());
+    assert_eq!(verified["chainworkVerified"], false);
+    let mut reorg = credit.clone();
+    reorg["prior_anchor"]["hash"] = json!("22".repeat(32));
+    assert!(recovered.observe_claim_credit(reorg.to_string().as_bytes()).is_err());
+    credit["claim"]["inclusion"]["merkle"] = json!(["11".repeat(32)]);
+    assert!(recovered.observe_claim_credit(credit.to_string().as_bytes()).is_err());
+    assert_eq!(backend.borrow().record, before_credit);
     let claim_intent = advance(
         &backend,
         recovered.begin_effect(

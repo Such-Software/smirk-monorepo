@@ -58,6 +58,24 @@ export function nativeSwapRecoveryProposal(draft:NativeSwapDraft,nowMs:number,wa
  if(walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
  return proposalWithWindow(draft,nowMs,walletExpiryMs,14400,11400);
 }
+/** Reverse maker terms are constructed in WOW-first offer order before approval. */
+export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal & Readonly<{protocol_version:'7';coin_from:'9';coin_to:'3';lock_type:'2';swap_type:'5';message_nets:'nostr'}> {
+ const checked=nativeSwapDraft(draft);
+ if(!Number.isSafeInteger(nowMs)||nowMs<0||walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
+ const wow=parseAmount('wow',checked.receiveWow),ltc=parseAmount('ltc',checked.sendLtc),wowFee=parseAmount('wow',checked.feeWow);
+ const fee=/^([0-9]{1,16})(?:\.([0-9]{1,3}))?$/.exec(checked.feeLtc);
+ const ltcFee=fee?BigInt(fee[1]!)*1000n+BigInt((fee[2]??'').padEnd(3,'0')||'0'):null;
+ if(!/^[1-9][0-9]{0,5}$/.test(checked.offerSeconds))throw Error('Offer lifetime must be a whole number of seconds.');
+ const lifetime=BigInt(checked.offerSeconds);
+ if(wow===null||wow<=100000000n||wow>=1000000000000000000n||ltc===null||ltc<=100000n||ltc>=1000000000000000n
+  ||wowFee===null||wowFee<=0n||wowFee>0xffffffffffffffffn||ltcFee===null||ltcFee<=0n||ltcFee>0xffffffffffffffffn
+  ||lifetime<600n||lifetime>172800n||checked.lockSeconds!=='172800'||!checked.relays.length)throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
+ const now=Math.floor(nowMs/1000),deadline=Math.min(now+14400,Math.floor(walletExpiryMs/1000));
+ if(deadline-now<=11400)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
+ if(BigInt(deadline-now)<lifetime+120n)throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
+ return Object.freeze({protocol_version:'7',coin_from:'9',coin_to:'3',amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
+  time_valid:lifetime.toString(),lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:wowFee.toString(),fee_to:ltcFee.toString(),message_nets:'nostr',deadline:String(deadline)});
+}
 function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined,maximumSeconds:number,completionSeconds:number):OwnedJournalProposal {
  const checked = nativeSwapDraft(draft);
  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || (walletExpiryMs !== undefined && !Number.isSafeInteger(walletExpiryMs))) throw Error('Wallet authoring deadline is unavailable.');

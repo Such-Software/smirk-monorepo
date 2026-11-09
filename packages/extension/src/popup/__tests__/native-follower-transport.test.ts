@@ -1,6 +1,7 @@
 /** Actual transport ownership with synthetic sockets. No network or wallet keys are used. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {finalizeEvent,generateSecretKey} from 'nostr-tools';
 import {nativeFollowerTransport} from '../native-follower-transport';
 const turn=()=>new Promise<void>(yes=>setImmediate(yes));
 test('construction is local and suspension waits for actual socket close before explicit resume',async()=>{
@@ -21,4 +22,25 @@ test('construction is local and suspension waits for actual socket close before 
 test('foreign or credential-bearing relay selections refuse before any socket construction',()=>{
  const scope={signal:new AbortController().signal,historyStart:0,author32:'11'.repeat(32),offerEventId:'22'.repeat(32),assertCurrent(){},trackTerminal(){}};
  for(const relays of [['ws://external.invalid/'],['wss://user:password@selected.invalid/'],[],['wss://selected.invalid/?selection=1']])assert.throws(()=>nativeFollowerTransport(scope,relays));
+});
+
+test('pre-ACK relay accepts signed candidates and the same live listener enforces the one-time pinned route',async()=>{
+ const oldSocket=Object.getOwnPropertyDescriptor(globalThis,'WebSocket'),oldDocument=Object.getOwnPropertyDescriptor(globalThis,'document'),sockets:Socket[]=[];
+ class Socket extends EventTarget{static CONNECTING=0;static OPEN=1;static CLOSING=2;static CLOSED=3;readyState=0;sent:string[]=[];
+  constructor(readonly url:string){super();sockets.push(this);}send(value:string){this.sent.push(value);}open(){this.readyState=1;this.dispatchEvent(new Event('open'));}close(){this.readyState=2;}finish(){this.readyState=3;this.dispatchEvent(new Event('close'));}
+  receive(value:unknown){this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(value)}));}}
+ Object.defineProperty(globalThis,'WebSocket',{configurable:true,value:Socket});Object.defineProperty(globalThis,'document',{configurable:true,value:{visibilityState:'visible',hasFocus:()=>true}});
+ const now=Math.floor(Date.now()/1000),abort=new AbortController(),terminals:Promise<void>[]=[],seen:string[]=[];
+ const io=nativeFollowerTransport({signal:abort.signal,historyStart:now-1,author32:null,offerEventId:'22'.repeat(32),assertCurrent(){},trackTerminal(p){terminals.push(p);}},['wss://selected.invalid/']);
+ const event=(content:string)=>finalizeEvent({kind:4859,created_at:now,tags:[['t','bsx'],['expiration',String(now+120)]],content},generateSecretKey());
+ const accepted=event('accepted public candidate'),foreign=event('foreign public candidate');
+ try{const first=io.listen(wire=>seen.push(JSON.parse(new TextDecoder().decode(wire)).pubkey));sockets[0]!.open();
+  const request=JSON.parse(sockets[0]!.sent[0]!);assert.equal(request[2].authors,undefined);const subscription=request[1];
+  sockets[0]!.receive(['EVENT',subscription,accepted]);assert.deepEqual(seen,[accepted.pubkey]);
+  io.pinPeer(accepted.pubkey);assert.equal(io.peerAuthor(),accepted.pubkey);assert.throws(()=>io.pinPeer(foreign.pubkey));
+  sockets[0]!.receive(['EVENT',subscription,foreign]);sockets[0]!.receive(['EVENT',subscription,accepted]);assert.deepEqual(seen,[accepted.pubkey,accepted.pubkey]);
+  const firstClose=first.close();sockets[0]!.finish();await firstClose;
+  const second=io.listen(()=>{});sockets[1]!.open();assert.deepEqual(JSON.parse(sockets[1]!.sent[0]!)[2].authors,[accepted.pubkey]);
+  const closing=io.close();sockets[1]!.finish();await second.close();await closing;await Promise.all(terminals);
+ }finally{for(const socket of sockets)socket.finish();await io.close();if(oldSocket)Object.defineProperty(globalThis,'WebSocket',oldSocket);else Reflect.deleteProperty(globalThis,'WebSocket');if(oldDocument)Object.defineProperty(globalThis,'document',oldDocument);else Reflect.deleteProperty(globalThis,'document');}
 });

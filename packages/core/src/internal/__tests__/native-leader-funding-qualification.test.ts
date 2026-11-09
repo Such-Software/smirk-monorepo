@@ -25,3 +25,8 @@ test('settlement controller qualification is distinct and bound to one exact loo
  for(const location of [{protocol:'chrome-extension:'},{protocol:'moz-extension:'},{protocol:'http:',origin:'http://127.0.0.1:9001'},{protocol:'https:',origin:value.origin}])assert.throws(()=>reader(value,location));
  for(const origin of ['https://127.0.0.1:9000','http://localhost:9000','http://user@127.0.0.1:9000','http://127.0.0.1:9000/path','http://127.0.0.1'])assert.throws(()=>reader({...value,origin},{protocol:'http:',origin}));
 });
+
+test('maker I/O is a separate fixed HTTP purpose and cannot inherit an extension grant',()=>{
+ const value={...tuple,purpose:'synthetic-native-maker-io'};assert.equal(reader(value,{protocol:'http:',origin:value.origin}),value);
+ for(const location of [{protocol:'chrome-extension:'},{protocol:'http:',origin:'http://127.0.0.1:9001'},{protocol:'https:',origin:value.origin}])assert.throws(()=>reader(value,location));
+});

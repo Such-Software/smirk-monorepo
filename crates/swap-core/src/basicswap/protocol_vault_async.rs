@@ -26,6 +26,8 @@ mod browser_store;
 pub(super) mod fixture;
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) mod leader_admission;
+#[cfg(feature = "basicswap-native-leader")]
+pub(super) mod leader_approval;
 #[cfg(feature = "basicswap-native-lock-spend")]
 pub(super) mod leader_lock_spend;
 #[cfg(feature = "basicswap-native-leader")]
@@ -36,6 +38,12 @@ pub(super) mod leader_recovery;
 pub(super) mod materializer;
 #[cfg(feature = "basicswap-own-offer")]
 pub(super) mod own_offer_admission;
+#[cfg(feature = "basicswap-owned-reverse")]
+pub(super) mod reverse_admission;
+#[cfg(feature = "basicswap-owned-reverse")]
+mod reverse_owner_keys;
+#[cfg(feature="basicswap-owned-reverse")]
+mod reverse_import;
 #[cfg(any(
     feature = "basicswap-native-leader",
     feature = "basicswap-native-refund"
@@ -77,6 +85,8 @@ mod owned_messaging;
 pub(super) mod requester_owner_keys;
 #[cfg(feature = "basicswap-owned-follower")]
 pub(super) mod owned_follower;
+#[cfg(feature="basicswap-owned-follower")]
+mod follower_origin;
 #[cfg(all(feature = "browser-owned-follower",target_arch = "wasm32"))]
 mod browser_follower;
 #[cfg(feature = "basicswap-owned-leader-preparation")]
@@ -451,7 +461,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         #[cfg(feature = "basicswap-native-follower")]
         if let StateEngine::ProtocolV2(v) = &engine.flavor {
             if engine.session.role != super::protocol_vault::SignerRole::Follower
-                || engine.session.direction != super::negotiation::Direction::LtcForWow
+                || engine.session.direction != if v.admission.reverse_bid().is_some() {super::negotiation::Direction::WowForLtc} else {super::negotiation::Direction::LtcForWow}
                 || engine.session != v.admission.session
             {
                 return Err(Failure::Identity);
@@ -463,7 +473,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         #[cfg(feature = "basicswap-native-leader")]
         if let StateEngine::LeaderV3(v) = &mut engine.flavor {
             if engine.session.role != super::protocol_vault::SignerRole::Leader
-                || engine.session.direction != super::negotiation::Direction::LtcForWow
+                || engine.session.direction != if v.admission.public.maker.reverse() {super::negotiation::Direction::WowForLtc} else {super::negotiation::Direction::LtcForWow}
                 || engine.session != v.admission.session
                 || observed.now < v.admission.public.checked_at
             {

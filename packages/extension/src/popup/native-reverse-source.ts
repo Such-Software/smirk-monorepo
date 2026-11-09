@@ -1,0 +1,39 @@
+/// <reference path="../../../core/src/internal/native-ordinary-leader-platform.d.ts" />
+/// <reference path="./native-swap-product-config.d.ts" />
+/** Presentation gates only; native owners independently enforce genuine source and custody. */
+import {configuration} from '@smirk/internal/native-swap-product-config';
+import {readOrdinaryLeaderPlatform} from '@smirk/internal/native-ordinary-leader-platform';
+import {LTC_SPEND_LEDGER_INSTALLATION_ENABLED,WOW_SPEND_LEDGER_INSTALLATION_ENABLED} from '@smirk/core/internal/wallet-authority';
+import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport,type OrdinaryReverseSupport} from '../../../core/dist/internal/native-ordinary-reverse-admission.js';
+import {ORDINARY_LEADER_BUILD_SURFACE} from './native-ordinary-leader-source';
+import {REVERSE_PRODUCT_SELECTOR} from './native-swap-product-policy';
+
+const selector=REVERSE_PRODUCT_SELECTOR;
+function matchesRuntime(policy:Readonly<OrdinaryReverseSupport>|null):boolean{
+ if(!policy||policy.surface!==ORDINARY_LEADER_BUILD_SURFACE)return false;
+ if(policy.surface==='desktop'){
+  const runtime=readOrdinaryLeaderPlatform();return runtime?.surface==='desktop'&&runtime.appIdentifier===policy.appIdentifier&&runtime.appVersion===policy.appVersion
+   &&runtime.windowLabel===policy.windowLabel&&policy.bundleTypes.includes(runtime.bundleType);
+ }
+ const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
+ return typeof location!=='undefined'&&location.protocol==='chrome-extension:'&&location.hostname===policy.extensionId&&runtime?.id===policy.extensionId
+  &&typeof runtime.getManifest==='function'&&runtime.getManifest().manifest_version===3&&typeof window!=='undefined'&&window.top===window;
+}
+function sameSource(initial:Readonly<OrdinaryReverseSupport>|null,historical:Readonly<OrdinaryReverseSupport>|null):boolean{
+ if(!initial||!historical)return false;
+ return (['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId'] as const).every(key=>initial.source[key]===historical.source[key]);
+}
+export function readNativeReverseSourcePolicy():Readonly<{maker:boolean;requester:boolean;historicalMaker:boolean;historicalRequester:boolean}>{
+ let maker=false,requester=false,historicalMaker=false,historicalRequester=false;
+ try{const product=configuration.enabled&&configuration.metadata.selector===selector;
+  const makerHistory=product?currentHistoricalReverseMakerSupport(ORDINARY_LEADER_BUILD_SURFACE):null;
+  const requesterHistory=product?currentHistoricalReverseRequesterSupport(ORDINARY_LEADER_BUILD_SURFACE):null;
+  historicalMaker=product&&matchesRuntime(makerHistory);historicalRequester=product&&matchesRuntime(requesterHistory);
+  const installed=product&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
+  const makerInitial=installed&&historicalMaker?currentOrdinaryReverseMakerAdmission(ORDINARY_LEADER_BUILD_SURFACE):null;
+  const requesterInitial=installed&&historicalRequester?currentOrdinaryReverseRequesterAdmission(ORDINARY_LEADER_BUILD_SURFACE):null;
+  maker=installed&&historicalMaker&&matchesRuntime(makerInitial)&&sameSource(makerInitial,makerHistory);
+  requester=installed&&historicalRequester&&matchesRuntime(requesterInitial)&&sameSource(requesterInitial,requesterHistory);
+ }catch{/* Unknown source or runtime metadata never advertises a capability. */}
+ return Object.freeze({maker,requester,historicalMaker,historicalRequester});
+}

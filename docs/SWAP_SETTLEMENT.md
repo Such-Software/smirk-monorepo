@@ -1,6 +1,6 @@
 # Native swap settlement
 
-> Status: draft · Updated 2026-10-27 · Applies to: Smirk native P2P settlement and qualification
+> Status: draft · Updated 2026-11-08 · Applies to: Smirk native P2P settlement and qualification
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
@@ -111,6 +111,40 @@ claim recovery for an arbitrary peer deposit made prematurely. Native watch,
 confirmation, CSV/MTP and exact-byte recovery checks remain mandatory; missing
 release-qualified restore coverage or required operator PoW cannot produce initial
 funding binding. No ordinary-wallet WOW signer is introduced by this maker path.
+
+### Ordinary browser and desktop custody
+
+Ordinary maker/leader funding uses separate source-owned initial and historical
+support selectors for the browser extension and desktop application. All selectors
+remain closed. Parsing a policy or presenting runtime metadata grants no financial
+authority. Initial policy limits apply to new intent; fixed historical recovery
+must remain available independently of those new-trade limits.
+
+Core binds initial admission to the genuine unlocked wallet, native artifact and
+wallet module, original reservation, acknowledged watch, and saved archive
+readback. The browser path requires its actual persistent MV3 identity. The desktop
+path additionally captures a bounded native runtime identity read and the wallet's
+actual persistent storage adapter. Lock, session replacement, storage changes or
+native runtime replacement retire that context. A copied context or UI assertion
+cannot substitute for the Core-owned association. Build-time aliases select the
+platform implementation; browser fallback code cannot capture a desktop context.
+
+Desktop application identity, version, main-window label and bundle type are
+routing checks. In particular, Tauri's macOS `app` result does not prove packaging
+or signing. A compiled frontend or modeled native IPC test does not qualify a
+signed desktop artifact. Each platform still requires actual packaged lifecycle,
+backup, cold recovery and complete role/direction qualification before activation.
+
+The forward WOW-paying follower has distinct browser and desktop initial and
+historical source selectors, all closed. Core accepts funding only after its
+actual native requester consumes a one-use origin tied to that exact actor and
+protocol parent. Core rechecks the retained wallet, backend, artifact and initial
+limits before new signing. The original owner's continuation uses separately
+selected historical support without new-trade limits. Cold recovery retains its
+own existing source admission. Desktop follower custody has its own
+wallet-bound context and uses the fixed desktop storage and runtime adapter.
+Runtime identity routes to a reviewed source row; it does not prove package
+signing, packaging, a complete swap or a particular chain's accumulated work.
 
 ### Encrypted recovery snapshots
 

@@ -32,17 +32,30 @@ let heldWatch:{entered:Promise<void>;release:()=>void;restore:()=>void}|undefine
 const costs=new Map<string,{calls:number;totalMs:number;maxMs:number}>();
 function cost(name:string,start:number){const elapsed=Math.max(0,Math.floor(performance.now()-start)),row=costs.get(name)??{calls:0,totalMs:0,maxMs:0};row.calls=Math.min(4096,row.calls+1);row.totalMs=Math.min(2000000,row.totalMs+Math.min(240000,elapsed));row.maxMs=Math.max(row.maxMs,Math.min(240000,elapsed));costs.set(name,row);}
 export const costObservation=()=>Object.fromEntries(costs);
-function observeNativeCosts(prototype:Record<string,unknown>,names:readonly string[]){for(const name of names){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){const start=performance.now();try{return Reflect.apply(original,this,args)}finally{cost(name,start)}}}}
+function observeNativeCosts(prototype:Record<string,unknown>,names:readonly string[]){if(Object.isFrozen(prototype))return;for(const name of names){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){const start=performance.now();try{return Reflect.apply(original,this,args)}finally{cost(name,start)}}}}
 function observeWalletGate(gate:import('../../core/src/payments/wow-spend-ledger').WalletWowSpendGate){
  for(const [name,label]of [['reserveFollower','follower_reserve'],['prepareFollowerAndSignExact','follower_sign']] as const){const original=gate[name];Object.defineProperty(gate,name,{configurable:true,enumerable:true,writable:true,value:function(this:unknown,...args:unknown[]){phase=label;const start=performance.now();try{const result=Reflect.apply(original,this,args) as Promise<unknown>;return result.catch((error:unknown)=>{walletFailure=error;phase=label+'_refused';throw error;}).finally(()=>cost(name,start));}catch(error){cost(name,start);walletFailure=error;phase=label+'_refused';throw error;}}});}
 }
 function observeColdRestore(Recovery:{restore:(...args:any[])=>Promise<unknown>}){
+ if(Object.isFrozen(Recovery))return;
  const restore=Recovery.restore;Recovery.restore=function(this:unknown,...args:unknown[]){
   phase='cold_native_restore';const result=Reflect.apply(restore,this,args) as Promise<unknown>;
   return result.then(value=>{coldNativeConstructed=true;phase='cold_native_restore_returned';return value},error=>{phase='cold_native_restore_refused';throw error});
  };
 }
-function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
+function observeCleanup(classes:readonly unknown[]){for(const value of classes){if(typeof value!=='function')continue;const prototype=value.prototype as Record<string,unknown>;if(Object.isFrozen(prototype))continue;for(const name of ['close','free']){const original=prototype[name];if(typeof original!=='function')continue;prototype[name]=function(this:unknown,...args:unknown[]){if(name==='close')nativeCloses++;else nativeFrees++;return Reflect.apply(original,this,args)}}}}
+/** Fixture-only delegation is installed before the production seal; no arguments leave the page. */
+(globalThis as typeof globalThis & {__smirkFollowerFixtureInvoke?:(owner:string,name:string,method:Function,receiver:unknown,args:unknown[])=>unknown}).__smirkFollowerFixtureInvoke=
+ (owner,name,method,receiver,args)=>{
+  if(name==='close')nativeCloses++;if(name==='free')nativeFrees++;
+  const start=performance.now();
+  try{
+   if(owner==='recovery'&&name==='restore'){phase='cold_native_restore';const result=Reflect.apply(method,receiver,args) as Promise<unknown>;
+    return result.then(value=>{coldNativeConstructed=true;phase='cold_native_restore_returned';return value},error=>{phase='cold_native_restore_refused';throw error});}
+   if(nativeErrorObservationInstalled&&owner==='recovery'&&['previewAction','prepareClaim'].includes(name))return observedNativeErrorCall(method,receiver,args);
+   return Reflect.apply(method,receiver,args);
+  }finally{if(owner==='recovery'&&['fundingCurrent','fundingMetadata','metadata'].includes(name))cost(name,start);}
+ };
 export const currentPhase=()=>phase;
 function memoryChrome(portable=false){
  const listeners=new Set<(changes:Record<string,unknown>,area:string)=>void>();
@@ -133,6 +146,13 @@ export async function leaderCapsule(msg3:number[],relay:string){check(!!maker&&!
  const source=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));source.lock=null;source.refund=null;source.claim=null;source.unspent.lock.rows=[];source.unspent.refund.rows=[];source.refund_spend=null;source.swipe=null;await control({ltc:source});
  phase='leader_watch';await approved(settlement.registerWowWatch(),'settlement-approve');return {ready:true};
 }
+/** Session/UI qualification consumes actual cached relay events, without peer reinjection. */
+export async function leaderAckFromRelay(){await resumeMaker();phase='leader_ack';maker!.listen();await waitMaker(()=>maker!.view().connects.length===1);await maker!.stopListening();await approved(maker!.answerConnect(maker!.view().connects[0]!.digest32));await approved(maker!.publish('ack'));return {published:true};}
+export async function leaderAcceptFromRelay(){await resumeMaker();phase='leader_prepare';maker!.listen();await waitMaker(()=>maker!.view().bids.length===1&&maker!.view().bids[0]!.state==='complete-unverified');await maker!.stopListening();const bid=maker!.view().bids[0]!.parentId28;maker!.verifyBid(bid);await approved(maker!.prepareLeader(bid),'protocol-leader-confirm');phase='leader_catalog';await approved(maker!.enrollRecoveryCatalog());phase='leader_materialize';await approved(maker!.materializeLeader());await approved(maker!.publish('accept'));return {published:true};}
+export async function leaderCapsuleFromRelay(relay:string){check(!!maker&&!settlement&&relay===relayUrl,'leader_state');await resumeMaker();phase='leader_recovery';maker!.listen();await waitMaker(()=>maker!.view().recoveryReplies.length===1);await maker!.stopListening();await approved(maker!.prepareRecovery(maker!.view().recoveryReplies[0]!.digest32));phase='leader_store';await approved(maker!.enrollSettlementStore());
+ phase='leader_capsule';settlement=await approved(maker!.prepareSettlement('1000000000'),['protocol-stage-confirm','settlement-approve']);check(!!nativeCase,'leader_fixture_evidence');
+ const source=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));source.lock=null;source.refund=null;source.claim=null;source.unspent.lock.rows=[];source.unspent.refund.rows=[];source.refund_spend=null;source.swipe=null;await control({ltc:source});
+ phase='leader_watch';await approved(settlement.registerWowWatch(),'settlement-approve');return {ready:true};}
 export async function leaderFund(){check(!!settlement&&!!nativeCase,'leader_state');await resumeMaker();phase='leader_fund';const funded=await approved(settlement!.fundLock(),'settlement-approve');check(funded.ok,'leader_funding_refused');
  const full=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,new Uint8Array(),new Uint8Array())));full.refund_spend=null;full.swipe=null;await control({ltc:full});phase='leader_msg4';await approved(settlement!.publishMsg4(),'settlement-approve');return {funded:true};
 }
@@ -311,6 +331,7 @@ export async function installNativeErrorObservation(){
  check(role==='follower'&&!nativeErrorObservationInstalled&&!!follower,'native_error_observation_state');nativeErrorObservationInstalled=true;
  const {loadProduct}=await import('@smirk/internal/native-swap-product-config'),native=await loadProduct();
  const prototype=native.PlatformFollowerRecovery!.prototype as unknown as Record<string,unknown>;
+ if(Object.isFrozen(prototype))return {installed:true};
  for(const name of ['previewAction','prepareClaim']){const original=prototype[name];check(typeof original==='function','native_error_method_missing');prototype[name]=function(this:unknown,...args:unknown[]){return observedNativeErrorCall(original as Function,this,args);};}
  return {installed:true};
 }

@@ -4,8 +4,9 @@
   "signatureValid": false,
   "financialAuthority": false,
   "sources": {
+    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "3f6f6d89b982b7707cb8cdbfd73509ad30c8d47eafaa3d06faa4674967d754bb",
     "scripts/fixtures/first-native-credit-cross-check.rs": "194f0daf3b767dfb4d95c7d8fdf996b704390892fe2a6f65a0c587547c23556f",
-    "scripts/generate-native-credit-fixture.mjs": "ce8d5e644205d84e70ecd545bbed682e0a18341271f93e5d8ed932f7b1b56953",
+    "scripts/generate-native-credit-fixture.mjs": "ed565f4f97caf0cba8fcc18d251faceddec584b6f1a5b7dd70e16779a7d08e5d",
     "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "37d202128af17f67de1c1ebd29b3a9d666896fb66bba26b0f8bff3dae5a955f0",
     "crates/monero-oxide/monero-oxide/src/block.rs": "65b27923cebfbef5699164de1facc2ecc9e1f405118a91aff6b430733737322d",
     "crates/monero-oxide/monero-oxide/src/merkle.rs": "040a6ec8d12d85c86b8d932a449cce7916e243e14af2197c5cf47389510bbd40",

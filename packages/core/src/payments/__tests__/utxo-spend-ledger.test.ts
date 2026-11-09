@@ -462,18 +462,29 @@ test('historical recipient funding uses authenticated exact signed ledger state 
     const actual=await import('../utxo-spend-ledger'),ts=(await import('typescript')).default;
     const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');
     const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
-    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','authenticateNativeBackupAssociation','protocolAuthorityIncludes'].includes(n.name?.text??''));
+    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','leaderSettlementFundingPhase','assertNativeBackupUnsignedOperation','authenticateNativeBackupAssociation','protocolAuthorityIncludes'].includes(n.name?.text??''));
     const code=ts.transpileModule(nodes.map(n=>n.getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
     const registry=new WeakMap<object,unknown>(),inventory={};let live=true;
     const route={getBaseUrl:()=>f.stored.operations[0]!.authority.url,getWalletApiStyle:()=>f.stored.operations[0]!.authority.dialect};
-    const read=new Function('backupInventories','validateRecoveryDescriptor','Transaction','hexToBytes','bytesToHex','sha256','digest','encode','HEX32','api','fail',code+';return historicalSettlementFunding;')(
+    const readers=new Function('backupInventories','validateRecoveryDescriptor','Transaction','hexToBytes','bytesToHex','sha256','digest','encode','HEX32','api','fail',code+';return {read:historicalSettlementFunding,phase:leaderSettlementFundingPhase};')(
       registry,validateRecoveryDescriptor,Transaction,hexToBytes,bytesToHex,sha256,(value:Uint8Array)=>bytesToHex(sha256(value)),(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)),/^[0-9a-f]{64}$/,route,(cause:string)=>{throw new LtcLedgerRefusal(cause);});
+    const {read,phase}=readers;
     const state=f.codec.open(f.codec.seal(f.stored)),before=JSON.stringify(state);
     const install=(value:unknown)=>registry.set(inventory,{state:value,current(){if(!live)throw new Error('revoked');}});
     install(state);const result=read(inventory,f.descriptor);
     assert.equal(result.fundingTxid32,f.descriptor.unsignedLockTxid);assert.equal(result.capsuleDigest32,f.native.capsuleDigest32);
     assert.equal(result.fundingState,'Submitted');assert.equal('wire'in result,false);assert.equal('signAndSubmit'in result,false);
     assert.equal(JSON.stringify(state),before);assert.throws(()=>read({...inventory},f.descriptor));
+    assert.deepEqual(phase(inventory,f.descriptor),{state:'Submitted',capsuleDigest32:f.native.capsuleDigest32});
+    assert.throws(()=>phase({...inventory},f.descriptor));
+    for(const status of ['ExactBroadcastIntent','Unknown']){const signed=JSON.parse(before);signed.operations[0].state=status;install(signed);
+      assert.equal(phase(inventory,f.descriptor).state,status);assert.equal(JSON.stringify(signed.operations[0].wire),JSON.stringify(state.operations[0]!.wire));}
+    const unsigned=JSON.parse(before);Object.assign(unsigned.operations[0],{state:'ReservedUnsigned',attempted:false,wire:null,wireDigest:null,txid:null});delete unsigned.operations[0].funding;install(unsigned);
+    assert.deepEqual(phase(inventory,f.descriptor),{state:'ReservedUnsigned',capsuleDigest32:null});
+    for(const field of ['wire','wireDigest','txid']){const changed=JSON.parse(JSON.stringify(unsigned));changed.operations[0][field]=state.operations[0]![field as 'wire'];install(changed);assert.throws(()=>phase(inventory,f.descriptor));}
+    for(const status of ['ReleasedBeforeIntent','Consumed']){const changed=JSON.parse(before);changed.operations[0].state=status;install(changed);assert.throws(()=>phase(inventory,f.descriptor));}
+    install(state);
+
     const held=JSON.parse(before);held.operations.push({...held.operations[0],id:'ab'.repeat(32)});install(held);
     assert.equal(read(inventory,f.descriptor).fundingTxid32,result.fundingTxid32);
     assert.throws(()=>actual.assertNativeBackupReservation(held,f.descriptor),(error:unknown)=>error instanceof LtcLedgerRefusal&&error.cause==='backup_additional_protocol_hold');

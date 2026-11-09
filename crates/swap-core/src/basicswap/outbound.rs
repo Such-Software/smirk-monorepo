@@ -238,6 +238,14 @@ pub(super) fn encrypt_protocol(
     encrypt_bounded(&plaintext, context, rng, super::MAX_PAYLOAD_BYTES)
 }
 
+#[cfg(feature = "basicswap-owned-reverse")]
+pub(super) fn encrypt_reverse_leader_protocol(
+    payload:&super::protocol_vault_async::leader_materializer::ReservedLeaderEnvelope,
+    context:&MessageContext<'_>,rng:&mut impl CryptoRngCore,
+)->Result<MessageDraft> {
+    encrypt_bounded(&payload.encode()?,context,rng,super::MAX_PAYLOAD_BYTES)
+}
+
 /// Only the original leader owner can supply this direct-transport admission.
 #[cfg(feature = "basicswap-native-leader")]
 pub(super) fn encrypt_direct_nostr_leader_protocol(

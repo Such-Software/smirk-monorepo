@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {EventEmitter} from 'node:events';
-import {makerCoordinatorDiagnostic,admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+import {readMakerEvidence,verifyMakerCompletion,makerCoordinatorDiagnostic,admit,admitExports,allowedRequest,allowedMakerRelayHandshake,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
 const base=join(tmpdir(),'native-maker-guard');
 const args=browser=>['--pkg',join(base,'product'),'--peer-pkg',join(base,'peer'),'--wallet-pkg',join(base,'wallet'),'--out',join(base,'new-output'),'--browser',browser];
 test('BiDi handshake admission remains exact relay, origin, method and WebSocket semantics',async()=>{
@@ -20,16 +20,17 @@ test('BiDi handshake admission remains exact relay, origin, method and WebSocket
  for(const name of Object.keys(headers)){const fields={...headers};delete fields[name];assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);}
  for(const fields of [{...headers,origin:'http://127.0.0.1:12346'},{...headers,'sec-fetch-mode':'navigate'},{...headers,'sec-fetch-site':'cross-site'},{...headers,'sec-websocket-key':'invalid'}])assert.equal(await allowedMakerRelayHandshake(request(undefined,undefined,fields),origin),false);
 });
-test('admission and clock-boundary guards run without installed build dependencies',async()=>{
+test('entire cheap admission suite runs without installed build dependencies',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-no-dependencies-'));
  try{
-  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/fixtures/native-maker-session.ts']){
+  for(const file of ['packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs','packages/e2e/fixtures/native-maker-session.ts']){
    const target=join(root,file);await mkdir(join(target,'..'),{recursive:true});
    await writeFile(target,await readFile(new URL('../../../'+file,import.meta.url)));
   }
-  const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  const result=spawnSync(process.execPath,['--input-type=module','--eval',"await import('./packages/e2e/scripts/basicswap-native-maker-session.mjs')"],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8',timeout:30000});
   assert.equal(result.status,0,result.stderr);
-  const guards=spawnSync(process.execPath,['--test','--test-name-pattern=maker proposal|maker diagnostics','packages/e2e/scripts/basicswap-native-maker-session.test.mjs'],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8'});
+  // Exclude only this copying test to avoid recursive self-execution.
+  const guards=spawnSync(process.execPath,['--test','--test-skip-pattern=entire cheap admission suite runs without installed build dependencies','packages/e2e/scripts/basicswap-native-maker-session.test.mjs','packages/e2e/scripts/basicswap-native-firefox-focus.test.mjs'],{cwd:root,env:{PATH:process.env.PATH},encoding:'utf8',timeout:30000});
   assert.equal(guards.status,0,guards.stdout+guards.stderr);
  }finally{await rm(root,{recursive:true,force:true});}
 });
@@ -195,4 +196,14 @@ test('maker diagnostics retain only closed coordinator fields without inspecting
  assert.deepEqual(makerCoordinatorDiagnostic(getter),{sourceCause:null,storageKind:null});
  const detail={};for(const name of ['sourceCause','storageKind'])Object.defineProperty(detail,name,{get(){reads++;throw Error(secret);}});
  assert.deepEqual(makerCoordinatorDiagnostic({detail}),{sourceCause:null,storageKind:null});assert.equal(reads,0);
+});
+
+test('maker evidence reads are bounded and completion rechecks the exact admitted closure',async()=>{
+ const directory=await mkdtemp(join(tmpdir(),'maker-evidence-'));try{
+  const path=join(directory,'evidence');await writeFile(path,'public');assert.equal((await readMakerEvidence(path,6)).toString(),'public');await assert.rejects(readMakerEvidence(path,5));
+  const admitted={manifest:{fixed:true}},read=async()=>admitted;let checks=0;
+  await verifyMakerCompletion([],read,admitted,()=>'',()=>{checks++;});assert.equal(checks,1);
+  await assert.rejects(verifyMakerCompletion([],read,admitted,()=>'',()=>{throw Error('changed native evidence');}));
+  await assert.rejects(verifyMakerCompletion([],async()=>({manifest:{fixed:false}}),admitted,()=>'',()=>{checks++;}));assert.equal(checks,1);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });

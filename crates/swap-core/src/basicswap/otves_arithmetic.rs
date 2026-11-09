@@ -335,7 +335,7 @@ pub(super) fn produce_refund_bundle(
     let bytes = *started.statement();
     if !bytes.starts_with(DOMAIN)
         || bytes[57..61] != 7u32.to_be_bytes()
-        || bytes[61..64] != [1, 2, 1]
+        || !owned_statement_role(&bytes[61..64], 2, 1)
     {
         return Err(Error("refund B2 role or purpose differs"));
     }
@@ -501,7 +501,7 @@ pub(super) fn produce_lock_spend_bundle(
         .map_err(|_| Error("lock spend B2 missing"))?;
     if !bytes.starts_with(DOMAIN)
         || bytes[57..61] != 7u32.to_be_bytes()
-        || bytes[61..64] != [1, 1, 2]
+        || !owned_statement_role(&bytes[61..64], 1, 2)
     {
         return Err(Error("lock spend B2 context"));
     }
@@ -625,4 +625,24 @@ pub(super) fn verify_follower_claim(input:super::protocol_vault_async::follower_
 pub(super) fn extract_follower_refund_spend(token:super::protocol_vault_async::follower_recovery::RefundSpendExtraction)->Result<super::protocol_vault_async::follower_recovery::VerifiedRefundSpend>{
     let(ct,x,y,m,completed)=token.parts();let share=extract(ct,x,y,m,completed)?;
     token.accept(Zeroizing::new(<[u8;32]>::from(share.0.to_bytes())))
+}
+
+#[cfg(any(feature="basicswap-native-refund",feature="basicswap-native-lock-spend"))]
+fn owned_statement_role(bytes:&[u8],role:u8,purpose:u8)->bool {
+    // These callers consume a private Started token after exact checkpoint
+    // readback. Direction changes no economic signer or purpose assignment.
+    bytes.len()==3 && (bytes[0]==1 || (cfg!(feature="basicswap-owned-reverse") && bytes[0]==2))
+        && bytes[1]==role && bytes[2]==purpose
+}
+#[cfg(all(test,feature="basicswap-owned-reverse"))]
+#[test]
+fn reverse_statement_keeps_economic_signer_and_purpose_fixed() {
+    for direction in [1,2] {
+        assert!(owned_statement_role(&[direction,2,1],2,1));
+        assert!(owned_statement_role(&[direction,1,2],1,2));
+        assert!(!owned_statement_role(&[direction,1,1],2,1));
+        assert!(!owned_statement_role(&[direction,2,2],1,2));
+    }
+    assert!(!owned_statement_role(&[3,2,1],2,1));
+    assert!(!owned_statement_role(&[2,2],2,1));
 }

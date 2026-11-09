@@ -1,7 +1,9 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import { configuration } from '@smirk/internal/native-swap-product-config';
+import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport } from './native-ordinary-leader-source';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
-import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR } from './native-swap-product-policy';
+import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
+import { FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR } from './native-swap-product-policy';
 import type { NativeSwapSettlementActionName } from '@smirk/ui';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from '@smirk/core/internal/wallet-authority';
 
@@ -14,20 +16,26 @@ export interface NativeSwapSourcePolicy {
   readonly settlementActions:readonly NativeSwapSettlementActionName[];
   readonly followerRecovery:'available'|'unavailable';
   readonly historicalRecovery: 'available' | 'unavailable';
-  readonly makerReason: 'product-unavailable' | 'installation-unavailable' | null;
+  readonly makerReason: 'product-unavailable' | 'installation-unavailable' | 'admission-unavailable' | null;
 }
 /** Presentation only. Native owners, installers and fixed effects enforce their own admission. */
 export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const productAvailable = configuration.enabled;
   const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
-  const taker=maker&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED&&INITIAL_ACTIVE_FOLLOWER_ENABLED;
-  return Object.freeze({ productAvailable, makerAuthoring: maker ? 'available' : 'unavailable',
-    takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:maker?'available':'unavailable',
+  const followerProduct=productAvailable&&(configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR
+    ||configuration.metadata.selector===REVERSE_PRODUCT_SELECTOR);
+  let ordinary=false;
+  try{ordinary=maker&&currentOrdinaryLeaderAdmission()!==null&&currentHistoricalLeaderSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
+  let taker=false;
+  try{taker=maker&&followerProduct&&INITIAL_ACTIVE_FOLLOWER_ENABLED
+    &&currentOrdinaryFollowerAdmission()!==null&&currentHistoricalFollowerSupport()!==null;}catch{/* Invalid source data cannot advertise a new trade. */}
+  return Object.freeze({ productAvailable, makerAuthoring: ordinary ? 'available' : 'unavailable',
+    takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:ordinary?'available':'unavailable',
     // General funding requires qualified source admission.
     settlementActions:Object.freeze([]),
-    followerRecovery:productAvailable&&configuration.enabled&&configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?'available':'unavailable',
+    followerRecovery:followerProduct?'available':'unavailable',
     historicalRecovery: productAvailable ? 'available' : 'unavailable',
-    makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED || !WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : null });
+    makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED || !WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : !ordinary ? 'admission-unavailable' : null });
 }
 
 /** Public stock mainnet discovery recipient, pinned to BasicSwap 277b46b0. */

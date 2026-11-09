@@ -9,12 +9,12 @@ import type {OwnedInitialActiveFollowerHandle} from '../protocol-owner';
 const enc=new TextEncoder(),hash=(v:Uint8Array)=>bytesToHex(sha256(v)),h=(text:string)=>hash(enc.encode(text));
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return {promise,resolve};}
 function fixture(){const abort=new AbortController(),calls:Record<string,number>={},sent:Uint8Array[][]=[];
- let now=Math.floor(Date.now()/1000),file='not-prepared',receiver:((wire:Uint8Array)=>void)|undefined,suspension:(()=>void)|undefined;
+ let now=Math.floor(Date.now()/1000),file='not-prepared',peer:string|null=null,receiver:((wire:Uint8Array)=>void)|undefined,suspension:(()=>void)|undefined;
  let currentListener:{done:Promise<'closed'>;close():Promise<void>}|undefined,listenHook:(()=>void)|undefined;
  const parent=h('accept').slice(0,56),bid=h('bid').slice(0,56),session=h('session'),known=new Map<string,any>();
  const count=(key:string)=>{calls[key]=(calls[key]??0)+1;};let holdDeposit:ReturnType<typeof deferred>|undefined;
- const frame=(kind:string,sequence?:number)=>{const wire=enc.encode(JSON.stringify({id:h(kind+String(sequence)),kind,sequence}));return {schema:1,tag:kind,wire,id:h('id'+kind).slice(0,56),eventId:JSON.parse(new TextDecoder().decode(wire)).id,sent:String(now),expires:String(now+7200),validUntil:String(now+20000),fundingReady:false};};
- const acceptance=(sequence:number|null,id=sequence===null?'accept':'split'+sequence)=>{const wire=enc.encode(JSON.stringify({id:h(id),kind:sequence===null?'accept':'split',sequence}));known.set(hash(wire),{kind:sequence===null?'accept':'split',frameDigest32:hash(wire),messageId28:sequence===null?parent:h(id).slice(0,56),bidId28:bid,parentId28:parent,sequence,validUntil:String(now+20000)});return wire;};
+ const frame=(kind:string,sequence?:number)=>{const wire=enc.encode(JSON.stringify({id:h(kind+String(sequence)),pubkey:h('ack-route'),kind,sequence}));return {schema:1,tag:kind,wire,id:h('id'+kind).slice(0,56),eventId:JSON.parse(new TextDecoder().decode(wire)).id,sent:String(now),expires:String(now+7200),validUntil:String(now+20000),fundingReady:false};};
+ const acceptance=(sequence:number|null,id=sequence===null?'accept':'split'+sequence)=>{const wire=enc.encode(JSON.stringify({id:h(id),pubkey:h('ack-route'),kind:sequence===null?'accept':'split',sequence}));known.set(hash(wire),{kind:sequence===null?'accept':'split',frameDigest32:hash(wire),messageId28:sequence===null?parent:h(id).slice(0,56),bidId28:bid,parentId28:parent,sequence,validUntil:String(now+20000)});return wire;};
  const economic=(kind?:'claim'|'swipe'|'wow-sweep')=>({metadata:{schema:1},effect:kind?{kind,wireDigest32:h('wire'+kind),localId:h('tx'+kind),outcome:'unknown'}:null});
  const owner={
   observe:()=>({session32:session,validUntil:String(now+20000)}),async close(){count('close');},
@@ -34,19 +34,54 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
   async dispatchClaim(){count('dispatchClaim');return economic('claim');},async dispatchSwipe(){return economic('swipe');},async dispatchWowSweep(){return economic('wow-sweep');},
  } as unknown as OwnedInitialActiveFollowerHandle;
  const io:NativeFollowerIo={signal:abort.signal,relays:['wss://selected.invalid/'],offerEventId:h('offer'),
-  assertCurrent(){if(abort.signal.aborted)throw Error('Wallet changed');return now;},
+  assertCurrent(){if(abort.signal.aborted)throw Error('Wallet changed');return now;},peerAuthor:()=>peer,pinPeer(value){if(peer!==null)throw Error('Peer already selected');peer=value;count('pinPeer');},
   async publish(frames){count('publish');sent.push(frames.map(row=>new Uint8Array(row.wire)));return frames.map(row=>({eventId:row.eventId,outcome:'unknown',relayAcknowledgements:0}));},
   listen(next){count('listen');receiver=next;const done=deferred();const listener={done:done.promise.then(()=>'closed' as const),async close(){count('listenerClose');done.resolve();receiver=undefined;}};currentListener=listener;listenHook?.();return listener;},
   async readLtc(){count('readLtc');return '{}';},subscribeForegroundSuspension(listener){suspension=listener;return()=>{suspension=undefined;};},
   async suspendForeground(){count('suspend');suspension?.();await currentListener?.close();},resumeForeground(){count('resume');},async close(){count('ioClose');await currentListener?.close();},
  };
  const coordinator=new NativeFollowerCoordinator(owner,io);
- return {coordinator,owner,io,abort,calls,sent,parent,frame,acceptance,deliver(wire:Uint8Array){assert(receiver);receiver(wire);},advance:(seconds:number)=>{now+=seconds;},listenHook:(hook:()=>void)=>{listenHook=hook;},holdDeposit(){holdDeposit=deferred();return holdDeposit;}};
+ return {coordinator,owner,io,abort,calls,sent,parent,frame,acceptance,peer:()=>peer,deliver(wire:Uint8Array){assert(receiver);receiver(wire);},advance:(seconds:number)=>{now+=seconds;},listenHook:(hook:()=>void)=>{listenHook=hook;},holdDeposit(){holdDeposit=deferred();return holdDeposit;}};
 }
 async function accepted(f:ReturnType<typeof fixture>){await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();await f.coordinator.publish('bid');for(const n of [4,2,null,1,3])f.deliver(f.acceptance(n));f.coordinator.verifyAccept(f.parent);await f.coordinator.prepareMsg3(f.parent);await f.coordinator.publish('msg3');}
 async function ready(f:ReturnType<typeof fixture>){await accepted(f);f.deliver(f.frame('msg4').wire);await f.coordinator.retainLock(f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32);await f.coordinator.prepareRecovery();}
 async function backup(f:ReturnType<typeof fixture>){await f.coordinator.prepareFile();const saving=f.coordinator.fileGesture('save');assert.ok(f.calls.save);await saving;await f.coordinator.fileGesture('reopen');await f.coordinator.verifyFile();}
 test('constructing, viewing and subscribing perform no message production, network or funding operation',async()=>{const f=fixture();assert.equal(f.coordinator.view().phase,'selected');const remove=f.coordinator.subscribe(()=>{});remove();assert.deepEqual(f.calls,{});assert.throws(()=>f.coordinator.listen());await f.coordinator.close();});
+test('public capture identity requires the retained native offer digest and selected event to agree',async()=>{
+ const f=fixture(),digest=h('verified-offer'),event=f.io.offerEventId;f.owner.observe=()=>({schema:1,phase:'initialized',descriptor:'fixture',offerDigest32:digest,session32:null,checkpointDigest32:null,validUntil:'10000',fundingReady:false,prepareConnectBinding32:h('binding'),materializeBidBinding32:null});
+ assert.equal(f.coordinator.captureOfferEvent(digest,event),event);assert.throws(()=>f.coordinator.captureOfferEvent(h('other'),event));assert.throws(()=>f.coordinator.captureOfferEvent(digest,h('other')));
+ let reads=0;const original=f.owner.observe;f.owner.observe=()=>({...original(),phase:++reads===1?'initialized':'created'});assert.throws(()=>f.coordinator.captureOfferEvent(digest,event));
+ await f.coordinator.close();assert.throws(()=>f.coordinator.captureOfferEvent(digest,event));
+});
+test('reverse handoff starts at the existing follower proof step only for matching native metadata',async()=>{
+ const f=fixture(),now=f.io.assertCurrent(),deadline=now+300000,childDeadline=now+20000;
+ const presentation={tradeDeadline:deadline,economicAmounts:{ltcAtoms:'100',wowAtoms:'200'},offerAmounts:{coinFrom:'9' as const,coinTo:'3' as const,amountFrom:'200',amountTo:'100'}};
+ const native={schema:1,phase:'created',origin:'reverse-maker-follower-v1',direction:'wow-for-ltc',protocolRole:'follower',session32:h('reverse-session'),checkpointDigest32:h('reverse-checkpoint'),validUntil:String(childDeadline),fundingReady:false,economicAmounts:presentation.economicAmounts,offerAmounts:presentation.offerAmounts};
+ for(const changed of [{origin:'forward-requester-v1'},{phase:'initialized'},{session32:null},{session32:'0'.repeat(64)},{checkpointDigest32:'0'.repeat(64)},{direction:'ltc-for-wow'},{protocolRole:'leader'},{validUntil:String(deadline+1)},{validUntil:String(now)},{economicAmounts:{ltcAtoms:'101',wowAtoms:'200'}}]){
+  const owner=Object.freeze({...f.owner,observe:()=>({...native,...changed})});
+  assert.throws(()=>NativeFollowerCoordinator.fromReverseMakerHandoff(owner,f.io,presentation));
+ }
+ const owner=Object.freeze({...f.owner,observe:()=>native});
+ const next=NativeFollowerCoordinator.fromReverseMakerHandoff(owner,f.io,presentation);
+ assert.equal(next.view().phase,'ack-accepted');assert.equal(next.view().tradeDeadline,childDeadline);assert.equal(presentation.tradeDeadline,deadline);assert.equal(f.calls.connect,undefined);assert.equal(f.calls.bid,undefined);
+ await next.prepareBid();await next.publish('bid');assert.equal(next.view().phase,'awaiting-accept');assert.equal(f.calls.bid,1);assert.equal(f.calls.connect,undefined);f.advance(childDeadline-now);assert.throws(()=>next.listen());await next.close();await f.coordinator.close();
+});
+test('only the explicitly accepted native ACK pins the maker route and later foreign authors are ignored',async()=>{
+ const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();
+ const ack=f.frame('ack').wire;f.deliver(ack);const digest=f.coordinator.view().acks[0]!.digest32;
+ assert.equal(f.peer(),null);await f.coordinator.acceptAck(digest);assert.equal(f.peer(),h('ack-route'));assert.equal(f.calls.pinPeer,1);
+ await f.coordinator.prepareBid();await f.coordinator.publish('bid');const valid=f.acceptance(null),foreign=JSON.parse(new TextDecoder().decode(valid));foreign.pubkey=h('other-route');
+ f.deliver(enc.encode(JSON.stringify(foreign)));assert.equal(f.calls.inspectAccept,undefined);f.deliver(valid);assert.equal(f.calls.inspectAccept,1);
+ await f.coordinator.close();
+});
+test('failed, changed or revoked native ACK acceptance never pins a route',async()=>{
+ for(const mode of ['failed','changed','revoked','expired'] as const){const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);
+  const digest=f.coordinator.view().acks[0]!.digest32,gate=deferred();
+  f.owner.acceptAckOnce=async wire=>{if(mode==='failed')throw Error('Native rejection');if(mode==='changed'){wire[0]^=1;return;}await gate.promise;};
+  const pending=f.coordinator.acceptAck(digest);if(mode==='revoked'||mode==='expired'){await new Promise<void>(yes=>setImmediate(yes));if(mode==='revoked')f.abort.abort();else f.advance(20000);gate.resolve();}
+  await assert.rejects(pending);assert.equal(f.peer(),null);assert.equal(f.calls.pinPeer,undefined);await f.coordinator.close();
+ }
+});
 test('exact cached messages may be resent after an unknown relay acknowledgement without a new producer',async()=>{const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');await f.coordinator.publish('connect');assert.equal(f.calls.connect,1);assert.equal(f.calls.publish,2);assert.deepEqual(f.sent[0],f.sent[1]);await f.coordinator.close();});
 test('maker messages are staged without automatic signing or transaction submission',async()=>{const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);assert.equal(f.coordinator.view().phase,'awaiting-msg4');assert.equal(f.calls.msg4,undefined);assert.equal(f.calls.postDeposit,undefined);await f.coordinator.close();});
 test('verified base and updated Signed files gate the one-shot deposit and unknown remains non-retryable',async()=>{const f=fixture();await ready(f);assert.throws(()=>f.coordinator.broadcastDeposit());await assert.rejects(f.coordinator.prepareDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'base');await f.coordinator.prepareDeposit();assert.equal(f.coordinator.view().backupVersion,'none');await assert.rejects(f.coordinator.broadcastDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'signed');await f.coordinator.broadcastDeposit();assert.equal(f.coordinator.view().phase,'deposit-unknown');assert.throws(()=>f.coordinator.broadcastDeposit());await f.coordinator.reconcileDeposit();assert.equal(f.calls.postDeposit,1);assert.equal(f.calls.signDeposit,1);assert.equal(f.calls.reconcile,1);await f.coordinator.close();});
@@ -60,4 +95,15 @@ test('unreadable file health stays unknown and cannot authorize a deposit',async
  const f=fixture();await ready(f);await backup(f);const original=f.owner.recoveryBackupFileView;
  f.owner.recoveryBackupFileView=()=>{throw Error('File health unavailable');};assert.equal(f.coordinator.view().backupFile.phase,'unknown');
  assert.throws(()=>f.coordinator.prepareDeposit());assert.equal(f.calls.signDeposit,undefined);f.owner.recoveryBackupFileView=original;await f.coordinator.close();
+});
+
+test('claim completion requires explicit verified observation and downgrades when later evidence is unknown',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();f.deliver(f.frame('msg5').wire);
+ const message=f.coordinator.view().messages.find(row=>row.stage==='claim')!;await f.coordinator.prepareClaim(message.digest32);await f.coordinator.dispatch('claim');
+ assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit,null);
+ let checks=0;f.owner.observeClaimCredit=async()=>{checks++;return checks===1?{state:'waiting',transaction32:h('txclaim'),receivedAtoms:'100',feeAtoms:'1',confirmations:1,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}:checks===2?{state:'verified',transaction32:h('txclaim'),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}:{state:'unknown',reason:'evidence-unavailable'};};
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'completed');
+ await f.coordinator.observeClaimCredit();assert.equal(f.coordinator.view().phase,'claim-submitted');assert.equal(f.coordinator.view().claimCredit?.state,'unknown');
+ assert.equal(f.calls.dispatchClaim,1);assert.equal(f.calls.postDeposit,1);await f.coordinator.close();
 });
