@@ -7,7 +7,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { storage, walletKeystore } from '../../extension/src/popup/singletons';
 import { readOperationPolicy } from '../../extension/src/popup/operation-auth';
 import { initializeControlledFundingWallet } from './controlled-browser-funding-wallet';
-import { readControlledFundingLedgers } from './controlled-browser-funding-ledgers';
+import { readControlledFundingLedgers, controlledFundingLedgerFailure } from './controlled-browser-funding-ledgers';
 import { send } from '../../extension/src/popup/send-handler';
 import { currentControlledBrowserFundingSelection } from '../../../scripts/lib/controlled-browser-funding-selection';
 import { createInputAssessmentGuard, fundingTransport, FundingRefusal } from '../../../scripts/lib/controlled-funding-network';
@@ -44,7 +44,7 @@ const digest = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text
 function need(value: unknown, code: string): asserts value { if (!value) throw new FundingRefusal(code); }
 function remember(error: unknown) {
     // Only branded fixed causes escape; request bodies, tokens and provider text do not.
-    if (firstCause === 'none') firstCause = error instanceof FundingRefusal && /^[a-z][a-z0-9_]{0,95}$/.test(error.code) ? error.code : 'browser_funding_refused_or_unknown';
+    if (firstCause === 'none') firstCause = error instanceof FundingRefusal && /^[a-z][a-z0-9_]{0,95}$/.test(error.code) ? error.code : controlledFundingLedgerFailure(error)??'browser_funding_refused_or_unknown';
     phase = 'failed'; controller?.abort(); transport?.close(); render();
 }
 function openPreparation() { need(!closing && phase !== 'failed', 'browser_funding_revoked'); }

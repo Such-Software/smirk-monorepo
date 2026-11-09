@@ -16,7 +16,7 @@ const emitted = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptT
 function model({ selection = currentControlledBrowserFundingSelection, readPolicy = async () => ({ requirePasswordForSends: true }), url = '/controlled-stock-funding.html' } = {}) {
  const effects = { storageReads: 0, walletReads: 0, locks: 0, auth: 0, fetches: 0 };
  const api = { setBaseUrl() {}, setWalletApiStyle() {}, getBackendGeneration: () => 1, setAccessToken() { effects.auth++; } };
- const bindings = { BACKEND_CONFIG_KEY: 'smirk_backend_v1', readBackendConfig: async () => ({ url: 'https://api.smirk.cash/api/v1', apiStyle: 'namespaced' }), exports: {}, FundingRefusal, currentControlledBrowserFundingSelection: selection,
+ const bindings = { BACKEND_CONFIG_KEY: 'smirk_backend_v1', readBackendConfig: async () => ({ url: 'https://api.smirk.cash/api/v1', apiStyle: 'namespaced' }), exports: {}, FundingRefusal, controlledFundingLedgerFailure:()=>undefined, currentControlledBrowserFundingSelection: selection,
   readOperationPolicy: async () => { effects.storageReads++; return readPolicy(); },
   fundingBridgeCanonical: JSON.stringify, sha256: () => new Uint8Array(32), bytesToHex: () => 'a'.repeat(64),
   ChromeLocalStorage: class { subscribe() { return () => {}; } }, walletKeystore: { async getState(){effects.walletReads++;throw Error('modeled keystore must remain unread');}, getUnlocked() { effects.walletReads++; throw Error('must not reach wallet'); }, async lock() { effects.locks++; } },

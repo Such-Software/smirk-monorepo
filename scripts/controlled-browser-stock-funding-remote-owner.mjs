@@ -38,8 +38,13 @@ export function validateRemoteFundingReview(value,reviewSha256,selection,now=Dat
  return value;
 }
 export function remoteFundingFailureCause(error){
- if(error instanceof Error&&/^(?:remote_funding|funding|browser_funding|locked_storage)_[a-z0-9_]{1,100}$/.test(error.message))return error.message;
+ if(error instanceof AggregateError&&error.cause&&error.cause!==error){const primary=remoteFundingFailureCause(error.cause);if(primary!=='remote_funding_owner_unknown')return primary;}
+ if(error instanceof Error&&/^(?:remote_funding|funding|browser_funding|controlled_browser_funding|locked_storage)_[a-z0-9_]{1,100}$/.test(error.message))return error.message;
  if(['ENOENT','EEXIST','EACCES','EPERM','ENOSPC','ELOOP','EPIPE'].includes(error?.code))return 'remote_funding_cause_'+error.code.toLowerCase();return 'remote_funding_owner_unknown';
+}
+export function requireRemoteBrowserAction(value){
+ need(exact(value,['ok','cause'])&&typeof value.ok==='boolean'&&typeof value.cause==='string'&&(value.cause==='none'||/^(?:browser_funding|controlled_browser_funding)_[a-z0-9_]{1,100}$/.test(value.cause)),'remote_funding_browser_action_unknown');
+ need(value.ok&&value.cause==='none',value.cause==='none'?'remote_funding_browser_action_refused':value.cause);
 }
 async function newPublicFile(path,bytes){const fd=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}need(hash(await readFundingPublicInput(path,2*1024*1024))===hash(bytes),'remote_funding_public_write_changed');}
 const writeLine=value=>new Promise((resolve,reject)=>process.stdout.write(JSON.stringify(value)+'\n',error=>error?reject(Error('remote_funding_stdout_unknown')):resolve()));
@@ -100,11 +105,11 @@ export async function runRemoteFundingOwner(args){
     const parsed=wire.decodeFundingBridgeRequest(request);need(source.page===page&&source.frame===page.mainFrame()&&source.frame.url()===popupUrl&&!dispatching&&operationIds.includes(parsed.payload?.review?.operationId),'remote_funding_original_frame_or_operation');if(parsed.operation!=='outcome')current();dispatching=true;
     try{const reply=await bridge.request(request);need(source.page===page&&source.frame===page.mainFrame()&&source.frame.url()===popupUrl,'remote_funding_original_frame_changed');if(parsed.operation!=='outcome')current();return reply;}finally{dispatching=false;}
    });
-   try{
+   let primary,failed=false;try{
     await page.goto(popupUrl,{waitUntil:'domcontentloaded',timeout:10000});await page.bringToFront();current();
-    await page.evaluate(async input=>{const owner=await import('./controlled-stock-funding.js');await owner.unlockControlledStockFunding(input.review,input.password);},{review:publicRaw.toString('utf8'),password});current();
-    try{await page.evaluate(async input=>(await import('./controlled-stock-funding.js')).prepareControlledStockFunding(input.review,input.assessment),{review:publicRaw.toString('utf8'),assessment:assessmentRaw.toString('utf8')});}
-    finally{ledger=await page.evaluate(async()=>(await import('./controlled-stock-funding.js')).controlledStockFundingLedgerReadback());if(ledger)await newPublicFile(join(review.out,'wallet-ledger-readback.json'),Buffer.from(canonical(ledger)+'\n'));}
+    const unlock=await page.evaluate(async input=>{let owner;try{owner=await import('./controlled-stock-funding.js');await owner.unlockControlledStockFunding(input.review,input.password);return{ok:true,cause:'none'};}catch(error){let cause='browser_funding_refused_or_unknown';try{const view=await owner?.controlledStockFundingView();if(view?.cause&&view.cause!=='none')cause=view.cause;else if(error instanceof Error&&/^(?:browser_funding|controlled_browser_funding)_[a-z0-9_]{1,100}$/.test(error.message))cause=error.message;}catch{}return{ok:false,cause};}},{review:publicRaw.toString('utf8'),password});requireRemoteBrowserAction(unlock);current();
+    const prepared=await page.evaluate(async input=>{let owner;try{owner=await import('./controlled-stock-funding.js');await owner.prepareControlledStockFunding(input.review,input.assessment);return{ok:true,cause:'none'};}catch{let cause='browser_funding_refused_or_unknown';try{const view=await owner?.controlledStockFundingView();if(view?.cause&&view.cause!=='none')cause=view.cause;}catch{}return{ok:false,cause};}},{review:publicRaw.toString('utf8'),assessment:assessmentRaw.toString('utf8')});
+    ledger=await page.evaluate(async()=>(await import('./controlled-stock-funding.js')).controlledStockFundingLedgerReadback());if(ledger)await newPublicFile(join(review.out,'wallet-ledger-readback.json'),Buffer.from(canonical(ledger)+'\n'));requireRemoteBrowserAction(prepared);
     const end=performance.now()+review.maxRunMs;
     for(let index=0;index<operationIds.length;index++){
      current();await page.getByTestId('controlled-stock-funding-send').click({timeout:5000});let confirmed=false;
@@ -117,7 +122,9 @@ export async function runRemoteFundingOwner(args){
      }
     }
     current();
-   }finally{password='';let timer;try{await Promise.race([page.evaluate(async()=>(await import('./controlled-stock-funding.js')).closeControlledStockFunding()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('remote_funding_wallet_close_unknown')),5000);})]);}finally{clearTimeout(timer);}}
+   }catch(error){primary=error;failed=true;}
+   password='';let timer;try{await Promise.race([page.evaluate(async()=>(await import('./controlled-stock-funding.js')).closeControlledStockFunding()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('remote_funding_wallet_close_unknown')),5000);})]);}catch(error){if(failed)throw new AggregateError([primary,error],'remote_funding_wallet_cleanup_unknown',{cause:primary});throw error;}finally{clearTimeout(timer);}
+   if(failed)throw primary;
   },async value=>{retirement=value;await newPublicFile(join(review.out,'browser-retirement.json'),Buffer.from(canonical(value)+'\n'));});
   await currentReferences();
  }catch(error){cause=remoteFundingFailureCause(error);}
