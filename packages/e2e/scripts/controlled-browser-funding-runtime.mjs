@@ -19,9 +19,14 @@ async function fileDigest(path,maximum){
 export async function fundingInstalledDependencySnapshot(root){
  const base=join(root,'node_modules'),rows=[],aliases=new Map();let nodes=0,total=0;
  need(await realpath(root)===root,'funding_runtime_physical_source');
- for(const directory of ['scripts','scripts/lib','packages','packages/core','packages/wasm','packages/assets','packages/extension','packages/extension/src','packages/e2e','packages/e2e/scripts']){
-  try{await lstat(join(root,directory,'node_modules'));}catch(error){if(error.code==='ENOENT')continue;throw error;}throw Error('funding_runtime_shadow_modules');
+ let sourceNodes=0;
+ async function noShadow(path,depth=0){
+  need(depth<=32&&++sourceNodes<=50000,'funding_runtime_source_directory_bound');
+  let entries;try{entries=await readdir(path,{withFileTypes:true});}catch(error){if(error.code==='ENOENT')return;throw error;}
+  for(const entry of entries){need(++sourceNodes<=50000,'funding_runtime_source_directory_bound');if(entry.name==='node_modules')throw Error('funding_runtime_shadow_modules');if(entry.isDirectory())await noShadow(join(path,entry.name),depth+1);}
  }
+ await noShadow(join(root,'scripts'));await noShadow(join(root,'packages'));
+
  async function walk(path){const before=await lstat(path,{bigint:true});need(++nodes<=50000&&before.isDirectory()&&!before.isSymbolicLink()&&[0n,BigInt(process.getuid())].includes(before.uid)&&!(before.mode&0o022n),'funding_runtime_tree_custody');
   for(const name of (await readdir(path)).sort()){
    need(++nodes<=50000,'funding_runtime_node_bound');const child=join(path,name),info=await lstat(child,{bigint:true}),key=relative(base,child);
@@ -43,5 +48,6 @@ export async function fundingRuntimeSnapshot(root){
  need(process.execArgv.length===0,'funding_runtime_node_arguments');
  for(const [key,value]of Object.entries(process.env))if(value&&['NODE_OPTIONS','NODE_PATH','DEBUG','PWDEBUG'].includes(key))throw Error('funding_runtime_environment_override');
  const path=await realpath(process.execPath),node=await fileDigest(path,512*1024*1024);need(node.info.nlink===1n,'funding_runtime_node_hardlink');
- return Object.freeze({schema:1,node:Object.freeze({path,version:process.version,sha256:node.sha256}),dependencies:await fundingInstalledDependencySnapshot(resolve(root))});
+ const entries={};for(const name of ['@playwright/test','esbuild','tsx/esm/api']){const path=await realpath(new URL(import.meta.resolve(name)));need(path.startsWith(join(root,'node_modules')+'/'),'funding_runtime_external_tool_entry');entries[name]=relative(root,path);}
+ return Object.freeze({schema:1,entries:Object.freeze(entries),node:Object.freeze({path,version:process.version,sha256:node.sha256}),dependencies:await fundingInstalledDependencySnapshot(resolve(root))});
 }

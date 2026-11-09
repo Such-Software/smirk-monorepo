@@ -19,7 +19,7 @@ test('hardlinks are admitted only when every physical alias is inside the measur
  await link(join(f.modules,'example/index.js'),join(f.root,'outside.js'));await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_external_hardlink/);
 });
 test('nested shadow modules are refused before installing a runtime identity',async t=>{
- const f=await fixture(t);await mkdir(join(f.root,'packages/e2e/scripts/node_modules'),{recursive:true,mode:0o700});await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_shadow_modules/);
+ const f=await fixture(t);for(const directory of ['packages/e2e/fixtures','packages/core/src/payments']){await mkdir(join(f.root,directory,'node_modules'),{recursive:true,mode:0o700});await assert.rejects(fundingInstalledDependencySnapshot(f.root),/funding_runtime_shadow_modules/);await rm(join(f.root,directory,'node_modules'),{recursive:true});}
 });
 
 
