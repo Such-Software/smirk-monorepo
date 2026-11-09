@@ -52,7 +52,7 @@ test('entropy failure occurs inside cleanup scope and primary survives a simulta
 function modeledLoader({failAt=0,replaceAt=0,clearError=false}={}){
  const input=readFileSync(new URL('../fund-basicswap-from-smirk.ts',import.meta.url),'utf8'),file=ts.createSourceFile('fund.ts',input,ts.ScriptTarget.Latest,true),fn=file.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='loadMemoryProducer');
  const transformed=ts.transform(fn,[context=>root=>{const visit=node=>ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword?context.factory.createCallExpression(context.factory.createIdentifier('importForMemoryTest'),undefined,node.arguments):ts.visitEachChild(node,visit,context);return ts.visitNode(root,visit);}]);
- const emitted=ts.transpileModule('let producer;'+ts.createPrinter().printNode(ts.EmitHint.Unspecified,transformed.transformed[0],file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;transformed.dispose();
+ const emitted=ts.transpileModule('let producer;let producerRetired=false;'+ts.createPrinter().printNode(ts.EmitHint.Unspecified,transformed.transformed[0],file),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;transformed.dispose();
  const owned={},foreign={},realm={},effects={cleared:0},primary=Error('modeled initialization failure');let calls=0;const exports={};
  const importer=async()=>{calls++;if(calls===replaceAt)Object.defineProperty(realm,'chrome',{value:foreign,configurable:true});if(calls===failAt)throw primary;return{initialize:async()=>{},send:()=>{}};};
  new Function('exports','memoryChrome','globalThis','need','importForMemoryTest','ROOT','join','sourceFile','FundingRefusal',emitted)(exports,()=>({api:owned,clear:()=>{effects.cleared++;if(clearError)throw Error('modeled clear failure');}}),realm,(ok,cause)=>{if(!ok)throw Error(cause);},importer,'/unused',()=>'',()=>{throw Error('unadmitted default bytes');},Error);
@@ -72,4 +72,9 @@ test('successful loader clear removes only its own exact adapter',async()=>{
 test('Buffer subclass inputs are copied before hashing and private borrowing',async()=>{
  let release,retained;const held=new Promise(resolve=>{release=resolve;}),key=Buffer.alloc(32,17),owner=model({key,load:async bytes=>{retained=bytes;await held;}}),input=Buffer.from([1,2,3]);let borrowed;
  const task=owner.withExistingOutboxRoot('fictional',input,owner.expected,borrow=>borrow(bytes=>{borrowed=bytes;}));input.fill(9);assert.deepEqual([...retained],[1,2,3]);release();await task;assert.ok(borrowed.every(value=>value===0));assert.ok(key.every(value=>value===17));
+});
+
+test('a cleared or failed loader is permanently retired within its process',async()=>{
+ const success=modeledLoader(),runtime=await success.load(new Uint8Array([1]));runtime.clear();await assert.rejects(success.load(new Uint8Array([1])),/memory_producer_retired/);
+ const failed=modeledLoader({failAt:1});await assert.rejects(failed.load(new Uint8Array([1])));await assert.rejects(failed.load(new Uint8Array([1])),/memory_producer_retired/);
 });

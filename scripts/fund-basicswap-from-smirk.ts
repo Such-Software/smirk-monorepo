@@ -300,7 +300,9 @@ export function memoryChrome() {
             map.clear(); } };
 }
 let producer: Promise<any> | undefined;
+let producerRetired = false;
 export async function loadMemoryProducer(admittedWalletBytes?: Uint8Array) {
+    need(!producerRetired, 'memory_producer_retired');
     if (producer)
         return producer;
     need(!('chrome' in globalThis), 'existing_browser_context_refused');
@@ -313,10 +315,12 @@ export async function loadMemoryProducer(admittedWalletBytes?: Uint8Array) {
         const wasm = await import('@smirk/wasm');
         await wasm.initialize(admittedWalletBytes?.slice() ?? Uint8Array.from(sourceFile(join(ROOT, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'))));
         return { ...singleton, send, clear: () => {
+            producerRetired = true;
             need((globalThis as any).chrome === memory.api, 'memory_chrome_owner_changed');
             try { memory.clear(); } finally { delete (globalThis as any).chrome; }
         } };
       } catch (primary) {
+        producerRetired = true;
         const failures: unknown[] = [];
         try { memory.clear(); } catch (error) { failures.push(error); }
         if ((globalThis as any).chrome === memory.api) delete (globalThis as any).chrome;
