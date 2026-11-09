@@ -20,6 +20,15 @@ interface PublicReview {
     inputAssessment: { sha256: string }; backendAdmission: { receiptSha256: string };
     reviewedAt: number; validUntil: number; maxRunMs: number; ltcFeeRateSatPerVb: number;
 }
+function reviewTiming(review: PublicReview) {
+    const now = Date.now();
+    need(Number.isSafeInteger(review.reviewedAt) && Number.isSafeInteger(review.validUntil)
+        && review.reviewedAt <= now && now < review.validUntil && review.validUntil <= review.reviewedAt + 86400000
+        && Number.isSafeInteger(review.maxRunMs) && review.maxRunMs >= 1000 && review.maxRunMs <= 300000
+        && Array.isArray(review.policy?.operations) && review.policy.operations.length > 0 && review.policy.operations.length <= 2
+        && review.policy.operations.every(operation => Number.isSafeInteger(operation.review?.validUntil)
+            && now < operation.review.validUntil && operation.review.validUntil <= review.validUntil), 'browser_funding_review_lifetime');
+}
 let phase: 'not-started'|'unlocking'|'authenticating'|'ready'|'sending'|'reported'|'failed'|'closed' = 'not-started';
 let panel: HTMLElement | undefined, pending: Promise<unknown> | undefined, closing: Promise<void> | undefined;
 let wallet: UnlockedWallet | undefined, controller: AbortController | undefined, transport: ReturnType<typeof fundingTransport> | undefined;
@@ -98,6 +107,8 @@ export function unlockControlledStockFunding(publicReview: string, password: str
         need(typeof publicReview === 'string' && publicReview.length <= 65536 && typeof password === 'string'
             && password.length > 0 && password.length <= 1024, 'browser_funding_private_input_bound');
         const review = JSON.parse(publicReview) as PublicReview;
+        need(fundingBridgeCanonical(review) === publicReview, 'browser_funding_canonical_review_required');
+        reviewTiming(review);
         need(digest('smirk-basicswap-funding-outbox-v1\0policy\0' + fundingBridgeCanonical(review.policy)) === admission.policySha256,
             'browser_funding_selected_review_required');
         const state = await walletKeystore.getState(); need(!closing, 'browser_funding_revoked');
@@ -135,8 +146,7 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
         && digest('smirk-basicswap-funding-outbox-v1\0policy\0' + fundingBridgeCanonical(review.policy)) === admission.policySha256
         && review.inputAssessment.sha256 === admission.inputAssessmentSha256 && digest(assessment) === admission.inputAssessmentSha256
         && review.backendAdmission.receiptSha256 === admission.backendReceiptSha256, 'browser_funding_selected_review_required');
-    need(Number.isSafeInteger(review.maxRunMs) && review.maxRunMs >= 1000 && review.maxRunMs <= 300000
-        && Date.now() < review.validUntil && review.policy.operations.every(operation => operation.review.validUntil <= review.validUntil), 'browser_funding_review_lifetime');
+    reviewTiming(review);
     surface(admission);
     need(!btcLtcFreshAddrsEnabled(), 'browser_funding_fresh_address_mode');
     const passwordPolicy = await readOperationPolicy();
