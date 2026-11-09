@@ -85,3 +85,9 @@ test('private malformed UTF-8 never reaches effects and known preflight causes s
  const stream=new PassThrough(),frame=Buffer.from([0,0,0,1,255]);let called=false;const result=withFundingMnemonicFrame(stream,new AbortController().signal,async()=>{called=true;});stream.end(frame);await assert.rejects(result,error=>error.message==='assessment_private_utf8_invalid');assert.equal(called,false);
  assert.equal(fundingOwnerFailureCause(Object.assign(Error('payload text withheld'),{code:'ENOENT'})),'assessment_cause_enoent');assert.equal(fundingOwnerFailureCause(Error('funding_runtime_shadow_modules')),'assessment_funding_runtime_shadow_modules');assert.equal(fundingOwnerFailureCause(new SyntaxError('untrusted payload')),'assessment_public_json_invalid');
 });
+
+test('actual source-closed assessment CLI exits before private-frame or review access',async()=>{
+ const {execFile}=await import('node:child_process'),{promisify}=await import('node:util'),entry=new URL('../controlled-browser-stock-funding-owner.mjs',import.meta.url).pathname;
+ let failure:any;try{await promisify(execFile)(process.execPath,[entry,'--assess','--review','/nonexistent-public-review','--expect-review','a'.repeat(64)],{timeout:3000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin'}});}catch(error){failure=error;}
+ assert.ok(failure);assert.equal(failure.code,1);assert.equal(failure.stdout,'');const result=JSON.parse(failure.stderr);assert.equal(result.fundingAuthority,false);assert.equal(result.cause,process.platform==='darwin'?'assessment_source_closed':'assessment_local_mac_outside_vault');
+});
