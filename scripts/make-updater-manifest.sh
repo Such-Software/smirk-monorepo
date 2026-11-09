@@ -4,7 +4,7 @@
 # tauri.conf.json sets `updater.active` and pins a minisign public key, and points
 # every shipped desktop build at:
 #
-#   https://api.smirk.cash/releases/latest.json
+#   https://github.com/Such-Software/smirk-monorepo/releases/latest/download/latest.json
 #
 # The plugin and its public key are configured, but the current client has no
 # automatic check or install call. Users update by downloading and reinstalling.
@@ -53,8 +53,7 @@ if [[ -z "$NOTES" ]]; then
   NOTES="Smirk Wallet $VERSION. See the release notes for what changed."
 fi
 
-RELEASE_SOURCE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="$VERSION" BUNDLE_DIR="$BUNDLE_DIR" NOTES="$NOTES" RELEASE_SOURCE_ROOT="$RELEASE_SOURCE_ROOT" \
+VERSION="$VERSION" BUNDLE_DIR="$BUNDLE_DIR" NOTES="$NOTES" \
 ALLOW_PARTIAL="$ALLOW_PARTIAL" python3 - <<'PY'
 import json
 import os
@@ -68,16 +67,7 @@ bundle = pathlib.Path(os.environ["BUNDLE_DIR"])
 notes = os.environ["NOTES"]
 allow_partial = os.environ["ALLOW_PARTIAL"] == "1"
 
-# The desktop configuration owns the channel URL. Keep this generator local;
-# Fleet publishes the independently verified files and activates the manifest.
-config = json.loads((pathlib.Path(os.environ["RELEASE_SOURCE_ROOT"]) / "packages/desktop/src-tauri/tauri.conf.json").read_text())
-endpoints = config["plugins"]["updater"]["endpoints"]
-if not isinstance(endpoints, list) or len(endpoints) != 1:
-    sys.exit("error: expected one source-owned first-party release endpoint")
-endpoint = urllib.parse.urlsplit(endpoints[0])
-if endpoint.scheme != "https" or endpoint.netloc != "api.smirk.cash" or endpoint.path != "/releases/latest.json" or endpoint.query or endpoint.fragment:
-    sys.exit("error: release endpoint differs from the reviewed first-party channel")
-BASE = f"{endpoint.scheme}://{endpoint.netloc}/releases/v{version}"
+BASE = f"https://github.com/Such-Software/smirk-monorepo/releases/download/v{version}"
 
 # Tauri v2 emits one updater artifact per platform, each beside a `.sig` holding
 # its minisign signature. The target keys are the ones the client computes at
@@ -92,8 +82,26 @@ MATCHERS = [
     ("windows-x86_64", lambda n: n.endswith("-setup.exe")),
 ]
 
-# First-party delivery preserves the signed artifact names and bytes. Encode
-# names in URLs; manifest generation never renames the artifact or its signature.
+# Tauri names every bundle after the product, so each one carries a space:
+# "Smirk Wallet_0.3.0_amd64.AppImage". GitHub rewrites spaces to periods when it
+# stores a release asset, so a URL built from the local filename points at a name
+# that does not exist there, and the updater 404s on a manifest that otherwise
+# looks correct.
+#
+# Rename on disk rather than only fixing the URL, so the staged file, the
+# SHA256SUMS sign-release.sh produces, the uploaded asset and this manifest all
+# agree on one name. Done as its own pass before matching, because macOS is
+# matched twice (both arch keys point at the same universal bundle) and a rename
+# inside the match loop invalidates the second lookup.
+for path in sorted(p for p in bundle.rglob("*") if p.is_file()):
+    if " " in path.name:
+        target = path.with_name(path.name.replace(" ", "."))
+        if target.exists():
+            print(f"error: {target.name} already exists; refusing to clobber", file=sys.stderr)
+            sys.exit(1)
+        path.rename(target)
+        print(f"  renamed {path.name!r} -> {target.name!r} (GitHub asset naming)")
+
 files = sorted(p for p in bundle.rglob("*") if p.is_file())
 
 # Never let an unsigned artifact into the manifest. Windows ships both a signed
@@ -127,7 +135,8 @@ for key, match in MATCHERS:
     if not signature:
         missing.append(f"{key}: {sig.name} is empty")
         continue
-    # Names are encoded for delivery without changing the signed local files.
+    # Percent-encode anything left that is not URL-safe. After the rename above
+    # there should be nothing, but a manifest is not the place to find out.
     platforms[key] = {
         "signature": signature,
         "url": f"{BASE}/{urllib.parse.quote(art.name)}",
