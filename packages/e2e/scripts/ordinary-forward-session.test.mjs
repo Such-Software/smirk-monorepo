@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
-import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure} from './ordinary-forward-session-driver.mjs';
+import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure,ordinaryBidObservation} from './ordinary-forward-session-driver.mjs';
 import {followerQualificationModule,runOrdinarySessionQualification,closedForwardReverseModule} from './basicswap-native-follower-wallet.mjs';
 import {ordinarySessionProfile,ORDINARY_SESSION_PROFILE} from './ordinary-forward-session-profile.mjs';
 
@@ -88,4 +88,17 @@ test('every reverse raw import remains a throwing denial in the forward qualific
  const module=await import('data:text/javascript;base64,'+Buffer.from(closedForwardReverseModule()).toString('base64'));
  for(const name of PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner']){assert.equal(typeof module[name],'function');assert.throws(()=>module[name]());}
  for(const value of Object.values(module))assert.throws(()=>value());
+});
+
+
+test('bid diagnostics expose only bounded public state and author equality',()=>{
+ const privateMarker='PRIVATE_CANARY';const author='a'.repeat(64);
+ const view={busy:false,notice:null,taker:{phase:'awaiting-ack',busy:false,listening:false,foregroundSuspended:true,acks:[],accepts:[],messages:[],privateKey:privateMarker}};
+ const events=[JSON.stringify({pubkey:author,created_at:1,content:privateMarker}),JSON.stringify({pubkey:author,created_at:100,content:privateMarker})];
+ const observation=ordinaryBidObservation(view,'listen-ack',events,110);
+ assert.equal(observation.phase,'awaiting-ack');assert.equal(observation.foregroundSuspended,true);assert.equal(observation.lastEventMatchesOfferAuthor,true);assert.equal(observation.lastEventAgeSeconds,10);
+ const projected=ordinaryUiFailure({ordinaryBidObservation:{...observation,privateKey:privateMarker},ordinaryUiCause:'deadline'},'followerBid');
+ assert.equal(projected.uiBidObservation.checkpoint,'listen-ack');assert.ok(!JSON.stringify(projected).includes(privateMarker));assert.ok(!JSON.stringify(projected).includes(author));
+ assert.equal(ordinaryBidObservation(view,'PRIVATE_CANARY',['bad'],NaN).lastEventAgeSeconds,null);
+ let accessed=false;const result=ordinaryUiFailure({get ordinaryBidObservation(){accessed=true;throw Error(privateMarker)}},'followerBid');assert.equal(accessed,false);assert.equal(result.uiBidObservation,null);
 });

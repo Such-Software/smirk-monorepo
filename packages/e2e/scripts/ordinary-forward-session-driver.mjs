@@ -3,8 +3,31 @@ import assert from 'node:assert/strict';
 const consentIds=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
 const observations=new WeakMap();
 const delay=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+const bidCheckpoints=new Set(['listen-ack','accept-ack','prepare-bid','publish-bid']);
+const followerPhases=new Set(['selected','connect-prepared','awaiting-ack','ack-accepted','bid-prepared','awaiting-accept','msg3-prepared','awaiting-msg4','lock-retained','recovery-ready','deposit-signed','deposit-submitted','deposit-unknown','deposit-observed','claim-ready','claim-submitted','completed','closed']);
+const own=(value,key)=>value&&typeof value==='object'?Object.getOwnPropertyDescriptor(value,key)?.value:undefined;
+const count=value=>Array.isArray(value)&&value.length<=32?value.length:null;
+/** Public state only. No identifiers, notices, event payloads or wallet fields leave the page. */
+export function ordinaryBidObservation(view,checkpoint,events,now){
+ const taker=own(view,'taker'),phase=own(taker,'phase');let lastEventAgeSeconds=null,lastEventMatchesOfferAuthor=null;
+ try{if(Array.isArray(events)&&events.length>1&&events.length<=32){const first=JSON.parse(events[0]),last=JSON.parse(events.at(-1));
+  if(typeof first.pubkey==='string'&&/^[0-9a-f]{64}$/.test(first.pubkey)&&typeof last.pubkey==='string'&&/^[0-9a-f]{64}$/.test(last.pubkey))lastEventMatchesOfferAuthor=first.pubkey===last.pubkey;
+  const age=now-last.created_at;if(Number.isSafeInteger(now)&&Number.isSafeInteger(last.created_at)&&Number.isSafeInteger(age)&&age>=0&&age<=86400)lastEventAgeSeconds=age;
+ }}catch{/* Malformed public metadata remains unknown. */}
+ return {checkpoint:bidCheckpoints.has(checkpoint)?checkpoint:'unknown',phase:followerPhases.has(phase)?phase:'unknown',
+  busy:own(view,'busy')===true,takerBusy:own(taker,'busy')===true,listening:own(taker,'listening')===true,foregroundSuspended:own(taker,'foregroundSuspended')===true,hasNotice:Boolean(own(view,'notice')),
+  ackCount:count(own(taker,'acks')),acceptCount:count(own(taker,'accepts')),messageCount:count(own(taker,'messages')),relayEventCount:count(events),lastEventAgeSeconds,lastEventMatchesOfferAuthor};
+}
+/** Re-project closed error diagnostics without invoking getters or retaining arbitrary fields. */
+function retainedBidObservation(value){
+ if(!value||typeof value!=='object')return null;const result={checkpoint:bidCheckpoints.has(own(value,'checkpoint'))?own(value,'checkpoint'):'unknown',phase:followerPhases.has(own(value,'phase'))?own(value,'phase'):'unknown'};
+ for(const key of ['busy','takerBusy','listening','foregroundSuspended','hasNotice'])result[key]=own(value,key)===true;
+ for(const key of ['ackCount','acceptCount','messageCount','relayEventCount']){const n=own(value,key);result[key]=Number.isSafeInteger(n)&&n>=0&&n<=32?n:null;}
+ const age=own(value,'lastEventAgeSeconds');result.lastEventAgeSeconds=Number.isSafeInteger(age)&&age>=0&&age<=86400?age:null;
+ const matches=own(value,'lastEventMatchesOfferAuthor');result.lastEventMatchesOfferAuthor=typeof matches==='boolean'?matches:null;return result;
+}
 export function createOrdinarySessionDriver({state,relay,raw}){
- const passwords=new WeakMap();
+ const passwords=new WeakMap();let bidCheckpoint='unknown';
  const view=page=>page.evaluate(()=>globalThis.followerFixture.sessionView());
  async function settle(page,predicate,{seconds=120,allowNotice=false}={}){
   const until=Date.now()+seconds*1000;
@@ -47,6 +70,7 @@ export function createOrdinarySessionDriver({state,relay,raw}){
  async function fileView(page){return raw(page,'fileView')}
  return Object.freeze({
   async perform(page,name,args){
+   try{
    if(name==='initializeRole'){
     assert.equal(args[0]?.role,'follower');passwords.set(page,args[0].password);
     const result=await raw(page,name,...args);const current=await view(page);
@@ -65,10 +89,10 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     assert.equal(events().length,before+1);observations.get(page).discovery=true;return actualEvent();
    }
    if(name==='followerBid'){
-    await listen(page,current=>current.taker?.acks.length===1);
-    await click(page,'native-taker-accept-ack',phase('ack-accepted'));
-    await click(page,'native-taker-prepare-bid',phase('bid-prepared'));
-    const before=events().length;await click(page,'native-taker-publish-bid',phase('awaiting-accept'));
+    bidCheckpoint='listen-ack';await listen(page,current=>current.taker?.acks.length===1);
+    bidCheckpoint='accept-ack';await click(page,'native-taker-accept-ack',phase('ack-accepted'));
+    bidCheckpoint='prepare-bid';await click(page,'native-taker-prepare-bid',phase('bid-prepared'));
+    const before=events().length;bidCheckpoint='publish-bid';await click(page,'native-taker-publish-bid',phase('awaiting-accept'));
     assert.equal(events().length,before+5);return events().slice(-5).map(text=>Array.from(Buffer.from(text,'utf8')));
    }
    if(name==='followerMsg3'){
@@ -120,6 +144,13 @@ export function createOrdinarySessionDriver({state,relay,raw}){
    if(name==='uiFacts')return {...observations.get(page),productInstrumentation:false,counterpartyInstrumentation:true,syntheticChain:true,twoOrdinaryProductRolesQualified:false};
    if(['ledgerFacts','sessionView','retireRole','closeRole'].includes(name))return raw(page,name,...args);
    throw Error('Unadmitted public Session/UI operation');
+   }catch(error){
+    if(name==='followerBid'&&error&&typeof error==='object'){
+     let current;try{current=await view(page)}catch{/* Closed page state remains unknown. */}
+     Object.defineProperty(error,'ordinaryBidObservation',{value:ordinaryBidObservation(current,bidCheckpoint,events(),Math.floor(Date.now()/1000))});
+    }
+    throw error;
+   }
   }
  });
 }
@@ -142,5 +173,5 @@ export async function exerciseOrdinaryClaimCredit(perform,page,state,installClai
 export function ordinaryUiFailure(error,stage){
  const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
  const cause=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'ordinaryUiCause')?.value:undefined;
- return {uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
+ return {uiBidObservation:retainedBidObservation(own(error,'ordinaryBidObservation')),uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
 }
