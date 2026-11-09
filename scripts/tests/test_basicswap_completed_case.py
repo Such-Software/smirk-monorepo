@@ -14,7 +14,12 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-SOURCE = Path(__file__).resolve().parents[1] / 'archive-basicswap-completed-case.py'
+# Historical positive cases retain the exact reviewed source bytes and pins.
+_helper_name = 'smirk_historical_stock_fixture'
+if _helper_name not in sys.modules:
+    _helper_spec = importlib.util.spec_from_file_location(_helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+    _helper = importlib.util.module_from_spec(_helper_spec); sys.modules[_helper_name] = _helper; _helper_spec.loader.exec_module(_helper)
+SOURCE = sys.modules[_helper_name].historical_source('archive-basicswap-completed-case.py')
 spec = importlib.util.spec_from_file_location('completed_archive', SOURCE)
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)

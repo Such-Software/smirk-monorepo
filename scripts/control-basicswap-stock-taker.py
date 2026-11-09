@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One reviewed LTC-for-WOW stock taker, default offline check.
+"""One reviewed stock taker with explicit schema-4 direction, default offline check.
 
 No service, wallet maintenance, native custody, retry or generic RPC interface.
 The original maker/archive source stays pinned. Acknowledgement is not receipt
@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
+MAKER_SHA = 'a35ed841d24dc1d3f5e870a8277c08b013e3143677ec5eac93a070849f642982'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -57,6 +57,9 @@ _MV3_MODULE = None
 MAKER_CAUSES = {node.value for node in ast.walk(ast.parse(_source))
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and m.re.fullmatch(r'[a-z][a-z0-9_]{1,127}', node.value)}
+# Exact chain-named source guards, never an arbitrary upstream prefix.
+MAKER_CAUSES.update(prefix + coin for prefix in ('public_case_exposure_exceeded_', 'public_wallet_exposure_exceeded_', 'requested_fee_rate_exceeds_reviewed_ceiling_') for coin in ('ltc', 'wow'))
+MAKER_CAUSES.update('reviewed_dependency_changed_' + name for name in ('observer', 'helper', 'stock_plan'))
 
 
 def need(value, code):
@@ -518,13 +521,14 @@ class TakeJournal(m.Journal):
         self.uncertain = False
 
 
-def post_bid(owner, authorization, deadline, body, current):
+def post_bid(owner, authorization, deadline, body, current, direction='LtcForWow'):
     """Fixed new-bid POST only. Frozen maker transport continues owning GETs."""
     m.exact(body, ('offer_id', 'addr_from', 'amount_from', 'amount_to', 'valid_for_seconds'))
     need(isinstance(body['offer_id'], str) and m.ID.fullmatch(body['offer_id']) and body['offer_id'] != '0' * 56, 'canonical_offer_id_required')
     need(isinstance(body['addr_from'], str) and m.re.fullmatch(r'[A-Za-z0-9]{26,128}', body['addr_from']), 'fixed_local_messaging_address_required')
-    m.integer(m.atoms(body['amount_from'], 8), 1, 2**63 - 1)
-    m.integer(m.atoms(body['amount_to'], 11), 1, 2**63 - 1)
+    need(direction in ('LtcForWow', 'WowForLtc'), 'fixed_post_direction_required')
+    m.integer(m.atoms(body['amount_from'], 11 if direction == 'WowForLtc' else 8), 1, 2**63 - 1)
+    m.integer(m.atoms(body['amount_to'], 8 if direction == 'WowForLtc' else 11), 1, 2**63 - 1)
     m.integer(body['valid_for_seconds'], 600, 86400)
     deadline.check()
     current()
@@ -996,6 +1000,81 @@ def execute_mv3_once(context,journal,request,post,ready,deadline):
     return {'operation':'take','offer_id':body['offer_id'],'bid_id':bid_id,'stock_acknowledgement_only':True,'maker_receipt_verified':False,'settlement_verified':False,'financial_authority':False}
 
 
+def public_taker_readiness(case, stage, request, project_networks, relays, retained_checked=False):
+    need(not retained_checked and stage in ('new_offer', 'new_sent_bid'), 'fresh_public_taker_case_required')
+    summary = request('GET', '/json')
+    need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
+    version = request('GET', '/json/updatestatus')
+    need(isinstance(version, dict) and version.get('current_version') == '0.19.0', 'stock_version_unknown')
+    sent = int(stage == 'new_sent_bid')
+    expected = {'num_network_offers': 1, 'num_sent_offers': 0, 'num_sent_active_offers': 0,
+                'num_sent_bids': sent, 'num_sent_active_bids': sent, 'num_recv_bids': 0,
+                'num_recv_active_bids': 0, 'num_available_bids': 0, 'num_swapping': 0, 'num_watched_outputs': 0}
+    need(all(type(summary.get(key)) is int and summary[key] == count for key, count in expected.items()), 'fresh_public_taker_history_or_work_changed')
+    m.check_network_wallets(case, request, project_networks, relays)
+
+
+def public_bid_body(case, offer_id, ttl):
+    source, target, _, _, _, _, source_places, target_places, _ = m.public_mapping(case)
+    return {'offer_id': offer_id, 'addr_from': case['local_messaging_address'],
+            'amount_from': m.decimal(case[source + '_atoms'], source_places),
+            'amount_to': m.decimal(case[target + '_atoms'], target_places), 'valid_for_seconds': ttl}
+
+
+def public_bid_check(raw, bid_id, case, offer_id, ttl, now):
+    source, target, _, _, source_name, target_name, source_places, target_places, reverse = m.public_mapping(case)
+    need(isinstance(bid_id, str) and m.ID.fullmatch(bid_id) and bid_id != '0' * 56 and isinstance(raw, dict), 'exact_public_bid_required')
+    need(raw.get('offer_id') == offer_id and raw.get('coin_from') == source_name and raw.get('coin_to') == target_name
+         and raw.get('addr_from') == case['local_messaging_address'] and raw.get('message_nets') == 'nostr', 'public_bid_peer_or_pair_changed')
+    need(m.atoms(raw.get('amt_from'), source_places) == int(case[source + '_atoms'])
+         and m.atoms(raw.get('amt_to'), target_places) == int(case[target + '_atoms']), 'public_bid_amount_order_changed')
+    need('was_sent' in raw and 'was_received' in raw and m.flag(raw['was_sent'])
+         and (raw['was_received'] is None or not m.flag(raw['was_received']))
+         and m.flag(raw.get('reverse_bid')) == reverse, 'public_bid_role_changed')
+    # The selected stock source may first retain CONNECT_REQ_SENT before it
+    # sends its exact bid. Neither state is a settlement or funding receipt.
+    state = m.integer(raw.get('bid_state_ind'), 1, 39)
+    need(state in ((29, 34) if reverse else (1, 34)), 'public_bid_initial_state_changed')
+    created = m.integer(raw.get('created_at'), 1, now + 600)
+    expires = m.integer(raw.get('expired_at'), now + 1, 2**53 - 1)
+    need(expires - created == ttl, 'public_bid_ttl_changed')
+
+
+def execute_public_take(review, journal, request, post, ready, deadline):
+    case, offer_id = review['case'], review['action']['offer_id']
+    need(not journal.exists('take.intent.json') and not journal.exists('take.receipt.json'), 'stock_taker_operation_already_attempted')
+    ready('new_offer')
+    expires = m.offer_check(request('GET', '/json/offers/' + offer_id + '?with_extra_info=true'), offer_id, case, deadline.check(), own=False)
+    deadline.narrow(expires)
+    ttl = min(case['offer_ttl_secs'], deadline.valid_until - deadline.check())
+    need(ttl >= 600, 'insufficient_bid_admission_remaining')
+    body = public_bid_body(case, offer_id, ttl)
+    journal.begin_take(body)
+    deadline.check()
+    result = post(body)
+    need(isinstance(result, dict) and set(result) == {'bid_id'}, 'public_bid_acknowledgement_unknown')
+    bid_id = result['bid_id']
+    need(isinstance(bid_id, str) and m.ID.fullmatch(bid_id) and bid_id != '0' * 56, 'public_bid_acknowledgement_unknown')
+    public_bid_check(request('GET', '/json/bids/' + bid_id), bid_id, case, offer_id, ttl, deadline.check())
+    ready('new_sent_bid')
+    journal.finish_take(offer_id, bid_id)
+    return {'operation': 'take', 'offer_id': offer_id, 'bid_id': bid_id,
+            'stock_acknowledgement_only': True, 'maker_receipt_verified': False, 'settlement_verified': False}
+
+
+def run_public_case(raw, decoded, execute):
+    review = m.validate_public_case(decoded, 'Taker')
+    need(m.canonical(review) == raw, 'canonical_review_required')
+    # A matching caller-supplied digest is not an independently admitted budget owner.
+    if execute:
+        raise Refusal('public_stock_case_requires_reviewed_budget_owner')
+    m.check_sources(review, Path(__file__))
+    need(m.sha(m.read_bytes(MAKER_PATH)) == MAKER_SHA, 'fixed_maker_support_changed')
+    return {'ok': True, 'mode': 'check', 'review_sha256': m.sha(raw), 'private_auth_read': False,
+            'http_requested': False, 'database_read': False, 'durable_state_changed': False,
+            'financial_authority': False, 'execution': 'closed-until-reviewed-budget-owner'}
+
+
 def run(argv=None):
     class Parser(argparse.ArgumentParser):
         def error(self, _):
@@ -1008,7 +1087,10 @@ def run(argv=None):
     parser.add_argument('--expect-review')
     args = parser.parse_args(argv)
     raw = m.read_bytes(m.absolute(args.review), private=True)
-    decoded=m.decode(raw);current=type(decoded)is dict and decoded.get('schema')==2
+    decoded=m.decode(raw)
+    if type(decoded) is dict and decoded.get('schema') == 4:
+        return run_public_case(raw, decoded, args.execute)
+    current=type(decoded)is dict and decoded.get('schema')==2
     if current:
         need(m.canonical(decoded)==raw, 'canonical_review_required');context=mv3_take_context(decoded,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
         if args.execute:

@@ -21,7 +21,12 @@ import unittest
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
-SOURCE = Path(__file__).resolve().parents[1] / 'observe-basicswap-wallet-inventory.py'
+ORIGINAL_SOURCE = Path(__file__).resolve().parents[1] / 'observe-basicswap-wallet-inventory.py'
+_helper_name = 'smirk_historical_stock_fixture'
+if _helper_name not in sys.modules:
+    _helper_spec = importlib.util.spec_from_file_location(_helper_name, Path(__file__).with_name('historical_stock_fixture.py'))
+    _helper = importlib.util.module_from_spec(_helper_spec); sys.modules[_helper_name] = _helper; _helper_spec.loader.exec_module(_helper)
+SOURCE = sys.modules[_helper_name].historical_source('observe-basicswap-wallet-inventory.py')
 
 
 def load(name, path):
@@ -32,7 +37,7 @@ def load(name, path):
 
 
 i = load('wallet_inventory', SOURCE)
-f = load('retirement_fixture', SOURCE.parent / 'tests/test_basicswap_unstarted_retirement.py')
+f = load('retirement_fixture', ORIGINAL_SOURCE.parent / 'tests/test_basicswap_unstarted_retirement.py')
 CANARY = 'SYNTHETIC_SECRET_CANARY_NEVER_OUTPUT'
 OFFER, BID = 'cd' * 28, 'ef' * 28
 
@@ -575,7 +580,7 @@ if '--reference' in sys.argv:
 
 
 def mv3_sql_fixture():
-    public=load('current_public_fixture',SOURCE.parent/'tests/test_inspect_basicswap_stock_follower.py');case=public.mv3_case();module=public.p
+    public=load('current_public_fixture',ORIGINAL_SOURCE.parent/'tests/test_inspect_basicswap_stock_follower.py');case=public.mv3_case();module=public.p
     db=sqlite3.connect(':memory:')
     db.executescript('CREATE TABLE kv_int(key TEXT,value INTEGER);CREATE TABLE actions(id INTEGER);CREATE TABLE prefunded_transactions(id INTEGER);CREATE TABLE offers(offer_id BLOB,expire_at INTEGER);CREATE TABLE bids(bid_id BLOB,offer_id BLOB,state INTEGER,in_progress INTEGER,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER);CREATE TABLE wallet_locked_utxos(coin_type INTEGER);CREATE TABLE wallet_pending_txs(coin_type INTEGER,confirmed_at INTEGER);CREATE TABLE smsgaddresses(addr TEXT,pubkey TEXT,use_type INTEGER,active_ind INTEGER);CREATE TABLE kv_string(key TEXT,value TEXT);CREATE TABLE private_watch(private_key_encrypted TEXT);')
     db.executemany('INSERT INTO kv_int VALUES(?,?)',[('db_version',40),('db_data_version',10)])

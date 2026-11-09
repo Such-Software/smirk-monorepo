@@ -252,7 +252,57 @@ def decode(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(Refusal('nonfinite_json_refused')))
 
 
+# Schema 4 is a new public case, never an amendment to a historical review.
+PUBLIC_CASE_FIELDS = ('direction', 'stock_side', 'stock_role', 'native_role', 'network', 'protocol',
+                      'wow_fee_reserve_atoms', 'max_ltc_exposure_atoms', 'max_wow_exposure_atoms')
+
+def public_mapping(case):
+    """Offer order differs from script-chain order only in the explicit reverse case."""
+    if 'direction' not in case:
+        return ('ltc', 'wow', 3, 9, 'Litecoin', 'Wownero', 8, 11, False)
+    need(case['direction'] in ('LtcForWow', 'WowForLtc'), 'explicit_stock_direction_required')
+    reverse = case['direction'] == 'WowForLtc'
+    return ('wow', 'ltc', 9, 3, 'Wownero', 'Litecoin', 11, 8, True) if reverse else ('ltc', 'wow', 3, 9, 'Litecoin', 'Wownero', 8, 11, False)
+
+
+def validate_public_case(value, participant, now=None, home=None):
+    now = int(time.time()) if now is None else now
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir) if home is None else Path(home)
+    exact(value, ('schema', 'sources', 'case', 'action'))
+    need(type(value['schema']) is int and value['schema'] == 4 and participant in ('Maker', 'Taker'), 'public_stock_case_required')
+    case = value['case']
+    need(isinstance(case, dict) and all(key in case for key in PUBLIC_CASE_FIELDS), 'explicit_public_case_fields_required')
+    reverse = public_mapping(case)[-1]
+    role = 'Follower' if (participant == 'Maker') == reverse else 'Leader'
+    need(case['stock_side'] == participant and case['stock_role'] == role
+         and case['native_role'] == ('Leader' if role == 'Follower' else 'Follower')
+         and case['network'] == 'mainnet' and type(case['protocol']) is int and case['protocol'] == 7,
+         'stock_case_role_direction_or_protocol_mismatch')
+    # Reuse the exact public scalar/source/address validation of schema 2. This
+    # projection is validation only; original schema-4 bytes own every receipt.
+    base = {key: item for key, item in case.items() if key not in PUBLIC_CASE_FIELDS}
+    if participant == 'Taker':
+        need(isinstance(value['action'], dict), 'named_taker_operation_required')
+        need(value['action'].get('operation') == 'take', 'named_taker_operation_required')
+        exact(value['action'], ('operation', 'offer_id'))
+        need(isinstance(value['action']['offer_id'], str) and ID.fullmatch(value['action']['offer_id']) and value['action']['offer_id'] != '0' * 56, 'exact_unbid_offer_required')
+        directory = absolute(case['directory'])
+        need(directory == home / 'Library' / 'Application Support' / ('Smirk-stock-taker-' + case['case_id']), 'dedicated_taker_case_appdata_required')
+        base['directory'] = str(home / 'Library' / 'Application Support' / ('Smirk-stock-maker-' + case['case_id']))
+    validate({'schema': 2, 'sources': value['sources'], 'case': base,
+              'action': value['action'] if participant == 'Maker' else {'operation': 'publish'}}, now, home)
+    for key in ('case_id', 'review_id'):
+        need(case[key] != '0' * 64, 'nonzero_public_case_identity_required')
+    for coin in ('ltc', 'wow'):
+        principal = amount(case[coin + '_atoms'])
+        reserve = amount(case[coin + '_fee_reserve_atoms'])
+        need(principal + reserve <= amount(case['max_' + coin + '_exposure_atoms']), 'public_case_exposure_exceeded_' + coin)
+    return value
+
+
 def validate(value, now=None, home=None):
+    if isinstance(value, dict) and value.get('schema') == 4:
+        return validate_public_case(value, 'Maker', now, home)
     now = int(time.time()) if now is None else now
     home = Path(pwd.getpwuid(os.getuid()).pw_dir) if home is None else Path(home)
     exact(value, ('schema', 'sources', 'case', 'action'))
@@ -294,9 +344,9 @@ def validate(value, now=None, home=None):
     return value
 
 
-def check_sources(review):
+def check_sources(review, controller_path=None):
     sources = review['sources']
-    need(sha(read_bytes(Path(__file__))) == sources['self_sha256'], 'reviewed_counterpart_source_changed')
+    need(sha(read_bytes(Path(__file__) if controller_path is None else controller_path, maximum=128*1024)) == sources['self_sha256'], 'reviewed_counterpart_source_changed')
     for field in ('observer', 'helper', 'stock_plan'):
         need(sha(read_bytes(Path(sources[field + '_path']), private=field == 'stock_plan')) == sources[field + '_sha256'], 'reviewed_dependency_changed_' + field)
 
@@ -551,19 +601,27 @@ def flag(value):
     return bool(value)
 
 
-def offer_check(raw, offer_id, case, now):
+def offer_check(raw, offer_id, case, now, own=True):
     need(isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict), 'exact_own_offer_required')
     o = raw[0]
+    source, target, _, _, source_name, target_name, source_places, target_places, reverse = public_mapping(case)
     sequence = ((case['lock_secs'] + 511) // 512) | (1 << 22)
-    need(o.get('offer_id') == offer_id and o.get('swap_type') == 5 and o.get('coin_from') == 'Litecoin' and o.get('coin_to') == 'Wownero' and o.get('addr_from') == case['local_messaging_address'] and o.get('addr_to') == case['peer_messaging_address'] and o.get('message_nets') == 'nostr', 'offer_peer_pair_or_identity_mismatch')
-    for field, expected in (('amount_from', case['ltc_atoms']), ('amount_to', case['wow_atoms']), ('min_bid_amount', case['ltc_atoms']), ('tracking_total_budget', case['ltc_atoms'])):
-        need(atoms(o.get(field), 11 if field == 'amount_to' else 8) == int(expected), 'offer_amount_mismatch')
-    need(flag(o.get('is_own_offer')) and not flag(o.get('is_expired')) and not flag(o.get('is_revoked')) and not flag(o.get('rate_negotiable')) and not flag(o.get('is_public')), 'offer_role_or_state_mismatch')
-    for field, expected in (('auto_accept_type', 0), ('local_automation_strat_id', 0), ('tracking_mode', 1), ('tracking_max_fills', 1), ('lock_time_1', sequence), ('lock_time_2', sequence)):
+    need(o.get('offer_id') == offer_id and o.get('swap_type') == 5 and o.get('coin_from') == source_name and o.get('coin_to') == target_name and o.get('addr_from') == case['local_messaging_address' if own else 'peer_messaging_address'] and o.get('addr_to') == case['peer_messaging_address' if own else 'local_messaging_address'] and o.get('message_nets') == 'nostr', 'offer_peer_pair_or_identity_mismatch')
+    for field, expected in (('amount_from', case[source + '_atoms']), ('amount_to', case[target + '_atoms']), ('min_bid_amount', case[source + '_atoms'])) + ((('tracking_total_budget', case[source + '_atoms']),) if own else ()):
+        need(atoms(o.get(field), target_places if field == 'amount_to' else source_places) == int(expected), 'offer_amount_mismatch')
+    need(flag(o.get('is_own_offer')) == own and not flag(o.get('is_expired')) and not flag(o.get('is_revoked')) and not flag(o.get('rate_negotiable')) and not flag(o.get('is_public')), 'offer_role_or_state_mismatch')
+    if not own:
+        need('auto_accept_type' in o and (o['auto_accept_type'] is None or type(o['auto_accept_type']) is int and o['auto_accept_type'] == 0), 'received_offer_automation_changed')
+    fields = (('lock_time_1', sequence), ('lock_time_2', sequence))
+    if own:
+        fields += (('auto_accept_type', 0), ('local_automation_strat_id', 0), ('tracking_mode', 1), ('tracking_max_fills', 1))
+    for field, expected in fields:
         integer(o.get(field), expected, expected)
-    for field, maximum in (('feerate_from', case['max_ltc_fee_rate']), ('feerate_to', case['max_wow_fee_rate'])):
+    for field, maximum in (('feerate_from', case['max_' + source + '_fee_rate']), ('feerate_to', case['max_' + target + '_fee_rate'])):
         integer(o.get(field), 1, int(maximum))
-    need(o.get('feerate_from') == amount(case['ltc_fee_rate']), 'advertised_ltc_fee_rate_mismatch')
+    need(o.get('feerate_to' if reverse else 'feerate_from') == amount(case['ltc_fee_rate']), 'advertised_ltc_fee_rate_mismatch')
+    if 'direction' in case:
+        need(o.get('feerate_from' if reverse else 'feerate_to') == amount(case['wow_fee_rate']), 'advertised_wow_fee_rate_mismatch')
     created = integer(o.get('created_at'), 1, now + 600)
     expires = integer(o.get('expire_at'), now + 1, created + case['offer_ttl_secs'])
     need(expires > created, 'offer_expiry_unknown')
@@ -571,15 +629,16 @@ def offer_check(raw, offer_id, case, now):
 
 
 def bid_check(bid, bid_id, offer_id, case, now, received):
+    source, target, _, _, source_name, target_name, source_places, target_places, reverse = public_mapping(case)
     need(isinstance(bid, dict) and ID.fullmatch(bid_id), 'exact_bid_required')
-    need(bid.get('offer_id') == offer_id and bid.get('coin_from') == 'Litecoin' and bid.get('coin_to') == 'Wownero' and bid.get('addr_from') == case['peer_messaging_address'] and bid.get('message_nets') == 'nostr', 'bid_peer_pair_or_offer_mismatch')
-    need(atoms(bid.get('amt_from'), 8) == int(case['ltc_atoms']) and atoms(bid.get('amt_to'), 11) == int(case['wow_atoms']), 'bid_amount_mismatch')
+    need(bid.get('offer_id') == offer_id and bid.get('coin_from') == source_name and bid.get('coin_to') == target_name and bid.get('addr_from') == case['peer_messaging_address'] and bid.get('message_nets') == 'nostr', 'bid_peer_pair_or_offer_mismatch')
+    need(atoms(bid.get('amt_from'), source_places) == int(case[source + '_atoms']) and atoms(bid.get('amt_to'), target_places) == int(case[target + '_atoms']), 'bid_amount_mismatch')
     # Stock's received-bid constructor leaves was_sent NULL. Missing fields
     # still refuse; only the documented inactive role may be explicitly null.
     need('was_sent' in bid and 'was_received' in bid, 'bid_role_fields_required')
-    need((bid['was_sent'] is None or not flag(bid['was_sent'])) and flag(bid['was_received']) and not flag(bid.get('reverse_bid')), 'bid_role_mismatch')
+    need((bid['was_sent'] is None or not flag(bid['was_sent'])) and flag(bid['was_received']) and flag(bid.get('reverse_bid')) == reverse, 'bid_role_mismatch')
     state = integer(bid.get('bid_state_ind'), 1, 39)
-    need(state == (3 if received else 5), 'bid_not_exact_received_or_accepted_state')
+    need(state == (3 if received else 30 if reverse else 5), 'bid_not_exact_received_or_accepted_state')
     created = integer(bid.get('created_at'), 1, now + 600)
     expires = integer(bid.get('expired_at'), now + 1, (1 << 63) - 1)
     need(expires > created, 'bid_expiry_unknown')
@@ -587,11 +646,12 @@ def bid_check(bid, bid_id, offer_id, case, now, received):
 
 
 def offer_body(case, now):
+    source, target, source_id, target_id, _, _, source_places, target_places, _ = public_mapping(case)
     ttl = min(case['offer_ttl_secs'], case['valid_until'] - now)
     need(ttl >= 600, 'insufficient_offer_admission_remaining')
     for coin in ('ltc', 'wow'):
         need(amount(case[coin + '_fee_rate']) <= amount(case['max_' + coin + '_fee_rate']), 'requested_fee_rate_exceeds_reviewed_ceiling_' + coin)
-    return {'coin_from': 3, 'coin_to': 9, 'swap_type': 'adaptor_sig', 'amt_from': decimal(case['ltc_atoms'], 8), 'amt_to': decimal(case['wow_atoms'], 11), 'amt_bid_min': decimal(case['ltc_atoms'], 8), 'addr_from': case['local_messaging_address'], 'addr_to': case['peer_messaging_address'], 'automation_strat_id': -1, 'offer_mode': 'one_time', 'lockseconds': case['lock_secs'], 'valid_for_seconds': ttl, 'fee_rate_from': decimal(case['ltc_fee_rate'], 8), 'fee_rate_to': decimal(case['wow_fee_rate'], 11)}
+    return {'coin_from': source_id, 'coin_to': target_id, 'swap_type': 'adaptor_sig', 'amt_from': decimal(case[source + '_atoms'], source_places), 'amt_to': decimal(case[target + '_atoms'], target_places), 'amt_bid_min': decimal(case[source + '_atoms'], source_places), 'addr_from': case['local_messaging_address'], 'addr_to': case['peer_messaging_address'], 'automation_strat_id': -1, 'offer_mode': 'one_time', 'lockseconds': case['lock_secs'], 'valid_for_seconds': ttl, 'fee_rate_from': decimal(case[source + '_fee_rate'], source_places), 'fee_rate_to': decimal(case[target + '_fee_rate'], target_places)}
 
 
 def execute_action(review, review_sha256, journal, request, ready, deadline):
@@ -633,6 +693,10 @@ def check_readiness(case, operation, request, project_networks, relays, retained
     expected = 0 if operation == 'publish' else 1
     for name in ('num_sent_offers', 'num_sent_active_offers', 'num_recv_bids', 'num_recv_active_bids', 'num_available_bids'):
         need(type(summary.get(name)) is int and summary[name] == expected + (1 if retained_checked and name == 'num_sent_offers' else 0), 'exclusive_maker_case_unknown')
+    check_network_wallets(case, request, project_networks, relays)
+
+
+def check_network_wallets(case, request, project_networks, relays):
     networks = request('GET', '/json/networks')
     projected = project_networks(networks, relays)
     need(projected['enabled'] and projected['active'] and not projected['key_pending_restart'] and not projected['restart_required'] and projected['relays_receiving'] > 0 and all(r['connected'] and r['receiving'] for r in projected['relays']), 'isolated_nostr_readiness_unknown')
@@ -644,14 +708,21 @@ def check_readiness(case, operation, request, project_networks, relays, retained
         blocks = integer(raw.get('blocks'), 1, (1 << 63) - 1)
         need(raw.get('locked') is False, 'dedicated_wallet_locked_or_unknown')
         balance = atoms(raw.get('balance'), places)
+        if 'direction' in case:
+            # This bounds current isolated inventory, not future deposits or the engine's eventual fee.
+            need(balance <= amount(case['max_' + coin.lower() + '_exposure_atoms']), 'public_wallet_exposure_exceeded_' + coin.lower())
         if coin == 'LTC':
             # Electrum has chain height and confirmed balance, no wallet scan
             # height. Never manufacture wallet_blocks from another field.
             need(raw.get('connection_type') == 'electrum', 'reviewed_ltc_electrum_connection_required')
             need(atoms(raw.get('unconfirmed'), 8) == 0, 'ltc_unconfirmed_balance_present')
-            need(balance >= int(case['ltc_atoms']) + int(case['ltc_fee_reserve_atoms']), 'maker_balance_with_fee_reserve_unavailable')
+            need(balance >= (0 if case.get('stock_role') == 'Follower' else int(case['ltc_atoms'])) + int(case['ltc_fee_reserve_atoms']), 'maker_balance_with_fee_reserve_unavailable')
         else:
             need(integer(raw.get('wallet_blocks'), 1, (1 << 63) - 1) >= blocks, 'wow_wallet_sync_unknown')
+            if 'direction' in case:
+                need(atoms(raw.get('unconfirmed'), 11) == 0, 'wow_locked_balance_present')
+                if case['stock_role'] == 'Follower':
+                    need(balance >= int(case['wow_atoms']) + int(case['wow_fee_reserve_atoms']), 'wow_principal_and_fee_reserve_unavailable')
 
 
 def prepare_runtime(review, journal):
@@ -715,6 +786,8 @@ def run(argv=None):
     data = read_bytes(absolute(args.review), private=True)
     review = validate(decode(data))
     need(canonical(review) == data, 'canonical_review_required')
+    if args.execute and review['schema'] == 4:
+        raise Refusal('public_stock_case_requires_reviewed_budget_owner')
     if args.execute:
         need(args.expect_review == sha(data), 'exact_review_required')
     check_sources(review)

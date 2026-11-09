@@ -958,14 +958,21 @@ class Mv3TakerTests(unittest.TestCase):
                 self.assertEqual(events,[])
 
     def test_real_distinct_inventory_guard_and_numeric_sqlite_cause_survive(self):
-        module=t.mv3_inventory_module();public=module.mv3_stock_module()
-        self.assertIsNot(module.Refusal,t.Refusal)
+        helper_name='smirk_historical_stock_fixture'
+        if helper_name not in sys.modules:
+            spec=importlib.util.spec_from_file_location(helper_name,Path(__file__).with_name('historical_stock_fixture.py'))
+            helper=importlib.util.module_from_spec(spec);sys.modules[helper_name]=helper;spec.loader.exec_module(helper)
+        source=sys.modules[helper_name].historical_source('control-basicswap-stock-taker.py')
+        spec=importlib.util.spec_from_file_location('historical_taker_projection',source)
+        historical=importlib.util.module_from_spec(spec);spec.loader.exec_module(historical)
+        module=historical.mv3_inventory_module();public=module.mv3_stock_module()
+        self.assertIsNot(module.Refusal,historical.Refusal)
         for code in ('stock_pending_work_present','sqlite_5'):
             error=module.Refusal(code)
-            self.assertEqual(t.public_cause(error),code)
+            self.assertEqual(historical.public_cause(error),code)
         class Refusal(Exception):pass
-        self.assertNotIn(CANARY,t.public_cause(Refusal(CANARY)))
-        self.assertNotEqual(t.public_cause(Refusal('stock_pending_work_present')),'stock_pending_work_present')
+        self.assertNotIn(CANARY,historical.public_cause(Refusal(CANARY)))
+        self.assertNotEqual(historical.public_cause(Refusal('stock_pending_work_present')),'stock_pending_work_present')
         self.assertNotEqual(module.mv3_failure_cause(module.Refusal('sqlite_99999999999')),'sqlite_99999999999')
 
 
