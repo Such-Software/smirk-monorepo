@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient} from './basicswap-native-reverse-wallet.mjs';
+import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient,assertColdReversePrepared} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
 const read=path=>readFile(new URL(path,root),'utf8');
 function declarations(source){const ast=ts.createSourceFile('policy.ts',source,ts.ScriptTarget.Latest,true),rows=new Map();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer)rows.set(node.name.text,node.initializer.getText(ast));ts.forEachChild(node,visit)};visit(ast);return rows;}
@@ -68,4 +68,12 @@ test('nested refusal diagnostics expose only fixed source-owned data properties'
  assert.equal(boundedReverseFailure({cause:'storage',storage:{get cause(){throw Error('accessor invoked')}}},allowed,storage,'fixed').storageCause,null);
  assert.throws(()=>ownerStorageCauses(source.replace('const causes=new Set([','const causes=other([')));
  assert.throws(()=>ownerStorageCauses(source.replace('causes.add(`catalog ${cause}`)','causes.add(`other ${cause}`)')));
+});
+
+test('cold recovery binds its own V5 identity and preserves the separate reservation ledger',()=>{
+ const leader={session32:'session',graphDigest32:'graph',operation32:'reservation'},prepared={locator:{id:'locator'},recovery:{operation32:'v5-operation',preparedDigest32:'prepared',checkpointDigest32:'checkpoint'}};
+ const cold={session32:'session',graphDigest32:'graph',locatorId:'locator',operation32:'v5-operation',preparedDigest32:'prepared',checkpointDigest32:'checkpoint',fundingReady:false},before={unsignedLtcReservations:1,ltcEnvelopeDigest32:'ledger'};
+ assert.doesNotThrow(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before}));
+ for(const changed of [{operation32:leader.operation32},{locatorId:'other'},{preparedDigest32:'other'},{checkpointDigest32:'other'},{fundingReady:true}])assert.throws(()=>assertColdReversePrepared({...cold,...changed},leader,prepared,before,{...before}));
+ assert.throws(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before,ltcEnvelopeDigest32:'other'}));
 });

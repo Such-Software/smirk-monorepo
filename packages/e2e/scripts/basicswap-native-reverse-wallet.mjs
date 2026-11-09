@@ -123,6 +123,12 @@ async function prepareReverseBundle(options,origin,sessionUi){
  return {native,art,client,projections,closure,discovery,failureVocabulary:Object.freeze([...failureCodes]),bundle:buildResult.outputFiles[0].contents,fixtureReviewSha256:review};
 }
 function sandboxFacts(){const value={};for(const[label,key]of [['Layer 1 Sandbox','namespace'],['Seccomp-BPF sandbox','seccomp']]){const rows=Array.from(document.querySelectorAll('tr')).filter(row=>row.cells[0]?.textContent?.trim().toLowerCase()===label.toLowerCase());value[key]=rows.length===1&&(key==='namespace'?rows[0].cells[1]?.textContent?.trim()==='Namespace':rows[0].cells[1]?.textContent?.trim().toLowerCase()==='yes')}return value;}
+/** V5 recovery operation and unsigned ledger reservation are distinct native identities. */
+export function assertColdReversePrepared(cold,leader,prepared,before,after){
+ assert.equal(cold.session32,leader.session32);assert.equal(cold.graphDigest32,leader.graphDigest32);
+ assert.equal(cold.locatorId,prepared.locator.id);assert.equal(cold.operation32,prepared.recovery.operation32);assert.equal(cold.preparedDigest32,prepared.recovery.preparedDigest32);assert.equal(cold.checkpointDigest32,prepared.recovery.checkpointDigest32);
+ assert.equal(cold.fundingReady,false);assert.deepEqual(after,before,'Cold read changed wallet ledgers');
+}
 export async function main(args=process.argv.slice(2),env=process.env){
  const options=admitReverse(args,env);assert.equal(execFileSync('git',['status','--porcelain','--untracked-files=normal'],{cwd:ROOT,encoding:'utf8'}).trim(),'','Actual execution requires frozen source');assert.equal(process.platform,'linux','Admitted namespace sandbox required');
  const {chromium}=require('@playwright/test'),executable=chromium.executablePath();assert.ok(executable.endsWith('/chromium-1228/chrome-linux64/chrome'));assert.equal(hash(await readFile(executable)),'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801');
@@ -162,9 +168,9 @@ export async function main(args=process.argv.slice(2),env=process.env){
     const makerEffects=await perform(maker,'inspectUnsignedEffects'),before=await perform(requester,'inspectUnsignedEffects');assert.equal(before.unsignedLtcReservations,1);assert.equal(makerEffects.unsignedLtcReservations,0);
     await perform(maker,'closeRole');await perform(requester,'closeRole');rolesClosed=true;
     requester=await open(await restart(),'requester');rolesClosed=false;await perform(requester,'initializeRole',{role:'requester',password:requesterPassword,epoch,cold:true});
-    const cold=await perform(requester,'inspectColdPrepared',preparedRecovery.locator.id),after=await perform(requester,'inspectUnsignedEffects');assert.equal(cold.session32,leader.session32);assert.equal(cold.graphDigest32,leader.graphDigest32);assert.equal(cold.operation32,leader.operation32);assert.equal(cold.fundingReady,false);assert.deepEqual(after,before,'Cold read changed wallet ledgers');await perform(requester,'closeRole');rolesClosed=true;
+    const cold=await perform(requester,'inspectColdPrepared',preparedRecovery.locator.id),after=await perform(requester,'inspectUnsignedEffects');stage='cold-prepared-bindings';assertColdReversePrepared(cold,leader,preparedRecovery,before,after);await perform(requester,'closeRole');rolesClosed=true;
     assert.equal(financialPosts,0);assert.equal(blocked,0);assert.equal(httpFailed,false);return {actualNativeReverseHandshake:true,actualNativeV5ColdRead:true,authenticatedOriginalWallet:true,ledgerCiphertextUnchanged:true,financialPosts:0,makerEffects,requesterEffects:after,session32:leader.session32,graphDigest32:leader.graphDigest32,cold};
-   }finally{if(!rolesClosed){const closed=await Promise.allSettled([perform(maker,'closeRole'),perform(requester,'closeRole')]);for(const row of closed)if(row.status==='rejected')cleanupFailures++;}}
+   }catch(error){primaryStage??=stage;throw error;}finally{if(!rolesClosed){const closed=await Promise.allSettled([perform(maker,'closeRole'),perform(requester,'closeRole')]);for(const row of closed)if(row.status==='rejected')cleanupFailures++;}}
   }));
  }catch{primary=true;}finally{
   interrupted=true;for(const launch of launches)try{await bounded(launch,'launch retirement',35000)}catch{cleanupFailures++;}

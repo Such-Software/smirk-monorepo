@@ -7,7 +7,7 @@ import {finalizeEvent,generateSecretKey} from 'nostr-tools';
 import {WebSocket} from 'ws';
 import {createRequire} from 'node:module';
 import {projectReversePresentationRuntime,projectReverseHistoricalRuntime} from './basicswap-native-reverse-wallet.mjs';
-import {allowedOrdinaryReverseRequest,isEconomicPost,installOrdinaryReverseRelay} from './basicswap-ordinary-reverse-session.mjs';
+import {allowedOrdinaryReverseRequest,blockedOrdinaryReverseCategory,isEconomicPost,installOrdinaryReverseRelay} from './basicswap-ordinary-reverse-session.mjs';
 import {createOrdinaryReverseSessionDriver,ordinaryReverseUiFailure} from './ordinary-reverse-session-driver.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url),read=path=>readFile(new URL(path,root),'utf8');
 test('UI presentation projection is confined to the fixed browser identity and preserves historical storage custody',async()=>{
@@ -25,6 +25,7 @@ test('loopback UI permits only fixed paths and counts economic POSTs for refusal
  for(const value of [origin+'/unknown',origin+'/api/v1/wallet/lws/wow_watch?secret=x','https://example.invalid/'])assert.equal(allowedOrdinaryReverseRequest(value,origin),false);
  for(const path of ['/api/v1/wallet/utxo/broadcast','/api/v1/wallet/lws/submit_tx']){assert.equal(isEconomicPost('POST',path),true);assert.equal(isEconomicPost('GET',path),false);}
  assert.equal(isEconomicPost('POST','/api/v1/wallet/lws/wow_watch'),false);
+ assert.equal(blockedOrdinaryReverseCategory('blob:'+origin+'/1234','GET',origin),'same-origin-blob');assert.equal(blockedOrdinaryReverseCategory(origin+'/unexpected?private=value','GET',origin),'same-origin-get');assert.equal(blockedOrdinaryReverseCategory('https://example.invalid/path?private=value','GET',origin),'external');assert.equal(blockedOrdinaryReverseCategory('not a URL','GET',origin),'invalid');
 });
 test('fixture binds actual Session and route without direct native or owner methods',async()=>{
  const source=await read('packages/e2e/fixtures/ordinary-reverse-session.tsx'),tree=ts.createSourceFile('fixture.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
