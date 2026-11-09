@@ -45,3 +45,17 @@ A live retained-profile admission must bind the original extension ID and storag
 origin as well as the physical Chromium profile. Moving an unpacked extension to
 a new path may change its ID and expose an empty store in the same profile. That
 store cannot substitute for the original enrollment, orphan state or history.
+
+The separate `controlled-browser-stock-funding.ts` renderer owner remains
+source-selected by literal null. It has no unlock, wallet creation, import,
+restore or key-export entry. When separately qualified, it can use only the
+actual unlocked popup singleton, original extension surface, tracked wallet
+artifact, original backend and real storage gate. Existing-account authentication
+and operation-password consent remain browser-owned. Every operation uses the
+fixed controlled sink, exact assessed inventory and durable one-wire permit.
+
+Its modeled lifecycle tests cover refusal before storage, a foreign surface,
+closure during held preparation and missing password confirmation policy. They
+do not activate the source or qualify an operator. The complete Node profile,
+artifact update, RAM key-borrow and process-retirement controller is still
+pending. A renderer source merge would not resolve those admission prerequisites.
