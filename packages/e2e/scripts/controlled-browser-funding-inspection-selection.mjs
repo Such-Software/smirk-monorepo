@@ -1,2 +1,2 @@
-/** Exact reviewed plan at its preselection code base; activation is a separate protected commit. */
+/** Exact reviewed plan selection remains closed until this corrected metadata lane is reviewed. */
 export const lockedFundingStorageInspectionAdmission = null;

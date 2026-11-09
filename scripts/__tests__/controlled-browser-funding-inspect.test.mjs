@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { fundingArtifactInventory, installFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
+import { fundingArtifactInventory, installFundingInspectionAddon, validateFundingInspectionAddon, acquireFundingInspectionOwner, lockedFundingStorageInspectionAdmission } from '../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs';
 import { STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from '../../packages/e2e/scripts/controlled-browser-funding-addon.mjs';
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 async function fixture(t){const root=await realpath(await mkdtemp(join(tmpdir(),'funding-additive-')));t.after(()=>rm(root,{recursive:true,force:true}));const extension=join(root,'extension'),addon=join(root,'addon'),out=join(root,'out');for(const path of[extension,addon,out])await mkdir(path,{mode:0o700});await mkdir(join(extension,'wasm'),{mode:0o700});
@@ -68,4 +68,14 @@ test('inspection entry refuses preload and environment overrides before review o
   let caught;try{await promisify(execFile)(process.execPath,[...fixture.flags,entry,...args],{timeout:5000,maxBuffer:4096,env:{PATH:'/usr/bin:/bin',...fixture.env}});}catch(error){caught=error;}
   assert.ok(caught);assert.equal(caught.code,1);const result=JSON.parse(caught.stderr);assert.equal(result.cause,fixture.cause);assert.equal(result.financialAuthority,false);assert.equal(caught.stdout,'');
  }
+});
+
+
+test('metadata-only scope accepts historical wallet bytes while the financial compatibility guard stays strict',async t=>{
+ const f=await fixture(t),original=await fundingArtifactInventory(f.extension),path=join(f.addon,'addon.json'),manifest=JSON.parse(await readFile(path));
+ manifest.walletWasmSha256='a'.repeat(64);assert.throws(()=>validateFundingInspectionAddon(original,manifest),/funding_inspection_original_wallet_binary/);
+ assert.ok(!(await readdir(f.extension)).includes(STOCK_FUNDING_PAGE));
+ Object.assign(manifest,{kind:'controlled-stock-funding-metadata-addon',metadataOnly:true,walletInitialization:false,privateOwnerExports:false});validateFundingInspectionAddon(original,manifest);await writeFile(path,JSON.stringify(manifest));
+ const placement=await installFundingInspectionAddon({...f,expectedOriginalSha256:original.sha256});await placement.removeAfterRetirement(true);assert.equal((await fundingArtifactInventory(f.extension)).sha256,original.sha256);
+ for(const field of['metadataOnly','walletInitialization','privateOwnerExports']){const wrong={...manifest,[field]:!manifest[field]};assert.throws(()=>validateFundingInspectionAddon(original,wrong));}
 });
