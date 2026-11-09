@@ -30,7 +30,7 @@ function native(){
  const rows=[...members].map(([path,data])=>({path,bytes:data.length,sha256:hash(data)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);members.set('manifest.json',Buffer.from(JSON.stringify({schema:1,kind:'native-release-product-bundle',buildCommit40:wrapper,selector,originalAdmissionSha256:hash(admission),files:rows})));return members;
 }
 function fixture(t){
- const build=join(homedir(),'Build');mkdirSync(build,{recursive:true});const root=mkdtempSync(join(build,'smirk-stage-test-'));chmodSync(root,0o700);const collection=join(root,'collection');mkdirSync(collection,{mode:0o700});
+ const build=join(homedir(),'Build');mkdirSync(build,{recursive:true,mode:0o700});const root=mkdtempSync(join(build,'smirk-stage-test-'));chmodSync(root,0o700);const collection=join(root,'collection');mkdirSync(collection,{mode:0o700});
  const run=randomInt(1000000000,9999999999),parent=join(build,'smirk-release','v'+version+'-run-'+run);mkdirSync(parent,{recursive:true,mode:0o700});chmodSync(parent,0o700);
  t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(parent,{recursive:true,force:true});});
  const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-0.3.2.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};

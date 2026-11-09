@@ -266,6 +266,13 @@ export function installChromeShim(): void {
       },
       id: 'smirk-desktop',
 
+      getManifest(): never {
+        throw new Error(
+          '[chrome-shim] chrome.runtime.getManifest is unavailable on desktop: ' +
+            'native runtime metadata owns desktop identity.',
+        );
+      },
+
       // Desktop has no background service worker. Callers use this to
       // hand the background a hint (start/stop DM polling, fetch wraps
       // it collected while away); there is nothing to hand it, so we

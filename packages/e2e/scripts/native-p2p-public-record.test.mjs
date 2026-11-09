@@ -30,7 +30,7 @@ test('the actual artifact graph and clean selected source are required before la
  refuses(()=>stagedRecordingProof(o,{...deps,prove:()=>({manifestVersion:'0.3.2',zip:{matchesDist:false}})}));
 });
 test('private profile and create-only output custody refuse links and writable directories',()=>{
- const build=join(homedir(),'Build');mkdirSync(build,{recursive:true});const root=mkdtempSync(join(build,'native-public-record-test-'));try{
+ const build=join(homedir(),'Build');mkdirSync(build,{recursive:true,mode:0o700});const root=mkdtempSync(join(build,'native-public-record-test-'));try{
   const profile=join(root,'profile');mkdirSync(profile,{mode:0o700});assert.equal(buildPath(profile,{privateLeaf:true,build:root}),profile);
   const out=join(root,'out');assert.equal(buildPath(out,{absent:true,build:root}),out);mkdirSync(out);refuses(()=>buildPath(out,{absent:true,build:root}));
   chmodSync(profile,0o755);refuses(()=>buildPath(profile,{privateLeaf:true,build:root}));chmodSync(profile,0o700);
