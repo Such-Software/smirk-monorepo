@@ -415,6 +415,11 @@ export function readCompletedPublicStockPrior(old,refs) {
     return {plan,controller:original,snapshot:saved.snapshot??saved};
 }
 
+export function readCompletedPublicStockPriors(baseline,refs) {
+  need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=3,'public-stock-completed-prior-bound');
+  return baseline.prior.map(old=>readCompletedPublicStockPrior(old,refs));
+}
+
 async function ordinaryMain(args) {
   const selection=PUBLIC_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
@@ -433,11 +438,7 @@ async function ordinaryMain(args) {
    const completedRefs=review.completed;
    for(const [key,value]of Object.entries(completedRefs))refs.push({value,privateFile:key!=='source'});
    const baseline=decodePublicStockJson(reference(completedRefs.baseline)),approval=decodePublicStockJson(reference(completedRefs.independentReview));
-   need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=2,'public-stock-completed-prior-bound');
-   const prior=[];
-   for(const old of baseline.prior){
-    prior.push(readCompletedPublicStockPrior(old,refs));
-   }
+   const prior=readCompletedPublicStockPriors(baseline,refs);
    for(const value of [baseline.stock?.initial_inventory,baseline.quiet_inventory])refs.push({value,privateFile:true});
    completed=verifyPublicStockCompletedBudget(selection,controller,baseline,approval,prior,Math.floor(Date.now()/1000));
   }

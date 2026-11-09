@@ -649,7 +649,7 @@ async function firstPublicCaseModel(){
  const maker={view:()=>({phase,busy})},cases=new WeakMap<object,unknown>([[session,saved]]),sessions=new WeakMap<object,unknown>([[maker,session]]),publications=new WeakMap();
  class Relay{async publish(){posts++;if(failPost)throw primary;return{eventId:event,outcome:'unknown',relayAcknowledgements:0};}async close(){}}
  const fail=()=>{throw new Error('Inert public-case refusal');};
- const values={async checkFirstMakerCase(){check();},encoder:new TextEncoder(),firstMakerCases:cases,firstMakerSessions:sessions,firstMakerPublications:publications,assertFirstMakerCase(s:unknown){check();if(cases.get(s as object)!==saved)fail();return saved;},assertFirstNativeLeaderOriginal(h:unknown,e:unknown,w:unknown){hostChecks++;check();if(h!==parent||e!==enrollment||w!==wallet)fail();},loadConfiguration:async()=>{if(configGate)await configGate;return{configuration};},inspectNativeFollowerOffer:async()=>{decodes++;if(decoderGate)await decoderGate;return Object.freeze({...offer,proposal:Object.freeze({...offer.proposal})});},fail,sha256,bytesToHex,canonicalJson:JSON.stringify,NativeMakerRelay:Relay,ProtocolOwnerRefusal:Error,assertMakerAccept:fail,confirmTradeStage:async()=>{},authorizeSwapSettlement:async()=>{},clock:()=>Date.now()};
+ const values={async checkFirstMakerCase(){check();},encoder:new TextEncoder(),firstMakerCases:cases,firstMakerSessions:sessions,firstMakerPublications:publications,ordinaryMakerOwners:new WeakMap(),ordinaryMakerPublications:new WeakMap(),assertFirstMakerCase(s:unknown){check();if(cases.get(s as object)!==saved)fail();return saved;},assertFirstNativeLeaderOriginal(h:unknown,e:unknown,w:unknown){hostChecks++;check();if(h!==parent||e!==enrollment||w!==wallet)fail();},loadConfiguration:async()=>{if(configGate)await configGate;return{configuration};},inspectNativeFollowerOffer:async()=>{decodes++;if(decoderGate)await decoderGate;return Object.freeze({...offer,proposal:Object.freeze({...offer.proposal})});},fail,sha256,bytesToHex,canonicalJson:JSON.stringify,NativeMakerRelay:Relay,ProtocolOwnerRefusal:Error,assertMakerAccept:fail,confirmTradeStage:async()=>{},authorizeSwapSettlement:async()=>{},clock:()=>Date.now()};
  const actual=new Function(...Object.keys(values),code+';return {captureFirstMakerPublicOffer,retainFirstMakerPublicOffer,exportFirstNativeLeaderPublicCase,makerIo};')(...Object.values(values));
  const frame={wire,eventId:event,expires:now+900,semanticDeadline:now+900};
  return{actual,session,maker,saved,configuration,frame,cases,sessions,publications,policy,offer,counts:()=>({hostChecks,decodes,posts}),revoke(value:unknown){current=false;primary=value;},setPhase(value:string){phase=value;},setBusy(value:boolean){busy=value;},holdConfig(value:Promise<unknown>){configGate=value;},holdDecoder(value:Promise<void>){decoderGate=value;},failPost(value:unknown){primary=value;failPost=true;},io:()=>actual.makerIo(session,{historyStart:now,take:()=>[frame]},policy.relayUrls)};
@@ -1304,4 +1304,50 @@ test('reverse leader tail preserves fixed native leader and catalog causes after
  }
  assert.equal(getters,0);
  const branded=new ProtocolOwnerRefusal('capability');await assert.rejects(f.run(branded,async()=>{}),error=>error===branded);
+});
+
+/** Actual ordinary maker publication and public export bodies with isolated fake native and relay seams. */
+async function ordinaryMakerPublicModel(){
+ const {createHash}=await import('node:crypto');
+ const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['captureOrdinaryMakerPublicOffer','retainOrdinaryMakerPublicOffer','exportOrdinaryMakerPublicOffer','makerIo'];
+ const nodes=names.map(name=>{const node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node;});
+ const code=ts.transpileModule(nodes.map(n=>ts.createPrinter().printNode(ts.EmitHint.Unspecified,n,source).replace(/^export /gm,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ let active=true,phase='awaiting-connect',busy=false,delivery:'submitted'|'unknown'='submitted',observed=false,hold:Promise<void>|undefined;
+ const now=Math.floor(Date.now()/1000),controller=new AbortController(),wire=new Uint8Array([1,2,3]),event='1'.repeat(64);
+ const sha256=(bytes:Uint8Array)=>new Uint8Array(createHash('sha256').update(bytes).digest()),bytesToHex=(bytes:Uint8Array)=>Buffer.from(bytes).toString('hex');
+ const proposal={...p(),time_valid:'900',deadline:String(now+1000)},{deadline:_deadline,...terms}=proposal;
+ const offer={schema:1,kind:'offer',digest32:bytesToHex(sha256(wire)),eventId32:event,offerId28:'2'.repeat(56),sender33:'03'+'3'.repeat(64),route32:'4'.repeat(64),validUntil:String(now+900),proposal:terms};
+ const sourceValue={productWasmDigest32:'b'.repeat(64)},nativeSource={...sourceValue};
+ const check=()=>{if(!active)throw new Error('source changed');return now;},scope={signal:controller.signal,assertCurrent:check};
+ const session={controller,deadline:now+1000,checkOwner:check,foregroundEpoch:{assertCurrent:check,capture:()=>scope},trackTerminal(){}};
+ const owner={initial:{},proposal,source:{value:sourceValue},check:check};
+ const maker={view:()=>({phase,busy,foregroundSuspended:false,offerEvent:event,deliveries:observed?[{stage:'offer',eventId:event,outcome:delivery}]:[]})};
+ const owners=new WeakMap<object,unknown>([[session,owner]]),sessions=new WeakMap<object,unknown>([[maker,session]]),publications=new WeakMap();
+ class Relay{async publish(){return {eventId:event,outcome:delivery,relayAcknowledgements:delivery==='submitted'?1:0};}async close(){}}
+ const fail=()=>{throw new Error('ordinary maker refused');};
+ const values={ordinaryMakerOwners:owners,ordinaryMakerSessions:sessions,ordinaryMakerPublications:publications,firstMakerCases:new WeakMap(),firstMakerPublications:new WeakMap(),
+  encoder:new TextEncoder(),sha256,bytesToHex,canonicalJson:JSON.stringify,fail,ProtocolOwnerRefusal:Error,NativeMakerRelay:Relay,assertMakerAccept:fail,
+  checkFirstMakerCase:async()=>{},confirmTradeStage:async()=>{},authorizeSwapSettlement:async()=>{},clock:()=>Date.now(),
+  inspectNativeFollowerOffer:async()=>{if(hold)await hold;check();return offer;},ordinaryPublicNativeSource:async()=>({source:nativeSource,assertCurrent:check})};
+ const actual=new Function(...Object.keys(values),code+';return {captureOrdinaryMakerPublicOffer,retainOrdinaryMakerPublicOffer,exportOrdinaryMakerPublicOffer,makerIo};')(...Object.values(values));
+ const frame={wire,eventId:event,expires:now+900,semanticDeadline:now+900};
+ const publish=async()=>{const out=await actual.makerIo(session,{historyStart:now,take:()=>[frame]},['wss://relay.example.invalid/']).publish('offer');observed=true;return out;};
+ return{actual,maker,session,frame,offer,owners,publications,nativeSource,publish,setDelivery(value:'submitted'|'unknown'){delivery=value;},setPhase(value:string){phase=value;},setBusy(value:boolean){busy=value;},revoke(){active=false;},hold(value:Promise<void>){hold=value;}};
+}
+test('actual ordinary maker publication exposes only a retained native-inspected submitted offer',async()=>{
+ const f=await ordinaryMakerPublicModel();await assert.rejects(f.actual.exportOrdinaryMakerPublicOffer(f.maker));
+ let touched=0;const foreign=new Proxy({},{get(){touched++;throw Error('foreign');}});await assert.rejects(f.actual.exportOrdinaryMakerPublicOffer(foreign));assert.equal(touched,0);
+ await f.publish();assert(f.frame.wire.every(v=>v===0));const value=await f.actual.exportOrdinaryMakerPublicOffer(f.maker);
+ assert.equal(value.offer.eventId32,f.offer.eventId32);assert(Object.isFrozen(value.offer)&&Object.isFrozen(value.offer.proposal));value.assertCurrent();
+ f.setPhase('awaiting-bid');assert.throws(()=>value.assertCurrent());await assert.rejects(f.actual.exportOrdinaryMakerPublicOffer(f.maker));
+});
+test('ordinary maker unknown, mismatched, stale and foreign outcomes do not expose facts',async()=>{
+ const unknown=await ordinaryMakerPublicModel();unknown.setDelivery('unknown');await unknown.publish();await assert.rejects(unknown.actual.exportOrdinaryMakerPublicOffer(unknown.maker));
+ const changed=await ordinaryMakerPublicModel();changed.frame.eventId='5'.repeat(64);await assert.rejects(changed.publish());assert.equal(changed.publications.has(changed.session),false);
+ const stale=await ordinaryMakerPublicModel();let finish!:()=>void;stale.hold(new Promise<void>(r=>{finish=r;}));const task=stale.publish(),caught=assert.rejects(task);await new Promise(r=>setTimeout(r,0));stale.revoke();finish();await caught;assert.equal(stale.publications.has(stale.session),false);
+ const busy=await ordinaryMakerPublicModel();await busy.publish();const value=await busy.actual.exportOrdinaryMakerPublicOffer(busy.maker);busy.setBusy(true);assert.throws(()=>value.assertCurrent());
+ const source=await ordinaryMakerPublicModel();await source.publish();source.nativeSource.productWasmDigest32='c'.repeat(64);await assert.rejects(source.actual.exportOrdinaryMakerPublicOffer(source.maker));
+ const terms=await ordinaryMakerPublicModel();terms.offer.proposal.amount_from='102000';await assert.rejects(terms.publish());assert.equal(terms.publications.has(terms.session),false);
+ const removed=await ordinaryMakerPublicModel();await removed.publish();const retained=await removed.actual.exportOrdinaryMakerPublicOffer(removed.maker);removed.owners.delete(removed.session);assert.throws(()=>retained.assertCurrent());
 });

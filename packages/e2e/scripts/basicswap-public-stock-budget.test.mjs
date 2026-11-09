@@ -1,26 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
 import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
  const selected={schema:1,kind:'ordinary-stock-owner-profile',nodeSha256:h(1),python:'/public/python',pythonSha256:h(2),childSha256:h(3),makerSha256:h(4),observerSha256:h(5),helperSha256:h(6),stockPlanSha256:h(7),budgetModuleSha256:h(8),comparisonModuleSha256:h(9),campaignDirectory:'/public/campaign',campaign:{campaignId:'public-campaign',reviewDigest:h(8),network:'mainnet',caps:{LTC:'1000',WOW:'10000'}},maxExposure:{LTC:'500',WOW:'5000'},clientSourceCommit40:'b'.repeat(40),source};
- const role=side==='Maker'?(reverse?'Follower':'Leader'):'Leader';
+ const role=side==='Maker'?(reverse?'Follower':'Leader'):(reverse?'Leader':'Follower');
  const c={case_id:h(1),review_id:h(2),source_commit:'277b46b0278f1cc76199f7e847988647a1b36e38',peer:'peer-b',engine_pid:123,valid_until:2000,directory:'/public/home/Library/Application Support/Smirk-stock-'+side.toLowerCase()+'-'+h(1),direction:reverse?'WowForLtc':'LtcForWow',stock_side:side,stock_role:role,native_role:role==='Leader'?'Follower':'Leader',network:'mainnet',protocol:7,ltc_atoms:'100',wow_atoms:'1000',ltc_fee_reserve_atoms:'10',wow_fee_reserve_atoms:'100',max_ltc_exposure_atoms:'500',max_wow_exposure_atoms:'5000',ltc_address_sha256:h(3),wow_address_sha256:h(4),local_messaging_address:'PublicLocalMessagingAddressMarker1',peer_messaging_address:'PublicPeerMessagingAddressMarker1',ltc_fee_rate:'2',wow_fee_rate:'3',max_ltc_fee_rate:'2',max_wow_fee_rate:'3',offer_ttl_secs:600,lock_secs:7200};
  const sources={self_sha256:side==='Maker'?selected.makerSha256:selected.childSha256,observer_path:'/public/observer',observer_sha256:selected.observerSha256,helper_path:'/public/helper',helper_sha256:selected.helperSha256,stock_plan_path:'/public/plan',stock_plan_sha256:selected.stockPlanSha256};
  const controller={schema:4,sources,case:c,action:side==='Maker'?{operation:'publish'}:{operation:'take',offer_id:id(5)}};
  const plan={schema:3,kind:'ordinary-stock-operation',controller:{path:'/public/controller',sha256:h(9)},nativeFacts:null,valid_until:2000};
  const proposal={protocol_version:'7',coin_from:reverse?'9':'3',coin_to:reverse?'3':'9',amount_from:reverse?'1000':'100',amount_to:reverse?'100':'1000',min_bid_amount:reverse?'1000':'100',time_valid:'600',lock_type:'2',lock_value:'7200',swap_type:'5',fee_from:reverse?'3':'2',fee_to:reverse?'2':'3',message_nets:'nostr'};
- const facts={schema:1,kind:'native-ordinary-stock-case',role:side==='Maker'?(reverse?'reverse-requester-leader':'forward-requester-follower'):'reverse-maker-follower',direction:c.direction,offer:{schema:1,kind:'offer',digest32:h(1),eventId32:h(2),offerId28:id(5),sender33:'0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',route32:h(4),validUntil:'2500',proposal},phase:'awaiting-connect',economicAmounts:{ltcAtoms:'100',wowAtoms:'1000'},submittedBid:null,acceptedBid:null,walletFingerprint:h(5),backendIdentity32:h(6),relayUrls:['wss://public.invalid/'],source,clientSourceCommit40:selected.clientSourceCommit40,financialAuthority:false,stockReceiptVerified:false};
+ const facts={schema:1,kind:'native-ordinary-stock-case',role:side==='Maker'?(reverse?'reverse-requester-leader':'forward-requester-follower'):(reverse?'reverse-maker-follower':'forward-maker-leader'),direction:c.direction,offer:{schema:1,kind:'offer',digest32:h(1),eventId32:h(2),offerId28:id(5),sender33:'0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',route32:h(4),validUntil:'2500',proposal},phase:'awaiting-connect',economicAmounts:{ltcAtoms:'100',wowAtoms:'1000'},submittedBid:null,acceptedBid:null,walletFingerprint:h(5),backendIdentity32:h(6),relayUrls:['wss://public.invalid/'],source,clientSourceCommit40:selected.clientSourceCommit40,financialAuthority:false,stockReceiptVerified:false};
  const accept=()=>{facts.phase='awaiting-accept';controller.action={operation:'accept',offer_id:id(5),bid_id:id(6)};facts.submittedBid={id28:id(6),eventId32:h(7),frameDigest32:h(8)};plan.nativeFacts={path:'/public/facts',sha256:h(9)};};
  if(side==='Taker')plan.nativeFacts={path:'/public/facts',sha256:h(9)};
  return {selected,controller,plan,facts,accept,validate:()=>validatePublicStockPlan(selected,plan,controller,plan.nativeFacts===null?null:facts,1000,'/public/home')};
 }
 function budget(t,f){const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ordinary-budget-'));fs.chmodSync(dir,0o700);const location=path.join(dir,'campaign');let owner=MainnetCampaignBudget.create(location,f.selected.campaign);t.after(()=>{owner.close();fs.rmSync(dir,{recursive:true,force:true});});return {get owner(){return owner;},reopen(){owner.close();owner=MainnetCampaignBudget.open(location,f.selected.campaign);},bytes:()=>fs.readFileSync(path.join(location,'checkpoint.json'))};}
 test('all remaining cells require the fixed role, amount order and action-specific native facts',()=>{
- for(const [side,reverse]of [['Maker',false],['Maker',true],['Taker',true]]){const f=fixture(side,reverse);f.validate();if(side==='Maker'){f.accept();f.validate();}for(const mutate of [f=>f.controller.case.stock_role='unknown',f=>f.facts.economicAmounts.ltcAtoms='101',f=>f.facts.offer.proposal.coin_from='0',f=>f.facts.source={...f.facts.source,productWasmDigest32:h(9)},f=>f.facts.financialAuthority=true]){const g=fixture(side,reverse);if(side==='Maker')g.accept();mutate(g);assert.throws(g.validate);}}
+ for(const [side,reverse]of [['Maker',false],['Maker',true],['Taker',true],['Taker',false]]){const f=fixture(side,reverse);f.validate();if(side==='Maker'){f.accept();f.validate();}for(const mutate of [f=>f.controller.case.stock_role='unknown',f=>f.facts.economicAmounts.ltcAtoms='101',f=>f.facts.offer.proposal.coin_from='0',f=>f.facts.source={...f.facts.source,productWasmDigest32:h(9)},f=>f.facts.financialAuthority=true]){const g=fixture(side,reverse);if(side==='Maker')g.accept();mutate(g);assert.throws(g.validate);}}
 });
 test('publication is explicitly pre-native; accept and take cannot proceed with missing or already-accepted facts',()=>{
  const f=fixture();f.validate();f.plan.nativeFacts={path:'/public/facts',sha256:h(9)};assert.throws(f.validate);f.accept();f.facts.submittedBid=null;assert.throws(f.validate);
@@ -163,8 +164,8 @@ test('stock credit remains read-only and binds the selected case, recipient, amo
 function completedHistory(current,previous,snapshots){
  const reference=name=>({path:'/public/'+name,sha256:h(7)});
  const prior=previous.map((f,index)=>({case_id:f.controller.case.case_id,review_id:f.controller.case.review_id,
-  offer_id:f.controller.action.offer_id,bid_id:id(index?8:6),...Object.fromEntries(['direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,f.controller.case[key]])),
-  transactions:{ltc_lock:h(index?5:1),ltc_redeem:h(index?6:2),wow_lock:h(index?7:3),wow_claim:h(index?8:4),ltc_refund:null,ltc_refund_spend:null},
+  offer_id:f.controller.action.offer_id,bid_id:f.controller.action.operation==='accept'?f.controller.action.bid_id:id(index?8:6),...Object.fromEntries(['direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,f.controller.case[key]])),
+  transactions:{ltc_lock:h([1,5,9][index]),ltc_redeem:h([2,6,'a'][index]),wow_lock:h([3,7,'b'][index]),wow_claim:h([4,8,'c'][index]),ltc_refund:null,ltc_refund_spend:null},
   evidence:Object.fromEntries(['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot'].map(key=>[key,reference(key+index)]))}));
  const baseline={schema:1,kind:'ordinary-stock-completed-history',reviewed_at:900,valid_until:2000,campaign_id:current.selected.campaign.campaignId,
   stock:{plan_sha256:current.selected.stockPlanSha256,peer:'peer-b',profile_node:{device:'1',inode:'2'},ltc_address_sha256:current.controller.case.ltc_address_sha256,wow_address_sha256:current.controller.case.wow_address_sha256,initial_inventory:reference('initial')},prior,rows:{sentoffers:prior.filter(row=>row.stock_side==='Maker').map(row=>({offer_id:row.offer_id})),bids:prior.map(row=>({was_sent:Number(row.stock_side==='Taker'),was_received:Number(row.stock_side==='Maker')}))},quiet_inventory:reference('quiet'),
@@ -179,6 +180,9 @@ test('completed-history source stays closed and only exact fixed successor refer
  const selection=[{case_id:f.controller.case.case_id,helperSha256:h(1),baselineSha256:h(2),independentReviewSha256:h(3)}];
  assert.throws(()=>selectPublicStockCompletedHistory(null,f.plan,f.controller,home,root));
  assert.equal(selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root),selection[0]);
+ const other=[{...selection[0],case_id:h(4)},{...selection[0],case_id:h(5)}];assert.equal(selectPublicStockCompletedHistory([...selection,...other],f.plan,f.controller,home,root),selection[0]);
+ assert.throws(()=>selectPublicStockCompletedHistory([...selection,...other,{...selection[0],case_id:h(6)}],f.plan,f.controller,home,root));
+ assert.throws(()=>selectPublicStockCompletedHistory([...selection,selection[0]],f.plan,f.controller,home,root));
  for(const key of ['source','baseline','independentReview']){const old=f.plan.completed[key].sha256;f.plan.completed[key].sha256=h(9);assert.throws(()=>selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root));f.plan.completed[key].sha256=old;}
  f.plan.retired={};assert.throws(()=>selectPublicStockCompletedHistory(selection,f.plan,f.controller,home,root));
 });
@@ -247,4 +251,69 @@ test('existing pretty receipt bytes decode without rewriting while duplicate key
  const before=Buffer.from(raw);assert.deepEqual(decodeReviewedStockEvidence(raw),value);assert.deepEqual(raw,before);
  for(const text of ['{"a":1, "a":2}','{"a":1, "\\u0061":2}','{"a":1} tail','{"n":1e999}','[1,]'])assert.throws(()=>decodeReviewedStockEvidence(Buffer.from(text)));
  assert.throws(()=>decodeReviewedStockEvidence(Buffer.from([0xff])));
+});
+
+
+test('forward maker take checks original offer, role, exact bid body and every source binding',()=>{
+ const f=fixture('Taker',false);f.validate();
+ for(const mutate of [x=>x.facts.role='reverse-maker-follower',x=>x.facts.phase='awaiting-accept',x=>x.facts.acceptedBid={id28:id(4),frameDigest32:h(4)},x=>x.facts.submittedBid={id28:id(4),eventId32:h(4),frameDigest32:h(4)},x=>x.facts.offer.offerId28=id(4),x=>x.facts.offer.proposal.amount_to='1',x=>x.facts.clientSourceCommit40='c'.repeat(40),x=>x.controller.case.stock_role='Leader']){const g=fixture('Taker',false);mutate(g);assert.throws(g.validate);}
+ const body={offer_id:id(5),addr_from:f.controller.case.local_messaging_address,amount_from:'0.00000100',amount_to:'0.00000001000',valid_for_seconds:600},record={schema:1,case_id:f.controller.case.case_id,review_sha256:h(9),operation:'take',path:'/json/bids/new',body,body_sha256:hash(publicStockCanonical(body)),state:'submission_may_occur'};
+ const check=()=>verifyPublicStockIntent(Buffer.from(publicStockCanonical(record)),f.controller,h(9));check();
+ for(const [key,bad] of [['offer_id',id(4)],['amount_from','0.00000200'],['amount_to','0.00000002000']]){const old=record.body[key];record.body[key]=bad;record.body_sha256=hash(publicStockCanonical(record.body));assert.throws(check);record.body[key]=old;}
+});
+
+test('fourth case binds three distinct prior roles while preserving every charged row',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true),c=fixture('Maker',true),d=fixture('Taker',false);
+ for(const f of [a,b,c,d])f.selected.campaign.caps={LTC:'2000',WOW:'20000'};
+ b.controller.case.case_id=h(9);c.controller.case.case_id=h(8);d.controller.case.case_id=h(7);
+ const book=budget(t,a);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();const first=book.owner.snapshot();
+ reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,completedHistory(b,[a],[first]).verify());b.controller.action.offer_id=id(7);const two=book.owner.snapshot();
+ reservePublicStockExposure(book.owner,c.selected,c.controller,null,null,completedHistory(c,[a,b],[first,two]).verify());c.accept();c.controller.action.offer_id=id(8);c.controller.action.bid_id=id(9);const three=book.owner.snapshot();
+ const future=completedHistory(d,[a,b,c],[first,two,three]);const before=book.bytes(),proof=future.verify();assert.deepEqual(book.bytes(),before);
+ for(const mutate of [x=>x.baseline.prior[2].offer_id=x.baseline.prior[0].offer_id,x=>x.baseline.prior[2].transactions.wow_lock=x.baseline.prior[0].transactions.wow_lock,x=>x.inputs[2].controller.case.wow_address_sha256=h(9),x=>x.inputs[2].snapshot.reservations[0].intent.amount='1']){
+  const previous=[a,b,c].map(x=>({selected:structuredClone(x.selected),controller:structuredClone(x.controller),plan:structuredClone(x.plan)}));const copy=completedHistory(d,previous,[first,two,three].map(x=>structuredClone(x)));mutate(copy);if(copy.baseline!==undefined)copy.approval.baseline_sha256=hash(publicStockCanonical(copy.baseline));
+  if(copy.inputs[2].snapshot.reservations[0].intent.amount==='1'){const cp=copy.verify();assert.throws(()=>reservePublicStockExposure(book.owner,d.selected,d.controller,null,null,cp));}else assert.throws(copy.verify);
+  assert.deepEqual(book.bytes(),before);
+ }
+ reservePublicStockExposure(book.owner,d.selected,d.controller,null,null,proof);const after=book.owner.snapshot();
+ assert.deepEqual(after.reservations.slice(0,three.reservations.length),three.reservations);assert.deepEqual(after.cumulativeReserved,{LTC:'2000',WOW:'20000'});
+});
+
+
+test('same three-case baseline is read by actual Python history and Node budget owners',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true),c=fixture('Maker',true),d=fixture('Taker',false);
+ for(const f of [a,b,c,d])f.selected.campaign.caps={LTC:'2000',WOW:'20000'};
+ b.controller.case.case_id=h(9);c.controller.case.case_id=h(8);d.controller.case.case_id=h(7);
+ const book=budget(t,a);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();const first=book.owner.snapshot();
+ reservePublicStockExposure(book.owner,b.selected,b.controller,null,null,completedHistory(b,[a],[first]).verify());b.controller.action.offer_id=id(7);const two=book.owner.snapshot();
+ reservePublicStockExposure(book.owner,c.selected,c.controller,null,null,completedHistory(c,[a,b],[first,two]).verify());c.accept();c.controller.action.offer_id=id(8);c.controller.action.bid_id=id(9);const three=book.owner.snapshot();
+ const comparison=completedHistory(d,[a,b,c],[first,two,three]);
+ const code=String.raw`import copy, importlib.util, json, pathlib, sys
+path=pathlib.Path.cwd()/'scripts/tests/test_basicswap_public_case_history.py'
+spec=importlib.util.spec_from_file_location('cross_language_history',path);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+body=json.load(sys.stdin);body['rows']={name:[] for name in mod.COLUMNS}
+for old in body['prior']:
+    own=old['stock_side']=='Maker'; rows=body['rows']
+    rows['offers'].append(mod.row('offers',offer_id=old['offer_id']))
+    rows['xmr_offers'].append(mod.row('xmr_offers',offer_id=old['offer_id']))
+    if own: rows['sentoffers'].append(mod.row('sentoffers',offer_id=old['offer_id']))
+    rows['bids'].append(mod.row('bids',bid_id=old['bid_id'],offer_id=old['offer_id'],state=8,in_progress=0,amount=int(old['ltc_atoms']),amount_to=int(old['wow_atoms']),was_sent=int(not own),was_received=int(own)))
+    rows['xmr_swaps'].append(mod.row('xmr_swaps',bid_id=old['bid_id']))
+    rows['transactions'].append(mod.row('transactions',bid_id=old['bid_id'],tx_type=7,txid=old['transactions']['ltc_lock'],vout=0,spend_txid=old['transactions']['ltc_redeem']))
+checked=mod.m.validate_candidate(body,mod.COLUMNS,1000)
+case=mod.current_case(body,('LtcForWow','Taker','Follower','Leader')); rows,summary,offer,bid=mod.current_rows(body,case,'new_sent_bid')
+for row in rows['offers']:
+    if row['offer_id']==offer: row['created_at'],row['expire_at']=900,1800
+assert mod.m.assert_stage(checked,rows,summary,case,'new_sent_bid',offer,bid,now=1000)['baseline_preserved']
+bad=copy.deepcopy(body);bad['rows']['transactions'].append(mod.row('transactions',bid_id='0'*56))
+try: mod.m.validate_candidate(bad,mod.COLUMNS,1000)
+except mod.m.Refusal: pass
+else: raise AssertionError('foreign history accepted')
+print(json.dumps(body,separators=(',',':')))
+`;
+ const run=spawnSync('python3',['-B','-c',code],{input:JSON.stringify(comparison.baseline),encoding:'utf8',maxBuffer:1024*1024,env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1'}});
+ assert.equal(run.status,0,run.stderr);const baseline=JSON.parse(run.stdout);Object.assign(comparison.baseline,baseline);
+ comparison.approval.baseline_sha256=hash(publicStockCanonical(comparison.baseline));const before=book.bytes(),proof=comparison.verify();
+ reservePublicStockExposure(book.owner,d.selected,d.controller,null,null,proof);
+ assert.notDeepEqual(book.bytes(),before);assert.deepEqual(book.owner.snapshot().reservations.slice(0,three.reservations.length),three.reservations);
 });

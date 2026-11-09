@@ -1,6 +1,6 @@
 /** Drive the real two-role Session panels. No direct product owner methods are exposed. */
 import assert from 'node:assert/strict';
-import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts} from './ordinary-stock-facts-oracle.mjs';
+import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts,copyRenderedOrdinaryStockFacts} from './ordinary-stock-facts-oracle.mjs';
 const controls=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
 const resumeControls=Object.freeze(['reverse-maker-resume','reverse-requester-resume','reverse-leader-resume','native-taker-resume','native-settlement-resume']);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -33,7 +33,14 @@ export function createOrdinaryReverseSessionDriver({raw,relay,association}){
  const reverseMaker=phase=>value=>value.reverseMaker?.phase===phase,reverseRequester=phase=>value=>value.reverseRequester?.phase===phase,reverseLeader=phase=>value=>value.reverseLeader?.phase===phase,taker=phase=>value=>value.taker?.phase===phase;
  return Object.freeze({
   checkpoint:()=>checkpoint,async failure(page,error){let current=null,alert=false;try{current=await view(page);alert=(await page.getByRole('alert').count())>0;}catch{}return ordinaryReverseUiFailure(error,current,alert);},
-  async initialize(page,role,password,epoch,cold=false){checkpoint='initialize';assert.ok(['maker','requester'].includes(role));passwords.set(page,password);await raw(page,'initializeRole',{role,password,epoch,cold});const current=await view(page);assert.equal(current.closed,false);return {role,cold,sessionUi:true};},
+  async initialize(page,role,password,epoch,cold=false){checkpoint='initialize';assert.ok(['maker','requester','forward-maker'].includes(role));passwords.set(page,password);await raw(page,'initializeRole',{role,password,epoch,cold});const current=await view(page);assert.equal(current.closed,false);return {role,cold,sessionUi:true};},
+  async forwardMakerOffer(page){checkpoint='forward-maker-offer';
+   for(const [name,value]of [['sendLtc','0.00101'],['receiveWow','0.5'],['feeLtc','1'],['feeWow','0.0026'],['offerSeconds','1200']])await page.getByTestId('native-draft-'+name).fill(value);
+   await click(page,'native-maker-initialize',value=>value.maker?.phase==='local');
+   await click(page,'native-maker-prepare-offer',value=>value.maker?.phase==='offer-prepared');
+   await click(page,'native-maker-publish-offer',value=>value.maker?.phase==='awaiting-connect');},
+  async forwardMakerStockFacts(page){checkpoint='forward-maker-stock-facts';await resume(page);const before=await raw(page,'ledgerFacts'),value=await copyRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
+   assert.deepEqual(after,before,'Read-only maker facts changed ledger state');assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from signed loopback relay');checkOrdinaryStockFacts(value,'forward-maker-leader',undefined,association);return value;},
   async makerOffer(page){checkpoint='maker-offer';await page.getByRole('button',{name:'WOW for LTC',exact:true}).click();
    for(const [name,value]of [['receiveWow','0.5'],['sendLtc','0.00101'],['feeWow','0.0026'],['feeLtc','1'],['offerSeconds','3600']])await page.getByTestId('native-draft-'+name).fill(value);
    assert.equal(await page.getByTestId('reverse-maker-relays').inputValue(),relay);await click(page,'reverse-maker-initialize',reverseMaker('local'));

@@ -36,7 +36,7 @@ function decimal(raw,places){const n=atoms(raw),scale=10n**BigInt(places);return
 export function publicStockCell(controller){
  const c=controller.case,a=controller.action;
  need(controller.schema===4&&c.network==='mainnet'&&c.protocol===7,'public-stock-schema');
- const rows=[['LtcForWow','Maker','Leader','Follower','forward-requester-follower'],['WowForLtc','Maker','Follower','Leader','reverse-requester-leader'],['WowForLtc','Taker','Leader','Follower','reverse-maker-follower']];
+ const rows=[['LtcForWow','Maker','Leader','Follower','forward-requester-follower'],['LtcForWow','Taker','Follower','Leader','forward-maker-leader'],['WowForLtc','Maker','Follower','Leader','reverse-requester-leader'],['WowForLtc','Taker','Leader','Follower','reverse-maker-follower']];
  const row=rows.find(([direction,side,stock,native])=>c.direction===direction&&c.stock_side===side&&c.stock_role===stock&&c.native_role===native);
  need(row,'public-stock-cell');need(c.stock_side==='Maker'?['publish','accept'].includes(a.operation):a.operation==='take','public-stock-action');
  return {role:row[4],reverse:c.direction==='WowForLtc',operation:a.operation};
@@ -96,7 +96,7 @@ const completedStockProofs=new WeakMap();
 export function selectPublicStockCompletedHistory(selection,plan,controller,home,root){
  if(!Object.hasOwn(plan,'completed'))return null;
  need(!Object.hasOwn(plan,'retired'),'public-stock-mixed-history');
- need(Array.isArray(selection)&&selection.length>0&&selection.length<=2,'public-stock-completed-source-closed');
+ need(Array.isArray(selection)&&selection.length>0&&selection.length<=3,'public-stock-completed-source-closed');
  const seen=new Set();for(const row of selection){exact(row,['case_id','helperSha256','baselineSha256','independentReviewSha256']);for(const value of Object.values(row))digest(value);need(!seen.has(row.case_id),'public-stock-completed-duplicate-selection');seen.add(row.case_id);}
  const chosen=selection.find(row=>row.case_id===controller.case.case_id);need(chosen,'public-stock-completed-source-case');
  exact(plan.completed,['source','baseline','independentReview']);for(const value of Object.values(plan.completed))ref(value);
@@ -122,7 +122,7 @@ export function verifyPublicStockCompletedBudget(selected,controller,baseline,ap
  exact(approval,['schema','kind','baseline_sha256','decision','evidence_sha256','limitations']);
  need(approval.schema===1&&approval.kind==='independent-ordinary-stock-completed-history-review'
   &&approval.decision==='accept-exact-baseline-for-successor'&&approval.baseline_sha256===hash(Buffer.from(publicStockCanonical(baseline))),'public-stock-completed-independent-review');
- need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=2&&Array.isArray(prior)&&prior.length===baseline.prior.length,'public-stock-completed-prior-bound');
+ need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=3&&Array.isArray(prior)&&prior.length===baseline.prior.length,'public-stock-completed-prior-bound');
  const references=[baseline.stock.initial_inventory,baseline.quiet_inventory],seen=new Set(),offers=new Set(),bids=new Set(),transactions=new Set(),roles=new Set([publicStockCell(controller).role]);
  for(let i=0;i<baseline.prior.length;i++){
   const old=baseline.prior[i],actual=prior[i];

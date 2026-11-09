@@ -621,8 +621,9 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
         const binding=bytesToHex(sha256(encoder.encode(JSON.stringify({stage,relays,commitments}))));
         let ticket:Publication|undefined,timer:ReturnType<typeof setTimeout>|undefined;
         try{
-          if(stage==='offer')firstMakerPublications.delete(s);
+          if(stage==='offer'){firstMakerPublications.delete(s);ordinaryMakerPublications.delete(s);}
           const publicOffer=stage==='offer'&&firstMakerCases.has(s)?await captureFirstMakerPublicOffer(s,frames):undefined;
+          const ordinaryOffer=stage==='offer'&&ordinaryMakerOwners.has(s)?await captureOrdinaryMakerPublicOffer(s,frames):undefined;
           epoch.assertCurrent();current();if(stage==='accept')assertMakerAccept(s);await confirmTradeStage(`Publish the cached ${stage} messages`,s,
             `Send these exact encrypted messages to the selected relays. No transaction is broadcast. Relays: ${relays.join(', ')}. Message commitments: ${JSON.stringify(commitments)}.`,epoch);
           epoch.assertCurrent();current();await authorizeSwapSettlement(s.wallet,`Publish the approved cached ${stage} messages to the selected relays.`,epoch.signal);
@@ -635,7 +636,8 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
             try{return await relay.publish(frame.wire);}
             finally{const terminal=relay.close();track(terminal);void terminal.finally(()=>publishers.delete(relay)).catch(()=>{});}
           }));
-          publicationCurrent(admitted);if(publicOffer)retainFirstMakerPublicOffer(s,publicOffer,results);return Object.freeze(results);
+          publicationCurrent(admitted);if(publicOffer)retainFirstMakerPublicOffer(s,publicOffer,results);
+          if(ordinaryOffer)retainOrdinaryMakerPublicOffer(s,ordinaryOffer,results);return Object.freeze(results);
         }finally{
           if(timer!==undefined)clearTimeout(timer);
           if(ticket&&activePublication===ticket)activePublication=undefined;
@@ -679,6 +681,42 @@ interface OrdinarySourceOwner extends LeaderPresentationSource {
 }
 const ordinaryMakerOwners=new WeakMap<Session,OrdinarySourceOwner>();
 const ordinaryMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
+interface OrdinaryMakerPublicCandidate {readonly owner:OrdinarySourceOwner;readonly offer:NativeFollowerOffer}
+const ordinaryMakerPublications=new WeakMap<Session,OrdinaryMakerPublicCandidate>();
+/** Inspect the exact native-created frame before its ordinary relay publication. */
+async function captureOrdinaryMakerPublicOffer(s:Session,frames:readonly NativeMakerCachedFrame[]):Promise<OrdinaryMakerPublicCandidate> {
+  const owner=ordinaryMakerOwners.get(s);if(!owner?.proposal||!owner.initial||frames.length!==1)return fail('capability');
+  owner.check(true);s.checkOwner();const frame=frames[0]!,wire=new Uint8Array(frame.wire);
+  try{
+    const offer=await inspectNativeFollowerOffer(wire);owner.check(true);s.checkOwner();
+    const {deadline:_deadline,...terms}=owner.proposal;
+    if(ordinaryMakerOwners.get(s)!==owner||offer.digest32!==bytesToHex(sha256(frame.wire))||offer.eventId32!==frame.eventId
+      ||canonicalJson(offer.proposal)!==canonicalJson(terms)||Number(offer.validUntil)>Math.min(frame.expires,frame.semanticDeadline,s.deadline)
+      ||Number(offer.validUntil)<=s.checkOwner())return fail('storage');
+    return Object.freeze({owner,offer:Object.freeze({...offer,proposal:Object.freeze({...offer.proposal})})});
+  }finally{wire.fill(0);}
+}
+function retainOrdinaryMakerPublicOffer(s:Session,candidate:OrdinaryMakerPublicCandidate,deliveries:readonly import('./native-maker-relay').NativeMakerRelayDelivery[]):void {
+  candidate.owner.check(true);s.checkOwner();
+  if(ordinaryMakerOwners.get(s)!==candidate.owner||deliveries.length!==1||deliveries[0]!.eventId!==candidate.offer.eventId32
+    ||Number(candidate.offer.validUntil)<=s.checkOwner())return fail('storage');
+  if(deliveries[0]!.outcome==='submitted')ordinaryMakerPublications.set(s,candidate);
+}
+/** Public facts from an actual ordinary maker, never a spending or stock receipt grant. */
+export async function exportOrdinaryMakerPublicOffer(maker:NativeMakerCoordinator):Promise<Readonly<{offer:NativeFollowerOffer;assertCurrent():void}>> {
+  const s=ordinaryMakerSessions.get(maker),candidate=s?ordinaryMakerPublications.get(s):undefined;
+  if(!s||!candidate)return fail('capability');
+  const check=()=>{const view=maker.view();candidate.owner.check(true);s.checkOwner();
+    if(ordinaryMakerSessions.get(maker)!==s||ordinaryMakerOwners.get(s)!==candidate.owner||ordinaryMakerPublications.get(s)!==candidate
+      ||view.phase!=='awaiting-connect'||view.busy||view.foregroundSuspended||view.offerEvent!==candidate.offer.eventId32
+      ||!view.deliveries.some(row=>row.stage==='offer'&&row.eventId===candidate.offer.eventId32&&row.outcome==='submitted')
+      ||Number(candidate.offer.validUntil)<=s.checkOwner())return fail('capability');};
+  check();const source=await ordinaryPublicNativeSource();check();source.assertCurrent();
+  if(canonicalJson(source.source)!==canonicalJson(candidate.owner.source.value))return fail('artifact');
+  const assertCurrent=()=>{check();source.assertCurrent();};assertCurrent();
+  return Object.freeze({offer:candidate.offer,assertCurrent});
+}
+
 interface OrdinarySettlementOwner {
   readonly original:boolean; readonly source:LeaderPresentationSource;
   phase:OrdinaryFundingPhase|undefined;busy:boolean;

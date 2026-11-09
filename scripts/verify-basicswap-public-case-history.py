@@ -28,9 +28,10 @@ PUBLIC_CASE_HISTORY_ADMISSIONS = None
 PUBLIC_CAUSES = set()
 RETIREMENT_SHA = '2a7b20204081cf6316fa09b1459cfa172c42d1f5045671dce3a2753095d90117'
 # Offer direction and participant differ from script-chain payment order.
-CELLS = frozenset((('LtcForWow', 'Maker', 'Leader', 'Follower'),
+LEGACY_CELLS = frozenset((('LtcForWow', 'Maker', 'Leader', 'Follower'),
                    ('WowForLtc', 'Taker', 'Leader', 'Follower'),
                    ('WowForLtc', 'Maker', 'Follower', 'Leader')))
+CELLS = LEGACY_CELLS | {('LtcForWow', 'Taker', 'Follower', 'Leader')}
 HEX = re.compile('[0-9a-f]{64}')
 ID = re.compile('[0-9a-f]{56}')
 U64 = (1 << 64) - 1
@@ -263,8 +264,9 @@ def conservative_topology_needs(cases):
     This is a planning bound. The existing per-case wallet owner must still prove
     actual maturity, unlocked outputs, fees, source currentness and campaign budget.
     """
-    need(type(cases) is list and len(cases) == len(CELLS), 'public_history_three_cells')
-    need({cell(case) for case in cases} == CELLS, 'public_history_three_cells')
+    need(type(cases) is list, 'public_history_topology_cells')
+    selected = {cell(case) for case in cases}
+    need(len(cases) == len(selected) and selected in (LEGACY_CELLS, CELLS), 'public_history_topology_cells')
     ltc, wow, ltc_inflow, wow_inflow = 0, 0, 0, 0
     for case in cases:
         amount_ltc, amount_wow = atoms(case['ltc_atoms']), atoms(case['wow_atoms'])

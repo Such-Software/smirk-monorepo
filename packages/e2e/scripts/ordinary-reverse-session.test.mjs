@@ -7,8 +7,8 @@ import {once} from 'node:events';
 import {finalizeEvent,generateSecretKey} from 'nostr-tools';
 import {WebSocket} from 'ws';
 import {createRequire} from 'node:module';
-import {projectReversePresentationRuntime,projectReverseHistoricalRuntime} from './basicswap-native-reverse-wallet.mjs';
-import {allowedOrdinaryReverseRequest,blockedOrdinaryReverseCategory,isEconomicPost,installOrdinaryReverseRelay,syntheticUnknownLtcEvidence} from './basicswap-ordinary-reverse-session.mjs';
+import {projectReversePresentationRuntime,projectReverseHistoricalRuntime,projectForwardMakerRuntime} from './basicswap-native-reverse-wallet.mjs';
+import {admitOrdinarySessionUi,ordinarySessionInstrumentation,allowedOrdinaryReverseRequest,blockedOrdinaryReverseCategory,isEconomicPost,installOrdinaryReverseRelay,syntheticUnknownLtcEvidence} from './basicswap-ordinary-reverse-session.mjs';
 import {createOrdinaryReverseSessionDriver,ordinaryReverseUiFailure} from './ordinary-reverse-session-driver.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url),read=path=>readFile(new URL(path,root),'utf8');
 test('UI presentation projection is confined to the fixed browser identity and preserves historical storage custody',async()=>{
@@ -21,6 +21,34 @@ test('UI presentation projection is confined to the fixed browser identity and p
  }
  for(const origin of ['https://127.0.0.1:1','http://localhost:1','http://127.0.0.1:1/path'])assert.throws(()=>projectReversePresentationRuntime('',origin));
 });
+test('ordinary maker source projection changes only exact loopback origin checks',async()=>{
+ const origin='http://127.0.0.1:12345';
+ for(const [path,owner] of [['packages/extension/src/popup/protocol-owner.tsx','ordinaryLeaderSurface'],['packages/core/src/swaps/basicswap/protocol-bridge-host.ts','ordinaryLoadedSource']]){
+  const source=await read(path),result=projectForwardMakerRuntime(source,path,origin);assert.equal(result.provenance.syntheticOnly,true);assert.equal(result.provenance.financialAuthority,false);
+  assert.throws(()=>projectForwardMakerRuntime(result.source,path,origin));
+  const before=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,path.endsWith('.tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS),after=ts.createSourceFile(path,result.source,ts.ScriptTarget.Latest,true,path.endsWith('.tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS);
+  for(let i=0;i<before.statements.length;i++){const item=before.statements[i];if(ts.isFunctionDeclaration(item)&&item.name?.text===owner)continue;assert.equal(after.statements[i].getText(after),item.getText(before));}
+  if(owner==='ordinaryLeaderSurface')assert.match(result.source,/Object\.getPrototypeOf\(storage\)!==ChromeLocalStorage\.prototype/);
+ }
+ for(const origin of ['https://127.0.0.1:1','http://localhost:1','http://127.0.0.1:1/path'])assert.throws(()=>projectForwardMakerRuntime('','packages/extension/src/popup/protocol-owner.tsx',origin));
+ assert.throws(()=>projectForwardMakerRuntime('','other.ts',origin));
+});
+test('fixed maker workload adds no caller-selected admission or environment override',()=>{
+ const args=['--admission','/synthetic/admission.json','--admission-sha256','1'.repeat(64),'--fixture-pkg','/synthetic/fixture','--wallet-pkg','/synthetic/wallet','--out','/synthetic/output'];
+ assert.equal(admitOrdinarySessionUi(args,{}).forwardMaker,false);assert.equal(admitOrdinarySessionUi(['--forward-maker-ui',...args],{}).forwardMaker,true);
+ for(const extra of [['--forward-maker-ui','--forward-maker-ui',...args],['--forward-maker-ui',...args,'--extra']])assert.throws(()=>admitOrdinarySessionUi(extra,{}));
+ assert.throws(()=>admitOrdinarySessionUi(['--forward-maker-ui',...args],{BW_SESSION:'set'}));
+ assert.throws(()=>admitOrdinarySessionUi(['--forward-maker-ui',...args],{NODE_OPTIONS:'set'}));
+});
+
+test('maker qualification reports its actual source projections and keeps native product unchanged',()=>{
+ const current=ordinarySessionInstrumentation(true),reverse=ordinarySessionInstrumentation(false);
+ assert.equal(current.productInstrumentation,true);assert.equal(current.nativeProductInstrumentation,false);assert.equal(current.shippingActivation,false);
+ for(const name of ['ordinary leader policy rows','ordinary leader fixed-loopback origin','Core leader fixed-loopback origin'])assert.ok(current.forwardMakerAdditionalProjections.includes(name));
+ assert.equal(reverse.productInstrumentation,false);assert.equal(reverse.nativeProductInstrumentation,false);assert.deepEqual(reverse.forwardMakerAdditionalProjections,[]);
+ assert.throws(()=>ordinarySessionInstrumentation('true'));
+});
+
 test('loopback UI permits only fixed paths and counts economic POSTs for refusal',()=>{
  const origin='http://127.0.0.1:12345';assert.equal(allowedOrdinaryReverseRequest(origin+'/api/v1/wallet/lws/wow_watch',origin),true);
  for(const value of [origin+'/unknown',origin+'/api/v1/wallet/lws/wow_watch?secret=x','https://example.invalid/'])assert.equal(allowedOrdinaryReverseRequest(value,origin),false);
@@ -60,6 +88,20 @@ test('maker driver reaches offer publication only through role-correct rendered 
  const page={async evaluate(){return state},async bringToFront(){},getByTestId:locator,getByRole(){return {async click(){calls.push('direction')}}}};
  const raw=async(_page,name)=>{calls.push('raw:'+name)},driver=createOrdinaryReverseSessionDriver({raw,relay});await driver.initialize(page,'maker','synthetic',1);await driver.makerOffer(page);
  assert.deepEqual(calls.filter(value=>value.startsWith('reverse-maker-')),['reverse-maker-initialize','reverse-maker-prepare-offer','reverse-maker-publish-offer']);assert.deepEqual(calls.filter(value=>value.startsWith('raw:')),['raw:initializeRole']);
+});
+
+test('forward maker driver reaches publication through normal rendered controls',async()=>{
+ const calls=[],values={},state={closed:false,busy:false,notice:null,maker:null},relay='ws://127.0.0.1:12345/relay';
+ const actions={'native-maker-initialize':'local','native-maker-prepare-offer':'offer-prepared','native-maker-publish-offer':'awaiting-connect'};
+ const locator=id=>({first(){return this},async isVisible(){return !id.includes('resume')&&!['operation-password','protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm'].includes(id)},async isEnabled(){return true},async waitFor(){},async fill(value){calls.push('fill:'+id);values[id.replace('native-draft-','')]=value;assert.ok(value)},async click(){calls.push(id);if(actions[id])state.maker={phase:actions[id]};}});
+ const page={async evaluate(){return state},async bringToFront(){},getByTestId:locator};
+ const raw=async(_page,name)=>{calls.push('raw:'+name)},driver=createOrdinaryReverseSessionDriver({raw,relay});await driver.initialize(page,'forward-maker','synthetic',1);await driver.forwardMakerOffer(page);
+ assert.deepEqual(calls.filter(value=>value.startsWith('native-maker-')),['native-maker-initialize','native-maker-prepare-offer','native-maker-publish-offer']);assert.deepEqual(calls.filter(value=>value.startsWith('raw:')),['raw:initializeRole']);
+ const {tsImport}=require('tsx/esm/api'),{emptyNativeSwapDraft,nativeSwapProposal,nativeSwapRecoveryProposal}=await tsImport(new URL('../../extension/src/popup/native-swap-intent.ts',import.meta.url).href,import.meta.url);
+ const draft={...emptyNativeSwapDraft(),...values,relays:[relay]},now=1700000000000,expiry=now+172860000;
+ const preview=nativeSwapProposal(draft,now,expiry);assert.equal(preview.time_valid,values.offerSeconds);assert.ok(Number(preview.deadline)-Math.floor(now/1000)>=Number(preview.time_valid)+120);
+ assert.equal(nativeSwapRecoveryProposal(draft,now,expiry).time_valid,preview.time_valid);
+ const fixture=await read('packages/e2e/fixtures/ordinary-reverse-session.tsx');assert.match(fixture,/takerAuthoringAvailable=\{props\.takerAuthoring\}/);assert.match(fixture,/props\.takerAuthoring\?nativeSwapRecoveryProposal\(draft,Date\.now\(\),wallet!\.sessionExpiresAtMs\):nativeSwapProposal\(draft,Date\.now\(\),wallet!\.sessionExpiresAtMs\)/);
 });
 
 test('actual loopback relay verifies signed events and enforces retained author filters',async t=>{

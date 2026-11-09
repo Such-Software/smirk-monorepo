@@ -10,9 +10,9 @@ import { installMiniDom, miniDocument, byTestId, click, type MiniElement } from 
 let root: MiniElement, restore: () => void;
 const flush = () => act(() => new Promise(resolve => setTimeout(resolve, 0)));
 const event = '12'.repeat(32);
-type Role = 'forward-requester-follower' | 'reverse-maker-follower' | 'reverse-requester-leader';
+type Role = 'forward-maker-leader' | 'forward-requester-follower' | 'reverse-maker-follower' | 'reverse-requester-leader';
 function fixture(role: Role = 'forward-requester-follower') {
- const view = { scopeKey: 'original', revision: 1, closed: false, busy: false, notice: null, captureCase32: event,
+ const view = { availability: {state:role === 'forward-maker-leader' ? 'ready' : 'unavailable'}, maker: role === 'forward-maker-leader' ? {phase:'awaiting-connect',busy:false,foregroundSuspended:false} : null, scopeKey: 'original', revision: 1, closed: false, busy: false, notice: null, captureCase32: event,
   reverseAvailability: { maker: role === 'reverse-maker-follower', requester: role === 'reverse-requester-leader' },
   takerAvailability: role === 'forward-requester-follower' ? 'available' : 'unavailable',
   taker: role === 'forward-requester-follower' ? { phase: 'awaiting-accept', busy: false, foregroundSuspended: false } : null,
@@ -20,7 +20,7 @@ function fixture(role: Role = 'forward-requester-follower') {
   reverseRequester: role === 'reverse-requester-leader' ? { phase: 'awaiting-accept', busy: false, foregroundSuspended: false } : null,
  } as unknown as NativeSwapSessionView;
  let reads = 0, hold: Promise<void> | undefined;
- const value = { schema: 1, kind: 'native-ordinary-stock-case', role, direction: role === 'forward-requester-follower' ? 'LtcForWow' : 'WowForLtc',
+ const value = { schema: 1, kind: 'native-ordinary-stock-case', role, direction: role === 'forward-requester-follower' || role === 'forward-maker-leader' ? 'LtcForWow' : 'WowForLtc',
   offer: { eventId32: event, validUntil: String(Math.floor(Date.now() / 1000) + 3600) }, financialAuthority: false, stockReceiptVerified: false };
  const manager = { view: () => ({ ...view }), async publicOrdinaryStockCase() {
   assert.equal(arguments.length, 0); reads++;
@@ -28,7 +28,7 @@ function fixture(role: Role = 'forward-requester-follower') {
   try { if (hold) await hold; return value; }
   finally { Object.assign(view, { busy: false, revision: view.revision + 1 }); }
  } } as unknown as NativeSwapSession;
- const props = { manager, view, route: role === 'reverse-maker-follower' ? 'swap/native/my-offers' : 'swap/native/browse', unlocking: false, walletExpiryMs: Date.now() + 7200000 };
+ const props = { manager, view, route: role === 'reverse-maker-follower' || role === 'forward-maker-leader' ? 'swap/native/my-offers' : 'swap/native/browse', unlocking: false, walletExpiryMs: Date.now() + 7200000 };
  return { view, value, manager, get props() { return { ...props, view: { ...view } }; }, get reads() { return reads; }, hold() { let finish!: () => void; hold = new Promise<void>(resolve => { finish = resolve; }); return finish; } };
 }
 const show = (props: Parameters<typeof NativeOrdinaryPublicDetails>[0]) => act(() => { render(h(NativeOrdinaryPublicDetails, props), root as unknown as Element); });
@@ -41,7 +41,7 @@ function clipboard(writeText: (value: string) => Promise<void>) {
 beforeEach(() => { restore = installMiniDom(); root = miniDocument.createElement('div'); });
 afterEach(() => { render(null, root as unknown as Element); restore(); });
 
-for (const role of ['forward-requester-follower', 'reverse-maker-follower', 'reverse-requester-leader'] as const) {
+for (const role of ['forward-maker-leader', 'forward-requester-follower', 'reverse-maker-follower', 'reverse-requester-leader'] as const) {
  test(`public details use the no-argument ${role} Session read only after a click`, async () => {
   const f = fixture(role); show(f.props); await flush(); assert.equal(f.reads, 0); assert.equal(text(), undefined);
   click(byTestId(root, 'native-ordinary-public-show')!); await flush();
@@ -51,6 +51,17 @@ for (const role of ['forward-requester-follower', 'reverse-maker-follower', 'rev
   assert.equal(JSON.parse(text()!).financialAuthority, false); assert.equal(JSON.parse(text()!).stockReceiptVerified, false);
  });
 }
+test('forward maker details require a current submitted owner and copy only on gesture', async () => {
+ const f=fixture('forward-maker-leader');let copied:string|undefined,inClick=false;
+ const reset=clipboard(async value=>{assert(inClick);copied=value;});
+ try{show(f.props);await flush();click(byTestId(root,'native-ordinary-public-show')!);await flush();
+  assert.deepEqual(JSON.parse(text()!),f.value);inClick=true;click(byTestId(root,'native-ordinary-public-copy')!);inClick=false;
+  await flush();assert.deepEqual(JSON.parse(copied!),f.value);
+  Object.assign(f.view,{maker:{phase:'awaiting-bid',busy:false,foregroundSuspended:false},revision:f.view.revision+1});
+  show(f.props);await flush();assert.equal(text(),undefined);assert.equal(byTestId(root,'native-ordinary-public-show'),null);
+ }finally{reset();}
+});
+
 test('closed, default-unavailable, busy, suspended, unpublished, Saved and unlock views expose no details', async () => {
  for (const patch of [{ closed: true }, { busy: true }, { notice: 'unavailable' }, { captureCase32: null },
   { takerAvailability: 'unavailable' }, { taker: { phase: 'awaiting-ack' } }, { taker: { phase: 'awaiting-accept', foregroundSuspended: true } }]) {

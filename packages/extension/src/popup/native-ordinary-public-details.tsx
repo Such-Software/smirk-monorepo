@@ -9,7 +9,7 @@ interface Props {
  readonly unlocking: boolean;
  readonly walletExpiryMs: number | undefined;
 }
-type Role = 'forward-requester-follower' | 'reverse-maker-follower' | 'reverse-requester-leader' | 'forward-follower-claim';
+type Role = 'forward-maker-leader' | 'forward-requester-follower' | 'reverse-maker-follower' | 'reverse-requester-leader' | 'forward-follower-claim';
 interface Details {
  readonly manager: NativeSwapSession;
  readonly scope: string;
@@ -31,6 +31,8 @@ function eligible(props: Props, state = props.view): Role | null {
   && state.taker?.phase === 'completed' && state.taker.claimCredit?.state === 'verified') return 'forward-follower-claim';
  if (!/^(?!0{64}$)[0-9a-f]{64}$/.test(state.captureCase32 ?? '')) return null;
  if (props.route === 'swap/native/my-offers' && state.reverseAvailability.maker && state.reverseMaker?.phase === 'awaiting-connect') return 'reverse-maker-follower';
+ if (props.route === 'swap/native/my-offers' && !state.reverseMaker && !state.reverseRequester && state.availability.state === 'ready'
+  && state.maker?.phase === 'awaiting-connect') return 'forward-maker-leader';
  if (props.route !== 'swap/native/browse') return null;
  if (state.reverseAvailability.requester && state.reverseRequester?.phase === 'awaiting-accept') return 'reverse-requester-leader';
  if (!state.reverseMaker && !state.reverseRequester && state.takerAvailability === 'available' && state.taker?.phase === 'awaiting-accept') return 'forward-requester-follower';

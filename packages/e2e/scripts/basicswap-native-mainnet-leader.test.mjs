@@ -428,3 +428,18 @@ test('completed parent reads and retains original native facts before any budget
   old.evidence.case_review=put('plan.json',{controller,nativeFacts:null});assert.throws(()=>readCompletedPublicStockPrior(old,[]));
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+
+test('actual parent reads three exact prior sources before budget acquisition and refuses out-of-bounds lists',async()=>{
+ const {readCompletedPublicStockPriors}=await import('./basicswap-native-mainnet-leader.mjs');
+ const directory=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'stock-three-priors-'));fs.chmodSync(directory,0o700);
+ try{
+  const canonical=value=>value&&typeof value==='object'&&!Array.isArray(value)?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
+  const put=(name,value)=>{const file=path.join(directory,name),raw=Buffer.from(canonical(value));fs.writeFileSync(file,raw,{mode:0o600});return {path:file,sha256:digest(raw)};};
+  const prior=[];for(let i=0;i<3;i++){const controller=put(`controller-${i}`,{schema:4,index:i}),facts=put(`facts-${i}`,{kind:'fictional',index:i}),snapshot=put(`snapshot-${i}`,{snapshot:{index:i}}),plan=put(`plan-${i}`,{schema:3,kind:'ordinary-stock-operation',controller,nativeFacts:facts});prior.push({evidence:{case_review:plan,campaign_snapshot:snapshot,stock_completion:facts,ltc_settlement:facts,wow_settlement:facts}});}
+  const refs=[],found=readCompletedPublicStockPriors({prior},refs);assert.deepEqual(found.map(row=>row.controller.index),[0,1,2]);
+  for(const old of prior)assert.ok(refs.some(ref=>ref.value.path===old.evidence.case_review.path));
+  assert.throws(()=>readCompletedPublicStockPriors({prior:[]},[]));assert.throws(()=>readCompletedPublicStockPriors({prior:[...prior,prior[0]]},[]));
+  fs.unlinkSync(prior[2].evidence.case_review.path);assert.throws(()=>readCompletedPublicStockPriors({prior},[]));
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});

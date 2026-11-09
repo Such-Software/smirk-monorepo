@@ -48,9 +48,11 @@ and future deposits, external writers and the final outcome are not capped by
 this controller. An existing dedicated wallet need not be drained; its actual
 exposure must be explicitly reviewed before execution.
 
-A schema-4 taker requires a fresh stock view with exactly one received offer and
-no previous bids, active swaps or watched outputs. It needs no historical forward
-profile. The reviewed owner must establish the dedicated pinned stock peer and
+A schema-4 taker requires a stock view with exactly one current received offer and
+no unexplained bids, active swaps or watched outputs. A source-selected completed
+history successor may retain its exact independently reviewed terminal predecessors;
+the original current-source closed selector admits no such successor by default.
+A new taker needs no historical forward profile. The reviewed owner must establish the dedicated pinned stock peer and
 its public wallet/address/readiness facts through the existing procedures before
 execution. Source checks and fundless tests do not establish that live state.
 
@@ -91,7 +93,7 @@ compares it before admission. No input can enable a NULL parent selector.
 | --- | --- | --- |
 | Stock maker publish, either direction | Explicit null; the offer does not exist yet | `publish.intent.json` |
 | Stock maker accept, either direction | Native-inspected exact offer and native submitted bid or reverse intent | `accept.intent.json` |
-| Reverse stock taker take | Native maker's submitted offer; no already accepted bid | `take.intent.json` |
+| Stock taker take, either direction | Native maker's submitted offer; no already accepted bid | `take.intent.json` |
 
 The parent validates offer-order terms against chain-named principal and fee
 fields, client/source evidence, and exact operation identities. Existing child
@@ -139,11 +141,12 @@ The two proof categories are distinct:
    transaction, swap, prefunded transaction or pending action for the case; the
    exact non-auto-accept offer is demonstrably revoked or past the reviewed expiry
    margin. Unknown publication, signing or submission is not this proof.
-2. Confirmed terminal reconciliation, not implemented for schema 4: exact predecessor bid and role/direction,
+2. Confirmed terminal reconciliation, source-prepared but not live-qualified for schema 4: exact predecessor bid and role/direction,
    terminal state with no continuation work, all recorded transaction identities
    and the qualified chain/recipient evidence required by that terminal outcome.
-   A terminal label alone is insufficient. Refund variants need their own
-   concrete proof before being supported.
+   A terminal label alone is insufficient. The finite source can compare up to three
+   distinct prior roles, retaining their complete rows and charged reservations.
+   Refund variants need their own concrete proof before being supported.
 
 The resulting receipt must be create-only and reference original bytes. A future
 case may consume that exact source-qualified receipt under the actual campaign
