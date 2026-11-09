@@ -75,6 +75,16 @@ test('reverse stage observation accepts a sampled second between its before and 
  samples=[1000,1001];row={...row,now:1002n,monotonicMs:10001n};assert.throws(()=>api.observeReverseStage(scope));
  samples=[1000,1001];row={...row,now:999n,monotonicMs:10002n};assert.throws(()=>api.observeReverseStage(scope));
 });
+test('actual reverse requester trade stage retains both exact V5 digests and rejects malformed or foreign claims',async()=>{
+ const session=h(1),base=h(2),message=h(3),expected=base+message,sessions=new Map();let calls=0,available=true;
+ const state={participant:'requester',claimed:true,claim:{generation:'1',deadline:'5000'},capture:{claimTradeStage(action:string,binding:string){calls++;assert.equal(action,'prepare-v5');assert.equal(binding,expected);assert.equal(available,true);available=false;return JSON.stringify({session,generation:'1',action,deadline:'4900'});}}};sessions.set(session,state);
+ const api=await model(['record','hex','uint','number','json','actionName','claimReverseTradeStage'],{sessions,encoder,u64max:0xffffffffffffffffn,current(value:unknown){assert.equal(value,state);return 100;},fail(cause:string){throw Error(cause);}});
+ for(const [action,binding] of [['prepare-v5',base],['prepare-v5',expected+'00'],['prepare-v5',base+'00'.repeat(32)],['prepare-v5','00'.repeat(32)+message],['prepare-v5',base+'zz'.repeat(32)],['materialize-leader',expected]] as const)assert.throws(()=>api.claimReverseTradeStage(session,action,binding));
+ assert.equal(calls,0);assert.throws(()=>api.claimReverseTradeStage(session,'prepare-v5',base+h(4)));assert.equal(calls,1);assert.equal(available,true);
+ const receipt=JSON.parse(api.claimReverseTradeStage(session,'prepare-v5',expected));assert.equal(receipt.action,'prepare-v5');assert.equal(calls,2);assert.throws(()=>api.claimReverseTradeStage(session,'prepare-v5',expected));
+ state.participant='maker';assert.throws(()=>api.claimReverseTradeStage(session,'prepare-v5',expected));state.participant='requester';
+ state.capture.claimTradeStage=(action:string,binding:string)=>{assert.equal(action,'materialize-leader');assert.equal(binding,base);return JSON.stringify({session,generation:'1',action,deadline:'4900'});};assert.equal(JSON.parse(api.claimReverseTradeStage(session,'materialize-leader',base)).action,'materialize-leader');
+});
 test('Core child construction preserves forward namespaces and matches each native reverse namespace',async()=>{
  const observed=new Map<string,string>();
  for(const participant of ['maker','requester'])for(const reverse of [false,true]){

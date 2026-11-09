@@ -159,7 +159,8 @@ export function observeReverseStage(scope:unknown){
  state.lastNow=row.now;state.lastMono=row.monotonicMs;return Object.freeze(row);
 }
 export function claimReverseTradeStage(session32:string,action:string,binding32:string):string{
- const state=sessions.get(hex(session32));if(!state||state.participant!=='requester'||!state.claimed)return fail('stage');const now=current(state);actionName(action);hex(binding32);
+ const state=sessions.get(hex(session32));if(!state||state.participant!=='requester'||!state.claimed)return fail('stage');const now=current(state);actionName(action);
+ if(action==='prepare-v5'){if(typeof binding32!=='string'||binding32.length!==128)return fail('claim');hex(binding32.slice(0,64));hex(binding32.slice(64));}else hex(binding32);
  const text=(state.capture as ReverseRequesterOwnerCapture).claimTradeStage(action,binding32),claim=record(json(text,512),['session','generation','action','deadline']);
  if(claim.session!==session32||claim.generation!==state.claim.generation||claim.action!==action||number(claim.deadline)<=now||number(claim.deadline)>number(state.claim.deadline))return fail('stage');current(state);return text;
 }
