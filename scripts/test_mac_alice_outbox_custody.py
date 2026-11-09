@@ -1,0 +1,186 @@
+"""Synthetic source and channel checks. No Vault, wallet, or campaign access."""
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+PATH = Path(__file__).with_name('mac-alice-outbox-custody.py')
+spec = importlib.util.spec_from_file_location('mac_alice_custody_test', PATH)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+GUID = '00000000-0000-0000-0000-000000000001'
+# Public BIP39 test vector only, never an operational wallet.
+PHRASE = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+
+
+def review():
+    return {'schema': 1, 'purpose': m.PURPOSE, 'createdAt': 100, 'expiresAt': 200,
+            'organizationId': GUID, 'collectionId': GUID, 'reviewedAdminIds': [GUID],
+            'walletFingerprint': '1' * 64, 'cliSha256': '2' * 64, 'cliVersion': '2026.1.0',
+            'enrollmentPath': str(m.REVIEW_PATH.parent / 'original-enrollment.json'),
+            'enrollmentSha256': '3' * 64, 'consumerPath': str(m.ROOT / 'scripts/controlled-browser-stock-funding-owner.mjs'),
+            'consumerSha256': '4' * 64, 'controllerPath': str(m.ROOT / 'scripts/controlled-browser-stock-funding-controller.py'),
+            'controllerSha256': '5' * 64, 'runDirectory': str(m.REVIEW_PATH.parent / 'run')}
+
+
+class ModeledOwner:
+    PURPOSES = {'alice': {'title': m.TITLE, 'collection': m.COLLECTION,
+                         'fields': ('mnemonic', 'native_profile_password_v1')}}
+    def __init__(self):
+        self.events = []
+        self.item = {'id': GUID, 'revisionDate': '2026-11-09T00:00:00Z',
+                     'fields': {'mnemonic': PHRASE, 'native_profile_password_v1': 'synthetic-unused-password'}}
+        self.changed = False
+        self.scope_ok = True
+    def guarded_scope(self, call, row, collection):
+        self.events.append('scope')
+        m.need(self.scope_ok and collection == row['collectionId'], 'modeled_scope')
+        return {'aclQualified': True, 'collection': {'name': m.COLLECTION}}
+    def target_item(self, call, spec, scope):
+        self.events.append('target')
+        m.need(spec['title'] == m.TITLE and spec['metadata'] == m.public_metadata('1' * 64), 'modeled_spec')
+        return copy.deepcopy(self.item)
+    def exact_item(self, item, spec, scope, values=None):
+        self.events.append('exact')
+        m.need(set(item['fields']) == set(spec['fields']), 'modeled_fields')
+        if values is not None: m.need(item['fields'] == values, 'modeled_values_changed')
+        return dict(item['fields'])
+    def public_fingerprint(self, phrase):
+        m.need(phrase == PHRASE, 'modeled_phrase')
+        return '1' * 64
+    @staticmethod
+    def decode(raw): return json.loads(raw)
+    def call(self, args):
+        self.events.append('independent-get')
+        m.need(args == ['get', 'item', GUID], 'modeled_command')
+        item = copy.deepcopy(self.item)
+        if self.changed: item['revisionDate'] = '2026-11-09T00:00:01Z'
+        return json.dumps(item).encode()
+
+
+class CustodyTests(unittest.TestCase):
+    def test_default_and_arbitrary_selection_refuse_before_input(self):
+        for selected in (None, {}, {'enabled': True}, review()):
+            with self.subTest(selected=type(selected).__name__), patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', selected), \
+                    patch.object(m, 'read_owned', side_effect=AssertionError('private input')), \
+                    patch.object(m, 'load_owner', side_effect=AssertionError('owner input')):
+                with self.assertRaises(m.Refusal): m.main(['--read'])
+
+    def test_even_well_shaped_selection_needs_actual_local_parent(self):
+        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', {'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64}), \
+                patch.object(m, 'read_owned', side_effect=AssertionError('private input')):
+            with self.assertRaises(m.Refusal) as caught: m.main([])
+            self.assertEqual(caught.exception.cause, 'local_parent_not_qualified')
+
+    def test_review_platform_purpose_source_scope_and_original_window(self):
+        row = review()
+        self.assertIs(m.validate_review(row, platform='darwin', home=Path('/Users/jw'), now=150), row)
+        for key, value in [('purpose', 'browser-password'), ('consumerPath', '/tmp/other.mjs'),
+                           ('controllerPath', '/tmp/controller.py'), ('cliSha256', 'x' * 64),
+                           ('collectionId', 'caller'), ('reviewedAdminIds', []), ('createdAt', 151),
+                           ('expiresAt', 150), ('runDirectory', '/tmp/run')]:
+            bad = dict(row, **{key: value})
+            with self.subTest(key=key), self.assertRaises(m.Refusal):
+                m.validate_review(bad, platform='darwin', home=Path('/Users/jw'), now=150)
+        for platform, home in [('linux', Path('/Users/jw')), ('darwin', Path('/tmp/other'))]:
+            with self.assertRaises(m.Refusal): m.validate_review(row, platform=platform, home=home, now=150)
+
+    def test_exact_getters_preserve_original_enrollment_and_do_not_deliver_password(self):
+        owner = ModeledOwner()
+        raw = m.read_alice_mnemonic(owner, owner.call, review())
+        try:
+            self.assertEqual(raw.decode(), PHRASE)
+            self.assertNotIn(b'synthetic-unused-password', raw)
+            self.assertEqual(owner.events, ['scope', 'target', 'exact', 'independent-get', 'exact', 'scope'])
+            self.assertEqual(m.public_metadata('1' * 64)['source_host'], 'jw-laptop')
+        finally: m.wipe(raw)
+        self.assertFalse(any(raw))
+
+    def test_changed_item_wrong_field_fingerprint_and_acl_refuse(self):
+        for cause in ('revision', 'field', 'fingerprint', 'acl'):
+            owner, row = ModeledOwner(), review()
+            if cause == 'revision': owner.changed = True
+            if cause == 'field': owner.item['fields']['extra'] = 'synthetic'
+            if cause == 'fingerprint': row['walletFingerprint'] = '9' * 64
+            if cause == 'acl': owner.scope_ok = False
+            with self.subTest(cause=cause), self.assertRaises(m.Refusal):
+                m.read_alice_mnemonic(owner, owner.call, row)
+
+    def test_readonly_command_boundary(self):
+        self.assertTrue(m.allowed_cli(['list', 'items', '--search', m.TITLE, '--organizationid', GUID], GUID))
+        for args in (['get', 'password', GUID], ['create', 'item'], ['edit', 'item', GUID],
+                     ['list', 'items', '--search', 'bob', '--organizationid', GUID], ['config', 'server', 'https://invalid']):
+            self.assertFalse(m.allowed_cli(args, GUID))
+
+    def test_real_private_fifo_writes_one_bounded_frame_and_refuses_regular_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            os.chmod(parent, 0o700)
+            path = parent / 'alice-mnemonic.fifo'
+            os.mkfifo(path, 0o600)
+            read_fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            write_fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+            phrase = bytearray(PHRASE.encode())
+            try:
+                m.deliver(write_fd, path, phrase, types.SimpleNamespace(check_canceled=lambda: None))
+                actual = os.read(read_fd, 1029)
+                self.assertEqual(actual, struct.pack('>I', len(phrase)) + phrase)
+                regular = parent / 'regular'
+                fd = os.open(regular, os.O_CREAT | os.O_WRONLY, 0o600)
+                try:
+                    with self.assertRaises(m.Refusal): m.deliver(fd, regular, phrase, None)
+                    self.assertEqual(regular.stat().st_size, 0)
+                finally: os.close(fd)
+            finally:
+                os.close(read_fd); os.close(write_fd); m.wipe(phrase)
+
+    def test_wrong_channel_refuses_before_profile(self):
+        owner = types.SimpleNamespace(require_protected_profile=lambda: self.fail('profile read'))
+        with self.assertRaises(m.Refusal): m.read_in_session(owner, review(), {}, 1)
+
+    def test_foreign_prepared_owner_and_wrong_profile_never_call_cli(self):
+        class Owner:
+            def require_protected_profile(self): raise m.Refusal('modeled_foreign_profile')
+            def require_same_cli(self, record): self.fail('CLI acquired')
+        selected = {'schema': 1, 'purpose': m.PURPOSE, 'reviewSha256': '1' * 64}
+        owner, row = Owner(), review()
+        record = {'reviewSha256': selected['reviewSha256'], 'cli': {}}
+        with patch.object(m, 'MAC_ALICE_OUTBOX_SELECTION', selected):
+            with self.assertRaises(m.Refusal) as caught: m.read_in_session(owner, row, record, 21)
+            self.assertEqual(caught.exception.cause, 'prepared_owner_required')
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory).resolve()
+                os.chmod(path, 0o700)
+                row['runDirectory'] = str(path)
+                os.mkfifo(path / 'alice-mnemonic.fifo', 0o600)
+                read_fd = os.open(path / 'alice-mnemonic.fifo', os.O_RDONLY | os.O_NONBLOCK)
+                write_fd = os.open(path / 'alice-mnemonic.fifo', os.O_WRONLY | os.O_NONBLOCK)
+                try:
+                    # Modeled private registration only. No production mint is exposed.
+                    m._PREPARED[owner] = (row, record, json.dumps([row, record], sort_keys=True, separators=(',', ':')))
+                    with self.assertRaises(m.Refusal) as caught: m.read_in_session(owner, row, record, write_fd)
+                    self.assertEqual(caught.exception.cause, 'modeled_foreign_profile')
+                    self.assertNotIn(owner, m._PREPARED)
+                finally: os.close(read_fd); os.close(write_fd)
+
+    def test_retirement_prerequisite_is_not_process_success_only(self):
+        frame = bytearray(struct.pack('>I', len(PHRASE)) + PHRASE.encode())
+        good = dict(wrapper_exit=0, group_known=True, group_present=False, forced=False, canceled=False)
+        m.require_retired_delivery(frame, **good)
+        for key, value in [('wrapper_exit', None), ('wrapper_exit', 1), ('group_known', False),
+                           ('group_present', True), ('forced', True), ('canceled', True)]:
+            with self.subTest(key=key), self.assertRaises(m.Refusal):
+                m.require_retired_delivery(frame, **dict(good, **{key: value}))
+        for wrong in (bytearray(), bytearray(b'\0\0\0\x02x'), bytearray(b'\0\0\0\x01\n')):
+            with self.assertRaises(m.Refusal): m.require_retired_delivery(wrong, **good)
+        m.wipe(frame)
+
+
+if __name__ == '__main__': unittest.main()
