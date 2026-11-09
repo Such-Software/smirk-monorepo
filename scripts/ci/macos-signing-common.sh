@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fixed disposable keychain custody. The caller owns the EXIT/signal traps.
-work= keychain=
+work= keychain= notary_retirement_unknown=0
 smirk_macos_signing_prepare() {
   local source_root
   source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
@@ -27,9 +27,35 @@ smirk_macos_signing_prepare() {
   /usr/bin/security find-identity -v -p codesigning "$keychain" | grep -qF "\"$APPLE_SIGNING_IDENTITY\"" \
     || { echo 'macOS signing: the selected valid code-signing identity is unavailable.' >&2; return 1; }
 }
+smirk_macos_notary_prepare() {
+  local source_root
+  source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+  /usr/bin/python3 -I -B "$source_root/scripts/ci/macos-notary-profile.py" "$keychain" || {
+    notary_retirement_unknown=1
+    echo 'macOS notarization: profile preparation did not complete; private state retained.' >&2
+    return 1
+  }
+  unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH APPLE_ID APPLE_PASSWORD
+}
+smirk_macos_notary_submit() {
+  local submit_status=0
+  /usr/bin/xcrun notarytool submit "$1" --keychain-profile smirk-owned-notary --keychain "$keychain" \
+    --wait --timeout 45m --output-format json > "$2" 2>"$work/notary-submit-error.txt" || submit_status=$?
+  [ "$submit_status" -eq 0 ] || {
+    echo "macOS notarization: profile submission returned exit $submit_status." >&2
+    return 1
+  }
+  local status
+  status=$(/usr/bin/plutil -extract status raw -o - "$2" 2>/dev/null || true)
+  [ "$status" = Accepted ] || { echo 'macOS notarization: submission was not accepted.' >&2; return 1; }
+}
 smirk_macos_signing_cleanup() {
   local status=$? cleanup_status=0
   trap - EXIT HUP INT TERM
+  if [ "$notary_retirement_unknown" -ne 0 ]; then
+    echo 'macOS signing: private profile retirement is unproved; private work retained.' >&2
+    exit 1
+  fi
   if [ -n "$keychain" ] && [ -e "$keychain" ]; then
     /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || cleanup_status=$?
   fi

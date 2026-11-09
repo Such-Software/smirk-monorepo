@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {mkdtempSync,realpathSync,writeFileSync,readFileSync,copyFileSync,chmodSync,openSync,closeSync,existsSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
@@ -44,4 +44,15 @@ for(const kind of ['wrong-password','wrong-identity','readable-input'])test('nat
 test('native helper refuses a linked destination before creating a keychain',{skip:!mac},t=>{
  const f=fixture(t);const target=join(f.work,'public-existing');writeFileSync(target,'PUBLIC_DUMMY',{mode:0o600});symlinkSync(target,f.keychain);
  assert.notEqual(f.invoke().status,0);assert.equal(readFileSync(target,'utf8'),'PUBLIC_DUMMY');rmSync(f.keychain);
+});
+
+
+test('notarytool stores synthetic credentials offline through hidden prompts in only the owned keychain',{skip:!mac},t=>{
+ const f=fixture(t);assert.equal(f.invoke().status,0);const p8=join(f.work,'notary.p8');
+ const generated=f.run('/usr/bin/openssl',['genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256','-out',p8]);assert.equal(generated.status,0);chmodSync(p8,0o600);
+ const keyId=randomBytes(5).toString('hex').toUpperCase(),issuer=randomUUID();
+ const args=['-I','-B',join(root,'scripts/ci/macos-notary-profile.py'),f.keychain];assert.ok(args.every(value=>!value.includes(keyId)&&!value.includes(issuer)));
+ const result=f.run('/usr/bin/python3',args,{env:{...f.env,APPLE_API_KEY_PATH:p8,APPLE_API_KEY:keyId,APPLE_API_ISSUER:issuer}});
+ assert.equal(result.status,0,'Synthetic offline profile enrollment failed');assert.equal(result.stdout,'');assert.equal(result.stderr,'');assert.equal(f.search(),f.before);
+ const foreign=f.run('/usr/bin/python3',['-I','-B',join(root,'scripts/ci/macos-notary-profile.py'),join(f.work,'unadmitted.keychain-db')],{env:{...f.env,APPLE_API_KEY_PATH:p8,APPLE_API_KEY:keyId,APPLE_API_ISSUER:issuer}});assert.notEqual(foreign.status,0);assert.ok(!foreign.stderr.includes(keyId)&&!foreign.stderr.includes(issuer));
 });

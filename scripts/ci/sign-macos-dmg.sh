@@ -17,6 +17,7 @@
 # removed on every exit.
 set -euo pipefail
 set +x
+build_umask=$(umask)
 umask 077
 
 fail() { echo "sign-macos-dmg: $1" >&2; exit 1; }
@@ -38,6 +39,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 smirk_macos_signing_prepare
+smirk_macos_notary_prepare
+unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
+umask "$build_umask"
 
 # Build the image from the notarized app (pure CLI; Tauri's bundle_dmg.sh needs
 # a WindowServer the daemon runner does not have).
@@ -57,9 +61,8 @@ details="$(codesign --display --verbose=4 "$DMG" 2>&1)" || fail 'codesign could 
   || fail 'the disk image signer does not match the expected Apple team'
 
 result="$work/notarytool.json"
-xcrun notarytool submit "$DMG" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
-  --issuer "$APPLE_API_ISSUER" --wait --timeout 45m --output-format json > "$result" \
-  || fail 'notarytool submission failed; see its diagnostic above'
+smirk_macos_notary_submit "$DMG" "$result" \
+  || fail 'private-profile notarization submission failed'
 status="$(/usr/bin/plutil -extract status raw -o - "$result" 2>/dev/null || true)"
 submission="$(/usr/bin/plutil -extract id raw -o - "$result" 2>/dev/null || true)"
 [ "$status" = Accepted ] || fail "notarization returned status '${status:-unknown}' for submission ${submission:-unknown}"
