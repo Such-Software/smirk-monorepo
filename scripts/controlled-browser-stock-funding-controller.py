@@ -623,7 +623,7 @@ def execute(reader, choice):
         consumer = Child([str(NODE), str(CONSUMER), '--fund' if funding(choice) else '--assess', '--review', str(operation_review(choice)),
             '--expect-review', choice['assessmentReviewSha256']],
             clean_environment(include_ssh=funding(choice)), input_pipe=True)
-        ready_matches(public_line(consumer, time.monotonic() + 60), record['sourceCommit40'],
+        ready_matches(public_line(consumer, time.monotonic() + (20 * 60 if funding(choice) else 60)), record['sourceCommit40'],
                       choice['assessmentReviewSha256'], choice['purpose'])
         frame, custody = read_frame(reader, row, record, consumer, env)
         try:
