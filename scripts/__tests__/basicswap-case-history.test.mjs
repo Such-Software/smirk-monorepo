@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {test} from 'node:test';
 
-for (const name of ['test_basicswap_case_history.py', 'test_basicswap_expired_unbid_case.py']) {
+for (const name of ['test_basicswap_case_history.py', 'test_basicswap_expired_unbid_case.py', 'test_basicswap_public_case_history.py']) {
   test(`quiet history and retirement guards: ${name}`, () => {
     const result = spawnSync('python3', [resolve('scripts/tests', name)], {
       env: {...process.env, PYTHONDONTWRITEBYTECODE: '1'}, encoding: 'utf8',

@@ -54,6 +54,8 @@ PUBLIC_CAUSES = {'stock_taker_slot_already_exists', 'stock_post_deadline', 'inva
 _HISTORY = None
 _MV3_MODULE = None
 _PUBLIC_RETIREMENT = None
+_PUBLIC_HISTORY = None
+PUBLIC_HISTORY_SHA = '9ebd809ecaa16e032d59338264f2386c59df2f2f2c0e3ff22fa8f343e1b8235c'
 _PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
@@ -71,6 +73,8 @@ def need(value, code):
 
 
 def public_cause(error, history=None):
+    if _PUBLIC_HISTORY is not None and type(error) is _PUBLIC_HISTORY.Refusal:
+        return _PUBLIC_HISTORY.public_cause(error)
     if _PUBLIC_RETIREMENT is not None and type(error) is _PUBLIC_RETIREMENT.Refusal:
         code=error.args[0] if len(error.args)==1 else None
         return code if type(code) is str and code in _PUBLIC_RETIREMENT_CAUSES else "unsigned_retirement_guard_refused"
@@ -1056,6 +1060,28 @@ def run_owned_public_inventory(path,digest,plan):
     return result
 
 
+def public_completed_support(plan, review):
+    """Exact source-selected completed baseline, never a caller counter allowance."""
+    global _PUBLIC_HISTORY
+    if 'completed' not in plan:return None
+    value=plan['completed']
+    need('retired' not in plan, 'mixed_stock_history_requires_separate_review')
+    m.exact(value,('source','baseline','independentReview'))
+    for ref in value.values():m.exact(ref,('path','sha256'))
+    path=Path(__file__).resolve().with_name('verify-basicswap-public-case-history.py')
+    raw=m.read_bytes(path,maximum=128*1024)
+    need(value['source']=={'path':str(path),'sha256':PUBLIC_HISTORY_SHA}
+         and m.sha(raw)==PUBLIC_HISTORY_SHA, 'fixed_public_completed_history_source_required')
+    spec=importlib.util.spec_from_file_location('owned_public_completed_history',path)
+    module=importlib.util.module_from_spec(spec);exec(compile(raw,str(path),'exec'),module.__dict__)
+    _PUBLIC_HISTORY=module
+    candidate,refs=module.selected_references(review['case']['case_id'])
+    need(value['baseline']==refs['baseline'] and value['independentReview']==refs['independentReview'],
+         'source_selected_completed_history_required')
+    module.bind_case(candidate,review)
+    return module
+
+
 def public_custody_support(plan):
     global _PUBLIC_RETIREMENT, _PUBLIC_RETIREMENT_CAUSES
     value = plan.get('retired')
@@ -1077,7 +1103,7 @@ def public_custody_support(plan):
 
 
 def public_owned_context(plan):
-    m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()))
+    m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()) + (('completed',) if 'completed' in plan else ()))
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-operation', 'owned_public_plan_required')
     ref=plan['controller'];m.exact(ref,('path','sha256'));raw=m.read_bytes(m.absolute(ref['path']),private=True)
     need(m.sha(raw)==ref['sha256'], 'owned_public_review_changed');review=m.decode(raw)
@@ -1090,6 +1116,7 @@ def public_owned_context(plan):
     else:
         facts=plan['nativeFacts'];m.exact(facts,('path','sha256'))
         need(m.sha(m.read_bytes(m.absolute(facts['path']),private=True))==facts['sha256'], 'owned_native_facts_changed')
+    public_completed_support(plan,review)
     m.check_sources(review,Path(__file__) if side=='Taker' else None)
     need(m.sha(m.read_bytes(MAKER_PATH))==MAKER_SHA, 'fixed_maker_support_changed')
     public_custody_support(plan)
@@ -1138,14 +1165,16 @@ def run_owned_public_child(path,digest,plan):
     journal=None;caught=False;primary=None;cleanup=[];result=None
     try:
         custody=public_custody_support(plan)
+        completed=public_completed_support(plan,review)
         refs=[{'path':str(path),'sha256':digest},plan['controller']]+([] if plan['nativeFacts'] is None else [plan['nativeFacts']])
+        if completed is not None:refs += [plan['completed']['baseline'],plan['completed']['independentReview']]
         if case['stock_side']=='Maker':journal=PublicMakerJournal(review,channel,refs)
         else:journal=PublicTakeJournal(review,digest,Path(pwd.getpwuid(os.getuid()).pw_dir),channel,refs)
         owner,request,ready,deadline,authorization,project,relays=m._prepare_runtime(review,journal,Path(__file__) if case['stock_side']=='Taker' else None)
         retained=[];current_bid=None;original_request=request;runtime=None
-        if custody is not None:
+        if custody is not None or completed is not None:
             stock_plan=m.decode(m.read_bytes(m.absolute(review['sources']['stock_plan_path']),private=True))
-            runtime=custody.public_runtime_owner(owner,review,stock_plan)
+            runtime=custody.public_runtime_owner(owner,review,stock_plan) if custody is not None else completed.runtime_owner(owner,review,stock_plan,m)
             if journal.exists('runtime-owner.json'):
                 need(journal.read('runtime-owner.json')==runtime, 'retained_runtime_owner_changed')
             else:journal.write('runtime-owner.json',runtime)
@@ -1164,8 +1193,36 @@ def run_owned_public_child(path,digest,plan):
                 value=dict(value);value['num_sent_offers']-=len(plan['retired']['prior'])
             return value
         request=checked_request
+        def completed_ready(stage):
+            module=public_completed_support(plan,review)
+            candidate,_=module.load_for_successor(case['case_id'])
+            journal.check();owner.check()
+            need(module.runtime_owner(owner,review,stock_plan,m)==runtime, 'current_completed_runtime_changed')
+            summary=request('GET','/json');version=request('GET','/json/updatestatus')
+            need(isinstance(version,dict) and version.get('current_version')=='0.19.0', 'stock_version_unknown')
+            rows=module.snapshot_public_rows(candidate,owner,review,stock_plan,m)
+            proof=module.assert_stage(candidate,rows,summary,case,stage,review['action'].get('offer_id'),
+                review['action'].get('bid_id') if operation=='accept' else current_bid)
+            m.check_network_wallets(case,request,project,relays)
+            journal.check();owner.check()
+            need(module.runtime_owner(owner,review,stock_plan,m)==runtime, 'current_completed_runtime_changed')
+            # Reread exact selected evidence after network work and before reporting its proof.
+            module.selected_references(case['case_id'])
+            return {'schema':1,'kind':'ordinary-stock-completed-history-custody','case_id':case['case_id'],
+                'operation':operation,'baseline_sha256':plan['completed']['baseline']['sha256'],
+                'independent_review_sha256':plan['completed']['independentReview']['sha256'],
+                'runtime_sha256':m.sha(m.canonical(runtime)),'snapshot_sha256':m.sha(m.canonical(rows)),
+                'prior_case_ids':sorted(old['case_id'] for old in candidate['prior']),
+                'prior_offer_ids':sorted(old['offer_id'] for old in candidate['prior']),
+                'stage':stage,'expected_summary':proof['expected_summary'],
+                'financial_authority':False,'reservations_released':False}
         def before_post():
             facts=unsigned_check();proof_digest=None
+            if completed is not None:
+                proof=completed_ready(operation if case['stock_side']=='Maker' else 'new_offer')
+                journal.write(operation+'.history.json',proof)
+                proof_digest=m.sha(m.read_bytes(journal.path/(operation+'.history.json'),private=True))
+                journal.public_refs.append({'path':str(journal.path/(operation+'.history.json')),'sha256':proof_digest})
             if facts is not None:
                 proof={'schema':1,'kind':'ordinary-stock-unsigned-custody','case_id':case['case_id'],'operation':operation,
                        'retained_sha256':m.sha(m.canonical(plan['retired'])),'runtime_sha256':m.sha(m.canonical(runtime)),
@@ -1179,7 +1236,8 @@ def run_owned_public_child(path,digest,plan):
             facts=m.decode(m.read_bytes(m.absolute(plan['nativeFacts']['path']),private=True))
             need(mv3_relay_urls_match(relays,facts['relayUrls']), 'owned_public_relays_changed')
         if case['stock_side']=='Maker':
-            if custody is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
+            if completed is not None:ready=completed_ready
+            elif custody is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
             def guarded_request(method,endpoint,body=None):
                 if method=='POST':before_post()
                 return request(method,endpoint,body)
@@ -1191,7 +1249,7 @@ def run_owned_public_child(path,digest,plan):
                 value=post_bid(owner,authorization,deadline,body,journal.check,case['direction'])
                 if isinstance(value,dict) and isinstance(value.get('bid_id'),str) and m.ID.fullmatch(value['bid_id']):current_bid=value['bid_id']
                 return value
-            ready=lambda stage:public_taker_readiness(case,stage,request,project,relays)
+            ready=completed_ready if completed is not None else lambda stage:public_taker_readiness(case,stage,request,project,relays)
             result=execute_public_take(review,journal,request,post,ready,deadline)
         channel.complete(result)
     except BaseException as error:caught=True;primary=error
