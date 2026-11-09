@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure} from './ordinary-forward-session-driver.mjs';
-import {followerQualificationModule,runOrdinarySessionQualification} from './basicswap-native-follower-wallet.mjs';
+import {followerQualificationModule,runOrdinarySessionQualification,closedForwardReverseModule} from './basicswap-native-follower-wallet.mjs';
 import {ordinarySessionProfile,ORDINARY_SESSION_PROFILE} from './ordinary-forward-session-profile.mjs';
 
 const fixturePath=new URL('../fixtures/ordinary-forward-session.tsx',import.meta.url);
@@ -81,4 +81,11 @@ test('UI failures retain known causes without reading private error getters or t
  let accessed=false;const hostile={get ordinaryUiCause(){accessed=true;throw Error('PRIVATE_CANARY')},message:'PRIVATE_CANARY'};
  const value=ordinaryUiFailure(hostile,'PRIVATE_CANARY');assert.equal(accessed,false);assert.equal(value.uiCause,'unknown');assert.equal(value.uiStage,'unknown');assert.ok(!JSON.stringify(value).includes('PRIVATE_CANARY'));
  assert.equal(ordinaryUiFailure({ordinaryUiCause:'changed'},'followerClaim').uiCause,'changed');
+});
+
+test('every reverse raw import remains a throwing denial in the forward qualification',async()=>{
+ const {PUBLIC_PEER_HOST_IMPORTS}=await import('./basicswap-owned-peer-worker.mjs');
+ const module=await import('data:text/javascript;base64,'+Buffer.from(closedForwardReverseModule()).toString('base64'));
+ for(const name of PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner']){assert.equal(typeof module[name],'function');assert.throws(()=>module[name]());}
+ for(const value of Object.values(module))assert.throws(()=>value());
 });

@@ -1,5 +1,6 @@
 /** Fixed two-owner, loopback-only native follower C1 qualification. Never a release admission. */
 import assert from 'node:assert/strict';
+import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
 import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure} from './ordinary-forward-session-driver.mjs';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../core/src/swaps/basicswap/settlement-backup-format.ts';
@@ -28,6 +29,8 @@ export function instrumentFollowerFixtureModule(source){
 `;
 }
 export function assertArtifactPins(observed,pins=ARTIFACT_PINS){for(const [name,digest]of Object.entries(pins))assert.equal(observed[name],digest,'Fixed artifact digest differs');}
+/** Reverse methods are linked only as denials in this forward-only qualification. */
+export function closedForwardReverseModule(){return PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner'].map(name=>`export function ${name}(){throw new Error("Reverse actions are outside the forward UI qualification");}`).join('\n');}
 export function admitEncryptedBackupSize(bytes){assert.ok(Number.isSafeInteger(bytes)&&bytes>=40&&bytes<=MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,'Encrypted backup exceeds the source-owned product bounds');return bytes;}
 export const ORDINARY_SESSION_CASES=Object.freeze(['ordinary-follower-session-ui']);
 export const ECONOMIC_CASES=Object.freeze(['follower-economic-live','follower-economic-cold']);
@@ -230,8 +233,9 @@ export async function prepare(options){
     builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>role==='leader'?{path:'leader-native',namespace:'admitted'}:{path:join(ROOT,'packages/extension/src/popup/native-swap-product-loader.ts')});
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'config',namespace:'admitted'}));
     builder.onResolve({filter:/^qualified-product$/},()=>({path:'product-native',namespace:'admitted'}));
+    builder.onResolve({filter:/^@smirk\/internal\/protocol-reverse-owner$/},()=>{assert.ok(options.sessionUi,'Reverse raw imports require the fixed combined forward UI profile');return {path:'closed-reverse-owner',namespace:'admitted'}});
     builder.onResolve({filter:/smirk_wasm\.js$/},args=>{assert.equal(resolve(args.importer),join(ROOT,'packages/wasm/src/index.ts'));return {path:'wallet',namespace:'admitted'}});
-    builder.onLoad({filter:/.*/,namespace:'admitted'},args=>({loader:'js',resolveDir:ROOT,contents:args.path==='leader-native'?art.js:args.path==='product-native'?freezeFollowerOriginModule(instrumentedProduct,native.metadata.selector):args.path==='wallet'?art.walletJs:`export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(client)},metadata:Object.freeze(${JSON.stringify(native.metadata)}),wasmUrl:'/follower/native-product.wasm'});export const loadProduct=()=>import('qualified-product');`}));
+    builder.onLoad({filter:/.*/,namespace:'admitted'},args=>({loader:'js',resolveDir:ROOT,contents:args.path==='closed-reverse-owner'?closedForwardReverseModule():args.path==='leader-native'?art.js:args.path==='product-native'?freezeFollowerOriginModule(instrumentedProduct,native.metadata.selector):args.path==='wallet'?art.walletJs:`export const configuration=Object.freeze({enabled:true,clientSourceCommit40:${JSON.stringify(client)},metadata:Object.freeze(${JSON.stringify(native.metadata)}),wasmUrl:'/follower/native-product.wasm'});export const loadProduct=()=>import('qualified-product');`}));
    }}]});bundles[role]=built.outputFiles[0].contents;
   const paths=Object.keys(built.metafile.inputs).filter(path=>!path.startsWith('admitted:')&&!path.startsWith('<')).map(path=>resolve(ROOT,path));
   assert.ok(!paths.some(path=>path.includes('/packages/core/dist/')),'Duplicate compiled Core cohort refused');
