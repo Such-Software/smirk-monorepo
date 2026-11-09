@@ -13,6 +13,7 @@ import { withChromiumNativeFocus, withReadyBackupSavedFileFocus, trackReadyBacku
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from '../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { FIRST_ENTRY_FILE_SOURCE, projectFirstEntryFileFlow } from './basicswap-first-entry-file-projection.mjs';
 import { projectOrdinaryLeaderInitializers, ordinaryLeaderFixtureSelection, projectLegacyReadyMakerEntrance, assertReadyBackupCombinedProduct } from './basicswap-ordinary-leader-projection.mjs';
+import { WOW_INSTALL_POLICY_COMPILED, projectSyntheticWowProducer, projectSyntheticWowInstallation } from './synthetic-wow-installation.mjs';
 import { validateExports, FundedGuardRefusal } from '../../../scripts/basicswap-funded-leader-wasm.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
@@ -492,7 +493,8 @@ export async function prepareReadyBackup(options) {
           let values;
           if(id===join(ROOT,'packages/core/dist/internal/native-ordinary-leader-admission.js'))values={reviewedOrdinaryLeaderAdmission:cold?null:ordinaryPolicy.initial,reviewedHistoricalLeaderSupport:ordinaryPolicy.historical};
           if(id===ledger)values={LTC_SPEND_LEDGER_INSTALLATION_ENABLED:true};
-          if(id===join(ROOT,'packages/core/dist/payments/wow-spend-ledger.js'))values={WOW_SPEND_LEDGER_INSTALLATION_ENABLED:true};
+          if(id===join(ROOT,'packages/core/dist/payments/wow-spend-ledger.js')){const projected=projectSyntheticWowProducer(source,'packages/core/dist/payments/wow-spend-ledger.js');ordinaryProjections.push({path:id,cold,originalSha256:projected.provenance.sourceSha256,projectedSha256:projected.provenance.projectedSha256});return {code:projected.source,map:null};}
+          if(id===join(ROOT,WOW_INSTALL_POLICY_COMPILED)){const projected=projectSyntheticWowInstallation(source,WOW_INSTALL_POLICY_COMPILED);ordinaryProjections.push({path:id,cold,originalSha256:projected.provenance.sourceSha256,projectedSha256:projected.provenance.projectedSha256});return {code:projected.source,map:null};}
           if(values){const projected=projectOrdinaryLeaderInitializers(source,id,values);ordinaryProjections.push({path:id,cold,originalSha256:projected.originalSha256,projectedSha256:projected.projectedSha256});return {code:projected.source,map:null};}
         }
         if(!options.signedIntent&&id===join(ROOT,'packages/extension/src/popup/protocol-owner.tsx')){
@@ -508,6 +510,7 @@ export async function prepareReadyBackup(options) {
     }
   } finally { for (const [key, value] of previous) if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   need(transformed === (options.signedIntent?0:1), 'single-overlay');
+  if(options.ordinaryLeader)for(const cold of [false,true])for(const path of [WOW_INSTALL_POLICY_COMPILED,'packages/core/dist/payments/wow-spend-ledger.js'])need(ordinaryProjections.filter(row=>row.path===join(ROOT,path)&&row.cold===cold).length===1,'wow-policy-projection');
   const modules = new Set(output.filter(row => row.type === 'chunk').flatMap(row => Object.keys(row.modules))); const realm = admitReadyBackupRealms(modules);
   const source = []; for (const [path, sha256] of [...consumed].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) { need(hash(await readFile(path)) === sha256, 'source-changed-after-build'); source.push({ path, sha256 }); }
   const nativeInputs = []; for (const path of nativeCompileInputs(ROOT)) nativeInputs.push({ path, sha256: hash(await readFile(join(ROOT, path))) });
