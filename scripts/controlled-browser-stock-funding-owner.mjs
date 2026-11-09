@@ -20,6 +20,12 @@ const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+'
 const digest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)&&/[1-9a-f]/.test(value);
 const absolute=value=>typeof value==='string'&&resolve(value)===value&&value.startsWith('/')&&!/[\x00-\x1f\x7f]/.test(value);
 const atom=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(value)&&BigInt(value)<=(1n<<64n)-1n;
+export function fundingOwnerFailureCause(error){
+ if(error instanceof Error&&/^(?:assessment|funding_runtime|funding_public_input)_[a-z0-9_]{1,80}$/.test(error.message))return error.message.startsWith('assessment_')?error.message:'assessment_'+error.message;
+ if(error instanceof SyntaxError)return 'assessment_public_json_invalid';
+ const code=error?.code;if(['ENOENT','EACCES','EPERM','ELOOP','ENOTDIR','EIO','EMFILE','ENOSPC','EEXIST','ERR_MODULE_NOT_FOUND'].includes(code))return 'assessment_cause_'+code.toLowerCase();
+ return 'assessment_owner_preflight_unknown';
+}
 const git=args=>execFileSync('/usr/bin/git',['-C',ROOT,...args],{env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_GRAFT_FILE:'/dev/null'},timeout:10000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']});
 export async function fundingAssessmentSource(){
  need(!git(['status','--porcelain','--untracked-files=all']).toString().trim()&&git(['remote','get-url','such-gitea']).toString().trim()==='ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git','assessment_canonical_clean_source');
@@ -47,7 +53,7 @@ export async function readFundingMnemonicFrame(stream,signal){
  });}finally{if(!delivered)buffer.fill(0);}
 }
 export async function withFundingMnemonicFrame(stream,signal,use){
- let frame,mnemonic='';try{frame=await readFundingMnemonicFrame(stream,signal);mnemonic=new TextDecoder('utf-8',{fatal:true}).decode(frame);need(/^[a-z]+(?: [a-z]+)*$/.test(mnemonic)&&[12,15,18,21,24].includes(mnemonic.split(' ').length)&&mnemonic.normalize('NFKD')===mnemonic,'assessment_canonical_private_input');frame.fill(0);return await use(mnemonic);}
+ let frame,mnemonic='';try{frame=await readFundingMnemonicFrame(stream,signal);try{mnemonic=new TextDecoder('utf-8',{fatal:true}).decode(frame);}catch{throw Error('assessment_private_utf8_invalid');}need(/^[a-z]+(?: [a-z]+)*$/.test(mnemonic)&&[12,15,18,21,24].includes(mnemonic.split(' ').length)&&mnemonic.normalize('NFKD')===mnemonic,'assessment_canonical_private_input');frame.fill(0);return await use(mnemonic);}
  finally{frame?.fill(0);mnemonic='';}
 }
 async function newPublicFile(path,bytes){const file=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);try{await file.writeFile(bytes);await file.sync();}finally{await file.close();}need(hash(await readFundingPublicInput(path,2*1024*1024))===hash(bytes),'assessment_result_readback');}
@@ -85,4 +91,4 @@ export async function runReadonlyFundingOwner(args){
  const result={schema:1,kind:'controlled-stock-funding-owner-result',mode:'readonly-assessment',purpose:PURPOSE,sourceCommit:source.sourceCommit,reviewSha256:args[4],ok:cause==='none',cause,resultPath,resultSha256,fundingAuthority:false,privateInputDropped:true,privateProcessExitRequired:true};
  await newPublicFile(join(review.out,'owner-result.json'),Buffer.from(canonical(result)+'\n'));process.stdout.write(JSON.stringify(result)+'\n');return result;
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runReadonlyFundingOwner(process.argv.slice(2)).then(result=>{if(result?.mode==='check')console.log(JSON.stringify(result));if(result?.ok===false)process.exitCode=1;},error=>{console.error(JSON.stringify({ok:false,cause:error instanceof Error&&/^assessment_[a-z0-9_]{1,80}$/.test(error.message)?error.message:'assessment_owner_preflight_unknown',fundingAuthority:false}));process.exitCode=1;});
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))runReadonlyFundingOwner(process.argv.slice(2)).then(result=>{if(result?.mode==='check')console.log(JSON.stringify(result));if(result?.ok===false)process.exitCode=1;},error=>{console.error(JSON.stringify({ok:false,cause:fundingOwnerFailureCause(error),fundingAuthority:false}));process.exitCode=1;});

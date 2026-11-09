@@ -4,7 +4,7 @@ import { createHash,randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { assessExistingFundingInputs,assessmentCanonical,boundedFundingAssessmentRequest,AssessmentRefusal } from '../lib/controlled-funding-assessment';
 import { createInputAssessmentGuard } from '../lib/controlled-funding-network';
-import { readFundingMnemonicFrame,readonlyFundingAssessmentAdmission,validateAssessmentReview } from '../controlled-browser-stock-funding-owner.mjs';
+import { readFundingMnemonicFrame,withFundingMnemonicFrame,readonlyFundingAssessmentAdmission,validateAssessmentReview,fundingOwnerFailureCause } from '../controlled-browser-stock-funding-owner.mjs';
 const hash=(value: unknown)=>createHash('sha256').update(assessmentCanonical(value)).digest('hex');
 function model(options: {immature?:boolean;tipChanged?:boolean;failAuth?:boolean;invalidKeys?:boolean;unlockedUnknown?:boolean;duplicate?:boolean}={}){
  const fingerprint='1'.repeat(64),privateView=randomBytes(32).toString('hex'),privateSpend=randomBytes(32).toString('hex'),publicKeys=[{asset:'btc',public_key:'2'.repeat(66)}];let erased=false,heights=0;
@@ -78,4 +78,10 @@ test('two owned processes join one opaque private frame and native key-image ass
  assert.equal(status.code,0);assert.equal(status.signal,null);assert.equal(overflow,false);assert.equal(sent,true);assert.ok(!stdout.includes(mnemonic)&&!stderr.includes(mnemonic)&&!stdout.includes(privateView)&&!stdout.includes(privateSpend));mnemonic='';
  const result=JSON.parse(stdout.trim().split('\n').at(-1)!);assert.equal(result.ok,true);assert.equal(result.nativeKeyImage,true);assert.equal(result.financialAuthority,false);assert.equal(result.liveBackend,false);assert.equal(result.assessment.walletFingerprint,scope.walletFingerprint);assert.equal(stderr,'');
  let groupAbsent=false;try{process.kill(-child.pid!,0);}catch(error){groupAbsent=(error as NodeJS.ErrnoException).code==='ESRCH';}assert.equal(groupAbsent,true);
+});
+
+
+test('private malformed UTF-8 never reaches effects and known preflight causes stay value-free',async()=>{
+ const stream=new PassThrough(),frame=Buffer.from([0,0,0,1,255]);let called=false;const result=withFundingMnemonicFrame(stream,new AbortController().signal,async()=>{called=true;});stream.end(frame);await assert.rejects(result,error=>error.message==='assessment_private_utf8_invalid');assert.equal(called,false);
+ assert.equal(fundingOwnerFailureCause(Object.assign(Error('payload text withheld'),{code:'ENOENT'})),'assessment_cause_enoent');assert.equal(fundingOwnerFailureCause(Error('funding_runtime_shadow_modules')),'assessment_funding_runtime_shadow_modules');assert.equal(fundingOwnerFailureCause(new SyntaxError('untrusted payload')),'assessment_public_json_invalid');
 });
