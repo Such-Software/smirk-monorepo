@@ -4,14 +4,17 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult} from './basicswap-public-stock-budget.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
 const ADMISSION = null;
 // Separate ordinary scope; no case or offer identity is inferred from prior success.
 const PUBLIC_ADMISSION = null;
+// Read-only first-use inspection cannot activate an ordinary financial operation.
+const PUBLIC_INVENTORY_ADMISSION = null;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const CHILD = path.join(ROOT, 'scripts/control-basicswap-stock-taker.py');
 const HASH = /^[0-9a-f]{64}$/;
@@ -105,8 +108,21 @@ function readOwned(file, limit = 256 * 1024, privateFile = true) {
 function reference(ref, privateFile = true) { exact(ref, ['path','sha256']); need(typeof ref.sha256 === 'string' && HASH.test(ref.sha256), 'reference-digest'); const bytes = readOwned(ref.path,256*1024,privateFile); need(hash(bytes) === ref.sha256, 'reference-changed'); return bytes; }
 function parse(args) { need(args.length === 4 && args[0] === '--review' && args[2] === '--expect-review' && HASH.test(args[3]), 'fixed-arguments'); return { file: args[1], digest: args[3] }; }
 
+// Same-host clocks bound observation freshness; the original review is never renewed.
+function startInventoryClock(review){
+  const wall=Date.now(),mono=performance.now();
+  need(Number.isSafeInteger(wall)&&Number.isFinite(mono)&&mono>=0&&wall<review.valid_until*1000,'inventory-clock-admission');
+  return {startedAtMs:wall,lastWall:wall,lastMono:mono,deadline:Math.min(review.valid_until*1000,wall+30000),monotonicDeadline:mono+30000};
+}
+function checkInventoryClock(clock,review){
+  const wall=Date.now(),mono=performance.now();
+  need(clock&&Number.isSafeInteger(wall)&&Number.isFinite(mono)&&wall>=clock.lastWall&&mono>=clock.lastMono
+    &&wall<clock.deadline&&wall<review.valid_until*1000&&mono<clock.monotonicDeadline,'inventory-clock-expired-or-regressed');
+  clock.lastWall=wall;clock.lastMono=mono;return {startedAtMs:clock.startedAtMs,nowMs:wall};
+}
 function ownBoundary(review, caseValue, binding, owner) {
   if(binding.ordinary){
+    if(binding.inventory)checkInventoryClock(binding.inventoryClock,review);
     checkPublicStockExposure(owner,binding.exposure);
     for(const ref of binding.refs){reference(ref.value,ref.privateFile);need(identity(fs.lstatSync(ref.value.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
     need(hash(readOwned(binding.reviewPath))===binding.reviewDigest,'review-changed');
@@ -194,6 +210,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
   const track = job => { pending.add(job); job.then(() => pending.delete(job), () => pending.delete(job)); return job; };
   const childArgs = ['-I','-B',CHILD,'--owned-mv3-child',binding.reviewPath,'--expect-review',binding.reviewDigest];
   try {
+    if(binding.inventory)binding.inventoryClock=startInventoryClock(review);
     ownBoundary(review, caseValue, binding, owner);
     if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller);
     need(!primaryCaught,'owner-canceled-before-child');
@@ -210,7 +227,13 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
           exact(message, ['schema','phase','case32','reviewSha256']);
           need(message.schema === 1 && message.phase === 'bound' && message.case32 === caseValue.case32 && message.reviewSha256 === binding.reviewDigest, 'child-binding');
           ownBoundary(review, caseValue, binding, owner);if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller); channelPhase = 'pre-post';
-          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,...(binding.attempt?{preIntentResume:binding.attempt.resume}: {})})+'\n',error=>error?reject(error):resolve())));return;
+          await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'bound-go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,...(binding.attempt?{preIntentResume:binding.attempt.resume}: {}),...(binding.ordinary?{stockPlanSha256:selection.stockPlanSha256}: {})})+'\n',error=>error?reject(error):resolve())));return;
+        }
+        if(binding.inventory){
+          need(channelPhase==='pre-post'&&!dispatched,'inventory-cannot-dispatch');
+          const timing=checkInventoryClock(binding.inventoryClock,review);
+          result=verifyPublicStockInventoryResult(message,review,binding.reviewDigest,binding.inventoryRelays,timing.startedAtMs,timing.nowMs);
+          ownBoundary(review,caseValue,binding,owner);channelPhase='completed';return;
         }
         if (channelPhase === 'pre-post') {
           exact(message, ['schema','phase','case32','reviewSha256','intentDigest32',...(binding.ordinary&&binding.exposure.pendingCustody.length?['custodyDigest32']:[])]);
@@ -259,7 +282,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
         while ((at = buffer.indexOf('\n')) >= 0) { const frame = buffer.slice(0, at); buffer = buffer.slice(at + 1); need(frame.length > 0 && frame.length <= 4096, 'child-frame-bound'); observed(JSON.parse(frame)); }
       } catch (error) { fail(error); }
     }); child.stdio[3].on('error', fail);
-    timer = setTimeout(() => { try { refuse('child-command-deadline'); } catch (error) { fail(error); } }, Math.max(1, Math.min(90000, review.valid_until * 1000 - Date.now())));
+    timer = setTimeout(() => { try { refuse('child-command-deadline'); } catch (error) { fail(error); } }, Math.max(1, Math.min(90000, (binding.inventory?binding.inventoryClock.deadline:review.valid_until*1000)-Date.now())));
     const outcome = await Promise.race([terminal,failure]); await Promise.race([sequence,failure]);
     need(outcome.code === 0 && outcome.signal === null && channelPhase === 'completed' && buffer === '' && result, 'child-terminal-refused');
     ownBoundary(review, caseValue, binding, owner);
@@ -293,6 +316,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     }catch(error){cleanup.push(error);}
   }
   if (primaryCaught || cleanup.length) throw retired(primaryCaught,primary,cleanup,unknown,childCleanupFailed);
+  if(binding.inventory)return Object.freeze({...result,phase:undefined,kind:'ordinary-stock-inventory-observation'});
   return Object.freeze({ ...(binding.ordinary?{operation:binding.operation}:{}),schema: 1, kind: binding.ordinary?'ordinary-stock-acknowledgement':'stock-native-leader-bid', offerId28: result.offerId28, bidId28: result.bidId28,
     stockAcknowledgementOnly: true, makerReceiptVerified: false, settlementVerified: false, financialAuthority: false });
 }
@@ -308,6 +332,26 @@ function retireStockBudget(owner,caught,primary,cleanup) {
 function assertSelectedRuntime(selection) {
   need(hash(readOwned(fs.realpathSync(process.execPath),128*1024*1024,false))===selection.nodeSha256
     && hash(readOwned(fs.realpathSync(selection.python),128*1024*1024,false))===selection.pythonSha256,'selected-interpreter-changed');
+}
+
+async function inventoryMain(args){
+ const selection=PUBLIC_INVENTORY_ADMISSION;need(selection!==null&&ADMISSION===null,'inventory-source-admission-unavailable');
+ need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
+ assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
+ validatePublicStockInventory(selection,review,Math.floor(Date.now()/1000));
+ const refs=[{value:{path:CHILD,sha256:selection.childSha256},privateFile:false},
+  {value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
+  {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},
+  {value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
+  ...['observer','helper','stock_plan'].map(name=>({value:{path:review.sources[name+'_path'],sha256:review.sources[name+'_sha256']},privateFile:name==='stock_plan'}))];
+ for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
+ const stockPlan=JSON.parse(reference({path:review.sources.stock_plan_path,sha256:selection.stockPlanSha256}));
+ let owner,value,primary,caught=false;const cleanup=[];
+ try{owner=MainnetCampaignBudget.open(selection.campaignDirectory,selection.campaign);
+  const binding={ordinary:true,inventory:true,inventoryRelays:stockPlan.relays,operation:'inspect',exposure:{snapshot:owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},refs,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
+  value=await runOwnedStockChild(selection,review,{case32:input.digest},binding,owner);
+ }catch(error){caught=true;primary=error;}
+ const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;
 }
 
 async function ordinaryMain(args) {
@@ -335,6 +379,10 @@ async function ordinaryMain(args) {
   const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;
 }
 export async function main(args = process.argv.slice(2)) {
+  if(PUBLIC_INVENTORY_ADMISSION!==null){
+    const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');
+    if(decodePublicStockJson(raw).kind==='ordinary-stock-inventory')return inventoryMain(args);
+  }
   if(PUBLIC_ADMISSION!==null)return ordinaryMain(args);
   // Cheap CLOSED check precedes files, budget, profile, interpreter and child creation.
   need(ADMISSION !== null, 'case-admission-unavailable'); const selection = ADMISSION;

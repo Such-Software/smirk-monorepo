@@ -232,3 +232,37 @@ journal remains the POST barrier; only the authenticated ordinary parent channel
 allow the equivalent strictly unsigned taker journal reopen. Historical taker and
 maker runtime bindings remain unchanged. These cooperative local custody records do
 not protect against an arbitrary same-UID writer deleting or replacing all history.
+
+### Fresh plan and pre-funding inventory
+
+The retained public observer and its legacy `PLAN_SHA` remain unchanged. Its
+`ConnectedOwner` already supports a plan supplied by an independently admitted
+owner: it binds the actual profile and supervisor lease, process image and start
+identity, and accepted loopback socket. Only the observer's historical CLI and
+legacy controller callers enforce that historical plan constant.
+
+Schema 4 now requires the actual fixed child module and current `OwnedStockChannel`,
+the identical journal/currentness scope, and the plan digest sent by the source-selected
+parent on its existing private channel. Source bytes are read, checked and executed
+once. A caller-supplied digest, callback or environment value cannot substitute for
+that channel. The legacy schemas retain their original constant comparison.
+
+A separate `PUBLIC_INVENTORY_ADMISSION = null` in the existing parent owns first-use
+read-only qualification. Its exact runtime envelope has schema 3, kind
+`ordinary-stock-inventory`, source references, peer, engine PID and the original
+bounded cutoff. Same-host wall and monotonic checks bound the child read to 30 seconds;
+the reported observation must fall within that admitted window. Backward clocks,
+expired reads and stale or future results refuse. It needs no invented trade, principal or wallet identity. With a
+separately reviewed source selection, the parent holds the existing campaign lease
+without reserving rows; the same child and socket owner issue only `/json`,
+`/json/networks`, `/json/wallets/LTC` and `/json/wallets/WOW` GETs. Credentials remain
+in the existing child-owned authorization path and are sent only after accepted
+socket ownership. No journal, financial GO, funding, signing or mutation route is
+available. The source selections remain closed here.
+
+The bounded result contains public counters, relay status and wallet amount/address
+hash projections. It explicitly reports `financialAuthority: false`,
+`custodyVerified: false` and unknown settlement. It does not turn a successful HTTP
+request into wallet recovery or independent chain proof. First-use and cold-restart
+identity checks are separate operational evidence. The old standalone observer CLI
+still admits only its original plan; never alter its constant to inspect a new one.

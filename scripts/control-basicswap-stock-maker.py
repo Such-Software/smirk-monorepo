@@ -731,16 +731,44 @@ def prepare_runtime(review, journal):
     return _prepare_runtime(review, journal)[:4]
 
 
-def _prepare_runtime(review, journal, controller_path=None):
+def require_ordinary_plan_owner(review, journal):
+    """Only the executing fixed child can replace the historical plan restriction."""
+    child=sys.modules.get('__main__')
+    expected=Path(__file__).resolve().with_name('control-basicswap-stock-taker.py')
+    need(child is not None and getattr(child,'__file__',None)==str(expected), 'ordinary_plan_requires_fixed_child')
+    channel=getattr(child,'_MV3_PARENT_CHANNEL',None)
+    need(channel is not None and type(channel) is getattr(child,'OwnedStockChannel',None)
+         and getattr(journal,'channel',None) is channel, 'ordinary_plan_requires_genuine_channel')
+    channel.check()
+    need(channel.phase=='ready' and channel.case32==review['case']['case_id']
+         and channel.operation==review['action']['operation']
+         and channel.stock_plan_sha256==review['sources']['stock_plan_sha256'], 'ordinary_plan_parent_binding_changed')
+
+
+def _prepare_runtime(review, journal, controller_path=None, *, inventory=False):
     need(sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'macos_with_disabled_core_dumps_required')
     sources, case = review['sources'], review['case']
     sys.dont_write_bytecode = True
-    helper = load_module('reviewed_stock_lifecycle', sources['helper_path'])
-    observer = load_module('reviewed_stock_public_observer', sources['observer_path'])
+    if review['schema']==4:
+        # Execute precisely the retained source bytes, never reopen a checked path.
+        require_ordinary_plan_owner(review,journal)
+        def checked_module(name,key):
+            path=Path(sources[key+'_path']);raw=read_bytes(path,maximum=128*1024)
+            need(sha(raw)==sources[key+'_sha256'], 'ordinary_runtime_source_changed')
+            spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec)
+            exec(compile(raw,str(path),'exec'),module.__dict__);return module
+        helper=checked_module('reviewed_stock_lifecycle','helper')
+        observer=checked_module('reviewed_stock_public_observer','observer')
+    else:
+        helper = load_module('reviewed_stock_lifecycle', sources['helper_path'])
+        observer = load_module('reviewed_stock_public_observer', sources['observer_path'])
     check_sources(review, controller_path)
     global REVIEWED_REFUSAL_TYPES
     REVIEWED_REFUSAL_TYPES = (helper.Refusal, observer.Refusal)
-    need(observer.HELPER_SHA == sources['helper_sha256'] and observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_dependency_binding_mismatch')
+    need(observer.HELPER_SHA == sources['helper_sha256'], 'observer_dependency_binding_mismatch')
+    if review['schema']==4:require_ordinary_plan_owner(review,journal)
+    else:need(observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_dependency_binding_mismatch')
+    need(not inventory or review['schema']==4 and review['action']=={'operation':'inspect'}, 'inventory_requires_owned_read_operation')
     plan = decode(read_bytes(Path(sources['stock_plan_path']), private=True))
     helper.check(plan)
     need(sha(read_bytes(Path(sources['helper_path']))) == sources['helper_sha256'], 'helper_changed_during_import')
@@ -761,6 +789,8 @@ def _prepare_runtime(review, journal, controller_path=None):
         journal.check()
         check_sources(review, controller_path)
         return exchange(owner, authorization, deadline, method, path, body)
+
+    if inventory:return owner,request,observer
 
     def ready(operation):
         support = retained_offer_support(case)

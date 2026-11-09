@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '612655b5b070489353b42b0e2b107ddcecf96a716c21faa7db2be5b774d6b3f0'
+MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -763,8 +763,8 @@ class OwnedStockRetirement(Exception):
 class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
-        need(operation in (None,'publish','accept','take'), 'fixed_owned_operation_required')
-        self.operation=operation;self.pre_intent_resume=None
+        need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
+        self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -815,11 +815,15 @@ class OwnedStockChannel:
             keys+=('preIntentResume',)
             resume=value['preIntentResume'];need(resume is None or isinstance(resume,str) and m.HEX.fullmatch(resume), 'owned_pre_intent_resume_shape')
             self.pre_intent_resume=resume
+        if phase=='bound-go' and self.operation is not None:
+            keys+=('stockPlanSha256',)
+            digest=value.get('stockPlanSha256');need(isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_parent_plan_required')
+            self.stock_plan_sha256=digest
         m.exact(value,keys);need(type(value['schema'])is int and value['schema']==1 and value['phase']==phase and value['case32']==self.case32 and value['reviewSha256']==self.review_digest, 'owned_parent_binding_changed')
         if intent_digest is not None:need(value['intentDigest32']==intent_digest, 'owned_parent_intent_changed')
 
     def before_post(self,journal,custody_digest=None):
-        need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
+        need(self.operation!='inspect', 'inventory_cannot_dispatch');need(self.phase=='ready', 'owned_dispatch_already_spent');self.check();self.phase='spent'
         raw=m.read_bytes(journal.path/((self.operation or 'take')+'.intent.json'),private=True);digest=m.sha(raw)
         if self.operation is None or self.operation=='take':need(journal.take_intent_digest==digest, 'owned_durable_intent_changed')
         self.send({'schema':1,'phase':'pre-post','case32':self.case32,'reviewSha256':self.review_digest,'intentDigest32':digest} | ({'custodyDigest32':custody_digest} if custody_digest is not None else {}))
@@ -841,7 +845,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','public_owned_context','PublicOwnedJournal')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
@@ -853,6 +857,7 @@ def run_owned_mv3_child(argv):
     need(_MV3_PARENT_CHANNEL is None and sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'fixed_owned_child_only')
     path=m.absolute(argv[1]);raw=m.read_bytes(path);need(m.sha(raw)==argv[3], 'fixed_owned_review_changed')
     review=m.decode(raw);need(m.canonical(review)==raw, 'canonical_review_required')
+    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-inventory':return run_owned_public_inventory(path,argv[3],review)
     if review.get('schema')==3 and review.get('kind')=='ordinary-stock-operation':return run_owned_public_child(path,argv[3],review)
     context=mv3_take_context(review,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
     channel=OwnedStockChannel(path,argv[3],context['case']['case32']);_MV3_PARENT_CHANNEL=channel
@@ -869,6 +874,48 @@ def run_owned_mv3_child(argv):
     # faults remain separate and use the fixed cleanup exit status at the parent.
     if caught or cleanup:
         try:channel.send(owned_child_failure_frame(caught,primary,cleanup))
+        except BaseException as error:cleanup.append(error)
+    try:channel.close()
+    except BaseException as error:cleanup.append(error)
+    if caught or cleanup:raise OwnedStockRetirement(caught,primary,cleanup)
+    return result
+
+
+class PublicInventoryScope:
+    """Read-only currentness. No journal, reservation or signing method."""
+    def __init__(self,channel,refs,deadline):self.channel,self.refs,self.deadline=channel,refs,deadline
+    def check(self):
+        self.channel.check();self.deadline.check()
+        for ref in self.refs:
+            need(m.sha(m.read_bytes(m.absolute(ref['path']),private=True))==ref['sha256'], 'owned_inventory_input_changed')
+
+
+def run_owned_public_inventory(path,digest,plan):
+    global _MV3_PARENT_CHANNEL
+    m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until'))
+    need(plan['schema']==3 and plan['kind']=='ordinary-stock-inventory' and plan['peer'] in ('peer-a','peer-b'), 'owned_inventory_plan_required')
+    m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
+    m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
+    review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    m.check_sources(review,Path(__file__))
+    channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
+    caught=False;primary=None;cleanup=[];result=None
+    try:
+        scope=PublicInventoryScope(channel,[{'path':str(path),'sha256':digest}],m.Deadline(plan['valid_until']))
+        owner,request,observer=m._prepare_runtime(review,scope,Path(__file__),inventory=True)
+        scope.check();before=(copy.deepcopy(owner.engine),copy.deepcopy(owner.supervisor))
+        stock_plan=m.decode(m.read_bytes(m.absolute(plan['sources']['stock_plan_path']),private=True))
+        summary=observer.project_summary(request('GET','/json'))
+        networks=observer.project_networks(request('GET','/json/networks'),stock_plan['relays'])
+        wallets={coin:observer.project_wallet(request('GET','/json/wallets/'+coin),coin) for coin in ('LTC','WOW')}
+        owner.check();scope.check();need((owner.engine,owner.supervisor)==before, 'owned_inventory_lifetime_changed')
+        result={'schema':1,'phase':'inventory','case32':digest,'reviewSha256':digest,'peer':plan['peer'],'enginePid':owner.engine['pid'],
+                'observedAt':int(time.time()),'summary':summary,'networks':networks,'wallets':wallets,
+                'financialAuthority':False,'settlementConfirmation':'unknown','custodyVerified':False}
+        need(channel.phase=='ready', 'inventory_phase_changed');channel.send(result);channel.phase='completed'
+    except BaseException as error:caught=True;primary=error
+    if caught:
+        try:channel.send(owned_child_failure_frame(True,primary,[]))
         except BaseException as error:cleanup.append(error)
     try:channel.close()
     except BaseException as error:cleanup.append(error)

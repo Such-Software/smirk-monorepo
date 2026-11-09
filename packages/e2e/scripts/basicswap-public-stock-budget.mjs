@@ -113,3 +113,41 @@ export function verifyPublicStockCustodyProof(raw,runtimeRaw,captured,controller
  need(runtime.schema===1&&runtime.kind==='ordinary-stock-runtime-owner'&&runtime.case_id===controller.case.case_id&&runtime.case_sha256===hash(Buffer.from(publicStockCanonical({case:controller.case,sources:controller.sources})))&&runtime.engine?.pid===controller.case.engine_pid&&runtime.engine?.ppid===runtime.supervisor?.pid&&runtime.stock_plan_sha256===controller.sources.stock_plan_sha256,'public-stock-current-runtime-proof');
  return Object.freeze({case32:controller.case.case_id,financialAuthority:false,reservationsReleased:false});
 }
+
+
+/** Read-only scope is separate from financial admission and needs no wallet facts yet. */
+export function validatePublicStockInventory(selected,plan,now){
+ exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign']);
+ need(selected.schema===1&&selected.kind==='ordinary-stock-inventory-profile','public-stock-inventory-profile');
+ for(const key of ['nodeSha256','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256'])digest(selected[key]);
+ fixedPath(selected.python);fixedPath(selected.campaignDirectory);
+ exact(plan,['schema','kind','sources','peer','engine_pid','valid_until']);
+ need(plan.schema===3&&plan.kind==='ordinary-stock-inventory'&&['peer-a','peer-b'].includes(plan.peer),'public-stock-inventory-plan');
+ need(Number.isSafeInteger(plan.engine_pid)&&plan.engine_pid>1&&plan.engine_pid<2147483648&&Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400,'public-stock-inventory-bounds');
+ exact(plan.sources,['self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256']);
+ need(plan.sources.self_sha256===selected.childSha256,'public-stock-inventory-child');
+ for(const [name,key]of [['observer','observerSha256'],['helper','helperSha256'],['stock_plan','stockPlanSha256']]){fixedPath(plan.sources[name+'_path']);need(plan.sources[name+'_sha256']===selected[key],'public-stock-inventory-source');}
+ return Object.freeze({financialAuthority:false});
+}
+export function verifyPublicStockInventoryResult(value,review,digest32,relays,startedAtMs,nowMs){
+ exact(value,['schema','phase','case32','reviewSha256','peer','enginePid','observedAt','summary','networks','wallets','financialAuthority','settlementConfirmation','custodyVerified']);
+ need(value.schema===1&&value.phase==='inventory'&&value.case32===digest32&&value.reviewSha256===digest32&&value.peer===review.peer&&value.enginePid===review.engine_pid&&value.financialAuthority===false&&value.settlementConfirmation==='unknown'&&value.custodyVerified===false,'public-stock-inventory-result');
+ const uint=x=>Number.isSafeInteger(x)&&x>=0;
+ need(uint(startedAtMs)&&uint(nowMs)&&nowMs>=startedAtMs&&nowMs-startedAtMs<30000&&nowMs<review.valid_until*1000
+  &&uint(value.observedAt)&&value.observedAt>=Math.floor(startedAtMs/1000)&&value.observedAt<=Math.floor(nowMs/1000)&&nowMs-value.observedAt*1000<30000,'public-stock-inventory-observation-time');
+ const counters=['num_swapping','num_network_offers','num_sent_offers','num_sent_active_offers','num_recv_bids','num_sent_bids','num_sent_active_bids','num_recv_active_bids','num_available_bids','num_watched_outputs'];
+ exact(value.summary,['network','network_evidence',...counters]);need(value.summary.network==='mainnet'&&value.summary.network_evidence==='engine_assertion_only'&&counters.every(k=>uint(value.summary[k])),'public-stock-inventory-summary');
+ exact(value.networks,['enabled','active','key_pending_restart','restart_required','relays_receiving','relays']);
+ for(const key of ['enabled','active','key_pending_restart','restart_required'])need(typeof value.networks[key]==='boolean','public-stock-inventory-network-state');
+ need(Array.isArray(relays)&&relays.length>0&&relays.length<=3&&Array.isArray(value.networks.relays)&&value.networks.relays.length===relays.length&&uint(value.networks.relays_receiving),'public-stock-inventory-network-scope');
+ value.networks.relays.forEach((row,index)=>{exact(row,['url','connected','receiving']);need(row.url===relays[index]&&typeof row.connected==='boolean'&&typeof row.receiving==='boolean'&&(!row.receiving||row.connected),'public-stock-inventory-relay');});
+ need(value.networks.relays_receiving===value.networks.relays.filter(r=>r.receiving).length,'public-stock-inventory-receiving-count');
+ exact(value.wallets,['LTC','WOW']);
+ for(const coin of ['LTC','WOW']){const row=value.wallets[coin];exact(row,['coin','balance_native','unconfirmed_native','expected_seed','blocks','wallet_blocks','deposit_address_sha256','evidence']);
+  need(row.coin===coin&&typeof row.expected_seed==='boolean'&&uint(row.blocks)&&(coin==='WOW'?uint(row.wallet_blocks):row.wallet_blocks===null||uint(row.wallet_blocks)),'public-stock-inventory-wallet');
+  for(const key of ['balance_native','unconfirmed_native'])need(typeof row[key]==='string'&&/^-?(0|[1-9][0-9]{0,19})$/.test(row[key])&&BigInt(row[key])>-(1n<<64n)&&BigInt(row[key])<(1n<<64n),'public-stock-inventory-amount');
+  need(row.deposit_address_sha256===null||typeof row.deposit_address_sha256==='string'&&H.test(row.deposit_address_sha256),'public-stock-inventory-address');
+  need(row.evidence==='Peer assertions only; not custody, inclusion, independent chain confirmation or spend authority.','public-stock-inventory-evidence');
+ }
+ return Object.freeze(value);
+}

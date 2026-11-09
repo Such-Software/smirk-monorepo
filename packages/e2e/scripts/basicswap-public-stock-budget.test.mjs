@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -101,4 +101,13 @@ test('exact pre-intent accounting reuse neither releases nor appends charged row
  const changed=structuredClone(snapshot);changed.reservations[0].intent.amount='1';assert.throws(()=>reservePublicStockExposure(b.owner,f.selected,f.controller,null,changed));
  f.controller.case.max_ltc_exposure_atoms='499';assert.throws(()=>reservePublicStockExposure(b.owner,f.selected,f.controller,null,snapshot));
  assert.deepEqual(b.bytes(),before);
+});
+
+
+test('inventory admission is exact source scope without fictitious wallet or funding facts',()=>{
+ const f=fixture();const selected=Object.fromEntries(['schema','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign'].map(k=>[k,f.selected[k]]));selected.kind='ordinary-stock-inventory-profile';
+ const plan={schema:3,kind:'ordinary-stock-inventory',sources:{...f.controller.sources,self_sha256:selected.childSha256},peer:'peer-b',engine_pid:123,valid_until:2000};
+ assert.equal(validatePublicStockInventory(selected,plan,1000).financialAuthority,false);
+ for(const mutate of [x=>x.sources.stock_plan_sha256=h(9),x=>x.peer='foreign',x=>x.engine_pid=0,x=>x.valid_until=999,x=>x.kind='ordinary-stock-operation',x=>x.financialAuthority=true]){const v=structuredClone(plan);mutate(v);assert.throws(()=>validatePublicStockInventory(selected,v,1000));}
+ let called=false;const v=structuredClone(plan);Object.defineProperty(v,'peer',{get(){called=true;return 'peer-b';}});assert.throws(()=>validatePublicStockInventory(selected,v,1000));assert.equal(called,false);
 });

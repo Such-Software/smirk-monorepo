@@ -33,7 +33,7 @@ MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.p
 MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 OBSERVER_SHA = 'cdb1ad6e241fbeaeb42f6eb04821e9cb4c843d32d84dad31977f011e4a7061c0'
 LIFECYCLE_SHA = '04af22fc9803840711cf3703d8853f104a9de36e7a4daf9433214eabe6c9bf5a'
-PUBLIC_MAKER_SHA = '612655b5b070489353b42b0e2b107ddcecf96a716c21faa7db2be5b774d6b3f0'
+PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() not in (MAKER_SHA, PUBLIC_MAKER_SHA):
     raise SystemExit('reviewed maker support source changed')
