@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
 import {readNativeProductAdmission,nativeProductAdmissionRefusalCause} from '../../extension/native-swap-product-plugin.ts';
 import {nativeBundleInventory,validatePortableNativeBundle,localNativeProductEnvelope} from '../../../scripts/native-release-product.mjs';
-const ORIGINAL='19859c65602bddc4009738341be54a44b3cb2109d19661d5543b85d7646f4e68';
+const ORIGINAL='7d18b321ac0768e3258482147185a87f901cb14745ac899fb1e7dc379e8870f6';
 const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const encoded=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
