@@ -59,7 +59,7 @@ export async function createRequester(wire:number[],relay:string){
 }
 export async function requesterConnect(){check(!!requester,'requester_missing');phase='requester-connect';return Array.from((await approved(requester!.prepareConnectOnce())).wire);}
 export async function makerAck(wire:number[]){check(!!maker,'maker_missing');phase='maker-ack';maker!.inspectConnect(new Uint8Array(wire));return Array.from((await approved(maker!.answerConnectOnce(new Uint8Array(wire)))).wire);}
-export async function requesterAck(wire:number[]){check(!!requester,'requester_missing');phase='requester-ack';requester!.inspectAck(new Uint8Array(wire));await approved(requester!.acceptAckOnce(new Uint8Array(wire)));return {metadata:requester!.observe(),transport:requester!.transportBinding()};}
+export async function requesterAck(wire:number[]){check(!!requester,'requester_missing');phase='requester-ack-inspect';requester!.inspectAck(new Uint8Array(wire));phase='requester-ack-accept';await approved(requester!.acceptAckOnce(new Uint8Array(wire)));phase='requester-ack-view';return {metadata:requester!.observe(),transport:requester!.transportBinding()};}
 export async function requesterIntent(){check(!!requester,'requester_missing');phase='requester-intent';const frame=await approved(requester!.prepareIntentOnce());check(frame.tag==='reverse-intent','reverse_intent_kind');return Array.from(frame.wire);}
 export async function makerAccept(wire:number[]){
  check(!!maker&&!follower,'maker_state');phase='maker-configure';await approved(maker!.configureRecovery('1000000000'));

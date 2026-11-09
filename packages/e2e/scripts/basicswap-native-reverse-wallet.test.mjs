@@ -43,3 +43,10 @@ test('runner uses the exact unique source-owned public discovery point',async()=
  assert.throws(()=>publicDiscoveryRecipient(source.replace('NATIVE_SWAP_DISCOVERY_RECIPIENT =', 'OTHER_DISCOVERY_RECIPIENT =')));
  assert.throws(()=>publicDiscoveryRecipient(source.replace('NATIVE_SWAP_DISCOVERY_RECIPIENT =', 'NATIVE_SWAP_DISCOVERY_RECIPIENT = invalid +')));
 });
+
+test('requester ACK diagnostic phases distinguish native inspection, acceptance and readback',async()=>{
+ const source=await read('packages/e2e/fixtures/native-reverse-wallet.ts'),ast=ts.createSourceFile('reverse-fixture.ts',source,ts.ScriptTarget.Latest,true);
+ const owner=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='requesterAck');assert.ok(owner);
+ const text=owner.getText(ast),steps=['requester-ack-inspect','inspectAck(','requester-ack-accept','acceptAckOnce(','requester-ack-view','observe()','transportBinding()'];
+ let previous=-1;for(const step of steps){const next=text.indexOf(step);assert.ok(next>previous,'ACK failure phase order changed');previous=next;}
+});
