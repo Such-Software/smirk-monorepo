@@ -1,5 +1,6 @@
 /** Drive the real two-role Session panels. No direct product owner methods are exposed. */
 import assert from 'node:assert/strict';
+import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts} from './ordinary-stock-facts-oracle.mjs';
 const controls=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
 const resumeControls=Object.freeze(['reverse-maker-resume','reverse-requester-resume','reverse-leader-resume','native-taker-resume','native-settlement-resume']);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -62,6 +63,8 @@ export function createOrdinaryReverseSessionDriver({raw,relay}){
    checkpoint='requester-file-verify';await settle(page,value=>value.backupFile.phase==='pending-verification');await click(page,'native-settlement-backup-verify',value=>value.backupFile.phase==='verified');},
   async coldRecovery(page){checkpoint='cold-recovery';await click(page,'native-recovery-refresh',value=>value.recoveries.state==='ready'&&value.recoveries.summaries.length===1);
    const open=page.getByRole('button',{name:'Open recovery record',exact:true});assert.ok(await open.isEnabled());await open.click();const current=await settle(page,value=>!value.busy&&value.settlement.state==='ready');assert.equal(current.reverseRequester,null);assert.equal(current.reverseLeader,null);assert.ok(!current.settlementActions.includes('fund-lock'),'Cold historical view exposed initial funding');const fund=page.getByTestId('native-settlement-fund');assert.ok(await fund.isVisible());assert.equal(await fund.isEnabled(),false,'Cold funding control was enabled');return {opened:true,historicalFundingUnavailable:true};},
+  async stockFacts(page,role){checkpoint='ordinary-stock-facts';await resume(page);const before=await raw(page,'ledgerFacts'),value=await readRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
+   assert.ok(JSON.stringify(after)===JSON.stringify(before),'Read-only facts changed ledger state');assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from the signed loopback relay');checkOrdinaryStockFacts(value,role);return value;},
   async facts(page){return raw(page,'ledgerFacts');},async close(page){return raw(page,'closeRole');}
  });
 }
