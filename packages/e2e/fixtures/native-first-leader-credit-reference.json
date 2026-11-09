@@ -3,11 +3,74 @@
   "purpose": "fundless-wownero-type8-reference-recipient-credit",
   "signatureValid": false,
   "financialAuthority": false,
+  "stockReference": {
+    "blocks": [
+      {
+        "hash": "6686ea6c49107ed513b15fde7c5f89fbbed68430e8f2d9eccee40270fed33d61",
+        "height": 100,
+        "transactions": [
+          "e0f5eedd5e6fc4df687aec0ff9373c44f88726e534ce1572714935b9dd9b2948",
+          "abababababababababababababababababababababababababababababababab"
+        ]
+      },
+      {
+        "hash": "798227451b372035f960ed5abd879a3fe9c853ded3e98794dc9fcff592ff25df",
+        "height": 109,
+        "transactions": [
+          "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        ]
+      }
+    ],
+    "feeAtoms": "501",
+    "financialAuthority": false,
+    "outputs": [
+      {
+        "amountAtoms": "10999999499",
+        "index": 1,
+        "publicKey32": "9dca9c06dd993da5bd9b83bb90187e0980511ea4d0cce411469c1d1e4702b256"
+      }
+    ],
+    "transaction32": "e0f5eedd5e6fc4df687aec0ff9373c44f88726e534ce1572714935b9dd9b2948"
+  },
+  "stockOwnedZeroReference": {
+    "blocks": [
+      {
+        "hash": "e0485ce755c6b95dee63d739533507fbe09bccce6f3d7ee2f3874d0f31f2dc6a",
+        "height": 100,
+        "transactions": [
+          "d68260cbe2566b14f13cd3668d568262ac90ea0bed7711317112d2f37cd5ed4a",
+          "abababababababababababababababababababababababababababababababab"
+        ]
+      },
+      {
+        "hash": "798227451b372035f960ed5abd879a3fe9c853ded3e98794dc9fcff592ff25df",
+        "height": 109,
+        "transactions": [
+          "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        ]
+      }
+    ],
+    "feeAtoms": "501",
+    "financialAuthority": false,
+    "outputs": [
+      {
+        "amountAtoms": "0",
+        "index": 0,
+        "publicKey32": "59f16938b2e2291ab9ee7b29609e4aee5e6abdd39eaaefda78f6b9a9467ab4ba"
+      },
+      {
+        "amountAtoms": "10999999499",
+        "index": 1,
+        "publicKey32": "9dca9c06dd993da5bd9b83bb90187e0980511ea4d0cce411469c1d1e4702b256"
+      }
+    ],
+    "transaction32": "d68260cbe2566b14f13cd3668d568262ac90ea0bed7711317112d2f37cd5ed4a"
+  },
   "sources": {
-    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "3f6f6d89b982b7707cb8cdbfd73509ad30c8d47eafaa3d06faa4674967d754bb",
+    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "d945eedd6b874329debe006eb4e6784c59167dff29c68ca7a551209dc8f2f97b",
     "scripts/fixtures/first-native-credit-cross-check.rs": "194f0daf3b767dfb4d95c7d8fdf996b704390892fe2a6f65a0c587547c23556f",
-    "scripts/generate-native-credit-fixture.mjs": "ed565f4f97caf0cba8fcc18d251faceddec584b6f1a5b7dd70e16779a7d08e5d",
-    "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "37d202128af17f67de1c1ebd29b3a9d666896fb66bba26b0f8bff3dae5a955f0",
+    "scripts/generate-native-credit-fixture.mjs": "56e112355cc236663f85ea0ef185306c9ca085bbdbb8084a8802f043a3a8e45a",
+    "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "5f851e0727932a51b4c5d98718ea4f5a16f1bb50e27cd5aecdc3ef4d10988633",
     "crates/monero-oxide/monero-oxide/src/block.rs": "65b27923cebfbef5699164de1facc2ecc9e1f405118a91aff6b430733737322d",
     "crates/monero-oxide/monero-oxide/src/merkle.rs": "040a6ec8d12d85c86b8d932a449cce7916e243e14af2197c5cf47389510bbd40",
     "crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json": "1370647149c62323c503a063becfd998e87b419d6e4b1a35d5735b1939514728",

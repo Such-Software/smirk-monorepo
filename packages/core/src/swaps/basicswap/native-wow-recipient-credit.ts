@@ -65,8 +65,9 @@ export interface NativeWowSweepIdentity {
  readonly transaction32:string;readonly wireDigest32:string;readonly destination:string;readonly principalAtoms:string;readonly maxFeeAtoms:string;
 }
 /** The caller supplies an actual native dispatch identity, never a backend-selected transaction. */
-export function verifyNativeWowCredit(identity:NativeWowSweepIdentity,evidence:WowChainEvidence,keys:Readonly<{privateViewKey:Uint8Array;publicViewKey:Uint8Array;publicSpendKey:Uint8Array}>,minimumConfirmations=NATIVE_WOW_RECIPIENT_CONFIRMATIONS){
+function verifyRecipientCredit(identity:NativeWowSweepIdentity,evidence:WowChainEvidence,keys:Readonly<{privateViewKey:Uint8Array;publicViewKey:Uint8Array;publicSpendKey:Uint8Array}>,minimumConfirmations:number,mode:'native'|'stock'){
  need(identity.schema===1&&/^[0-9a-f]{64}$/.test(identity.transaction32)&&/^[0-9a-f]{64}$/.test(identity.wireDigest32),'credit-native-identity');
+ if(mode==='stock')need(/^(?!0{64}$)[0-9a-f]{64}$/.test(identity.session32)&&/^(?!0{64}$)[0-9a-f]{64}$/.test(identity.transaction32)&&/^(?!0{64}$)[0-9a-f]{64}$/.test(identity.wireDigest32)&&/^(0|[1-9][0-9]{0,19})$/.test(identity.principalAtoms)&&/^(0|[1-9][0-9]{0,19})$/.test(identity.maxFeeAtoms),'credit-stock-identity');
  need(Number.isSafeInteger(minimumConfirmations)&&minimumConfirmations>=NATIVE_WOW_RECIPIENT_CONFIRMATIONS&&minimumConfirmations<=60,'credit-confirmation-policy');
  need(keys.privateViewKey.length===32&&keys.publicViewKey.length===32&&keys.publicSpendKey.length===32,'credit-wallet');
  const privateView=keys.privateViewKey.slice();
@@ -74,6 +75,7 @@ export function verifyNativeWowCredit(identity:NativeWowSweepIdentity,evidence:W
   const view=le(privateView);need(view>0n&&view<L&&equalBytes(G.multiply(view).toRawBytes(),keys.publicViewKey)&&wowAddress(keys.publicSpendKey,keys.publicViewKey)===identity.destination,'credit-recipient');
   need(evidence?.schema_version===1&&evidence.transaction===identity.transaction32&&typeof evidence.transaction_blob==='string'&&evidence.transaction_blob.length<=2_000_000&&/^(?:[0-9a-f]{2})+$/.test(evidence.transaction_blob),'credit-source');
   const raw=hexToBytes(evidence.transaction_blob);need(bytesToHex(sha256(raw))===identity.wireDigest32,'credit-native-wire');const tx=parse(raw);need(tx.transaction32===identity.transaction32,'credit-transaction-hash');
+  if(mode==='stock')need(!equalBytes(tx.outputs[0]!.key,tx.outputs[1]!.key)&&!equalBytes(tx.commitments[0]!,tx.commitments[1]!), 'credit-duplicate-output');
   need(Number.isSafeInteger(evidence.inclusion_height)&&evidence.inclusion_height>0&&Number.isSafeInteger(evidence.tip_height)&&evidence.tip_height>=evidence.inclusion_height&&/^[0-9a-f]{64}$/.test(evidence.tip_hash),'credit-inclusion-unknown');
   const confirmations=evidence.tip_height-evidence.inclusion_height+1;
   try {
@@ -85,7 +87,7 @@ export function verifyNativeWowCredit(identity:NativeWowSweepIdentity,evidence:W
    need(tip.hash===evidence.tip_hash&&inclusion.transactions.filter(hash=>hash===identity.transaction32).length===1,'credit-inclusion-source');
   } catch { return refuse('credit-inclusion-source'); }
   const principal=BigInt(identity.principalAtoms),maximum=BigInt(identity.maxFeeAtoms);need(principal>0n&&principal<=U64&&maximum>0n&&maximum<=U64&&tx.fee>0n&&tx.fee<=maximum&&tx.fee<principal,'credit-fee');
-  const spend=point(keys.publicSpendKey),owned=[];let total=0n;
+  const spend=point(keys.publicSpendKey),owned=[];let total=0n,unownedOutputCount=0;
   for(let i=0;i<tx.outputs.length;i++){
    const output=tx.outputs[i]!;let amount:bigint|undefined;
    for(const key of [tx.txKey,...(tx.additional[i]?[tx.additional[i]!]:[])]){
@@ -99,14 +101,27 @@ export function verifyNativeWowCredit(identity:NativeWowSweepIdentity,evidence:W
     }finally{derivation.fill(0);}
     if(amount!==undefined)break;
    }
-   need(amount!==undefined&&amount>0n,'credit-output-ownership');total+=amount!;need(total<=U64,'credit-amount-overflow');owned.push(Object.freeze({index:i,publicKey32:bytesToHex(output.key),amountAtoms:String(amount)}));
+   if(amount===undefined){need(mode==='stock','credit-output-ownership');unownedOutputCount++;continue;}
+   need(mode==='stock'||amount>0n,'credit-output-ownership');total+=amount;need(total<=U64,'credit-amount-overflow');owned.push(Object.freeze({index:i,publicKey32:bytesToHex(output.key),amountAtoms:String(amount)}));
   }
-  need(total+tx.fee===principal,'credit-net-amount');
+  need(owned.length>0&&total>0n&&total+tx.fee===principal,'credit-net-amount');
   // Verify immutable wire and recipient math before waiting for chain maturity.
   need(confirmations>=minimumConfirmations,'credit-confirmation-floor');
-  return Object.freeze({schema:1 as const,session32:identity.session32,transaction32:identity.transaction32,wireDigest32:identity.wireDigest32,recipientAddressSha256:bytesToHex(sha256(text.encode(identity.destination))),receivedAtoms:String(total),feeAtoms:String(tx.fee),principalAtoms:String(principal),outputs:Object.freeze(owned),inclusionHeight:evidence.inclusion_height,tipHeight:evidence.tip_height,tipHash32:evidence.tip_hash,confirmations,recipientOwnershipVerified:true as const,amountCommitmentsVerified:true as const,canonicalTransactionHashVerified:true as const,nativeSignedWireMatched:true as const,chainTrust:'selected-backend-daemon' as const,chainworkVerified:false as const,financialAuthority:false as const});
+  return Object.freeze({schema:1 as const,session32:identity.session32,transaction32:identity.transaction32,wireDigest32:identity.wireDigest32,recipientAddressSha256:bytesToHex(sha256(text.encode(identity.destination))),receivedAtoms:String(total),feeAtoms:String(tx.fee),principalAtoms:String(principal),outputs:Object.freeze(owned),inclusionHeight:evidence.inclusion_height,tipHeight:evidence.tip_height,tipHash32:evidence.tip_hash,confirmations,recipientOwnershipVerified:true as const,amountCommitmentsVerified:true as const,canonicalTransactionHashVerified:true as const,nativeSignedWireMatched:true as const,unownedOutputCount,chainTrust:'selected-backend-daemon' as const,chainworkVerified:false as const,financialAuthority:false as const});
  }catch(error){if(nativeWowCreditFailure(error))throw error;return refuse('credit-input');}
  finally{privateView.fill(0);}
+}
+
+
+/** Original native sweep policy remains strict: both outputs are recipient-owned. */
+export function verifyNativeWowCredit(identity:NativeWowSweepIdentity,evidence:WowChainEvidence,keys:Readonly<{privateViewKey:Uint8Array;publicViewKey:Uint8Array;publicSpendKey:Uint8Array}>,minimumConfirmations=NATIVE_WOW_RECIPIENT_CONFIRMATIONS){
+ const {unownedOutputCount:_unownedOutputCount,...native}=verifyRecipientCredit(identity,evidence,keys,minimumConfirmations,'native');
+ return Object.freeze(native);
+}
+/** Stock sweep comparison verifies owned outputs only; foreign output amounts are unknown. */
+export function verifyStockWowRecipientCredit(identity:NativeWowSweepIdentity,evidence:WowChainEvidence,keys:Readonly<{privateViewKey:Uint8Array;publicViewKey:Uint8Array;publicSpendKey:Uint8Array}>,minimumConfirmations=NATIVE_WOW_RECIPIENT_CONFIRMATIONS){
+ const {nativeSignedWireMatched:_nativeSignedWireMatched,amountCommitmentsVerified:ownedAmountCommitmentsVerified,...stock}=verifyRecipientCredit(identity,evidence,keys,minimumConfirmations,'stock');
+ return Object.freeze({...stock,ownedAmountCommitmentsVerified,nonOwnedOutputAmountsVerified:false as const,wireDigestMatched:true as const,stockOwnerVerified:false as const,settlementVerified:false as const});
 }
 
 export type HistoricalWowSweepIdentity=Awaited<ReturnType<typeof import('./protocol-bridge-host').observeHistoricalLeaderSweep>>;
