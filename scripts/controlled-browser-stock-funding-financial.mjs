@@ -314,6 +314,8 @@ export async function runFinancialFundingOwner(args){
    &&typeof remoteResult.cause==='string'&&(remoteResult.ok?remoteResult.cause==='none':remoteResult.cause!=='none'),'funding_remote_result_binding');
   reports=remoteResult.reports;assertFundingReports(reports,operationIds,remoteResult.ok);
   sshRetirement=await remote.retire();
+  fundingNeed(sshRetirement.protocolClean===true,typeof sshRetirement.protocolCause==='string'&&/^funding_ssh_[a-z_]+$/.test(sshRetirement.protocolCause)
+   ?sshRetirement.protocolCause:'funding_ssh_protocol_unknown');
   fundingNeed(sshRetirement.groupKnown===true&&sshRetirement.groupAbsent===true&&sshRetirement.directChildTerminal===true&&sshRetirement.terminal===true
    &&Array.isArray(sshRetirement.signals)&&sshRetirement.signals.length===0&&sshRetirement.exitSignal===null
    &&sshRetirement.exitCode===(remoteResult.ok?0:1)&&knownRemoteRetirement(remoteResult,remoteRead.value.chromiumSha256),'funding_remote_retirement_unknown');
@@ -327,7 +329,7 @@ export async function runFinancialFundingOwner(args){
   if(remote&&!sshRetirement){try{sshRetirement=await remote.retire();}catch(error){cleanupFailure('ssh-retirement',error);}}
   let emptyNoBrowser=false;
   try{emptyNoBrowser=knownNoBrowserRetirement(remoteResult,outbox?.inspect(),policyHash);}catch(error){cleanupFailure('outbox-inspection',error);}
-  const proven=memoryKnown&&(knownRemoteRetirement(remoteResult,remoteRead.value.chromiumSha256)||emptyNoBrowser)&&sshRetirement?.groupKnown===true
+  const proven=memoryKnown&&(knownRemoteRetirement(remoteResult,remoteRead.value.chromiumSha256)||emptyNoBrowser)&&sshRetirement?.protocolClean===true&&sshRetirement.groupKnown===true
    &&sshRetirement.groupAbsent===true&&sshRetirement.directChildTerminal===true&&sshRetirement.terminal===true
    &&Array.isArray(sshRetirement.signals)&&sshRetirement.signals.length===0&&sshRetirement.exitSignal===null
    &&sshRetirement.exitCode===(remoteResult.ok?0:1);

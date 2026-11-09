@@ -44,7 +44,8 @@ async function publicRemote(context, kind) {
   signals:[],processGroup:4321,executableSha256:chromium};
  if(kind === 'malformed-retirement') retirement.groupAbsent = false;
  if(kind === 'forced-retirement') { retirement.normalExit = false; retirement.signals = ['SIGTERM']; }
- const noBrowser = kind === 'no-browser';
+ const noBrowser = kind === 'no-browser' || kind === 'no-browser-tail';
+ const lateTail = kind === 'late-tail' || kind === 'no-browser-tail';
  const result = {schema:1,kind:'controlled-stock-funding-remote-result',mode:'funding',purpose:'original-alice-browser-stock-funding',
   sourceCommit,reviewSha256:remoteHash,ok:!noBrowser,cause:noBrowser?'private_frame_refused':'none',
   reports:noBrowser?[]:[{operationId:context.operation.review.operationId,status:'submitted_unconfirmed',txid:'e'.repeat(64)}],
@@ -61,9 +62,9 @@ async function publicRemote(context, kind) {
  const final=${JSON.stringify(result)}, prepared=${JSON.stringify(statement)}, admission=${JSON.stringify(context.admission)};
  let id=0;const input=createInterface({input:process.stdin});
  function request(operation,payload,outcome){send({schema:1,kind:'funding-bridge-request',id:++id,request:canon({schema:1,operation,payload,...(outcome?{outcome}:{})})});}
- function finish(){process.stdout.write(canon(final)+'\\n',()=>process.exit(final.ok?0:1));}
+ function finish(){process.stdout.write(canon(final)+'\\n',()=>{${lateTail ? "setTimeout(()=>process.stdout.write('extra\\n',()=>process.exit(final.ok?0:1)),100);" : "process.exit(final.ok?0:1);"}});}
  process.on('SIGUSR1',()=>{${noBrowser ? 'finish();' : "request('admit',admission);"}});
- process.stdin.on('end',()=>process.exit(1));
+ process.stdin.on('end',()=>{${lateTail ? '' : 'process.exit(1);'}});
  input.on('line',raw=>{const value=JSON.parse(raw);if(value.id!==id||value.reply.ok!==true)process.exit(9);
  if(id===1){prepared.admissionId=value.reply.value.admissionId;request('prepare',prepared);}
  else if(id===2)request('outcome',prepared,'submitted');else finish();});send(${JSON.stringify(ready)});`;
@@ -72,7 +73,7 @@ async function publicRemote(context, kind) {
  globalThis[token] = value => { child = value;
   const write = value.stdin.write.bind(value.stdin);
   value.stdin.write = (bytes, callback) => write(bytes, error => {
-   if(JSON.parse(bytes).id === 3) { writeDelayed = true; setTimeout(() => callback(error), 250); }
+   if(JSON.parse(bytes).id === 3 && !lateTail) { writeDelayed = true; setTimeout(() => callback(error), 250); }
    else callback(error);
   });
  };
@@ -180,4 +181,13 @@ test('actual session preserves primary RAM cleanup refusal over a secondary rece
  const f=await exercise(t,'memory-cleanup');assert.equal(f.outcome.ok,false);assert.equal(f.outcome.cause,'funding_memory_cleanup_refused');
  assert.equal(fs.existsSync(join(f.review.budgetDirectory,'writer.lock')),true);assert.equal(fs.existsSync(join(f.review.outboxDirectory,'writer.lock')),true);
  assert.equal(fs.existsSync(join(f.review.out,'retirement.json')),false);assert.equal(f.output.some(row=>row.kind==='controlled-stock-funding-owner-progress'),false);
+});
+
+for(const kind of ['late-tail','no-browser-tail'])test('actual session retains durable owners on post-result protocol refusal '+kind,async t=>{
+ const f=await exercise(t,kind);assert.equal(f.outcome.ok,false);assert.equal(f.outcome.cause,'funding_ssh_trailing_output');
+ const retirement=JSON.parse(fs.readFileSync(join(f.review.out,'retirement.json')));
+ assert.equal(retirement.ssh.protocolClean,false);assert.equal(retirement.ssh.protocolCause,'funding_ssh_trailing_output');
+ assert.equal(retirement.ssh.directChildTerminal,true);assert.equal(retirement.ssh.groupAbsent,true);assert.deepEqual(retirement.ssh.signals,[]);
+ assert.equal(retirement.durableOwnersClosed,false);
+ assert.equal(fs.existsSync(join(f.review.budgetDirectory,'writer.lock')),true);assert.equal(fs.existsSync(join(f.review.outboxDirectory,'writer.lock')),true);
 });

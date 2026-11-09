@@ -20,16 +20,18 @@ const request = id => ({ schema: 1, kind: 'funding-bridge-request', id, request:
 const line = value => JSON.stringify(canonical(value) + '\n');
 const prelude = `const {createInterface}=require('node:readline'); const keep=setInterval(()=>{},1000); const lines=createInterface({input:process.stdin});process.stdin.on('end',()=>{clearInterval(keep);});`;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function fixture(body, delayedWrite = false, delayedDrain = false) {
+async function fixture(body, delayedWrite = false, delayedDrain = false, delayedGroupGone = false, deniedProbe = false) {
+ const delayedDataMarker=delayedGroupGone==='late-tail'?'extra':'controlled-stock-funding-remote-result';
  const token = 'fundingSshFixture' + randomUUID().replaceAll('-', ''); let call;
- globalThis[token] = (command, args, options, child) => { call = { command, args, options, child }; };
+ globalThis[token] = (command, args, options, child) => { call = { command, args, options, child }; return call; };
  // Test-only launch substitution. All transport/parser/lifetime/retirement bodies and the
  // actual owned-group observer remain the production source, with a real disposable child.
- let code = source.replace("import { spawn } from 'node:child_process';", `import {spawn as actualSpawn} from 'node:child_process';\nconst spawn=(command,args,options)=>{const child=actualSpawn(process.execPath,['-e',${JSON.stringify(prelude + body)}],options);globalThis[${JSON.stringify(token)}](command,args,options,child);${delayedWrite ? "const write=child.stdin.write.bind(child.stdin);child.stdin.write=(raw,callback)=>write(raw,error=>setTimeout(()=>callback(error),250));" : ""}${delayedDrain ? "const emit=child.stdout.emit.bind(child.stdout);child.stdout.emit=(event,...args)=>{if(event===\"data\"||event===\"end\"){setTimeout(()=>emit(event,...args),400);return true;}return emit(event,...args);};const childEmit=child.emit.bind(child);child.emit=(event,...args)=>{if(event===\"close\"){setTimeout(()=>childEmit(event,...args),420);return true;}return childEmit(event,...args);};" : ""}return child;};`);
+ let code = source.replace("import { spawn } from 'node:child_process';", `import {spawn as actualSpawn} from 'node:child_process';\nconst spawn=(command,args,options)=>{const child=actualSpawn(process.execPath,['-e',${JSON.stringify(prelude + body)}],options);const observed=globalThis[${JSON.stringify(token)}](command,args,options,child);${delayedWrite ? "const write=child.stdin.write.bind(child.stdin);child.stdin.write=(raw,callback)=>write(raw,error=>setTimeout(()=>callback(error),250));" : ""}${delayedDrain ? "const emit=child.stdout.emit.bind(child.stdout);child.stdout.emit=(event,...args)=>{if(event===\"data\"||event===\"end\"){setTimeout(()=>emit(event,...args),400);return true;}return emit(event,...args);};const childEmit=child.emit.bind(child);child.emit=(event,...args)=>{if(event===\"close\"){setTimeout(()=>childEmit(event,...args),420);return true;}return childEmit(event,...args);};" : ""}${delayedGroupGone ? "const streamEmit=child.stdout.emit.bind(child.stdout);child.stdout.emit=(event,...args)=>{if(event==='end'||event==='data'&&args[0].toString().includes("+JSON.stringify(delayedDataMarker)+")){setTimeout(()=>streamEmit(event,...args),500);return true;}return streamEmit(event,...args);};const emit=child.emit.bind(child);child.emit=(event,...args)=>{if(event==='exit'||event==='close'){if(event==='exit')observed.actualExitObserved=true;setTimeout(()=>{if(event==='exit')observed.exitDelivered=true;emit(event,...args);},900);return true;}return emit(event,...args);};" : ""}return child;};`);
  code = code.replace(/from '(\.\.\/[^']+)'/g, (_, path) => 'from ' + JSON.stringify(pathToFileURL(resolve(dirname(fileURLToPath(file)), path)).href));
+ if(deniedProbe)code=code.replace('process.kill(-child.pid, 0); return true;',`if(globalThis[${JSON.stringify(token)}].denyProbe){globalThis[${JSON.stringify(token)}].denyProbe=false;throw Object.assign(Error('synthetic permission refusal'),{code:'EPERM'});}process.kill(-child.pid, 0); return true;`);
  code += '\nexport {launch,canonical};';
  const module = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
- return { module, get call() { return call; }, close() { delete globalThis[token]; } };
+ return { module, denyProbe(){globalThis[token].denyProbe=true;}, get call() { return call; }, close() { delete globalThis[token]; } };
 }
 const input = extra => ({ review, sourceCommit, remoteReview, ...extra });
 async function waitAbort(signal) {
@@ -168,4 +170,56 @@ test('an exited child with a stdout-inheriting descendant has a global drain bou
   await assert.rejects(owner.next(Date.now() + 80 * 60 * 1000), /final_drain_timeout/);
   const retired = await owner.retire(); assert.ok(performance.now() - began < 8000); assert.equal(retired.terminal, true); assert.equal(retired.normalExit, false); assert.ok(retired.signals.includes('SIGTERM')); absent(f.call.child.pid);
  } finally { if (owner) await owner.retire(); f.close(); }
+});
+
+
+for (const mode of ['result','missing','trailing']) test('OS group absence before delayed exit callbacks drains '+mode+' without granting private currentness', async () => {
+ const output=mode==='missing'?'':canonical(result)+(mode==='trailing'?'\nextra':'\n');
+ const f=await fixture(`process.stdout.write(${line(ready)});setTimeout(()=>process.stdout.write(${line(request(1))}),50);lines.on('line',()=>{process.stdout.write(${JSON.stringify(output)},()=>process.exit(0));});`,false,false,true);let owner;
+ try {
+  owner=await f.module.startFundingRemote(input());await owner.next(Date.now()+3000);
+  const write=owner.reply(1,{ok:true,value:null});void write.catch(()=>{});
+  await waitAbort(owner.signal);assert.equal(f.call.actualExitObserved,true);assert.notEqual(f.call.exitDelivered,true);absent(f.call.child.pid);assert.throws(owner.assertCurrent);
+  if(mode==='result'){await write;assert.deepEqual(await owner.next(Date.now()+3000),result);}
+  else {await assert.rejects(async()=>{await write;await owner.next(Date.now()+3000);},/funding_ssh_/);}
+  const retired=await owner.retire();assert.equal(retired.protocolClean,mode==='result');if(mode==='result')assert.equal(retired.protocolCause,null);else assert.match(retired.protocolCause,/^funding_ssh_[a-z_]+$/);assert.equal(f.call.exitDelivered,true);assert.equal(retired.directChildTerminal,true);assert.equal(retired.groupKnown,true);assert.equal(retired.groupAbsent,true);assert.equal(retired.exitCode,0);assert.equal(retired.exitSignal,null);assert.deepEqual(retired.signals,[]);absent(f.call.child.pid);
+ }finally{if(owner)await owner.retire();f.close();}
+});
+
+
+test('trailing stdout after consumed RESULT remains an explicit protocol refusal in retirement',async()=>{
+ const f=await fixture(`process.stdout.write(${line(ready)});setTimeout(()=>{process.stdout.write(${line(result)});setTimeout(()=>process.stdout.write('extra',()=>process.exit(0)),100);},50);`,false,false,'late-tail');let owner;
+ try{
+  owner=await f.module.startFundingRemote(input());assert.deepEqual(await owner.next(Date.now()+3000),result);
+  const retired=await owner.retire();assert.equal(retired.directChildTerminal,true);assert.equal(retired.groupAbsent,true);assert.equal(retired.exitCode,0);assert.deepEqual(retired.signals,[]);
+  assert.equal(retired.protocolClean,false);assert.equal(retired.protocolCause,'funding_ssh_trailing_output');absent(f.call.child.pid);
+ }finally{if(owner)await owner.retire();f.close();}
+});
+
+test('a bound final RESULT revokes private work before actual exit and cannot admit another request',async()=>{
+ const f=await fixture(`process.stdout.write(${line(ready)});setTimeout(()=>{process.stdout.write(${line(result)});setTimeout(()=>process.stdout.write(${line(request(1))}),100);},50);`);let owner;
+ try{
+  owner=await f.module.startFundingRemote(input());assert.deepEqual(await owner.next(Date.now()+3000),result);
+  assert.equal(owner.signal.aborted,true);assert.equal(f.call.child.exitCode,null);process.kill(-f.call.child.pid,0);assert.throws(owner.assertCurrent);
+  await assert.rejects(owner.reply(1,{ok:true,value:null}));
+  await assert.rejects(owner.next(Date.now()+3000),/funding_ssh_/);
+  const retired=await owner.retire();assert.equal(retired.protocolClean,false);assert.equal(retired.protocolCause,'funding_ssh_trailing_output');absent(f.call.child.pid);
+ }finally{if(owner)await owner.retire();f.close();}
+});
+test('a final RESULT cannot leave a live child or inherited stream beyond the fixed drain',async()=>{
+ const f=await fixture(`setInterval(()=>{},1000);process.stdout.write(${line(ready)});setTimeout(()=>process.stdout.write(${line(result)}),50);`);let owner;
+ try{
+  owner=await f.module.startFundingRemote(input());assert.deepEqual(await owner.next(Date.now()+3000),result);const began=performance.now();
+  assert.equal(owner.signal.aborted,true);assert.throws(owner.assertCurrent);
+  await assert.rejects(owner.next(Date.now()+80*60*1000),/final_drain_timeout/);
+  const retired=await owner.retire();assert.ok(performance.now()-began<8000);assert.equal(retired.protocolClean,false);assert.equal(retired.normalExit,false);assert.ok(retired.signals.includes('SIGTERM'));absent(f.call.child.pid);
+ }finally{if(owner)await owner.retire();f.close();}
+});
+
+test('a modeled permission refusal before final RESULT permanently poisons actual group ownership',async()=>{
+ const f=await fixture(`process.stdout.write(${line(ready)});setTimeout(()=>process.exit(0),400);`,false,false,false,true);let owner;
+ try{
+  owner=await f.module.startFundingRemote(input());f.denyProbe();await waitAbort(owner.signal);assert.throws(owner.assertCurrent);
+  const retired=await owner.retire();assert.equal(retired.directChildTerminal,true);assert.equal(retired.groupKnown,false);assert.equal(retired.terminal,false);assert.equal(retired.protocolClean,false);absent(f.call.child.pid);
+ }finally{if(owner)await owner.retire();f.close();}
 });
