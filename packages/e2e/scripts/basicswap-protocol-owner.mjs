@@ -11,7 +11,6 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
-import { nativeMakerPrivateBindings } from './basicswap-native-maker-session.mjs';
 import ts from 'typescript';
 import { chromium, firefox } from '@playwright/test';
 import { admit as storageAdmission, bounded, withProfile } from './basicswap-protocol-storage.mjs';
@@ -304,6 +303,7 @@ export function admitOwnerExports(names,options) {
   else if([...names].some(name=>name.includes('owned_leader_')||name.includes('prepareLeaderOnce')||name.includes('observeLeaderPreparation')))throw new Error('Existing artifact exposes leader preparation.');
 }
 export async function bundle(pkg, walletPkg, admitted, options={}) {
+  const { nativeMakerPrivateBindings } = await import('./basicswap-native-maker-session.mjs');
   const host=join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts');
   const controller=join(root,'packages/extension/src/popup/protocol-owner.tsx');
   const driver=join(root,'packages/e2e/fixtures/basicswap-protocol-owner.ts');
