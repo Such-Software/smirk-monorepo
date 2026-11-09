@@ -1,2 +1,2 @@
 /** Compatibility boundary for the shared pure checkpoint implementation. */
-export * from '../../../core/src/payments/send-broadcast-checkpoint';
+export * from '@smirk/core/internal/send-broadcast-checkpoint';

@@ -27,7 +27,9 @@ test('existing App output refuses before Vite, artifact compilation or profile s
 test('compiled wallet authority must be complete and a checkpoint WeakSet cannot be duplicated',()=>{
  const r='/owned/source',dist=r+'/packages/core/dist/',aux=r+'/packages/core/src/payments/send-broadcast-checkpoint.ts';
  const modules=new Set(['keystore.js','api/client.js','chain/registry.js','swaps/basicswap/protocol-bridge-host.js'].map(name=>dist+name));
- assert.equal(admitCoreIdentity(modules,r).auxiliary,null);modules.add(aux);assert.equal(admitCoreIdentity(modules,r).auxiliary,aux);
+ assert.equal(admitCoreIdentity(modules,r).auxiliary,null);
+ const compiled=new Set(modules);compiled.add(dist+'payments/send-broadcast-checkpoint.js');assert.equal(admitCoreIdentity(compiled,r).auxiliary,null);
+ modules.add(aux);assert.equal(admitCoreIdentity(modules,r).auxiliary,aux);
  for(const extra of [dist+'payments/send-broadcast-checkpoint.js',r+'/packages/core/src/keystore.ts','/foreign/packages/core/dist/keystore.js']){const changed=new Set(modules);changed.add(extra);assert.throws(()=>admitCoreIdentity(changed,r));}
  const incomplete=new Set(modules);incomplete.delete(dist+'chain/registry.js');assert.throws(()=>admitCoreIdentity(incomplete,r));
 });

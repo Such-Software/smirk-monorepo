@@ -17,6 +17,10 @@
     "./internal/captured-storage": {
       "types": "./dist/state/platform.d.ts",
       "import": "./dist/state/platform.js"
+    },
+    "./internal/send-broadcast-checkpoint": {
+      "types": "./dist/payments/send-broadcast-checkpoint.d.ts",
+      "import": "./dist/payments/send-broadcast-checkpoint.js"
     }
   },
   "files": [

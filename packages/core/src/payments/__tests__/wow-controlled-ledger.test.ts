@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import { admitControlledSend, assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend, type DurableSendSink } from '../send-broadcast-checkpoint';
-import { WowLedgerRefusal, wowLedgerDigest } from '../wow-spend-ledger-record';
+import { WOW_LEDGER_MAX_OPERATIONS, WowLedgerRefusal, wowLedgerDigest } from '../wow-spend-ledger-record';
 
 const h = (value: string) => wowLedgerDigest(new TextEncoder().encode(value));
 async function sourcePart(name: string, method = false): Promise<string> {
@@ -61,7 +61,7 @@ async function harness() {
 async function reservationHarness(controlled: AdmittedSend) {
   const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
   const session = { wallet: { fingerprint: controlled.context.walletFingerprint, addresses: { wow: controlled.context.sourceAddress } },
-    snapshot: { revision: 0, operations: [] as Array<{ id32: string; phase: string }> }, busy: false, current() {},
+    snapshot: { revision: 0, operations: [] as Array<{ id32: string; phase: string }> }, confirmedOrdinary: new Set<string>(), busy: false, current() {},
     controlledBindings: new Map(), authority: () => ({}) };
   const plan = { recipient: { address: controlled.context.destination, amount: controlled.context.requestedAmountAtomic }, inputs: [] };
   const controlledClaims = new WeakMap<object, unknown>(), controlledRefs = new WeakMap<object, unknown>();
@@ -76,16 +76,19 @@ async function reservationHarness(controlled: AdmittedSend) {
     'assertLocalOrdinaryOwnership', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest',
     'persistOperationSnapshot', 'operationSummary', 'operationRow', 'fail', await sourcePart('reserveOrdinary', true))(
       controlledClaims, controlledRefs, controlledQueryPermit, assertAdmittedSendOwner, assertControlledWow, assertControlledReference,
-      (value: unknown) => value, 64, () => true, () => {}, () => {}, () => h(`operation-${++id}`),
+      (value: unknown) => value, WOW_LEDGER_MAX_OPERATIONS, () => true, () => {}, () => {}, () => h(`operation-${++id}`),
       (_session: unknown, operation32: string) => Object.freeze({ type: 'wow-spend-operation', operation32 }),
       (_session: unknown, work: () => Promise<unknown>) => Promise.resolve().then(work), async () => {}, () => h('plan'),
       async (_session: unknown, next: typeof session.snapshot) => { events.push('reserved'); session.snapshot = next; },
       (row: { phase: string }) => ({ phase: row.phase }),
       (_session: unknown, reference: { operation32: string }) => session.snapshot.operations.find(row => row.id32 === reference.operation32), fail);
   const reserve = new Reserve(); reserve.operationSession = () => session;
+  const refresh = new Function('observeOrdinaryInclusion', 'observeOrdinaryConflict', await sourcePart('refreshObservedOrdinary'))(
+    () => { throw Error('unexpected inclusion read'); }, () => { throw Error('unexpected conflict read'); });
   const Query = new Function('controlledClaims', 'controlledQueryPermit', 'assertControlledWow', 'queryOrdinaryPlan',
-    'assertNoUnresolvedOrdinary', 'fail', await sourcePart('reserveOrdinaryWalletSend', true))(
-      controlledClaims, controlledQueryPermit, assertControlledWow, async () => { events.push('query'); return plan; }, () => {}, fail);
+    'WOW_LEDGER_MAX_OPERATIONS', 'refreshObservedOrdinary', 'assertNoUnresolvedOrdinary', 'fail', await sourcePart('reserveOrdinaryWalletSend', true))(
+      controlledClaims, controlledQueryPermit, assertControlledWow, async () => { events.push('query'); return plan; },
+      WOW_LEDGER_MAX_OPERATIONS, refresh, () => {}, fail);
   const query = new Query(); query.operationSession = () => session; query.reserveOrdinary = reserve.reserveOrdinary.bind(reserve);
   const request = { recipient: controlled.context.destination, amountAtomic: controlled.context.requestedAmountAtomic,
     sweep: false, excludedKeyImages: new Set<string>() };
