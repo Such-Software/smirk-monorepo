@@ -142,6 +142,15 @@ export function createOrdinarySessionDriver({state,relay,raw}){
     const facts={reason:['evidence-unavailable','verification-refused'].includes(value.reason)?value.reason:null,state:value.state,phase:current.taker.phase,completed:current.taker.phase==='completed',transaction32:value.transaction32??null,receivedAtoms:value.receivedAtoms??null,feeAtoms:value.feeAtoms??null,confirmations:value.confirmations??null,minimumConfirmations:value.minimumConfirmations??null,chainworkVerified:value.chainworkVerified??false,financialAuthority:value.financialAuthority??false};
     assert.equal(facts.completed,value.state==='verified');return facts;
    }
+   if(name==='followerClaimObservation'){
+    const counters=()=>['fundingPosts','wowPosts','claimPosts','wowSweepPosts','watchPosts','ltcReads','apiRequests'].map(key=>state()[key]);
+    const before=await raw(page,'ledgerFacts'),networkBefore=counters(),eventsBefore=events().length,value=await raw(page,'followerClaimObservation'),after=await raw(page,'ledgerFacts');
+    assert.deepEqual(after,before,'Claim observation changed ledger state');assert.deepEqual(counters(),networkBefore,'Claim observation performed backend I/O');assert.equal(events().length,eventsBefore,'Claim observation published a frame');
+    assert.equal(value.role,'forward-requester-follower');assert.equal(value.direction,'LtcForWow');assert.equal(value.observation.claim.state,'verified');
+    assert.equal(value.observation.claim.chainTrust,'selected-backend-node');assert.equal(value.observation.claim.chainworkVerified,false);
+    assert.equal(value.financialAuthority,false);assert.equal(value.stockReceiptVerified,false);assert.equal(value.completedStockCustody,false);
+    return {nativeClaimObservation:true,selectedBackendTrust:true,financialAuthority:false,completedStockCustody:false,syntheticSource:true};
+   }
    if(name==='stockFacts'){
     const counters=()=>['fundingPosts','wowPosts','claimPosts','wowSweepPosts','watchPosts','ltcReads','apiRequests'].map(key=>state()[key]);
     const before=await raw(page,'ledgerFacts'),eventsBefore=events().length,networkBefore=counters(),value=await readRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
@@ -177,12 +186,13 @@ export async function exerciseOrdinaryClaimCredit(perform,page,state,installClai
  assert.equal(verified.chainworkVerified,false);assert.equal(verified.financialAuthority,false);
  state.claimSourceMode='reported-anchor-change';try{await observe('unknown');}finally{state.claimSourceMode='normal';}
  const restored=await observe('verified');assert.equal(restored.transaction32,verified.transaction32);
- return {stages,syntheticSource:true,reportedAnchorChangeDowngraded:true,liveReorgQualified:false,claimPostsUnchanged:true};
+ const nativeClaimObservation=await perform(page,'followerClaimObservation');assert.equal(nativeClaimObservation.nativeClaimObservation,true);
+ return {stages,nativeClaimObservation,syntheticSource:true,reportedAnchorChangeDowngraded:true,liveReorgQualified:false,claimPostsUnchanged:true};
 }
 
 /** Fixed stage and cause vocabulary only. Raw errors and public payloads stay inside the page. */
 export function ordinaryUiFailure(error,stage){
- const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
+ const stages=new Set(['initializeRole','followerConnect','followerBid','followerMsg3','followerRetain','followerRecovery','prepareFile','finishFileInteraction','fileView','verifyFile','prepareDeposit','broadcastDeposit','followerObserveDeposit','followerClaim','rejectRepeatClaim','rejectRepeatBroadcast','observeClaimCredit','followerClaimObservation','uiFacts','ledgerFacts','sessionView','retireRole','closeRole']);
  const cause=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'ordinaryUiCause')?.value:undefined;
  return {uiBidObservation:retainedBidObservation(own(error,'ordinaryBidObservation')),uiStage:stages.has(stage)?stage:'unknown',uiCause:['closed','canceled','changed','expired','locked','unavailable','outcome-unknown','deadline'].includes(cause)?cause:'unknown'};
 }

@@ -96,6 +96,7 @@ export async function initializeRole(input:{role:'follower';password:string;epoc
 
 /** Only the real session's public view crosses the fixture boundary. */
 export function sessionView(){check(!!manager,'session_missing');return manager!.view()}
+export async function followerClaimObservation(){check(!!manager,'session_missing');return manager!.publicOrdinaryFollowerClaimObservation()}
 export function fileView(){const value=sessionView().taker?.backupFile;check(!!value,'file_missing');return {...value,phase:value!.phase==='verify'?'pending-verification':value!.phase}}
 
 /** Read-only ledger association at the actual backend POST boundary, with no write hooks. */

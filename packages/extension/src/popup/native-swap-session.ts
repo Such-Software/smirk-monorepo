@@ -476,6 +476,34 @@ export class NativeSwapSession {
     await this.#run(async revision=>{if(this.#revision!==revision)return refuse('changed');value=await read();this.#takerForeground();if(this.#revision!==revision)return refuse('changed');verifiedRevision=revision;});
     this.#takerForeground();if(!value||verifiedRevision===undefined||!finalCheck||this.#busy||this.#revision!==verifiedRevision+1||this.#relays!==relays)return refuse('changed');finalCheck();return value;
   }
+  /** Retained native follower claim observation. Public data never admits stock reuse. */
+  async publicOrdinaryFollowerClaimObservation() {
+    if(arguments.length!==0)return refuse('record');
+    const taker=this.#taker,capture=this.#forwardTakerCapture,relays=this.#relays;
+    if(!taker||!capture||this.#hasReverse())return refuse('unavailable');
+    let value:Readonly<Record<string,unknown>>|undefined,verifiedRevision:number|undefined,finalCheck:(()=>void)|undefined;
+    await this.#run(async revision=>{
+      this.#takerForeground();if(this.#revision!==revision||this.#foregroundJobs||this.#taker!==taker||this.#forwardTakerCapture!==capture||this.#relays!==relays||!relays.length||this.#hasReverse())return refuse('changed');
+      const policy=currentHistoricalFollowerSupport();if(!policy||readNativeSwapSourcePolicy().followerRecovery!=='available')return refuse('unavailable');
+      const selected=JSON.stringify(policy),first=taker.publicForwardClaimObservation(),offer=capture.offer;
+      if(first.offerDigest32!==capture.digest32||offer.digest32!==capture.digest32||offer.eventId32!==capture.eventId32
+        ||taker.captureOfferEvent(capture.digest32,capture.eventId32)!==capture.eventId32
+        ||BigInt(first.claim.receivedAtoms)+BigInt(first.claim.feeAtoms)!==BigInt(offer.proposal.amount_from))return refuse('changed');
+      const source=await ordinaryPublicNativeSource();this.#takerForeground();source.assertCurrent();
+      if(this.#revision!==revision||JSON.stringify(currentHistoricalFollowerSupport())!==selected
+        ||(['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'] as const).some(key=>policy.source[key]!==source.source[key]))return refuse('changed');
+      const snapshot=JSON.stringify(first);
+      const check=()=>{this.#takerForeground();if(this.#foregroundJobs||this.#taker!==taker||this.#forwardTakerCapture!==capture||this.#relays!==relays||this.#hasReverse()
+        ||readNativeSwapSourcePolicy().followerRecovery!=='available'||JSON.stringify(currentHistoricalFollowerSupport())!==selected
+        ||taker.captureOfferEvent(capture.digest32,capture.eventId32)!==capture.eventId32||JSON.stringify(taker.publicForwardClaimObservation())!==snapshot)return refuse('changed');source.assertCurrent();};
+      check();finalCheck=check;verifiedRevision=revision;
+      value=Object.freeze({schema:1,kind:'native-ordinary-follower-claim-observation',role:'forward-requester-follower',direction:'LtcForWow',
+        offerId28:offer.offerId28,offerEventId32:offer.eventId32,observation:first,walletFingerprint:this.#wallet.fingerprint,
+        backendIdentity32:settlementBackendIdentity(this.#backend.url,this.#style),relayUrls:Object.freeze([...relays]),source:source.source,
+        clientSourceCommit40:source.clientSourceCommit40,financialAuthority:false,stockReceiptVerified:false,completedStockCustody:false});
+    });
+    this.#takerForeground();if(!value||verifiedRevision===undefined||!finalCheck||this.#busy||this.#revision!==verifiedRevision+1)return refuse('changed');finalCheck();return value;
+  }
   publishAck(): Promise<void> { return this.#run(async () => { await this.#owner().publish('ack'); }); }
   publishAccept(): Promise<void> { return this.#run(async () => { await this.#owner().publish('accept'); }); }
   listen(): Promise<void> { return this.#run(async () => { this.#owner().listen(); }); }
