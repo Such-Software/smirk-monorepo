@@ -3022,6 +3022,16 @@ function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]):never 
   let error:ProtocolOwnerRefusal;try{error=followerRefusal(primary);}catch{error=new ProtocolOwnerRefusal('artifact');}
   followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));throw error;
 }
+/** The reverse leader tail reuses the native leader engine and its fixed catalog diagnostics. */
+function throwReverseLeaderFailure(primary:unknown,cleanup:readonly unknown[]):never {
+  let error:Error;
+  try{
+    const leader=makerPolicyFailure(primary);
+    error=leader instanceof ProtocolOwnerRefusal&&!leader.storage&&!(primary instanceof ProtocolOwnerRefusal)
+      ?followerRefusal(primary):leader;
+  }catch{error=new ProtocolOwnerRefusal('artifact');}
+  followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));throw error;
+}
 /** One actual prototype Session and requester; its construction remains unchanged. */
 export async function createOwnedFollower(input:Uint8Array,cancelSignal?:AbortSignal):Promise<OwnedFollowerHandle> {
   return createFollower(input,cancelSignal,false);
@@ -3705,7 +3715,7 @@ function reverseLeaderContinuation(native:import('@smirk/internal/protocol-owner
   if(!Number.isSafeInteger(until)||until<=s.checkOwner()||until>preview.validUntil)return fail('clock');current();
   return Object.freeze({schema:1,kind:'msg3',digest32:String(row.digest32),validUntil:until});
  };
- const failOwned=async(error:unknown):Promise<never>=>{const cleanup:unknown[]=[];try{await retireParent();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);};
+ const failOwned=async(error:unknown):Promise<never>=>{const cleanup:unknown[]=[];try{await retireParent();}catch(failure){cleanup.push(failure);}return throwReverseLeaderFailure(error,cleanup);};
  async function continued(input?:Uint8Array):Promise<OwnedLeaderMessages|OwnedLeaderRecovery>{
   current();if(busy||recovered)return fail('busy');publication.assertIdle();const wire=input===undefined?undefined:followerWire(input);if(wire)inspect(wire);busy=true;
   const action=wire?'prepare-v5':'materialize-leader',digest=binding()+(wire?bytesToHex(sha256(wire)):'');

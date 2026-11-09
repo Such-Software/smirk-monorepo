@@ -1274,3 +1274,34 @@ test('cancel during synthetic settlement suspension joins native retirement and 
  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(closed,1);assert.equal(freed,0);assert.equal(retired,false);assert.throws(()=>handle.resumeForeground());
  release();await Promise.all([refused,closing]);assert.equal(freed,1);assert.equal(retired,true);assert.equal(resumed,0);await handle.close();assert.equal(freed,1);
 });
+
+
+test('reverse leader tail preserves fixed native leader and catalog causes after awaited retirement',async()=>{
+ const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const names=['plain','refusal','makerPolicyFailure','followerRefusal','throwReverseLeaderFailure'];
+ const declarations=names.map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast);});
+ const nativeClass=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='NativeFollowerRefusal');assert(nativeClass);
+ let causes:ts.VariableDeclaration|undefined,owned:ts.VariableDeclaration|undefined;
+ for(const node of ast.statements)if(ts.isVariableStatement(node))for(const declaration of node.declarationList.declarations)if(declaration.name.getText(ast)==='followerNativeCauses')causes=declaration;
+ const continuation=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='reverseLeaderContinuation');assert(continuation);
+ const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==='failOwned')owned=node;ts.forEachChild(node,visit);};visit(continuation);assert(causes&&owned?.initializer);
+ const source=`const MAX_U64=(1n<<64n)-1n,followerFailures=new WeakMap();const ${causes.getText(ast)};${nativeClass.getText(ast)};${declarations.join('\n')}
+ return {async run(primary,retireParent){const failOwned=${owned.initializer.getText(ast)};return failOwned(primary);},record:error=>followerFailures.get(error)};`;
+ const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const {NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy'),{NativeSwapForegroundRefusal}=await import('../native-swap-foreground');
+ const deps={ProtocolOwnerRefusal,NativeMakerSettlementPolicyRefusal,NativeSwapForegroundRefusal,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
+ const f=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js}`)(deps);
+ const envelope=(cause:string)=>({schema:1,kind:'Refused',cause,operation:0n,notWritten:null});
+ for(const cause of ['leader admission differs','leader preparation refused','catalog identity','catalog unknown','reverse connection delivery owner changed']){
+  const primary=envelope(cause),cleanup=Error('Controlled cleanup failure');let release!:()=>void,finished=false;
+  const terminal=new Promise<void>(resolve=>{release=resolve;});const pending=f.run(primary,async()=>{await terminal;throw cleanup;});
+  const checked=assert.rejects(pending,(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage?.cause,cause);assert.equal(f.record(error).primary,primary);assert.deepEqual(f.record(error).cleanup,[cleanup]);return true;});void checked.then(()=>{finished=true;});
+  await Promise.resolve();assert.equal(finished,false);release();await checked;
+ }
+ let getters=0;
+ for(const primary of [envelope('catalog PRIVATE_CANARY'),envelope('leader PRIVATE_CANARY'),envelope('reverse PRIVATE_CANARY'),{schema:1,kind:'Refused',get cause(){getters++;return 'catalog identity';},operation:0n,notWritten:null}]){
+  await assert.rejects(f.run(primary,async()=>{}),(error:unknown)=>{assert(error instanceof ProtocolOwnerRefusal);assert.equal(error.storage,undefined);assert.ok(!error.message.includes('PRIVATE_CANARY'));assert.equal(f.record(error).primary,primary);return true;});
+ }
+ assert.equal(getters,0);
+ const branded=new ProtocolOwnerRefusal('capability');await assert.rejects(f.run(branded,async()=>{}),error=>error===branded);
+});
