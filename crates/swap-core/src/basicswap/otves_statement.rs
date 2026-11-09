@@ -322,7 +322,8 @@ pub(super) fn bind_follower_refund_bundle(
         return Err(Error("refund requires Accept"));
     };
     if s.role != SignerRole::Follower
-        || s.direction != Direction::LtcForWow
+        || s.direction != own.direction
+        || !owned_economic_direction(s.direction)
         || now < own.created_at
         || now < own.sent
         || now < proof.checked_at()
@@ -394,7 +395,7 @@ pub(super) fn validate_follower_refund_encoding(
     deadline: u64,
 ) -> Result<()> {
     if session.role != SignerRole::Follower
-        || session.direction != Direction::LtcForWow
+        || !owned_economic_direction(session.direction)
         || deadline > session.deadline
     {
         return Err(Error("stored refund role or deadline differs"));
@@ -427,7 +428,7 @@ pub(super) fn bind_retained_leader_lock_spend(
 ) -> Result<BoundStatement> {
     let (session, key, bid, accept, y, message, graph, checked_at) = binding.parts();
     if session.role != SignerRole::Leader
-        || session.direction != Direction::LtcForWow
+        || !owned_economic_direction(session.direction)
         || checked_at >= session.deadline
     {
         return Err(Error("retained leader statement context"));
@@ -448,4 +449,11 @@ pub(super) fn bind_retained_leader_lock_spend(
         graph,
         checked_at,
     ))
+}
+
+/// Only the fixed private committed-origin callers reach these statement paths.
+/// The statement itself commits the direction and every economic endpoint.
+#[cfg(any(feature="basicswap-native-refund",feature="basicswap-native-lock-spend"))]
+fn owned_economic_direction(direction:Direction)->bool {
+    direction==Direction::LtcForWow || (cfg!(feature="basicswap-owned-reverse") && direction==Direction::WowForLtc)
 }

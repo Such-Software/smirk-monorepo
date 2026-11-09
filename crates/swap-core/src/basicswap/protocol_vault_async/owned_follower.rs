@@ -16,16 +16,18 @@ fn stock_public_discovery() -> Result<SecretKey> {
 pub(in crate::basicswap) fn public_discovery() -> Result<SecretKey> {
     stock_public_discovery()
 }
-pub(super) fn inspect_offer(
-    bytes: &[u8],
-    mut clock: impl FnMut() -> Result<u64>,
-) -> Result<String> {
+#[derive(Clone, Copy)]
+enum DiscoveryRole {Follower,#[cfg(feature="basicswap-owned-reverse")] ReverseLeader}
+pub(super) fn inspect_offer(bytes:&[u8],clock:impl FnMut()->Result<u64>)->Result<String> {inspect_offer_for(bytes,clock,DiscoveryRole::Follower)}
+#[cfg(feature="basicswap-owned-reverse")]
+pub(super) fn inspect_reverse_offer(bytes:&[u8],clock:impl FnMut()->Result<u64>)->Result<String> {inspect_offer_for(bytes,clock,DiscoveryRole::ReverseLeader)}
+fn inspect_offer_for(bytes:&[u8],mut clock:impl FnMut()->Result<u64>,role:DiscoveryRole)->Result<String> {
     if bytes.is_empty() || bytes.len() > MAX_EVENT_BYTES {
         return Err(Error("follower offer bounds"));
     }
     let before = clock()?;
     let received = crate::basicswap::receive(bytes, &public_discovery()?, before)?;
-    let value = offer_projection(&received, before, super::owner_keys::digest(bytes))?;
+    let value = offer_projection_for(&received, before, super::owner_keys::digest(bytes),role)?;
     let until = value["validUntil"]
         .as_str()
         .and_then(|s| s.parse::<u64>().ok())
@@ -39,24 +41,27 @@ pub(super) fn inspect_offer(
     Ok(encoded)
 }
 
-fn offer_projection(received: &ReceivedMessage, now: u64, digest: [u8; 32]) -> Result<Value> {
+fn offer_projection(received:&ReceivedMessage,now:u64,digest:[u8;32])->Result<Value> {offer_projection_for(received,now,digest,DiscoveryRole::Follower)}
+fn offer_projection_for(received: &ReceivedMessage, now: u64, digest: [u8; 32],role:DiscoveryRole) -> Result<Value> {
     let checked = CheckedOffer::from_received(received, now)?;
     let t = &checked.advertisement.terms;
     let from = received.message().integer(15)?;
     let to = received.message().integer(16)?;
-    if t.coin_from != 3
-        || t.coin_to != 9
+    let (coin_from,coin_to,ltc_fee,wow_fee)=match role {DiscoveryRole::Follower=>(3,9,from,to),
+        #[cfg(feature="basicswap-owned-reverse")] DiscoveryRole::ReverseLeader=>(9,3,to,from)};
+    if t.coin_from != coin_from
+        || t.coin_to != coin_to
         || t.protocol_version != 7
         || t.swap_type != 5
         || t.lock_type != 2
         || t.message_nets != "nostr"
         || from == 0
         || to == 0
-        || to > 2_000_000_000
+        || wow_fee > 2_000_000_000
     {
         return Err(Error("ordinary stock follower offer required"));
     }
-    crate::basicswap::ltc_graph::FeeRate::sat_per_kvb(from)?;
+    crate::basicswap::ltc_graph::FeeRate::sat_per_kvb(ltc_fee)?;
     Ok(
         json!({"schema":1,"kind":"offer","digest32":hex::encode(digest),"eventId32":hex::encode(checked.event_id),
         "offerId28":hex::encode(checked.advertisement.id),"sender33":hex::encode(checked.advertisement.sender),
@@ -68,11 +73,11 @@ fn offer_projection(received: &ReceivedMessage, now: u64, digest: [u8; 32]) -> R
     )
 }
 
-use super::{requester_owner_keys::RequesterBinding, *};
+use super::{requester_owner_keys::RequesterBinding, follower_origin::Binding, *};
 use crate::basicswap::outbox::{
     owned_offer::{OwnerContext, OwnerObservation},
     owned_requester::{Frame, Requester},
-    CheckpointStore, Outbox, ProtocolOutbox,
+    CheckpointStore, Outbox,
 };
 
 pub(super) trait Context: OwnerContext {
@@ -80,7 +85,7 @@ pub(super) trait Context: OwnerContext {
 }
 struct FollowerLive<C: Context> {
     original: Rc<C>,
-    binding: Rc<RequesterBinding>,
+    binding: Rc<Binding>,
     session: [u8; 32],
     deadline: u64,
 }
@@ -100,7 +105,7 @@ impl<C: Context> LiveContext for FollowerLive<C> {
 }
 struct RefundLive<C: Context> {
     original: Rc<C>,
-    binding: Rc<RequesterBinding>,
+    binding: Rc<Binding>,
     session: [u8; 32],
     connection: [u8; 32],
     approval: [u8; 32],
@@ -120,10 +125,10 @@ impl<C: Context> refund_admission::RefundHostContext for RefundLive<C> {
         })
     }
 }
-fn validate_owner(binding: &RequesterBinding, o: OwnerObservation) -> Result<u64> {
+fn validate_owner(binding: &Binding, o: OwnerObservation) -> Result<u64> {
     if !o.active
         || o.scope != binding.namespace()
-        || o.approval != binding.descriptor().approval()
+        || o.approval != binding.approval()
         || o.generation != binding.generation()
         || o.now >= binding.deadline()
     {
@@ -152,7 +157,7 @@ enum Phase<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
 }
 pub(super) struct Owner<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> {
     phase: RefCell<Phase<O, P, C, R>>,
-    binding: Rc<RequesterBinding>,
+    binding: Rc<Binding>,
     context: Rc<C>,
     protector: RefCell<Option<Zeroizing<[u8; 32]>>>,
     sibling: RefCell<Option<Zeroizing<[u8; 32]>>>,
@@ -175,7 +180,7 @@ pub(super) struct ProtocolHandoff<O: CheckpointStore, P: AsyncFencedStore, C: Co
     admission: admission::AdmittedPreBid,
     #[cfg(feature="basicswap-owned-follower-recovery")]
     recovery_messaging:super::super::outbox::RecoveryMessagingRecord,
-    messaging: ProtocolOutbox<O>,
+    messaging: Box<dyn materializer::ProtocolMessaging>,
     original: ReceivedMessage,
     rng: R,
     sibling: Zeroizing<[u8; 32]>,
@@ -199,7 +204,7 @@ impl<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> Owner<O, P, C, R> {
     ) -> Rc<Self> {
         Rc::new(Self {
             phase: RefCell::new(Phase::Initial(store)),
-            binding,
+            binding:Rc::new(Binding::Forward(binding)),
             context,
             protector: RefCell::new(Some(protector)),
             sibling: RefCell::new(Some(sibling)),
@@ -293,8 +298,9 @@ impl<O: CheckpointStore, P: AsyncFencedStore, C: Context, R> Owner<O, P, C, R> {
             Phase::Actor(actor)=>{let engine=actor.vault.0.engine.borrow();let engine=engine.as_ref().ok_or(Failure::NotInitialized)?;
                 (if actor.msg3.is_some(){"msg3"}else if actor.bid.is_some(){"bid"}else{"created"},Some(hex::encode(engine.session.digest())),engine.revision.map(hex::encode),engine.session.deadline)},
             _=>return Err(Failure::Busy)};
-            Ok(json!({"schema":1,"phase":phase,"descriptor":self.binding.descriptor().json().map_err(Failure::Protocol)?,
-                "offerDigest32":hex::encode(self.binding.offer_digest()),"session32":session,"checkpointDigest32":checkpoint,"validUntil":until.to_string(),"fundingReady":false}))})
+            let mut value=json!({"schema":1,"phase":phase,"descriptor":self.binding.descriptor_json().map_err(Failure::Protocol)?,
+                "offerDigest32":hex::encode(self.binding.offer_digest()),"session32":session,"checkpointDigest32":checkpoint,"validUntil":until.to_string(),"fundingReady":false});
+            self.binding.project_origin(&mut value);Ok(value)})
     }
 }
 impl<
@@ -307,7 +313,7 @@ impl<
     pub(super) async fn prepare_connect(self: &Rc<Self>) -> super::Result<Frame> {
         // Invalid original peer data cannot reserve a nonce or write a journal.
         self.current()?;
-        Requester::<O, C>::inspect_offer(&self.binding, self.current()?)
+        Requester::<O, C>::inspect_offer(self.binding.forward().map_err(Failure::Protocol)?, self.current()?)
             .map_err(Failure::Protocol)?;
         let state = self.take()?;
         if let Phase::Requested(request) = state {
@@ -336,7 +342,7 @@ impl<
             .map_err(Failure::Protocol)?;
         self.current()?;
         let mut request =
-            Requester::new(outbox, Rc::clone(&self.binding), Rc::clone(&self.context))
+            Requester::new(outbox, Rc::clone(self.binding.forward().map_err(Failure::Protocol)?), Rc::clone(&self.context))
                 .map_err(Failure::Protocol)?;
         let frame = request.prepare(&mut rng).await.map_err(Failure::Protocol)?;
         if self.current()? >= frame.valid_until {
@@ -379,7 +385,7 @@ impl<
             admission,
             #[cfg(feature="basicswap-owned-follower-recovery")]
             recovery_messaging,
-            messaging,
+            messaging:Box::new(messaging),
             original,
             rng,
             sibling,
@@ -397,7 +403,7 @@ impl<
         // Retain actual acquisition before any native storage await; close can revoke it.
         self.protocol_store.replace(Some(store.clone()));
         let session = handoff.admission.session.clone();
-        let protector = self.binding.protocol_protector(handoff.sibling, &session);
+        let protector = self.binding.protocol_protector(handoff.sibling, &session).map_err(Failure::Protocol)?;
         let live = FollowerLive {
             original: Rc::clone(&self.context),
             binding: Rc::clone(&self.binding),
@@ -410,7 +416,7 @@ impl<
             store,
             live,
             handoff.admission,
-            Box::new(handoff.messaging),
+            handoff.messaging,
             self.binding.generation(),
             protector,
             handoff.rng,
@@ -660,7 +666,7 @@ impl<
                     return Ok((json!({"schema":1,"kind":"accept","digest32":hex::encode(digest),"graphDigest32":hex::encode(graph),"validUntil":until.to_string()}),until));
                 }
                 let StateEngine::ProtocolV2(v)=&mut engine.flavor else{return Err(Failure::Reserved);};
-                let checked=refund_materializer::inspect_candidate(v,&actor.original,frames,self.binding.descriptor().approval_id(),self.binding.deadline(),now)?;
+                let checked=refund_materializer::inspect_candidate(v,&actor.original,frames,self.binding.approval_id(),self.binding.deadline(),now)?;
                 let until=checked.valid_until;
                 Ok((json!({"schema":1,"kind":"accept","digest32":hex::encode(checked.digest),"graphDigest32":hex::encode(checked.graph),"validUntil":until.to_string()}),until))
             })})
@@ -718,7 +724,7 @@ impl<
                 v,
                 &actor.original,
                 frames,
-                self.binding.descriptor().approval_id(),
+                self.binding.approval_id(),
                 self.binding.deadline(),
                 now,
             )?;
@@ -798,8 +804,7 @@ impl<
                 h.update(b"Smirk/native-follower/materialize-action/v1\0");
                 h.update(
                     self.binding
-                        .descriptor()
-                        .json()
+                        .descriptor_json()
                         .map_err(Failure::Protocol)?,
                 );
                 h.update(engine.session.digest());
@@ -930,7 +935,7 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
             let engine=actor.vault.0.engine.borrow();let e=engine.as_ref().ok_or(Failure::Busy)?;
             let StateEngine::FollowerRefundV4(v)=&e.flavor else{return Err(Failure::Reserved);};
             let until=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until;
-            if now.checked_add(ltc_evidence::COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?>=until || policy.wallet!=self.binding.descriptor().wallet(){return Err(Failure::Clock);}
+            if now.checked_add(ltc_evidence::COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?>=until || policy.wallet!=self.binding.wallet(){return Err(Failure::Clock);}
             let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;
             let preparation=policy.preparation(e.session.digest(),v.state.bound.graph,e.revision.ok_or(Failure::Readback)?)?;
             Ok(json!({"schema":1,"preparationDigest32":hex::encode(preparation),"address":target.address,"amountAtoms":target.amount.to_string(),"restoreOrigin":policy.restore_origin.to_string()}))
@@ -941,7 +946,7 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let phase=self.take()?;let Phase::Actor(mut actor)=phase else{self.restore(phase)?;return Err(Failure::Reserved);};
         let mut reservation=Reservation{owner:Rc::clone(self),done:false};
         let messaging=actor.recovery_messaging.take().ok_or(Failure::Reserved)?;
-        let request=Request::CaptureFollowerRecovery(Box::new(follower_recovery::CaptureRequest{policy,watch,messaging,raw:raw.to_owned(),wallet:self.binding.descriptor().wallet(),
+        let request=Request::CaptureFollowerRecovery(Box::new(follower_recovery::CaptureRequest{policy,watch,messaging,raw:raw.to_owned(),wallet:self.binding.wallet(),
             backend:self.binding.backend().map_err(Failure::Protocol)?,offer_digest:self.binding.offer_digest(),scope:self.binding.namespace()}));
         let PublicResult::RecoveryIssued(issued)=actor.vault.begin(request)?.await? else{return Err(Failure::Identity);};
         self.restore(Phase::Actor(actor))?;issued.capsule.check_initial_exposure(self.current()?)?;reservation.done=true;Ok(OriginalIssued{captured:*issued,parent:Rc::clone(self)})
@@ -978,7 +983,7 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
         let(out,cutoff)=self.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};
             actor.vault.follower_inspection(|e,now|{let parent=e.revision.ok_or(Failure::Readback)?;let session=e.session.digest();let v=e.v4_mut()?;
                 let cutoff=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until.checked_sub(ltc_evidence::COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?;
-                if now>=cutoff || policy.wallet!=self.binding.descriptor().wallet(){return Err(Failure::Clock);}
+                if now>=cutoff || policy.wallet!=self.binding.wallet(){return Err(Failure::Clock);}
                 let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;let custody=v.state.own.recovery_joint(&v.state.bound)?;
                 let request=follower_recovery::RecoveryWatchRequest{preparation:policy.preparation(session,v.state.bound.graph,parent)?,address:target.address,joint_view:custody.view,restore_origin:policy.restore_origin};
                 Ok(((request,cutoff),cutoff))
@@ -995,8 +1000,38 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
     fn observe_original(&self)->super::Result<owned_follower_recovery::OriginalSnapshot>{
         let mut out=self.inspect(|phase,_|{let Phase::Actor(actor)=phase else{return Err(Failure::Reserved);};actor.vault.follower_inspection(|e,now|{
             let revision=e.revision.ok_or(Failure::Readback)?;let session=e.session.digest();let v=e.v4_mut()?;
-            Ok((owned_follower_recovery::OriginalSnapshot{wallet:self.binding.descriptor().wallet(),session,graph:v.state.bound.graph,v4:revision,msg4:v.state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding,now},v.state.bound.continuation_until()))
+            Ok((owned_follower_recovery::OriginalSnapshot{wallet:self.binding.wallet(),session,graph:v.state.bound.graph,v4:revision,msg4:v.state.lock_spend.as_ref().ok_or(Failure::Identity)?.binding,now},v.state.bound.continuation_until()))
         })})?;let last=self.current()?;if last<out.now{return Err(Failure::Clock);}out.now=last;Ok(out)
     }
     fn original_active(&self)->bool{matches!(&*self.phase.borrow(),Phase::Actor(actor) if actor.vault.0.status.get()==Status::Idle)}
+}
+
+
+#[cfg(all(feature="basicswap-owned-reverse",feature="basicswap-owned-follower-recovery"))]
+impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'static,R:CryptoRngCore+'static> Owner<O,P,C,R> {
+    /// Original maker-to-follower handoff. No recovery record or caller-selected
+    /// role can construct this path; the actual owned responder verifies it.
+    pub(super) async fn from_reverse_responder(
+        mut responder:crate::basicswap::outbox::owned_offer::reverse::BoundReverseResponder<O,C>,
+        admission:admission::AdmittedPreBid,root:Zeroizing<[u8;32]>,backend:[u8;32],rng:R,
+    )->super::Result<(Rc<Self>,ProtocolHandoff<O,P,C,R>)> {
+        struct Acquisition<C:Context> {context:Rc<C>,armed:bool}
+        impl<C:Context> Drop for Acquisition<C> {fn drop(&mut self) {if self.armed {self.context.revoke();}}}
+        let context=responder.context();
+        let mut acquisition=Acquisition {context:Rc::clone(&context),armed:true};
+        let (original,offer_digest)=responder.original_offer(&admission).map_err(Failure::Protocol)?;
+        let binding=Rc::new(Binding::reverse(&admission,backend,offer_digest).map_err(Failure::Protocol)?);
+        validate_owner(&binding,context.observe().map_err(Failure::Protocol)?).map_err(Failure::Protocol)?;
+        let (outbox_key,protocol_key)=binding.reverse_keys(&root).map_err(Failure::Protocol)?;
+        drop(root);
+        let recovery_messaging=responder.capture_recovery(&admission).await.map_err(Failure::Protocol)?;
+        recovery_messaging.authenticate_archived(&outbox_key,&admission).map_err(Failure::Protocol)?;
+        drop(outbox_key);
+        let owner=Rc::new(Self {phase:RefCell::new(Phase::Busy),binding,context,
+            protector:RefCell::new(None),sibling:RefCell::new(None),rng:RefCell::new(None),protocol_store:RefCell::new(None)});
+        let reservation=Reservation {owner:Rc::clone(&owner),done:false};owner.current()?;
+        let handoff=ProtocolHandoff {reservation,admission,recovery_messaging,messaging:Box::new(responder),original,rng,sibling:protocol_key};
+        acquisition.armed=false;
+        Ok((owner,handoff))
+    }
 }

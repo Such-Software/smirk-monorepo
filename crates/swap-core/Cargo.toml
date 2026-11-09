@@ -98,6 +98,10 @@ basicswap-owned-leader-recovery = ["basicswap-owned-leader-continuation"]
 browser-owned-leader-recovery = ["browser-owned-leader-continuation", "basicswap-owned-leader-recovery"]
 browser-owned-leader-recovery-fixtures = ["browser-owned-leader-recovery", "browser-owned-leader-continuation-fixtures"]
 
+# Private reverse negotiation origins; no existing browser selector enables this feature.
+basicswap-owned-reverse = ["basicswap-owned-follower", "basicswap-owned-leader-preparation"]
+browser-owned-reverse = ["basicswap-owned-reverse", "browser-owned-follower-recovery", "browser-funded-leader"]
+
 # Fixed first leader settlement cell. No default or old selector enables it.
 basicswap-funded-leader = ["basicswap-owned-leader-recovery", "basicswap-native-lock-spend", "dep:monero-wallet", "dep:monero-base58", "dep:rand_chacha"]
 browser-funded-leader = ["browser-owned-leader-recovery", "basicswap-funded-leader"]

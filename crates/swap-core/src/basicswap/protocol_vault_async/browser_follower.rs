@@ -233,8 +233,31 @@ struct Stage {
     last_now: Cell<u64>,
     last_mono: Cell<u64>,
 }
+// Both variants originate in distinct fixed native imports. Forward-only
+// operations must unwrap Forward before consulting their authority.
+enum OriginalBinding {
+    Forward(Rc<RequesterBinding>),
+    #[cfg(feature="browser-owned-reverse")]
+    Reverse(Rc<super::reverse_import::MakerBinding>),
+}
+impl OriginalBinding {
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="browser-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    fn forward(&self)->crate::basicswap::Result<&Rc<RequesterBinding>> {
+        match self {Self::Forward(v)=>Ok(v),#[cfg(feature="browser-owned-reverse")]
+            Self::Reverse(_)=>Err(Error("reverse responder cannot create requester connection"))}
+    }
+    fn namespace(&self)->[u8;32] {match self {Self::Forward(v)=>v.namespace(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().namespace()}}
+    fn session(&self)->[u8;32] {match self {Self::Forward(v)=>v.session(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().session()}}
+    fn generation(&self)->u64 {match self {Self::Forward(v)=>v.generation(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().generation()}}
+    fn deadline(&self)->u64 {match self {Self::Forward(v)=>v.deadline(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().deadline()}}
+    fn approval(&self)->[u8;32] {match self {Self::Forward(v)=>v.descriptor().approval(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().descriptor().approval()}}
+    fn descriptor_json(&self)->crate::basicswap::Result<String> {match self {Self::Forward(v)=>v.descriptor().json(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>v.context().descriptor().json()}}
+    fn active_policy_commitment(&self)->Option<[u8;32]> {match self {Self::Forward(v)=>v.active_policy_commitment(),#[cfg(feature="browser-owned-reverse")] Self::Reverse(v)=>Some(v.initial_commitment())}}
+    fn original_active(&self)->bool {self.active_policy_commitment().is_some()}
+}
 struct Lifetime {
-    binding: Rc<RequesterBinding>,
+    binding: OriginalBinding,
     store: FencedOutboxStore<BrowserFencedStore>,
     live: BrowserLiveContext,
     host: JsValue,
@@ -255,8 +278,11 @@ impl Lifetime {
             .clone()
             .ok_or(Error("follower active stage missing"))?;
         let result = (|| -> std::result::Result<u64, JsValue> {
-            let v =
-                observe_stage(&stage.scope).map_err(|_| refused("follower stage scope refused"))?;
+            let v = match &self.binding {
+                OriginalBinding::Forward(_)=>observe_stage(&stage.scope),
+                #[cfg(feature="browser-owned-reverse")]
+                OriginalBinding::Reverse(_)=>reverse::observe_stage(&stage.scope),
+            }.map_err(|_| refused("follower stage scope refused"))?;
             exact(
                 &v,
                 &[
@@ -301,8 +327,11 @@ impl Lifetime {
         if self.stage.borrow().is_some() {
             return Err(refused("follower stage already active"));
         }
-        let value = claim_stage(cap, action, &hex::encode(input))
-            .map_err(|_| refused("follower stage capability refused"))?;
+        let value = match &self.binding {
+            OriginalBinding::Forward(_)=>claim_stage(cap, action, &hex::encode(input)),
+            #[cfg(feature="browser-owned-reverse")]
+            OriginalBinding::Reverse(_)=>reverse::claim_stage(cap, action, &hex::encode(input)),
+        }.map_err(|_| refused("follower stage capability refused"))?;
         exact(&value, &["schema", "claim", "scope"])?;
         if field(&value, "schema")?.as_f64() != Some(1.0) {
             return Err(refused("follower stage schema"));
@@ -314,7 +343,7 @@ impl Lifetime {
         if receipt.schema != 1
             || receipt.session32 != hex::encode(self.binding.session())
             || receipt.generation != self.binding.generation().to_string()
-            || receipt.descriptor != self.binding.descriptor().json().map_err(|e| refused(e.0))?
+            || receipt.descriptor != self.binding.descriptor_json().map_err(|e| refused(e.0))?
             || receipt.action != action
             || receipt.input_digest32 != hex::encode(input)
             || deadline <= now
@@ -369,7 +398,7 @@ impl OwnerContext for Lifetime {
         }
         Ok(OwnerObservation {
             scope: self.binding.namespace(),
-            approval: self.binding.descriptor().approval(),
+            approval: self.binding.approval(),
             generation: base.generation,
             now,
             active: true,
@@ -581,7 +610,7 @@ impl PlatformFollowerFundingOrigin {
     pub fn consume_with_actor(&mut self, actor: &PlatformOwnedFollower, parent: &JsValue) -> std::result::Result<String, JsValue> {
         if self.consumed || !Rc::ptr_eq(&self.control, &actor.control) || !js_sys::Object::is(&self.control.life.host, parent) { return Err(refused("follower origin refused")); }
         self.control.life.observe().map_err(|error| failure(Failure::Protocol(error)))?;
-        let binding = &self.control.life.binding;
+        let binding = self.control.life.binding.forward().map_err(|e| refused(e.0))?;
         let active = binding.active_policy_commitment().ok_or_else(|| refused("follower origin refused"))?;
         let terms = binding.terms();
         let (fee_from, fee_to) = binding.fees();
@@ -645,7 +674,7 @@ impl PlatformOwnedFollower {
             protocol_host: RefCell::new(None),
             #[cfg(feature = "browser-owned-follower-recovery")]
             recovery_stores: RefCell::new(Vec::new()),
-            binding: Rc::clone(&binding),
+            binding: OriginalBinding::Forward(Rc::clone(&binding)),
         });
         life.observe().map_err(|e| {
             life.revoke();
@@ -696,8 +725,11 @@ impl PlatformOwnedFollower {
     pub fn observe(&self) -> std::result::Result<String, JsValue> {
         let mut value = self.control.owner.metadata().map_err(failure)?;
         value["prepareConnectBinding32"] =
-            hex::encode(owned::connect_binding(&self.control.life.binding).map_err(failure)?)
-                .into();
+            match &self.control.life.binding {
+                OriginalBinding::Forward(binding)=>hex::encode(owned::connect_binding(binding).map_err(failure)?).into(),
+                #[cfg(feature="browser-owned-reverse")]
+                OriginalBinding::Reverse(_)=>serde_json::Value::Null,
+            };
         value["materializeBidBinding32"] = self
             .control
             .owner
@@ -710,7 +742,7 @@ impl PlatformOwnedFollower {
     #[wasm_bindgen(js_name=prepareConnectOnce)]
     pub fn prepare_connect_once(&self, capability: &JsValue) -> Promise {
         let c = Rc::clone(&self.control);
-        let input = match owned::connect_binding(&c.life.binding) {
+        let input = match c.life.binding.forward().map_err(Failure::Protocol).and_then(|binding| owned::connect_binding(binding)) {
             Ok(v) => v,
             Err(e) => return Promise::reject(&failure(e)),
         };
@@ -744,7 +776,7 @@ impl PlatformOwnedFollower {
         let work = Rc::clone(&c);
         c.run(capability, "prepare-bid", digest, Exposure::Ordinary, async move {
             let handoff = work.owner.accept_ack(&bytes).await?;
-            let binding = &work.life.binding;
+            let binding = work.life.binding.forward().map_err(Failure::Protocol)?;
             #[cfg(feature = "browser-owned-follower-recovery")]
             let origin = if binding.active_policy_commitment().is_some() {
                 JsValue::from(PlatformFollowerFundingOrigin { control: Rc::clone(&work),
@@ -849,7 +881,7 @@ impl PlatformOwnedFollower {
     }
     #[wasm_bindgen(js_name=retainLockSpend)]
     pub fn retain_lock_spend(&self, capability: &JsValue, input: &JsValue) -> Promise {
-        if self.control.life.binding.active_policy_commitment().is_none() {
+        if !self.control.life.binding.original_active() {
             return Promise::reject(&failure(Failure::Reserved));
         }
         let bytes = match wire(input) { Ok(v) => v, Err(e) => return Promise::reject(&e) };
@@ -861,7 +893,7 @@ impl PlatformOwnedFollower {
     #[wasm_bindgen(js_name=ltcLockEvidenceRequest)]
     pub fn ltc_lock_evidence_request(&self) -> std::result::Result<String, JsValue> {
         let c = &self.control;
-        if c.life.binding.active_policy_commitment().is_none() || c.activating.get()
+        if !c.life.binding.original_active() || c.activating.get()
             || c.active.borrow().is_some() || c.closing.borrow().is_some() {
             return Err(failure(Failure::Busy));
         }
@@ -869,7 +901,7 @@ impl PlatformOwnedFollower {
     }
     #[wasm_bindgen(js_name=retainLtcLockEvidenceOnce)]
     pub fn retain_ltc_lock_evidence_once(&self, capability: &JsValue, input: &JsValue) -> Promise {
-        if self.control.life.binding.active_policy_commitment().is_none() {
+        if !self.control.life.binding.original_active() {
             return Promise::reject(&failure(Failure::Reserved));
         }
         let Ok(maximum) = u32::try_from(follower_funding::MAX_SOURCE_BYTES) else { return Promise::reject(&failure(Failure::Encoding)); };
@@ -895,3 +927,7 @@ impl Drop for PlatformOwnedFollower {
 #[cfg(feature = "browser-owned-follower-recovery")]
 #[path = "browser_follower_recovery.rs"]
 mod recovery;
+
+#[cfg(feature="browser-owned-reverse")]
+#[path="browser_reverse_maker.rs"]
+pub(super) mod reverse;

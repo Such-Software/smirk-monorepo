@@ -117,7 +117,7 @@ pub(super) fn upgrade(
     let own = original.state.take().ok_or(Failure::NotInitialized)?;
     binding.validate(&own, &original.admission.session)?;
     let mut state = State {
-        version: 5,
+        version: if original.admission.public.maker.reverse() {9} else {5},
         session: original.admission.session.digest(),
         revision: own.revision,
         own,
@@ -132,7 +132,9 @@ pub(super) fn upgrade(
     Ok(V5Engine { original, state })
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut bytes = b"Smirk/native-leader/recovery-checkpoint/v5\0".to_vec();
+    let mut bytes = if session.direction==super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/reverse-requester-leader/recovery-checkpoint/v1\0".to_vec()
+    } else {b"Smirk/native-leader/recovery-checkpoint/v5\0".to_vec()};
     bytes.extend_from_slice(&session.digest());
     bytes
 }
@@ -172,7 +174,7 @@ pub(super) fn validate_observed(
 }
 pub(super) fn validate_historical(s: &State, session: &ImmutableSession, public: &leader_admission::LeaderPublicContext) -> Result<()> {
     state_leader::validate_observed(&s.own, session, public)?;
-    if s.version != 5
+    if s.version != if public.maker.reverse() {9} else {5}
         || s.session != session.digest()
         || s.revision <= s.own.revision
         || s.operation != operation(s)

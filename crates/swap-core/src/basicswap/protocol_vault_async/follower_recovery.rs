@@ -175,7 +175,7 @@ impl RecoveryCapsule {
         }
         let keys = state.own.recovery_joint(&state.bound)?;
         let out = Self {
-            version: 1,
+            version: if a.reverse_bid().is_some() {2} else {1},
             wallet: policy.wallet,
             scope,
             session: a.session.digest(),
@@ -218,7 +218,8 @@ impl RecoveryCapsule {
     }
     pub(super) fn digest(&self) -> [u8; 32] {
         let mut h = Sha256::new();
-        h.update(b"Smirk/native-follower/recovery-capsule/v1\0");
+        h.update(if self.version==2 {b"Smirk/reverse-maker-follower/recovery-capsule/v1\0".as_slice()}
+            else {b"Smirk/native-follower/recovery-capsule/v1\0".as_slice()});
         h.update(self.session);
         h.update(self.graph);
         h.update(self.parent_digest);
@@ -329,7 +330,7 @@ impl RecoveryCapsule {
         {
             return Err(Failure::Identity);
         }
-        if self.version != 1
+        if self.version != if a.reverse_bid().is_some() {2} else {1}
             || self.scope != a.route.scope
             || self.session != a.session.digest()
             || self.graph != state.bound.graph
@@ -1065,7 +1066,7 @@ pub(super) async fn capture<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCor
     let saved = admission::RecoveryAdmission::capture(original, wallet, backend, offer_digest)
         .map_err(Failure::Protocol)?;
     let recovery_key =
-        requester_owner_keys::recovery_from_protocol(&key, wallet, original.session.digest());
+        recovery_key_from_protocol(&key, wallet, &original.session);
     let capsule = RecoveryCapsule::issue(
         OriginalCheckpoint {
             admission: original,
@@ -1182,7 +1183,7 @@ impl RecoveryCapsule {
         v4: &[u8],
     ) -> Result<()> {
         let original = self.admission.restore().map_err(Failure::Protocol)?;
-        let key = requester_owner_keys::recovery_outbox_key(root, self.wallet, self.scope);
+        let key = self.original_outbox_key(root)?;
         self.messaging
             .authenticate_current(requester, &key, &original)
             .map_err(Failure::Protocol)?;
@@ -1258,17 +1259,12 @@ impl RecoveryCapsule {
 impl RecoveryCapsule {
     pub(super) fn authenticate_archived(&self, root: &[u8; 32]) -> Result<()> {
         let original = self.admission.restore().map_err(Failure::Protocol)?;
-        let key = requester_owner_keys::recovery_outbox_key(root, self.wallet, self.scope);
+        let key = self.original_outbox_key(root)?;
         self.messaging
             .authenticate_archived(&key, &original)
             .map_err(Failure::Protocol)?;
-        let actual = requester_owner_keys::recovery_from_protocol(
-            &self.protocol_key,
-            self.wallet,
-            self.session,
-        );
-        let expected =
-            requester_owner_keys::recovery_protector(root, self.wallet, self.scope, self.session);
+        let actual = recovery_key_from_protocol(&self.protocol_key,self.wallet,&original.session);
+        let expected = self.recovery_key_from_root(root,&original)?;
         if actual != expected {
             return Err(Failure::Identity);
         }
@@ -1289,5 +1285,38 @@ impl VerifiedRefundSpend {
 impl PreparedSweepSeal {
     fn settlement_view(&self) -> wow_settlement::PreparedSweepSeal<'_> {
         wow_settlement::Seal::FollowerRefundSpend(self).view()
+    }
+}
+
+
+/// Key routing is derived from authenticated native history, never from a caller
+/// direction flag. Forward derivation and serialized records remain unchanged.
+fn recovery_key_from_protocol(key:&[u8;32],wallet:[u8;32],session:&ImmutableSession)->Zeroizing<[u8;32]> {
+    #[cfg(feature="basicswap-owned-reverse")]
+    if session.direction==crate::basicswap::negotiation::Direction::WowForLtc {
+        return super::reverse_owner_keys::follower_recovery_from_protocol(key,wallet,session.digest());
+    }
+    requester_owner_keys::recovery_from_protocol(key,wallet,session.digest())
+}
+impl RecoveryCapsule {
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="basicswap-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    fn original_outbox_key(&self,root:&[u8;32])->Result<Zeroizing<[u8;32]>> {
+        #[cfg(feature="basicswap-owned-reverse")]
+        if let Some(descriptor)=self.admission.reverse_descriptor().map_err(Failure::Protocol)? {
+            return Ok(descriptor.protector(root));
+        }
+        Ok(requester_owner_keys::recovery_outbox_key(root,self.wallet,self.scope))
+    }
+    // The reverse feature adds a genuinely fallible origin branch to this shared contract.
+    #[cfg_attr(not(feature="basicswap-owned-reverse"),allow(clippy::unnecessary_wraps))]
+    fn recovery_key_from_root(&self,root:&[u8;32],original:&admission::AdmittedPreBid)->Result<Zeroizing<[u8;32]>> {
+        #[cfg(feature="basicswap-owned-reverse")]
+        if let Some(descriptor)=self.admission.reverse_descriptor().map_err(Failure::Protocol)? {
+            let protocol=descriptor.protocol_protector(root,&original.session).map_err(Failure::Protocol)?;
+            return Ok(recovery_key_from_protocol(&protocol,self.wallet,&original.session));
+        }
+        let _=original;
+        Ok(requester_owner_keys::recovery_protector(root,self.wallet,self.scope,self.session))
     }
 }

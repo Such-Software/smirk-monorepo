@@ -140,6 +140,11 @@ impl<S: AsyncFencedStore> FencedOutboxStore<S> {
         Self(Rc::new(Shared{store,namespace:Namespace(binding.namespace()),author:true,
             grant:RefCell::new(None),sequence:Cell::new(0),phase:Cell::new(Phase::Idle),last_error:Cell::new(None)}))
     }
+    #[cfg(all(target_arch="wasm32",feature="browser-owned-reverse"))]
+    pub(super) fn new_reverse_original(store:S,binding:&super::reverse_import::ContextBinding)->Self {
+        Self(Rc::new(Shared{store,namespace:Namespace(binding.namespace()),author:true,
+            grant:RefCell::new(None),sequence:Cell::new(0),phase:Cell::new(Phase::Idle),last_error:Cell::new(None)}))
+    }
     #[cfg(any(feature = "basicswap-owned-messaging",feature = "basicswap-owned-follower"))]
     pub(super) fn check_authority(&self) -> Result<()> {
         if self.0.phase.get() == Phase::Revoked { return Err(self.0.fail(StoreError::LeaseLost)); }

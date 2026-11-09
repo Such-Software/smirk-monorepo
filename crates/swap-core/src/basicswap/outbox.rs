@@ -30,6 +30,8 @@ const HEADER: &[u8] = b"smirk-basicswap-outbox-v1";
 pub(super) mod owned_offer;
 #[cfg(feature = "basicswap-owned-follower")]
 pub(super) mod owned_requester;
+#[cfg(feature = "basicswap-owned-reverse")]
+pub(super) mod reverse_requester;
 #[cfg(feature = "basicswap-own-offer")]
 use owned_offer::OwnerFormat;
 
@@ -60,6 +62,9 @@ struct Entry {
     next_attempt: u64,
     relay_accepted: bool,
     peer_key: Option<[u8; 32]>,
+    #[cfg(feature = "basicswap-owned-reverse")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reverse_intent: Option<reverse_requester::ReverseIntentRecord>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +152,8 @@ fn decode(bytes: &[u8], key: &[u8; 32], scope: &[u8; 32]) -> Result<State> {
         return Err(Error("outbox session limit exceeded"));
     }
     for (index, entry) in state.entries.iter().enumerate() {
+        #[cfg(feature = "basicswap-owned-reverse")]
+        if let Some(intent) = &entry.reverse_intent { intent.validate(entry, state.clock)?; }
         let messaging = SecretKey::from_slice(entry.messaging.as_ref())
             .map_err(|_| Error("invalid stored messaging key"))?;
         let route = SecretKey::from_slice(entry.route.as_ref())
@@ -224,6 +231,10 @@ impl<S: CheckpointStore> Outbox<S> {
         if !matches!(self.owner_format, OwnerFormat::LegacyV1) {
             return Err(Error("owned offer cannot use legacy outbox authoring"));
         }
+        #[cfg(feature = "basicswap-owned-reverse")]
+        if self.state.entries.iter().any(|entry| entry.reverse_intent.is_some()) {
+            return Err(Error("reverse intent cannot use legacy outbox authoring"));
+        }
         if self.poisoned {
             return Err(Error("outbox write failed; reload required"));
         }
@@ -289,6 +300,8 @@ impl<S: CheckpointStore> Outbox<S> {
                 next_attempt: now,
                 relay_accepted: false,
                 peer_key: None,
+                #[cfg(feature = "basicswap-owned-reverse")]
+                reverse_intent: None,
             });
         }
         self.state.clock = now;
@@ -793,6 +806,9 @@ impl<S: CheckpointStore> super::protocol_vault_async::materializer::ProtocolMess
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct RecoveryMessagingRecord {
+    #[cfg(feature="basicswap-owned-reverse")]
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    reverse_codec:Option<String>,
     #[serde(with="super::protocol_vault_async::follower_recovery::sealed_bytes")]
     entry:Zeroizing<Vec<u8>>,
     #[serde(with="super::protocol_vault_async::follower_recovery::sealed_bytes")]
@@ -806,24 +822,50 @@ impl<S:CheckpointStore> ProtocolOutbox<S> {
         let raw=self.outbox.store.load().await?.ok_or(Error("recovery requester checkpoint missing"))?;
         if Some(digest(&raw))!=self.outbox.revision{self.outbox.poisoned=true;return Err(Error("recovery requester readback changed"));}
         let e=self.stored_entry(original)?;
-        Ok(RecoveryMessagingRecord{entry:Zeroizing::new(serde_json::to_vec(e).map_err(|_|Error("recovery messaging encoding"))?),
+        Ok(RecoveryMessagingRecord{
+            #[cfg(feature="basicswap-owned-reverse")] reverse_codec:None,
+            entry:Zeroizing::new(serde_json::to_vec(e).map_err(|_|Error("recovery messaging encoding"))?),
             checkpoint_raw:Zeroizing::new(raw),identity:self.entry_identity,checkpoint:self.outbox.revision.ok_or(Error("recovery original checkpoint missing"))?,session:self.session,scope:self.outbox.scope,connection:self.connection})
     }
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
-pub(in crate::basicswap) struct RecoveryMessaging<'a> { record:&'a RecoveryMessagingRecord, entry:Entry }
+pub(in crate::basicswap) struct RecoveryMessaging<'a> { record:&'a RecoveryMessagingRecord, entry:RecoveryMessagingEntry }
+#[cfg(feature="basicswap-owned-follower-recovery")]
+enum RecoveryMessagingEntry {
+    Forward(Box<Entry>),
+    #[cfg(feature="basicswap-owned-reverse")]
+    Reverse(Box<owned_offer::reverse::HistoricalReverse>),
+}
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl RecoveryMessagingRecord {
     pub(in crate::basicswap) fn restore(&self,original:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<RecoveryMessaging<'_>>{
         if self.entry.is_empty() || self.entry.len()>256*1024{return Err(Error("recovery messaging bounds"));}
+        #[cfg(feature="basicswap-owned-reverse")]
+        if let Some(codec)=&self.reverse_codec {
+            if codec!="reverse-maker-follower-messaging-v1" {return Err(Error("reverse recovery messaging codec differs"));}
+            let entry=owned_offer::reverse::HistoricalReverse::restore(&self.entry,original,self.identity)?;
+            let out=RecoveryMessaging {record:self,entry:RecoveryMessagingEntry::Reverse(Box::new(entry))};
+            out.messaging_key(original)?;return Ok(out);
+        }
+        if original.reverse_bid().is_some() {return Err(Error("recovery messaging direction differs"));}
         let entry:Entry=serde_json::from_slice(&self.entry).map_err(|_|Error("recovery messaging decoding"))?;
-        let out=RecoveryMessaging{record:self,entry};out.check(original)?;Ok(out)
+        let out=RecoveryMessaging{record:self,entry:RecoveryMessagingEntry::Forward(Box::new(entry))};out.messaging_key(original)?;Ok(out)
     }
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl RecoveryMessaging<'_> {
-    fn check(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<&Entry>{
-        let e=&self.entry;let r=&a.route;let s=&a.session;
+    fn messaging_key(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<SecretKey>{
+        let r=&a.route;let s=&a.session;
+        if self.record.session!=s.digest() || self.record.scope!=r.scope || self.record.connection!=r.connection {
+            return Err(Error("recovery original messaging differs"));
+        }
+        // Reverse recovery uses a distinct authenticated original entry.
+        #[cfg_attr(not(feature="basicswap-owned-reverse"),allow(clippy::infallible_destructuring_match))]
+        let e=match &self.entry {
+            RecoveryMessagingEntry::Forward(e)=>e,
+            #[cfg(feature="basicswap-owned-reverse")]
+            RecoveryMessagingEntry::Reverse(e)=>return e.messaging_key(a),
+        };
         if self.record.session!=s.digest() || self.record.scope!=r.scope || self.record.connection!=r.connection
             || protocol_entry_identity(e)?!=self.record.identity || e.event_id!=r.connection
             || e.binding.sender!=r.local || e.binding.recipient!=r.remote || e.binding.route_key!=r.local_route
@@ -832,7 +874,7 @@ impl RecoveryMessaging<'_> {
             || public(&SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?).as_slice()!=r.local
             || xonly(&SecretKey::from_slice(e.route.as_ref()).map_err(|_|Error("recovery route key"))?)!=r.local_route {
             return Err(Error("recovery original messaging differs"));
-        }Ok(e)
+        }SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))
     }
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
@@ -840,15 +882,15 @@ impl super::protocol_vault_async::materializer::sealed::Sealed for RecoveryMessa
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl super::protocol_vault_async::materializer::ProtocolMessaging for RecoveryMessaging<'_> {
     fn verify_stored_refund_parent(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::negotiation::AuthenticatedNegotiation>{
-        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        let k=self.messaging_key(a)?;
         super::negotiation::receive_negotiation(b,&k,t)
     }
     fn verify_stored_lock_spend(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::envelope::Authenticated<super::lock_spend_messages::LockSpendMessage>>{
-        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        let k=self.messaging_key(a)?;
         super::envelope::receive_with(b,&k,t,super::lock_spend_messages::LockSpendMessage::decode)
     }
     fn verify_stored_release(&self,a:&super::protocol_vault_async::admission::AdmittedPreBid,b:&[u8],t:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>>{
-        let e=self.check(a)?;let k=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("recovery messaging key"))?;
+        let k=self.messaging_key(a)?;
         super::envelope::receive_with(b,&k,t,super::release_messages::LockReleaseMessage::decode)
     }
     fn receive_release(&mut self,_s:[u8;32],_b:&[u8],_t:u64)->Result<super::envelope::Authenticated<super::release_messages::LockReleaseMessage>>{Err(Error("recovery messaging is historical only"))}
@@ -864,6 +906,11 @@ impl super::protocol_vault_async::materializer::ProtocolMessaging for RecoveryMe
 impl RecoveryMessagingRecord {
     pub(in crate::basicswap) fn authenticate_current(&self,raw:&[u8],key:&[u8;32],a:&super::protocol_vault_async::admission::AdmittedPreBid)->Result<()>{
         if digest(raw)!=self.checkpoint || raw!=self.checkpoint_raw.as_slice(){return Err(Error("recovery requester checkpoint changed"));}
+        #[cfg(feature="basicswap-owned-reverse")]
+        if self.reverse_codec.is_some() {
+            owned_offer::reverse::authenticate_historical(raw,key,&self.scope,&self.entry)?;
+            self.restore(a)?;return Ok(());
+        }
         let state=decode(raw,key,&self.scope)?;let entry=state.entries.iter().find(|e|e.event_id==self.connection).ok_or(Error("recovery requester entry missing"))?;
         if protocol_entry_identity(entry)?!=self.identity{return Err(Error("recovery requester entry changed"));}self.restore(a)?;Ok(())
     }

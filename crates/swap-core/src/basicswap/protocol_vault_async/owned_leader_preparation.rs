@@ -66,7 +66,10 @@ impl TemplateClaim {
     pub(super) fn deadline(&self) -> Result<u64> {
         number(&self.deadline)
     }
-    pub(super) fn approval(self, maker: &MakerApproval) -> Result<LeaderTemplateApproval> {
+    pub(super) fn approval(self, maker: &MakerApproval) -> Result<LeaderTemplateApproval> {self.approval_source(maker)}
+    #[cfg(feature="basicswap-owned-reverse")]
+    pub(super) fn approval_reverse(self, requester:&super::reverse_admission::ReverseRequesterApproval)->Result<LeaderTemplateApproval> {self.approval_source(requester)}
+    fn approval_source(self,maker:&impl super::leader_approval::LeaderApprovalSource)->Result<LeaderTemplateApproval> {
         if self.inputs.is_empty() || self.inputs.len() > 256 {
             return Err(Failure::Identity);
         }

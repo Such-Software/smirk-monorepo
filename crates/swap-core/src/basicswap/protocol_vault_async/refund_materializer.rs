@@ -411,7 +411,7 @@ pub(super) fn verify_claim(state:&state_refund_bundle::State,original:&admission
                 .as_slice()
                 .try_into()
                 .map_err(|_| Failure::Identity)?,
-            original.terms.amount_from,
+            original.script_amount(),
             delay,
             delay,
             FeeRate::sat_per_kvb(b.fee_from).map_err(Failure::Protocol)?,

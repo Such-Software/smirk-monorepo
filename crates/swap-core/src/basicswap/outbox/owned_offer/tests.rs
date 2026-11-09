@@ -62,7 +62,7 @@ fn run<F: Future>(f: F) -> F::Output {
     panic!("bounded fixture schedule")
 }
 #[derive(Clone)]
-struct Store(Rc<RefCell<Memory>>);
+pub(in crate::basicswap) struct Store(Rc<RefCell<Memory>>);
 struct Memory {
     bytes: Option<Vec<u8>>,
     loads: usize,
@@ -73,7 +73,7 @@ struct Memory {
     advance: Option<((bool, usize, u8), u64)>,
     live: Rc<Live>,
 }
-struct Live {
+pub(in crate::basicswap) struct Live {
     value: Cell<OwnerObservation>,
     tick: Cell<u64>,
 }
@@ -916,3 +916,7 @@ fn owned_mainnet_connect_refuses_authentic_wrong_namespace_without_poisoning_off
         assert!(!owner.poisoned);
     }
 }
+
+#[cfg(feature = "basicswap-owned-reverse")]
+#[path = "reverse_tests.rs"]
+pub(in crate::basicswap) mod reverse_tests;

@@ -102,7 +102,7 @@ pub(super) fn target(
         .ok_or(Failure::Identity)?;
     Ok(Target {
         address,
-        amount: original.terms.amount_to,
+        amount: original.scriptless_amount(),
         fee_rate_ceiling: state.bound.fee_to,
         lock_txid: body.compute_txid().to_string(),
         lock_index,

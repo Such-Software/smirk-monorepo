@@ -97,6 +97,8 @@ impl ReservedProtocolEnvelope {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum EnvelopeKind {
     Bid,
+    #[cfg(feature = "basicswap-owned-reverse")]
+    ReverseAccept { bid: [u8;28] },
     Split { sequence: u8, parent: [u8; 28] },
 }
 #[derive(Serialize, Deserialize)]
@@ -161,9 +163,17 @@ async fn finish<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore>(
             projection.update(b.message_nets.as_bytes());
             EnvelopeKind::Bid
         }
+        #[cfg(feature = "basicswap-owned-reverse")]
+        NegotiationPayload::ReverseIntentAccept(b) => {
+            projection.update([13]);projection.update(b.bid_id);projection.update(b.pkaf);
+            projection.update(&*b.dest_af);projection.update(hash(&b.kbsf_dleag));
+            EnvelopeKind::ReverseAccept {bid:b.bid_id}
+        }
         NegotiationPayload::Split(s)
-            if s.subtype == 1 && (1..=4).contains(&s.sequence) && s.bid_id == s.parent_id =>
+            if s.subtype == 1 && (1..=4).contains(&s.sequence) =>
         {
+            let expected_bid=e.v2_mut()?.admission.reverse_bid().unwrap_or(s.parent_id);
+            if s.bid_id!=expected_bid {return Err(Failure::Identity);}
             projection.update([2]);
             projection.update(s.parent_id);
             projection.update(s.sequence.to_be_bytes());
@@ -243,31 +253,22 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
     let offer_id = e.session.offer_id;
     let v = e.v2_mut()?;
     let s = v.state.as_ref().ok_or(Failure::NotInitialized)?;
-    let payload = ReservedProtocolEnvelope {
-        session,
-        sent: now,
-        payload: NegotiationPayload::Bid(Bid {
-            protocol_version: 7,
-            offer_id,
-            time_valid: (v.admission.negotiation_deadline() - now).min(3600),
-            amount: v.admission.terms.amount_from,
-            amount_to: v.admission.terms.amount_to,
-            pkaf: s
-                .public
-                .as_slice()
-                .try_into()
-                .map_err(|_| Failure::Identity)?,
-            kbvf: ViewShare::from_bytes(Zeroizing::new(
-                s.view
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| Failure::Identity)?,
-            )),
-            kbsf_dleag: Zeroizing::new(s.proof[..PREFIX_BYTES].to_vec()),
-            dest_af: Zeroizing::new(v.admission.destination.to_vec()),
-            message_nets: v.admission.terms.message_nets.clone(),
+    let pkaf=s.public.as_slice().try_into().map_err(|_|Failure::Identity)?;
+    let kbvf=ViewShare::from_bytes(Zeroizing::new(s.view.as_slice().try_into().map_err(|_|Failure::Identity)?));
+    let kbsf_dleag=Zeroizing::new(s.proof[..PREFIX_BYTES].to_vec());
+    let dest_af=Zeroizing::new(v.admission.destination.to_vec());
+    let reverse_bid=v.admission.reverse_bid();
+    let payload=match reverse_bid {
+        #[cfg(feature = "basicswap-owned-reverse")]
+        Some(bid_id)=>NegotiationPayload::ReverseIntentAccept(super::super::negotiation::ReverseIntentAccept {
+            bid_id,pkaf,kbvf,kbsf_dleag,dest_af,
         }),
+        _=>NegotiationPayload::Bid(Bid {protocol_version:7,offer_id,
+            time_valid:(v.admission.negotiation_deadline()-now).min(3600),
+            amount:v.admission.terms.amount_from,amount_to:v.admission.terms.amount_to,
+            pkaf,kbvf,kbsf_dleag,dest_af,message_nets:v.admission.terms.message_nets.clone()}),
     };
+    let payload=ReservedProtocolEnvelope {session,sent:now,payload};
     let parent = finish(a, e, payload).await?;
     let parent_id = parent.id;
     let mut envelopes = vec![parent];
@@ -280,7 +281,7 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
             session,
             sent: now,
             payload: NegotiationPayload::Split(Split {
-                bid_id: parent_id,
+                bid_id: reverse_bid.unwrap_or(parent_id),
                 parent_id,
                 subtype: 1,
                 sequence: i as u64 + 1,

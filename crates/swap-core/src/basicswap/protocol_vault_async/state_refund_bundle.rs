@@ -165,7 +165,7 @@ pub(super) fn upgrade(
         return Err(Failure::Reserved);
     }
     let mut state = State {
-        version: 4,
+        version: if original.admission.reverse_bid().is_some() {8} else {4},
         session: original.admission.session.digest(),
         source_v2,
         revision: own.revision,
@@ -197,7 +197,9 @@ pub(super) fn upgrade(
     })
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut v = b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v4\0".to_vec();
+    let mut v = if session.direction==super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/BasicSwap/v7/mainnet/reverse-maker-follower/refund-checkpoint/v1\0".to_vec()
+    } else {b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v4\0".to_vec()};
     v.extend_from_slice(&session.digest());
     v
 }
@@ -250,14 +252,14 @@ fn decode_inner(raw:&[u8],protector:&[u8;32],original:&admission::AdmittedPreBid
     )?;
     state_v2::validate_negotiation(&s.own, original)?;
     s.bound.validate_active(original)?;
-    if s.version != 4
+    if s.version != if original.reverse_bid().is_some() {8} else {4}
         || s.session != original.session.digest()
         || s.source_v2 == [0; 32]
         || s.revision <= s.own.revision
         || s.operation != operation(&s)
         || s.intent != intent(&s)
         || s.own.stage != state_v2::Stage::Committed
-        || s.bound.bid != s.own.envelopes[0].id
+        || s.bound.bid != original.reverse_bid().unwrap_or(s.own.envelopes[0].id)
         || s.bound.bid_event != s.own.envelopes[0].event_id
         || s.bound.own_proof != hash(&s.own.proof)
         || s.bound.checked_at < original.checked_at

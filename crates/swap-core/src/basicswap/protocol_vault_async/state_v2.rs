@@ -210,7 +210,7 @@ pub(super) fn create(v: &mut V2Engine, now: u64, rng: &mut impl CryptoRngCore) -
         &q,
     );
     v.state = Some(State {
-        version: 2,
+        version: if v.admission.reverse_bid().is_some() {3} else {2},
         session: v.admission.session.digest(),
         offer_event: v.admission.offer_event,
         outbox_scope: v.admission.route.scope,
@@ -234,12 +234,16 @@ pub(super) fn create(v: &mut V2Engine, now: u64, rng: &mut impl CryptoRngCore) -
 }
 pub(super) fn namespace(session: &ImmutableSession) -> Namespace {
     let mut h = Sha256::new();
-    h.update(b"Smirk/protocol-vault/async-namespace/v2\0");
+    h.update(if session.direction==super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/reverse-maker-follower/protocol-namespace/v1\0".as_slice()
+    } else {b"Smirk/protocol-vault/async-namespace/v2\0".as_slice()});
     h.update(session.digest());
     Namespace(h.finalize().into())
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut v = b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v2\0".to_vec();
+    let mut v = if session.direction==super::super::negotiation::Direction::WowForLtc {
+        b"Smirk/BasicSwap/v7/mainnet/reverse-follower/checkpoint/v1\0".to_vec()
+    } else {b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v2\0".to_vec()};
     v.extend_from_slice(&session.digest());
     v
 }
@@ -299,7 +303,7 @@ pub(super) fn validate_observed(
     outbox_scope: [u8; 32],
     connection: [u8; 32],
 ) -> Result<()> {
-    if s.version != 2
+    if s.version != if session.direction==super::super::negotiation::Direction::WowForLtc {3} else {2}
         || s.session != session.digest()
         || s.offer_event != offer_event
         || s.operation == [0; 32]
@@ -363,7 +367,14 @@ pub(super) fn validate_observed(
     }
     for (i, envelope) in s.envelopes.iter().enumerate() {
         let expected = if i == 0 {
-            materializer::EnvelopeKind::Bid
+            #[cfg(feature = "basicswap-owned-reverse")]
+            if session.direction==super::super::negotiation::Direction::WowForLtc {
+                let materializer::EnvelopeKind::ReverseAccept {bid}=envelope.kind else {return Err(Failure::Identity);};
+                if bid==[0;28] {return Err(Failure::Identity);}
+                materializer::EnvelopeKind::ReverseAccept {bid}
+            } else {materializer::EnvelopeKind::Bid}
+            #[cfg(not(feature = "basicswap-owned-reverse"))]
+            {materializer::EnvelopeKind::Bid}
         } else {
             materializer::EnvelopeKind::Split {
                 sequence: u8::try_from(i).map_err(|_| Failure::Identity)?,
@@ -389,6 +400,11 @@ pub(super) fn validate_observed(
 
 /// The private active policy never extends BID authoring or its historical wire bounds.
 pub(super) fn validate_negotiation(state:&State, original:&admission::AdmittedPreBid)->Result<()> {
+    #[cfg(feature = "basicswap-owned-reverse")]
+    if let Some(bid)=original.reverse_bid() {
+        if state.stage==Stage::Committed && state.envelopes.first().map(|e|&e.kind)
+            !=Some(&materializer::EnvelopeKind::ReverseAccept {bid}) {return Err(Failure::Identity);}
+    }
     if original.active_policy().is_none() {return Ok(());}
     let deadline=original.negotiation_deadline();
     if state.created_at>=deadline || state.envelopes.iter().any(|e|

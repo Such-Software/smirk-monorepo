@@ -383,6 +383,13 @@ jobs:
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-funded-leader --lib --no-deps -- -D warnings
           cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
 
+      - name: Closed reverse owned handshake and recovery (fundless)
+        run: |
+          ulimit -c 0
+          cargo +1.97.1 test --offline --locked --release -p swap-core --lib --no-default-features --features basicswap-owned-reverse,basicswap-funded-leader,basicswap-owned-follower-recovery reverse -- --test-threads=1
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features basicswap-owned-reverse,basicswap-funded-leader,basicswap-owned-follower-recovery --lib --no-deps -- -D warnings
+          cargo +1.97.1 clippy --locked -p swap-core --no-default-features --features browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse --target wasm32-unknown-unknown --lib --no-deps -- -D warnings
+
       - name: BasicSwap reference compatibility (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'

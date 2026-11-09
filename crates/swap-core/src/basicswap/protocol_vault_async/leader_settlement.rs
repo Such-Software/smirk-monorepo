@@ -607,7 +607,7 @@ impl SettlementCapsule {
         policy.validate(
             now,
             state.binding.expires.min(release.expires),
-            state.previous.own.context.maker.terms().amount_to,
+            state.previous.own.context.maker.scriptless_amount(),
         )?;
         let own = &state.previous.own;
         let (_, spend) = super::scalars(&own.spend)?;
@@ -685,7 +685,7 @@ impl SettlementCapsule {
             wow_peer_spend32: own.context.peer_q,
             wow_joint_spend32: (leader_point + peer_point).compress().to_bytes(),
             wow_joint_view32: (ED25519_BASEPOINT_POINT * joint_view).compress().to_bytes(),
-            wow_amount: own.context.maker.terms().amount_to,
+            wow_amount: own.context.maker.scriptless_amount(),
             wow_destination: policy.wow_destination,
             wow_max_fee: number(&policy.wow_max_fee)?,
             wow_fee_rate: number(&policy.wow_fee_per_weight)?,
