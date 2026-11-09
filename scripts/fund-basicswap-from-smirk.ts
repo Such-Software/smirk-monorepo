@@ -307,11 +307,23 @@ export async function loadMemoryProducer(admittedWalletBytes?: Uint8Array) {
     const memory = memoryChrome();
     Object.defineProperty(globalThis, 'chrome', { value: memory.api, configurable: true });
     producer = (async () => {
+      try {
         const singleton = await import('../packages/extension/src/popup/singletons');
         const { send } = await import('../packages/extension/src/popup/send-handler');
         const wasm = await import('@smirk/wasm');
         await wasm.initialize(admittedWalletBytes?.slice() ?? Uint8Array.from(sourceFile(join(ROOT, 'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'))));
-        return { ...singleton, send, clear: () => memory.clear() };
+        return { ...singleton, send, clear: () => {
+            need((globalThis as any).chrome === memory.api, 'memory_chrome_owner_changed');
+            try { memory.clear(); } finally { delete (globalThis as any).chrome; }
+        } };
+      } catch (primary) {
+        const failures: unknown[] = [];
+        try { memory.clear(); } catch (error) { failures.push(error); }
+        if ((globalThis as any).chrome === memory.api) delete (globalThis as any).chrome;
+        else failures.push(new FundingRefusal('memory_chrome_owner_changed'));
+        if (failures.length) throw new AggregateError([primary, ...failures], 'memory_producer_initialization_cleanup_unknown', { cause: primary });
+        throw primary;
+      }
     })();
     return producer;
 }
