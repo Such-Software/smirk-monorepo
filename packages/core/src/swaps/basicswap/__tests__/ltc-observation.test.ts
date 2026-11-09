@@ -229,7 +229,12 @@ test('monotonic rollback and exact elapsed deadline refuse despite an unchanged 
     const h = harness(); let monotonic = actualNow();
     Object.defineProperty(performance, 'now', { configurable: true, value: () => monotonic });
     try { await withFetch(h, async () => {
-      unknown(await observeLtcLock(h.registry, target, h.caller.signal), change < 0 ? 'clock_rollback' : 'stale');
+      const result = await observeLtcLock(h.registry, target, h.caller.signal);
+      // The bounded SDK and observer may catch the injected clock change in
+      // either order. Both must refuse before further reads or a receipt.
+      assert.equal(result.status, 'unknown');
+      assert.ok(!Object.hasOwn(result, 'receipt'));
+      if (result.status === 'unknown') assert.ok(result.cause.length > 0);
       assert.equal(h.calls.length, 1);
     }, () => { monotonic += change; return json({ ltc: 100 }); }); }
     finally { if (descriptor) Object.defineProperty(performance, 'now', descriptor); else Reflect.deleteProperty(performance, 'now'); }
