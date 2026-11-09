@@ -49,3 +49,25 @@ for(const change of ['wallet','source','policy','revision','observation'] as con
   release();await assert.rejects(pending);
  });
 }
+
+test('actual completed-claim availability follows historical support and the retained owner, not initial trade admission',async()=>{
+ const source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const cls=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(cls&&ts.isClassDeclaration(cls));
+ const method=cls.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(source)==='#canPublicFollowerClaim');assert(method);
+ const code=ts.transpileModule(`class ActualAvailability {
+ #closing=false;#busy=false;#foregroundJobs=0;#taker=f.taker;#forwardTakerCapture={digest32:digest,eventId32:id};
+ #hasReverse(){return f.reverse;}#takerForeground(){if(!f.foreground)throw Error('background');}
+ setBusy(){this.#busy=true;}setJobs(){this.#foregroundJobs=1;}available(){return this.#canPublicFollowerClaim();}${method.getText(source)}
+ }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+ const f={reverse:false,foreground:true,historical:true,product:true,taker:{publicForwardClaimObservation:()=>({offerDigest32:digest}),captureOfferEvent:(d:string,e:string)=>d===digest?e:''}};
+ const Session=new Function('f','digest','id','currentHistoricalFollowerSupport','readNativeSwapSourcePolicy',code+';return ActualAvailability;')(
+  f,digest,id,()=>f.historical?{}:null,()=>({followerRecovery:f.product?'available':'unavailable',takerAuthoring:'unavailable'}));
+ assert.equal(new Session().available(),true);
+ for(const change of ['historical','product','foreground','reverse','owner'] as const){
+  f.historical=true;f.product=true;f.foreground=true;f.reverse=false;f.taker.publicForwardClaimObservation=()=>({offerDigest32:digest});
+  if(change==='historical')f.historical=false;else if(change==='product')f.product=false;else if(change==='foreground')f.foreground=false;else if(change==='reverse')f.reverse=true;else f.taker.publicForwardClaimObservation=()=>{throw Error('stale owner');};
+  assert.equal(new Session().available(),false);
+ }
+ f.historical=true;f.product=true;f.foreground=true;f.reverse=false;f.taker.publicForwardClaimObservation=()=>({offerDigest32:digest});
+ const busy=new Session();busy.setBusy();assert.equal(busy.available(),false);const jobs=new Session();jobs.setJobs();assert.equal(jobs.available(),false);
+});

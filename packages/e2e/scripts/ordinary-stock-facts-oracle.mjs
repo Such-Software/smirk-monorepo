@@ -35,3 +35,15 @@ export async function readRenderedOrdinaryStockFacts(page){
  const area=page.getByTestId('native-ordinary-public-json');await area.waitFor({state:'visible'});const text=await area.inputValue();
  assert.ok(typeof text==='string'&&text.length>0&&text.length<=65536,'Public details are unavailable');return JSON.parse(text);
 }
+
+/** Explicit rendered read and copy of the actual Session claim observation. */
+export async function readRenderedOrdinaryFollowerClaim(page){
+ const origin=new URL(page.url()).origin;await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin});
+ const details=page.getByTestId('native-ordinary-public-details');await details.waitFor({state:'visible'});
+ await details.locator('summary').click();const show=page.getByTestId('native-ordinary-claim-show');await show.waitFor({state:'visible'});assert.ok(await show.isEnabled());await show.click();
+ const area=page.getByTestId('native-ordinary-claim-json');await area.waitFor({state:'visible'});const text=await area.inputValue();
+ assert.ok(typeof text==='string'&&text.length>0&&text.length<=65536,'Public claim details are unavailable');
+ const copy=page.getByTestId('native-ordinary-claim-copy');await copy.waitFor({state:'visible'});await copy.click();
+ await page.getByText('Litecoin receipt details copied.',{exact:true}).waitFor({state:'visible'});
+ assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),text,'Clipboard differs from the rendered claim details');return JSON.parse(text);
+}

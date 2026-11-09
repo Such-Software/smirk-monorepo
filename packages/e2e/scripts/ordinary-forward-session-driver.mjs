@@ -1,6 +1,6 @@
 /** Real rendered follower controls, without direct owner/native operation calls. */
 import assert from 'node:assert/strict';
-import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts} from './ordinary-stock-facts-oracle.mjs';
+import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 const consentIds=Object.freeze(['protocol-owner-confirm','protocol-stage-confirm','protocol-messaging-confirm','protocol-leader-confirm','settlement-approve','native-recovery-confirm']);
 const observations=new WeakMap();
 const delay=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
@@ -144,7 +144,7 @@ export function createOrdinarySessionDriver({state,relay,raw}){
    }
    if(name==='followerClaimObservation'){
     const counters=()=>['fundingPosts','wowPosts','claimPosts','wowSweepPosts','watchPosts','ltcReads','apiRequests'].map(key=>state()[key]);
-    const before=await raw(page,'ledgerFacts'),networkBefore=counters(),eventsBefore=events().length,value=await raw(page,'followerClaimObservation'),after=await raw(page,'ledgerFacts');
+    const before=await raw(page,'ledgerFacts'),networkBefore=counters(),eventsBefore=events().length,value=await readRenderedOrdinaryFollowerClaim(page),after=await raw(page,'ledgerFacts');
     assert.deepEqual(after,before,'Claim observation changed ledger state');assert.deepEqual(counters(),networkBefore,'Claim observation performed backend I/O');assert.equal(events().length,eventsBefore,'Claim observation published a frame');
     assert.equal(value.role,'forward-requester-follower');assert.equal(value.direction,'LtcForWow');assert.equal(value.observation.claim.state,'verified');
     assert.equal(value.observation.claim.chainTrust,'selected-backend-node');assert.equal(value.observation.claim.chainworkVerified,false);

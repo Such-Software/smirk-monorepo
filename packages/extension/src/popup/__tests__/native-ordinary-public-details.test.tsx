@@ -125,3 +125,71 @@ test('the expanded details shell survives its own actual pending busy view', asy
  assert.equal(byTestId(root, 'native-ordinary-public-details'), shell); assert(shell.hasAttribute('open')); assert.deepEqual(JSON.parse(text()!), f.value);
  show(f.props); await flush(); assert.equal(byTestId(root, 'native-ordinary-public-details'), shell); assert(shell.hasAttribute('open'));
 });
+
+function claimFixture() {
+ const f=fixture(),tx='56'.repeat(32);
+ Object.assign(f.view,{captureCase32:null,takerAvailability:'unavailable',publicFollowerClaimAvailable:true,
+  taker:{phase:'completed',busy:false,foregroundSuspended:false,claimCredit:{state:'verified',transaction32:tx}}});
+ const value={schema:1,kind:'native-ordinary-follower-claim-observation',role:'forward-requester-follower',direction:'LtcForWow',
+  offerEventId32:event,observation:{observedAt:Math.floor(Date.now()/1000),claim:{state:'verified',transaction32:tx,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false},financialAuthority:false,stockReceiptVerified:false},
+  financialAuthority:false,stockReceiptVerified:false,completedStockCustody:false};
+ let reads=0,hold:Promise<void>|undefined;
+ Object.assign(f.manager,{async publicOrdinaryFollowerClaimObservation(){assert.equal(arguments.length,0);reads++;
+  Object.assign(f.view,{busy:true,revision:f.view.revision+1});try{if(hold)await hold;return value;}finally{Object.assign(f.view,{busy:false,revision:f.view.revision+1});}}});
+ return {...f,value,get props(){return f.props;},get readsClaim(){return reads;},holdClaim(){let finish!:()=>void;hold=new Promise<void>(yes=>{finish=yes;});return finish;}};
+}
+function claimText(){const area=byTestId(root,'native-ordinary-claim-json');return area?.getAttribute('value')??(area as unknown as {value?:string}|null)?.value;}
+test('completed forward claim uses an explicit read and copy even when the offer and initial admission are unavailable',async()=>{
+ const f=claimFixture();let copied:string|undefined,inClick=false;const reset=clipboard(async value=>{assert(inClick);copied=value;});
+ try{show(f.props);await flush();assert.equal(f.readsClaim,0);assert.equal(claimText(),undefined);
+  assert(root.textContent.includes('selected backend'));assert(root.textContent.includes('do not confirm the other payment'));
+  click(byTestId(root,'native-ordinary-claim-show')!);await flush();assert.equal(f.readsClaim,1);assert.deepEqual(JSON.parse(claimText()!),f.value);
+  inClick=true;click(byTestId(root,'native-ordinary-claim-copy')!);inClick=false;await flush();assert.deepEqual(JSON.parse(copied!),f.value);
+ }finally{reset();}
+});
+test('completed claim details disappear on reorg, historical source loss, unlock or navigation',async()=>{
+ for(const change of ['reorg','source','unlock','route','expired']){
+  const f=claimFixture();show(f.props);await flush();click(byTestId(root,'native-ordinary-claim-show')!);await flush();assert.ok(claimText());
+  if(change==='reorg')Object.assign(f.view,{taker:{phase:'claim-submitted',busy:false,foregroundSuspended:false,claimCredit:{state:'unknown'}}});
+  else if(change==='source')Object.assign(f.view,{publicFollowerClaimAvailable:false});
+  else if(change==='expired')Object.assign(f.view,{closed:true});
+  if(change==='unlock')show({...f.props,unlocking:true});else if(change==='route')show({...f.props,route:'swap/native/saved'});else show(f.props);
+  await flush();assert.equal(claimText(),undefined);
+ }
+});
+test('a stale, changed or non-claim result cannot render and pending claim reads retain their shell',async()=>{
+ for(const change of ['expired','future','transaction','authority','chain']){
+  const f=claimFixture();if(change==='expired')f.value.observation.observedAt-=31;
+  else if(change==='future')f.value.observation.observedAt+=60;
+  else if(change==='transaction')f.value.observation.claim.transaction32='78'.repeat(32);
+  else if(change==='chain')f.value.observation.claim.chainTrust='unknown';
+  else f.value.completedStockCustody=true;
+  show(f.props);await flush();click(byTestId(root,'native-ordinary-claim-show')!);await flush();assert.equal(claimText(),undefined);
+ }
+ const f=claimFixture(),finish=f.holdClaim();show(f.props);await flush();const shell=byTestId(root,'native-ordinary-public-details')!;shell.setAttribute('open','');
+ click(byTestId(root,'native-ordinary-claim-show')!);await flush();show(f.props);await flush();
+ assert.equal(byTestId(root,'native-ordinary-public-details'),shell);assert(shell.hasAttribute('open'));assert.equal(claimText(),undefined);
+ finish();await flush();assert.deepEqual(JSON.parse(claimText()!),f.value);assert.equal(byTestId(root,'native-ordinary-public-details'),shell);
+});
+test('claim details refuse wrong role, unknown credit and a stale pre-click Session view',async()=>{
+ for(const patch of [{publicFollowerClaimAvailable:false},{reverseMaker:{phase:'completed'}},
+  {taker:{phase:'claim-submitted',claimCredit:{state:'unknown'}}}]){
+  const f=claimFixture();Object.assign(f.view,patch);show(f.props);await flush();assert.equal(byTestId(root,'native-ordinary-claim-show'),null);assert.equal(f.readsClaim,0);
+ }
+ const f=claimFixture();show(f.props);await flush();const old=byTestId(root,'native-ordinary-claim-show')!;
+ Object.assign(f.view,{revision:f.view.revision+1});click(old);await flush();assert.equal(f.readsClaim,0);
+});
+
+test('a late completed-claim read and a detached copy cannot survive reorg or source revocation',async()=>{
+ for(const change of ['reorg','source','route']){
+  const f=claimFixture(),finish=f.holdClaim();show(f.props);await flush();click(byTestId(root,'native-ordinary-claim-show')!);await flush();
+  if(change==='reorg')Object.assign(f.view,{taker:{phase:'claim-submitted',busy:false,foregroundSuspended:false,claimCredit:{state:'unknown'}}});
+  else if(change==='source')Object.assign(f.view,{publicFollowerClaimAvailable:false});
+  if(change==='route')show({...f.props,route:'swap/native/saved'});else show(f.props);
+  finish();await flush();assert.equal(claimText(),undefined);
+ }
+ const f=claimFixture();let writes=0;const reset=clipboard(async()=>{writes++;});
+ try{show(f.props);await flush();click(byTestId(root,'native-ordinary-claim-show')!);await flush();const old=byTestId(root,'native-ordinary-claim-copy')!;
+  Object.assign(f.view,{publicFollowerClaimAvailable:false,revision:f.view.revision+1});show(f.props);await flush();click(old);await flush();assert.equal(writes,0);
+ }finally{reset();}
+});

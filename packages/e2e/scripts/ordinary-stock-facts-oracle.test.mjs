@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts} from './ordinary-stock-facts-oracle.mjs';
+import {checkOrdinaryStockFacts,readRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
 import {execFileSync} from 'node:child_process';
 const profile=ordinarySessionProfile(),client=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
@@ -25,4 +25,15 @@ test('rendered reader opens details, uses the explicit show gesture and parses o
  assert.deepEqual(await readRenderedOrdinaryStockFacts(page),value);const expanded=calls.indexOf('expand'),shown=calls.indexOf('show'),read=calls.indexOf('read');
  assert.ok(expanded>=0&&shown>expanded&&read>shown,'The explicit expand and show gestures must precede the bounded read');
  text='x'.repeat(65537);await assert.rejects(readRenderedOrdinaryStockFacts(page));
+});
+
+test('rendered follower claim reader uses explicit show and copy gestures with matching clipboard bytes',async()=>{
+ const calls=[],value={role:'forward-requester-follower'},text=JSON.stringify(value);
+ const page={url:()=> 'http://127.0.0.1:3456/follower/',context:()=>({async grantPermissions(permissions,scope){assert.deepEqual(permissions,['clipboard-read','clipboard-write']);assert.equal(scope.origin,'http://127.0.0.1:3456');}}),evaluate:async()=>{calls.push('clipboard-read');return text;},getByText(label){assert.equal(label,'Litecoin receipt details copied.');return {async waitFor(){calls.push('copied-status');}};},getByTestId(id){
+  if(id==='native-ordinary-public-details')return {async waitFor(){},locator(name){assert.equal(name,'summary');return {async click(){calls.push('expand');}};}};
+  if(id==='native-ordinary-claim-show')return {async waitFor(){},async isEnabled(){return true;},async click(){calls.push('show');}};
+  if(id==='native-ordinary-claim-json')return {async waitFor(){},async inputValue(){calls.push('read');return text;}};
+  if(id==='native-ordinary-claim-copy')return {async waitFor(){},async click(){calls.push('copy');}};throw Error('Unexpected claim control');}};
+ assert.deepEqual(await readRenderedOrdinaryFollowerClaim(page),value);
+ for(const [a,b] of [['expand','show'],['show','read'],['read','copy'],['copy','clipboard-read']])assert.ok(calls.indexOf(a)>=0&&calls.indexOf(a)<calls.indexOf(b));
 });

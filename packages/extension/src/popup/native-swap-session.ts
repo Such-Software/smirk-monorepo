@@ -41,6 +41,13 @@ export interface OrdinaryPublicStockCase {
  readonly financialAuthority:false;readonly stockReceiptVerified:false;
 }
 
+export interface OrdinaryFollowerClaimObservation {
+ readonly schema:1;readonly kind:'native-ordinary-follower-claim-observation';readonly role:'forward-requester-follower';readonly direction:'LtcForWow';
+ readonly offerId28:string;readonly offerEventId32:string;readonly observation:ReturnType<NativeFollowerCoordinator['publicForwardClaimObservation']>;
+ readonly walletFingerprint:string;readonly backendIdentity32:string;readonly relayUrls:readonly string[];readonly source:OrdinaryPublicStockCase['source'];readonly clientSourceCommit40:string;
+ readonly financialAuthority:false;readonly stockReceiptVerified:false;readonly completedStockCustody:false;
+}
+
 type Recovery = SettlementRecoverySummaryResult | Readonly<{ state: 'not-loaded' | 'loading' }>;
 export interface NativeSwapSessionView {
   readonly scopeKey: string;
@@ -62,6 +69,7 @@ export interface NativeSwapSessionView {
   readonly reverseAvailability:Readonly<{maker:boolean;requester:boolean}>;
   /** Public recorder restriction only. It never authorizes protocol work. */
   readonly captureCase32:string|null;
+  readonly publicFollowerClaimAvailable:boolean;
   readonly taker:NativeFollowerView|null;
   readonly followerRecovery:NativeFollowerRecoveryView|null;
   readonly takerAvailability:'available'|'unavailable'|'needs-full-unlock'|'needs-persistent-window'|'needs-duration';
@@ -215,6 +223,14 @@ export class NativeSwapSession {
       }
     }catch{/* Unknown owner or source state never enables capture. */}return null;
   }
+  #canPublicFollowerClaim():boolean {
+    const taker=this.#taker,capture=this.#forwardTakerCapture;
+    if(this.#closing||this.#busy||this.#foregroundJobs||!taker||!capture||this.#hasReverse())return false;
+    try{this.#takerForeground();if(!currentHistoricalFollowerSupport()||readNativeSwapSourcePolicy().followerRecovery!=='available')return false;
+      const observation=taker.publicForwardClaimObservation();return observation.offerDigest32===capture.digest32
+        &&taker.captureOfferEvent(capture.digest32,capture.eventId32)===capture.eventId32;
+    }catch{return false;}
+  }
   #firstTerms():FirstNativeLeaderMakerTerms|null {
     const terms=FIRST_ORIGINAL_LEADER_SURFACE==='desktop'?readFirstDesktopLeaderTerms():readFirstNativeLeaderTerms();
     if(!terms||terms.walletFingerprint!==this.#wallet.fingerprint||terms.backendUrl!==this.#backend.url||terms.backendDialect!==this.#style
@@ -262,7 +278,7 @@ export class NativeSwapSession {
       reverseOffers:Object.freeze(this.#closing?[]:[...this.#reverseOffers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),
       reverseAvailability:Object.freeze({maker:this.#reverseMaker?(this.#taker?readNativeReverseSourcePolicy().historicalMaker:this.#reverseCurrent('maker')):this.#reverseReady('maker'),
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy().historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
-      captureCase32:this.#captureCase(),
+      captureCase32:this.#captureCase(),publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
       maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, fundedRecovery:this.#fundedRecoveryView, backupFile: this.#backupFile, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
   }
@@ -477,11 +493,11 @@ export class NativeSwapSession {
     this.#takerForeground();if(!value||verifiedRevision===undefined||!finalCheck||this.#busy||this.#revision!==verifiedRevision+1||this.#relays!==relays)return refuse('changed');finalCheck();return value;
   }
   /** Retained native follower claim observation. Public data never admits stock reuse. */
-  async publicOrdinaryFollowerClaimObservation() {
+  async publicOrdinaryFollowerClaimObservation():Promise<OrdinaryFollowerClaimObservation> {
     if(arguments.length!==0)return refuse('record');
     const taker=this.#taker,capture=this.#forwardTakerCapture,relays=this.#relays;
     if(!taker||!capture||this.#hasReverse())return refuse('unavailable');
-    let value:Readonly<Record<string,unknown>>|undefined,verifiedRevision:number|undefined,finalCheck:(()=>void)|undefined;
+    let value:OrdinaryFollowerClaimObservation|undefined,verifiedRevision:number|undefined,finalCheck:(()=>void)|undefined;
     await this.#run(async revision=>{
       this.#takerForeground();if(this.#revision!==revision||this.#foregroundJobs||this.#taker!==taker||this.#forwardTakerCapture!==capture||this.#relays!==relays||!relays.length||this.#hasReverse())return refuse('changed');
       const policy=currentHistoricalFollowerSupport();if(!policy||readNativeSwapSourcePolicy().followerRecovery!=='available')return refuse('unavailable');
