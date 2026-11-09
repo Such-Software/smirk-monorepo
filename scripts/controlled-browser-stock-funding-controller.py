@@ -285,10 +285,10 @@ def ready_matches(value, source, review_sha, purpose=PURPOSE):
     need(value == {'schema': 1, 'kind': 'controlled-stock-funding-owner-ready',
         'mode': 'funding' if purpose == FUNDING_PURPOSE else 'readonly-assessment', 'purpose': purpose, 'sourceCommit': source,
         'reviewSha256': review_sha, 'privateFrame': 'be32-utf8-mnemonic-v1',
-        'financialAuthority': False} and type(value.get('schema')) is int, 'owner_ready_binding')
+        'financialAuthority': False} and type(value.get('schema')) is int and value.get('financialAuthority') is False, 'owner_ready_binding')
 
 
-def result_matches(value, source, review_sha, result_path, purpose=PURPOSE):
+def result_matches(value, source, review_sha, result_path, purpose=PURPOSE, operation_ids=None):
     financial = purpose == FUNDING_PURPOSE
     authority = 'financialAuthority' if financial else 'fundingAuthority'
     fields = {'schema', 'kind', 'mode', 'purpose', 'sourceCommit', 'reviewSha256', 'ok', 'cause',
@@ -307,15 +307,19 @@ def result_matches(value, source, review_sha, result_path, purpose=PURPOSE):
         ids = set()
         for report in value['reports']:
             need(type(report) is dict and set(report) == {'operationId', 'status', 'txid'}
-                 and type(report['operationId']) is str and HEX.fullmatch(report['operationId'])
+                 and type(report['operationId']) is str and re.fullmatch('[A-Za-z0-9._:-]{1,128}', report['operationId'])
                  and report['operationId'] not in ids
                  and report['status'] in ('submitted_unconfirmed', 'refused_or_unknown')
                  and (report['txid'] is None or type(report['txid']) is str and HEX.fullmatch(report['txid']))
                  and (report['status'] != 'submitted_unconfirmed' or report['txid'] is not None), 'owner_report_binding')
             ids.add(report['operationId'])
+        need(type(operation_ids) is list and 0 < len(operation_ids) <= 2
+             and [row['operationId'] for row in value['reports']] == operation_ids[:len(value['reports'])],
+             'owner_report_order')
     if value['ok']:
         if financial:
-            need(value['reports'] and all(row['status'] == 'submitted_unconfirmed' for row in value['reports']),
+            need(len(value['reports']) == len(operation_ids)
+                 and all(row['status'] == 'submitted_unconfirmed' for row in value['reports']),
                  'funding_outcome_unconfirmed_or_unknown')
         need(value['cause'] == 'none' and value['resultPath'] == str(result_path)
              and type(value['resultSha256']) is str and HEX.fullmatch(value['resultSha256']), 'owner_result_binding')
@@ -325,12 +329,43 @@ def result_matches(value, source, review_sha, result_path, purpose=PURPOSE):
              and value['resultPath'] is None and value['resultSha256'] is None, 'owner_result_binding')
 
 
+def public_operations(reader, review):
+    path = Path(review['publicReviewPath'])
+    need(path.is_absolute() and BASE.parent in path.parents and '..' not in path.parts, 'public_review_path')
+    raw = reader.read_owned(path, 65536, private=True)
+    need(hashlib.sha256(raw).hexdigest() == review['publicReviewSha256'], 'public_review_changed')
+    value = reader.decode(raw)
+    need(json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode() == raw
+         and type(value) is dict and type(value.get('policy')) is dict, 'public_review_shape')
+    rows = value['policy'].get('operations')
+    need(type(rows) is list and 0 < len(rows) <= 2, 'public_operation_scope')
+    ids = []
+    for row in rows:
+        need(type(row) is dict and type(row.get('review')) is dict, 'public_operation_scope')
+        identity = row['review'].get('operationId')
+        need(type(identity) is str and re.fullmatch('[A-Za-z0-9._:-]{1,128}', identity), 'public_operation_identity')
+        ids.append(identity)
+    need(len(set(ids)) == len(ids), 'public_operation_duplicate')
+    return ids
+
+
+def artifact_matches(reader, raw, result, source, review_sha, review):
+    value = reader.decode(raw)
+    need(value == {'schema': 1, 'kind': 'controlled-stock-funding-result', 'sourceCommit': source,
+         'reviewSha256': review_sha, 'publicReviewSha256': review['publicReviewSha256'],
+         'inputAssessmentSha256': review['inputAssessmentSha256'], 'ok': result['ok'],
+         'cause': result['cause'], 'reports': result['reports'], 'settlementVerified': False,
+         'financialAuthority': False} and type(value.get('schema')) is int and value.get('ok') is result['ok']
+         and value.get('financialAuthority') is False and value.get('settlementVerified') is False, 'funding_artifact_binding')
+
+
 def progress_matches(value, source, review_sha, review):
     need(value == {'schema': 1, 'kind': 'controlled-stock-funding-owner-progress', 'mode': 'funding',
          'purpose': FUNDING_PURPOSE, 'sourceCommit': source, 'reviewSha256': review_sha,
          'stage': 'remote-password-required', 'remoteReviewSha256': review['remoteReviewSha256'],
          'privateInputDropped': True, 'financialAuthority': False}
-         and type(value.get('schema')) is int, 'owner_progress_binding')
+         and type(value.get('schema')) is int and value.get('privateInputDropped') is True
+         and value.get('financialAuthority') is False, 'owner_progress_binding')
 
 
 def remote_unlock_command(review):
@@ -400,7 +435,9 @@ def source_preflight(reader, choice):
          and Path(assessment['out']) == operation_review(choice).parent / ('funding' if funding(choice) else 'assessment')
          and type(assessment.get('maxRunMs')) is int
          and 1000 <= assessment['maxRunMs'] <= 300000, 'assessment_review_binding')
-    if funding(choice): remote_unlock_command(assessment)  # Cheap public path refusal before Vault.
+    if funding(choice):
+        remote_unlock_command(assessment)  # Cheap public path refusal before Vault.
+        public_operations(reader, assessment)
     for path, field in ((NODE, 'nodeSha256'), (PYTHON.resolve(strict=True), 'pythonSha256')):
         need(hashlib.sha256(reader.read_owned(path, 128 * 1024 * 1024)).hexdigest() == choice[field], 'runtime_image')
     version = owner.bounded_cli(Path(record['cli']['path']), ['--version'], clean_environment())
@@ -455,7 +492,9 @@ def read_frame(reader, row, record, consumer, env):
     """Keep the only mnemonic frame private until the real wrapper has retired."""
     run = Path(row['runDirectory'])
     fifo = run / 'alice-mnemonic.fifo'
+    reader.private_path(run)
     os.mkfifo(fifo, 0o600)
+    reader.private_path(fifo)
     read_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     # This keepalive prevents premature EOF; the private child opens its own descriptor.
     keepalive = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -576,7 +615,9 @@ def execute(reader, choice):
     run = Path(row['runDirectory'])
     reader.read_owned(reader.review_path(choice['reviewId']), private=True)
     need(run.parent == reader.BASE / 'runs' and run.parent.resolve(strict=True) == run.parent, 'run_parent')
+    reader.private_path(run.parent)
     os.mkdir(run, 0o700)  # Create-only. Never reuse an interrupted custody run implicitly.
+    reader.private_path(run)
     consumer, terminal, frame, result = None, None, bytearray(), None
     try:
         consumer = Child([str(NODE), str(CONSUMER), '--fund' if funding(choice) else '--assess', '--review', str(operation_review(choice)),
@@ -590,7 +631,8 @@ def execute(reader, choice):
         finally: reader.wipe(frame)
         result = await_owner_result(consumer, choice, record, assessment)
         result_matches(result, record['sourceCommit40'], choice['assessmentReviewSha256'],
-                       Path(assessment['out']) / ('result.json' if funding(choice) else 'assessment.json'), choice['purpose'])
+                       Path(assessment['out']) / ('result.json' if funding(choice) else 'assessment.json'), choice['purpose'],
+                       public_operations(reader, assessment) if funding(choice) else None)
         owner_exit = consumer.wait(30)
         need(not consumer.buffers['out'] and not consumer.buffers['err'], 'owner_terminal_output')
         terminal = consumer.retire()
@@ -599,6 +641,9 @@ def execute(reader, choice):
         if result['ok']:
             raw = reader.read_owned(Path(result['resultPath']), 2 * 1024 * 1024, private=True)
             need(hashlib.sha256(raw).hexdigest() == result['resultSha256'], 'assessment_artifact_changed')
+            if funding(choice):
+                artifact_matches(reader, raw, result, record['sourceCommit40'],
+                                 choice['assessmentReviewSha256'], assessment)
         write_record(run / 'owner-result.json', {'schema': 1, 'purpose': row['purpose'],
             'result': result, 'custody': custody, 'consumer': terminal, 'financialAuthority': False})
         need(owner_exit == (0 if result['ok'] else 1),

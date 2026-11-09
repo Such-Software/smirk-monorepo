@@ -63,8 +63,36 @@ def identity(info):
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def no_extended_acl(path):
+    """Read macOS ACL metadata; POSIX mode alone cannot prove private custody."""
+    need(sys.platform == 'darwin', 'private_acl_platform')
+    observed = subprocess.run(['/bin/ls', '-lde', str(path)], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+        env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'})
+    need(observed.returncode == 0 and not observed.stderr and 0 < len(observed.stdout) <= 32768,
+         'private_acl_unknown')
+    lines = observed.stdout.splitlines()
+    mode = lines[0].split(None, 1)[0] if lines else b''
+    need(len(lines) == 1 and re.fullmatch(rb'[bcdlps-][rwxStTs-]{9}[@]?', mode),
+         'private_acl_present_or_unknown')
+
+
+def private_path(path):
+    need(path.is_absolute() and path.resolve(strict=True) == path, 'private_path')
+    paths = [path]
+    if path == BASE or BASE in path.parents:
+        paths += [parent for parent in path.parents if parent == BASE or BASE in parent.parents]
+    for current in paths:
+        before = current.lstat()
+        need(before.st_uid == os.getuid() and not stat.S_ISLNK(before.st_mode)
+             and before.st_mode & 0o077 == 0, 'private_path_permissions')
+        no_extended_acl(current)
+        need(identity(before) == identity(current.lstat()), 'private_path_changed')
+
+
 def read_owned(path, maximum=65536, private=False):
     need(path.is_absolute() and path.resolve(strict=True) == path, 'file_path')
+    if private: private_path(path)
     before = path.lstat()
     need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid()
          and before.st_nlink == 1 and not before.st_mode & (0o077 if private else 0o022)
@@ -332,6 +360,8 @@ def read_in_session(owner, row, record, fd):
          and selected['reviewSha256'] == record['reviewSha256']
          and selected['purpose'] == row['purpose'] == record['purpose'], 'prepared_owner_required')
     path = Path(row['runDirectory']) / 'alice-mnemonic.fifo'
+    private_path(path.parent)
+    private_path(path)
     frame_identity(fd, path)  # Files, stdout and foreign channels fail before profile access.
     os.set_inheritable(fd, False)
     profile = owner.require_protected_profile()

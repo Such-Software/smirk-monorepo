@@ -98,7 +98,7 @@ class ControllerTests(unittest.TestCase):
         m.ready_matches(ready(), SOURCE, REVIEW)
         for key, value in [('purpose', 'mac-alice-funding-outbox-key'), ('schema', True),
                 ('sourceCommit', 'd' * 40), ('reviewSha256', 'e' * 64), ('financialAuthority', True),
-                ('privateFrame', 'json-seed'), ('extra', 'unexpected')]:
+                ('financialAuthority',0), ('privateFrame', 'json-seed'), ('extra', 'unexpected')]:
             with self.subTest(key=key), self.assertRaises(m.Refusal):
                 m.ready_matches(dict(ready(), **{key:value}), SOURCE, REVIEW)
 
@@ -122,14 +122,34 @@ class ControllerTests(unittest.TestCase):
         value.update(mode='funding', purpose=m.FUNDING_PURPOSE, financialAuthority=False,
                      reports=[{'operationId': 'd' * 64, 'status': 'submitted_unconfirmed', 'txid': 'e' * 64}],
                      settlementVerified=False)
-        m.result_matches(value, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE)
+        m.result_matches(value, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE, ['d' * 64])
         for changed in (dict(value, reports=[]),
                         dict(value,reports=[dict(value['reports'][0],status='refused_or_unknown')]),
                         dict(value, settlementVerified=True), dict(value, reports=value['reports'] * 2),
                         dict(value, reports=[dict(value['reports'][0], txid=None)]),
                         dict(value, reports=[dict(value['reports'][0], privateKey='forbidden')])):
             with self.assertRaises(m.Refusal):
-                m.result_matches(changed, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE)
+                m.result_matches(changed, SOURCE, REVIEW, Path('/tmp/assessment.json'), m.FUNDING_PURPOSE, ['d' * 64])
+
+    def test_artifact_agrees_with_envelope_and_every_review_binding(self):
+        value={'schema':1,'kind':'controlled-stock-funding-result','sourceCommit':SOURCE,
+               'reviewSha256':REVIEW,'publicReviewSha256':'d'*64,'inputAssessmentSha256':'e'*64,
+               'ok':True,'cause':'none','reports':[{'operationId':'campaign:ltc-1','status':'submitted_unconfirmed','txid':'f'*64}],
+               'settlementVerified':False,'financialAuthority':False}
+        reader=types.SimpleNamespace(decode=json.loads)
+        review={'publicReviewSha256':'d'*64,'inputAssessmentSha256':'e'*64}
+        m.artifact_matches(reader,json.dumps(value).encode(),value,SOURCE,REVIEW,review)
+        for field,bad in [('publicReviewSha256','0'*64),('inputAssessmentSha256','0'*64),
+                          ('sourceCommit','0'*40),('reports',[]),('schema',True),('ok',1),('financialAuthority',0),('settlementVerified',True)]:
+            with self.assertRaises(m.Refusal):
+                m.artifact_matches(reader,json.dumps(dict(value,**{field:bad})).encode(),value,SOURCE,REVIEW,review)
+        envelope=result();del envelope['fundingAuthority']
+        envelope.update(mode='funding',purpose=m.FUNDING_PURPOSE,financialAuthority=False,
+                        reports=value['reports'],settlementVerified=False)
+        m.result_matches(envelope,SOURCE,REVIEW,Path('/tmp/assessment.json'),m.FUNDING_PURPOSE,['campaign:ltc-1'])
+        for ids in (['wrong-id'],['campaign:ltc-1','campaign:ltc-2'],[]):
+            with self.assertRaises(m.Refusal):
+                m.result_matches(envelope,SOURCE,REVIEW,Path('/tmp/assessment.json'),m.FUNDING_PURPOSE,ids)
 
     def test_remote_prompt_progress_binds_source_review_and_dropped_input(self):
         review = {'remoteReviewSha256': 'f' * 64,
@@ -141,7 +161,7 @@ class ControllerTests(unittest.TestCase):
                  'privateInputDropped':True,'financialAuthority':False}
         m.progress_matches(value, SOURCE, REVIEW, review)
         for field, bad in [('privateInputDropped',False),('remoteReviewSha256','e'*64),
-                           ('command','arbitrary'),('schema',True)]:
+                           ('command','arbitrary'),('schema',True),('financialAuthority',0),('privateInputDropped',1)]:
             with self.assertRaises(m.Refusal): m.progress_matches(dict(value, **{field:bad}), SOURCE, REVIEW, review)
         command=m.remote_unlock_command(review)
         self.assertIn('--unlock-local',command)

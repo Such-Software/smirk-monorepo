@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
@@ -100,6 +102,19 @@ class CustodyTests(unittest.TestCase):
             self.assertEqual(m.selection('a' * 32)['purpose'], m.ASSESSMENT_PURPOSE)
         with self.assertRaises(m.Refusal):
             m.validate_review(dict(row, purpose='any-seed-reader'), platform='darwin', home=Path('/Users/jw'), now=150)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS ACL API')
+    def test_actual_extended_acl_refuses_private_directory_even_with_mode_0700(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory).resolve()
+            os.chmod(path,0o700)
+            m.private_path(path)
+            subprocess.run(['/bin/chmod','+a','everyone allow read',str(path)],check=True)
+            try:
+                self.assertEqual(path.stat().st_mode & 0o777,0o700)
+                with self.assertRaises(m.Refusal):m.private_path(path)
+            finally:subprocess.run(['/bin/chmod','-N',str(path)],check=True)
+            m.private_path(path)
 
     def test_run_identity_selects_only_reviewed_operation_and_never_reuses_legacy_directory(self):
         rows = [{'schema': 1, 'purpose': purpose, 'reviewSha256': digit * 64, 'reviewId': digit * 32}
