@@ -22,7 +22,7 @@ export type ReadonlyAssessmentRequest=(route: ReadonlyAssessmentRoute,body?: Rec
 export function boundedFundingAssessmentRequest(fetcher: typeof fetch,deadline: number,signal: AbortSignal): ReadonlyAssessmentRequest {
  const original=boundedRequest(fetcher,deadline),legacy=new Set(['/auth/check-restore','/auth/nostr','/wallet/utxo/balance','/wallet/utxo/utxos','/wallet/lws/balance']);let calls=0;
  return async(route,body,authorization)=>{
-  need(!signal.aborted&&performance.now()<deadline&&++calls<=10,'assessment_request_deadline_or_bound');
+  need(!signal.aborted&&performance.now()<deadline&&++calls<=16,'assessment_request_deadline_or_bound');
   if(legacy.has(route))return await original(route as Parameters<typeof original>[0],body,authorization);
   need(['/wallet/heights','/wallet/lws/unspent_outs','/wallet/lws/history'].includes(route),'assessment_endpoint_refused');
   const heights=route==='/wallet/heights';need(heights?body===undefined&&authorization?.startsWith('Bearer '):body?.asset==='wow'&&typeof body.address==='string'&&typeof body.view_key==='string'&&authorization?.startsWith('Bearer '),'assessment_request_scope');
@@ -56,7 +56,12 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   const request: ReadonlyAssessmentRequest=async(...args)=>{current();const result=await effects.request(...args);current();return result;};
   const authenticated=await existingWalletSession(material,request),bearer='Bearer '+authenticated.accessToken;current();
   const authenticatedPublicKeysSha256=hash(material.publicKeys);
+  // At most two complete read-only snapshots after one authentication. A retry is
+  // possible only after the final height read proves componentwise forward movement.
+  let previousFinal:{ltc:number;wow:number}|undefined;
+  for(let attempt=0;attempt<2;attempt++){
   const before=record(await request('/wallet/heights',undefined,bearer)),ltcTip=integer(before.ltc,1),wowTip=integer(before.wow,1);
+  need(!previousFinal||(ltcTip>=previousFinal.ltc&&wowTip>=previousFinal.wow),'assessment_chain_tip_rollback');
   const ltcBody={asset:'ltc',address:material.ltcAddress},wowBody={asset:'wow',address:material.wowAddress,view_key:material.viewKey};
   const ltcBalance=record(await request('/wallet/utxo/balance',ltcBody,bearer)),ltcListing=record(await request('/wallet/utxo/utxos',ltcBody,bearer));
   need(ltcBalance.asset==='ltc'&&ltcListing.asset==='ltc'&&ltcBalance.address===material.ltcAddress&&ltcListing.address===material.ltcAddress,'assessment_ltc_account');
@@ -71,7 +76,16 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
   }
   need(ltcTotal<=confirmedObserved&&confirmedObserved<=BigInt(integer(ltcBalance.confirmed)),'assessment_ltc_inventory_unknown');
   const wowBalance=record(await request('/wallet/lws/balance',wowBody,bearer)),wowListing=record(await request('/wallet/lws/unspent_outs',wowBody,bearer)),history=record(await request('/wallet/lws/history',wowBody,bearer));
-  need(wowBalance.asset==='wow'&&wowListing.asset==='wow'&&history.asset==='wow'&&wowBalance.blockchain_height===wowTip,'assessment_wow_account_or_tip');
+  need(wowBalance.asset==='wow','assessment_wow_balance_asset');
+  need(wowListing.asset==='wow','assessment_wow_unspent_asset');
+  need(history.asset==='wow','assessment_wow_history_asset');
+  // Daemon height is a count; the LWS values are last indexed block IDs.
+  const wowTipId=wowTip-1;need(wowTipId>0,'assessment_wow_tip_unavailable');
+  need(Number.isSafeInteger(wowBalance.blockchain_height)&&wowBalance.blockchain_height>=wowTipId
+    &&wowBalance.blockchain_height<Number.MAX_SAFE_INTEGER,'assessment_wow_balance_tip');
+  const lwsTip=wowBalance.blockchain_height,observedWowCount=lwsTip+1;
+  need(Number.isSafeInteger(history.blockchain_height)&&history.blockchain_height===lwsTip,'assessment_wow_history_tip');
+  need(Number.isSafeInteger(history.scanned_height)&&history.scanned_height===lwsTip,'assessment_wow_history_scan');
   const reconciled=reconcileWow(wowBalance,material,typeof authenticated.wowStartHeight==='number'?authenticated.wowStartHeight:0,effects.keyImage,deadline);
   need(reconciled.status==='observed','assessment_wow_spent_or_coverage_unknown');
   const transactions=new Map<string,Record<string,any>>();for(const raw of rows(history.transactions)){const row=record(raw),id=point(row.hash);need(!transactions.has(id),'assessment_duplicate_history');transactions.set(id,row);}
@@ -82,16 +96,29 @@ export async function assessExistingFundingInputs(mnemonic: string,scope: Readon
    const image=point(effects.keyImage(material.viewKey,material.spendKey,point(row.tx_pub_key),index,major,minor)),spent=rows(row.spend_key_images).map(point).includes(image),observedInputSha256=hash(row);
    inventory.push({txid,index,observedInputSha256,candidacy:spent?'computed-spent':'candidate'});if(spent)continue;
    const transaction=transactions.get(txid);need(transaction&&transaction.mempool===false&&transaction.height===row.height,'assessment_wow_history_unknown');
-   const unlockTime=integer(transaction!.unlock_time,0,Math.min(wowTip,499999999)),height=integer(row.height,1,wowTip);need(height+4<=wowTip,'assessment_wow_maturity_unknown');
+   const unlockTime=integer(transaction!.unlock_time,0,Math.min(observedWowCount,499999999)),height=integer(row.height,1,observedWowCount);need(observedWowCount>=4&&height<=observedWowCount-4,'assessment_wow_maturity_unknown');
    const amountAtomic=atoms(row.amount);need(BigInt(amountAtomic)>0n,'assessment_zero_input');wowTotal+=BigInt(amountAtomic);
    wowCandidates.push({txid,index,globalIndex:integer(row.global_index),amountAtomic,height,subaddress:{major,minor},unlockTime,observedInputSha256,maturity:'explicit-block-unlock-and-age4'});
   }
   need(wowTotal<=BigInt(reconciled.available.atoms),'assessment_wow_inventory_unknown');
-  const after=record(await request('/wallet/heights',undefined,bearer));need(after.ltc===ltcTip&&after.wow===wowTip,'assessment_chain_tip_changed');current();
+  // Validate fee metadata before considering a resnapshot; malformed input never retries.
+  const feeParameters={perByteAtomic:String(integer(wowListing.per_byte_fee,1)),maskAtomic:String(integer(wowListing.fee_mask,1)),forkVersion:integer(wowListing.fork_version,0,255),forkVersionSource:'selected-backend-reported'};
+  const after=record(await request('/wallet/heights',undefined,bearer)),afterLtc=integer(after.ltc,1),afterWow=integer(after.wow,1);current();
+  need(afterLtc>=ltcTip&&afterWow>=wowTip,'assessment_chain_tip_rollback');
+  if(afterLtc!==ltcTip||afterWow!==wowTip){
+    need(attempt===0,'assessment_chain_tip_unstable');
+    need(afterWow>=observedWowCount,'assessment_wow_balance_tip');
+    previousFinal={ltc:afterLtc,wow:afterWow};
+    continue;
+  }
+  need(observedWowCount===wowTip,'assessment_wow_balance_tip');
   const report={schema:1,kind:'smirk-existing-account-funding-assessment',wallet:'alice',checkedAt:Date.now(),reviewSha256:scope.reviewSha256,sourceSha256:scope.sourceSha256,backendReceiptSha256:scope.backendReceiptSha256,walletFingerprint:material.fingerprint,network:'mainnet',fundingAuthority:false,financialAuthority:false,derivationVersion:3,authenticatedPublicKeysSha256,
    ltc:{asset:'LTC',sourceAddress:material.ltcAddress,planning:{targetAtomic:scope.targets.ltc,feeEstimateOnly:true},fundingAuthority:false,tipHeight:ltcTip,candidateInputs:ltcCandidates,observedInventory:ltcInventory},
    wow:{asset:'WOW',sourceAddress:material.wowAddress,planning:{targetAtomic:scope.targets.wow,feeEstimateOnly:true},fundingAuthority:false,blockchainHeight:wowTip,candidateInputs:wowCandidates,observedInventory:inventory,
-    feeParameters:{perByteAtomic:String(integer(wowListing.per_byte_fee,1)),maskAtomic:String(integer(wowListing.fee_mask,1)),forkVersion:integer(wowListing.fork_version,0,255)}}};
+    sourceTrust:'selected-backend-reported',upstreamCompletenessVerified:false,chainworkVerified:false,
+    feeParameters}};
   need(Buffer.byteLength(assessmentCanonical(report))<=2*1024*1024,'assessment_projection_bound');return report;
+  }
+  throw new AssessmentRefusal('assessment_chain_tip_unstable');
  }finally{mnemonic='';if(material){material.erase();material.viewKey='';material.spendKey='';}}
 }

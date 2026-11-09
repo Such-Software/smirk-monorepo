@@ -229,4 +229,19 @@ class CustodyTests(unittest.TestCase):
         m.wipe(frame)
 
 
+
+class PublicFleetFailureTests(unittest.TestCase):
+    def test_only_known_fixed_fleet_tool_causes_and_bounded_errnos_are_projected(self):
+        class FleetRefusal(Exception):
+            def __init__(self, phase, cause, cleanup=False, native_errno=None): self.phase, self.cause, self.cleanup_failed, self.native_errno = phase, cause, cleanup, native_errno
+        owner = types.SimpleNamespace(Refusal=FleetRefusal)
+        for cause in ('foreign-cli-selection', 'cli-changed', 'cli-open-drift', 'cli-read-drift'):
+            self.assertEqual(m.public_owner_failure(owner, FleetRefusal('tool', cause)), 'fleet_tool_' + cause.replace('-', '_'))
+        self.assertEqual(m.public_owner_failure(owner, FleetRefusal('vault-child', 'timeout', True, 13)), 'fleet_vault_child_timeout_cleanup_failed_errno_13')
+        self.assertIsNone(m.public_owner_failure(owner, FleetRefusal('tool', 'PRIVATE_CANARY')))
+        self.assertIsNone(m.public_owner_failure(owner, FleetRefusal('session', 'cli-changed')))
+        self.assertIsNone(m.public_owner_failure(owner, RuntimeError('PRIVATE_CANARY')))
+        self.assertEqual(m.public_owner_failure(owner, FileNotFoundError(2, 'PRIVATE_CANARY')), 'native_errno_2')
+        self.assertIsNone(m.public_owner_failure(owner, OSError(999, 'PRIVATE_CANARY')))
+
 if __name__ == '__main__': unittest.main()

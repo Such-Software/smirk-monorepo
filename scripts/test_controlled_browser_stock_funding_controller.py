@@ -451,4 +451,105 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(FileExistsError): m.write_record(target,{'schema':2})
 
 
+
+class FixedCliEnvironmentTests(unittest.TestCase):
+    def reader(self):
+        spec = importlib.util.spec_from_file_location('synthetic_mac_fixed_reader', m.READER)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        return reader
+
+    def test_actual_parent_and_private_child_prepare_share_fixed_alias_and_preserve_private_session(self):
+        reader = self.reader(); observed = []
+        def prepare(review_id):
+            observed.append((review_id, os.environ.get('PATH'), os.environ.get('APP_TENANT_BW'), os.environ.get('BW_SESSION')))
+            return object(), {}, {'cli': {'selection': str(m.FIXED_CLI)}}
+        class StopBeforePrivateAccess(Exception): pass
+        choice = {'reviewId': 'a' * 32}
+        for private in (False, True):
+            env = {'PATH': '/foreign', 'APP_TENANT_BW': '/foreign/bw'}
+            if private:
+                env['BW_SESSION'] = 'synthetic-session'
+                env['APP_TENANT_BW'] = str(m.FIXED_CLI)
+            with patch.dict(os.environ, env, clear=True), patch.object(reader, 'prepare', side_effect=prepare), \
+                    patch.object(m, 'selection_binding', side_effect=StopBeforePrivateAccess), \
+                    patch.object(m.sys, 'platform', 'darwin'), patch.object(m.Path, 'home', return_value=Path('/Users/jw')), \
+                    patch.object(m.resource, 'setrlimit'):
+                with self.assertRaises(StopBeforePrivateAccess):
+                    (m.private_reader if private else m.source_preflight)(reader, choice)
+                self.assertEqual(os.environ['PATH'], m.clean_environment()['PATH'])
+                self.assertEqual(os.environ['APP_TENANT_BW'], str(m.FIXED_CLI))
+                self.assertEqual(os.environ.get('BW_SESSION'), 'synthetic-session' if private else None)
+        with patch.dict(os.environ, {'PATH': '/foreign', 'APP_TENANT_BW': '/foreign/bw', 'BW_SESSION': 'synthetic-session'}, clear=True), \
+                patch.object(reader, 'prepare', side_effect=AssertionError('unexpected source preparation')):
+            with self.assertRaises(m.Refusal) as error: m.private_reader(reader, choice)
+            self.assertEqual(error.exception.cause, 'reader_wrapper_cli_selection')
+            self.assertEqual(os.environ['BW_SESSION'], 'synthetic-session')
+        self.assertEqual(len(observed), 2)
+        for _, path, alias, _ in observed:
+            self.assertEqual(path.split(':')[0], str(m.NODE.parent))
+            self.assertEqual(alias, str(m.NODE.with_name('bw')))
+
+    def test_clean_child_private_prepare_uses_fixed_public_alias_without_dropping_session(self):
+        script = '''import importlib.util,json,os,sys,types
+spec=importlib.util.spec_from_file_location("child_controller",sys.argv[1]);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+class Stop(Exception): pass
+class Reader:
+ def prepare(self,review):
+  assert os.environ.get("APP_TENANT_BW")==str(m.FIXED_CLI)
+  assert os.environ.get("PATH")==m.clean_environment()["PATH"]
+  assert os.environ.get("BW_SESSION")=="synthetic-session"
+  return object(),{}, {"cli":{"selection":str(m.FIXED_CLI)}}
+m.selection_binding=lambda *_: (_ for _ in ()).throw(Stop())
+try: m.private_reader(Reader(),{"reviewId":"a"*32})
+except Stop: print(json.dumps({"fixedAlias":True,"sessionRetained":True,"privateRead":False}))
+else: raise SystemExit(1)
+'''
+        env = {'HOME': '/Users/jw', 'PATH': '/usr/bin:/bin', 'APP_TENANT_BW': str(m.FIXED_CLI),
+               'BW_SESSION': 'synthetic-session', 'PYTHONDONTWRITEBYTECODE': '1'}
+        result = m.subprocess.run([sys.executable, '-I', '-B', '-c', script, str(PATH)], env=env,
+                                  stdout=m.subprocess.PIPE, stderr=m.subprocess.PIPE, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, b'')
+        self.assertEqual(json.loads(result.stdout), {'fixedAlias': True, 'sessionRetained': True, 'privateRead': False})
+        self.assertNotIn(b'synthetic-session', result.stdout)
+
+    def test_foreign_selected_alias_and_unknown_exceptions_refuse_without_text(self):
+        reader = self.reader(); choice = {'reviewId': 'a' * 32}
+        with patch.dict(os.environ, {'PATH': '/foreign', 'APP_TENANT_BW': '/foreign/bw'}, clear=True), \
+                patch.object(reader, 'prepare', return_value=(object(), {}, {'cli': {'selection': '/foreign/bw'}})):
+            with self.assertRaises(m.Refusal) as error: m.prepare_reader(reader, choice)
+            self.assertEqual(error.exception.cause, 'cli_selection_changed')
+        class FleetRefusal(Exception):
+            def __init__(self, phase, cause, cleanup=False, native_errno=None): self.phase, self.cause, self.cleanup_failed, self.native_errno = phase, cause, cleanup, native_errno
+        owner = types.SimpleNamespace(Refusal=FleetRefusal)
+        for cause in ('foreign-cli-selection', 'cli-changed', 'cli-read-drift'):
+            self.assertEqual(m.known_reader_failure(reader, FleetRefusal('tool', cause), owner), 'reader_fleet_tool_' + cause.replace('-', '_'))
+        detailed = 'fleet_vault_child_timeout_cleanup_failed_errno_13'
+        self.assertEqual(m.known_reader_failure(reader, FleetRefusal('vault-child', 'timeout', True, 13), owner), 'reader_' + detailed)
+        self.assertEqual(m.known_reader_failure(reader, reader.Refusal(detailed)), 'reader_' + detailed)
+        self.assertIsNone(m.known_reader_failure(reader, FleetRefusal('tool', 'PRIVATE_CANARY'), owner))
+        self.assertIsNone(m.known_reader_failure(reader, RuntimeError('PRIVATE_CANARY'), owner))
+        self.assertEqual(m.known_reader_failure(reader, FileNotFoundError(2, 'PRIVATE_CANARY')), 'reader_native_errno_2')
+        self.assertEqual(m.known_reader_failure(reader, reader.Refusal('cli_binding')), 'reader_cli_binding')
+        self.assertIsNone(m.known_reader_failure(reader, reader.Refusal('PRIVATE_CANARY')))
+
+    def test_fixed_availability_projection_preserves_known_cause_and_retires_child(self):
+        path = Path('/fixed/reviewed/vaultwarden-ops-session.sh')
+        argv = [str(path), '--check-available', '--existing-account-only']
+        busy = b'Refusing: another Vaultwarden operator batch is already active on this workstation.\nPRIVATE_CANARY\n'
+        self.assertEqual(m.preflight_failure(argv, busy, path), 'preflight_operator_busy')
+        self.assertEqual(m.preflight_failure(argv, b'PRIVATE_CANARY', path), 'preflight_exit')
+        self.assertEqual(m.preflight_failure(['/foreign'], busy, path), 'preflight_exit')
+        retired = []
+        class Child:
+            buffers = {'err': busy}
+            def __init__(self, *_args): pass
+            def wait(self, _seconds): return 1
+            def retire(self): retired.append(True); return {'groupRetired': True, 'forced': False}
+        with patch.object(m, 'Child', Child), self.assertRaises(m.Refusal) as error:
+            m.preflight_child(argv, {}, 1, availability_path=path)
+        self.assertEqual(error.exception.cause, 'preflight_operator_busy')
+        self.assertEqual(retired, [True])
+
 if __name__=='__main__': unittest.main()

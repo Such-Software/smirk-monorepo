@@ -91,6 +91,58 @@ def clean_environment(*, include_ssh=False, include_go=False):
     return env
 
 
+# The reviewed runtime uses one fixed alias; neither caller PATH nor APP_TENANT_BW selects a CLI.
+FIXED_CLI = NODE.with_name('bw')
+READER_PUBLIC_CAUSES = frozenset(('source_closed', 'source_operation_not_selected', 'mac_owner_required',
+    'review_changed', 'review_purpose_binding', 'source_clean', 'consumer_source', 'reader_source',
+    'fleet_source', 'fleet_remote', 'fleet_owner', 'profile_module_already_loaded', 'profile_module_changed',
+    'enrollment_changed', 'enrollment_binding', 'enrollment_alice', 'cli_binding', 'file_path',
+    'file_custody', 'file_changed', 'private_path', 'private_path_changed', 'private_path_permissions',
+    'private_acl_platform', 'private_acl_present_or_unknown', 'private_acl_unknown', 'review_expired',
+    'review_shape', 'review_scope', 'review_digest', 'review_paths', 'review_cli', 'review_consumer',
+    'review_id', 'prepared_owner_required', 'session_cli', 'session_locked', 'bounded_session_required',
+    'reader_deadline', 'retirement_unproven', 'private_channel', 'frame_bound', 'frame_shape',
+    'frame_short', 'channel_changed', 'source_changed', 'source_git', 'json_fields', 'json_number',
+    'item_changed', 'item_identity', 'alice_fingerprint', 'alice_scope', 'alice_spec', 'mnemonic_bound',
+    'mnemonic_shape', 'cli_readonly', 'cli_version'))
+
+
+def known_reader_failure(reader, error, owner=None):
+    if type(error) is reader.Refusal and type(error.cause) is str:
+        fleet = frozenset('fleet_' + phase.replace('-', '_') + '_' + cause.replace('-', '_')
+            for phase, causes in reader.FLEET_PUBLIC_FAILURES.items() for cause in causes)
+        suffixes = ('', '_cleanup_failed')
+        errnos = ('', *('_errno_' + str(value) for value in reader.PUBLIC_NATIVE_ERRNOS))
+        allowed = READER_PUBLIC_CAUSES | frozenset(base + suffix + errno
+            for base in fleet for suffix in suffixes for errno in errnos) | frozenset('native_errno_' + str(value) for value in reader.PUBLIC_NATIVE_ERRNOS)
+        if error.cause in allowed:
+            return 'reader_' + error.cause
+    if owner is not None:
+        cause = reader.public_owner_failure(owner, error)
+        if cause is not None:
+            return 'reader_' + cause
+    if type(error) in (OSError, FileNotFoundError, PermissionError, NotADirectoryError):
+        number = OSError.errno.__get__(error)
+        if type(number) is int and number in reader.PUBLIC_NATIVE_ERRNOS:
+            return 'reader_native_errno_' + str(number)
+    return None
+
+
+def prepare_reader(reader, choice):
+    # This process owns only public environment selectors; keep inherited BW_SESSION untouched.
+    os.environ['PATH'] = clean_environment()['PATH']
+    os.environ['APP_TENANT_BW'] = str(FIXED_CLI)
+    try:
+        owner, row, record = reader.prepare(choice['reviewId'])
+    except BaseException as error:
+        cause = known_reader_failure(reader, error)
+        if cause is not None:
+            raise Refusal(cause) from None
+        raise
+    need(type(record.get('cli')) is dict and record['cli'].get('selection') == str(FIXED_CLI), 'cli_selection_changed')
+    return owner, row, record
+
+
 def selected(run_id=None):
     try:
         fd = os.open(SELECTION_PATH, os.O_RDONLY | os.O_NOFOLLOW)
@@ -469,7 +521,7 @@ def source_preflight(reader, choice):
     need(not os.environ.get('BW_SESSION'), 'outside_session_required')
     need(sys.platform == 'darwin' and Path.home() == Path('/Users/jw'), 'mac_owner_required')
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    owner, row, record = reader.prepare(choice['reviewId'])  # Source, tools and enrollment metadata only.
+    owner, row, record = prepare_reader(reader, choice)  # Source, tools and enrollment metadata only.
     selection_binding(reader, choice, record)
     need(row['purpose'] == choice['purpose'] and record['purpose'] == choice['purpose']
          and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
@@ -486,7 +538,13 @@ def source_preflight(reader, choice):
         public_operations(reader, assessment)
     for path, field in ((NODE, 'nodeSha256'), (PYTHON.resolve(strict=True), 'pythonSha256')):
         need(hashlib.sha256(reader.read_owned(path, 128 * 1024 * 1024)).hexdigest() == choice[field], 'runtime_image')
-    version = owner.bounded_cli(Path(record['cli']['path']), ['--version'], clean_environment())
+    try:
+        version = owner.bounded_cli(Path(record['cli']['path']), ['--version'], clean_environment())
+    except BaseException as error:
+        cause = known_reader_failure(reader, error, owner)
+        if cause is not None:
+            raise Refusal(cause) from None
+        raise
     need(version.decode('ascii').strip() == row['cliVersion'], 'cli_version_preflight')
     return row, record, assessment
 
@@ -496,9 +554,25 @@ def phase_a_command(reader):
             str(reader.FLEET), reader.FLEET_COMMIT]
 
 
-def preflight_child(argv, env, seconds):
+def preflight_failure(argv, stderr, availability_path):
+    # These fixed lines come from the pinned Fleet availability wrapper. Never echo its output.
+    if availability_path is not None and argv == [str(availability_path), '--check-available', '--existing-account-only']:
+        first = bytes(stderr).split(b'\n', 1)[0]
+        known = {
+            b'Refusing: another Vaultwarden operator batch is already active on this workstation.': 'preflight_operator_busy',
+            b'This operation requires an existing enrolled Vaultwarden account; the protected profile is absent and no login was attempted.': 'preflight_profile_absent',
+            b'The existing Vaultwarden account points at an unexpected server; no login or unlock was attempted.': 'preflight_account_server',
+            b'The existing Vaultwarden account identity is missing or malformed; no login or unlock was attempted.': 'preflight_account_identity',
+        }
+        return known.get(first, 'preflight_exit')
+    return 'preflight_exit'
+
+
+def preflight_child(argv, env, seconds, *, availability_path=None):
     child, caught = Child(argv, env), None
-    try: need(child.wait(seconds) == 0, 'preflight_exit')
+    try:
+        if child.wait(seconds) != 0:
+            raise Refusal(preflight_failure(argv, child.buffers['err'], availability_path))
     except BaseException as error: caught = error
     terminal = child.retire()
     need(caught is None and terminal['groupRetired'] and not terminal['forced'],
@@ -618,8 +692,10 @@ def deliver(consumer, frame):
 
 
 def private_reader(reader, choice):
+    # The admitted wrapper must have forwarded the same fixed alias before re-minting.
+    need(os.environ.get('APP_TENANT_BW') == str(FIXED_CLI), 'reader_wrapper_cli_selection')
     # Re-mint only this process-local cheap source/tool binding; no gate or build inside Vault.
-    owner, row, record = reader.prepare(choice['reviewId'])
+    owner, row, record = prepare_reader(reader, choice)
     selection_binding(reader, choice, record)
     need(row['purpose'] == choice['purpose'] and record['purpose'] == choice['purpose']
          and record['reviewSha256'] == choice['readerReviewSha256'], 'reader_purpose_binding')
@@ -637,7 +713,13 @@ def private_reader(reader, choice):
     os.kill(grant['parentPid'], 0)
     fd = os.open(Path(row['runDirectory']) / 'alice-mnemonic.fifo',
                  os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    try: reader.read_in_session(owner, row, record, fd)
+    try:
+        try: reader.read_in_session(owner, row, record, fd)
+        except BaseException as error:
+            cause = known_reader_failure(reader, error, owner)
+            if cause is not None:
+                raise Refusal(cause) from None
+            raise
     finally: os.close(fd)
 
 
@@ -646,8 +728,9 @@ def execute(reader, choice):
     need(sys.stdin.isatty() and sys.stderr.isatty(), 'operator_terminal_required')
     env = clean_environment()
     env['APP_TENANT_BW'] = record['cli']['selection']
-    preflight_child([str(reader.FLEET / 'scripts/vaultwarden-ops-session.sh'),
-        '--check-available', '--existing-account-only'], env, 30)
+    availability_path = reader.FLEET / 'scripts/vaultwarden-ops-session.sh'
+    preflight_child([str(availability_path), '--check-available', '--existing-account-only'],
+        env, 30, availability_path=availability_path)
     gate_env = clean_environment(include_ssh=True, include_go=True)
     preflight_child([str(reader.FLEET / 'scripts/verify-protected-green-ssh.sh'), '--target',
         'such-gitea/smirk-monorepo', '--commit', record['sourceCommit40'], '--source-repo', str(ROOT)], gate_env, 120)

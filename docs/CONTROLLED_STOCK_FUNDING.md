@@ -64,3 +64,27 @@ The listing guard rechecks the complete observed inventory, including noncandida
 before exposing only eligible rows. Missing, changed, extra, duplicate or malformed rows
 refuse. Retained candidate-only assessments continue to require their exact complete
 candidate-only listing. This does not admit own change or relax the 101-confirmation floor.
+
+Readonly WOW assessment treats `/wallet/heights` as the daemon's block count and
+requires both the balance and history LWS tip IDs to equal that count minus one.
+The LWS history scan height is the account scan block ID; this assessment requires it
+to equal the reported LWS tip ID, and requires the existing balance coverage check.
+An unstable daemon count, missing height or lagging scan refuses; this is selected-node
+consistency, not chainwork or same-height reorganization proof. The backend can
+normalize absent upstream fields to defaults. The assessment therefore labels its
+WOW values and fork version as selected-backend-reported and explicitly states that
+upstream completeness and chainwork are not verified. A later financial action still
+requires its separately reviewed input, fee and authority checks.
+
+The assessment authenticates once and may repeat one complete readonly snapshot only
+when its final daemon-height read proves componentwise forward movement. Both attempts
+share the original deadline and a maximum of 16 requests. Rollbacks, malformed or
+missing data, unproved ahead tips and lagging scanner state refuse without a retry.
+Known young or explicitly locked WOW outputs currently refuse the whole assessment;
+they are not silently counted as spendable. No report is returned before a stable pass.
+
+The Mac parent and its private child select the same reviewed Node-bin CLI alias using
+a fixed public PATH. The child checks the wrapper's alias before normalizing it and
+keeps its inherited bounded session untouched. Alias and target identity are rechecked
+by the existing Fleet owner. Fixed known refusal categories and bounded native error
+numbers are reported without forwarding subprocess output or private values.
