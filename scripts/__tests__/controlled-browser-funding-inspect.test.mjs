@@ -49,3 +49,11 @@ test('mutating inspection requires the exact selected review at its retained cod
  assert.throws(()=>admitFundingInspectionReview(raw,hash(raw),null,true));
  assert.deepEqual(admitFundingInspectionReview(raw,hash(raw),null,false),first);
 });
+
+
+test('extension page routing binds protocol and exact host despite Node opaque origins',async()=>{
+ const {fundingExtensionRequestAllowed}=await import('../../packages/e2e/scripts/controlled-browser-funding-browser.mjs'),id='a'.repeat(32);
+ assert.equal(new URL('chrome-extension://'+id+'/page.html').origin,'null');
+ assert.equal(fundingExtensionRequestAllowed('chrome-extension://'+id+'/page.html',id),true);
+ for(const url of['https://'+id+'/page.html','chrome-extension://'+'b'.repeat(32)+'/page.html','file:///private/page.html','data:text/html,public','invalid'])assert.equal(fundingExtensionRequestAllowed(url,id),false);
+});

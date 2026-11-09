@@ -6,7 +6,7 @@ import { join,resolve,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildControlledStockFundingAddon,STOCK_FUNDING_PAGE } from './controlled-browser-funding-addon.mjs';
 import { fundingArtifactInventory,installFundingInspectionAddon,acquireFundingInspectionOwner } from './controlled-browser-funding-inspect.mjs';
-import { retainedFundingProfileIdentity,observedFundingBrowserExecutable,withRetainedFundingBrowser } from './controlled-browser-funding-browser.mjs';
+import { retainedFundingProfileIdentity,observedFundingBrowserExecutable,withRetainedFundingBrowser,fundingExtensionRequestAllowed } from './controlled-browser-funding-browser.mjs';
 import { fundingRuntimeSnapshot } from './controlled-browser-funding-runtime.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url))),hash=raw=>createHash('sha256').update(raw).digest('hex');
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
@@ -29,7 +29,7 @@ try{
  const executable=await observedFundingBrowserExecutable(chromium);let inspection;
  phase='locked-native-browser-owner';try{
  const result=await withRetainedFundingBrowser({chromium,profile,extension,expectedProfile:profileBefore,expectedExtensionId:extensionId,expectedExecutableSha256:executable.sha256,workTimeoutMs:30000},async({context,origin})=>{
-  let blocked=0;await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():(blocked++,route.abort()));await context.routeWebSocket(()=>true,route=>{blocked++;route.close();});const page=await context.newPage();await page.goto(origin+'/'+STOCK_FUNDING_PAGE);
+  let blocked=0;await context.route('**/*',route=>fundingExtensionRequestAllowed(route.request().url(),extensionId)?route.continue():(blocked++,route.abort()));await context.routeWebSocket(()=>true,route=>{blocked++;route.close();});const page=await context.newPage();phase='locked-page-navigation';await page.goto(origin+'/'+STOCK_FUNDING_PAGE);phase='locked-metadata-evaluation';
   return await page.evaluate(async input=>{let privateReads=0;chrome.storage.local.get=()=>{privateReads++;throw Error('Synthetic metadata proof forbids value reads.');};const entry=await import('./controlled-stock-funding.js');const view=await entry.controlledStockFundingView();const result=await entry.inspectLockedStockFundingStorage(input);let refused=false;try{await entry.unlockControlledStockFunding('{}','inert synthetic password');}catch{refused=true;}return{view,result,privateReads,financialEntryRefused:refused};},{mode:'locked-storage-readback-v1',extensionId,walletFingerprint:binding.wallet32});
  },async value=>{retirement=value;await writeFile(join(out,'browser-retirement.json'),canonical(value)+'\n',{flag:'wx',mode:0o600});});inspection=result.value;
  assert.equal(inspection.result.classification,'legacy-candidate');assert.equal(inspection.result.recordValuesRead,false);assert.equal(inspection.privateReads,0);assert.equal(inspection.financialEntryRefused,true);assert.equal(inspection.view.phase,'not-started');assert.equal(retirement.terminal,true);

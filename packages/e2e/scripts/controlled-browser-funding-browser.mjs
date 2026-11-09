@@ -8,6 +8,11 @@ import { createOwnedGroupObserver, ownedChromiumEndpoint, sameOwnedChromiumProfi
 const need = (value, cause) => { if (!value) throw Error(cause); };
 const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
 const bound = async (work,ms,cause) => { let timer; try { return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(cause)),ms);})]); } finally { clearTimeout(timer); } };
+/** WHATWG URL.origin is "null" for extension URLs in Node. Bind the actual scheme and host. */
+export function fundingExtensionRequestAllowed(raw,extensionId){
+ if(typeof raw!=='string'||typeof extensionId!=='string'||!(/^[a-p]{32}$/).test(extensionId))return false;
+ try{const url=new URL(raw);return url.protocol==='chrome-extension:'&&url.hostname===extensionId&&!url.username&&!url.password&&!url.port;}catch{return false;}
+}
 export async function retainedFundingProfileIdentity(path) {
  need(typeof path === 'string' && isAbsolute(path) && resolve(path) === path && !/[\x00-\x1f\x7f]/.test(path),'funding_profile_path');
  for(let parent=path;;parent=dirname(parent)){const row=await lstat(parent);need(row.isDirectory()&&!row.isSymbolicLink()&&[0,process.getuid()].includes(row.uid)&&(!(row.mode&0o022)||['/tmp','/private/tmp'].includes(parent)&&row.uid===0&&(row.mode&0o1000)),'funding_profile_ancestor_custody');if(dirname(parent)===parent)break;}

@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { readFundingPublicInput, STOCK_FUNDING_PAGE, STOCK_FUNDING_MODULE } from './controlled-browser-funding-addon.mjs';
-import { retainedFundingProfileIdentity, observedFundingBrowserExecutable, withRetainedFundingBrowser } from './controlled-browser-funding-browser.mjs';
+import { retainedFundingProfileIdentity, observedFundingBrowserExecutable, withRetainedFundingBrowser, fundingExtensionRequestAllowed } from './controlled-browser-funding-browser.mjs';
 import { sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
 import { fundingRuntimeSnapshot } from './controlled-browser-funding-runtime.mjs';
 import { lockedFundingStorageInspectionAdmission } from './controlled-browser-funding-inspection-selection.mjs';
@@ -114,7 +114,7 @@ export async function runFundingStorageInspection(args){
  try{
   placementStarted=true;placement=await installFundingInspectionAddon({extension:original.extension,addon:review.addonDirectory,expectedOriginalSha256:inventory.sha256,out:review.out});
   const result=await withRetainedFundingBrowser({chromium,profile:original.profile,extension:original.extension,expectedProfile:profile,expectedExtensionId:original.extensionId,expectedExecutableSha256:review.chromiumSha256,workTimeoutMs:30000},async({context,origin})=>{
-   let blocked=0;await context.route('**/*',route=>{const url=new URL(route.request().url());return url.origin===origin&&url.protocol==='chrome-extension:'?route.continue():(blocked++,route.abort());});
+   let blocked=0;await context.route('**/*',route=>{return fundingExtensionRequestAllowed(route.request().url(),original.extensionId)?route.continue():(blocked++,route.abort());});
    await context.routeWebSocket(()=>true,route=>{blocked++;route.close();});const page=await context.newPage();await page.goto(origin+'/'+STOCK_FUNDING_PAGE);
    const view=await page.evaluate(async input=>{const owner=await import('./controlled-stock-funding.js');try{return {ok:true,value:await owner.inspectLockedStockFundingStorage(input)};}catch(error){return {ok:false,...owner.lockedStockFundingStorageFailure(error)};}},{mode:'locked-storage-readback-v1',extensionId:original.extensionId,walletFingerprint:original.walletFingerprint});
    need(view?.ok===true,view?.cause&&/^locked_storage_[a-z_]{1,80}$/.test(view.cause)?view.cause:'funding_inspection_metadata_unknown');return {inspection:view.value,postStartupPageBlockedRequests:blocked,ordinaryLockedStartupEffects:'reviewed-separately; not observed by post-startup routes'};
