@@ -8,11 +8,15 @@ test('taker presentation requires the exact recovery product and every actual so
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeSwapSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery';
- const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector);
+ const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean,initial=true,historical=true)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',()=>({}),()=>({}),()=>initial?{}:null,()=>historical?{}:null);
  assert.equal(read({enabled:true,metadata:{selector}},true,true,true)().takerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,true,false)().makerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,false,false)().makerAuthoring,'unavailable');
  for(const [config,ltc,wow,follower]of [[{enabled:false},true,true,true],[{enabled:true,metadata:{selector:'browser-funded-leader'}},true,true,true],[{enabled:true,metadata:{selector}},false,true,true],[{enabled:true,metadata:{selector}},true,false,true],[{enabled:true,metadata:{selector}},true,true,false]] as const){const actual=read(config,ltc,wow,follower);assert.equal(actual().takerAuthoring,'unavailable');assert.equal(actual({enabled:true,approved:true}).takerAuthoring,'unavailable');}
+ const combined='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',config={enabled:true,metadata:{selector:combined}};
+ assert.equal(read(config,true,true,true)().takerAuthoring,'available');assert.equal(read(config,true,true,false)().takerAuthoring,'unavailable');
+ assert.equal(read(config,true,true,true,false,true)().takerAuthoring,'unavailable');assert.equal(read(config,true,true,true,true,false)().takerAuthoring,'unavailable');
+ assert.equal(read({enabled:true,metadata:{selector:combined+',other'}},true,true,true)().takerAuthoring,'unavailable');
 });
 
 test('existing follower recovery requires the fixed recovery product but cannot be disabled by new-funding gates',async()=>{
@@ -20,8 +24,9 @@ test('existing follower recovery requires the fixed recovery product but cannot 
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeSwapSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery';
- const read=(configuration:any)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy();')(configuration,false,false,false,selector);
+ const read=(configuration:any)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy();')(configuration,false,false,false,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse');
  assert.equal(read({enabled:true,metadata:{selector}}).followerRecovery,'available');
+ assert.equal(read({enabled:true,metadata:{selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse'}}).followerRecovery,'available');
  assert.equal(read({enabled:true,metadata:{selector}}).takerAuthoring,'unavailable');
  assert.equal(read({enabled:false}).followerRecovery,'unavailable');
  assert.equal(read({enabled:true,metadata:{selector:'browser-funded-leader'}}).followerRecovery,'unavailable');
