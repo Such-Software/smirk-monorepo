@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
-import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse} from './basicswap-native-reverse-wallet.mjs';
+import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,publicDiscoveryRecipient} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
 const read=path=>readFile(new URL(path,root),'utf8');
 function declarations(source){const ast=ts.createSourceFile('policy.ts',source,ts.ScriptTarget.Latest,true),rows=new Map();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.initializer)rows.set(node.name.text,node.initializer.getText(ast));ts.forEachChild(node,visit)};visit(ast);return rows;}
@@ -28,4 +28,18 @@ test('network permits only fixed loopback paths and admits forbidden economic ar
 test('fundless admission refuses Vault sessions and browser/debug/source overrides',()=>{
  const args=['--admission','/tmp/admission.json','--admission-sha256','ab'.repeat(32),'--fixture-pkg','/tmp/fixture','--wallet-pkg','/tmp/wallet','--out','/tmp/new-run'];assert.equal(admitReverse(args,{}).out,'/tmp/new-run');
  for(const env of [{BW_SESSION:'synthetic-refusal-test'},{NODE_OPTIONS:'--inspect'},{VITE_ANY:'1'},{PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH:'/tmp/browser'}])assert.throws(()=>admitReverse(args,env));assert.throws(()=>admitReverse([...args,'--activate'],{}));
+});
+
+test('failure diagnostics admit only the actual fixed owner cause union',async()=>{
+ const source=await read('packages/extension/src/popup/protocol-owner.tsx'),causes=ownerFailureCauses(source);
+ assert.ok(causes.includes('capability'));assert.ok(causes.includes('artifact'));assert.ok(!causes.includes('caller-secret'));
+ assert.throws(()=>ownerFailureCauses(source.replace("type Cause = 'arguments'","type Cause = string | 'arguments'")));
+ assert.throws(()=>ownerFailureCauses(source.replace('type Cause = ', 'type OtherCause = ')));
+});
+
+test('runner uses the exact unique source-owned public discovery point',async()=>{
+ const source=await read('packages/extension/src/popup/native-swap-policy.ts'),actual=publicDiscoveryRecipient(source);
+ assert.match(actual,/^(02|03)[0-9a-f]{64}$/);assert.notEqual(actual,'02'+'79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');
+ assert.throws(()=>publicDiscoveryRecipient(source.replace('NATIVE_SWAP_DISCOVERY_RECIPIENT =', 'OTHER_DISCOVERY_RECIPIENT =')));
+ assert.throws(()=>publicDiscoveryRecipient(source.replace('NATIVE_SWAP_DISCOVERY_RECIPIENT =', 'NATIVE_SWAP_DISCOVERY_RECIPIENT = invalid +')));
 });

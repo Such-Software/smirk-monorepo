@@ -18,6 +18,21 @@ const ts=require('typescript');
 function tree(path,source){return ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,path.endsWith('.tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS);}
 function edit(source,edits){let result=source;for(const row of edits.sort((a,b)=>b.start-a.start))result=result.slice(0,row.start)+row.value+result.slice(row.end);return result;}
 function provenance(path,name,source,projected){return {path,name,sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true,financialAuthority:false};}
+/** The diagnostic reports only the actual owner's fixed refusal vocabulary. */
+export function ownerFailureCauses(source){
+ const ast=tree('owner.tsx',source),aliases=ast.statements.filter(node=>ts.isTypeAliasDeclaration(node)&&node.name.text==='Cause');
+ assert.equal(aliases.length,1,'Owner refusal vocabulary must have one declaration');const union=aliases[0].type;assert.ok(ts.isUnionTypeNode(union),'Owner refusal vocabulary must be literal');
+ const values=union.types.map(node=>{assert.ok(ts.isLiteralTypeNode(node)&&ts.isStringLiteral(node.literal),'Owner refusal cause must be a string literal');const value=node.literal.text;assert.match(value,/^[a-z][a-z-]{0,63}$/);return value;});
+ assert.equal(new Set(values).size,values.length,'Owner refusal causes must be unique');return values;
+}
+/** Use the exact source-owned public discovery point, never a fixture-selected key. */
+export function publicDiscoveryRecipient(source){
+ const ast=tree('native-swap-policy.ts',source),matches=[];
+ for(const statement of ast.statements){if(!ts.isVariableStatement(statement)||!statement.modifiers?.some(value=>value.kind===ts.SyntaxKind.ExportKeyword))continue;
+  for(const declaration of statement.declarationList.declarations)if(ts.isIdentifier(declaration.name)&&declaration.name.text==='NATIVE_SWAP_DISCOVERY_RECIPIENT')matches.push(declaration.initializer);}
+ assert.equal(matches.length,1,'One exported public discovery point is required');assert.ok(matches[0]&&ts.isStringLiteral(matches[0]),'Public discovery point must be literal');
+ const value=matches[0].text;assert.match(value,/^(02|03)[0-9a-f]{64}$/,'Public discovery point differs');return value;
+}
 /** Four source-owned browser rows only. Shipping rows and desktop support remain closed. */
 export function projectReversePolicies(source){
  const path='packages/core/src/internal/native-ordinary-reverse-admission.ts',ast=tree(path,source),profile=ordinarySessionProfile(),edits=[];
@@ -43,6 +58,7 @@ export function allowedReverseRequest(value,origin){try{const url=new URL(value)
 export function admitReverse(args,env=process.env){assert.ok(!env.BW_SESSION,'Reverse fundless qualification must run outside Vaultwarden');return admit(args,env);}
 export async function prepareReverse(options,origin){
  const {tsImport}=require('tsx/esm/api'),{build}=require('esbuild'),profile=ordinarySessionProfile();
+ const discoveryPath=join(ROOT,'packages/extension/src/popup/native-swap-policy.ts'),discoverySource=await readFile(discoveryPath,'utf8'),discovery=publicDiscoveryRecipient(discoverySource);
  const {readNativeProductAdmission,freezeFollowerOriginModule}=await tsImport(pathToFileURL(join(ROOT,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
  const native=readNativeProductAdmission(options.admission,options.admissionSha);
  for(const[field,value]of Object.entries({buildSourceCommit:profile.source,selector:profile.selector,moduleSha256:profile.pins.productJavaScript,wasmSha256:profile.pins.productWasm,sourceManifestSha256:profile.inputs,qualificationSha256:profile.qualification}))assert.equal(native.metadata[field],value,'Combined native admission differs');
@@ -52,6 +68,7 @@ export async function prepareReverse(options,origin){
  const fixture=join(ROOT,'packages/e2e/fixtures/native-reverse-wallet.ts'),fixtureText=await readFile(fixture,'utf8'),failureCodes=new Set();
  const collect=(ast,node)=>{if(ts.isCallExpression(node)&&node.expression.getText(ast)==='check'&&node.arguments[1]&&ts.isStringLiteral(node.arguments[1]))failureCodes.add(node.arguments[1].text);ts.forEachChild(node,child=>collect(ast,child))};collect(tree(fixture,fixtureText),tree(fixture,fixtureText));
  const controller=await readFile(join(ROOT,'packages/extension/src/popup/protocol-owner.tsx'),'utf8'),controllerTree=tree('owner.tsx',controller);
+ for(const cause of ownerFailureCauses(controller))failureCodes.add(cause);
  const collectNative=node=>{if(ts.isVariableDeclaration(node)&&node.name.getText(controllerTree)==='followerNativeCauses'){const array=node.initializer?.arguments?.[0];assert.ok(array&&ts.isArrayLiteralExpression(array));for(const item of array.elements){assert.ok(ts.isStringLiteral(item));failureCodes.add(item.text)}}ts.forEachChild(node,collectNative)};collectNative(controllerTree);
  const buildResult=await build({absWorkingDir:ROOT,stdin:{contents:`import * as fixture from ${JSON.stringify(fixture)};const allowed=new Set(${JSON.stringify([...failureCodes])});let failure;globalThis.reverseFixture={...fixture,failure:()=>failure,async perform(name,args){try{return await fixture[name](...args)}catch(error){try{const own=k=>Object.getOwnPropertyDescriptor(error,k)?.value;failure={phase:fixture.currentPhase(),cause:allowed.has(own('cause'))?own('cause'):allowed.has(own('message'))?own('message'):'unknown'};}catch{}throw new Error('Reverse fixture refused');}}};`,resolveDir:ROOT,loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__':JSON.stringify({sourceCommit40:native.metadata.buildSourceCommit,nativeInputsDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256})},
  alias:Object.fromEntries(Object.entries({'@smirk/core':'packages/core/src/index.ts','@smirk/core/internal/wallet-authority':'packages/core/src/internal/wallet-authority.ts','@smirk/wasm':'packages/wasm/src/index.ts','@smirk/assets':'packages/assets/src/index.ts','@smirk/ui':'packages/ui/src/index.ts','@smirk/internal/protocol-bridge-host':'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','@smirk/internal/protocol-owner':'packages/extension/src/popup/protocol-owner.tsx','@smirk/internal/protocol-reverse-owner':'packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','@smirk/internal/ready-backup-file-platform':'packages/extension/src/popup/native-ready-backup-file-platform.ts','@smirk/internal/native-ordinary-leader-platform':'packages/extension/src/popup/native-ordinary-leader-platform.ts','@smirk/internal/native-first-leader-platform':'packages/extension/src/popup/native-first-leader-platform.ts'}).map(([key,path])=>[key,join(ROOT,path)])),
@@ -68,8 +85,8 @@ export async function prepareReverse(options,origin){
  }}]});
  const paths=Object.keys(buildResult.metafile.inputs).filter(path=>!path.includes('reverse-admitted:')&&!path.startsWith('<')).map(path=>resolve(ROOT,path));assert.ok(!paths.some(path=>path.includes('/packages/core/dist/')),'Duplicate Core cohort refused');
  for(const path of ['packages/core/src/swaps/basicswap/protocol-reverse-owner.ts','packages/core/src/keystore.ts','packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/native-swap-product-loader.ts'])assert.ok(paths.includes(join(ROOT,path)),'Actual owner absent from bundle');
- const closure=await Promise.all(paths.map(async path=>({path,sha256:hash(await readFile(path))})));for(const row of closure)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during bundle');native.check();
- return {native,art,client,projections,closure,bundle:buildResult.outputFiles[0].contents,fixtureReviewSha256:review};
+ const closure=await Promise.all(paths.map(async path=>({path,sha256:hash(await readFile(path))})));if(!closure.some(row=>row.path===discoveryPath))closure.push({path:discoveryPath,sha256:hash(discoverySource)});for(const row of closure)assert.equal(hash(await readFile(row.path)),row.sha256,'Source changed during bundle');assert.equal(hash(await readFile(discoveryPath)),hash(discoverySource),'Public discovery source changed during bundle');native.check();
+ return {native,art,client,projections,closure,discovery,bundle:buildResult.outputFiles[0].contents,fixtureReviewSha256:review};
 }
 function sandboxFacts(){const value={};for(const[label,key]of [['Layer 1 Sandbox','namespace'],['Seccomp-BPF sandbox','seccomp']]){const rows=Array.from(document.querySelectorAll('tr')).filter(row=>row.cells[0]?.textContent?.trim().toLowerCase()===label.toLowerCase());value[key]=rows.length===1&&(key==='namespace'?rows[0].cells[1]?.textContent?.trim()==='Namespace':rows[0].cells[1]?.textContent?.trim().toLowerCase()==='yes')}return value;}
 export async function main(args=process.argv.slice(2),env=process.env){
@@ -102,7 +119,7 @@ export async function main(args=process.argv.slice(2),env=process.env){
  try{
   prepared=await prepareReverse(options,origin);await report('source-artifacts.json',{schema:1,clientSourceCommit40:prepared.client,nativeSourceCommit40:prepared.native.metadata.buildSourceCommit,fixtureReviewSha256:prepared.fixtureReviewSha256,closure:prepared.closure,projections:prepared.projections,productInstrumentation:false,financialAuthority:false});
   result=await withProfile(engine,async makerContext=>withProfile(engine,async(requesterContext,restart)=>{
-   const maker=await open(makerContext,'maker');let requester=await open(requesterContext,'requester');const makerPassword=randomBytes(32).toString('hex'),requesterPassword=randomBytes(32).toString('hex'),epoch=Math.floor(Date.now()/1000),relay=origin.replace('http:','ws:')+'/relay',discovery='02'+'79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';let rolesClosed=false;
+   const maker=await open(makerContext,'maker');let requester=await open(requesterContext,'requester');const makerPassword=randomBytes(32).toString('hex'),requesterPassword=randomBytes(32).toString('hex'),epoch=Math.floor(Date.now()/1000),relay=origin.replace('http:','ws:')+'/relay',discovery=prepared.discovery;let rolesClosed=false;
    try{
     await perform(maker,'initializeRole',{role:'maker',password:makerPassword,epoch});await perform(requester,'initializeRole',{role:'requester',password:requesterPassword,epoch});
     await perform(maker,'createMaker',relay,discovery);const offer=await perform(maker,'makerOffer',discovery);await perform(requester,'createRequester',offer.wire,relay);
