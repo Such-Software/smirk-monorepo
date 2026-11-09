@@ -2681,6 +2681,7 @@ export interface RestoredFollowerScope {
   action():FollowerFundingActionScope;
 }
 interface RestoredFollowerState {
+  readonly origin:'forward-requester'|'reverse-maker-follower-v1';
   readonly wallet:UnlockedWallet; readonly codec:NativeFollowerBackupCodec;
   readonly source:NativeFollowerBackupSource; readonly transport:SettlementTransportScope;
   readonly action:()=>FollowerFundingActionScope; readonly check:()=>void;
@@ -2704,6 +2705,11 @@ function economicTerms(state:State):Pick<CreatedFollowerTerms,'wallet'|'source'|
   }
   saved.check();
   return {wallet:saved.wallet,source:saved.source,transport:saved.transport,action:saved.action,assertOwner:saved.check};
+}
+/** Read-only origin of a completed, authenticated native restore. No owner is created here. */
+export function restoredFollowerOrigin(host:ProtocolBridgeHost):'forward-requester'|'reverse-maker-follower-v1' {
+  const state=owner(host),saved=state.restoredFollower;
+  if(!saved?.recovery)throw refused();economicTerms(state);return saved.origin;
 }
 function economicRecoveryForAction(host:ProtocolBridgeHost):FollowerEconomicRecoveryState {
   const state=owner(host);
@@ -2794,7 +2800,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const hosts=namespaces.map(namespace=>createProtocolBridgeHost(namespace,session,generation,{signal:codec.signal,validUntil:deadline,now:()=>{check();return Math.floor(Date.now()/1000);},assertCurrent:check}));
   const states=hosts.map(host=>owner(host,false)),original=states[1]!,host=hosts[2]!;
   for(const state of states)state.recoveryGroup={original};
-  const retained:RestoredFollowerState={wallet,codec,source:bundle.source,transport,action:()=>{sameScope();return actionScope.call(scope);},check,predecessors:states.slice(0,2)};
+  const retained:RestoredFollowerState={origin:locator.reverseOrigin??'forward-requester',wallet,codec,source:bundle.source,transport,action:()=>{sameScope();return actionScope.call(scope);},check,predecessors:states.slice(0,2)};
   original.restoredFollower=retained;
   const root=hkdf(sha256,seed,wallet32,concatBytes(new TextEncoder().encode('Smirk/native-wallet-root/v1\0'),wallet32),32);
   const capability=Object.freeze({type:'restored-follower-custody'}),claim:RestoredFollowerClaim={states,hosts,locator:bundle.native.locatorJson,root,check,deadline:BigInt(deadline),generation,claimed:false};

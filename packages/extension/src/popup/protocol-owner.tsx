@@ -3,6 +3,8 @@
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
+import {captureReverseHistoricalSource} from './native-reverse-historical-source';
+import {validateSettlementDescriptor} from '../../../core/dist/swaps/basicswap/settlement-record.js';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
 import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
@@ -684,6 +686,7 @@ interface OrdinarySettlementOwner {
   refresh(initialWatchCompleted?:boolean):Promise<void>;
 }
 const ordinarySettlementOwners=new WeakMap<OwnedSettlementHandle,OrdinarySettlementOwner>();
+const historicalSettlementSources=new WeakMap<OwnedSettlementHandle,Readonly<{reverse:boolean;source:LeaderPresentationSource}>>();
 function ordinaryLeaderSurface(policy:OrdinaryLeaderSupport):void {
   if(policy.surface==='native-desktop'){const wallet=walletKeystore.getUnlocked();if(!wallet)return fail('wallet');WalletKeystore.assertOrdinaryDesktopContext(wallet,policy,storage);foreground();return;}
   const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
@@ -807,6 +810,15 @@ export function ordinaryReverseLeaderPresentation(continuation:object|undefined,
 }
 export function refreshOrdinaryReverseLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{return refreshLeaderPresentation(reverseLeaderOwners.settlements,handle);}
 export function dispatchOrdinaryReverseLeaderSettlement(handle:OwnedSettlementHandle,input:NativeSwapSettlementRequest):Promise<boolean>{return dispatchLeaderSettlement(reverseLeaderOwners.settlements,handle,input);}
+/** Resolve only a private registration made after genuine native historical opening. */
+function historicalLeaderMap(handle:OwnedSettlementHandle){
+ const saved=historicalSettlementSources.get(handle);if(!saved)return undefined;saved.source.check(false);
+ const map=saved.reverse?reverseLeaderOwners.settlements:ordinarySettlementOwners,registered=map.get(handle);
+ if(!registered||registered.original||registered.source!==saved.source)return fail('capability');return map;
+}
+export function historicalLeaderPresentation(handle:OwnedSettlementHandle):ReturnType<typeof leaderSettlementPresentation>{const map=historicalLeaderMap(handle);return map?leaderSettlementPresentation(map,handle):Object.freeze({settlementPreparation:'unavailable' as const,settlementActions:Object.freeze([])});}
+export function refreshHistoricalLeaderPresentation(handle:OwnedSettlementHandle):Promise<void>{const map=historicalLeaderMap(handle);return map?refreshLeaderPresentation(map,handle):Promise.resolve();}
+export function dispatchHistoricalLeaderSettlement(handle:OwnedSettlementHandle,request:NativeSwapSettlementRequest):Promise<boolean>{const map=historicalLeaderMap(handle);if(!map)return Promise.reject(new ProtocolOwnerRefusal('capability'));return dispatchLeaderSettlement(map,handle,request);}
 const firstMakerCases=new WeakMap<Session,FirstMakerCase>();
 const firstMakerSessions=new WeakMap<NativeMakerCoordinator,Session>();
 export interface FirstNativeLeaderMakerTerms {
@@ -1959,7 +1971,7 @@ export type NativeFundedRecipientView =
  | Readonly<{state:'verified';receipt:ReturnType<typeof verifyHistoricalNativeWowCredit>}>;
 const historicalRecipientObservers=new WeakMap<OwnedSettlementHandle,()=>Promise<NativeFundedRecipientView>>();
 export function observeOwnedHistoricalRecipient(handle:OwnedSettlementHandle):Promise<NativeFundedRecipientView>{
- const observe=historicalRecipientObservers.get(handle);if(!observe)return Promise.reject(new ProtocolOwnerRefusal('capability'));return observe();
+ const observe=historicalRecipientObservers.get(handle);if(!observe)return Promise.reject(new ProtocolOwnerRefusal('capability'));const source=historicalSettlementSources.get(handle)?.source;source?.check(false);return observe().then(result=>{source?.check(false);return result;});
 }
 const historicalLeaderClaimObservers=new WeakMap<OwnedSettlementHandle,()=>ReturnType<typeof observeHistoricalLeaderClaim>>();
 export function observeOwnedHistoricalLeaderClaim(handle:OwnedSettlementHandle){const observe=historicalLeaderClaimObservers.get(handle);if(!observe)return fail('capability');return observe();}
@@ -2006,7 +2018,7 @@ function settlementMetadata(text:string):SettlementMetadata {
   if(uint(value.wowRestoreOrigin)===0n||typeof value.wowWatchAddress!=='string'||value.wowWatchAddress.length>256||!/^[A-Za-z0-9]+$/.test(value.wowWatchAddress))return fail('storage');
   return value as unknown as SettlementMetadata;
 }
-function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal,historicalRecipient?:NativeHistoricalRecipientBinding):OwnedSettlementHandle {
+function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,original:Session,canFund=true,cancelSignal?:AbortSignal,historicalRecipient?:NativeHistoricalRecipientBinding,historicalSource?:LeaderPresentationSource):OwnedSettlementHandle {
   const expected=settlementMetadata(native.metadata());let busy=false,closed=false,retirementFailed=false,qualificationSpent=false,closing:Promise<void>|undefined;
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   let backupFile:LeaderReadyBackupFile|undefined,verifiedBackup:LeaderReadyBackupVerifiedData|undefined,backupFailed=false;
@@ -2030,7 +2042,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   };
   const current=()=>{
     if(retirementFailed)return fail('retirement');
-    if(closed)return fail('wallet');walletKeystore.assertUnlockedWallet(original.wallet);
+    if(closed)return fail('wallet');walletKeystore.assertUnlockedWallet(original.wallet);historicalSource?.check(false);
     const value=settlementMetadata(native.metadata());
     if(value.session32!==expected.session32||value.graphDigest32!==expected.graphDigest32)return fail('storage');
     return value;
@@ -2458,8 +2470,17 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
       native=await wasm.PlatformLeaderSettlement.open(capability);session.checkOwner();
     }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);}
     const recipient=fundedRecipient?await bindHistoricalLeaderRecipient(host,native.metadata(),()=>({metadata:native!.metadata(),request:native!.ltcEvidenceRequest()}),()=>({metadata:native!.metadata(),identity:native!.retainedWowSweep()})):undefined;session.checkOwner();
-    handle=ownedSettlement(native,host,session,false,cancelSignal,recipient);
-    if(!fundedRecipient)await registerOrdinarySettlement(handle,native,host,session,false);
+    // The descriptor is authenticated by both the retained store and the native capsule opener above.
+    const recovery=validateRecoveryDescriptor(validateSettlementDescriptor(opening.descriptor).recoveryDescriptorJson);
+    const historicalSource=recovery.schema===2?await captureReverseHistoricalSource(wallet,'requester'):undefined;session.checkOwner();
+    handle=ownedSettlement(native,host,session,false,cancelSignal,recipient,historicalSource);
+    if(historicalSource){
+      if(!fundedRecipient)await registerLeaderSettlementIn(reverseLeaderOwners.settlements,handle,native,host,session,historicalSource,false);
+      historicalSettlementSources.set(handle,Object.freeze({reverse:true,source:historicalSource}));
+    }else if(!fundedRecipient){
+      await registerOrdinarySettlement(handle,native,host,session,false);
+      const registered=ordinarySettlementOwners.get(handle);if(registered)historicalSettlementSources.set(handle,Object.freeze({reverse:false,source:registered.source}));
+    }
     if(cancelSignal?.aborted){await handle.close();return fail('canceled');}
     detach();session.dispose();return handle;
   }catch(error){

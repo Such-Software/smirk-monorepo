@@ -2,11 +2,12 @@
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
-import {restoreFollowerRecovery,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
+import {restoreFollowerRecovery,restoredFollowerOrigin,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
  type FollowerClaimCredit,type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
 import {walletKeystore} from './singletons';
+import {captureReverseHistoricalSource} from './native-reverse-historical-source';
 import {authorizeOperation} from './operation-auth';
 import {NativeSwapForeground,type NativeSwapForegroundScope} from './native-swap-foreground';
 import {NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
@@ -46,6 +47,7 @@ export class NativeFollowerRecoveryController {
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
  #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
  #checkingHistorical=false;
+ #reverseSource:Awaited<ReturnType<typeof captureReverseHistoricalSource>>|undefined;
  #lastWall:number;#lastMono:number;#actionTimer:ReturnType<typeof setTimeout>|undefined;readonly #abort=()=>{void this.close().catch(()=>{});};
  private constructor(wallet:UnlockedWallet|undefined,historical:PortableFollowerHistoricalHandle|undefined,scope:NativeFollowerRecoveryScope){
   if(wallet)walletKeystore.assertUnlockedWallet(wallet);else historical?.assertCurrent();this.#wallet=wallet;this.#historical=historical;this.#scope=scope;
@@ -67,7 +69,11 @@ export class NativeFollowerRecoveryController {
     action:()=>{const current=controller.#active;if(!current)return fail('no active recovery action');current.assertCurrent();return current;},
     transport:Object.freeze({client:api,signal:scope.signal,assertCurrent:()=>controller.#check(),trackTerminal:(terminal:Promise<void>)=>controller.#trackTerminal(terminal)}),
    });
-   controller.#check();controller.#metadata=controller.#handle.metadata;
+   controller.#check();
+   if(restoredFollowerOrigin(controller.#handle.host)==='reverse-maker-follower-v1'){
+    controller.#reverseSource=await captureReverseHistoricalSource(wallet,'maker');controller.#check();
+   }
+   controller.#metadata=controller.#handle.metadata;
   });
   controller.#opening=opening;controller.#track(opening);
   try{await opening;controller.#check();return controller;}
@@ -99,7 +105,7 @@ export class NativeFollowerRecoveryController {
  #check():void {
   if(this.#closing||this.#scope.signal.aborted)return fail('closed');if(this.#wallet)walletKeystore.assertUnlockedWallet(this.#wallet);
   else if(this.#historical&&!this.#checkingHistorical){this.#checkingHistorical=true;try{this.#historical.assertCurrent();}finally{this.#checkingHistorical=false;}}
-  this.#scope.assertCurrent();
+  this.#scope.assertCurrent();this.#reverseSource?.check(false);
   const wall=Date.now(),mono=performance.now();if(!Number.isSafeInteger(wall)||wall<this.#lastWall||!Number.isFinite(mono)||mono<this.#lastMono||wall>=this.#until*1000||mono>=this.#monoUntil)return fail('deadline');
   this.#lastWall=wall;this.#lastMono=mono;
  }

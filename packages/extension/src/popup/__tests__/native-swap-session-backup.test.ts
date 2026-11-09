@@ -24,6 +24,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
   // Test-only attachment to the actual private lifecycle, never part of production compilation.
   const attach=`fixtureFile(handle:OwnedSettlementHandle,maker:NativeMakerCoordinator){this.#settlement=handle;this.#maker=maker;this.#readBackupFile(handle);this.#removeMakerListener=maker.subscribe(()=>this.#emit());}
   fixtureReadonly(handle:OwnedSettlementHandle){this.#settlement=undefined;this.#maker=undefined;this.#fundedRecovery=handle;this.#fundedRecoveryView={id:'02'.repeat(32),result:{state:'checking'}};this.#recoveries={state:'ready',summaries:[{id:'02'.repeat(32),phase:'Ready',backendIdentity32:'01'.repeat(32),unsignedLockTxid:'03'.repeat(32),fundingValidUntil:'2000000000'}]};}
+  fixtureCold(handle:OwnedSettlementHandle){this.#maker=undefined;this.#settlement=handle;m.coldHandle=handle;}
   fixtureRevision(){this.#emit();}`;
   return text.slice(0,-1)+attach+'}';
  }).join('\n');
@@ -32,9 +33,10 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
+ const historicalLeaderPresentation=handle=>({settlementPreparation:handle===m.coldHandle?'available':'unavailable',settlementActions:[]});const refreshHistoricalLeaderPresentation=async()=>{};const dispatchHistoricalLeaderSettlement=async()=>{throw Error('Inert historical dispatch unavailable');};
  const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
  const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
- class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}
+ class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}class NativeReverseRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});
  const loaded=await import('data:text/javascript;base64,'+Buffer.from(output.code).toString('base64')+'#'+identity++);
@@ -142,4 +144,11 @@ test('a read-only result cannot publish through a changed manager revision',asyn
  const pending=manager.checkReceivedWow('02'.repeat(32),[]);const refused=assert.rejects(pending,{cause:'changed'});await turn();
  manager.fixtureRevision();m.observation.resolve();await refused;
  assert.notEqual(manager.view().fundedRecovery?.result.state,'verified');assert(m.calls.includes('handle-close'));
+});
+
+
+test('cold manager presentation remains separate from disabled original authoring',async t=>{
+ const {m,manager,handle}=await model(t);manager.fixtureCold(handle);m.available=false;
+ const view=manager.view();assert.equal(view.settlementPreparation,'available');
+ assert.deepEqual(view.settlementActions,[]);assert.equal(m.metadataReads,0);assert.deepEqual(m.calls,[]);
 });

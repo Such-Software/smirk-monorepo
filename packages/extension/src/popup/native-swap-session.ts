@@ -16,7 +16,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
-import { ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
+import { historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement,ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
   inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -224,7 +224,7 @@ export class NativeSwapSession {
   }
   #settlementPolicy(handle?:OwnedSettlementHandle) {
     if(this.#reverseLeaderOwner)return ordinaryReverseLeaderPresentation(this.#reverseLeaderOwner,handle);
-    if(!this.#firstCaseOwner)return ordinaryLeaderPresentation(this.#maker??undefined,handle);
+    if(!this.#firstCaseOwner){if(handle&&!this.#maker)return historicalLeaderPresentation(handle);return ordinaryLeaderPresentation(this.#maker??undefined,handle);}
     const value=this.#firstPresentation(handle);
     return {settlementPreparation:'available' as const,settlementActions:value.settlementActions};
   }
@@ -429,7 +429,7 @@ export class NativeSwapSession {
     return this.#run(async () => {
       if (!this.#settlement) return refuse('record');
       if(this.#reverseLeaderOwner)await refreshOrdinaryReverseLeaderPresentation(this.#settlement);
-      else if(!this.#firstCaseOwner)await refreshOrdinaryLeaderPresentation(this.#settlement);
+      else if(!this.#firstCaseOwner){if(!this.#maker)await refreshHistoricalLeaderPresentation(this.#settlement);else await refreshOrdinaryLeaderPresentation(this.#settlement);}
       this.#settlementView = Object.freeze({ state: 'ready', value: nativeSwapSettlementView(this.#settlement.metadata()) });
     });
   }
@@ -504,7 +504,7 @@ export class NativeSwapSession {
       if(!actions().includes(action))return refuse('unavailable');
       let ok=true;
       if(reverseOwner)ok=await dispatchOrdinaryReverseLeaderSettlement(handle,request);
-      else if(!firstOwner)ok=await dispatchOrdinaryLeaderSettlement(handle,request);
+      else if(!firstOwner)ok=this.#maker?await dispatchOrdinaryLeaderSettlement(handle,request):await dispatchHistoricalLeaderSettlement(handle,request);
       else switch(request.action){
         case 'register-wow-watch':await handle.registerWowWatch();break;
         case 'fund-lock':ok=(await handle.fundLock()).ok;break;

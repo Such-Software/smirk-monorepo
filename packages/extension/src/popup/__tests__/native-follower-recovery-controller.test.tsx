@@ -18,14 +18,14 @@ beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body')
 afterEach(()=>{render(null,body as unknown as Element);restore();});
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
 function metadata(){return nativeFollowerRecoveryMetadata({schema:1,kind:'follower-recovery',wallet32:hash(1),session32:hash(2),graph32:hash(3),source32:hash(4),artifact32:hash(5),v4Digest32:hash(6),v4Revision:'1',msg4Receipt32:hash(7),baseCapsuleDigest32:hash(8),checkpointDigest32:hash(9),revision:'1',policyDigest32:hash(10),watchReceiptDigest32:hash(11),targetDigest32:hash(12),originalLtcProof32:hash(13),c1:{operation32:hash(14),planDigest32:hash(15),purposeDigest32:hash(16)},signedDeposit:{transaction32:hash(17),wireDigest32:hash(18)}});}
-async function fixture(){
+async function fixture(reverse=false){
  const text=await readFile(new URL('../native-follower-recovery-controller.tsx',import.meta.url),'utf8');
  const tree=ts.createSourceFile('controller.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const statements=tree.statements.filter(node=>!ts.isImportDeclaration(node)&&!ts.isInterfaceDeclaration(node));
  const source=statements.map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
- let available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
+ let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
  let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
@@ -40,6 +40,8 @@ async function fixture(){
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapSourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
+  restoredFollowerOrigin(value:unknown){assert.equal(value,host);return reverse?'reverse-maker-follower-v1':'forward-requester';},
+  async captureReverseHistoricalSource(value:unknown,participant:string){assert.equal(value,wallet);assert.equal(participant,'maker');calls.push('reverse-support');if(!reverseAvailable)throw Error('Historical reverse source unavailable');return {initial:null,check(initial:boolean){assert.equal(initial,false);if(!reverseAvailable)throw Error('Historical reverse source changed');}};},
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;},
    async restorePortableFollowerRecovery(){calls.push('historical-import');return {async close(){calls.push('historical-import-close');}};},
    async reopenPortableFollowerRecovery(_password:string,_archive:Uint8Array,actualScope:any){calls.push('historical-reopen');portableScope=actualScope;return historical;}},
@@ -58,7 +60,7 @@ async function fixture(){
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
   cancelPortablePassword(){portableCanceled=true;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
-  disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
+  revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
 test('opening uses the fixed wallet codec and restore host without network, signing or funding',async()=>{const f=await fixture(),controller=await f.open();assert.deepEqual(f.calls,['codec','restore']);assert.equal(controller.view().phase,'restored');assert.equal((controller as any).fund,undefined);await assert.rejects(controller.request('fund-wow' as any));await controller.close();assert.deepEqual(f.calls.slice(-2),['native-close','codec-close']);});
@@ -130,4 +132,18 @@ test('cold claim observation suppresses late results and retires on failure',asy
  const f=await fixture(),controller=await f.open(),gate=f.holdExecute(),pending=controller.observeClaimCredit();await flush();
  const closing=controller.close();gate.resolve();await assert.rejects(pending);await closing;assert.equal(controller.view().claimCredit,null);assert(f.calls.includes('native-close'));
  const g=await fixture(),other=await g.open();g.failExecution();await assert.rejects(other.observeClaimCredit());assert.equal(other.view().closed,true);assert(g.calls.includes('native-close'));
+});
+
+
+test('reverse authenticated restore uses historical support without new funding and rechecks it before actions',async()=>{
+ const f=await fixture(true),controller=await f.open();assert(f.calls.includes('reverse-support'));
+ assert.equal((controller as any).fund,undefined);assert.equal(controller.view().phase,'restored');
+ await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));
+ f.revokeReverse();const before=f.calls.slice();assert.throws(()=>controller.request('observe-deposit'));assert.deepEqual(f.calls,before);
+ await controller.close();assert(f.calls.includes('native-close'));
+});
+test('reverse source refusal after native restore joins the retained child and codec',async()=>{
+ const f=await fixture(true);f.revokeReverse();await assert.rejects(f.open());
+ assert(f.calls.includes('restore'));assert(f.calls.includes('native-close'));assert(f.calls.includes('codec-close'));
+ assert(!f.calls.some(value=>value.startsWith('execute-')||value.startsWith('capture-')));
 });

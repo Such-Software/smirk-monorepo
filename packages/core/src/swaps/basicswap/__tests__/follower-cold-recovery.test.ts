@@ -14,7 +14,7 @@ import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'='success',rawGeneration?:number,reverse=false){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=new Set(['restoreFollowerRecovery','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction']);
+ const names=new Set(['restoreFollowerRecovery','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction','restoredFollowerOrigin']);
  const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='restoredFollowerClaims'));
  const transform:ts.TransformerFactory<ts.SourceFile>=context=>root=>ts.visitNode(root,function visit(node):ts.VisitResult<ts.Node>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(node.arguments.length,1);assert.ok(ts.isStringLiteral(node.arguments[0]!));assert.equal(node.arguments[0]!.text,'@smirk/internal/protocol-owner-wasm');return ts.factory.createCallExpression(ts.factory.createIdentifier('__fixedNativeModule'),undefined,[]);}return ts.visitEachChild(node,visit,context);
@@ -51,7 +51,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   stop(state:any){state.stopped=true;},async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
- api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction};')(...Object.values(deps));
+ api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction,restoredFollowerOrigin};')(...Object.values(deps));
  return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,ownerKeystore,counts:()=>({closes,frees,authenticated,opened,called}),archive:new Uint8Array(40),get claim(){return claimed;}};
 }
 test('fresh authenticated restore fences three stores and cannot recreate original funding custody',async()=>{
@@ -134,5 +134,20 @@ test('live recovery host accepts only the original actor namespace and refuses t
   const supplied:any={...locator};if(opposite){if(reverse)delete supplied.reverseOrigin;else supplied.reverseOrigin='reverse-maker-follower-v1';}
   if(opposite){assert.throws(()=>invoke(host,JSON.stringify(supplied)));assert.equal(allocations,0);assert.equal(original.recoveryGroup,undefined);}
   else{assert.equal(invoke(host,JSON.stringify(supplied)),child);assert.equal(allocations,1);assert.equal(childState.recoveryGroup.original,original);}
+ }
+});
+
+
+test('restored origin is available only after authenticated native custody and stays read-only',async()=>{
+ for(const reverse of [false,true]){
+  const f=await model('success',undefined,reverse);
+  assert.throws(()=>f.api.restoredFollowerOrigin({}));
+  const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+  assert.equal(f.api.restoredFollowerOrigin(opened.host),reverse?'reverse-maker-follower-v1':'forward-requester');
+  assert.throws(()=>f.api.restoredFollowerOrigin({...opened.host}));
+  const saved=f.states[1].restoredFollower.recovery;f.states[1].restoredFollower.recovery=undefined;
+  assert.throws(()=>f.api.restoredFollowerOrigin(opened.host));f.states[1].restoredFollower.recovery=saved;
+  assert.throws(()=>f.api.actualRecovery(opened.host));
+  await opened.close();assert.throws(()=>f.api.restoredFollowerOrigin(opened.host));
  }
 });
