@@ -1028,7 +1028,7 @@ class OwnedStockChildTests(unittest.TestCase):
                 with self.assertRaises(t.Refusal):channel.observe_parent()
 
     def test_actual_channel_claims_one_boundary_and_refuses_duplicate_or_eof(self):
-        channel=object.__new__(t.OwnedStockChannel);channel.review_digest='a'*64;channel.case32='b'*64;channel.phase='ready'
+        channel=object.__new__(t.OwnedStockChannel);channel.review_digest='a'*64;channel.case32='b'*64;channel.phase='ready';channel.operation=None
         events=[];channel.check=lambda:events.append('check');channel.send=lambda value:events.append(value['phase'])
         channel.receive=lambda phase,digest:events.append(phase)
         with tempfile.TemporaryDirectory(dir=SOURCE.parent/'tests',prefix='owned-public-intent-') as folder:
@@ -1051,7 +1051,7 @@ class OwnedStockChildTests(unittest.TestCase):
         class Channel:
             before_post=original_channel.before_post
             complete=original_channel.complete
-            def __init__(self,path,digest,case):self.phase='ready';self.fd_open=True;self.case32=case;self.review_digest=digest;events.append('bound')
+            def __init__(self,path,digest,case):self.operation=None;self.phase='ready';self.fd_open=True;self.case32=case;self.review_digest=digest;events.append('bound')
             def check(self):events.append('parent-current')
             def send(self,value):
                 self_outer.assertTrue(self.fd_open);events.append(value['phase'])

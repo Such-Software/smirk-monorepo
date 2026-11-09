@@ -30,7 +30,7 @@ function check(value) { return verifyStockBudgetBinding(value.review, value.publ
 test('null admission refuses before arguments, files or child activity', async () => {
   const denied = new Error('Closed case admission');
   const { SourceTextModule, createContext } = await import('node:vm');
-  const module = new SourceTextModule(`const ADMISSION = null; export ${main.toString()}`, {
+  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; export ${main.toString()}`, {
     context: createContext({ need(ok, cause) {
       assert.equal(cause, 'case-admission-unavailable');
       if (!ok) throw denied;
@@ -90,7 +90,8 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior) {
+async function childModel(value, behavior, ordinary = null) {
+  const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
   const sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
@@ -101,6 +102,7 @@ async function childModel(value, behavior) {
   value.review.campaign_checkpoint=ref(path.join(value.location,'checkpoint.json'));value.review.campaign_snapshot=ref(snapshotPath);
   fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});
   const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
+  if(ordinary)Object.assign(binding,{ordinary:true,operation:ordinary.action.operation,controller:ordinary,exposure:{snapshot:value.owner.snapshot()},childSha256:digest(fs.readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',sourcePath)))});
   const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough()];
   const sent=[],signals=[];let stop;
   child.stop=()=>{child.emit('close',0,null);};
@@ -113,6 +115,13 @@ async function childModel(value, behavior) {
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
   function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
   function durableIntent(){
+    if(ordinary){
+      const {publicStockCanonical:canonical}=ordinaryHelpers,c=ordinary.case,operation=ordinary.action.operation;
+      fs.mkdirSync(c.directory,{recursive:true,mode:0o700});
+      const body=operation==='accept'?{accept:true}:operation==='take'?{offer_id:ordinary.action.offer_id,addr_from:c.local_messaging_address,amount_from:'0.50000000000',amount_to:'0.00101000',valid_for_seconds:600}:{coin_from:9,coin_to:3,swap_type:'adaptor_sig',amt_from:'0.50000000000',amt_to:'0.00101000',amt_bid_min:'0.50000000000',addr_from:c.local_messaging_address,addr_to:c.peer_messaging_address,automation_strat_id:-1,offer_mode:'one_time',lockseconds:c.lock_secs,valid_for_seconds:600,fee_rate_from:'0.00000000003',fee_rate_to:'0.00000002'};
+      const data={schema:1,...(operation==='take'?{case_id:caseId}:{case_sha256:digest(canonical({case:c,sources:ordinary.sources}))}),review_sha256:binding.reviewDigest,operation,path:operation==='publish'?'/json/offers/new':operation==='accept'?'/json/bids/'+ordinary.action.bid_id:'/json/bids/new',body,body_sha256:digest(canonical(body)),state:'submission_may_occur'};
+      const file=path.join(c.directory,operation+'.intent.json');fs.writeFileSync(file,canonical(data),{mode:0o600});return digest(fs.readFileSync(file));
+    }
     const folder=path.join(value.directory,'Library/Application Support','Smirk-stock-taker-'+caseId);fs.mkdirSync(folder,{recursive:true,mode:0o700});
     const body={offer_id:'1'.repeat(56),addr_from:'public-local',amount_from:'0.00101000',amount_to:'0.50000000000',valid_for_seconds:600};
     const stable=v=>v&&typeof v==='object'&&!Array.isArray(v)?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
@@ -221,4 +230,26 @@ test('runtime check pins canonical interpreter bytes while retaining the reviewe
   assert.throws(()=>model.verifyRuntime(selected),error=>model.diagnostic(error).cause==='selected-interpreter-changed');
   model.child.stop();await assert.rejects(model.task);
  } finally {value.close();}
+});
+
+for(const operation of ['publish','accept','take'])test(`ordinary actual parent body requires durable ${operation} intent and joins child`,async()=>{
+ const value=syntheticCase(),controller={schema:4,sources:{reviewed:'public'},case:{case_id:caseId,directory:path.join(value.directory,'ordinary-'+operation),network:'mainnet',protocol:7,direction:'WowForLtc',stock_side:operation==='take'?'Taker':'Maker',stock_role:operation==='take'?'Leader':'Follower',native_role:operation==='take'?'Follower':'Leader',local_messaging_address:'public-local',peer_messaging_address:'public-peer',ltc_atoms:'101000',wow_atoms:'50000000000',ltc_fee_rate:'2',wow_fee_rate:'3',offer_ttl_secs:600,lock_secs:7200},action:{operation,...(operation==='publish'?{}:{offer_id:'1'.repeat(56)}),...(operation==='accept'?{bid_id:'2'.repeat(56)}:{})}};
+ try{const before=value.owner.snapshot();const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+  if(message.phase==='bound-go')frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:durableIntent()});
+  else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation,offerId28:'1'.repeat(56),bidId28:operation==='publish'?null:'2'.repeat(56)});setImmediate(()=>child.stop());}
+ },controller);const result=await model.task;assert.equal(result.operation,operation);assert.equal(result.settlementVerified,false);assert.deepEqual(value.owner.snapshot(),before);assert.deepEqual(model.sent.map(x=>x.phase),['bound-go','go']);}finally{value.close();}
+});
+
+for(const unknown of [false,true])test(`real storage fault preserves budget lease until child retirement is ${unknown?'unknown':'confirmed'}`,async()=>{
+ const value=syntheticCase(),surface=path.join(value.location,'unexpected-public-evidence');const before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+ try{const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+  if(message.phase==='bound-go'){const intent=durableIntent();fs.writeFileSync(surface,'public', {mode:0o600});child.groupVisible=unknown;frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:intent});}
+ });let failure;await assert.rejects(model.task,error=>{failure=error;assert.equal(model.diagnostic(error).retirementKnown,!unknown);return true;});
+ assert.equal(model.sent.some(x=>x.phase==='go'),false);assert.throws(()=>value.owner.snapshot());assert(fs.existsSync(path.join(value.location,'writer.lock')));
+ fs.unlinkSync(surface);assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));
+ const cleanup=[];assert.equal(model.retireBudget(value.owner,true,failure,cleanup),unknown);assert.deepEqual(cleanup,[]);
+ if(unknown){assert.equal(model.holdsOwner(value.owner),true);assert(fs.existsSync(path.join(value.location,'writer.lock')));assert.throws(()=>MainnetCampaignBudget.open(value.location,value.campaign));}
+ else{assert(!fs.existsSync(path.join(value.location,'writer.lock')));const reopened=MainnetCampaignBudget.open(value.location,value.campaign);try{assert.deepEqual(reopened.snapshot().cumulativeReserved,value.snapshot.cumulativeReserved);}finally{reopened.close();}}
+ assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+ }finally{value.close();}
 });

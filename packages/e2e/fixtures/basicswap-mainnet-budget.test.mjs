@@ -171,6 +171,9 @@ test('same-process exclusive lease and outside replacement close or refuse the w
   fs.unlinkSync(file); fs.writeFileSync(file, bytes, { mode: 0o600 });
   refusal(() => ledger.snapshot(), 'checkpoint_changed_outside_lease');
   refusal(() => ledger.reserve(intent()), 'campaign_writer_closed');
+  // Storage refusal is not evidence that dependent work has retired.
+  refusal(() => Budget.open(directory, scope()), 'campaign_writer_lease_held');
+  ledger.close();
   // This intact public checkpoint can be reopened only with the exact scope.
   assert.equal(owns(t, Budget.open(directory, scope())).reserve(intent()).status, 'reconcile_only');
 });
@@ -242,6 +245,8 @@ test('failed replacement never acknowledges and leaves the writer closed with re
   assert.throws(() => ledger.reserve(intent()), error => error.code === 'storage_io_error' && !String(error).includes('PRIVATE_CANARY'));
   refusal(() => ledger.snapshot(), 'campaign_writer_closed');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'checkpoint.json'), 'utf8')).reservations, []);
+  refusal(() => Budget.open(directory, scope()), 'campaign_writer_lease_held');
+  ledger.close();
   refusal(() => Budget.open(directory, scope()), 'campaign_storage_recovery_required');
 });
 
@@ -253,6 +258,8 @@ test('a failed directory flush after replacement remains reserved on restart and
   });
   refusal(() => ledger.reserve(intent()), 'storage_io_error'); assert.ok(injected);
   refusal(() => ledger.reserve(intent()), 'campaign_writer_closed');
+  refusal(() => Budget.open(directory, scope()), 'campaign_writer_lease_held');
+  ledger.close();
   const restored = owns(t, Budget.open(directory, scope())); const result = restored.reserve(intent());
   assert.equal(result.status, 'reconcile_only'); assert.equal(result.sendPermission, false);
   assert.equal(result.cumulativeReserved.LTC, '1090');
@@ -263,6 +270,7 @@ test('read errors close the writer and report a sanitized filesystem cause', t =
   t.mock.method(fs, 'readSync', () => { throw Object.assign(new Error('private-canary'), { code: 'EACCES' }); });
   assert.throws(() => ledger.snapshot(), error => error.code === 'storage_access_denied' && !String(error).includes('private-canary'));
   refusal(() => ledger.snapshot(), 'campaign_writer_closed');
+  ledger.close();
 });
 
 test('a hardlinked lease is retained and missing or foreign scope never creates state', t => {

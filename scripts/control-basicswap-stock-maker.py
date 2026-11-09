@@ -726,12 +726,16 @@ def check_network_wallets(case, request, project_networks, relays):
 
 
 def prepare_runtime(review, journal):
+    return _prepare_runtime(review, journal)[:4]
+
+
+def _prepare_runtime(review, journal, controller_path=None):
     need(sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'macos_with_disabled_core_dumps_required')
     sources, case = review['sources'], review['case']
     sys.dont_write_bytecode = True
     helper = load_module('reviewed_stock_lifecycle', sources['helper_path'])
     observer = load_module('reviewed_stock_public_observer', sources['observer_path'])
-    check_sources(review)
+    check_sources(review, controller_path)
     global REVIEWED_REFUSAL_TYPES
     REVIEWED_REFUSAL_TYPES = (helper.Refusal, observer.Refusal)
     need(observer.HELPER_SHA == sources['helper_sha256'] and observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_dependency_binding_mismatch')
@@ -743,7 +747,7 @@ def prepare_runtime(review, journal):
 
     def authorization():
         journal.check()
-        check_sources(review)
+        check_sources(review, controller_path)
         helper.validate_retained_config(profile, sources['stock_plan_sha256'])
         auth = helper.read_private(profile / 'local-controller-auth.json')
         password = auth.get('http_password')
@@ -753,7 +757,7 @@ def prepare_runtime(review, journal):
     deadline = Deadline(case['valid_until'])
     def request(method, path, body=None):
         journal.check()
-        check_sources(review)
+        check_sources(review, controller_path)
         return exchange(owner, authorization, deadline, method, path, body)
 
     def ready(operation):
@@ -769,7 +773,7 @@ def prepare_runtime(review, journal):
                 raise Refusal(str(error)) from None
             owner.check()
         check_readiness(case, operation, request, observer.project_networks, plan['relays'], support is not None)
-    return owner, request, ready, deadline
+    return owner, request, ready, deadline, authorization, observer.project_networks, plan['relays']
 
 
 def run(argv=None):

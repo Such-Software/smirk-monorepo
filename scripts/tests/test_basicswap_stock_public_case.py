@@ -168,6 +168,84 @@ class PublicCaseTests(unittest.TestCase):
                     self.assertEqual(len(calls),1)
                 finally:journal.close()
 
+    def test_owned_maker_handoff_uses_distinct_durable_publish_accept_intents(self):
+        for reverse in (False,True):
+            with self.subTest(reverse=reverse),tempfile.TemporaryDirectory(dir=self.home) as directory:
+                home=Path(directory);(home/'Library/Application Support').mkdir(parents=True)
+                value=review(home,'Maker',reverse);c=value['case'];frames=[];posts=[];instances=[]
+                class Channel(t.OwnedStockChannel):
+                    def __init__(self,path,digest,case32,operation):
+                        self.review_path,self.review_digest,self.case32,self.operation=path,digest,case32,operation
+                        self.phase='ready';instances.append(self)
+                    def check(self):m.need(self.phase!='closed','fixed_parent_revoked')
+                    def send(self,frame):frames.append(frame)
+                    def receive(self,phase,digest):
+                        self.check();self.asserted_digest=digest
+                    def close(self):self.phase='closed'
+                plan_path=home/'plan.json';facts_path=home/'facts.json';facts_path.write_bytes(m.canonical({'relayUrls':['wss://public.invalid']}));facts_path.chmod(0o600)
+                controller_path=home/'controller.json'
+                row=copy.deepcopy(json.loads(VECTOR.read_bytes())['roles']['Maker']['wire'])
+                def request(method,path,body=None):
+                    if method=='POST':
+                        self.assertEqual(instances[-1].phase,'spent');self.assertTrue(hasattr(instances[-1],'asserted_digest'))
+                        posts.append((path,body))
+                        if path=='/json/offers/new':return {'offer_id':OFFER}
+                        result=copy.deepcopy(row);result['bid_state_ind']=30 if reverse else 5;return result
+                    if path.startswith('/json/offers/'):return offer(c,True)
+                    return row
+                for operation in ('publish','accept'):
+                    value['action']={'operation':'publish'} if operation=='publish' else {'operation':'accept','offer_id':OFFER,'bid_id':BID}
+                    if not reverse:
+                        row.update(coin_from='Litecoin',coin_to='Wownero',amt_from=m.decimal(c['ltc_atoms'],8),amt_to=m.decimal(c['wow_atoms'],11),reverse_bid=False)
+                    now=int(time.time());row.update(created_at=now,expired_at=now+600)
+                    controller_path.write_bytes(m.canonical(value));controller_path.chmod(0o600)
+                    plan={'schema':3,'kind':'ordinary-stock-operation','controller':{'path':str(controller_path),'sha256':m.sha(controller_path.read_bytes())},'nativeFacts':None if operation=='publish' else {'path':str(facts_path),'sha256':m.sha(facts_path.read_bytes())},'valid_until':c['valid_until']}
+                    plan_path.write_bytes(m.canonical(plan));plan_path.chmod(0o600);digest=m.sha(plan_path.read_bytes())
+                    with patch.object(t,'public_owned_context',return_value=value),patch.object(t,'OwnedStockChannel',Channel),patch.object(t,'_MV3_PARENT_CHANNEL',None),patch.object(m,'_prepare_runtime',return_value=(object(),request,lambda *_:None,m.Deadline(c['valid_until']),lambda: (_ for _ in ()).throw(AssertionError('auth read')),lambda *_:None,['wss://public.invalid'])):
+                        result=t.run_owned_public_child(plan_path,digest,plan)
+                    self.assertFalse(result['settlement_verified']);self.assertEqual(frames[-1]['operation'],operation)
+                    journal_path=Path(c['directory']);intent=m.decode((journal_path/(operation+'.intent.json')).read_bytes())
+                    self.assertEqual(intent['review_sha256'],digest);self.assertTrue((journal_path/(operation+'.receipt.json')).is_file())
+                self.assertEqual(len(posts),2);self.assertNotEqual((journal_path/'publish.intent.json').read_bytes(),(journal_path/'accept.intent.json').read_bytes())
+                journal=m.Journal(value)
+                try:
+                    with self.assertRaises(m.Refusal):m.execute_action(value,digest,journal,request,lambda *_:None,m.Deadline(c['valid_until']))
+                finally:journal.close()
+                self.assertEqual(len(posts),2)
+
+    def test_owned_reverse_take_refusal_before_go_never_posts_and_retains_attempt(self):
+        from types import SimpleNamespace
+        for deny_go in (False,True):
+            with self.subTest(deny_go=deny_go),tempfile.TemporaryDirectory(dir=self.home) as directory:
+                home=Path(directory);(home/'Library/Application Support').mkdir(parents=True)
+                value=review(home,'Taker');c=value['case'];frames=[];posts=[];sent={};instances=[];stages=[]
+                class Channel(t.OwnedStockChannel):
+                    def __init__(self,path,digest,case32,operation):
+                        self.review_digest,self.case32,self.operation=digest,case32,operation;self.phase='ready';instances.append(self)
+                    def check(self):m.need(self.phase!='closed','fixed_parent_revoked')
+                    def send(self,frame):frames.append(frame)
+                    def receive(self,phase,digest):
+                        if deny_go:raise t.Refusal('fixed_parent_revoked')
+                    def close(self):self.phase='closed'
+                facts=home/'facts.json';facts.write_bytes(m.canonical({'relayUrls':['wss://public.invalid']}));facts.chmod(0o600)
+                review_path=home/'controller.json';review_path.write_bytes(m.canonical(value));review_path.chmod(0o600)
+                plan={'schema':3,'kind':'ordinary-stock-operation','controller':{'path':str(review_path),'sha256':m.sha(review_path.read_bytes())},'nativeFacts':{'path':str(facts),'sha256':m.sha(facts.read_bytes())},'valid_until':c['valid_until']}
+                plan_path=home/'plan.json';plan_path.write_bytes(m.canonical(plan));plan_path.chmod(0o600);digest=m.sha(plan_path.read_bytes())
+                def request(method,path):
+                    self.assertEqual(method,'GET')
+                    if path.startswith('/json/offers/'):return offer(c,False)
+                    row=copy.deepcopy(json.loads(VECTOR.read_bytes())['roles']['Taker']['wire']);row['created_at']=int(time.time());row['expired_at']=row['created_at']+sent['valid_for_seconds'];return row
+                def post(owner,authorization,deadline,body,current,direction):
+                    current();self.assertEqual(direction,'WowForLtc');self.assertEqual(instances[-1].phase,'spent');posts.append(body);sent.update(body);return {'bid_id':BID}
+                with patch.object(t,'public_owned_context',return_value=value),patch.object(t,'OwnedStockChannel',Channel),patch.object(t,'_MV3_PARENT_CHANNEL',None),patch.object(t.pwd,'getpwuid',return_value=SimpleNamespace(pw_dir=str(home))),patch.object(m,'_prepare_runtime',return_value=(object(),request,None,m.Deadline(c['valid_until']),lambda: (_ for _ in ()).throw(AssertionError('auth read')),None,['wss://public.invalid'])),patch.object(t,'post_bid',side_effect=post),patch.object(t,'public_taker_readiness',side_effect=lambda case,stage,*_:stages.append(stage)):
+                    if deny_go:
+                        with self.assertRaises(t.OwnedStockRetirement):t.run_owned_public_child(plan_path,digest,plan)
+                    else:
+                        result=t.run_owned_public_child(plan_path,digest,plan);self.assertFalse(result['settlement_verified'])
+                journal_path=Path(c['directory']);self.assertTrue((journal_path/'take.intent.json').is_file());self.assertEqual(len(posts),0 if deny_go else 1)
+                self.assertEqual((journal_path/'take.receipt.json').is_file(),not deny_go)
+                with self.assertRaises(m.Refusal):t.TakeJournal(c['case_id'],digest,home)
+
     def test_chain_named_guard_projection_is_finite(self):
         for coin in ('ltc','wow'):
             code='public_wallet_exposure_exceeded_'+coin

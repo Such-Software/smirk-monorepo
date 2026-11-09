@@ -63,6 +63,7 @@ export class MainnetCampaignBudget {
   reserve(intent: FundingIntent): ReservationEvidence;
   recordReportedTransaction(intentId: string, publicTxid: string): ReservationEvidence;
   snapshot(): CampaignSnapshot;
-  /** Releases only this process's matching lease, never its reservations. */
+  /** Storage faults revoke operations but retain the lease until this explicit
+   * retirement. Releases only this process's matching lease, never reservations. */
   close(): void;
 }
