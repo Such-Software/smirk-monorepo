@@ -9,6 +9,24 @@ function exact(row,keys){need(row&&typeof row==='object'&&!Array.isArray(row)&&[
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export function publicStockCanonical(row){if(Array.isArray(row))return '['+row.map(publicStockCanonical).join(',')+']';if(row&&typeof row==='object')return '{'+Object.keys(row).sort().map(k=>JSON.stringify(k)+':'+publicStockCanonical(row[k])).join(',')+'}';return JSON.stringify(row);}
 export function decodePublicStockJson(bytes){let value;try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{need(false,'public-stock-invalid-json');}need(bytes.equals(Buffer.from(publicStockCanonical(value))),'public-stock-noncanonical-json');return value;}
+/** Existing owners may pretty-print receipts. Preserve their raw hash while rejecting duplicate decoded keys. */
+export function decodeReviewedStockEvidence(bytes){
+ try{
+  need(Buffer.isBuffer(bytes)&&bytes.length<=256*1024,'public-stock-evidence-json-bound');
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);let at=0,nodes=0;
+  const white=()=>{while(at<text.length&&/[\t\r\n ]/.test(text[at]))at++;};
+  const string=()=>{need(text[at]==='"','public-stock-evidence-json-string');const start=at++;while(at<text.length){const char=text[at++];if(char==='\\'){at++;continue;}if(char==='"')return JSON.parse(text.slice(start,at));}need(false,'public-stock-evidence-json-string');};
+  function value(depth=0){
+   need(depth<=32&&++nodes<=32768,'public-stock-evidence-json-bound');white();
+   if(text[at]==='{'){at++;white();const keys=new Set();if(text[at]==='}'){at++;return;}while(true){white();const key=string();need(!keys.has(key),'public-stock-evidence-duplicate-key');keys.add(key);white();need(text[at++]===':','public-stock-evidence-json-member');value(depth+1);white();const next=text[at++];if(next==='}')return;need(next===',','public-stock-evidence-json-member');}}
+   if(text[at]==='['){at++;white();if(text[at]===']'){at++;return;}while(true){value(depth+1);white();const next=text[at++];if(next===']')return;need(next===',','public-stock-evidence-json-array');}}
+   if(text[at]==='"'){string();return;}
+   const start=at;while(at<text.length&&!/[\t\r\n ,\]}]/.test(text[at]))at++;need(at>start,'public-stock-evidence-json-value');const v=JSON.parse(text.slice(start,at));need(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v),'public-stock-evidence-json-value');
+  }
+  value();white();need(at===text.length,'public-stock-evidence-json-trailing');return JSON.parse(text);
+ }catch(error){if(publicStockCause(error))throw error;need(false,'public-stock-evidence-json-invalid');}
+}
+
 const same=(a,b)=>publicStockCanonical(a)===publicStockCanonical(b);
 function digest(x){need(typeof x==='string'&&H.test(x)&&/[1-9a-f]/.test(x),'public-stock-digest');return x;}
 function atoms(x,positive=false){need(typeof x==='string'&&U.test(x)&&BigInt(x)<(1n<<64n)&&(!positive||BigInt(x)>0n),'public-stock-atoms');return BigInt(x);}
@@ -33,7 +51,7 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home)
  need(selected.source.algorithmId==='BasicSwap/LTC-WOW/leader-settlement/v1'&&typeof selected.source.sourceCommit40==='string'&&/^[0-9a-f]{40}$/.test(selected.source.sourceCommit40)&&/[1-9a-f]/.test(selected.source.sourceCommit40),'public-stock-native-artifact-source');
  for(const key of ['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'])digest(selected.source[key]);
  exact(selected.maxExposure,['LTC','WOW']);for(const asset of ['LTC','WOW'])atoms(selected.maxExposure[asset],true);
- exact(plan,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(plan,'retired')?['retired']:[])]);
+ exact(plan,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(plan,'retired')?['retired']:[]),...(Object.hasOwn(plan,'completed')?['completed']:[])]);
  need(Object.hasOwn(plan,'retired')===Object.hasOwn(selected,'retirementSha256'),'public-stock-retirement-profile-required');
  if(Object.hasOwn(selected,'retirementSha256'))digest(selected.retirementSha256);
  if(Object.hasOwn(plan,'retired')){exact(plan.retired,['source','prior']);ref(plan.retired.source);digest(selected.retirementSha256);need(plan.retired.source.sha256===selected.retirementSha256,'public-stock-retirement-source');need(Array.isArray(plan.retired.prior)&&plan.retired.prior.length<=8,'public-stock-retired-case-bound');for(const old of plan.retired.prior){exact(old,['controller','envelope','journal_node','files']);ref(old.controller);ref(old.envelope);exact(old.journal_node,['device','inode']);need(Object.values(old.journal_node).every(x=>typeof x==='string'&&/^[1-9][0-9]{0,23}$/.test(x)),'public-stock-retired-node');exact(old.files,['binding.json','publish.intent.json','publish.receipt.json','runtime-owner.json',...(Object.hasOwn(old.files,'publish.custody.json')?['publish.custody.json']:[])]);for(const value of Object.values(old.files))digest(value);}}
@@ -73,15 +91,110 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home)
  else{exact(controller.action,['operation','offer_id']);need(facts.submittedBid===null&&facts.acceptedBid===null,'public-stock-maker-already-accepted');}
  return cell;
 }
+const completedStockProofs=new WeakMap();
+/** Source admission precedes baseline/evidence reads and the durable budget writer. */
+export function selectPublicStockCompletedHistory(selection,plan,controller,home,root){
+ if(!Object.hasOwn(plan,'completed'))return null;
+ need(!Object.hasOwn(plan,'retired'),'public-stock-mixed-history');
+ need(Array.isArray(selection)&&selection.length>0&&selection.length<=2,'public-stock-completed-source-closed');
+ const seen=new Set();for(const row of selection){exact(row,['case_id','helperSha256','baselineSha256','independentReviewSha256']);for(const value of Object.values(row))digest(value);need(!seen.has(row.case_id),'public-stock-completed-duplicate-selection');seen.add(row.case_id);}
+ const chosen=selection.find(row=>row.case_id===controller.case.case_id);need(chosen,'public-stock-completed-source-case');
+ exact(plan.completed,['source','baseline','independentReview']);for(const value of Object.values(plan.completed))ref(value);
+ const directory=path.join(home,'Build','smirk-stock-completed-history-20261109',chosen.case_id);
+ need(plan.completed.source.path===path.join(root,'scripts/verify-basicswap-public-case-history.py')&&plan.completed.source.sha256===chosen.helperSha256
+  &&plan.completed.baseline.path===path.join(directory,'baseline.json')&&plan.completed.baseline.sha256===chosen.baselineSha256
+  &&plan.completed.independentReview.path===path.join(directory,'independent-review.json')&&plan.completed.independentReview.sha256===chosen.independentReviewSha256,'public-stock-completed-fixed-reference');
+ return chosen;
+}
+/** Exact reviewed data only. This proof cannot open a wallet, book or new operation. */
+export function verifyPublicStockCompletedBudget(selected,controller,baseline,approval,prior,now){
+ exact(baseline,['schema','kind','reviewed_at','valid_until','campaign_id','stock','prior','rows','quiet_inventory','successor']);
+ need(baseline.schema===1&&baseline.kind==='ordinary-stock-completed-history'&&baseline.campaign_id===selected.campaign.campaignId,'public-stock-completed-scope');
+ need(Number.isSafeInteger(now)&&Number.isSafeInteger(baseline.reviewed_at)&&Number.isSafeInteger(baseline.valid_until)
+  &&baseline.reviewed_at<=now&&now<baseline.valid_until&&baseline.valid_until-baseline.reviewed_at<=86400
+  &&controller.case.valid_until<=baseline.valid_until,'public-stock-completed-lifetime');
+ exact(baseline.stock,['plan_sha256','peer','profile_node','ltc_address_sha256','wow_address_sha256','initial_inventory']);
+ need(baseline.stock.plan_sha256===selected.stockPlanSha256&&baseline.stock.peer===controller.case.peer
+  &&['ltc','wow'].every(coin=>baseline.stock[coin+'_address_sha256']===controller.case[coin+'_address_sha256']),'public-stock-completed-wallet');
+ exact(baseline.successor,['case_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms','messaging_rows']);
+ for(const key of ['case_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'])need(baseline.successor[key]===controller.case[key],'public-stock-completed-successor');
+ publicStockCell(controller);
+ exact(approval,['schema','kind','baseline_sha256','decision','evidence_sha256','limitations']);
+ need(approval.schema===1&&approval.kind==='independent-ordinary-stock-completed-history-review'
+  &&approval.decision==='accept-exact-baseline-for-successor'&&approval.baseline_sha256===hash(Buffer.from(publicStockCanonical(baseline))),'public-stock-completed-independent-review');
+ need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=2&&Array.isArray(prior)&&prior.length===baseline.prior.length,'public-stock-completed-prior-bound');
+ const references=[baseline.stock.initial_inventory,baseline.quiet_inventory],seen=new Set(),offers=new Set(),bids=new Set(),transactions=new Set(),roles=new Set([publicStockCell(controller).role]);
+ for(let i=0;i<baseline.prior.length;i++){
+  const old=baseline.prior[i],actual=prior[i];
+  exact(old,['case_id','review_id','offer_id','bid_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms','transactions','evidence']);
+  digest(old.case_id);digest(old.review_id);need(ID.test(old.offer_id)&&/[1-9a-f]/.test(old.offer_id)&&ID.test(old.bid_id)&&/[1-9a-f]/.test(old.bid_id)&&!offers.has(old.offer_id)&&!bids.has(old.bid_id)&&old.case_id!==controller.case.case_id&&!seen.has(old.case_id),'public-stock-completed-prior-case');seen.add(old.case_id);offers.add(old.offer_id);bids.add(old.bid_id);
+  exact(actual,['plan','controller','snapshot']);exact(actual.controller,['schema','sources','case','action']);
+  const c=actual.controller.case;
+  need(actual.plan?.schema===3&&actual.plan.kind==='ordinary-stock-operation'&&actual.controller.schema===4&&c.peer===controller.case.peer
+   &&c.source_commit===controller.case.source_commit&&actual.controller.sources.stock_plan_sha256===selected.stockPlanSha256
+   &&['ltc','wow'].every(coin=>c[coin+'_address_sha256']===controller.case[coin+'_address_sha256']),'public-stock-completed-prior-wallet');
+  for(const key of ['case_id','review_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'])need(c[key]===old[key],'public-stock-completed-prior-binding');
+  const role=publicStockCell(actual.controller).role;need(!roles.has(role),'public-stock-completed-role-reuse');roles.add(role);
+  need(actual.controller.action.offer_id===old.offer_id&&(actual.controller.action.operation==='take'||actual.controller.action.operation==='accept'&&actual.controller.action.bid_id===old.bid_id),'public-stock-completed-terminal-plan');
+  exact(old.transactions,['ltc_lock','ltc_redeem','wow_lock','wow_claim','ltc_refund','ltc_refund_spend']);
+  for(const key of ['ltc_lock','ltc_redeem','wow_lock','wow_claim']){digest(old.transactions[key]);need(!transactions.has(old.transactions[key]),'public-stock-completed-duplicate-transaction');transactions.add(old.transactions[key]);}
+  exact(old.evidence,['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot']);
+  for(const key of Object.keys(old.evidence).sort())references.push(old.evidence[key]);
+  exact(actual.snapshot,['version','campaign','reservations','cumulativeReserved','sendPermission','chainConfirmation']);
+  need(actual.snapshot.version===1&&actual.snapshot.sendPermission===false&&actual.snapshot.chainConfirmation==='unknown'&&same(actual.snapshot.campaign,selected.campaign)&&Array.isArray(actual.snapshot.reservations)&&actual.snapshot.reservations.length<=64,'public-stock-completed-snapshot');
+ }
+ for(const value of references)ref(value);
+ need(approval.evidence_sha256===hash(Buffer.from(publicStockCanonical(references))),'public-stock-completed-evidence');
+ const proof=Object.freeze({case32:controller.case.case_id,financialAuthority:false,reservationsReleased:false});
+ completedStockProofs.set(proof,structuredClone({baseline,prior,approvalSha256:hash(Buffer.from(publicStockCanonical(approval)))}));return proof;
+}
+/** Check only the authenticated child's pre-POST digest, never a detached proof file. */
+export function verifyPublicStockCompletedCustodyProof(raw,runtimeRaw,proof,controller){
+ const captured=completedStockProofs.get(proof);need(captured&&proof.case32===controller.case.case_id,'public-stock-completed-proof');
+ const v=decodePublicStockJson(raw),runtime=decodePublicStockJson(runtimeRaw),c=controller.case,b=captured.baseline;
+ exact(v,['schema','kind','case_id','operation','baseline_sha256','independent_review_sha256','runtime_sha256','snapshot_sha256','prior_case_ids','prior_offer_ids','stage','expected_summary','financial_authority','reservations_released']);
+ const own=c.stock_side==='Maker',stage=controller.action.operation==='take'?'new_offer':controller.action.operation,hasOffer=stage!=='publish',hasBid=stage==='accept';
+ need(b.rows&&Array.isArray(b.rows.sentoffers)&&Array.isArray(b.rows.bids),'public-stock-completed-summary-rows');
+ const summary={num_sent_offers:b.rows.sentoffers.length+Number(own&&hasOffer),num_sent_bids:b.rows.bids.filter(row=>row.was_sent===1).length,
+  num_recv_bids:b.rows.bids.filter(row=>row.was_received===1).length+Number(own&&hasBid),num_network_offers:Number(hasOffer),num_sent_active_offers:Number(own&&hasOffer),
+  num_sent_active_bids:0,num_recv_active_bids:Number(own&&hasBid),num_available_bids:Number(own&&hasBid),num_swapping:0,num_watched_outputs:0};
+ need(v.schema===1&&v.kind==='ordinary-stock-completed-history-custody'&&v.case_id===c.case_id&&v.operation===controller.action.operation
+  &&v.baseline_sha256===hash(Buffer.from(publicStockCanonical(b)))&&v.independent_review_sha256===captured.approvalSha256&&v.runtime_sha256===hash(runtimeRaw)
+  &&v.stage===stage&&same(v.prior_case_ids,b.prior.map(row=>row.case_id).sort())&&same(v.prior_offer_ids,b.prior.map(row=>row.offer_id).sort())
+  &&same(v.expected_summary,summary)&&v.financial_authority===false&&v.reservations_released===false,'public-stock-completed-custody-binding');digest(v.snapshot_sha256);
+ exact(runtime,['schema','kind','case_id','case_sha256','engine','supervisor','groups','profile_node','stock_plan_sha256']);
+ need(runtime.schema===1&&runtime.kind==='ordinary-stock-runtime-owner'&&runtime.case_id===c.case_id
+  &&runtime.case_sha256===hash(Buffer.from(publicStockCanonical({case:c,sources:controller.sources})))&&runtime.engine?.pid===c.engine_pid
+  &&runtime.engine?.ppid===runtime.supervisor?.pid&&runtime.stock_plan_sha256===controller.sources.stock_plan_sha256,'public-stock-completed-runtime');
+ return Object.freeze({case32:c.case_id,financialAuthority:false,reservationsReleased:false});
+}
+
+function completedBudgetCases(proof,snapshot,selected,controller){
+ if(proof===null)return [];
+ const value=completedStockProofs.get(proof);need(value&&proof.case32===controller.case.case_id,'public-stock-completed-proof');
+ for(const [i,old]of value.baseline.prior.entries()){
+  const c=value.prior[i].controller.case,rows=snapshot.reservations.filter(row=>row.intent.caseId===c.case_id);
+  need(rows.length===2,'public-stock-completed-reservation-pair');
+  for(const asset of ['LTC','WOW']){
+   const coin=asset.toLowerCase(),row=rows.find(item=>item.intent.asset===asset),allowed=asset==='LTC'?[old.transactions.ltc_lock,old.transactions.ltc_redeem]:[old.transactions.wow_lock,old.transactions.wow_claim];
+   need(row&&same(row.intent,{intentId:'stock-'+c.case_id+'-'+asset,caseId:c.case_id,asset,amount:c['max_'+coin+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+c[coin+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+c.case_id})
+    &&(row.reportedTransactionId===null||allowed.includes(row.reportedTransactionId)),'public-stock-completed-reservation-binding');
+  }
+  for(const row of value.prior[i].snapshot.reservations)need(snapshot.reservations.some(current=>same(current,row)),'public-stock-completed-history-rewritten');
+ }
+ return value.baseline.prior.map(row=>row.case_id);
+}
+
 /** Reservations charge the entire reviewed wallet envelope, not an asserted transaction fee. */
-export function reservePublicStockExposure(budget,selected,controller,pending=null,retainedSnapshot=null){
+export function reservePublicStockExposure(budget,selected,controller,pending=null,retainedSnapshot=null,completed=null){
  const c=controller.case,cell=publicStockCell(controller),snapshot=budget.snapshot();need(same(snapshot.campaign,selected.campaign),'public-stock-campaign');
  const rows=['LTC','WOW'].map(asset=>({intentId:'stock-'+c.case_id+'-'+asset,caseId:c.case_id,asset,amount:c['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+c[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+c.case_id}));
  if(pending!==null){exact(pending,['retired','prior','offerIds']);need(Array.isArray(pending.offerIds)&&pending.offerIds.length===pending.prior.length&&new Set(pending.offerIds).size===pending.offerIds.length&&pending.offerIds.every(x=>typeof x==='string'&&ID.test(x)&&/[1-9a-f]/.test(x)),'public-stock-retired-offer-binding');need(Array.isArray(pending.retired?.prior)&&pending.retired.prior.length===pending.prior.length,'public-stock-retired-inputs');}
  const prior=pending?.prior??[];need(Array.isArray(prior)&&prior.length<=8&&new Set(prior.map(x=>x.case.case_id)).size===prior.length,'public-stock-retired-case-bound');
  for(const old of prior){exact(old,['schema','sources','case','action']);need(old.case&&old.sources&&old.action,'public-stock-retired-record');need(old.schema===4&&old.case.stock_side==='Maker'&&old.action.operation==='publish'&&old.case.case_id!==c.case_id&&old.sources.stock_plan_sha256===selected.stockPlanSha256&&['ltc','wow'].every(coin=>old.case[coin+'_address_sha256']===c[coin+'_address_sha256']),'public-stock-retired-scope');const oldRows=snapshot.reservations.filter(r=>r.intent.caseId===old.case.case_id);need(oldRows.length===2&&['LTC','WOW'].every(asset=>oldRows.some(r=>r.reportedTransactionId===null&&same(r.intent,{intentId:'stock-'+old.case.case_id+'-'+asset,caseId:old.case.case_id,asset,amount:old.case['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+old.case[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+old.case.case_id}))),'public-stock-retired-reservations');}
+ const completedCases=completedBudgetCases(completed,snapshot,selected,controller);need(!pending||completedCases.length===0,'public-stock-mixed-history');
  const own=snapshot.reservations.filter(r=>r.intent.caseId===c.case_id);
- for(const row of snapshot.reservations){need(row.intent.caseId===c.case_id||prior.some(x=>x.case.case_id===row.intent.caseId)||(!rows.some(x=>x.sourceWalletScope===row.intent.sourceWalletScope)&&row.intent.backend!==rows[0].backend),'public-stock-custody-reconciliation-required');}
+ for(const row of snapshot.reservations){need(row.intent.caseId===c.case_id||completedCases.includes(row.intent.caseId)||prior.some(x=>x.case.case_id===row.intent.caseId)||(!rows.some(x=>x.sourceWalletScope===row.intent.sourceWalletScope)&&row.intent.backend!==rows[0].backend),'public-stock-custody-reconciliation-required');}
  if(retainedSnapshot!==null)need(same(snapshot,retainedSnapshot),'public-stock-resume-snapshot-changed');
  if(cell.operation==='accept'||retainedSnapshot!==null){need(own.length===2&&rows.every(x=>own.some(y=>same(x,y.intent)&&y.reportedTransactionId===null)),'public-stock-original-exposure-required');}
  else{need(own.length===0,'public-stock-case-already-reserved');for(const asset of ['LTC','WOW'])need(atoms(snapshot.cumulativeReserved[asset])+atoms(rows.find(x=>x.asset===asset).amount)<=atoms(selected.campaign.caps[asset]),'public-stock-campaign-cap');for(const row of rows)need(budget.reserve(row).status==='reserved','public-stock-fresh-reservation-required');}

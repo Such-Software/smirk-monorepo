@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 function syntheticCase() {
@@ -384,4 +384,47 @@ test('expired inventory source refuses before parsing or reading a runtime envel
  await module.link(async name=>{const values=name==='node:fs'?{default:new Proxy({}, {get(){fileTouched=true;throw Error('file access before source admission');}})}:await import(name.startsWith('.')?new URL(name,sourcePath).href:name);
   return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});
  await module.evaluate();await assert.rejects(module.namespace.main([]),error=>module.namespace.stockOperatorCause(error)==='inventory-source-window-expired');assert.equal(fileTouched,false);
+});
+
+for(const fault of ['none','missing-digest','changed-summary'])test('actual parent requires authenticated completed-history custody before GO '+fault,async()=>{
+ const value=syntheticCase(),helpers=await import('./basicswap-public-stock-budget.mjs'),canonical=helpers.publicStockCanonical,h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
+ const c={case_id:caseId,review_id:h(7),source_commit:'277b46b0278f1cc76199f7e847988647a1b36e38',peer:'peer-b',engine_pid:222,directory:path.join(value.directory,'completed-custody'),network:'mainnet',protocol:7,direction:'WowForLtc',stock_side:'Maker',stock_role:'Follower',native_role:'Leader',local_messaging_address:'public-local',peer_messaging_address:'public-peer',ltc_atoms:'101000',wow_atoms:'50000000000',ltc_fee_rate:'2',wow_fee_rate:'3',offer_ttl_secs:600,lock_secs:7200,valid_until:2000,ltc_address_sha256:h(3),wow_address_sha256:h(4)};
+ const controller={schema:4,sources:{stock_plan_sha256:h(4)},case:c,action:{operation:'publish'}},prior={schema:4,sources:controller.sources,case:{...c,case_id:h(5),review_id:h(6),direction:'LtcForWow',stock_role:'Leader',native_role:'Follower'},action:{operation:'accept',offer_id:id(8),bid_id:id(9)}};
+ const ref=name=>({path:'/public/'+name,sha256:h(7)}),old={...Object.fromEntries(['case_id','review_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,prior.case[key]])),offer_id:id(8),bid_id:id(9),transactions:{ltc_lock:h(1),ltc_redeem:h(2),wow_lock:h(3),wow_claim:h(4),ltc_refund:null,ltc_refund_spend:null},evidence:Object.fromEntries(['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot'].map(key=>[key,ref(key)]))};
+ const baseline={schema:1,kind:'ordinary-stock-completed-history',reviewed_at:900,valid_until:2000,campaign_id:value.campaign.campaignId,stock:{plan_sha256:h(4),peer:'peer-b',profile_node:{device:'1',inode:'2'},ltc_address_sha256:h(3),wow_address_sha256:h(4),initial_inventory:ref('initial')},prior:[old],rows:{sentoffers:[{offer_id:id(8)}],bids:[{was_sent:0,was_received:1}]},quiet_inventory:ref('quiet'),successor:{...Object.fromEntries(['case_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'].map(key=>[key,c[key]])),messaging_rows:[]}};
+ const approval={schema:1,kind:'independent-ordinary-stock-completed-history-review',baseline_sha256:digest(canonical(baseline)),decision:'accept-exact-baseline-for-successor',evidence_sha256:digest(canonical([baseline.stock.initial_inventory,baseline.quiet_inventory,...Object.keys(old.evidence).sort().map(key=>old.evidence[key])])),limitations:'Fictional public framing model, no real completed history.'};
+ const before=value.owner.snapshot(),completed=helpers.verifyPublicStockCompletedBudget({campaign:value.campaign,stockPlanSha256:h(4)},controller,baseline,approval,[{plan:{schema:3,kind:'ordinary-stock-operation'},controller:prior,snapshot:before}],1000);
+ try{
+  const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+   if(message.phase==='bound-go'){
+    const intentDigest32=durableIntent();binding.completed=completed;
+    const runtime={schema:1,kind:'ordinary-stock-runtime-owner',case_id:caseId,case_sha256:digest(canonical({case:c,sources:controller.sources})),engine:{pid:222,ppid:220},supervisor:{pid:220},groups:[222],profile_node:{device:'1',inode:'2'},stock_plan_sha256:h(4)},runtimeRaw=Buffer.from(canonical(runtime));
+    fs.writeFileSync(path.join(c.directory,'runtime-owner.json'),runtimeRaw,{mode:0o600});
+    const proof={schema:1,kind:'ordinary-stock-completed-history-custody',case_id:caseId,operation:'publish',baseline_sha256:digest(canonical(baseline)),independent_review_sha256:digest(canonical(approval)),runtime_sha256:digest(runtimeRaw),snapshot_sha256:h(7),prior_case_ids:[h(5)],prior_offer_ids:[id(8)],stage:'publish',expected_summary:{num_sent_offers:1,num_sent_bids:0,num_recv_bids:1,num_network_offers:0,num_sent_active_offers:0,num_sent_active_bids:0,num_recv_active_bids:0,num_available_bids:0,num_swapping:0,num_watched_outputs:0},financial_authority:false,reservations_released:false};
+    if(fault==='changed-summary')proof.expected_summary.num_sent_bids++;
+    const bytes=Buffer.from(canonical(proof));fs.writeFileSync(path.join(c.directory,'publish.history.json'),bytes,{mode:0o600});
+    frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32,...(fault==='missing-digest'?{}:{custodyDigest32:digest(bytes)})});
+   }else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation:'publish',offerId28:'1'.repeat(56),bidId28:null});setImmediate(()=>child.stop());}
+  },controller);
+  if(fault==='none'){await model.task;assert.deepEqual(model.sent.map(row=>row.phase),['bound-go','go']);}
+  else{await assert.rejects(model.task);assert.deepEqual(model.sent.map(row=>row.phase),['bound-go']);}
+  assert.deepEqual(value.owner.snapshot(),before);
+ }finally{value.close();}
+});
+
+
+test('completed parent reads and retains original native facts before any budget writer opens', () => {
+ const directory=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'stock-prior-native-facts-'));fs.chmodSync(directory,0o700);
+ try{
+  const canonical=value=>value&&typeof value==='object'&&!Array.isArray(value)?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
+  const put=(name,value)=>{const file=path.join(directory,name),raw=Buffer.from(canonical(value));fs.writeFileSync(file,raw,{mode:0o600});return {path:file,sha256:digest(raw)};};
+  const controller=put('controller.json',{schema:4}),facts=put('facts.json',{kind:'fictional-original-native-facts'}),snapshot=put('snapshot.json',{snapshot:'fictional-retained-book'});
+  let plan=put('plan.json',{controller,nativeFacts:facts});
+  const old={evidence:{case_review:plan,campaign_snapshot:snapshot,stock_completion:facts,ltc_settlement:facts,wow_settlement:facts}},refs=[];
+  readCompletedPublicStockPrior(old,refs);
+  assert.ok(refs.some(row=>row.value.path===facts.path&&row.value.sha256===facts.sha256&&row.privateFile===true));
+  fs.writeFileSync(facts.path,'{}');assert.throws(()=>readCompletedPublicStockPrior(old,[]));
+  fs.unlinkSync(facts.path);assert.throws(()=>readCompletedPublicStockPrior(old,[]));
+  old.evidence.case_review=put('plan.json',{controller,nativeFacts:null});assert.throws(()=>readCompletedPublicStockPrior(old,[]));
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
