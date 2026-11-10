@@ -27,7 +27,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-PIN = '277b46b0278f1cc76199f7e847988647a1b36e38'
+PIN = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 ASSETS = {'particl', 'litecoin', 'wownero'}
 class Refusal(Exception): pass
 

@@ -67,6 +67,17 @@ class PeerPolicy(unittest.TestCase):
         self.binary.chmod(0o720)
         with self.assertRaises(helper.Refusal): self.checked()
 
+    def test_old_reference_refuses_before_runtime_or_profile_effects(self):
+        old_source = '277b46b0278f1cc76199f7e847988647a1b36e38'
+        self.assertNotEqual(old_source, helper.PIN)
+        with patch.object(helper.sys, 'platform', 'darwin'), patch.object(helper.sys, 'version_info', (3, 12, 15)), patch.object(helper.sys, 'executable', str(self.binary)), patch.object(helper, 'check_power_tools'), patch.object(helper.subprocess, 'check_output', return_value=old_source + '\n'), patch.object(helper, 'actual_python_image') as image, patch.object(helper, 'stock_imports') as imports, patch.object(helper.subprocess, 'Popen') as child, patch.object(helper, 'fresh_json') as write:
+            with self.assertRaises(helper.Refusal): helper.check(self.plan)
+        image.assert_not_called()
+        imports.assert_not_called()
+        child.assert_not_called()
+        write.assert_not_called()
+        self.assertFalse(Path(self.plan['directory']).exists())
+
     def test_actual_image_hash_is_independent_of_invocation(self):
         bad = self.plan | {'python_runtime_image_sha256': '0' * 64}
         with self.assertRaises(helper.Refusal): self.checked(bad)
