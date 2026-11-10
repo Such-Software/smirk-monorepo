@@ -43,9 +43,19 @@ export async function fundingArtifactInventory(directory){
 export async function acquireFundingInspectionOwner(directory){
  await retainedFundingProfileIdentity(directory);const path=join(directory,'recovery-owner.lock');
  const file=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|constants.O_NOFOLLOW,0o600);const original=await file.stat({bigint:true});let released=false;
- const raw=Buffer.from(canonical({schema:1,kind:'locked-stock-funding-inspection-owner',pid:process.pid,startedAt:Date.now(),unknownRetirementRequiresReview:true})+'\n');
+ const startedAt=Date.now(),raw=Buffer.from(canonical({schema:1,kind:'locked-stock-funding-inspection-owner',pid:process.pid,startedAt,unknownRetirementRequiresReview:true})+'\n');
  try{await file.writeFile(raw);await file.sync();}catch(error){await file.close();throw error;}
- return async known=>{if(released)return;released=true;try{need(known,'funding_inspection_owner_retained_for_review');const current=await lstat(path,{bigint:true}),held=await file.stat({bigint:true});need(['dev','ino','uid','mode','nlink'].every(key=>original[key]===current[key]&&original[key]===held[key])&&hash(await readFundingPublicInput(path,4096))===hash(raw),'funding_inspection_owner_changed');await unlink(path);}finally{await file.close();}};
+ const release=async known=>{if(released)return;released=true;try{need(known,'funding_inspection_owner_retained_for_review');const current=await lstat(path,{bigint:true}),held=await file.stat({bigint:true});need(['dev','ino','uid','mode','nlink'].every(key=>original[key]===current[key]&&original[key]===held[key])&&hash(await readFundingPublicInput(path,4096))===hash(raw),'funding_inspection_owner_changed');await unlink(path);}finally{await file.close();}};
+ Object.defineProperty(release,'markerMetadata',{value:async()=>{
+  need(!released,'funding_inspection_owner_released');const held=await file.stat({bigint:true}),named=await lstat(path,{bigint:true});
+  need(original.nlink===1n&&['dev','ino','uid','mode','nlink'].every(key=>original[key]===held[key]&&original[key]===named[key])
+   &&held.size===BigInt(raw.length)&&hash(await readFundingPublicInput(path,4096))===hash(raw),'funding_inspection_owner_changed');
+  const after=await file.stat({bigint:true}),current=await lstat(path,{bigint:true});
+  need(!released,'funding_inspection_owner_released');
+  need(['dev','ino','uid','mode','nlink','size','mtimeNs','ctimeNs'].every(key=>held[key]===after[key]&&held[key]===current[key]),'funding_inspection_owner_changed');
+  return Object.freeze({device:String(held.dev),inode:String(held.ino),uid:Number(held.uid),mode:Number(held.mode),nlink:String(held.nlink),bytes:raw.length,rawSha256:hash(raw),pid:process.pid,startedAt});
+ }});
+ return release;
 }
 /** Complete compatibility is checked before the diagnostic takes any owner or writes intent. */
 export function validateFundingInspectionAddon(original,manifest){
