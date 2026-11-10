@@ -1,13 +1,14 @@
+import {ordinarySourceFixture} from '../../../__tests__/ordinary-source-fixture';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {parseOrdinaryReverseSupport,currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport,assertOrdinaryReverseMakerTerms,assertOrdinaryReverseRequesterTerms,type OrdinaryReverseAdmission} from '../../../internal/native-ordinary-reverse-admission';
+import {parseOrdinaryReverseSupport,assertOrdinaryReverseMakerTerms,assertOrdinaryReverseRequesterTerms,type OrdinaryReverseAdmission} from '../../../internal/native-ordinary-reverse-admission';
 const source={nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64),algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'};
 const limits={ltcPrincipalAtoms:'10000000',wowPrincipalAtoms:'50000000000',ltcFundingFeeAtoms:'2000',wowDepositFeeAtoms:'300000000',wowSweepFeeAtoms:'500000000'};
 const policy=(purpose:string)=>({schema:1,purpose,reviewSha256:'5'.repeat(64),surface:'browser',extensionId:'a'.repeat(32),source,...(purpose.startsWith('ordinary-')?{limits}:{})});
-test('each reverse participant and history purpose remains closed on both platforms',()=>{
+test('closed reverse source fixture refuses each participant and history purpose',async()=>ordinarySourceFixture('reverse',{},async({currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport})=>{
  for(const surface of ['browser','desktop'] as const)for(const current of [currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport])assert.equal(current(surface),null);
  for(const current of [currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport])assert.throws(()=>current('other' as never));
-});
+}));
 test('reverse source parser keeps initial and historical participant domains separate',()=>{
  for(const purpose of ['ordinary-reverse-maker','historical-reverse-maker','ordinary-reverse-requester','historical-reverse-requester'] as const){
   const parsed=parseOrdinaryReverseSupport(policy(purpose),purpose);assert.equal(parsed.purpose,purpose);assert.ok(Object.isFrozen(parsed)&&Object.isFrozen(parsed.source));

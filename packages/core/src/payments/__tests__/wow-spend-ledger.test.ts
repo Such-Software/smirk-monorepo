@@ -1,23 +1,33 @@
+import {closeWowProducerData,wowProducerProjection} from './closed-wow-installation-fixture.mjs';
+import {closedLedgerInstall} from '../../__tests__/ordinary-source-fixture';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { initialize } from '@smirk/wasm';
-import { ensureSessionSecrets } from '../../../../extension/src/popup/session-signing';
-import { WalletKeystore, restoreUnlockedFromCache, serializeForSessionCache, reviveForSessionCache } from '../../keystore';
-import { generateMnemonicPhrase } from '../../hd';
-import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage } from '../../state/platform';
-import { api } from '../../api';
-import { writeBackendConfig } from '../../api/backend-config';
-import { chainProviders } from '../../chain/registry';
-import { createWalletLwsMethods } from '../../api/wallet-lws';
-import { canonicalJson } from '../../state/session-state';
+// Load the actual application graph only after the fixed closed-data hook is installed.
+const {initialize} = await import('@smirk/wasm');
+const {ensureSessionSecrets} = await import('../../../../extension/src/popup/session-signing');
+const {WalletKeystore,restoreUnlockedFromCache,serializeForSessionCache,reviveForSessionCache} = await import('../../keystore');
+const {generateMnemonicPhrase} = await import('../../hd');
+import type {PlatformStorage} from '../../state/platform';
+const {ChromeLocalStorage,InMemoryStorage} = await import('../../state/platform');
+const {api} = await import('../../api');
+const {writeBackendConfig} = await import('../../api/backend-config');
+const {chainProviders} = await import('../../chain/registry');
+const {createWalletLwsMethods} = await import('../../api/wallet-lws');
+const {canonicalJson} = await import('../../state/session-state');
 import { hexToBytes } from '@noble/hashes/utils';
-import { SmirkLwsProvider } from '../../chain/smirk-backend';
-import { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, WalletWowSpendGate, assertDistinctWowSweepSource, assertWowSpendAdmission, wowLedgerLatchKey } from '../wow-spend-ledger';
-import { validateWowSpendPlan, wowSpendPlanDigest, WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, wowSpendPreparationDigest, validateWowLedgerSnapshot, wowLedgerDigest, wowLedgerNamespace, WowLedgerRefusal,
-  appendWowBroadcastIntent, settleWowBroadcastIntent, assertWowBroadcastTransition, validateWowNativeSummary, wowWalletPublicIdentity,
-  type WalletWowLedgerSnapshot, type WowSpendPlan, type WowSpendRecord } from '../wow-spend-ledger-record';
+const {SmirkLwsProvider} = await import('../../chain/smirk-backend');
+const {WalletWowSpendGate,assertDistinctWowSweepSource,assertWowSpendAdmission,wowLedgerLatchKey} = await import('../wow-spend-ledger');
+import type {WalletWowLedgerSnapshot,WowSpendPlan,WowSpendRecord} from '../wow-spend-ledger-record';
+const {validateWowSpendPlan,wowSpendPlanDigest,WOW_SPEND_ALGORITHM32,WOW_LEDGER_MAX_OPERATIONS,wowSpendPreparationDigest,validateWowLedgerSnapshot,wowLedgerDigest,wowLedgerNamespace,WowLedgerRefusal,appendWowBroadcastIntent,settleWowBroadcastIntent,assertWowBroadcastTransition,validateWowNativeSummary,wowWalletPublicIdentity} = await import('../wow-spend-ledger-record');
+
+test('fixed producer data closes the actual module and rejects nonliteral or ambiguous input', context=>{
+  const observed=wowProducerProjection();assert.ok(observed);assert.equal(observed.output,false);assert.equal(observed.otherBytesPreserved,true);
+  context.diagnostic(JSON.stringify(observed));
+  for(const literal of ['false','true']){const source='const before=1; const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED='+literal+'; class Genuine {}';const result=closeWowProducerData(source);assert.equal(result.input,literal==='true');assert.equal(result.source,'const before=1; const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=false; class Genuine {}');}
+  for(const source of ['const other=false;','const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=false; const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=true;','const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=Boolean(false);','function hidden(){const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=false;}','let WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=false;'])assert.throws(()=>closeWowProducerData(source));
+});
 
 const h = (label: string): string => wowLedgerDigest(new TextEncoder().encode(label));
 function plan(): WowSpendPlan {
@@ -93,6 +103,7 @@ test('prepared recipe digest, actual fee, phase and exact signed bytes are bound
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
   const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') });
+  assert.ok(WalletKeystore.wowSpendGateFor(wallet) instanceof WalletWowSpendGate);
   return { storage, owner, wallet };
 }
 test('genuine custody authenticates the complete envelope and rejects copied codecs or wallets', async () => {
@@ -124,8 +135,11 @@ test('captured session expiration cannot be extended by modifying the wallet cac
 test('enrollment and missing browser storage stay closed', async () => {
   const { owner, wallet } = await fixture();
   try {
-    assert.equal(WOW_SPEND_LEDGER_INSTALLATION_ENABLED, false);
-    await assert.rejects(owner.installWowSpendLedger(wallet), error => error instanceof WowLedgerRefusal && error.cause === 'installation_closed');
+    const install=await closedLedgerInstall('wow',{WalletKeystore,qualifiedWallet:()=>false,fail:(cause:string)=>{throw new WowLedgerRefusal(cause as never);}});
+    let touched=false;
+    const storage=new Proxy({}, {get(){touched=true;throw Error('Unexpected storage access');}});
+    await assert.rejects(install.call({owner,storage},wallet), error => error instanceof WowLedgerRefusal && error.cause === 'installation_closed');
+    assert.equal(touched,false);
     await assert.rejects(owner.beginWowSpend(wallet));
   } finally { await owner.lock(); }
 });
@@ -511,7 +525,6 @@ test('C1 shipping entry is closed before platform, wallet, codec or native acces
     () => resumeWowOrdinaryLedgerQualification('public-inert-password', {} as never, new AbortController().signal)].entries()) {
     await assert.rejects(invoke(), error => wowOrdinaryLedgerQualificationFailure(error).cause === (index === 0 ? 'qualification_closed' : 'qualification_attempt'));
   }
-  assert.equal(WOW_SPEND_LEDGER_INSTALLATION_ENABLED, false);
   for (const value of [new Error('PRIVATE_CANARY'), undefined, false, { get cause() { throw new Error('PRIVATE_CANARY'); } }])
     assert.deepEqual(wowOrdinaryLedgerQualificationFailure(value), { cause: 'qualification_failed' });
 });

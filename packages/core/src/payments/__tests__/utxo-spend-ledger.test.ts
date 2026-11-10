@@ -1,3 +1,4 @@
+import {closedLedgerInstall} from '../../__tests__/ordinary-source-fixture';
 import { test } from 'node:test';
 import type {Block,Node} from 'typescript';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCac
 import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
 import { UtxoAddressBook, snapshotLtcBookForBackup } from '../../utxo-addressbook';
-import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, assertNativeBackupUnsignedOperation, assertLtcBackupInventoryUnfunded, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
+import { assertNativeBackupUnsignedOperation, assertLtcBackupInventoryUnfunded, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
@@ -66,8 +67,10 @@ test('custody seals bounded ledger data, authenticates headers and survives scop
 test('installation remains closed; genuine never-enrolled lease requires no IDB', async () => {
   const { owner, wallet } = await fixture();
   try {
-    assert.ok(LTC_SPEND_LEDGER_INSTALLATION_ENABLED === false);
-    await assert.rejects(owner.installLtcSpendLedger(wallet), LtcLedgerRefusal);
+    const install=await closedLedgerInstall('ltc',{WalletKeystore,fail:(cause:string)=>{throw new LtcLedgerRefusal(cause as never);}});
+    let downstream=false;
+    await assert.rejects(install.call({owner,storage:{},installOwned(){downstream=true;throw Error('Unexpected installation');}},wallet),error=>error instanceof LtcLedgerRefusal&&error.cause==='installation_closed');
+    assert.equal(downstream,false);
     const lease = await owner.beginLtcSpend(wallet);
     assert.ok(lease.mode === 'legacy');
     assert.ok(assertLtcSpendLease(lease, wallet) === lease);

@@ -1,3 +1,4 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 /** Fixed two-owner, loopback-only native follower C1 qualification. Never a release admission. */
 import assert from 'node:assert/strict';
 import { WOW_INSTALL_POLICY_SOURCE, projectSyntheticWowProducer, projectSyntheticWowInstallation } from './synthetic-wow-installation.mjs';
@@ -110,10 +111,10 @@ export async function exerciseNativeErrorRetirement(perform,page,msg5,state){
 }
 /** Fixed synthetic source projection, never an application admission. */
 export function projectFollowerFixtureAdmission(source,facts){
- const ts=require('typescript'),tree=ts.createSourceFile('follower-admission.ts',source,ts.ScriptTarget.Latest,true),wanted=new Map([['reviewedOrdinaryBrowserFollowerAdmission',false],['reviewedHistoricalBrowserFollowerSupport',true]]),edits=[];
+ const ts=require('typescript'),tree=ts.createSourceFile('follower-admission.ts',source,ts.ScriptTarget.Latest,true),wanted=new Map([['reviewedOrdinaryBrowserFollowerAdmission',false],['reviewedHistoricalBrowserFollowerSupport',true]]),fixed=new Set(wanted.keys()),edits=[];
  const content={nativeInputsDigest32:facts.nativeInputsDigest32,productWasmDigest32:facts.productWasmDigest32,productGlueDigest32:facts.productGlueDigest32,walletWasmDigest32:facts.walletWasmDigest32,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'};
  for(const digest of Object.values(content).slice(0,4))assert.match(digest,/^[0-9a-f]{64}$/);
- const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&wanted.has(node.name.text)){assert.equal(node.initializer?.kind,ts.SyntaxKind.NullKeyword);const historical=wanted.get(node.name.text);
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&fixed.has(node.name.text)){assert.ok(wanted.has(node.name.text),'Fixed follower selector is duplicated');assertSyntheticLiteralInitializer(ts,tree,node.initializer,true);const historical=wanted.get(node.name.text);
   const row={schema:1,purpose:historical?'historical-forward-follower':'ordinary-forward-follower',reviewSha256:'ab'.repeat(32),surface:'browser',extensionId:'a'.repeat(32),source:content,...(!historical?{limits:{ltcPrincipalAtoms:'101000',wowPrincipalAtoms:'50000000000',wowDepositFeeAtoms:'1000000000'}}:{})};
   edits.push({start:node.initializer.getStart(tree),end:node.initializer.end,text:'Object.freeze('+JSON.stringify(row)+')'});wanted.delete(node.name.text);}ts.forEachChild(node,visit)};visit(tree);assert.equal(wanted.size,0);
  let projected=source;for(const edit of edits.sort((a,b)=>b.start-a.start))projected=projected.slice(0,edit.start)+edit.text+projected.slice(edit.end);
@@ -128,14 +129,14 @@ export function projectFollowerFixtureRuntime(source,path,origin){
  const start=node.body.getStart(tree),end=node.body.end,projected=source.slice(0,start)+body+source.slice(end);
  return {source:projected,provenance:{name:'synthetic-follower-loopback-runtime',path,sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true}};
 }
-/** Only the three reviewed closed initializers may differ in a synthetic bundle. */
+/** Only the three named literal installer values may differ in a synthetic bundle. */
 export function activateFixtureSource(source,path,name){
  if(path===WOW_INSTALL_POLICY_SOURCE){assert.equal(name,'WOW_SPEND_LEDGER_INSTALLATION_ENABLED');return projectSyntheticWowInstallation(source,path);}
  const ts=require('typescript'),allowed=new Map([['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED']]);
  assert.equal(allowed.get(path),name);const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,path.endsWith('tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS),found=[];
  const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text===name&&node.initializer)found.push(node.initializer);ts.forEachChild(node,visit)};visit(tree);
- assert.equal(found.length,1);const node=found[0];assert.equal(node.kind,ts.SyntaxKind.FalseKeyword);const start=node.getStart(tree),end=node.end,projected=source.slice(0,start)+'true'+source.slice(end);
- assert.equal(projected.slice(0,start)+'false'+projected.slice(start+4),source);
+ assert.equal(found.length,1);const node=found[0];assertSyntheticLiteralInitializer(ts,tree,node);const start=node.getStart(tree),end=node.end,projected=source.slice(0,start)+'true'+source.slice(end);
+ assert.equal(projected.slice(0,start)+source.slice(start,end)+projected.slice(start+4),source);
  return {source:projected,provenance:{path,name,start,end,sourceSha256:hash(source),projectedSha256:hash(projected),syntheticOnly:true}};
 }
 /** Exact admitted product association, fixture-only; shipping source remains null. */
@@ -160,7 +161,10 @@ export function observePortableCaptureSource(source){
 /** A fresh branded maker uses the closed installer branch to consume its creation reference. */
 export function projectFixtureRoleSource(role,source,path,name){
  assert.ok(['leader','follower'].includes(role));const inspected=activateFixtureSource(source,path,name);
- if(role==='leader'&&name==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')return {source,provenance:{...inspected.provenance,projectedSha256:inspected.provenance.sourceSha256,projection:'retained-closed-for-branded-installation'}};
+ if(role==='leader'&&name==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED'){
+  const {start,end}=inspected.provenance,closed=source.slice(0,start)+'false'+source.slice(end);
+  return {source:closed,provenance:{...inspected.provenance,projectedSha256:hash(closed),projection:'forced-closed-for-branded-installation'}};
+ }
  return inspected;
 }
 /** Only the fixed fresh-wallet qualification builder may replace this closed source initializer. */

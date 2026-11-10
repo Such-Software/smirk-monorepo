@@ -1,3 +1,4 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 /** Two genuine reverse product owners and a cold V5 read, on disposable loopback profiles. */
 import assert from 'node:assert/strict';
 import { WOW_INSTALL_POLICY_SOURCE, projectSyntheticWowProducer } from './synthetic-wow-installation.mjs';
@@ -49,14 +50,14 @@ export function publicDiscoveryRecipient(source){
  assert.equal(matches.length,1,'One exported public discovery point is required');assert.ok(matches[0]&&ts.isStringLiteral(matches[0]),'Public discovery point must be literal');
  const value=matches[0].text;assert.match(value,/^(02|03)[0-9a-f]{64}$/,'Public discovery point differs');return value;
 }
-/** Four source-owned browser rows only. Shipping rows and desktop support remain closed. */
+/** Four fixed synthetic browser rows only. Input source and desktop rows remain untouched. */
 export function projectReversePolicies(source,profile=ordinarySessionProfile()){
  assertFixedOrdinarySessionProfile(profile);const review=fixtureReview(profile);
  const path='packages/core/src/internal/native-ordinary-reverse-admission.ts',ast=tree(path,source),edits=[];
  const names=new Map([['reviewedOrdinaryBrowserReverseMakerAdmission','ordinary-reverse-maker'],['reviewedHistoricalBrowserReverseMakerSupport','historical-reverse-maker'],['reviewedOrdinaryBrowserReverseRequesterAdmission','ordinary-reverse-requester'],['reviewedHistoricalBrowserReverseRequesterSupport','historical-reverse-requester']]);
  const content={nativeInputsDigest32:profile.inputs,productWasmDigest32:profile.pins.productWasm,productGlueDigest32:profile.pins.productJavaScript,walletWasmDigest32:profile.pins.walletWasm,algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'};
  const seen=new Set();const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&names.has(node.name.text)){
-  assert.equal(node.initializer?.kind,ts.SyntaxKind.NullKeyword,'Shipping reverse row must remain closed');assert.ok(!seen.has(node.name.text));seen.add(node.name.text);
+  assertSyntheticLiteralInitializer(ts,ast,node.initializer,true);assert.ok(!seen.has(node.name.text));seen.add(node.name.text);
   const purpose=names.get(node.name.text),row={schema:1,purpose,reviewSha256:review,surface:'browser',extensionId:'a'.repeat(32),source:content,...(purpose.startsWith('ordinary-')?{limits:FIXTURE_SPEC.limits}:{})};
   edits.push({start:node.initializer.getStart(ast),end:node.initializer.end,value:'Object.freeze('+JSON.stringify(row)+')'});
  }ts.forEachChild(node,visit)};visit(ast);for(const name of names.keys())assert.ok(seen.has(name),'Fixed browser row absent');

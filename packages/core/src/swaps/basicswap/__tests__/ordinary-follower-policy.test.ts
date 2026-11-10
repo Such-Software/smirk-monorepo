@@ -1,13 +1,14 @@
+import {ordinarySourceFixture} from '../../../__tests__/ordinary-source-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseOrdinaryFollowerSupport,currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission} from '../../../internal/native-ordinary-follower-admission';
+import {parseOrdinaryFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission} from '../../../internal/native-ordinary-follower-admission';
 const source={nativeInputsDigest32:'23'.repeat(32),productWasmDigest32:'34'.repeat(32),productGlueDigest32:'45'.repeat(32),walletWasmDigest32:'56'.repeat(32),algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'};
 const limits={ltcPrincipalAtoms:'1000000',wowPrincipalAtoms:'100000000000',wowDepositFeeAtoms:'50000'};
 const admission=()=>({schema:1,purpose:'ordinary-forward-follower',reviewSha256:'67'.repeat(32),surface:'browser',extensionId:'a'.repeat(32),source,limits});
-test('initial and historical source selectors remain closed on both platforms',()=>{
+test('closed follower source fixture refuses on both platforms',async()=>ordinarySourceFixture('follower',{},async({currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport})=>{
  for(const surface of ['browser','desktop'] as const){assert.equal(currentOrdinaryFollowerAdmission(surface),null);assert.equal(currentHistoricalFollowerSupport(surface),null);}
  assert.throws(()=>currentOrdinaryFollowerAdmission('foreign' as never));assert.throws(()=>currentHistoricalFollowerSupport('foreign' as never));
-});
+}));
 test('policy is value-only, immutable and enforces forward principal and fee limits',()=>{
  const parsed=parseOrdinaryFollowerSupport(admission(),false) as OrdinaryFollowerAdmission;
  assert.ok(Object.isFrozen(parsed)&&Object.isFrozen(parsed.source)&&Object.isFrozen(parsed.limits));
