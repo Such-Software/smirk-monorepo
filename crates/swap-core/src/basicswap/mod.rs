@@ -1,4 +1,4 @@
-//! Offline BasicSwap v0.19.0 Nostr/SMSG compatibility.
+//! Offline BasicSwap Nostr/SMSG compatibility and closed native protocol owners.
 //!
 //! See `docs/swap-core.md` for the supported subset and authentication limits.
 
@@ -18,6 +18,9 @@ pub mod dleag252_proof_fixture;
 #[cfg(feature = "basicswap-settlement-state")]
 pub mod effect_journal;
 mod envelope;
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+#[allow(dead_code)] // v8 is closed until its complete owner path is qualified.
+mod key_proof;
 #[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
 pub(super) mod lock_spend_messages;
 mod messages;
@@ -58,6 +61,17 @@ pub use wire::WireMessage;
 
 /// The reference implementation used by the differential fixture runner.
 pub const REFERENCE_COMMIT: &str = "277b46b0278f1cc76199f7e847988647a1b36e38";
+/// Upstream source for adaptor protocol v8. Live interoperability is separately qualified.
+pub const REFERENCE_COMMIT_V8: &str = "d9313b20fc131251b50a4cf1cbcabeefbb006656";
+#[cfg(any(all(test, feature = "basicswap-fenced-outbox"), all(target_arch = "wasm32", any(feature = "browser-protocol-owner", feature = "browser-owned-follower", feature = "browser-owned-reverse"))))]
+const CURRENT_ADAPTOR_PROTOCOL: u64 = 8;
+#[cfg(any(all(test, feature = "basicswap-fenced-outbox"), all(target_arch = "wasm32", any(feature = "browser-protocol-owner", feature = "browser-owned-follower", feature = "browser-owned-reverse"))))]
+fn require_new_adaptor_protocol(version: u64) -> Result<()> {
+    if version != CURRENT_ADAPTOR_PROTOCOL {
+        return Err(Error("new adaptor swap requires protocol eight"));
+    }
+    Ok(())
+}
 pub const MAX_EVENT_BYTES: usize = 72 * 1024;
 pub const MAX_PAYLOAD_BYTES: usize = 48 * 1024;
 pub const MAX_OFFER_SECONDS: u64 = 48 * 60 * 60;

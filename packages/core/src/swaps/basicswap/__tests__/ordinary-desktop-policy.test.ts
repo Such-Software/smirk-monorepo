@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOrdinaryLeaderSupport} from '../../../internal/native-ordinary-leader-admission';
 const h=(value:string)=>value.repeat(64);
-function policy(){return {schema:1,purpose:'ordinary-native-ltc-leader',reviewSha256:h('1'),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:7,swapType:5,
+function policy(){return {schema:1,purpose:'ordinary-native-ltc-leader',reviewSha256:h('1'),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:8,swapType:5,
   surface:'native-desktop',appIdentifier:'cash.smirk.wallet',appVersion:'0.3.2',windowLabel:'main',bundleTypes:['app'],
   source:{nativeInputsDigest32:h('2'),productWasmDigest32:h('3'),productGlueDigest32:h('4'),walletWasmDigest32:h('5'),algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'},
   limits:{ltcPrincipalAtoms:'101000',wowPrincipalAtoms:'50000000000',ltcFundingFeeAtoms:'1000',wowSweepFeeAtoms:'1000'}};}

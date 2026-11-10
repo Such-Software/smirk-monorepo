@@ -110,7 +110,7 @@ async function retainedSignedFunding(wallet:import('../../core/src/keystore').Un
  const value=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const open=indexedDB.open(LTC_LEDGER_DB,1);open.onerror=()=>no(new Error('ledger_open'));open.onsuccess=()=>{const db=open.result,tx=db.transaction('wallets'),read=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{db.close();yes(read.result);};tx.onabort=()=>{db.close();no(new Error('ledger_read'));};};});
  return codec.open(value).operations.some(op=>op.attempted&&['Unknown','ExactBroadcastIntent','Submitted'].includes(op.state)&&typeof op.wire==='string'&&op.wire.length>0&&typeof op.txid==='string');
 }
-const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
+const proposal=()=>({protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 async function savedFileFlow(settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle,journal:{suspendForeground():Promise<void>;resumeForeground():void},password:string,signal:AbortSignal):Promise<void>{
  let pending=false,reopening=false,blurred=false,pause:Promise<void>|undefined;
  const status=document.createElement('output');status.dataset.testid='settlement-file-state';document.body.append(status);

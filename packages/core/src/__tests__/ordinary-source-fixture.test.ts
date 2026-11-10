@@ -5,7 +5,7 @@ const source={nativeInputsDigest32:'12'.repeat(32),productWasmDigest32:'23'.repe
 const common={schema:1,reviewSha256:'56'.repeat(32),extensionId:'a'.repeat(32)};
 const limits={ltcPrincipalAtoms:'110000',wowPrincipalAtoms:'11000000000',ltcFundingFeeAtoms:'1000',wowDepositFeeAtoms:'2000',wowSweepFeeAtoms:'3000'};
 test('browser source fixtures can open each reviewed role independently while desktop remains closed',async()=>{
- const leader={...common,network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:7,swapType:5,surface:'persistent-browser-mv3',source:{...source,algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'}};
+ const leader={...common,network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:8,swapType:5,surface:'persistent-browser-mv3',source:{...source,algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1'}};
  await ordinarySourceFixture('leader',{
   reviewedOrdinaryLeaderAdmission:{...leader,purpose:'ordinary-native-ltc-leader',limits:{ltcPrincipalAtoms:limits.ltcPrincipalAtoms,wowPrincipalAtoms:limits.wowPrincipalAtoms,ltcFundingFeeAtoms:limits.ltcFundingFeeAtoms,wowSweepFeeAtoms:limits.wowSweepFeeAtoms}},
   reviewedHistoricalLeaderSupport:{...leader,purpose:'historical-native-ltc-leader'},

@@ -300,7 +300,7 @@ fn check_lock_spend(v: &mut state_refund_bundle::V4Engine, frame: &[u8], now: u6
             return Err(Failure::Identity);
         };
         verify_claim(&v.state,&v.original.admission,&p.lock_tx,&p.refund_spend_tx,&received.payload.claim)?;
-        plain_refund::verify_compact(&b.kal, &received.payload.compact)?;
+        plain_refund::verify_leader_proof(v.original.admission.terms.protocol_version, &b.kal, &b.bid, &received.payload.compact)?;
         Ok(CheckedLockSpend { metadata: *m,
             #[cfg(feature = "basicswap-owned-follower")] claim: received.payload.claim,
             #[cfg(feature = "basicswap-owned-follower")] compact: received.payload.compact,
@@ -501,7 +501,7 @@ impl StoredLockSpend {
             || self.frame.is_empty() || self.frame.len() > super::super::MAX_EVENT_BYTES
             || self.lock.is_empty() || self.lock.len() > 32768
             || self.refund_spend.is_empty() || self.refund_spend.len() > 32768
-            || self.claim.is_empty() || self.claim.len() > 32768 || self.compact.len() != 64
+            || self.claim.is_empty() || self.claim.len() > 32768
             || self.sent < parent.sent || self.sent >= self.valid_until
             || self.valid_until != self.expires.min(state.bound.continuation_until()).min(parent.valid_until).min(original.session.deadline)
             || !incoming_lock_spend_lifetime(self.sent,self.expires)
@@ -510,7 +510,7 @@ impl StoredLockSpend {
         }
         self.validate_event(state,&original.session)?;
         verify_claim(state, original, &self.lock, &self.refund_spend, &self.claim)?;
-        plain_refund::verify_compact(&state.bound.kal, &self.compact)
+        plain_refund::verify_leader_proof(original.terms.protocol_version, &state.bound.kal, &state.bound.bid, &self.compact)
     }
     pub(super) fn validate_transcript(&self,original:&admission::AdmittedPreBid,messaging:&dyn materializer::ProtocolMessaging)->Result<()>{
         // A fixed historical validation instant, not observed receipt time or current authority.

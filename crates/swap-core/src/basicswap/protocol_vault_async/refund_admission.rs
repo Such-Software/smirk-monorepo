@@ -150,7 +150,7 @@ impl CommittedFollowerParent {
             },
             _=>{
                 if e.kind!=materializer::EnvelopeKind::Bid {return Err(Failure::Identity);}
-                projection.update([1]);projection.update(7u64.to_be_bytes());projection.update(original.session.offer_id);
+                projection.update([1]);projection.update(original.terms.protocol_version.to_be_bytes());projection.update(original.session.offer_id);
                 projection.update((e.valid_until-e.sent).to_be_bytes());
                 projection.update(original.terms.amount_from.to_be_bytes());projection.update(original.terms.amount_to.to_be_bytes());
                 projection.update(&s.public);projection.update(original.destination);

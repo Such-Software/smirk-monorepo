@@ -51,7 +51,7 @@ fn offer_projection_for(received: &ReceivedMessage, now: u64, digest: [u8; 32],r
         #[cfg(feature="basicswap-owned-reverse")] DiscoveryRole::ReverseLeader=>(9,3,to,from)};
     if t.coin_from != coin_from
         || t.coin_to != coin_to
-        || t.protocol_version != 7
+        || !matches!(t.protocol_version, 7 | 8)
         || t.swap_type != 5
         || t.lock_type != 2
         || t.message_nets != "nostr"

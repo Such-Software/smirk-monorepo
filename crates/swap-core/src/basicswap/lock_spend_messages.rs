@@ -2,6 +2,9 @@
 use k256::elliptic_curve::scalar::IsHigh;
 use super::{Error, Result};
 use zeroize::Zeroizing;
+const MAX_CLAIM_BYTES: usize = 32_768;
+// kind + bid field + maximum claim field + 97-byte v8 proof field.
+const MAX_FRAME_BYTES: usize = 1 + (1 + 1 + 28) + (1 + 3 + MAX_CLAIM_BYTES) + (1 + 1 + 97);
 pub(super) struct LockSpendMessage {
     pub(super) bid: [u8; 28],
     pub(super) claim: Vec<u8>,
@@ -34,8 +37,8 @@ impl LockSpendMessage {
     pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         if self.bid == [0; 28]
             || self.claim.is_empty()
-            || self.claim.len() > 32768
-            || self.compact.len() != 64
+            || self.claim.len() > MAX_CLAIM_BYTES
+            || !matches!(self.compact.len(), 64 | 97)
         {
             return Err(Error("MSG4 field bound"));
         }
@@ -46,12 +49,19 @@ impl LockSpendMessage {
         {
             return Err(Error("MSG4 claim noncanonical or witnessed"));
         }
-        let sig = k256::ecdsa::Signature::from_slice(&self.compact)
+        let signature = if self.compact.len() == 97 {
+            k256::ecdsa::VerifyingKey::from_sec1_bytes(&self.compact[..33])
+                .map_err(|_| Error("MSG4 proof key invalid"))?;
+            &self.compact[33..]
+        } else {
+            self.compact.as_slice()
+        };
+        let sig = k256::ecdsa::Signature::from_slice(signature)
             .map_err(|_| Error("MSG4 compact invalid"))?;
         if sig.s().is_high().into() {
             return Err(Error("MSG4 compact high S"));
         }
-        let mut out = Zeroizing::new(Vec::with_capacity(self.claim.len() + 101));
+        let mut out = Zeroizing::new(Vec::with_capacity(self.claim.len() + 134));
         out.push(9);
         for (tag, v) in [
             (10, self.bid.as_slice()),
@@ -65,7 +75,7 @@ impl LockSpendMessage {
         Ok(out)
     }
     pub(super) fn decode(b: &[u8]) -> Result<Self> {
-        if b.len() > 32896 || b.first() != Some(&9) {
+        if b.len() > MAX_FRAME_BYTES || b.first() != Some(&9) {
             return Err(Error("MSG4 bound or kind"));
         }
         let mut at = 1;
@@ -92,5 +102,39 @@ impl LockSpendMessage {
             return Err(Error("MSG4 noncanonical encoding"));
         }
         Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::{absolute::LockTime, transaction::Version, Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
+
+    fn claim(script_len: usize) -> Vec<u8> {
+        bitcoin::consensus::serialize(&Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn { previous_output: OutPoint::null(), script_sig: ScriptBuf::new(), sequence: Sequence::MAX, witness: Witness::default() }],
+            output: vec![TxOut { value: Amount::from_sat(1), script_pubkey: ScriptBuf::from_bytes(vec![0; script_len]) }],
+        })
+    }
+
+    #[test]
+    fn v8_and_legacy_frames_round_trip_through_exact_bounded_codec() {
+        let proof = hex::decode("02b2c30c0e6fcacf8f765a70b277f4bf7666c4ae8f227484f8f07114e8c8655857ea37fb2fc3091a4200907e47f9934dfd5f73fe462380848b023ebc4e04797b06734948729ea64f8a8b8bbb45de50988c598f1f963e9b10b04e18070efb5b3664").unwrap();
+        for bytes in [&proof[..], &proof[33..]] {
+            let message = LockSpendMessage { bid: [1; 28], claim: claim(1), compact: Zeroizing::new(bytes.to_vec()) };
+            let encoded = message.encode().unwrap();
+            assert_eq!(LockSpendMessage::decode(&encoded).unwrap().compact.as_slice(), bytes);
+        }
+        let max_claim = claim(MAX_CLAIM_BYTES - 62);
+        assert_eq!(max_claim.len(), MAX_CLAIM_BYTES);
+        let message = LockSpendMessage { bid: [1; 28], claim: max_claim, compact: Zeroizing::new(proof) };
+        let encoded = message.encode().unwrap();
+        assert_eq!(encoded.len(), MAX_FRAME_BYTES);
+        assert!(LockSpendMessage::decode(&encoded).is_ok());
+        let mut too_long = encoded.to_vec();
+        too_long.push(0);
+        assert!(LockSpendMessage::decode(&too_long).is_err());
     }
 }

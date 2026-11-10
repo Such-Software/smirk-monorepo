@@ -67,7 +67,7 @@ export function currentHistoricalReverseMakerSupport(surface:OrdinaryReverseSurf
 export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission,'ordinary-reverse-requester') as Readonly<OrdinaryReverseAdmission>|null;}
 export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport,'historical-reverse-requester');}
 function terms(policy:OrdinaryReverseAdmission,value:Readonly<Record<string,unknown>>):void{
- if(value.protocol_version!=='7'||value.coin_from!=='9'||value.coin_to!=='3'||value.swap_type!=='5')return fail('terms');
+ if(value.protocol_version!=='8'||value.coin_from!=='9'||value.coin_to!=='3'||value.swap_type!=='5')return fail('terms');
  if(BigInt(atoms(value.amount_to))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(value.amount_from))>BigInt(policy.limits.wowPrincipalAtoms))return fail('limits');
  atoms(value.fee_from);atoms(value.fee_to);
 }

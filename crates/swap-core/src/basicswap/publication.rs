@@ -47,7 +47,7 @@ pub fn prepare_offer(
 ) -> Result<MessageDraft> {
     let offer = publication.terms;
     if offer.swap_type != 5
-        || !(6..=7).contains(&offer.protocol_version)
+        || !(6..=8).contains(&offer.protocol_version)
         || matches!(offer.coin_from, 6 | 9) == matches!(offer.coin_to, 6 | 9)
         || offer.min_bid_amount != offer.amount_from
         || offer.message_nets != "nostr"

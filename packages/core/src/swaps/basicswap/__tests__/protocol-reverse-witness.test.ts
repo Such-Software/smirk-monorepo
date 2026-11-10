@@ -7,7 +7,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 import {deriveReverseMakerDescriptor,deriveReverseRequesterDescriptor} from '../protocol-reverse-owner';
 const h=(n:number,size=32)=>n.toString(16).padStart(2,'0').repeat(size),encoder=new TextEncoder();
-const proposal={protocol_version:'7',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'260000000',fee_to:'1000',deadline:'5000'};
+const proposal={protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'260000000',fee_to:'1000',deadline:'5000'};
 const source={sourceCommit40:h(30,20),nativeInputsDigest32:h(31),productWasmDigest32:h(32),productGlueDigest32:h(33),walletWasmDigest32:h(34)};
 async function model(names:string[],bindings:Record<string,unknown>,file='../protocol-reverse-owner.ts'){
  const text=await readFile(new URL(file,import.meta.url),'utf8'),tree=ts.createSourceFile('model.ts',text,ts.ScriptTarget.Latest,true);

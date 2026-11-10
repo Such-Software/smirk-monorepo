@@ -59,7 +59,7 @@ export function nativeSwapRecoveryProposal(draft:NativeSwapDraft,nowMs:number,wa
  return proposalWithWindow(draft,nowMs,walletExpiryMs,14400,11400);
 }
 /** Reverse maker terms are constructed in WOW-first offer order before approval. */
-export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal & Readonly<{protocol_version:'7';coin_from:'9';coin_to:'3';lock_type:'2';swap_type:'5';message_nets:'nostr'}> {
+export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal & Readonly<{protocol_version:'8';coin_from:'9';coin_to:'3';lock_type:'2';swap_type:'5';message_nets:'nostr'}> {
  const checked=nativeSwapDraft(draft);
  if(!Number.isSafeInteger(nowMs)||nowMs<0||walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
  const wow=parseAmount('wow',checked.receiveWow),ltc=parseAmount('ltc',checked.sendLtc),wowFee=parseAmount('wow',checked.feeWow);
@@ -73,7 +73,7 @@ export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,wa
  const now=Math.floor(nowMs/1000),deadline=Math.min(now+14400,Math.floor(walletExpiryMs/1000));
  if(deadline-now<=11400)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
  if(BigInt(deadline-now)<lifetime+120n)throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
- return Object.freeze({protocol_version:'7',coin_from:'9',coin_to:'3',amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
+ return Object.freeze({protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
   time_valid:lifetime.toString(),lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:wowFee.toString(),fee_to:ltcFee.toString(),message_nets:'nostr',deadline:String(deadline)});
 }
 function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined,maximumSeconds:number,completionSeconds:number):OwnedJournalProposal {
@@ -90,7 +90,7 @@ function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:nu
  const now = Math.floor(nowMs / 1000), deadline = Math.min(now + maximumSeconds, walletExpiryMs === undefined ? now + maximumSeconds : Math.floor(walletExpiryMs / 1000));
  if(deadline-now<=completionSeconds)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
  if (BigInt(deadline - now) < lifetime + 120n) throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
- return Object.freeze({ protocol_version: '7', coin_from: '3', coin_to: '9', amount_from: amountFrom.toString(), amount_to: amountTo.toString(),
+ return Object.freeze({ protocol_version: '8', coin_from: '3', coin_to: '9', amount_from: amountFrom.toString(), amount_to: amountTo.toString(),
   min_bid_amount: amountFrom.toString(), time_valid: lifetime.toString(), lock_type: '2', lock_value: '172800', swap_type: '5',
   fee_from: feeFrom.toString(), fee_to: feeTo.toString(), message_nets: 'nostr', deadline: String(deadline) });
 }

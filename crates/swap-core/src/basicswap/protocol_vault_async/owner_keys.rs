@@ -228,7 +228,15 @@ pub(super) struct OwnedStoreBinding {
 impl OwnedStoreBinding {
     #[cfg(all(target_arch = "wasm32", feature = "browser-protocol-owner"))]
     pub(super) fn from_import(claim: super::browser_owner::ImportedOwnerClaim) -> Result<Self> {
-        Self::parse_claim(&claim.into_text())
+        Self::parse_public_claim(&claim.into_text())
+    }
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "browser-protocol-owner")))]
+    pub(super) fn parse_public_claim(json: &str) -> Result<Self> {
+        let binding = Self::parse_claim(json)?;
+        if let Some(approval) = &binding.approval {
+            crate::basicswap::require_new_adaptor_protocol(approval.terms().protocol_version)?;
+        }
+        Ok(binding)
     }
     #[cfg(test)]
     pub(super) fn from_test_claim(json: &str) -> Result<Self> {

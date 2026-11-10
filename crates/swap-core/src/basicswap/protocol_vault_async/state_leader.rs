@@ -574,7 +574,9 @@ impl State {
         compact: &[u8],
         adaptor: &[u8],
     ) -> Result<()> {
-        let values = plain_refund::validate_lock_spend_nonces(
+        let values = plain_refund::validate_lock_spend_nonces_for(
+            self.context.maker.terms().protocol_version,
+            &s.binding.bid,
             &self.signing,
             &self.graph.sighash,
             &self.signature,

@@ -349,6 +349,9 @@ impl SettlementCapsule {
         )?;
         let (original_session, public) = descriptor.settlement_public(self.association.wallet)?;
         let (canonical_lock, terms, canonical_graph) = public.lock_spend_graph(self.leader_key)?;
+        let (compact_profile, compact_message) = leader_lock_spend::proof_binding(
+            public.maker.terms().protocol_version, &self.leader_key, &self.binding.bid,
+        )?;
         if original_session.digest() != self.session
             || serialize(canonical_lock.transaction()) != self.lock
             || serialize(&canonical_graph.claim) != self.claim
@@ -365,8 +368,8 @@ impl SettlementCapsule {
             || self.binding.graph != self.graph
             || self.binding.claim != self.claim
             || self.binding.prior_prepared != self.association.ready_prepared
-            || self.binding.compact_profile != hash(leader_lock_spend::COMPACT_PROFILE)
-            || self.binding.compact_message != hash(leader_lock_spend::COMPACT_MESSAGE)
+            || self.binding.compact_profile != compact_profile
+            || self.binding.compact_message != compact_message
         {
             return Err(Failure::Identity);
         }
@@ -448,7 +451,7 @@ impl SettlementCapsule {
             &message,
         )
         .map_err(Failure::Protocol)?;
-        plain_refund::verify_compact(&self.leader_key, &self.compact)?;
+        plain_refund::verify_leader_proof(public.maker.terms().protocol_version, &self.leader_key, &self.binding.bid, &self.compact)?;
         let mut refund: Transaction = deserialize(&self.refund).map_err(|_| Failure::Identity)?;
         let mut spend: Transaction =
             deserialize(&self.refund_spend).map_err(|_| Failure::Identity)?;

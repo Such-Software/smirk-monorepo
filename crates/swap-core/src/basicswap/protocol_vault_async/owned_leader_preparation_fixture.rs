@@ -177,7 +177,7 @@ fn bid_frames_changed(offer: &[u8], ack: &[u8], now: u64, source: PeerFrameSourc
     .to_bytes();
     view.reverse();
     let mut bid = Bid {
-        protocol_version: 7,
+        protocol_version: checked.advertisement.terms.protocol_version,
         offer_id: checked.advertisement.id,
         time_valid: 3600,
         amount: checked.advertisement.terms.amount_from,
@@ -1228,7 +1228,7 @@ mod continuation {
             let terms=Terms::new(v.state.bound.kal.as_slice().try_into().map_err(|_|Failure::Identity)?,v.state.own.public.as_slice().try_into().map_err(|_|Failure::Identity)?,v.original.admission.terms.amount_from,
                 delay,delay,FeeRate::sat_per_kvb(v.state.bound.fee_from).map_err(Failure::Protocol)?,Destination::p2wpkh(destination[2..].try_into().map_err(|_|Failure::Identity)?),Destination::p2wpkh(v.original.admission.destination)).map_err(Failure::Protocol)?;
             let graph=Graph::build(&lock,&terms).map_err(Failure::Protocol)?;
-            let claim=v.state.own.fixed_funded_claim(&v.state.bound,&lock,&terms,&graph,&spend.payload,&release.payload)?;
+            let claim=v.state.own.fixed_funded_claim(v.original.admission.terms.protocol_version,&v.state.bound,&lock,&terms,&graph,&spend.payload,&release.payload)?;
             drop(borrowed);peer.claim=Some((hash(msg4),hash(msg5),Zeroizing::new(claim.clone())));Ok(claim)
         })
     }

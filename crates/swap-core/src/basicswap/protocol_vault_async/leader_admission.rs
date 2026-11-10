@@ -347,7 +347,8 @@ fn inspect_peer_candidate(
         || binding.subtype != 1
         || proof.role() != NegotiatedProofRole::Follower
         || proof.signing_public_key() != &b.pkaf
-        || b.protocol_version != 7
+        || !matches!(terms.protocol_version, 7 | 8)
+        || b.protocol_version != terms.protocol_version
         || b.amount != terms.amount_from
         || b.amount_to != terms.amount_to
         || b.offer_id != route.offer_id

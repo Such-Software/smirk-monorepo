@@ -40,9 +40,19 @@ fn reverse_owned_kind13_proof_binds_committed_kind12_and_role_endpoints() {
 fn reverse_owned_requester_graph_and_original_follower_refund_use_chain_amounts() {reverse_graph(false)}
 #[cfg(feature="basicswap-native-refund")]
 #[test]
+fn reverse_v8_owned_requester_and_follower_retain_authenticated_graph() {reverse_graph_version(false,8)}
+#[cfg(all(feature="basicswap-native-refund",feature="basicswap-funded-leader"))]
+#[test]
+fn reverse_v8_active_owner_retains_recovery_and_bid_bound_msg4() {reverse_graph_version(true,8)}
+#[cfg(feature="basicswap-native-refund")]
+#[test]
 fn reverse_owned_original_active_policy_keeps_transport_and_trade_bounds_distinct() {reverse_graph(true)}
 #[cfg(feature="basicswap-native-refund")]
 fn reverse_graph(active:bool) {
+    reverse_graph_version(active,7)
+}
+#[cfg(feature="basicswap-native-refund")]
+fn reverse_graph_version(active:bool,version:u64) {
     use super::super::leader_admission::*;
     use super::super::refund_admission::*;
     use crate::basicswap::{self as b,outbox::owned_offer::{OwnerContext,OwnerObservation}};
@@ -65,8 +75,7 @@ fn reverse_graph(active:bool) {
     let b::outbox::owned_offer::tests::reverse_tests::GraphPeers {admission,messaging,offer,mut requester,
         #[cfg(feature="basicswap-owned-follower-recovery")] recovery:recovery_messages,
         #[cfg(feature="basicswap-owned-follower-recovery")] original_checkpoint,offer_digest,
-    }=if active {b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph_until(true,172900)}
-        else {b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph(false)};
+    }=b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph_version(active,if active {172900} else {5000},version);
     let follower_session=admission.session.clone();let original_bid=admission.reverse_bid().unwrap();
     let follower_backend=Rc::new(RefCell::new(Backend::new()));
     let live=Rc::new(Live {tick:Cell::new(0),value:Cell::new(LiveObservation {session:follower_session.digest(),generation:1,now:100}),
@@ -183,6 +192,23 @@ fn reverse_graph(active:bool) {
     assert_eq!(metadata["fundingReady"],false);assert_eq!(metadata["session32"],hex::encode(session.digest()));
     assert_eq!(leader_backend.borrow().writes.len(),writes);assert_eq!(leader_backend.borrow().record.as_ref().unwrap(),&raw);
     assert!(super::super::owned_leader_recovery::HistoricalPrepared::open(&descriptor,&ack,&raw,&[41;32],public.maker.wallet()).is_err());
+    #[cfg(feature="basicswap-native-lock-spend")]
+    if version==8 && !(cfg!(feature="basicswap-owned-follower-recovery") && active) {
+        run(&leader_backend,leader.begin(Request::AdmitLockSpend).unwrap()).unwrap();
+        run(&leader_backend,leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
+        let frame={
+            let e=leader.0.engine.borrow();let e=e.as_ref().unwrap();
+            let StateEngine::LeaderLockSpendV6(v)=&e.flavor else {panic!("reverse v8 lock-spend owner")};
+            let prepared=v.state.prepared.as_ref().unwrap();
+            assert_eq!(prepared.compact.len(),97);
+            assert_eq!(v.state.binding.bid,original_bid);
+            let mut wrong_bid=original_bid;wrong_bid[0]^=1;
+            assert!(super::super::plain_refund::verify_leader_proof(8,&v.state.previous.own.public,&wrong_bid,&prepared.compact).is_err());
+            prepared.frame.clone()
+        };
+        let PublicResult::LockSpendObserved(Some(_))=run(&follower_backend,
+            follower.begin(Request::ObserveLockSpend {frame}).unwrap()).unwrap() else {panic!("reverse v8 follower rejected MSG4")};
+    }
     #[cfg(feature="basicswap-owned-follower-recovery")]
     if active { reverse_staged_cold_restore(&leader,&leader_backend,&follower,&follower_backend,recovery_messages,
         original_checkpoint,offer_digest); }
@@ -267,7 +293,13 @@ fn reverse_staged_cold_restore<C:LiveContext+'static>(
     run(&[Rc::clone(leader_backend)],leader.begin(Request::AdmitLockSpend).unwrap()).unwrap();
     run(&[Rc::clone(leader_backend)],leader.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
     let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};
-        v.state.prepared.as_ref().unwrap().frame.clone()};
+        let prepared=v.state.prepared.as_ref().unwrap();
+        if v.state.previous.own.context.maker.terms().protocol_version==8 {
+            assert_eq!(prepared.compact.len(),97);
+            let mut wrong_bid=v.state.binding.bid;wrong_bid[0]^=1;
+            assert!(super::super::plain_refund::verify_leader_proof(8,&v.state.previous.own.public,&wrong_bid,&prepared.compact).is_err());
+        }
+        prepared.frame.clone()};
     run(&[Rc::clone(follower_backend)],follower.begin(Request::RetainFollowerLockSpend {frame}).unwrap()).unwrap();
     let graph={let e=follower.0.engine.borrow();let StateEngine::FollowerRefundV4(v)=&e.as_ref().unwrap().flavor else{panic!("V4")};
         follower_funding::test_graph(&v.state,&v.original.admission)};

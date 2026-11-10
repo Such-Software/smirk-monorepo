@@ -66,7 +66,7 @@ pub(in crate::basicswap) fn fixed_claim() -> String {
     serde_json::json!({"mode":"create","walletScope32":hex::encode(hash(b"owned-messaging-fixture-wallet")),
         "approvalId32":hex::encode(hash(b"owned-messaging-fixture-approval")),"backendIdentity32":hex::encode(hash(b"owned-messaging-fixture-backend")),
         "session32":hex::encode(hash(b"owned-messaging-fixture-session")),"generation":"1","deadline":"10000",
-        "proposal":{"protocol_version":"7","coin_from":"3","coin_to":"9","amount_from":"101000","amount_to":"50000000000","min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":"7680","swap_type":"5","message_nets":"nostr","fee_from":"1000","fee_to":"260000000","deadline":"10000"},"descriptor":null}).to_string()
+        "proposal":{"protocol_version":"8","coin_from":"3","coin_to":"9","amount_from":"101000","amount_to":"50000000000","min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":"7680","swap_type":"5","message_nets":"nostr","fee_from":"1000","fee_to":"260000000","deadline":"10000"},"descriptor":null}).to_string()
 }
 fn binding() -> OwnedStoreBinding {
     #[cfg(test)]

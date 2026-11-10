@@ -91,8 +91,11 @@ fn finish(mut d: b::MessageDraft, k: &SecretKey, rng: &mut Rng) -> b::PreparedEn
     panic!("bounded peer work")
 }
 fn terms() -> b::Offer {
+    terms_for(7)
+}
+fn terms_for(version: u64) -> b::Offer {
     b::Offer {
-        protocol_version: 7,
+        protocol_version: version,
         coin_from: 3,
         coin_to: 9,
         amount_from: 101000,
@@ -215,11 +218,12 @@ pub(super) struct FollowerHarness {
     pub(super) bid: materializer::CommittedOutboundNegotiation,
 }
 fn admission_setup(follower_offset: u64) -> (MakerOwner, AdmittedLeaderBid, Rc<Host>) {
-    let (maker, admitted, host, _) = admission_setup_full(follower_offset);
+    let (maker, admitted, host, _) = admission_setup_full(follower_offset, 7);
     (maker, admitted, host)
 }
 fn admission_setup_full(
     follower_offset: u64,
+    version: u64,
 ) -> (MakerOwner, AdmittedLeaderBid, Rc<Host>, FollowerHarness) {
     let mut rng = Rng::new(Rc::new(Cell::new(0)));
     let key = |n| SecretKey::from_slice(&[n; 32]).unwrap();
@@ -229,7 +233,7 @@ fn admission_setup_full(
     let approval = MakerApproval::new(
         [1; 32],
         [2; 32],
-        &terms(),
+        &terms_for(version),
         1000,
         260000000,
         5000,
@@ -328,7 +332,7 @@ fn admission_setup_full(
     let intent = LocalTradeIntent::new(
         [22; 32],
         [23; 32],
-        terms(),
+        terms_for(version),
         [24; 20],
         3600,
         SignerRole::Follower,
@@ -414,15 +418,19 @@ fn setup() -> LeaderHarness {
     setup_exchange().0
 }
 pub(super) fn setup_exchange() -> (LeaderHarness, FollowerHarness) {
-    setup_exchange_with_offset(0)
+    setup_exchange_with_offset(0, 7)
 }
 #[cfg(feature = "basicswap-native-refund")]
 pub(super) fn setup_refund_exchange() -> (LeaderHarness, FollowerHarness) {
     // A fixed publicly known fixture stream, never a retry or low-R search.
-    setup_exchange_with_offset(100)
+    setup_exchange_with_offset(100, 7)
 }
-fn setup_exchange_with_offset(offset: u64) -> (LeaderHarness, FollowerHarness) {
-    let (maker, admission, host, follower) = admission_setup_full(offset);
+#[cfg(all(test, feature = "basicswap-native-refund"))]
+pub(super) fn setup_refund_exchange_v8() -> (LeaderHarness, FollowerHarness) {
+    setup_exchange_with_offset(100, 8)
+}
+fn setup_exchange_with_offset(offset: u64, version: u64) -> (LeaderHarness, FollowerHarness) {
+    let (maker, admission, host, follower) = admission_setup_full(offset, version);
     let messaging = maker.bind(&admission).unwrap();
     let session = admission.session.clone();
     let public = admission.public.clone();

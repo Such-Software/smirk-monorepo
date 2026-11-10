@@ -18,11 +18,12 @@ test('reverse source parser keeps initial and historical participant domains sep
 });
 test('reverse limits retain WOW-first offer order and each chain fee cap',()=>{
  const maker=parseOrdinaryReverseSupport(policy('ordinary-reverse-maker'),'ordinary-reverse-maker') as OrdinaryReverseAdmission,requester=parseOrdinaryReverseSupport(policy('ordinary-reverse-requester'),'ordinary-reverse-requester') as OrdinaryReverseAdmission;
- const terms={protocol_version:'7',coin_from:'9',coin_to:'3',swap_type:'5',amount_from:'50000000000',amount_to:'10000000',fee_from:'260000000',fee_to:'1000'};
+ const terms={protocol_version:'8',coin_from:'9',coin_to:'3',swap_type:'5',amount_from:'50000000000',amount_to:'10000000',fee_from:'260000000',fee_to:'1000'};
  assert.doesNotThrow(()=>assertOrdinaryReverseMakerTerms(maker,terms,'300000000'));assert.doesNotThrow(()=>assertOrdinaryReverseRequesterTerms(requester,terms,'2000'));
  assert.throws(()=>assertOrdinaryReverseMakerTerms(requester,terms,'1'));assert.throws(()=>assertOrdinaryReverseRequesterTerms(maker,terms,'1'));
+ assert.throws(()=>assertOrdinaryReverseRequesterTerms(requester,{...terms,protocol_version:'7'},'1'));
  assert.throws(()=>assertOrdinaryReverseMakerTerms(maker,terms,'300000001'));assert.throws(()=>assertOrdinaryReverseRequesterTerms(requester,terms,'2001'));
- for(const change of [{coin_from:'3',coin_to:'9'},{amount_from:'50000000001'},{amount_to:'10000001'},{fee_from:'0'},{fee_to:'18446744073709551616'}])assert.throws(()=>assertOrdinaryReverseMakerTerms(maker,{...terms,...change},'1'));
+ for(const change of [{protocol_version:'7'},{coin_from:'3',coin_to:'9'},{amount_from:'50000000001'},{amount_to:'10000001'},{fee_from:'0'},{fee_to:'18446744073709551616'}])assert.throws(()=>assertOrdinaryReverseMakerTerms(maker,{...terms,...change},'1'));
 });
 test('desktop reverse support rejects accessor, sparse and foreign platform surfaces',()=>{
  const purpose='historical-reverse-maker' as const,base={...policy(purpose),surface:'desktop',appIdentifier:'cash.smirk.wallet',appVersion:'0.3.2',windowLabel:'main',bundleTypes:['app']};delete (base as {extensionId?:string}).extensionId;

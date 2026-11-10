@@ -3,7 +3,7 @@ import type { NativeSettlementBackupBundle } from '../swaps/basicswap/settlement
 interface OrdinaryLeaderCommon {
   readonly schema:1; readonly purpose:'ordinary-native-ltc-leader'|'historical-native-ltc-leader';
   readonly reviewSha256:string; readonly network:'mainnet'; readonly role:'leader';
-  readonly coinFrom:'LTC'; readonly coinTo:'WOW'; readonly protocol:7; readonly swapType:5;
+  readonly coinFrom:'LTC'; readonly coinTo:'WOW'; readonly protocol:8; readonly swapType:5;
   readonly source:Omit<NativeSettlementBackupBundle['source'],'sourceCommit40'>;
 }
 export type OrdinaryDesktopBundle='app'|'appimage'|'deb'|'rpm'|'msi'|'nsis';
@@ -51,7 +51,7 @@ export function parseOrdinaryLeaderSupport(value:unknown,historical:boolean):Rea
   const keys=[...common,...platform];
   const row=record(value,historical?keys:[...keys,'limits']);
   if(row.schema!==1||row.purpose!==(historical?'historical-native-ltc-leader':'ordinary-native-ltc-leader')||row.network!=='mainnet'||row.role!=='leader'
-    ||row.coinFrom!=='LTC'||row.coinTo!=='WOW'||row.protocol!==7||row.swapType!==5)return fail('schema');
+    ||row.coinFrom!=='LTC'||row.coinTo!=='WOW'||row.protocol!==8||row.swapType!==5)return fail('schema');
   let target: Pick<Extract<OrdinaryLeaderSupport,{surface:'persistent-browser-mv3'}>,'surface'|'extensionId'> | Pick<Extract<OrdinaryLeaderSupport,{surface:'native-desktop'}>,'surface'|'appIdentifier'|'appVersion'|'windowLabel'|'bundleTypes'>;
   if(surface==='persistent-browser-mv3'){
     if(typeof row.extensionId!=='string'||!/^[a-p]{32}$/.test(row.extensionId))return fail('schema');
@@ -62,7 +62,7 @@ export function parseOrdinaryLeaderSupport(value:unknown,historical:boolean):Rea
   }
   const source=record(row.source,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId']);
   if(source.algorithmId!=='BasicSwap/LTC-WOW/leader-settlement/v1')return fail('schema');
-  const base:OrdinaryLeaderSupport={schema:1,purpose:historical?'historical-native-ltc-leader':'ordinary-native-ltc-leader',reviewSha256:hash(row.reviewSha256),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:7,swapType:5,...target,
+  const base:OrdinaryLeaderSupport={schema:1,purpose:historical?'historical-native-ltc-leader':'ordinary-native-ltc-leader',reviewSha256:hash(row.reviewSha256),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:8,swapType:5,...target,
     source:Object.freeze({nativeInputsDigest32:hash(source.nativeInputsDigest32),productWasmDigest32:hash(source.productWasmDigest32),productGlueDigest32:hash(source.productGlueDigest32),walletWasmDigest32:hash(source.walletWasmDigest32),algorithmId:source.algorithmId})};
   if(historical)return Object.freeze(base);
   const limits=record(row.limits,['ltcPrincipalAtoms','wowPrincipalAtoms','ltcFundingFeeAtoms','wowSweepFeeAtoms']);
@@ -85,7 +85,7 @@ export function currentHistoricalLeaderSupport(surface:'browser'|'desktop'='brow
   return policy;
 }
 export function assertOrdinaryLeaderTerms(policy:OrdinaryLeaderAdmission,proposal:Readonly<Record<string,string>>):void{
-  if(proposal.protocol_version!=='7'||proposal.coin_from!=='3'||proposal.coin_to!=='9'||proposal.swap_type!=='5')return fail('terms');
+  if(proposal.protocol_version!=='8'||proposal.coin_from!=='3'||proposal.coin_to!=='9'||proposal.swap_type!=='5')return fail('terms');
   if(BigInt(atoms(proposal.amount_from))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(proposal.amount_to))>BigInt(policy.limits.wowPrincipalAtoms))return fail('limits');
 }
 

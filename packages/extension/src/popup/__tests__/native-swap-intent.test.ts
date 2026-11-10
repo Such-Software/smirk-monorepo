@@ -20,7 +20,7 @@ test('public handoff binds wallet, backend dialect and saved choice revision and
 });
 test('manual fees and amounts use exact decimal conversions, never fixture defaults', () => {
  assert.equal(emptyNativeSwapDraft().feeLtc, ''); assert.equal(emptyNativeSwapDraft().feeWow, ''); assert.throws(() => nativeSwapProposal(emptyNativeSwapDraft(), now));
- const proposal = nativeSwapProposal(draft(), now); assert.equal(proposal.amount_from, '200000'); assert.equal(proposal.amount_to, '2000000000');
+ const proposal = nativeSwapProposal(draft(), now); assert.equal(proposal.protocol_version, '8'); assert.equal(proposal.amount_from, '200000'); assert.equal(proposal.amount_to, '2000000000');
  assert.equal(proposal.fee_from, '1234'); assert.equal(proposal.fee_to, '40000000'); assert.equal(proposal.lock_value, '172800'); assert.equal(proposal.deadline, String(now / 1000 + 1800));
  assert.throws(() => nativeSwapProposal({ ...draft(), feeLtc: '1.2345' }, now)); assert.throws(() => nativeSwapProposal({ ...draft(), feeWow: '0' }, now));
 });
@@ -62,6 +62,7 @@ test('recovery-profile maker and follower deadlines overlap the unchanged native
 });
 test('reverse maker terms keep WOW-first amounts and fees with an explicit finite completion window',()=>{
  const proposal=nativeReverseMakerProposal(draft(),now,now+14400*1000);
+ assert.equal(proposal.protocol_version,'8');
  assert.equal(proposal.coin_from,'9');assert.equal(proposal.coin_to,'3');assert.equal(proposal.amount_from,'2000000000');assert.equal(proposal.amount_to,'200000');
  assert.equal(proposal.min_bid_amount,proposal.amount_from);assert.equal(proposal.fee_from,'40000000');assert.equal(proposal.fee_to,'1234');
  for(const expiry of [undefined,now+11400*1000])assert.throws(()=>nativeReverseMakerProposal(draft(),now,expiry));

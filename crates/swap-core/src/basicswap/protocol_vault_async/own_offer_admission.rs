@@ -59,7 +59,7 @@ impl MakerApproval {
         if self.wallet == [0; 32]
             || self.approval == [0; 32]
             || self.deadline == 0
-            || t.protocol_version != 7
+            || !matches!(t.protocol_version, 7 | 8)
             || t.coin_from != 3
             || t.coin_to != 9
             || t.amount_from <= 100000

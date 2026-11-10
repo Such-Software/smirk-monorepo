@@ -3,7 +3,9 @@ use super::leader::run;
 use super::refund::{retained_exchange, RetainedExchange};
 use super::*;
 fn setup() -> RetainedExchange {
-    let h = retained_exchange();
+    setup_with(retained_exchange())
+}
+fn setup_with(h: RetainedExchange) -> RetainedExchange {
     run(
         &h.leader.backend,
         h.leader
@@ -38,7 +40,9 @@ fn prepare(h: &RetainedExchange) -> Result<PublicResult> {
     )
 }
 fn complete() -> ([u8; 32], String) {
-    let h = setup();
+    complete_with(&setup(), 7)
+}
+fn complete_with(h: &RetainedExchange, expected_version: u64) -> ([u8; 32], String) {
     let (namespace, fence, key, revision) = {
         let e = h.leader.vault.0.engine.borrow();
         let e = e.as_ref().unwrap();
@@ -52,8 +56,8 @@ fn complete() -> ([u8; 32], String) {
             e.revision.unwrap(),
         )
     };
-    admit(&h).unwrap();
-    let PublicResult::LockSpendPrepared(result) = prepare(&h).unwrap() else {
+    admit(h).unwrap();
+    let PublicResult::LockSpendPrepared(result) = prepare(h).unwrap() else {
         panic!("metadata")
     };
     let e = h.leader.vault.0.engine.borrow();
@@ -70,6 +74,16 @@ fn complete() -> ([u8; 32], String) {
     assert!(v.state.binding.expires > v.state.binding.deadline);
     let p = v.state.prepared.as_ref().unwrap();
     p.validate(&v.state, &e.session).unwrap();
+    assert_eq!(v.state.previous.own.context.maker.terms().protocol_version, expected_version);
+    assert_eq!(p.compact.len(), if expected_version == 8 { 97 } else { 64 });
+    if expected_version == 8 {
+        #[cfg(test)]
+        println!("public-v8-proof {} {} {}", hex::encode(v.state.binding.bid), hex::encode(&v.state.previous.own.public), hex::encode(&p.compact));
+        let mut wrong_bid = v.state.binding.bid;
+        wrong_bid[0] ^= 1;
+        assert!(plain_refund::verify_leader_proof(8, &v.state.previous.own.public, &wrong_bid, &p.compact).is_err());
+        assert!(plain_refund::verify_leader_proof(7, &v.state.previous.own.public, &v.state.binding.bid, &p.compact).is_err());
+    }
     let observed = run(
         &h.leader.backend,
         state_leader_lock_spend::open_observation(
@@ -112,6 +126,12 @@ fn complete() -> ([u8; 32], String) {
     let b = &v.state.binding;
     let packet=serde_json::json!({"schema":1,"kind":"fixed_v6_oracle_v1","b2_hex":hex::encode(&b.b2),"unsigned_lock_hex":hex::encode(bitcoin::consensus::serialize(lock.transaction())),"unsigned_refund_hex":hex::encode(bitcoin::consensus::serialize(&g.refund)),"unsigned_refund_spend_hex":hex::encode(bitcoin::consensus::serialize(&g.refund_spend)),"unsigned_swipe_hex":hex::encode(bitcoin::consensus::serialize(&g.swipe)),"unsigned_claim_hex":hex::encode(&b.claim),"lock_script_hex":hex::encode(terms.lock_script().as_bytes()),"refund_script_hex":hex::encode(terms.refund_script().as_bytes()),"amount_from_atoms":amount_from,"amount_to_atoms":amount_to,"fee_from_per_kvb":fee_from,"fee_to_atomic":fee_to,"leader_destination_hex":hex::encode(leader_dest),"follower_destination_hex":hex::encode(follower_dest),"compact_sha256":hex::encode(hash(&p.compact)),"adaptor_sha256":hex::encode(hash(&p.adaptor)),"msg4_plaintext_sha256":hex::encode(hash(&p.message(b).encode().unwrap())),"prepared_sha256":hex::encode(result.prepared),"candidate_ciphertext_sha256":hex::encode(hash(&p.frame)),"funding_ready":false}).to_string();
     (digest.finalize().into(), packet)
+}
+#[cfg(test)]
+#[test]
+fn native_v8_actual_owned_exchange_retains_bid_bound_proof() {
+    let h = setup_with(super::refund::retained_exchange_v8());
+    complete_with(&h, 8);
 }
 pub fn end_to_end() -> [u8; 32] {
     complete().0

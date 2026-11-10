@@ -82,7 +82,7 @@ export async function finishFileInteraction(){
  return {finished:true};
 }
 async function control(body:unknown){const r=await fetch('/fixture/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});check(r.ok,'fixture_control')}
-const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(epoch+172800)});
+const proposal=()=>({protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(epoch+172800)});
 /** Public sender construction only. Receiver secrets are never needed or copied here. */
 function publicOutputFixture(publicSpend:string,publicView:string){
  const P=ed25519.ExtendedPoint,L=ed25519.CURVE.n,G=P.BASE,H=P.fromHex('8b655970153799af2aeadc9ff1add0ea6c7251d54154cfa92c173a0dd39c1f94');

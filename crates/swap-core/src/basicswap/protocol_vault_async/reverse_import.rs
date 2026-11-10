@@ -47,7 +47,13 @@ fn terms(p:&Proposal)->Result<(Offer,(u64,u64))> {
 }
 impl MakerBinding {
     #[cfg(all(target_arch="wasm32",feature="browser-owned-reverse"))]
-    pub(super) fn from_import(claim:super::browser_follower::reverse::ImportedMakerClaim)->Result<Self> {Self::parse(&claim.into_text())}
+    pub(super) fn from_import(claim:super::browser_follower::reverse::ImportedMakerClaim)->Result<Self> {Self::parse_public_claim(&claim.into_text())}
+    #[cfg(any(test,all(target_arch="wasm32",feature="browser-owned-reverse")))]
+    fn parse_public_claim(text:&str)->Result<Self> {
+        let binding=Self::parse(text)?;
+        crate::basicswap::require_new_adaptor_protocol(binding.approval.terms().protocol_version)?;
+        Ok(binding)
+    }
     fn parse(text:&str)->Result<Self> {
         let c=claim(text,"create-reverse-maker")?;
         if c.offer_wire_hex.is_some() || c.offer_digest32.is_some() {return Err(Error("reverse maker cannot adopt a peer offer"));}
@@ -68,7 +74,13 @@ impl MakerBinding {
 }
 impl RequesterBinding {
     #[cfg(all(target_arch="wasm32",feature="browser-owned-reverse"))]
-    pub(super) fn from_import(claim:super::browser_owner::reverse::ImportedRequesterClaim)->Result<Self> {Self::parse(&claim.into_text())}
+    pub(super) fn from_import(claim:super::browser_owner::reverse::ImportedRequesterClaim)->Result<Self> {Self::parse_public_claim(&claim.into_text())}
+    #[cfg(any(test,all(target_arch="wasm32",feature="browser-owned-reverse")))]
+    fn parse_public_claim(text:&str)->Result<Self> {
+        let binding=Self::parse(text)?;
+        crate::basicswap::require_new_adaptor_protocol(binding.approval.terms().protocol_version)?;
+        Ok(binding)
+    }
     fn parse(text:&str)->Result<Self> {
         let c=claim(text,"create-reverse-requester")?;
         if c.destination20.is_some() {return Err(Error("reverse requester cannot adopt follower destination"));}
@@ -113,6 +125,26 @@ mod tests {
             "message_nets":"nostr","fee_from":"260000000","fee_to":"1000","deadline":"5000"},
         "destination20":hex::encode([5;20]),"offerWireHex":null,"offerDigest32":null
     })}
+    #[test]
+    fn reverse_v8_descriptor_vectors_bind_version() {
+        let mut value=maker_claim();
+        assert!(MakerBinding::parse_public_claim(&value.to_string()).is_err());
+        value["proposal"]["protocol_version"]="8".into();
+        let maker=MakerBinding::parse_public_claim(&value.to_string()).unwrap();
+        assert_eq!(hex::encode(maker.context().descriptor().approval()),"5f8031daff3a1cd276ca1c1c4e21d81f5c8ee9366471b2b9c79efc7fa07c96da");
+        assert_eq!(hex::encode(maker.context().namespace()),"c82fc34b226f08b28cc78d87c888b328b0e24a7739bedfc2e47da5a49b640151");
+        let wire=crate::basicswap::outbox::owned_offer::tests::reverse_tests::actual_reverse_offer_for_import();
+        value["mode"]="create-reverse-requester".into();value["walletScope32"]=hex::encode([7;32]).into();
+        value["approvalID32"]=hex::encode([8;32]).into();value["session32"]=hex::encode([79;32]).into();value["destination20"]=serde_json::Value::Null;
+        value["offerWireHex"]=hex::encode(&wire).into();value["offerDigest32"]=hex::encode(digest(&wire)).into();
+        let requester=RequesterBinding::parse_public_claim(&value.to_string()).unwrap();
+        assert_eq!(hex::encode(requester.context().descriptor().approval()),"58505086f671266fd6a889b6e8346089da030bc9fe9270dbbfba1999026e35aa");
+        assert_eq!(hex::encode(requester.context().namespace()),"222ac5faee2043e437884f934500ddc545ae61ff234a033ace5ab8164da5d2a0");
+        // A real v7 offer cannot satisfy a v8 retained approval.
+        assert!(requester.inspect_original_offer(100).is_err());
+        value["proposal"]["protocol_version"]="7".into();
+        assert!(RequesterBinding::parse_public_claim(&value.to_string()).is_err());
+    }
     #[test]
     fn reverse_fixed_import_keeps_distinct_roles_and_original_policy_one_use() {
         let value=maker_claim();let maker=MakerBinding::parse(&value.to_string()).unwrap();

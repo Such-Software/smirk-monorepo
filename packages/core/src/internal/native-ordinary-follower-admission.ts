@@ -76,6 +76,6 @@ export function currentHistoricalFollowerSupport(surface:OrdinaryFollowerSurface
   if(value.surface!==surface)return fail('surface');return value;
 }
 export function assertOrdinaryFollowerTerms(policy:OrdinaryFollowerAdmission,terms:Readonly<Record<string,string>>,maxFee:string):void{
-  if(terms.protocol_version!=='7'||terms.coin_from!=='3'||terms.coin_to!=='9'||terms.swap_type!=='5')return fail('terms');
+  if(terms.protocol_version!=='8'||terms.coin_from!=='3'||terms.coin_to!=='9'||terms.swap_type!=='5')return fail('terms');
   if(BigInt(atoms(terms.amount_from))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(terms.amount_to))>BigInt(policy.limits.wowPrincipalAtoms)||BigInt(atoms(maxFee))>BigInt(policy.limits.wowDepositFeeAtoms))return fail('limits');
 }

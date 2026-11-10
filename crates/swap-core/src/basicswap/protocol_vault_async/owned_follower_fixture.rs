@@ -83,6 +83,9 @@ fn proposal() -> serde_json::Value {
     "min_bid_amount":"101000","time_valid":"3600","lock_type":"2","lock_value":(if cfg!(feature="basicswap-funded-leader"){"172800"}else{"7680"}),"swap_type":"5","message_nets":"nostr",
     "fee_from":"1000","fee_to":"260000000","deadline":"3600"})
 }
+fn proposal_for(version: u64) -> serde_json::Value {
+    let mut value=proposal();value["protocol_version"]=version.to_string().into();value
+}
 fn label(value: &str) -> [u8; 32] {
     hash(value.as_bytes())
 }
@@ -104,7 +107,10 @@ struct Maker {
 }
 fn maker() -> Maker { maker_policy(false) }
 fn maker_policy(active: bool) -> Maker {
-    let mut maker_proposal = proposal();
+    maker_policy_for(active,7)
+}
+fn maker_policy_for(active: bool,version:u64) -> Maker {
+    let mut maker_proposal = proposal_for(version);
     let cutoff = if active { "172900" } else { "5000" };
     maker_proposal["deadline"] = cutoff.into();
     let claim = json!({"mode":if active {"create-trade"} else {"create"},"walletScope32":hex::encode(label("synthetic maker wallet")),"approvalId32":hex::encode(label("synthetic maker approval")),
@@ -189,7 +195,10 @@ struct Setup {
 }
 fn follower(offer: &[u8]) -> Setup { follower_policy(offer, false) }
 fn follower_policy(offer: &[u8], active: bool) -> Setup {
-    let mut selected_proposal=proposal();
+    follower_policy_for(offer,active,7)
+}
+fn follower_policy_for(offer: &[u8], active: bool,version:u64) -> Setup {
+    let mut selected_proposal=proposal_for(version);
     if active {selected_proposal["deadline"]="172900".into();}
     let claim = requester_claim(offer,&selected_proposal,if active {"172900"}else{"3600"});
     let binding = Rc::new(if active { RequesterBinding::from_initial_active_test_claim(&claim.to_string()) }
@@ -201,6 +210,18 @@ fn requester_claim(offer:&[u8],selected_proposal:&serde_json::Value,cutoff:&str)
         "approvalId32":hex::encode(label("synthetic follower approval")),"backendIdentity32":hex::encode(label("synthetic selected backend")),
         "session32":hex::encode(label("synthetic follower session")),"generation":"1","deadline":cutoff,"offerDigest32":hex::encode(hash(offer)),
         "offerWireHex":hex::encode(offer),"destination20":hex::encode(&label("synthetic follower receive")[..20]),"proposal":selected_proposal})
+}
+#[test]
+fn public_follower_creation_requires_current_protocol() {
+    for active in [false, true] {
+        let mut p=proposal();
+        let cutoff=if active { p["deadline"]="172900".into(); "172900" } else { "3600" };
+        let legacy=requester_claim(&[1],&p,cutoff);
+        assert!(RequesterBinding::from_public_test_claim(&legacy.to_string(),active).is_err());
+        p["protocol_version"]="8".into();
+        let current=requester_claim(&[1],&p,cutoff);
+        assert!(RequesterBinding::from_public_test_claim(&current.to_string(),active).is_ok());
+    }
 }
 fn follower_from_binding(binding:Rc<RequesterBinding>)->Setup {
     let ctx = context(binding.namespace(), binding.descriptor().approval());
@@ -273,9 +294,12 @@ fn original_active_follower_retains_genuine_long_frames_after_negotiation_expiry
     original_follower_chain(0, true);
 }
 fn original_follower_chain(_claim_mode:u8, active:bool) {
-    let maker = maker_policy(active);
-    let setup = if active && _claim_mode==62{let mut proposal=proposal();proposal["deadline"]="15401".into();let claim=requester_claim(maker.offer.bytes(),&proposal,"15401");
-        follower_from_binding(Rc::new(RequesterBinding::from_initial_active_test_claim(&claim.to_string()).unwrap()))}else{follower_policy(maker.offer.bytes(),active)};
+    original_follower_chain_version(_claim_mode,active,7)
+}
+fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
+    let maker = maker_policy_for(active,version);
+    let setup = if active && _claim_mode==62{let mut proposal=proposal_for(version);proposal["deadline"]="15401".into();let claim=requester_claim(maker.offer.bytes(),&proposal,"15401");
+        follower_from_binding(Rc::new(RequesterBinding::from_initial_active_test_claim(&claim.to_string()).unwrap()))}else{follower_policy_for(maker.offer.bytes(),active,version)};
     let connect = advance(&setup.outbox, setup.owner.prepare_connect()).unwrap();
     let connect_record = setup.outbox.borrow().record.clone();
     let draws = setup.draws.get();
