@@ -1,5 +1,7 @@
 """Fundless portable policy tests. No stock wallets, processes or network run."""
 import copy
+import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +19,91 @@ spec.loader.exec_module(helper)
 
 
 class PeerPolicy(unittest.TestCase):
+    def test_prepare_password_modes_hash_before_private_persistence(self):
+        marker = 'PUBLIC_TEST_INPUT_NOT_A_CREDENTIAL'
+        generated = 'PUBLIC_GENERATED_INPUT_NOT_A_CREDENTIAL'
+        hashes = []
+        auth = ModuleType('basicswap.util.rfc2440')
+        def hash_password(value):
+            hashes.append(value)
+            return hashlib.sha256(value.encode()).hexdigest()
+        auth.rfc2440_hash_password = hash_password
+        electrum = ModuleType('basicswap.interface.electrumx')
+        class Pins:
+            def __init__(self, path): self.path = Path(path)
+            def set(self, *args): helper.fresh_json(self.path, {})
+        electrum.CertPinStore = Pins
+        for chosen in (None, marker):
+            name = 'generated' if chosen is None else 'operator'
+            profile = self.root / name
+            def stock_prepare():
+                if (profile / 'basicswap.json').exists(): return
+                for coin in ('particl', 'wownero'): (profile / coin).mkdir(mode=0o700)
+                helper.fresh_json(profile / 'basicswap.json', {'networks': [], 'chainclients': {'particl': {'datadir': str(profile / 'particl')}, 'litecoin': {}, 'wownero': {'datadir': str(profile / 'wownero'), 'walletrpcport': 42000}}})
+                (profile / 'particl' / 'particl.conf').touch(mode=0o600)
+            with patch.dict('sys.modules', {'basicswap.util.rfc2440': auth, 'basicswap.interface.electrumx': electrum}), patch.dict(os.environ), patch.object(helper.sys, 'argv', []), patch.object(helper, 'silence', contextlib.nullcontext), patch.object(helper, 'stock_imports', return_value=(SimpleNamespace(main=stock_prepare), None, None)), patch.object(helper.secrets, 'token_urlsafe', return_value=generated):
+                old = os.umask(0o077)
+                try: helper.prepare_profile(self.plan | {'directory': str(self.root), 'peers': {name: 3000}}, name, 'a' * 64, chosen)
+                finally: os.umask(old)
+            expected = generated if chosen is None else marker
+            self.assertEqual(hashes[-1], expected)
+            self.assertEqual(helper.read_private(profile / 'basicswap.json')['client_auth_hash'], hash_password(expected))
+            record = helper.read_private(profile / 'local-controller-auth.json')
+            self.assertEqual(record, {'http_password': generated} if chosen is None else {'mode': 'operator-hidden-password'})
+            helper.validate_retained_config(profile, 'a' * 64)
+            if chosen is not None:
+                for path in profile.rglob('*'):
+                    if path.is_file() and not path.is_symlink(): self.assertNotIn(marker.encode(), path.read_bytes())
+
+    def test_hidden_password_confirmation_and_no_echo_fallback(self):
+        marker = 'PUBLIC_TEST_INPUT_NOT_A_CREDENTIAL'
+        with patch.object(helper.sys.stdin, 'isatty', return_value=True):
+            with patch.object(helper.getpass, 'getpass', side_effect=[marker, marker]):
+                self.assertEqual(helper.prompt_http_password(), marker)
+            for values in (['', ''], [marker, 'PUBLIC_MISMATCH']):
+                with patch.object(helper.getpass, 'getpass', side_effect=values), self.assertRaises(helper.Refusal):
+                    helper.prompt_http_password()
+            def fallback(*args):
+                helper.warnings.warn('PUBLIC_FALLBACK_WARNING', helper.getpass.GetPassWarning)
+                self.fail('Echo fallback must not proceed')
+            with patch.object(helper.getpass, 'getpass', side_effect=fallback), self.assertRaises(helper.Refusal):
+                helper.prompt_http_password()
+        with patch.object(helper.sys.stdin, 'isatty', return_value=False), patch.object(helper.getpass, 'getpass') as prompt:
+            with self.assertRaises(helper.Refusal): helper.prompt_http_password()
+            prompt.assert_not_called()
+
+    def test_password_prompt_only_prepares_fresh_profiles_before_writes(self):
+        root = Path(self.plan['directory'])
+        arguments = ['launcher', '--plan', str(self.root / 'plan.json'), '--peer', 'peer-a', '--action', 'prepare', '--reviewed-source-sha256', 'a' * 64, '--reviewed-plan-sha256', 'a' * 64]
+        with patch.object(helper, 'check', return_value=root), patch.object(helper, 'read_private', return_value=self.plan), patch.object(helper, 'sha', return_value='a' * 64), patch.object(helper.signal, 'signal'), patch.object(helper.os, 'umask'), patch.object(helper.resource, 'setrlimit'), patch.object(helper.logging, 'disable'), patch.dict(os.environ):
+            with patch.object(helper.sys, 'argv', arguments + ['--prompt-ui-password']), patch.object(helper, 'prompt_http_password', side_effect=helper.Refusal('test_input_refused')), patch.object(helper, 'prepare_profile') as prepare:
+                with self.assertRaises(helper.Refusal): helper.main()
+                prepare.assert_not_called()
+                self.assertFalse(root.exists())
+            root.mkdir(mode=0o700)
+            root.chmod(0o755)
+            with patch.object(helper.sys, 'argv', arguments + ['--prompt-ui-password']), patch.object(helper, 'prompt_http_password') as prompt:
+                with self.assertRaises(helper.Refusal): helper.main()
+                prompt.assert_not_called()
+            root.chmod(0o700)
+            (root / 'peer-a').mkdir(mode=0o700)
+            with patch.object(helper.sys, 'argv', arguments + ['--prompt-ui-password']), patch.object(helper, 'prompt_http_password') as prompt:
+                with self.assertRaises(helper.Refusal): helper.main()
+                prompt.assert_not_called()
+            (root / 'peer-a').rmdir()
+            with patch.object(helper.sys, 'argv', arguments), patch.object(helper, 'prompt_http_password') as prompt, patch.object(helper, 'prepare_profile') as prepare:
+                helper.main()
+                prompt.assert_not_called()
+                self.assertIsNone(prepare.call_args.args[3])
+            marker = 'PUBLIC_TEST_INPUT_NOT_A_CREDENTIAL'
+            with patch.object(helper.sys, 'argv', arguments + ['--prompt-ui-password']), patch.object(helper, 'prompt_http_password', return_value=marker), patch.object(helper, 'prepare_profile') as prepare:
+                helper.main()
+                self.assertEqual(prepare.call_args.args[3], marker)
+        for action in ('check', 'initialize', 'run'):
+            with patch.object(helper.sys, 'argv', ['launcher', '--plan', 'unused', '--action', action, '--prompt-ui-password']), patch.object(helper, 'read_private') as read:
+                with self.assertRaises(helper.Refusal): helper.main()
+                read.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve(), prefix='stock-peer-policy-')
         self.addCleanup(self.temp.cleanup)
