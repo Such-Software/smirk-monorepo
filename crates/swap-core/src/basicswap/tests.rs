@@ -131,7 +131,7 @@ fn unknown_pairs_and_protocols_remain_closed() {
     ];
     let offer = Offer::decode(&WireMessage::decode(&valid).unwrap()).unwrap();
     assert_eq!(offer.amount_from, 100);
-    for (index, value) in [(2, 8), (6, 6), (4, 99), (20, 2), (14, 0)] {
+    for (index, value) in [(2, 9), (6, 6), (4, 99), (20, 2), (14, 0)] {
         let mut bad = valid.clone();
         bad[index] = value;
         assert!(WireMessage::decode(&bad)
