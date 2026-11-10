@@ -30,7 +30,7 @@ function check(value) { return verifyStockBudgetBinding(value.review, value.publ
 test('null admission refuses before arguments, files or child activity', async () => {
   const denied = new Error('Closed case admission');
   const { SourceTextModule, createContext } = await import('node:vm');
-  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; const PUBLIC_INVENTORY_ADMISSION=null; const PUBLIC_CREDIT_ADMISSION=null; export ${main.toString()}`, {
+  const module = new SourceTextModule(`const ADMISSION = null; const PUBLIC_ADMISSION = null; const PUBLIC_NATIVE_PRECHARGE_ADMISSION=null; const PUBLIC_INVENTORY_ADMISSION=null; const PUBLIC_CREDIT_ADMISSION=null; export ${main.toString()}`, {
     context: createContext({ need(ok, cause) {
       assert.equal(cause, 'case-admission-unavailable');
       if (!ok) throw denied;
@@ -442,4 +442,72 @@ test('actual parent reads three exact prior sources before budget acquisition an
   assert.throws(()=>readCompletedPublicStockPriors({prior:[]},[]));assert.throws(()=>readCompletedPublicStockPriors({prior:[...prior,prior[0]]},[]));
   fs.unlinkSync(prior[2].evidence.case_review.path);assert.throws(()=>readCompletedPublicStockPriors({prior},[]));
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('actual ordinary parent checks native accounting before every stock operation',async()=>{
+ const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('async function ordinaryMain('),end=source.indexOf('async function nativePrechargeMain(',start);
+ assert.ok(start>=0&&end>start);const body=source.slice(start,end);
+ for(const operation of ['publish','accept','take']){
+  const sentinel=new Error('native accounting refused');let opened=0,verified=0,reserved=0,spawned=0,closed=0,decodes=0;
+  const controller={case:{case_id:'a'.repeat(64)},sources:{observer_path:'/observer',observer_sha256:'1'.repeat(64),helper_path:'/helper',helper_sha256:'2'.repeat(64),stock_plan_path:'/plan',stock_plan_sha256:'3'.repeat(64)},action:{operation}};
+  const review={controller:{},nativeFacts:null},selection={campaignDirectory:'/campaign',campaign:{},budgetModuleSha256:'4'.repeat(64),comparisonModuleSha256:'5'.repeat(64),childSha256:'6'.repeat(64),makerSha256:'7'.repeat(64)};
+  const context=vm.createContext({PUBLIC_ADMISSION:selection,PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,
+   process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,os:{homedir:()=>'/home'},fileURLToPath:()=>'/owner',ROOT:'/root',CHILD:'/child',
+   need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
+   decodePublicStockJson:()=>++decodes===1?review:controller,exact(){},reference(){},identity:()=>'',fs:{lstatSync:()=>({})},
+   validatePublicStockPlan:()=>({operation}),selectPublicStockCompletedHistory:()=>null,
+   MainnetCampaignBudget:{open(){opened++;return {close(){closed++;}};}},
+   verifyNativePrecharge(){verified++;throw sentinel;},inspectPreIntentAttempt(){throw Error('attempt must not start');},
+   reservePublicStockExposure(){reserved++;},runOwnedStockChild(){spawned++;},retireStockBudget(owner){owner.close();return false;},retired(_caught,error){return error;},Date});
+  const module=new vm.SourceTextModule(body+'\nexport {ordinaryMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});await module.link(()=>{});await module.evaluate();
+  await assert.rejects(module.namespace.ordinaryMain([]),error=>error===sentinel);
+  assert.equal(opened,1);assert.equal(verified,1);assert.equal(closed,1);assert.equal(reserved,0);assert.equal(spawned,0);
+ }
+});
+
+test('actual expired precharge only observes a complete exact batch and never creates missing rows',async()=>{
+ const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('function assertNativePrechargeEntry()'),end=source.indexOf('export async function main(',start);assert.ok(start>=0&&end>start);
+ for(const mode of ['existing','missing','source-drift']){
+  const present=mode!=='missing';let writes=0,sourceChecks=0;const profile={campaignDirectory:'/campaign',campaign:{},notAfter:1000};const rows=Array.from({length:8},()=>({}));
+  const review={schema:1,kind:'ordinary-native-exposure-precharge',selectionSha256:'x',valid_until:800};
+  const context=vm.createContext({PUBLIC_ADMISSION:{budgetModuleSha256:'1',comparisonModuleSha256:'2'},PUBLIC_NATIVE_PRECHARGE_ADMISSION:profile,ADMISSION:null,ROOT:'/root',fs:{lstatSync:()=>({})},reference(){if(++sourceChecks===3&&mode==='source-drift')throw Error('source-drift');},identity:()=>'',
+   process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,fileURLToPath:()=>'/owner',
+   need(ok){if(!ok)throw Error('refused');},assertSelectedRuntime(){},parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',stable:()=>'',decodePublicStockJson:()=>review,exact(){},
+   Date:{now:()=>900000},nativePrechargeRows:()=>rows,nativePrechargePresent:()=>present,
+   MainnetCampaignBudget:{open(){return {snapshot:()=>({cumulativeReserved:{LTC:'1',WOW:'1'}}),reserveBatch(){writes++;return {status:'reconcile_only',reservations:rows.map(()=>({reportedTransactionId:null}))};},close(){}};}},
+   retireStockBudget(owner){owner.close();return false;},retired(_caught,error){return error;},Buffer});
+  const module=new vm.SourceTextModule(source.slice(start,end)+'\nexport {nativePrechargeMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});await module.link(()=>{});await module.evaluate();
+  if(mode==='existing'){const result=await module.namespace.nativePrechargeMain([]);assert.equal(result.status,'reconcile_only');assert.equal(result.financialAuthority,false);assert.equal(result.selectionSha256,'x');assert.equal(result.reviewSha256,'x');assert.equal(result.campaignSnapshotSha256,'x');assert.equal(result.cumulativeReserved.LTC,'1');assert.equal(writes,1);}
+  else{await assert.rejects(module.namespace.nativePrechargeMain([]));assert.equal(writes,mode==='source-drift'?1:0);}
+ }
+});
+
+test('actual precharge parent persists the full reviewed batch in the real temporary campaign',async()=>{
+ const vm=await import('node:vm'),helpers=await import('./basicswap-public-stock-budget.mjs'),value=syntheticCase();value.owner.close();
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=source.indexOf('function assertNativePrechargeEntry()'),end=source.indexOf('export async function main(',start);
+ const now=Math.floor(Date.now()/1000),artifact={algorithmId:'public-test'},selected={nodeSha256:'1'.repeat(64),python:'/python',pythonSha256:'2'.repeat(64),campaignDirectory:value.location,campaign:value.campaign,clientSourceCommit40:'a'.repeat(40),source:artifact,maxExposure:{LTC:'500',WOW:'5000'},budgetModuleSha256:'3'.repeat(64),comparisonModuleSha256:'4'.repeat(64)};
+ const roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
+ const profile={schema:1,kind:'ordinary-native-exposure-profile',...Object.fromEntries(['nodeSha256','python','pythonSha256','campaignDirectory','campaign','clientSourceCommit40','source'].map(key=>[key,selected[key]])),notAfter:now+3600,cases:roles.map((role,index)=>({caseId:String(index+1).repeat(64),role,walletFingerprint:'5'.repeat(64),backendIdentity32:'6'.repeat(64),ltcAddressSha256:'7'.repeat(64),wowAddressSha256:'8'.repeat(64),ltcAtoms:'100',wowAtoms:'1000',ltcFeeCap:'10',wowFeeCap:'100',ltcExposure:'110',wowExposure:'1100'}))};
+ const stable=v=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v!==null&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}':JSON.stringify(v);
+ const review={schema:1,kind:'ordinary-native-exposure-precharge',selectionSha256:digest(Buffer.from(stable(profile))),valid_until:now+1800},raw=Buffer.from(JSON.stringify(review)),reviewDigest=digest(raw);
+ const context=vm.createContext({PUBLIC_ADMISSION:selected,PUBLIC_NATIVE_PRECHARGE_ADMISSION:profile,ADMISSION:null,ROOT:'/root',fs:{lstatSync:()=>({})},reference(){},identity:()=>'',
+  process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,fileURLToPath:()=>'/owner',need(ok){if(!ok)throw Error('refused');},assertSelectedRuntime(){},parse:()=>({file:'/review',digest:reviewDigest}),readOwned:()=>raw,hash:digest,stable,decodePublicStockJson:()=>review,exact(){},
+  Date,nativePrechargeRows:helpers.nativePrechargeRows,checkNativePrechargeCapacity:helpers.checkNativePrechargeCapacity,nativePrechargePresent:helpers.nativePrechargePresent,MainnetCampaignBudget,
+  retireStockBudget(owner){owner.close();return false;},retired(_caught,error){return error;},Buffer});
+ try{
+  const module=new vm.SourceTextModule(source.slice(start,end)+'\nexport {nativePrechargeMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});await module.link(()=>{});await module.evaluate();
+  selected.maxExposure.LTC='3000000';await assert.rejects(module.namespace.nativePrechargeMain([]));
+  const before=MainnetCampaignBudget.open(value.location,value.campaign);try{assert.deepEqual(before.snapshot(),value.snapshot);}finally{before.close();}selected.maxExposure.LTC='500';
+  const first=await module.namespace.nativePrechargeMain([]);assert.equal(first.status,'reserved');assert.equal(first.selectionSha256,review.selectionSha256);assert.equal(first.reviewSha256,reviewDigest);assert.equal((await module.namespace.nativePrechargeMain([])).status,'reconcile_only');
+  const owner=MainnetCampaignBudget.open(value.location,value.campaign);try{const snapshot=owner.snapshot();assert.equal(first.campaignSnapshotSha256,digest(Buffer.from(stable(snapshot))));assert.deepEqual(first.cumulativeReserved,snapshot.cumulativeReserved);assert.equal(snapshot.reservations.length,value.snapshot.reservations.length+8);assert.deepEqual(snapshot.reservations.slice(0,value.snapshot.reservations.length),value.snapshot.reservations);}finally{owner.close();}
+ }finally{fs.rmSync(value.directory,{recursive:true,force:true});}
+});
+
+test('active precharge dispatch checks source and runtime before reading the review',async()=>{
+ const vm=await import('node:vm'),sentinel=new Error('source refused');let touched=false;
+ const context=vm.createContext({PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},assertNativePrechargeEntry(){throw sentinel;},parse(){touched=true;},readOwned(){touched=true;}});
+ const module=new vm.SourceTextModule(`export ${main.toString()}`,{context});await module.link(()=>{});await module.evaluate();
+ await assert.rejects(module.namespace.main([]),error=>error===sentinel);assert.equal(touched,false);
 });

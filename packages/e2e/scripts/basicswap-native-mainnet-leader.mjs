@@ -7,12 +7,14 @@ import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge} from './basicswap-public-stock-budget.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
 const ADMISSION = null;
 // Separate ordinary scope; no case or offer identity is inferred from prior success.
 const PUBLIC_ADMISSION = null;
+// Explicitly reviewed accounting only; it never grants a native signing action.
+const PUBLIC_NATIVE_PRECHARGE_ADMISSION = null;
 // Read-only first-use inspection cannot activate an ordinary financial operation.
 const PUBLIC_INVENTORY_ADMISSION = null;
 // Separate, read-only stock credit evidence; never an operation admission.
@@ -422,6 +424,7 @@ export function readCompletedPublicStockPriors(baseline,refs) {
 
 async function ordinaryMain(args) {
   const selection=PUBLIC_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
+  need(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null,'native-precharge-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
   assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
   exact(review,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(review,'retired')?['retired']:[]),...(Object.hasOwn(review,'completed')?['completed']:[])]);
@@ -445,6 +448,7 @@ async function ordinaryMain(args) {
   for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
   let owner,value,primary,caught=false;const cleanup=[];
   try{owner=MainnetCampaignBudget.open(selection.campaignDirectory,selection.campaign);
+    verifyNativePrecharge(owner,PUBLIC_NATIVE_PRECHARGE_ADMISSION,selection,controller,facts,cell);
     const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner);
     for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
     const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds}:null,attempt.resume?owner.snapshot():null,completed);
@@ -454,7 +458,42 @@ async function ordinaryMain(args) {
   }catch(error){caught=true;primary=error;}
   const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;
 }
+function assertNativePrechargeEntry() {
+  need(PUBLIC_ADMISSION!==null&&PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null&&ADMISSION===null,'native-precharge-source-admission-unavailable');
+  need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH
+    &&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
+  assertSelectedRuntime(PUBLIC_ADMISSION);
+}
+async function nativePrechargeMain(args) {
+  assertNativePrechargeEntry();
+  const selected=PUBLIC_ADMISSION, profile=PUBLIC_NATIVE_PRECHARGE_ADMISSION;
+  const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');
+  const review=decodePublicStockJson(raw);exact(review,['schema','kind','selectionSha256','valid_until']);
+  const now=Math.floor(Date.now()/1000);
+  need(review.schema===1&&review.kind==='ordinary-native-exposure-precharge'&&review.selectionSha256===hash(Buffer.from(stable(profile)))
+    &&Number.isSafeInteger(review.valid_until)&&review.valid_until>0&&review.valid_until<=profile.notAfter,'native-precharge-review');
+  const rows=nativePrechargeRows(profile,selected);
+  const refs=[{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selected.budgetModuleSha256},
+    {path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selected.comparisonModuleSha256}];
+  for(const ref of refs){reference(ref,false);ref.identity=identity(fs.lstatSync(ref.path,{bigint:true}));}
+  let owner,value,snapshot,primary,caught=false;const cleanup=[];
+  try{owner=MainnetCampaignBudget.open(profile.campaignDirectory,profile.campaign);
+    const before=owner.snapshot(),alreadyCharged=nativePrechargePresent(before,rows);
+    need(alreadyCharged||(review.valid_until>now&&review.valid_until<=now+86400),'native-precharge-expired');
+    if(!alreadyCharged)checkNativePrechargeCapacity(before,rows,selected,profile);
+    value=owner.reserveBatch(rows);
+    need(!alreadyCharged||value.status==='reconcile_only','native-precharge-reconciliation-required');
+    need(value.reservations.length===8&&value.reservations.every(row=>row.reportedTransactionId===null),'native-precharge-reconciliation-required');
+    snapshot=owner.snapshot();need(nativePrechargePresent(snapshot,rows),'native-precharge-reconciliation-required');
+    for(const ref of refs){const binding={path:ref.path,sha256:ref.sha256};reference(binding,false);need(identity(fs.lstatSync(ref.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
+    need(hash(readOwned(input.file))===input.digest,'review-changed');
+  }catch(error){caught=true;primary=error;}
+  const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);
+  return Object.freeze({schema:1,kind:'ordinary-native-exposure-accounting',status:value.status,selectionSha256:review.selectionSha256,reviewSha256:input.digest,
+    campaignSnapshotSha256:hash(Buffer.from(stable(snapshot))),cumulativeReserved:snapshot.cumulativeReserved,financialAuthority:false,sendPermission:false,settlementVerified:false});
+}
 export async function main(args = process.argv.slice(2)) {
+  if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){
     assertInventorySelectionWindow(PUBLIC_CREDIT_ADMISSION.inventory);
     const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');

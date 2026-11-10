@@ -254,6 +254,41 @@ export class MainnetCampaignBudget {
       this.#persist(); return this.#public(candidate, 'reserved');
     });
   }
+  /** Atomic accounting only. Existing rows always require reconciliation. */
+  reserveBatch(values) {
+    if (!Array.isArray(values) || Object.getPrototypeOf(values) !== Array.prototype) refuse('invalid_batch');
+    const descriptors = Object.getOwnPropertyDescriptors(values);
+    const length = descriptors.length?.value;
+    if (!Number.isSafeInteger(length) || length < 1 || length > 8
+        || Reflect.ownKeys(descriptors).length !== length + 1
+        || Array.from({ length }, (_, index) => String(index)).some(key => !Object.hasOwn(descriptors[key] ?? {}, 'value'))) refuse('invalid_batch');
+    const requested = Array.from({ length }, (_, index) => {
+      const value = descriptors[String(index)].value;
+      const keys = ['intentId', 'caseId', 'asset', 'amount', 'maxSourceFee', 'sourceWalletScope', 'backend', 'targetIdentity'];
+      if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) refuse('invalid_public_record');
+      const fields = Object.getOwnPropertyDescriptors(value);
+      if (Reflect.ownKeys(fields).length !== keys.length || keys.some(key => !Object.hasOwn(fields[key] ?? {}, 'value'))) refuse('invalid_public_record');
+      return intent(Object.fromEntries(keys.map(key => [key, fields[key].value])));
+    });
+    if (new Set(requested.map(row => row.intentId)).size !== length) refuse('duplicate_intent_id');
+    if (this.#closed) refuse('campaign_writer_closed');
+    const existing = requested.map(row => this.#state.reservations.find(record => record.intent.intentId === row.intentId));
+    if (existing.some((record, index) => record && encode(record.intent) !== encode(requested[index]))) refuse('immutable_intent_conflict');
+    if (existing.some(Boolean) && !existing.every(Boolean)) refuse('batch_partial_reservation');
+    const candidates = requested.map(row => ({ intent: row, reportedTransactionId: null }));
+    const state = { ...this.#state, reservations: [...this.#state.reservations, ...candidates] };
+    if (!existing.some(Boolean)) {
+      totals(state);
+      if (Buffer.byteLength(encode(state)) > LIMIT) refuse('checkpoint_too_large');
+    }
+    return this.#operate(() => {
+      const status = existing.every(Boolean) ? 'reconcile_only' : 'reserved';
+      if (status === 'reserved') { this.#state = state; this.#persist(); }
+      return { status, reservationPersisted: true, reconciliationRequired: status === 'reconcile_only',
+        sendPermission: false, budgetEvidenceOnly: true, chainConfirmation: 'unknown',
+        reservations: clone(status === 'reserved' ? candidates : existing), cumulativeReserved: totals(this.#state) };
+    });
+  }
   recordReportedTransaction(intentId, txid) {
     identifier(intentId); transaction(txid);
     if (this.#closed) refuse('campaign_writer_closed');

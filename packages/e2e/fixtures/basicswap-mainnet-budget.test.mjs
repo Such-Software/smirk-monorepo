@@ -284,3 +284,53 @@ test('a hardlinked lease is retained and missing or foreign scope never creates 
   assert.equal(fs.existsSync(foreign), false);
   refusal(() => new Budget()); refusal(() => new Budget(Budget));
 });
+
+test('batch reserves all rows with one replacement and reopens reconciliation-only', t => {
+  const directory=fixture(t); let ledger=Budget.create(directory,scope());
+  const rows=Array.from({length:8},(_,i)=>intent({intentId:`batch-${i}`,caseId:`case-${Math.floor(i/2)}`,asset:i%2?'WOW':'LTC',amount:'100',maxSourceFee:'0'}));
+  let renames=0;const rename=fs.renameSync;t.mock.method(fs,'renameSync',(...args)=>{renames++;return rename(...args);});
+  const result=ledger.reserveBatch(rows);assert.equal(result.status,'reserved');assert.equal(result.sendPermission,false);assert.equal(renames,1);
+  assert.equal(result.reservations.length,8);ledger.close();ledger=owns(t,Budget.open(directory,scope()));
+  const second=ledger.reserveBatch(rows);assert.equal(second.status,'reconcile_only');assert.equal(second.reconciliationRequired,true);assert.equal(renames,1);
+  assert.deepEqual(ledger.snapshot().cumulativeReserved,{LTC:'400',WOW:'400'});
+});
+
+test('batch rejects partial, conflict, accessors, duplicates and caps before writes', t => {
+  const directory=fixture(t);const ledger=owns(t,Budget.create(directory,scope()));const one=intent(),two=intent({intentId:'second'});
+  ledger.reserve(one);const before=fs.readFileSync(path.join(directory,'checkpoint.json'));
+  for(const input of [[one,two],[{...one,amount:'2'}],[two,two],[],Array(9).fill(two),[intent({amount:'9000'})]]) refusal(()=>ledger.reserveBatch(input));
+  let invoked=false;const getter={...two};Object.defineProperty(getter,'amount',{enumerable:true,get(){invoked=true;return '1';}});
+  refusal(()=>ledger.reserveBatch([getter]));assert.equal(invoked,false);
+  assert.deepEqual(fs.readFileSync(path.join(directory,'checkpoint.json')),before);
+  assert.equal(ledger.reserveBatch([one]).status,'reconcile_only');
+});
+
+for(const stage of ['rename','directory-sync','readback']) test(`batch ${stage} fault refuses and retains the lease`,t=>{
+  const directory=fixture(t),ledger=Budget.create(directory,scope());const rows=[intent(),intent({intentId:'batch-wow',asset:'WOW'})];
+  const fault=()=>{throw Object.assign(new Error('withheld'),{code:'EIO'});};
+  if(stage==='rename')t.mock.method(fs,'renameSync',fault);
+  if(stage==='directory-sync'){const sync=fs.fsyncSync;t.mock.method(fs,'fsyncSync',fd=>fs.fstatSync(fd).isDirectory()?fault():sync(fd));}
+  if(stage==='readback'){const rename=fs.renameSync,read=fs.readSync;let replaced=false;t.mock.method(fs,'renameSync',(...args)=>{const result=rename(...args);replaced=true;return result;});t.mock.method(fs,'readSync',(...args)=>replaced?fault():read(...args));}
+  refusal(()=>ledger.reserveBatch(rows),'storage_io_error');refusal(()=>ledger.snapshot(),'campaign_writer_closed');
+  refusal(()=>Budget.open(directory,scope()),'campaign_writer_lease_held');t.mock.reset();ledger.close();
+  const records=JSON.parse(fs.readFileSync(path.join(directory,'checkpoint.json'))).reservations;
+  assert.equal(records.length,stage==='rename'?0:2);
+});
+
+test('batch checks checkpoint size before replacing bytes',t=>{
+ const directory=fixture(t);let ledger=Budget.create(directory,scope());ledger.close();
+ const long='x'.repeat(150),make=i=>intent({intentId:`row-${i}-${long}`,caseId:long,amount:'1',maxSourceFee:'0',sourceWalletScope:long,backend:long,targetIdentity:long});
+ const state={version:1,campaign:scope(),reservations:[]};
+ while(Buffer.byteLength(JSON.stringify(state)+'\n')<256*1024-2000)state.reservations.push({intent:make(state.reservations.length),reportedTransactionId:null});
+ const file=path.join(directory,'checkpoint.json');fs.writeFileSync(file,JSON.stringify(state)+'\n',{mode:0o600});ledger=owns(t,Budget.open(directory,scope()));
+ const before=fs.readFileSync(file),next=Array.from({length:8},(_,i)=>make(state.reservations.length+i));
+ refusal(()=>ledger.reserveBatch(next),'checkpoint_too_large');assert.deepEqual(fs.readFileSync(file),before);
+});
+
+
+test('batch arithmetic overflow refuses before replacing bytes',t=>{
+ const limit='18446744073709551615',sc=scope();sc.caps.LTC=limit;const directory=fixture(t),ledger=owns(t,Budget.create(directory,sc));
+ const before=fs.readFileSync(path.join(directory,'checkpoint.json'));
+ refusal(()=>ledger.reserveBatch([intent({amount:limit,maxSourceFee:'0'}),intent({intentId:'overflow',amount:'1',maxSourceFee:'0'})]),'atomic_sum_out_of_range');
+ assert.deepEqual(fs.readFileSync(path.join(directory,'checkpoint.json')),before);
+});

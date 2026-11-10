@@ -356,3 +356,55 @@ export function compareForwardFollowerClaim({selected,plan,controller,factsRaw,c
  const snapshot=budget.snapshot(),captured=reservePublicStockExposure(budget,selected,controller,null,snapshot);checkPublicStockExposure(budget,captured);
  return Object.freeze({consistent:true,financialAuthority:false,stockReceiptVerified:false,completedStockCustody:false,reservationsReleased:false,chainworkVerified:false});
 }
+
+/** Fixed reviewed accounting envelopes. They do not grant signing or wallet authority. */
+export function nativePrechargeRows(profile, selected) {
+ exact(profile,['schema','kind','nodeSha256','python','pythonSha256','campaignDirectory','campaign','clientSourceCommit40','source','notAfter','cases']);
+ need(profile.schema===1&&profile.kind==='ordinary-native-exposure-profile'&&same(profile.campaign,selected.campaign)
+  &&profile.campaignDirectory===selected.campaignDirectory&&profile.nodeSha256===selected.nodeSha256
+  &&profile.python===selected.python&&profile.pythonSha256===selected.pythonSha256
+  &&profile.clientSourceCommit40===selected.clientSourceCommit40&&same(profile.source,selected.source)
+  &&Number.isSafeInteger(profile.notAfter)&&profile.notAfter>0,'native-precharge-profile');
+ need(Array.isArray(profile.cases)&&profile.cases.length===4,'native-precharge-cases');
+ const roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
+ const ids=new Set(),seenRoles=new Set(),rows=[];
+ for(const c of profile.cases){
+  exact(c,['caseId','role','walletFingerprint','backendIdentity32','ltcAddressSha256','wowAddressSha256','ltcAtoms','wowAtoms','ltcFeeCap','wowFeeCap','ltcExposure','wowExposure']);digest(c.caseId);digest(c.walletFingerprint);digest(c.backendIdentity32);digest(c.ltcAddressSha256);digest(c.wowAddressSha256);
+  const ltc=atoms(c.ltcAtoms,true),wow=atoms(c.wowAtoms,true),ltcFee=atoms(c.ltcFeeCap,true),wowFee=atoms(c.wowFeeCap,true);
+  const nativeLtc=['forward-maker-leader','reverse-requester-leader'].includes(c.role);
+  need(atoms(c.ltcExposure,true)>=(nativeLtc?ltc:0n)+ltcFee
+   &&atoms(c.wowExposure,true)>=(nativeLtc?0n:wow)+wowFee,'native-precharge-principal-fee-floor');
+  need(roles.includes(c.role)&&!ids.has(c.caseId)&&!seenRoles.has(c.role),'native-precharge-case');ids.add(c.caseId);seenRoles.add(c.role);
+  for(const asset of ['LTC','WOW']){const amount=c[asset==='LTC'?'ltcExposure':'wowExposure'];atoms(amount,true);
+   rows.push({intentId:'native-'+c.caseId+'-'+asset,caseId:'native-'+c.caseId,asset,amount,maxSourceFee:'0',sourceWalletScope:asset+':'+c[asset==='LTC'?'ltcAddressSha256':'wowAddressSha256'],backend:'native:'+c.backendIdentity32,targetIdentity:'native-case:'+c.caseId});}
+ }
+ return rows;
+}
+/** Before initial precharge, conservatively leave all four full stock ceilings available. */
+export function checkNativePrechargeCapacity(snapshot, rows, selected, profile) {
+ need(same(snapshot.campaign,selected.campaign),'native-precharge-campaign');
+ need(profile.cases.every(c=>!snapshot.reservations.some(row=>row.intent.caseId===c.caseId)),'native-precharge-stock-case-already-started');
+ for(const asset of ['LTC','WOW']){
+  const native=rows.filter(row=>row.asset===asset).reduce((sum,row)=>sum+atoms(row.amount,true)+atoms(row.maxSourceFee),0n);
+  need(atoms(snapshot.cumulativeReserved[asset])+native+4n*atoms(selected.maxExposure[asset],true)<=atoms(selected.campaign.caps[asset],true),'native-precharge-four-case-capacity');
+ }
+}
+/** Pure accounting observation remains available after admission expires. */
+export function nativePrechargePresent(snapshot, rows) {
+ return rows.every(row=>{const found=snapshot.reservations.filter(value=>value.intent.intentId===row.intentId);
+  return found.length===1&&found[0].reportedTransactionId===null&&same(found[0].intent,row)
+   &&snapshot.reservations.filter(value=>value.intent.caseId===row.caseId).length===2;});
+}
+export function verifyNativePrecharge(budget, profile, selected, controller, facts, cell) {
+ const rows=nativePrechargeRows(profile,selected),snapshot=budget.snapshot();
+ need(same(snapshot.campaign,profile.campaign),'native-precharge-campaign');
+ const c=profile.cases.find(value=>value.caseId===controller.case.case_id);
+ need(c&&c.role===cell.role&&c.ltcAtoms===controller.case.ltc_atoms&&c.wowAtoms===controller.case.wow_atoms
+  &&c.ltcAddressSha256!==controller.case.ltc_address_sha256&&c.wowAddressSha256!==controller.case.wow_address_sha256
+  &&Number.isSafeInteger(controller.case.valid_until)&&controller.case.valid_until<=profile.notAfter
+  &&Date.now()<profile.notAfter*1000,'native-precharge-case-binding');
+ if(facts!==null)need(facts.walletFingerprint===c.walletFingerprint&&facts.backendIdentity32===c.backendIdentity32
+  &&facts.clientSourceCommit40===profile.clientSourceCommit40&&same(facts.source,profile.source),'native-precharge-wallet-binding');
+ need(nativePrechargePresent(snapshot,rows),'native-precharge-row-missing-or-changed');
+ return snapshot;
+}

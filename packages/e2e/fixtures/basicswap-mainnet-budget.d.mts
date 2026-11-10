@@ -61,6 +61,8 @@ export class MainnetCampaignBudget {
   static open(directory: string, expectedScope: CampaignScope): MainnetCampaignBudget;
   /** Persists before acknowledgement. Every existing ID is reconciliation only. */
   reserve(intent: FundingIntent): ReservationEvidence;
+  /** One checkpoint for the entire batch; existing IDs are reconciliation only. */
+  reserveBatch(intents: readonly FundingIntent[]): Omit<ReservationEvidence, 'reservation'> & { readonly reservations: readonly PublicReservation[] };
   recordReportedTransaction(intentId: string, publicTxid: string): ReservationEvidence;
   snapshot(): CampaignSnapshot;
   /** Storage faults revoke operations but retain the lease until this explicit

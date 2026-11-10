@@ -116,6 +116,51 @@ including the native counterparty principal, require their own accounting.
 Stock can consume later external deposits; this mechanism neither fences
 third-party donations nor claims a lifetime bound on all future wallet receipts.
 
+### Closed native exposure precharge
+
+`PUBLIC_NATIVE_PRECHARGE_ADMISSION` is a separate source selection and defaults
+NULL. Its reviewed profile fixes four distinct case IDs and roles, native wallet
+and backend identity, the two actual native address hashes, chain-named principal,
+positive per-asset fee caps and maximum exposures. Each native address must differ
+from the corresponding actual stock address. No amount or fee is selected by
+default. These are maximum exposure envelopes, not fabricated transfers or proof
+of an actual fee.
+
+After an exact profile is independently reviewed and admitted under protected
+source, the same stock parent accepts a canonical four-field public review:
+`schema`, `kind` equal to `ordinary-native-exposure-precharge`,
+`selectionSha256` of the selected profile, and `valid_until`. The fixed invocation
+is:
+
+```sh
+<absolute-reviewed-node> <absolute-reviewed-source>/packages/e2e/scripts/basicswap-native-mainnet-leader.mjs \
+  --review <absolute-review-path> --expect-review <review-sha256>
+```
+
+A digest selects exact bytes; it does not itself establish independent review.
+
+Before the first batch write, the parent requires all four stock case IDs to be
+unstarted and conservatively checks that the existing cumulative charges plus
+all eight native rows plus four times each selected stock per-case maximum fit
+the original campaign caps. This can refuse a plan that might fit at smaller
+case-specific stock amounts. It then writes the eight positive native-asset rows
+in one checkpoint replacement under the existing budget lease. Mixed or changed
+batches refuse. A repeated complete exact batch returns reconciliation-only;
+failed persistence or readback is unknown until the existing owner safely
+reconciles it. No reservations are released or refunded. An expired original
+review may inspect and reconcile an already complete batch; it cannot add rows
+or authorize a new stock action. Each stock action has its own current review.
+
+The accounting result binds the selected profile, exact review, canonical full
+campaign snapshot digest and cumulative totals. Before publish, accept or take,
+the parent checks the entire batch and the selected case. Actual native wallet,
+backend and source facts are additionally checked for accept and take; a stock
+maker publication occurs before native facts exist. The operator must hold native
+financial actions until the exact full precharge and separate native admission
+are verified. The native signer does not consult this budget: these records are
+operational accounting, not a signer-enforced cap, wallet custody proof,
+transaction confirmation or settlement authority.
+
 ## Required custody reconciliation before live activation
 
 A different case that shares either stock wallet identity or the reviewed engine
