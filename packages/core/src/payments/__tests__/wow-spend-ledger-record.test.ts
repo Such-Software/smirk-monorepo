@@ -151,3 +151,22 @@ test('controlled ordinary rows retain their kind and cannot be read as unclassif
   assert.throws(() => assertWowBroadcastTransition(controlled, { ...controlled, kind: 'OrdinaryWow' }));
   assert.throws(() => validateWowLedgerSnapshot({ ...state, operations: [{ ...controlled, kind: 'UnrecognizedWow' as never }] }, state.namespace));
 });
+
+test('explicit sweep intent is authenticated without changing legacy rows or native contexts', () => {
+  const {snapshot,row,recipe,summary}=fixture(),sweep:WowSpendRecord={...row,sweep:true};
+  const saved={...snapshot,operations:[sweep]};
+  assert.equal(validateWowLedgerSnapshot(saved,snapshot.namespace).operations[0]!.sweep,true);
+  assert.equal(wowSpendContext(saved,sweep),wowSpendContext(snapshot,row));
+  assert.deepEqual(validateWowLedgerSnapshot(snapshot,snapshot.namespace),snapshot);
+  assert.throws(()=>assertWowBroadcastTransition(row,sweep));
+  assert.throws(()=>assertWowBroadcastTransition(sweep,row));
+  assert.doesNotThrow(()=>assertWowBroadcastTransition(sweep,transitionWowSpendRecord(sweep,'PreparingStarted')));
+  for(const value of [false,null,'true'])assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[{...row,sweep:value}]},snapshot.namespace));
+  assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[{...sweep,kind:'FollowerWow'}]},snapshot.namespace));
+  assert.throws(()=>validateWowNativeSummary(JSON.stringify(summary),saved,sweep,recipe));
+  assert.equal(validateWowNativeSummary(JSON.stringify(summary),snapshot,row,recipe).fee,'500');
+  assert.equal(validateWowNativeSummary(JSON.stringify({...summary,fee:'1000'}),saved,sweep,recipe).fee,'1000');
+  const prep={algorithm32:summary.algorithm32,completeContext32:summary.completeContext32,digest32:summary.preparationDigest32,recipeHex:Buffer.from(recipe).toString('hex'),feeAtoms:'500',keyImages:summary.keyImages32,unsignedDigest32:summary.unsignedDigest32};
+  assert.doesNotThrow(()=>validateWowLedgerSnapshot({...snapshot,operations:[{...row,phase:'Prepared',preparation:prep}]},snapshot.namespace));
+  assert.throws(()=>validateWowLedgerSnapshot({...saved,operations:[{...sweep,phase:'Prepared',preparation:prep}]},snapshot.namespace));
+});
