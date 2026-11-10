@@ -1,0 +1,401 @@
+#!/usr/bin/env node
+/** Replace one retired original-origin public extension graph. Never opens a wallet or browser. */
+import {createHash,randomUUID} from 'node:crypto';
+import {constants} from 'node:fs';
+import {lstat,mkdir,open,realpath,rename} from 'node:fs/promises';
+import {execFileSync,spawn} from 'node:child_process';
+import {dirname,join,resolve} from 'node:path';
+import {homedir} from 'node:os';
+import {fileURLToPath} from 'node:url';
+import {ordinaryArtifactPlacementSelection} from './ordinary-artifact-placement-selection.mjs';
+
+const OWNER_URL=import.meta.url;
+const ROOT=resolve(fileURLToPath(new URL('../../../',OWNER_URL)));
+const BASE='/home/jw/Build/smirk-first-native-r6-case-20261027';
+const ORIGINAL=Object.freeze({extension:BASE+'/prepared/extension',profile:BASE+'/alice-profile-r1',
+ ownerDirectory:'/home/jw/Build/smirk-ltc-funded-recovery-20261104',extensionId:'bleihakflfjkkellikdlfjkgbcbmcmil',
+ preparation:BASE+'/prepared/preparation.json',preparationSha256:'ad766a68881aec2ee187afd3d1ed4b26d8f791ac8df2cbd55b06c0502ef2a5cc'});
+const FLEET='/home/jw/src/such-fleet-controlled-browser-funding-20261109';
+const FLEET_COMMIT='8f7e42b1ab411548635a3b3c2fb35235a828f40a';
+const SELF='packages/e2e/scripts/ordinary-artifact-placement.mjs';
+const SELECTION='packages/e2e/scripts/ordinary-artifact-placement-selection.mjs';
+const SOURCE_FILES=Object.freeze([SELF,
+ 'packages/e2e/scripts/controlled-browser-funding-inspect.mjs','packages/e2e/scripts/controlled-browser-funding-addon.mjs',
+ 'packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/controlled-browser-funding-runtime.mjs',
+ 'packages/e2e/scripts/basicswap-native-maker-session.mjs','packages/e2e/scripts/basicswap-runner-diagnostics.mjs',
+ 'packages/e2e/scripts/basicswap-native-firefox-focus.mjs','scripts/basicswap-funded-leader-wasm.mjs',
+ 'packages/e2e/fixtures/E-swaps-build.mjs','packages/e2e/scripts/rebind-release-candidate.mjs',
+ 'packages/e2e/fixtures/release-candidate.mjs','packages/e2e/fixtures/release-candidate.json',
+ 'scripts/release-artifacts.mjs','scripts/release-admission.mjs','scripts/stage-collected-candidate.mjs','scripts/native-release-product.mjs']);
+const MODES=Object.freeze(['standard-vite-browser-qualification-v1','staged-recording-candidate-v1']);
+const hash=raw=>createHash('sha256').update(raw).digest('hex');
+const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+const hex=(v,n=64)=>typeof v==='string'&&new RegExp('^[0-9a-f]{'+n+'}$').test(v)&&/[1-9a-f]/.test(v);
+const absolute=v=>typeof v==='string'&&resolve(v)===v&&v.startsWith('/')&&!/[\x00-\x1f\x7f]/.test(v);
+const equal=(a,b)=>canonical(a)===canonical(b);
+const combinedFailures=new WeakMap();let stageRefusalType;
+class PlacementRefusal extends Error {constructor(cause){super('Ordinary public artifact placement refused.');this.cause=cause;}}
+const need=(v,cause)=>{if(!v)throw new PlacementRefusal(cause);};
+function fields(v,keys,cause){
+ need(v&&typeof v==='object'&&!Array.isArray(v)&&Object.getPrototypeOf(v)===Object.prototype&&equal(Object.keys(v).sort(),[...keys].sort())&&keys.every(key=>Object.hasOwn(Object.getOwnPropertyDescriptor(v,key)??{},'value')),cause);
+ return v;
+}
+function safeCause(error){
+ if(combinedFailures.has(error))return combinedFailures.get(error).cause;
+ if(error instanceof PlacementRefusal)return error.cause;
+ const code=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'code')?.value:undefined;
+ const message=error&&typeof error==='object'?Object.getOwnPropertyDescriptor(error,'message')?.value:undefined;
+ if(typeof message==='string'){
+  if(/^funding_[a-z_]{1,100}$/.test(message))return message;
+  if(stageRefusalType&&error instanceof stageRefusalType){const match=/^Candidate staging refused: ([A-Za-z0-9 ()/+-]{1,120})\.$/.exec(message);if(match)return 'placement_stage_'+match[1].toLowerCase().replace(/[^a-z0-9]+/g,'_');}
+  if(/^the staged release does not verify: (extension|macos|linux|windows) source provenance is missing;/.test(message))return 'placement_staged_platform_provenance_missing';
+  if(message.includes('artifact digest differs for'))return 'placement_staged_artifact_digest_changed';
+  if(/^the unpacked build.*differs from the zip$/.test(message))return 'placement_staged_zip_payload_changed';
+  if(/^the unpacked build lacks /.test(message))return 'placement_staged_zip_payload_missing';
+  if(message==='EXTENSION_ZIP is not the expected release zip (SHA-256 differs from E2E_EXPECT_ZIP_SHA256)')return 'placement_staged_zip_digest_changed';
+ }
+ return ['ENOENT','EEXIST','EACCES','EPERM','ELOOP','ENOTDIR','EXDEV','ENOSPC','ENOTEMPTY','EIO'].includes(code)?'placement_io_'+code.toLowerCase():'placement_observation_unknown';
+}
+function environment(){
+ need(process.execArgv.length===0,'placement_node_arguments');
+ for(const [key,value]of Object.entries(process.env))if(value&&(key.startsWith('VITE_')||['NODE_OPTIONS','NODE_PATH','DEBUG','PWDEBUG','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT'].includes(key)))throw new PlacementRefusal('placement_environment_override');
+}
+async function helpers(){
+ // No candidate module or profile/artifact helper is loaded before the NULL guard.
+ const inventory=await import(new URL('./controlled-browser-funding-inspect.mjs',OWNER_URL));
+ const browser=await import(new URL('./controlled-browser-funding-browser.mjs',OWNER_URL));
+ const reader=await import(new URL('./controlled-browser-funding-addon.mjs',OWNER_URL));
+ const json=await import(new URL('../../../scripts/stage-collected-candidate.mjs',OWNER_URL));stageRefusalType=json.StageRefusal;
+ return {inventory:inventory.fundingArtifactInventory,acquire:inventory.acquireFundingInspectionOwner,
+  profile:browser.retainedFundingProfileIdentity,read:reader.readFundingPublicInput,parse:json.strictStageJson};
+}
+async function absent(path,cause){
+ try{await lstat(path);}catch(error){if(error.code==='ENOENT')return;throw error;}throw new PlacementRefusal(cause);
+}
+async function directory(path,{privateLeaf=false}={}){
+ need(absolute(path),'placement_absolute_path');
+ for(let at=path;;at=dirname(at)){
+  const s=await lstat(at);need(s.isDirectory()&&!s.isSymbolicLink()&&await realpath(at)===at&&[0,process.getuid()].includes(s.uid)
+   &&(!(s.mode&0o022)||['/tmp','/private/tmp'].includes(at)&&s.uid===0&&(s.mode&0o1000)),'placement_directory_custody');
+  if(at===path&&privateLeaf)need(s.uid===process.getuid()&&(s.mode&0o7777)===0o700,'placement_private_directory');
+  if(dirname(at)===at)break;
+ }
+ return lstat(path,{bigint:true});
+}
+const rootIdentity=s=>({device:String(s.dev),inode:String(s.ino),uid:String(s.uid)});
+async function reference(value,h,limit=1024*1024){
+ fields(value,['path','sha256'],'placement_reference_schema');need(absolute(value.path)&&hex(value.sha256),'placement_reference_schema');
+ need(value.path.startsWith('/home/jw/Build/')&&value.path!==ORIGINAL.profile&&!value.path.startsWith(ORIGINAL.profile+'/'),'placement_public_reference_scope');
+ await directory(dirname(value.path));const raw=await h.read(value.path,limit);need(hash(raw)===value.sha256,'placement_reference_changed');return raw;
+}
+async function jsonReference(value,h,limit){return h.parse(await reference(value,h,limit));}
+async function newFile(path,raw){
+ const fd=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);
+ try{await fd.writeFile(raw);await fd.sync();}finally{await fd.close();}
+}
+async function syncDirectory(path){const fd=await open(path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);try{await fd.sync();}finally{await fd.close();}}
+function git(directory,args){
+ return execFileSync('/usr/bin/git',['-C',directory,...args],{env:{PATH:'/usr/bin:/bin',LC_ALL:'C',GIT_OPTIONAL_LOCKS:'0',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_GRAFT_FILE:'/dev/null'},timeout:10000,maxBuffer:4*1024*1024,stdio:['ignore','pipe','pipe']});
+}
+async function source(review,h){
+ need(!git(ROOT,['status','--porcelain','--untracked-files=all']).toString().trim(),'placement_source_not_clean');
+ need(git(ROOT,['remote','get-url','such-gitea']).toString().trim()==='ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git','placement_source_remote');
+ const head=git(ROOT,['rev-parse','HEAD']).toString().trim();need(hex(head,40)&&hex(review.codeBaseCommit,40),'placement_source_commit');
+ fields(review.sourceInputs,SOURCE_FILES,'placement_source_inputs');git(ROOT,['merge-base','--is-ancestor',review.codeBaseCommit,head]);
+ for(const name of SOURCE_FILES){const raw=git(ROOT,['show',review.codeBaseCommit+':'+name]);need(hex(review.sourceInputs[name])&&hash(raw)===review.sourceInputs[name]
+  &&hash(await h.read(join(ROOT,name),4*1024*1024))===hash(raw),'placement_retained_source_changed');}
+ need(hash(await h.read(join(ROOT,SELECTION),65536))===hash(git(ROOT,['show',head+':'+SELECTION])),'placement_selector_changed');
+ const node=await realpath(process.execPath);need(node===review.runtime.nodePath&&process.version===review.runtime.nodeVersion
+  &&hash(await h.read(node,512*1024*1024))===review.runtime.nodeSha256,'placement_node_changed');
+ return head;
+}
+function groupAbsent(group){
+ need(Number.isSafeInteger(group)&&group>1,'placement_retirement_group');
+ try{process.kill(-group,0);}catch(error){if(error.code==='ESRCH')return true;throw new PlacementRefusal('placement_group_observation_unknown');}
+ throw new PlacementRefusal('placement_browser_group_present');
+}
+async function fleetSource(h){
+ await directory(FLEET);
+ await absent(join(FLEET,'scripts/lib/__pycache__'),'placement_fleet_python_cache_present');
+ await absent(join(FLEET,'scripts/lib/fleet_source_runtime.pyc'),'placement_fleet_python_cache_present');
+ need(git(FLEET,['rev-parse','HEAD']).toString().trim()===FLEET_COMMIT&&!git(FLEET,['status','--porcelain','--untracked-files=all']).toString().trim()
+  &&git(FLEET,['remote','get-url','such-gitea']).toString().trim()==='ssh://such-git@git.such.software:2222/such-gitea/such-fleet.git','placement_fleet_source');
+ const fixed=['scripts/verify-protected-green-ssh.sh','scripts/lib/fleet_source_runtime.py','configs/operations/reviewed-phase-a-v1.json','configs/git-server/namespace-authority-v1.json'];
+ for(const name of fixed)need(hash(await h.read(join(FLEET,name),4*1024*1024))===hash(git(FLEET,['show',FLEET_COMMIT+':'+name])),'placement_fleet_gate_bytes');
+ const prefix='tools/gitea-ssh-api/',tool=await h.inventory(join(FLEET,'tools/gitea-ssh-api'));
+ const declared=git(FLEET,['ls-tree','-r','--name-only',FLEET_COMMIT,'--',prefix]).toString().trim().split('\n').filter(Boolean).map(name=>name.slice(prefix.length)).sort();
+ need(equal(tool.files.map(row=>row.path).sort(),declared),'placement_fleet_gate_inventory');
+ for(const row of tool.files)need(row.sha256===hash(git(FLEET,['show',FLEET_COMMIT+':'+prefix+row.path])),'placement_fleet_gate_bytes');
+ return hash(canonical({files:tool.files,fixed:fixed.map(name=>[name,hash(git(FLEET,['show',FLEET_COMMIT+':'+name]))])}));
+}
+async function protectedSource(head,h){
+ // Reuse the enrolled read-only protected-source gate. No Vault or full local gate.
+ const before=await fleetSource(h);
+ const env={PATH:process.env.PATH,HOME:homedir(),LANG:'C',LC_ALL:'C',PYTHONDONTWRITEBYTECODE:'1',...(process.env.SSH_AUTH_SOCK?{SSH_AUTH_SOCK:process.env.SSH_AUTH_SOCK}:{})};
+ const child=spawn(join(FLEET,'scripts/verify-protected-green-ssh.sh'),['--target','such-gitea/smirk-monorepo','--commit',head,'--source-repo',ROOT],{detached:true,stdio:['ignore','inherit','inherit'],env});
+ let terminal=false,code=null,spawnError=false;const done=new Promise(resolve=>{child.once('error',()=>{spawnError=true;terminal=true;resolve();});child.once('close',value=>{code=value;terminal=true;resolve();});});
+ const wait=async ms=>{let timer;try{await Promise.race([done,new Promise(resolve=>{timer=setTimeout(resolve,ms);})]);}finally{clearTimeout(timer);}};
+ await wait(120000);
+ need(Number.isSafeInteger(child.pid)&&child.pid>1&&!spawnError,'placement_gate_launch_refused');
+ let forced=false,absenceSeen=false;
+ for(const signal of ['SIGTERM','SIGKILL']){
+  let gone=false;try{process.kill(-child.pid,0);}catch(error){if(error.code==='ESRCH')gone=true;else throw new PlacementRefusal('placement_gate_group_unknown');}
+  if(gone){absenceSeen=true;if(terminal)break;await wait(3000);continue;}
+  need(!absenceSeen,'placement_gate_group_reappeared');forced=true;try{process.kill(-child.pid,signal);}catch(error){need(error.code==='ESRCH','placement_gate_group_unknown');}await wait(3000);
+ }
+ need(Number.isSafeInteger(child.pid)&&child.pid>1&&terminal&&!spawnError&&code===0&&!forced,'placement_protected_source_gate_refused');
+ groupAbsent(child.pid);need(await fleetSource(h)===before,'placement_fleet_gate_changed');
+}
+function reviewShape(review,expected){
+ fields(review,['schema','kind','operationId','reviewedAt','validUntil','codeBaseCommit','sourceInputs','runtime','out','profileIdentity',
+  'oldArtifactSha256','newArtifactSha256','candidateDirectory','candidateClientCommit','native','evidence','process','retirement','financialAuthority'],'placement_review_schema');
+ need(review.schema===1&&review.kind==='original-alice-ordinary-artifact-placement'&&review.financialAuthority===false
+  &&/^[0-9a-f]{32}$/.test(review.operationId)&&hex(expected)&&Number.isSafeInteger(review.reviewedAt)&&Number.isSafeInteger(review.validUntil)
+  &&review.validUntil>review.reviewedAt&&review.validUntil<=review.reviewedAt+86400000,'placement_review_scope');
+ need(review.out===BASE+'/ordinary-placement/runs/'+review.operationId&&absolute(review.candidateDirectory)&&review.candidateDirectory.startsWith('/home/jw/Build/')
+  &&hex(review.candidateClientCommit,40)&&hex(review.oldArtifactSha256)&&hex(review.newArtifactSha256)&&review.oldArtifactSha256!==review.newArtifactSha256,'placement_review_paths');
+ for(const fixed of [ORIGINAL.extension,ORIGINAL.profile,ORIGINAL.ownerDirectory,review.out])need(review.candidateDirectory!==fixed&&!review.candidateDirectory.startsWith(fixed+'/')&&!fixed.startsWith(review.candidateDirectory+'/'),'placement_candidate_overlap');
+ fields(review.runtime,['nodePath','nodeVersion','nodeSha256'],'placement_runtime_schema');need(absolute(review.runtime.nodePath)&&hex(review.runtime.nodeSha256)&&/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(review.runtime.nodeVersion),'placement_runtime_schema');
+ fields(review.native,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','walletJavascriptDigest32'],'placement_native_schema');
+ need(Object.values(review.native).every(v=>hex(v)),'placement_native_schema');
+ need(review.evidence&&MODES.includes(review.evidence.kind),'placement_evidence_kind');
+}
+async function retirement(review,h){
+ const processReceipt=await jsonReference(review.process,h,65536),r=await jsonReference(review.retirement,h,65536);
+ need(processReceipt.schema===1&&processReceipt.kind==='retained-funding-browser-process'&&Number.isSafeInteger(processReceipt.pid)&&processReceipt.pid>1
+  &&processReceipt.processGroup===processReceipt.pid&&processReceipt.uid===process.getuid()&&processReceipt.financialAuthority===false&&hex(processReceipt.reviewedExecutableSha256)
+  &&['linux-proc-start-ticks','darwin-ps-lstart'].includes(processReceipt.startKind)&&typeof processReceipt.start==='string'&&processReceipt.start.length>0,'placement_process_receipt');
+ need(r.schema===1&&r.kind==='retained-funding-browser-retirement'&&r.processGroup===processReceipt.processGroup
+  &&r.directChildTerminal===true&&r.groupAbsent===true&&r.cdpDisconnected===true&&r.callbackTerminal===true&&r.originalProfileRetained===true
+  &&r.normalExit===true&&r.terminal===true&&r.retirementErrors===0&&Array.isArray(r.signals)&&r.signals.length===0
+  &&r.executableSha256===processReceipt.reviewedExecutableSha256,'placement_retirement_unqualified');
+ groupAbsent(r.processGroup);await absent(join(ORIGINAL.profile,'SingletonLock'),'placement_profile_lock_present');
+ const profile=await h.profile(ORIGINAL.profile);need(equal(profile,review.profileIdentity),'placement_profile_identity_changed');
+ return {processReceipt,retirement:r};
+}
+function nativeGraph(inventory,review,h){
+ const raw=inventory.bytes.get('native-swap/provenance.json');need(raw,'placement_native_provenance_missing');const p=h.parse(raw),n=review.native;
+ need(p.schema===1&&p.selector==='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse'&&p.bindingsVersion==='0.2.121'
+  &&p.clientSourceCommit40===review.candidateClientCommit&&hex(p.buildSourceCommit,40)&&p.financialActivation===false
+  &&p.sourceManifestSha256===n.nativeInputsDigest32&&p.moduleSha256===n.productGlueDigest32&&p.wasmSha256===n.productWasmDigest32,'placement_native_provenance_changed');
+ const file=(name,digest)=>{const row=inventory.files.find(v=>v.path===name);need(row&&row.sha256===digest,'placement_native_payload_changed');};
+ file('native-swap/swap_core_bg.wasm',n.productWasmDigest32);file('native-swap/swap_core.js',p.bundledModuleSha256);
+ file('wasm/smirk_wasm.js',n.walletJavascriptDigest32);file('wasm/smirk_wasm_bg.wasm',n.walletWasmDigest32);
+ need(Array.isArray(p.bundledJavaScript)&&p.bundledJavaScript.length>0&&p.bundledJavaScript.length<=1024,'placement_native_chunks');
+ const names=new Set();for(const row of p.bundledJavaScript){need(row&&typeof row.fileName==='string'&&!names.has(row.fileName)&&hex(row.sha256),'placement_native_chunks');names.add(row.fileName);file(row.fileName,row.sha256);}
+ need(inventory.bytes.has('manifest.json'),'placement_normal_manifest_missing');const manifest=h.parse(inventory.bytes.get('manifest.json'));
+ need(manifest.manifest_version===3&&manifest.version==='0.3.2'&&!Object.hasOwn(manifest,'key')&&manifest.background?.service_worker==='background.js'&&manifest.background?.type==='module','placement_normal_chrome_manifest');
+ for(const name of ['popup.html','popup.js','background.js','content.js','inject.js'])need(inventory.bytes.has(name),'placement_normal_entry_missing');
+ return {provenanceSha256:hash(raw),manifestSha256:hash(inventory.bytes.get('manifest.json'))};
+}
+async function evidence(review,candidate,h){
+ const mode=review.evidence.kind;
+ if(mode==='standard-vite-browser-qualification-v1'){
+  fields(review.evidence,['kind','buildReceipt'],'placement_standard_evidence_schema');
+  const r=await jsonReference(review.evidence.buildReceipt,h,1024*1024);
+  fields(r,['schema','kind','sourceCommit','sourceTree','command','artifactDirectory','artifactSha256','nativeProvenanceSha256','nodeSha256','installedDependenciesSha256','workspaceOutputsSha256','packageLockSha256','cleanBefore','cleanAfter','fixtureProjection','compilerOverrides','financialAuthority'],'placement_standard_build_schema');
+  need(r.schema===1&&r.kind==='standard-vite-browser-qualification-build'&&r.sourceCommit===review.candidateClientCommit&&hex(r.sourceTree,40)
+   &&equal(r.command,['node','scripts/build-workspaces.mjs','chrome'])&&r.artifactDirectory===review.candidateDirectory&&r.artifactSha256===candidate.sha256
+   &&r.nativeProvenanceSha256===hash(candidate.bytes.get('native-swap/provenance.json'))&&[r.nodeSha256,r.installedDependenciesSha256,r.workspaceOutputsSha256,r.packageLockSha256].every(v=>hex(v))
+   &&r.cleanBefore===true&&r.cleanAfter===true&&r.fixtureProjection===false&&r.compilerOverrides===false&&r.financialAuthority===false,'placement_standard_build_binding');
+  need(git(ROOT,['rev-parse',r.sourceCommit+'^{tree}']).toString().trim()===r.sourceTree,'placement_standard_source_tree');
+  need(hash(git(ROOT,['show',r.sourceCommit+':package-lock.json']))===r.packageLockSha256,'placement_standard_lock_changed');
+  return {kind:mode,buildReceiptSha256:review.evidence.buildReceipt.sha256,signedCandidate:false,recordingEligible:false};
+ }
+ fields(review.evidence,['kind','staged','run','source','wrapper','chromeZipSha256','stagingReceipt','platformTrustEvidence'],'placement_staged_evidence_schema');
+ const e=review.evidence;need(absolute(e.staged)&&e.staged.startsWith('/home/jw/Build/')&&/^[1-9][0-9]{0,9}$/.test(e.run)
+  &&hex(e.source,40)&&hex(e.wrapper,40)&&hex(e.chromeZipSha256)&&review.candidateClientCommit===e.wrapper,'placement_staged_evidence_scope');
+ need(e.stagingReceipt.path===join(e.staged,'STAGING-RECEIPT.json'),'placement_staging_receipt_path');
+ const stage=await jsonReference(e.stagingReceipt,h);need(stage.schema===1&&stage.kind==='staged-smirk-schema2-candidate'&&stage.version==='0.3.2'
+  &&String(stage.run)===e.run&&stage.source===e.source&&stage.wrapper===e.wrapper&&hex(stage.sourceTree,40)&&hex(stage.ingressBaseCommit,40)
+  &&stage.state==='staged-and-provenance-verified'&&stage.signaturesVerified===false&&stage.releaseQualified===false&&stage.published===false,'placement_staging_receipt_binding');
+ const ext=await h.parse(await h.read(join(e.staged,'RELEASE-PROVENANCE-extension-v0.3.2.json'),1024*1024));
+ need(ext.source_tree===stage.sourceTree&&ext.ingress_base_commit===stage.ingressBaseCommit
+  &&git(ROOT,['rev-parse',e.source+'^{tree}']).toString().trim()===stage.sourceTree,'placement_staging_receipt_tree_changed');
+ await reference(e.platformTrustEvidence,h);
+ const {zipMembers}=await import(new URL('../../../scripts/stage-collected-candidate.mjs',OWNER_URL));
+ const chromePath=join(e.staged,'smirk-wallet-chrome-v0.3.2.zip');
+ const chrome=zipMembers(await reference({path:chromePath,sha256:e.chromeZipSha256},h,128*1024*1024),{maxBytes:128*1024*1024,maxEntries:4096});
+ const zipGraph=[...chrome].map(([path,raw])=>({path,bytes:raw.length,sha256:hash(raw)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+ need(equal(zipGraph,candidate.files),'placement_staged_zip_graph_changed');
+ const firefox=ext.artifacts?.find(row=>row.name==='smirk-wallet-firefox-v0.3.2.zip');
+ need(firefox&&hex(firefox.sha256),'placement_staged_firefox_digest');
+ zipMembers(await reference({path:join(e.staged,firefox.name),sha256:firefox.sha256},h,128*1024*1024),{maxBytes:128*1024*1024,maxEntries:4096});
+ // This import reads the source-owned candidate document, so it belongs only to admitted staged mode.
+ const {candidateFromStaged}=await import(new URL('./rebind-release-candidate.mjs',OWNER_URL));
+ const {proveBuild}=await import(new URL('../fixtures/E-swaps-build.mjs',OWNER_URL));
+ const selected=candidateFromStaged({staged:e.staged,run:e.run,source:e.source});
+ need(selected.buildsWrapper===e.wrapper&&selected.chromeZip.sha256===e.chromeZipSha256,'placement_staged_identity');
+ const proof=proveBuild({distDir:review.candidateDirectory,zipPath:join(e.staged,selected.chromeZip.file),expectZipSha256:e.chromeZipSha256});
+ need(proof.zip?.matchesDist===true,'placement_staged_zip_changed');
+ return {kind:mode,source:e.source,wrapper:e.wrapper,run:e.run,chromeZipSha256:e.chromeZipSha256,platformTrustEvidenceSha256:e.platformTrustEvidence.sha256,
+  signaturesVerifiedByPlacement:false,recordingEligible:false};
+}
+async function optionalFile(path){try{await lstat(path);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
+async function optionalInventory(path,h){try{await lstat(path);}catch(error){if(error.code==='ENOENT')return null;throw error;}await directory(path);return h.inventory(path);}
+function classify(review,current,backup,next){
+ const old=v=>v?.sha256===review.oldArtifactSha256,newGraph=v=>v?.sha256===review.newArtifactSha256;
+ if(old(current)&&backup===null&&next===null)return 'unprepared';
+ if(old(current)&&backup===null&&newGraph(next))return 'prepared';
+ if(current===null&&old(backup)&&newGraph(next))return 'old-retained';
+ if(newGraph(current)&&old(backup)&&next===null)return 'installed';
+ throw new PlacementRefusal('placement_interrupted_graph_unknown');
+}
+async function state(review,h){
+ const backup=ORIGINAL.extension+'.pre-ordinary-'+review.operationId,next=ORIGINAL.extension+'.next-ordinary-'+review.operationId;
+ const current=await optionalInventory(ORIGINAL.extension,h),old=await optionalInventory(backup,h),prepared=await optionalInventory(next,h);
+ return {phase:classify(review,current,old,prepared),backup,next,current,old,prepared};
+}
+async function placementOwnerIdentity(){
+ if(process.platform==='linux'){
+  const file=await open('/proc/'+process.pid+'/stat',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try{
+   const info=await file.stat(),bytes=Buffer.alloc(8193),row=await file.read(bytes,0,bytes.length,0);
+   need(info.uid===process.getuid()&&row.bytesRead>0&&row.bytesRead<bytes.length,'placement_owner_process_metadata');
+   const raw=bytes.subarray(0,row.bytesRead).toString('utf8'),end=raw.lastIndexOf(')'),parts=raw.slice(end+2).trim().split(/\s+/);
+   need(raw.startsWith(String(process.pid)+' (')&&end>0&&parts.length>19&&!['Z','X'].includes(parts[0])
+    &&/^[1-9][0-9]*$/.test(parts[19])&&Number.isSafeInteger(Number(parts[2]))&&Number(parts[2])>0,'placement_owner_process_metadata');
+   return Object.freeze({pid:process.pid,uid:info.uid,processGroup:Number(parts[2]),startKind:'linux-proc-start-ticks',start:parts[19]});
+  }finally{await file.close();}
+ }
+ // Same public ps projection as the existing browser owner, adapted to self rather than child.
+ need(process.platform==='darwin','placement_owner_process_platform');
+ const raw=execFileSync('/bin/ps',['-p',String(process.pid),'-o','uid=,pid=,pgid=,lstart='],{encoding:'utf8',timeout:1000,maxBuffer:4096,
+  env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C'},stdio:['ignore','pipe','pipe']});
+ const match=/^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z]{3} [A-Za-z]{3}\s+\d{1,2} \d\d:\d\d:\d\d \d{4})\s*$/.exec(raw);
+ need(match&&Number(match[1])===process.getuid()&&Number(match[2])===process.pid&&Number(match[3])>0,'placement_owner_process_metadata');
+ return Object.freeze({pid:process.pid,uid:Number(match[1]),processGroup:Number(match[3]),startKind:'darwin-ps-lstart',start:match[4]});
+}
+async function recordAttempt(p,release,acquisition,intentReference){
+ need(typeof release.markerMetadata==='function','placement_acquired_marker_metadata_missing');
+ const marker=await release.markerMetadata(),owner=await placementOwnerIdentity();
+ need(marker.pid===owner.pid&&marker.uid===owner.uid&&marker.nlink==='1'&&(marker.mode&0o7777)===0o600
+  &&Number.isSafeInteger(marker.startedAt)&&marker.startedAt>=acquisition.from&&marker.startedAt<=acquisition.until
+  &&acquisition.until>=acquisition.from&&acquisition.until-acquisition.from<=30000,'placement_marker_acquisition_binding');
+ const attempts=join(p.review.out,'attempts');await directory(attempts,{privateLeaf:true});
+ const id=randomUUID(),path=join(attempts,id+'.json'),value={schema:1,kind:'ordinary-public-artifact-placement-attempt',attemptId:id,
+  operationId:p.review.operationId,reviewSha256:p.reviewSha256,sourceCommit:p.head,originalIntent:intentReference,invocation:p.mode,
+  marker,owner,ownerNodeSha256:p.review.runtime.nodeSha256,acquisition,financialAuthority:false};
+ need(hash(await p.h.read(intentReference.path,65536))===intentReference.sha256&&equal(await release.markerMetadata(),marker)
+  &&equal(await placementOwnerIdentity(),owner),'placement_attempt_identity_changed');
+ const raw=Buffer.from(canonical(value)+'\n');await newFile(path,raw);await syncDirectory(attempts);
+ need(hash(await p.h.read(path,65536))===hash(raw)&&equal(await release.markerMetadata(),marker)
+  &&equal(await placementOwnerIdentity(),owner),'placement_attempt_readback_changed');
+ return {reference:{path,sha256:hash(raw)},marker,owner,originalIntent:intentReference};
+}
+const preparedPlacements=new WeakMap();
+async function prepare(review,reviewSha256,head,h,mode){
+ const preparation=await jsonReference({path:ORIGINAL.preparation,sha256:ORIGINAL.preparationSha256},h,4*1024*1024);
+ need(preparation.extensionDirectory===ORIGINAL.extension&&preparation.expectedExtensionId===ORIGINAL.extensionId&&equal(preparation.profileIdentity,review.profileIdentity),'placement_original_origin_binding');
+ await retirement(review,h);await directory(dirname(ORIGINAL.extension));await directory(review.candidateDirectory,{privateLeaf:true});await directory(dirname(review.out),{privateLeaf:true});
+ const candidate=await h.inventory(review.candidateDirectory);need(candidate.sha256===review.newArtifactSha256,'placement_candidate_graph_changed');nativeGraph(candidate,review,h);
+ const proof=await evidence(review,candidate,h),observed=await state(review,h);
+ if(mode==='--place'){need(observed.phase==='unprepared','placement_initial_state');await absent(review.out,'placement_output_exists');}
+ else{await directory(review.out,{privateLeaf:true});await absent(join(review.out,'completion.json'),'placement_already_complete');}
+ const parent=await lstat(dirname(ORIGINAL.extension)),outParent=await lstat(dirname(review.out));need(parent.dev===outParent.dev,'placement_same_filesystem_required');
+ const token=Object.freeze({});preparedPlacements.set(token,{review,reviewSha256,head,h,candidate,proof,observed,mode});return token;
+}
+async function copyCandidate(path,candidate,h){
+ await absent(path,'placement_candidate_destination_exists');await mkdir(path,{mode:0o700});
+ for(const row of candidate.files){const target=join(path,row.path);need(target.startsWith(path+'/'),'placement_member_path');await mkdir(dirname(target),{recursive:true,mode:0o700});await newFile(target,candidate.bytes.get(row.path));}
+ await syncDirectory(path);need((await h.inventory(path)).sha256===candidate.sha256,'placement_prepared_candidate_changed');
+}
+function intentBody(p,admittedAt,oldRoot){
+ return {schema:1,kind:'ordinary-public-artifact-placement-intent',operationId:p.review.operationId,sourceCommit:p.head,reviewSha256:p.reviewSha256,
+  mode:p.review.evidence.kind,oldArtifactSha256:p.review.oldArtifactSha256,newArtifactSha256:p.review.newArtifactSha256,
+  originalExtension:ORIGINAL.extension,extensionId:ORIGINAL.extensionId,profileIdentity:p.review.profileIdentity,oldRoot,admittedAt,financialAuthority:false};
+}
+async function execute(token,assertCurrent){
+ const p=preparedPlacements.get(token);need(p,'placement_preparation_capability');preparedPlacements.delete(token);
+ const {review,h}=p;let release,attempt,outOwned=false,phase='before-owner',primary=null,known=false,result;
+ try{
+  const admittedAt=Date.now();if(p.mode==='--place')need(admittedAt>=review.reviewedAt&&admittedAt<review.validUntil,'placement_admission_expired');
+  const acquisitionFrom=Date.now();release=await h.acquire(ORIGINAL.ownerDirectory);phase='owner-unattributed';
+  const acquisition={from:acquisitionFrom,until:Date.now()};let intent,intentRaw;
+  if(p.mode==='--place'){
+   await absent(review.out,'placement_output_exists');await mkdir(review.out,{mode:0o700});outOwned=true;await syncDirectory(dirname(review.out));
+   await mkdir(join(review.out,'attempts'),{mode:0o700});
+   intent=intentBody(p,admittedAt,rootIdentity(await lstat(ORIGINAL.extension,{bigint:true})));
+   intentRaw=Buffer.from(canonical(intent)+'\n');await newFile(join(review.out,'intent.json'),intentRaw);await syncDirectory(review.out);
+  }else{
+   intentRaw=await h.read(join(review.out,'intent.json'),65536);intent=h.parse(intentRaw);
+   need(Number.isSafeInteger(intent.admittedAt)&&intent.admittedAt>=review.reviewedAt&&intent.admittedAt<review.validUntil
+    &&equal(intent,intentBody(p,intent.admittedAt,intent.oldRoot))&&intentRaw.toString('utf8')===canonical(intent)+'\n','placement_retained_intent_changed');
+   need(intent.oldRoot&&['device','inode','uid'].every(k=>typeof intent.oldRoot[k]==='string'),'placement_retained_root_missing');outOwned=true;
+  }
+  attempt=await recordAttempt(p,release,acquisition,{path:join(review.out,'intent.json'),sha256:hash(intentRaw)});phase='attributed-before-effects';
+  const current=async()=>{await assertCurrent();need(equal(await release.markerMetadata(),attempt.marker)&&equal(await placementOwnerIdentity(),attempt.owner)
+   &&hash(await h.read(attempt.originalIntent.path,65536))===attempt.originalIntent.sha256&&hash(await h.read(attempt.reference.path,65536))===attempt.reference.sha256,'placement_acquired_owner_changed');};
+  await current();await retirement(review,h);let observed=await state(review,h);
+  if(p.mode==='--place')need(observed.phase==='unprepared','placement_initial_state_changed');
+  phase=observed.phase;
+  if(observed.phase==='unprepared'){
+   await copyCandidate(observed.next,p.candidate,h);observed=await state(review,h);need(observed.phase==='prepared','placement_preparation_not_complete');phase='prepared';
+  }
+  await current();await retirement(review,h);
+  need((await h.inventory(review.candidateDirectory)).sha256===review.newArtifactSha256,'placement_candidate_changed_before_transition');
+  if(observed.phase==='prepared'){
+   need(equal(rootIdentity(await lstat(ORIGINAL.extension,{bigint:true})),intent.oldRoot),'placement_original_root_changed');
+   await absent(observed.backup,'placement_backup_destination_exists');
+   // Cooperative owner and protected same-UID parent, not a kernel no-replace guarantee.
+   await rename(ORIGINAL.extension,observed.backup);await syncDirectory(dirname(ORIGINAL.extension));phase='old-retained';
+   observed=await state(review,h);need(observed.phase==='old-retained','placement_old_retention_unknown');
+  }
+  if(observed.phase==='old-retained'){
+   await current();await retirement(review,h);
+   await absent(ORIGINAL.extension,'placement_original_destination_exists');
+   await rename(observed.next,ORIGINAL.extension);await syncDirectory(dirname(ORIGINAL.extension));phase='installed';
+  }
+  observed=await state(review,h);need(observed.phase==='installed'&&equal(rootIdentity(await lstat(observed.backup,{bigint:true})),intent.oldRoot),'placement_complete_graph_or_old_root_changed');
+  nativeGraph(observed.current,review,h);await retirement(review,h);await current();
+  result={schema:1,kind:'ordinary-public-artifact-placement-complete',sourceCommit:p.head,reviewSha256:p.reviewSha256,operationId:review.operationId,
+   mode:review.evidence.kind,oldArtifactSha256:review.oldArtifactSha256,newArtifactSha256:review.newArtifactSha256,
+   originalPathRetained:true,expectedExtensionId:ORIGINAL.extensionId,actualRuntimeIdentityVerified:false,profileContentsRead:false,profileWritesRequested:false,
+   oldGraphRetained:true,backup:observed.backup,proof:p.proof,signaturesVerifiedByPlacement:false,recordingAuthorized:false,financialAuthority:false};
+  const readback=Buffer.from(canonical(result)+'\n');
+  if(p.mode==='--resume'&&await optionalFile(join(review.out,'placement-readback.json')))need(hash(await h.read(join(review.out,'placement-readback.json'),65536))===hash(readback),'placement_retained_readback_changed');
+  else await newFile(join(review.out,'placement-readback.json'),readback);
+  await syncDirectory(review.out);known=true;
+ }catch(error){primary=error;}
+ if(primary&&outOwned){
+  try{
+   await directory(review.out,{privateLeaf:true});await newFile(join(review.out,'refusal-'+Date.now()+'.json'),Buffer.from(canonical({schema:1,kind:'ordinary-public-artifact-placement-retained',phase,cause:safeCause(primary),attempt:attempt?.reference??null,attributionRecorded:!!attempt,originalProfileRetained:true,automaticRollback:false,financialAuthority:false})+'\n'));
+  }catch{/* Missing/uncertain output cannot justify cleanup or owner release. */}
+ }
+ if(release)try{await release(known);}catch(error){if(primary){const combined=new AggregateError([primary,error],'Placement and cooperative owner retirement refused.');combinedFailures.set(combined,{cause:safeCause(primary),ownerRetirementCause:safeCause(error)});throw combined;}throw error;}
+ if(primary)throw primary;
+ result={...result,cooperativeOwnerReleased:true,attempt:attempt.reference};await newFile(join(review.out,'completion.json'),Buffer.from(canonical(result)+'\n'));await syncDirectory(review.out);return result;
+}
+export async function runOrdinaryArtifactPlacement(args){
+ environment();
+ need(args.length===5&&['--check','--place','--resume'].includes(args[0])&&args[1]==='--review'&&args[3]==='--expect-review'
+  &&absolute(args[2])&&hex(args[4]),'placement_arguments');
+ const selection=ordinaryArtifactPlacementSelection;need(selection,'placement_source_closed');
+ fields(selection,['schema','reviewPath','reviewSha256','independentReview'],'placement_selection_schema');
+ need(Object.isFrozen(selection)&&Object.isFrozen(selection.independentReview),'placement_selection_not_frozen');
+ need(selection.schema===1&&selection.reviewPath===args[2]&&selection.reviewSha256===args[4],'placement_source_selection');
+ need(process.platform==='linux'&&homedir()==='/home/jw','placement_linux_original_host');
+ const h=await helpers(),raw=await reference({path:args[2],sha256:args[4]},h,256*1024),review=h.parse(raw);reviewShape(review,args[4]);
+ need(canonical(review)+'\n'===raw.toString('utf8')&&args[2]===BASE+'/ordinary-placement/reviews/'+review.operationId+'.json','placement_review_canonical_path');
+ const approval=await jsonReference(selection.independentReview,h,65536);
+ fields(approval,['schema','kind','reviewSha256','decision','financialAuthority'],'placement_independent_review_schema');
+ need(approval.schema===1&&approval.kind==='independent-original-origin-placement-execution-review'&&approval.reviewSha256===args[4]
+  &&approval.decision==='approved'&&approval.financialAuthority===false,'placement_independent_review_missing');
+ if(args[0]!=='--resume')need(Date.now()>=review.reviewedAt&&Date.now()<review.validUntil,'placement_admission_expired');
+ const head=await source(review,h);await protectedSource(head,h);
+ const candidateSource=review.evidence.kind==='standard-vite-browser-qualification-v1'?review.candidateClientCommit:review.evidence.source;
+ need(hex(candidateSource,40),'placement_candidate_source');git(ROOT,['merge-base','--is-ancestor',candidateSource,head]);
+ if(candidateSource!==head)await protectedSource(candidateSource,h);
+ const token=await prepare(review,args[4],head,h,args[0]==='--resume'?'--resume':'--place');
+ if(args[0]==='--check')return {schema:1,kind:'ordinary-public-artifact-placement-plan',sourceCommit:head,reviewSha256:args[4],mode:review.evidence.kind,
+  changes:['retain exact old public artifact graph','place exact full normal artifact at original public path'],profileContentsRead:false,browserLaunched:false,financialAuthority:false};
+ const current=async()=>{
+  need(await source(review,h)===head&&hash(await h.read(args[2],256*1024))===args[4]
+   &&hash(await reference(selection.independentReview,h,65536))===selection.independentReview.sha256,'placement_source_or_review_changed');
+ };
+ return execute(token,current);
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ try{console.log(JSON.stringify(await runOrdinaryArtifactPlacement(process.argv.slice(2))));}
+ catch(error){console.error(JSON.stringify({ok:false,cause:safeCause(error),...(combinedFailures.get(error)??{}),retainedForReview:true,privateDiagnosticsWithheld:true,financialAuthority:false}));process.exitCode=1;}
+}

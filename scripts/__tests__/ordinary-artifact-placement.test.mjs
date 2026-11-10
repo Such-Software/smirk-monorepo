@@ -1,0 +1,390 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {spawn,spawnSync,execFileSync} from 'node:child_process';
+import {mkdtemp,mkdir,writeFile,readFile,lstat,realpath,rm,unlink,symlink,link,rename,readdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname,join,resolve} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {crc32} from 'node:zlib';
+
+const ENTRY=fileURLToPath(new URL('../../packages/e2e/scripts/ordinary-artifact-placement.mjs',import.meta.url));
+const ROOT=resolve(dirname(ENTRY),'../../..');
+const BASE_SOURCE=execFileSync('/usr/bin/git',['-C',ROOT,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+const TREE=execFileSync('/usr/bin/git',['-C',ROOT,'rev-parse',BASE_SOURCE+'^{tree}'],{encoding:'utf8'}).trim();
+const raw=await readFile(ENTRY,'utf8');
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
+async function put(path,value){await mkdir(dirname(path),{recursive:true,mode:0o700});const b=Buffer.isBuffer(value)?value:Buffer.from(typeof value==='string'?value:JSON.stringify(value));await writeFile(path,b,{mode:0o600,flag:'wx'});return {path,sha256:hash(b)};}
+async function present(path){try{await lstat(path);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}}
+async function goneChild(){
+ const child=spawn(process.execPath,['-e','process.exit(0)'],{detached:true,stdio:'ignore'});
+ await new Promise((yes,no)=>{child.once('error',no);child.once('close',code=>code===0?yes():no(Error('fictional child failed')));});return child.pid;
+}
+async function fixture(){
+ const root=await realpath(await mkdtemp(join(tmpdir(),'smirk-placement-test-')));
+ try{
+ const base=join(root,'original'),original={extension:join(base,'prepared/extension'),profile:join(base,'alice-profile-r1'),ownerDirectory:join(root,'owner'),extensionId:'b'.repeat(32),preparation:join(base,'prepared/preparation.json')};
+ for(const path of [original.extension,original.profile,original.ownerDirectory,join(base,'ordinary-placement/runs')])await mkdir(path,{recursive:true,mode:0o700});
+ await put(join(original.profile,'private-sentinel'),'fictional profile bytes, placement must not read or copy');
+ await put(join(original.extension,'old.js'),'old complete public payload');
+ const {retainedFundingProfileIdentity:profile}=await import('../../packages/e2e/scripts/controlled-browser-funding-browser.mjs');
+ const {fundingArtifactInventory:inventory,acquireFundingInspectionOwner:acquire}=await import('../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs');
+ const {readFundingPublicInput:read}=await import('../../packages/e2e/scripts/controlled-browser-funding-addon.mjs');
+ const {strictStageJson:parse}=await import('../stage-collected-candidate.mjs');
+ const h={inventory,acquire,profile,read,parse},identity=await profile(original.profile);
+ const prep=await put(original.preparation,{extensionDirectory:original.extension,expectedExtensionId:original.extensionId,profileIdentity:identity});original.preparationSha256=prep.sha256;
+ const candidate=join(root,'normal-vite-output');await mkdir(candidate,{mode:0o700});
+ const payloads={'popup.html':'<script type="module" src="popup.js"></script>','popup.js':'export const build="'+BASE_SOURCE.slice(0,7)+'";',
+  'background.js':'export {};','content.js':'void 0;','inject.js':'void 0;',
+  'native-swap/swap_core.js':'export const native=true;','native-swap/swap_core_bg.wasm':'fictional product wasm, never executed',
+  'wasm/smirk_wasm.js':'export const fictional=true;','wasm/smirk_wasm_bg.wasm':'fictional wallet wasm, never initialized'};
+ for(const [name,bytes]of Object.entries(payloads))await put(join(candidate,name),bytes);
+ await put(join(candidate,'manifest.json'),{manifest_version:3,name:'Fictional normal product artifact',version:'0.3.2',background:{service_worker:'background.js',type:'module'}});
+ const native={nativeInputsDigest32:hash('fictional inputs'),productWasmDigest32:hash(payloads['native-swap/swap_core_bg.wasm']),
+  productGlueDigest32:hash('fictional original glue'),walletWasmDigest32:hash(payloads['wasm/smirk_wasm_bg.wasm']),walletJavascriptDigest32:hash(payloads['wasm/smirk_wasm.js'])};
+ await put(join(candidate,'native-swap/provenance.json'),{schema:1,selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',bindingsVersion:'0.2.121',
+  clientSourceCommit40:BASE_SOURCE,buildSourceCommit:'3'.repeat(40),sourceManifestSha256:native.nativeInputsDigest32,moduleSha256:native.productGlueDigest32,wasmSha256:native.productWasmDigest32,
+  bundledModuleSha256:hash(payloads['native-swap/swap_core.js']),bundledJavaScript:[{fileName:'native-swap/swap_core.js',sha256:hash(payloads['native-swap/swap_core.js'])},{fileName:'popup.js',sha256:hash(payloads['popup.js'])}],financialActivation:false});
+ const old=await inventory(original.extension),next=await inventory(candidate),group=await goneChild();
+ const processReceipt=await put(join(root,'process.json'),{schema:1,kind:'retained-funding-browser-process',pid:group,processGroup:group,uid:process.getuid(),startKind:'linux-proc-start-ticks',start:'1',reviewedExecutableSha256:hash('modeled browser image'),financialAuthority:false});
+ const retirement=await put(join(root,'retirement.json'),{schema:1,kind:'retained-funding-browser-retirement',processGroup:group,directChildTerminal:true,groupAbsent:true,cdpDisconnected:true,callbackTerminal:true,originalProfileRetained:true,normalExit:true,terminal:true,retirementErrors:0,signals:[],executableSha256:hash('modeled browser image')});
+ const build=await put(join(root,'standard-build.json'),{schema:1,kind:'standard-vite-browser-qualification-build',sourceCommit:BASE_SOURCE,sourceTree:TREE,
+  command:['node','scripts/build-workspaces.mjs','chrome'],artifactDirectory:candidate,artifactSha256:next.sha256,nativeProvenanceSha256:hash(next.bytes.get('native-swap/provenance.json')),
+  nodeSha256:hash('modeled node'),installedDependenciesSha256:hash('modeled dependencies'),workspaceOutputsSha256:hash('modeled compiled outputs'),packageLockSha256:hash(execFileSync('/usr/bin/git',['-C',ROOT,'show',BASE_SOURCE+':package-lock.json'])),
+  cleanBefore:true,cleanAfter:true,fixtureProjection:false,compilerOverrides:false,financialAuthority:false});
+ const id='a'.repeat(32),review={schema:1,kind:'original-alice-ordinary-artifact-placement',operationId:id,reviewedAt:Date.now()-1000,validUntil:Date.now()+60000,
+  codeBaseCommit:BASE_SOURCE,sourceInputs:{},runtime:{nodePath:process.execPath,nodeVersion:process.version,nodeSha256:hash('modeled runtime')},
+  out:join(base,'ordinary-placement/runs',id),profileIdentity:identity,oldArtifactSha256:old.sha256,newArtifactSha256:next.sha256,candidateDirectory:candidate,
+  candidateClientCommit:BASE_SOURCE,native,evidence:{kind:'standard-vite-browser-qualification-v1',buildReceipt:build},process:processReceipt,retirement,financialAuthority:false};
+ // Only fixed paths/selection are projected into a disposable namespace. The actual private
+ // validation, owner, copy, rename, state, intent and readback bodies below are unchanged.
+ const projected=raw.replace("import {ordinaryArtifactPlacementSelection} from './ordinary-artifact-placement-selection.mjs';",'const ordinaryArtifactPlacementSelection=null;')
+  .replace('const OWNER_URL=import.meta.url;','const OWNER_URL='+JSON.stringify(new URL('../../packages/e2e/scripts/ordinary-artifact-placement.mjs',import.meta.url).href)+';')
+  .replace("const BASE='/home/jw/Build/smirk-first-native-r6-case-20261027';",'const BASE='+JSON.stringify(base)+';')
+  .replaceAll(".startsWith('/home/jw/Build/')",".startsWith("+JSON.stringify(root+'/')+")")
+  .replace(/const ORIGINAL=Object\.freeze\(\{[\s\S]*?preparationSha256:'[0-9a-f]+'\}\);/,'const ORIGINAL=Object.freeze('+JSON.stringify(original)+');')
+  +'\nexport {prepare,execute,state,retirement,nativeGraph,evidence,classify,reviewShape,groupAbsent};';
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')).toString('base64'));
+ const close=()=>rm(root,{recursive:true,force:true});
+ return {root,base,original,h,review,mod,projected,old,next,close,lock:join(original.ownerDirectory,'recovery-owner.lock')};
+ }catch(error){await rm(root,{recursive:true,force:true});throw error;}
+}
+function scrub(error){if(typeof error?.stack==='string')error.stack=error.stack.replace(/data:text\/javascript;base64,[A-Za-z0-9+/=]+/g,'disposable-placement-module');for(const nested of error?.errors??[])scrub(nested);if(error?.actual instanceof Error)scrub(error.actual);}
+async function using(work){let f;try{f=await fixture();return await work(f);}catch(error){scrub(error);throw error;}finally{await f?.close();}}
+async function prepare(f,mode='--place'){return f.mod.prepare(f.review,hash(canonical(f.review)),BASE_SOURCE,f.h,mode);}
+async function expectCause(work,cause){await assert.rejects(work,error=>error.cause===cause||error.errors?.some(e=>e.cause===cause));}
+
+test('actual closed CLI refuses before nonexistent review/profile reads',()=>{
+ const result=spawnSync(process.execPath,[ENTRY,'--place','--review','/not-present/review.json','--expect-review','1'.repeat(64)],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME}});
+ assert.equal(result.status,1);assert.equal(JSON.parse(result.stderr).cause,'placement_source_closed');assert.equal(result.stdout,'');
+});
+test('actual entry refuses Node flags before NULL selection',()=>{
+ const result=spawnSync(process.execPath,['--trace-warnings',ENTRY,'--place','--review','/not-present/review.json','--expect-review','1'.repeat(64)],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME}});
+ assert.equal(JSON.parse(result.stderr).cause,'placement_node_arguments');
+});
+test('normal Vite evidence needs no staged cohort or signature hardware',()=>using(async f=>{
+ const token=await prepare(f);const before=await readFile(join(f.original.profile,'private-sentinel'));const result=await f.mod.execute(token,async()=>{});
+ assert.equal(result.mode,'standard-vite-browser-qualification-v1');assert.equal(result.signaturesVerifiedByPlacement,false);assert.equal(result.recordingAuthorized,false);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.next.sha256);assert.equal((await f.h.inventory(result.backup)).sha256,f.old.sha256);
+ assert.deepEqual(await readFile(join(f.original.profile,'private-sentinel')),before);assert.equal(await present(f.lock),false);
+ assert.equal(result.actualRuntimeIdentityVerified,false);assert.equal(result.profileContentsRead,false);
+}));
+test('prepared token cannot be forged or replayed',()=>using(async f=>{
+ await expectCause(()=>f.mod.execute({},async()=>{}),'placement_preparation_capability');
+ const token=await prepare(f);await f.mod.execute(token,async()=>{});await expectCause(()=>f.mod.execute(token,async()=>{}),'placement_preparation_capability');
+}));
+test('changed or missing candidate payload refuses before owner acquisition',()=>using(async f=>{
+ await unlink(join(f.review.candidateDirectory,'inject.js'));await expectCause(()=>prepare(f),'placement_candidate_graph_changed');assert.equal(await present(f.lock),false);
+}));
+test('native wallet payload mismatch refuses even under self-consistent full inventory',()=>using(async f=>{
+ await writeFile(join(f.review.candidateDirectory,'wasm/smirk_wasm_bg.wasm'),'wrong wallet',{mode:0o600});
+ f.review.newArtifactSha256=(await f.h.inventory(f.review.candidateDirectory)).sha256;
+ await expectCause(()=>prepare(f),'placement_native_payload_changed');assert.equal(await present(f.lock),false);
+}));
+test('manifest key substitution refuses before owner',()=>using(async f=>{
+ const path=join(f.review.candidateDirectory,'manifest.json'),manifest=JSON.parse(await readFile(path));manifest.key='not-an-identity-workaround';
+ await writeFile(path,JSON.stringify(manifest),{mode:0o600});f.review.newArtifactSha256=(await f.h.inventory(f.review.candidateDirectory)).sha256;
+ await expectCause(()=>prepare(f),'placement_normal_chrome_manifest');assert.equal(await present(f.lock),false);
+}));
+test('expired review cannot start an intent or move an artifact',()=>using(async f=>{
+ const token=await prepare(f);f.review.validUntil=Date.now()-1;
+ await expectCause(()=>f.mod.execute(token,async()=>{}),'placement_admission_expired');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert.equal(await present(f.review.out),false);assert.equal(await present(f.lock),false);
+}));
+for(const flag of ['terminal','groupAbsent','callbackTerminal','cdpDisconnected','normalExit','originalProfileRetained']){
+ test('unqualified retirement '+flag+' refuses before owner',()=>using(async f=>{
+  const r=JSON.parse(await readFile(f.review.retirement.path));r[flag]=false;await writeFile(f.review.retirement.path,JSON.stringify(r),{mode:0o600});f.review.retirement.sha256=hash(await readFile(f.review.retirement.path));
+  await expectCause(()=>prepare(f),'placement_retirement_unqualified');assert.equal(await present(f.lock),false);
+ }));
+}
+test('profile lock is observed only and never removed',()=>using(async f=>{
+ const path=join(f.original.profile,'SingletonLock');await symlink('fictional-live-lock',path);
+ await expectCause(()=>prepare(f),'placement_profile_lock_present');assert((await lstat(path)).isSymbolicLink());assert.equal(await present(f.lock),false);
+}));
+test('existing cooperative owner is never replaced or removed',()=>using(async f=>{
+ const token=await prepare(f);await put(f.lock,'other retained owner');await assert.rejects(()=>f.mod.execute(token,async()=>{}));
+ assert.equal((await readFile(f.lock)).toString(),'other retained owner');assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+}));
+for(const occupied of ['empty','nonempty']){
+ test('existing '+occupied+' backup destination refuses without replacement',()=>using(async f=>{
+  const token=await prepare(f),backup=f.original.extension+'.pre-ordinary-'+f.review.operationId;let calls=0;
+  await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===2){await mkdir(backup,{mode:0o700});if(occupied==='nonempty')await put(join(backup,'sentinel'),'existing destination');}}));
+  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert(await present(backup));assert.equal(await present(f.lock),true);
+  if(occupied==='nonempty')assert.equal((await readFile(join(backup,'sentinel'))).toString(),'existing destination');
+ }));
+}
+test('interruption after retaining old graph keeps exact backup, next graph, intent and owner',()=>using(async f=>{
+ const token=await prepare(f);let calls=0;
+ await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===3)throw Error('fictional stop before second transition');}));
+ const observed=await f.mod.state(f.review,f.h);assert.equal(observed.phase,'old-retained');assert.equal(await present(f.original.extension),false);
+ assert.equal(observed.old.sha256,f.old.sha256);assert.equal(observed.prepared.sha256,f.next.sha256);assert(await present(join(f.review.out,'intent.json')));assert(await present(f.lock));
+}));
+test('same-intent continuation after modeled independent marker recovery does not recheck old expiry',()=>using(async f=>{
+ const token=await prepare(f);let calls=0;
+ await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===3)throw Error('fictional stop');}));
+ // Disposable fixture only: model a separate exact independently approved marker recovery.
+ await unlink(f.lock);
+ const realNow=Date.now;Date.now=()=>f.review.validUntil+1000;
+ try{
+  const next=await prepare(f,'--resume');const result=await f.mod.execute(next,async()=>{});
+  assert.equal(result.newArtifactSha256,f.next.sha256);assert.equal(await present(f.lock),false);
+ }finally{Date.now=realNow;}
+}));
+test('changed candidate after preflight retains old graph and intent rather than installing changed bytes',()=>using(async f=>{
+ const token=await prepare(f);await writeFile(join(f.review.candidateDirectory,'inject.js'),'changed',{mode:0o600});
+ await expectCause(()=>f.mod.execute(token,async()=>{}),'placement_candidate_changed_before_transition');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert(await present(f.lock));
+}));
+test('source/reference refusal before final completion retains installed graph and old graph',()=>using(async f=>{
+ const token=await prepare(f);let calls=0;
+ await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===4)throw Error('modeled source drift');}));
+ const observed=await f.mod.state(f.review,f.h);assert.equal(observed.phase,'installed');assert.equal(observed.old.sha256,f.old.sha256);
+ assert.equal(await present(join(f.review.out,'completion.json')),false);assert(await present(f.lock));
+}));
+test('unknown and malformed graph combinations refuse without normalization',()=>using(async f=>{
+ await mkdir(f.original.extension+'.next-ordinary-'+f.review.operationId,{mode:0o700});
+ await expectCause(()=>prepare(f),'placement_interrupted_graph_unknown');assert.equal(await present(f.lock),false);
+}));
+test('duplicate metadata keys remain refused by existing strict decoder',()=>using(async f=>{
+ const r=await readFile(f.review.evidence.buildReceipt.path);await writeFile(f.review.evidence.buildReceipt.path,Buffer.from('{"schema":1,"schema":1}'),{mode:0o600});
+ f.review.evidence.buildReceipt.sha256=hash(await readFile(f.review.evidence.buildReceipt.path));await assert.rejects(()=>prepare(f));
+ assert.equal(await present(f.lock),false);assert(r.length>0);
+}));
+function zip(files){
+ const locals=[],centrals=[];let offset=0;
+ for(const [name,value]of Object.entries(files).sort(([a],[b])=>a.localeCompare(b))){
+  const n=Buffer.from(name),b=Buffer.from(value),crc=crc32(b),local=Buffer.alloc(30),central=Buffer.alloc(46);
+  local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(20,4);local.writeUInt32LE(crc,14);local.writeUInt32LE(b.length,18);local.writeUInt32LE(b.length,22);local.writeUInt16LE(n.length,26);
+  central.writeUInt32LE(0x02014b50,0);central.writeUInt16LE(20,4);central.writeUInt16LE(20,6);central.writeUInt32LE(crc,16);central.writeUInt32LE(b.length,20);central.writeUInt32LE(b.length,24);central.writeUInt16LE(n.length,28);central.writeUInt32LE((0o100600<<16)>>>0,38);central.writeUInt32LE(offset,42);
+  locals.push(local,n,b);centrals.push(central,n);offset+=local.length+n.length+b.length;
+ }
+ const directory=Buffer.concat(centrals),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50,0);end.writeUInt16LE(Object.keys(files).length,8);end.writeUInt16LE(Object.keys(files).length,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);
+ return Buffer.concat([...locals,directory,end]);
+}
+async function staged(f){
+ const staged=join(f.root,'smirk-release/v0.3.2-run-123/staged');await mkdir(staged,{recursive:true,mode:0o700});
+ const wrapper='6'.repeat(40),source=BASE_SOURCE,base='5'.repeat(40),bindings={approved_source_commit:source,ingress_base_commit:base};
+ const provenancePath=join(f.review.candidateDirectory,'native-swap/provenance.json'),provenance=JSON.parse(await readFile(provenancePath));provenance.clientSourceCommit40=wrapper;await writeFile(provenancePath,JSON.stringify(provenance),{mode:0o600});
+ f.review.candidateClientCommit=wrapper;f.next=await f.h.inventory(f.review.candidateDirectory);f.review.newArtifactSha256=f.next.sha256;
+ const files=Object.fromEntries([...f.next.bytes].map(([name,b])=>[name,b]));
+ const chrome=await put(join(staged,'smirk-wallet-chrome-v0.3.2.zip'),zip(files));
+ files['manifest.json']=Buffer.from(JSON.stringify({manifest_version:3,version:'0.3.2',name:'Firefox fixture'}));
+ const firefox=await put(join(staged,'smirk-wallet-firefox-v0.3.2.zip'),zip(files));
+ await put(join(staged,'smirk-wallet-source-v0.3.2.zip'),'fictional source archive');
+ await put(join(staged,'TOOLCHAIN-v0.3.2.txt'),'# commit: '+wrapper+'\n');
+ for(const [platform,names]of [['extension',['smirk-wallet-chrome-v0.3.2.zip','smirk-wallet-firefox-v0.3.2.zip','smirk-wallet-source-v0.3.2.zip','TOOLCHAIN-v0.3.2.txt']],['macos',['test.dmg','test.app.tar.gz']],['linux',['test.AppImage','test.deb']],['windows',['test-setup.exe','test-portable.exe','test-setup-unsigned.exe','test-portable-unsigned.exe']]]){
+  const dir=platform==='extension'?staged:join(staged,platform);await mkdir(dir,{recursive:true,mode:0o700});const artifacts=[];
+  for(const name of names){if(platform!=='extension')await put(join(dir,name),'fictional platform, never executed');artifacts.push({name,sha256:hash(await readFile(join(dir,name)))});}
+  await put(join(dir,'RELEASE-PROVENANCE-'+platform+'-v0.3.2.json'),{schema:'smirk-release-artifacts-v2',version:'0.3.2',platform,source_commit:wrapper,source_tree:TREE,...bindings,artifacts});
+ }
+ const stagingReceipt=await put(join(staged,'STAGING-RECEIPT.json'),{schema:1,kind:'staged-smirk-schema2-candidate',version:'0.3.2',run:123,source,wrapper,sourceTree:TREE,ingressBaseCommit:base,state:'staged-and-provenance-verified',signaturesVerified:false,releaseQualified:false,published:false});
+ const platformTrustEvidence=await put(join(f.root,'independent-trust-reference.json'),{fictionalPublicReference:true,realSignaturesVerified:false});
+ f.review.evidence={kind:'staged-recording-candidate-v1',staged,run:'123',source,wrapper,chromeZipSha256:chrome.sha256,stagingReceipt,platformTrustEvidence};
+ return {staged,chrome,firefox};
+}
+test('staged mode calls actual all-platform candidate and exact ZIP/full graph verifiers',()=>using(async f=>{
+ await staged(f);const token=await prepare(f);const result=await f.mod.execute(token,async()=>{});
+ assert.equal(result.proof.kind,'staged-recording-candidate-v1');assert.equal(result.proof.signaturesVerifiedByPlacement,false);assert.equal(result.recordingAuthorized,false);
+}));
+test('staged mode cannot borrow a partial platform cohort',()=>using(async f=>{
+ const s=await staged(f);await unlink(join(s.staged,'windows/RELEASE-PROVENANCE-windows-v0.3.2.json'));
+ await assert.rejects(()=>prepare(f));assert.equal(await present(f.lock),false);
+}));
+test('staged ZIP mismatch refuses even when candidate graph is self-consistent',()=>using(async f=>{
+ await staged(f);await writeFile(join(f.review.candidateDirectory,'inject.js'),'changed candidate',{mode:0o600});f.review.newArtifactSha256=(await f.h.inventory(f.review.candidateDirectory)).sha256;
+ await assert.rejects(()=>prepare(f));assert.equal(await present(f.lock),false);
+}));
+test('staging receipt wrong wrapper refuses before owner',()=>using(async f=>{
+ await staged(f);const p=f.review.evidence.stagingReceipt.path,r=JSON.parse(await readFile(p));r.wrapper='9'.repeat(40);await writeFile(p,JSON.stringify(r),{mode:0o600});f.review.evidence.stagingReceipt.sha256=hash(await readFile(p));
+ await expectCause(()=>prepare(f),'placement_staging_receipt_binding');assert.equal(await present(f.lock),false);
+}));
+for(const occupied of ['empty','nonempty']){
+ test('existing '+occupied+' original destination after old retention is preserved',()=>using(async f=>{
+  const token=await prepare(f);let calls=0;
+  await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===3){await mkdir(f.original.extension,{mode:0o700});if(occupied==='nonempty')await put(join(f.original.extension,'foreign'),'existing destination');}}));
+  assert(await present(f.original.extension));assert.equal((await f.h.inventory(f.original.extension+'.pre-ordinary-'+f.review.operationId)).sha256,f.old.sha256);assert(await present(f.lock));
+  if(occupied==='nonempty')assert.equal((await readFile(join(f.original.extension,'foreign'))).toString(),'existing destination');
+ }));
+ test('existing '+occupied+' preparation destination refuses without normalization',()=>using(async f=>{
+  const token=await prepare(f),next=f.original.extension+'.next-ordinary-'+f.review.operationId;let calls=0;
+  await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===1){await mkdir(next,{mode:0o700});if(occupied==='nonempty')await put(join(next,'foreign'),'retained preparation');}}));
+  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert(await present(next));assert(await present(f.lock));
+ }));
+}
+test('unknown cooperative owner release cannot produce a completion receipt',()=>using(async f=>{
+ const acquire=f.h.acquire;f.h.acquire=async(...args)=>{const held=await acquire(...args);const release=async known=>{if(known)await writeFile(f.lock,'changed own marker',{mode:0o600});return held(known);};Object.defineProperty(release,'markerMetadata',{value:()=>held.markerMetadata()});return release;};
+ const token=await prepare(f);await assert.rejects(()=>f.mod.execute(token,async()=>{}));
+ assert(await present(join(f.review.out,'placement-readback.json')));assert.equal(await present(join(f.review.out,'completion.json')),false);assert(await present(f.lock));
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.next.sha256);
+}));
+test('changed retained intent refuses continuation without rewriting artifacts',()=>using(async f=>{
+ const token=await prepare(f);let calls=0;
+ await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===3)throw Error('modeled interruption');}));
+ await unlink(f.lock);const path=join(f.review.out,'intent.json'),intent=JSON.parse(await readFile(path));intent.newArtifactSha256=hash('wrong intent');await writeFile(path,canonical(intent)+'\n',{mode:0o600});
+ const next=await prepare(f,'--resume');await expectCause(()=>f.mod.execute(next,async()=>{}),'placement_retained_intent_changed');
+ assert.equal((await f.mod.state(f.review,f.h)).phase,'old-retained');assert(await present(f.lock));
+}));
+test('actual live owned group is refused by the OS observation',()=>using(async f=>{
+ const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});
+ const done=new Promise(resolve=>child.once('close',resolve));
+ try{await new Promise(resolve=>child.once('spawn',resolve));assert.throws(()=>f.mod.groupAbsent(child.pid),error=>error.cause==='placement_browser_group_present');}
+ finally{process.kill(-child.pid,'SIGTERM');await done;}
+ f.mod.groupAbsent(child.pid);
+}));
+test('candidate symlink is refused by the existing physical inventory before ownership',()=>using(async f=>{
+ await unlink(join(f.review.candidateDirectory,'inject.js'));await symlink(join(f.original.profile,'private-sentinel'),join(f.review.candidateDirectory,'inject.js'));
+ await assert.rejects(()=>prepare(f));assert.equal(await present(f.lock),false);
+}));
+test('standard build cannot substitute a different protected lockfile',()=>using(async f=>{
+ const ref=f.review.evidence.buildReceipt,r=JSON.parse(await readFile(ref.path));r.packageLockSha256=hash('unrelated lockfile');await writeFile(ref.path,JSON.stringify(r),{mode:0o600});ref.sha256=hash(await readFile(ref.path));
+ await expectCause(()=>prepare(f),'placement_standard_lock_changed');assert.equal(await present(f.lock),false);
+}));
+test('public receipt references cannot read private profile contents',()=>using(async f=>{
+ const path=join(f.original.profile,'private-sentinel');f.review.process={path,sha256:hash(await readFile(path))};let requested=false;
+ const read=f.h.read;f.h.read=async(...args)=>{if(args[0]===path)requested=true;return read(...args);};
+ await expectCause(()=>prepare(f),'placement_public_reference_scope');assert.equal(requested,false);assert.equal(await present(f.lock),false);
+}));
+async function gateFixture(f){
+ const fleet=join(f.root,'fixed-fleet');await mkdir(fleet,{mode:0o700});
+ const fixed=['scripts/verify-protected-green-ssh.sh','scripts/lib/fleet_source_runtime.py','configs/operations/reviewed-phase-a-v1.json','configs/git-server/namespace-authority-v1.json'];
+ for(const name of [...fixed,'tools/gitea-ssh-api/go.mod','tools/gitea-ssh-api/cmd/protectedstatus/main.go'])await put(join(fleet,name),'fictional tracked gate source '+name);
+ await put(join(fleet,'.gitignore'),'tools/gitea-ssh-api/ignored.go\n__pycache__/\n*.pyc\n');
+ const g=args=>execFileSync('/usr/bin/git',['-C',fleet,'-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',...args],{env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},stdio:['ignore','pipe','pipe']});
+ g(['init','-q']);g(['add','.']);g(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','test: disposable gate source']);g(['remote','add','such-gitea','ssh://such-git@git.such.software:2222/such-gitea/such-fleet.git']);
+ const commit=g(['rev-parse','HEAD']).toString().trim(),source=f.projected
+  .replace("const FLEET='/home/jw/src/such-fleet-controlled-browser-funding-20261109';",'const FLEET='+JSON.stringify(fleet)+';')
+  .replace("const FLEET_COMMIT='8f7e42b1ab411548635a3b3c2fb35235a828f40a';",'const FLEET_COMMIT='+JSON.stringify(commit)+';')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')+'\nexport {fleetSource};';
+ return {fleet,g,mod:await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))};
+}
+test('existing gate closure detects a tracked change hidden from Git status',()=>using(async f=>{
+ const gate=await gateFixture(f);await gate.mod.fleetSource(f.h);
+ await writeFile(join(gate.fleet,'scripts/verify-protected-green-ssh.sh'),'changed gate source',{mode:0o600});gate.g(['update-index','--assume-unchanged','scripts/verify-protected-green-ssh.sh']);
+ assert.equal(gate.g(['status','--porcelain']).toString().trim(),'');
+ await expectCause(()=>gate.mod.fleetSource(f.h),'placement_fleet_gate_bytes');
+}));
+test('existing gate closure rejects an ignored extra Go source',()=>using(async f=>{
+ const gate=await gateFixture(f);await gate.mod.fleetSource(f.h);
+ await put(join(gate.fleet,'tools/gitea-ssh-api/ignored.go'),'package shadow');
+ assert.equal(gate.g(['status','--porcelain']).toString().trim(),'');
+ await expectCause(()=>gate.mod.fleetSource(f.h),'placement_fleet_gate_inventory');
+}));
+for(const cached of ['scripts/lib/__pycache__','scripts/lib/fleet_source_runtime.pyc']){
+ test('existing gate refuses ignored adjacent Python input '+cached,()=>using(async f=>{
+  const gate=await gateFixture(f);await gate.mod.fleetSource(f.h);
+  if(cached.endsWith('__pycache__'))await mkdir(join(gate.fleet,cached),{mode:0o700});else await put(join(gate.fleet,cached),'fictional bytecode, never executed');
+  assert.equal(gate.g(['status','--porcelain']).toString().trim(),'');
+  await expectCause(()=>gate.mod.fleetSource(f.h),'placement_fleet_python_cache_present');
+  assert(await present(join(gate.fleet,cached)));
+ }));
+}
+test('staged ZIP declared expansion is bounded before existing ZIP consumers',()=>using(async f=>{
+ const s=await staged(f),bytes=await readFile(s.chrome.path);
+ const end=bytes.length-22,central=bytes.readUInt32LE(end+16);
+ bytes.writeUInt32LE(128*1024*1024+1,central+24);bytes.writeUInt32LE(128*1024*1024+1,bytes.readUInt32LE(central+42)+22);
+ await writeFile(s.chrome.path,bytes,{mode:0o600});f.review.evidence.chromeZipSha256=hash(bytes);
+ const {StageRefusal}=await import('../stage-collected-candidate.mjs');
+ await assert.rejects(()=>prepare(f),StageRefusal);assert.equal(await present(f.lock),false);
+}));
+test('lease metadata is frozen public data from the actual acquired descriptor',()=>using(async f=>{
+ const from=Date.now(),release=await f.h.acquire(f.original.ownerDirectory),until=Date.now(),value=await release.markerMetadata(),s=await lstat(f.lock);
+ assert.equal(value.inode,String(s.ino));assert.equal(value.device,String(s.dev));assert.equal(value.uid,process.getuid());assert.equal(value.pid,process.pid);
+ assert.equal(value.nlink,'1');assert.equal(value.rawSha256,hash(await readFile(f.lock)));assert(value.startedAt>=from&&value.startedAt<=until);assert(Object.isFrozen(value));
+ assert.equal(Object.getOwnPropertyDescriptor(release,'markerMetadata').writable,false);
+ await release(true);await assert.rejects(()=>release.markerMetadata());assert.equal(await present(f.lock),false);
+}));
+test('retained unknown lease closes metadata access without removing marker',()=>using(async f=>{
+ const release=await f.h.acquire(f.original.ownerDirectory);await release.markerMetadata();await assert.rejects(()=>release(false));
+ await assert.rejects(()=>release.markerMetadata());assert(await present(f.lock));
+}));
+test('lease metadata refuses hard links without clearing the acquired marker',()=>using(async f=>{
+ const release=await f.h.acquire(f.original.ownerDirectory);await link(f.lock,join(f.root,'external-link'));
+ await assert.rejects(()=>release.markerMetadata());await assert.rejects(()=>release(false));assert(await present(f.lock));assert(await present(join(f.root,'external-link')));
+}));
+test('same-byte later pathname marker is not attributed to the acquired descriptor',()=>using(async f=>{
+ const release=await f.h.acquire(f.original.ownerDirectory),value=await release.markerMetadata(),raw=await readFile(f.lock);
+ await rename(f.lock,join(f.root,'retained-acquired-marker'));await put(f.lock,raw);
+ assert.notEqual(String((await lstat(f.lock)).ino),value.inode);await assert.rejects(()=>release.markerMetadata());await assert.rejects(()=>release(false));
+ assert.deepEqual(await readFile(f.lock),raw);assert(await present(join(f.root,'retained-acquired-marker')));
+}));
+test('failure before attempt receipt leaves explicit unknown attribution and no graph effect',()=>using(async f=>{
+ const acquire=f.h.acquire;f.h.acquire=async(...args)=>{const held=await acquire(...args);const release=known=>held(known);Object.defineProperty(release,'markerMetadata',{value:async()=>{throw Error('modeled descriptor observation failure');}});return release;};
+ const token=await prepare(f);await assert.rejects(()=>f.mod.execute(token,async()=>{}));
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert.deepEqual(await readdir(join(f.review.out,'attempts')),[]);
+ const names=await readdir(f.review.out),r=JSON.parse(await readFile(join(f.review.out,names.find(name=>name.startsWith('refusal-')))));
+ assert.equal(r.attributionRecorded,false);assert.equal(r.attempt,null);assert(await present(f.lock));
+}));
+test('attributed attempt refuses a later foreign marker before any graph effect',()=>using(async f=>{
+ const token=await prepare(f);let calls=0,foreign;
+ await assert.rejects(()=>f.mod.execute(token,async()=>{if(++calls===1){foreign=await readFile(f.lock);await rename(f.lock,join(f.root,'retained-acquired-marker'));await put(f.lock,foreign);}}));
+ const names=await readdir(join(f.review.out,'attempts'));assert.equal(names.length,1);
+ const attempt=JSON.parse(await readFile(join(f.review.out,'attempts',names[0])));
+ assert.notEqual(attempt.marker.inode,String((await lstat(f.lock)).ino));assert.equal(attempt.owner.pid,process.pid);assert.equal(attempt.marker.pid,attempt.owner.pid);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);assert.equal(await present(f.original.extension+'.next-ordinary-'+f.review.operationId),false);
+ assert.deepEqual(await readFile(f.lock),foreign);
+}));
+test('resumed attempt binds a real different owner and the original unchanged intent',()=>using(async f=>{
+ const source=f.projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const script="import{readFile}from'node:fs/promises';"
+  +"const review="+JSON.stringify(f.review)+";"
+  +"const mod=await import("+JSON.stringify('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))+");"
+  +"const{fundingArtifactInventory:inventory,acquireFundingInspectionOwner:acquire}=await import("+JSON.stringify(new URL('../../packages/e2e/scripts/controlled-browser-funding-inspect.mjs',import.meta.url).href)+");"
+  +"const{retainedFundingProfileIdentity:profile}=await import("+JSON.stringify(new URL('../../packages/e2e/scripts/controlled-browser-funding-browser.mjs',import.meta.url).href)+");"
+  +"const{readFundingPublicInput:read}=await import("+JSON.stringify(new URL('../../packages/e2e/scripts/controlled-browser-funding-addon.mjs',import.meta.url).href)+");"
+  +"const{strictStageJson:parse}=await import("+JSON.stringify(new URL('../stage-collected-candidate.mjs',import.meta.url).href)+");"
+  +"const token=await mod.prepare(review,"+JSON.stringify(hash(canonical(f.review)))+","+JSON.stringify(BASE_SOURCE)+",{inventory,acquire,profile,read,parse},'--place');let calls=0;"
+  +"try{await mod.execute(token,async()=>{if(++calls===3)throw Error('fixed fictional interruption');});process.exitCode=1;}catch{}";
+ const path=join(f.root,'owned-placement-attempt-child.mjs');await put(path,script);
+ const child=spawn(process.execPath,[path],{detached:true,stdio:'ignore'});
+ await new Promise((yes,no)=>{child.once('error',no);child.once('close',code=>code===0?yes():no(Error('fictional placement child failed')));});
+ f.mod.groupAbsent(child.pid);assert.equal((await f.mod.state(f.review,f.h)).phase,'old-retained');
+ const before=await readdir(join(f.review.out,'attempts'));assert.equal(before.length,1);
+ const first=JSON.parse(await readFile(join(f.review.out,'attempts',before[0])));
+ assert.equal(first.owner.pid,child.pid);assert.equal(first.marker.pid,child.pid);const originalIntent=await readFile(join(f.review.out,'intent.json'));
+ // Disposable fixture only: retain the first marker during modeled independent retirement.
+ // Its allocated inode makes the next acquisition's inode comparison portable.
+ await rename(f.lock,join(f.root,'retained-first-owner-marker'));const token=await prepare(f,'--resume'),result=await f.mod.execute(token,async()=>{});
+ const all=await readdir(join(f.review.out,'attempts'));assert.equal(all.length,2);
+ const second=JSON.parse(await readFile(result.attempt.path));assert.equal(second.owner.pid,process.pid);assert.notEqual(second.owner.pid,first.owner.pid);
+ assert.notEqual(second.marker.inode,first.marker.inode);assert.equal(hash(await readFile(join(f.root,'retained-first-owner-marker'))),first.marker.rawSha256);assert.notEqual(second.attemptId,first.attemptId);
+ assert.deepEqual(second.originalIntent,first.originalIntent);assert.equal(second.originalIntent.sha256,hash(originalIntent));assert.deepEqual(await readFile(join(f.review.out,'intent.json')),originalIntent);
+}));
+test('metadata pending during release cannot return a live descriptor attribution',()=>using(async f=>{
+ const release=await f.h.acquire(f.original.ownerDirectory),metadata=release.markerMetadata(),retired=release(true);
+ const [observed,closed]=await Promise.allSettled([metadata,retired]);assert.equal(observed.status,'rejected');assert.equal(closed.status,'fulfilled');
+ assert.equal(await present(f.lock),false);
+}));
+test('new operation parent fsync failure precedes intent and every graph effect',()=>using(async f=>{
+ const injected=f.projected.replace('async function syncDirectory(path){','async function syncDirectory(path){if(path==='+JSON.stringify(dirname(f.review.out))+')throw Object.assign(new Error("modeled output-parent fsync failure"),{code:"EIO"});')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(injected).toString('base64'));
+ const token=await mod.prepare(f.review,hash(canonical(f.review)),BASE_SOURCE,f.h,'--place');
+ await assert.rejects(()=>mod.execute(token,async()=>{}));
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.original.extension+'.next-ordinary-'+f.review.operationId),false);
+ assert.equal(await present(f.original.extension+'.pre-ordinary-'+f.review.operationId),false);
+ assert.equal(await present(join(f.review.out,'intent.json')),false);assert.equal(await present(join(f.review.out,'attempts')),false);
+ assert(await present(f.lock));const names=await readdir(f.review.out),r=JSON.parse(await readFile(join(f.review.out,names.find(name=>name.startsWith('refusal-')))));
+ assert.equal(r.cause,'placement_io_eio');assert.equal(r.attributionRecorded,false);
+}));
