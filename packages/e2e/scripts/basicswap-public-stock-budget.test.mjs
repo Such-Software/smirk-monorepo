@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -316,4 +316,40 @@ print(json.dumps(body,separators=(',',':')))
  comparison.approval.baseline_sha256=hash(publicStockCanonical(comparison.baseline));const before=book.bytes(),proof=comparison.verify();
  reservePublicStockExposure(book.owner,d.selected,d.controller,null,null,proof);
  assert.notDeepEqual(book.bytes(),before);assert.deepEqual(book.owner.snapshot().reservations.slice(0,three.reservations.length),three.reservations);
+});
+
+
+test('native exposure batch is exact across all four cases and preserves stock rows',t=>{
+ const f=fixture('Maker',false),b=budget(t,f),roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
+ const profile={schema:1,kind:'ordinary-native-exposure-profile',nodeSha256:f.selected.nodeSha256,python:f.selected.python,pythonSha256:f.selected.pythonSha256,campaignDirectory:f.selected.campaignDirectory,campaign:f.selected.campaign,clientSourceCommit40:f.selected.clientSourceCommit40,source:f.selected.source,notAfter:4102444800,cases:roles.map((role,i)=>({caseId:h(i+1),role,walletFingerprint:h(5),backendIdentity32:h(6),ltcAddressSha256:h(8),wowAddressSha256:h(9),ltcAtoms:'100',wowAtoms:'1000',ltcFeeCap:'10',wowFeeCap:'100',ltcExposure:'110',wowExposure:'1100'}))};
+ const rows=nativePrechargeRows(profile,f.selected);assert.equal(rows.length,8);
+ assert.throws(()=>verifyNativePrecharge(b.owner,profile,f.selected,f.controller,null,publicStockCell(f.controller)));
+ assert.equal(b.owner.reserveBatch(rows).status,'reserved');
+ for(const [index,[side,reverse]] of [['Maker',false],['Taker',false],['Maker',true],['Taker',true]].entries()){
+  const candidate=fixture(side,reverse);candidate.controller.case.case_id=h(index+1);
+  if(side==='Maker')candidate.accept();
+  verifyNativePrecharge(b.owner,profile,candidate.selected,candidate.controller,candidate.facts,publicStockCell(candidate.controller));
+ }
+ verifyNativePrecharge(b.owner,profile,f.selected,f.controller,null,publicStockCell(f.controller));
+ const before=b.owner.snapshot();const captured=reservePublicStockExposure(b.owner,f.selected,f.controller);assert.equal(captured.rows.length,2);
+ assert.deepEqual(captured.snapshot.reservations.slice(0,8),before.reservations);
+ f.accept();verifyNativePrecharge(b.owner,profile,f.selected,f.controller,f.facts,publicStockCell(f.controller));
+ for(const change of [p=>p.cases[0].ltcExposure='111',p=>p.cases[0].ltcFeeCap='0',p=>p.cases[1].wowFeeCap='0',p=>p.cases[0].ltcFeeCap='111',p=>p.cases[1].wowFeeCap='1101',p=>p.cases[0].wowExposure='999',p=>p.cases[1].ltcExposure='99',p=>p.cases[0].ltcAtoms='101',p=>p.cases[0].ltcAddressSha256=h(3),p=>p.cases[0].wowAddressSha256=h(4),p=>p.cases[0].role=roles[1],p=>p.cases[1].caseId=p.cases[0].caseId,p=>p.source={...p.source,productWasmDigest32:h(9)},p=>p.cases[0].walletFingerprint=h(7)]){
+  const altered=structuredClone(profile);change(altered);assert.throws(()=>verifyNativePrecharge(b.owner,altered,f.selected,f.controller,f.facts,publicStockCell(f.controller)));
+ }
+ for(const mutate of [bad=>bad.backendIdentity32=h(9),bad=>bad.clientSourceCommit40='c'.repeat(40),bad=>bad.source.productWasmDigest32=h(9)]){const bad=structuredClone(f.facts);mutate(bad);assert.throws(()=>verifyNativePrecharge(b.owner,profile,f.selected,f.controller,bad,publicStockCell(f.controller)));}
+ b.owner.reserve({...rows[0],intentId:'unexpected-extra-native-row',amount:'1'});
+ assert.throws(()=>verifyNativePrecharge(b.owner,profile,f.selected,f.controller,f.facts,publicStockCell(f.controller)));
+});
+
+
+test('initial native precharge leaves all four stock ceilings and refuses started cases',()=>{
+ const selected={campaign:{caps:{LTC:'1000',WOW:'10000'}},maxExposure:{LTC:'100',WOW:'1000'}};
+ const profile={cases:[1,2,3,4].map(n=>({caseId:h(n)}))};
+ const snapshot={campaign:selected.campaign,cumulativeReserved:{LTC:'100',WOW:'1000'},reservations:[]};
+ const rows=[{asset:'LTC',amount:'100',maxSourceFee:'0'},{asset:'WOW',amount:'1000',maxSourceFee:'0'}];
+ checkNativePrechargeCapacity(snapshot,rows,selected,profile);
+ const low=structuredClone(selected);low.maxExposure.LTC='201';assert.throws(()=>checkNativePrechargeCapacity(snapshot,rows,low,profile));
+ const lowWow=structuredClone(selected);lowWow.campaign.caps.WOW='5999';const matching={...snapshot,campaign:lowWow.campaign};assert.throws(()=>checkNativePrechargeCapacity(matching,rows,lowWow,profile));
+ const started={...snapshot,reservations:[{intent:{caseId:h(3)}}]};assert.throws(()=>checkNativePrechargeCapacity(started,rows,selected,profile));
 });
