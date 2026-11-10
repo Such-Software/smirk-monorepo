@@ -1,3 +1,4 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 /** Fixed synthetic qualification projection. Never a production admission. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -27,9 +28,10 @@ export function projectSyntheticWowProducer(source, path) {
 }
 export function projectSyntheticWowInstallation(source, path) {
   assert.ok(path === WOW_INSTALL_POLICY_SOURCE || path === WOW_INSTALL_POLICY_COMPILED);
-  const { tree, node } = initializer(source, path, 'WOW_SPEND_LEDGER_INSTALLATION_ENABLED');
+  const { tree, node } = initializer(source, path, 'WOW_SPEND_LEDGER_INSTALLATION_ENABLED', [ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.TrueKeyword]);
+  assertSyntheticLiteralInitializer(ts,tree,node);
   const start = node.getStart(tree), end = node.end, projected = source.slice(0, start) + 'true' + source.slice(end);
-  assert.equal(projected.slice(0, start) + 'false' + projected.slice(start + 4), source);
+  assert.equal(projected.slice(0, start) + source.slice(start,end) + projected.slice(start + 4), source);
   return { source: projected, provenance: { path, name: 'WOW_SPEND_LEDGER_INSTALLATION_ENABLED', start, end,
     sourceSha256: hash(source), projectedSha256: hash(projected), syntheticOnly: true } };
 }

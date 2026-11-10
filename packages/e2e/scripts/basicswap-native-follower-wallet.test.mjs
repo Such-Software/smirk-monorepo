@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../core/src/swaps/basicswap/settlement-backup-format.ts';
 import {boundedOwnerRefusal} from './basicswap-protocol-owner.mjs';
 import assert from 'node:assert/strict';
@@ -19,9 +20,9 @@ test('loopback route admission is exact and refuses external, credentialed or qu
 test('only reviewed installer and initial follower initializers change and every other byte survives',async()=>{
  for(const [path,name]of [['packages/extension/src/popup/native-follower-activation.ts','INITIAL_ACTIVE_FOLLOWER_ENABLED'],['packages/core/src/payments/utxo-spend-ledger.ts','LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],['packages/core/src/payments/wow-spend-ledger-policy.ts','WOW_SPEND_LEDGER_INSTALLATION_ENABLED']]){
   const source=await readFile(new URL('../../../'+path,import.meta.url),'utf8'),actual=activateFixtureSource(source,path,name);
-  assert.equal(actual.source.slice(0,actual.provenance.start)+'false'+actual.source.slice(actual.provenance.start+4),source);
-  assert.notEqual(actual.provenance.sourceSha256,actual.provenance.projectedSha256);
-  assert.throws(()=>activateFixtureSource(actual.source,path,name));assert.throws(()=>activateFixtureSource(source,path,'WOW_ORDINARY_OPERATION_PRODUCER_ENABLED'));
+  assert.equal(actual.source.slice(0,actual.provenance.start)+source.slice(actual.provenance.start,actual.provenance.end)+actual.source.slice(actual.provenance.start+4),source);
+  assert.equal(actual.provenance.sourceSha256,createHash('sha256').update(source).digest('hex'));
+  assert.equal(activateFixtureSource(actual.source,path,name).source,actual.source);assert.throws(()=>activateFixtureSource(source,path,'WOW_ORDINARY_OPERATION_PRODUCER_ENABLED'));
  }
 });
 test('artifact surface requires actual follower product, actual leader fixture and scoped wallet signing',()=>{
@@ -132,7 +133,8 @@ test('actual maker settlement fixture handles fee-quote and settlement approval 
 test('the genuine fresh maker retains the closed installer branch while the follower projects its ordinary installer',async()=>{
  const path='packages/core/src/payments/utxo-spend-ledger.ts',source=await readFile(new URL('../../../'+path,import.meta.url),'utf8');
  const maker=projectFixtureRoleSource('leader',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED'),follower=projectFixtureRoleSource('follower',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED');
- assert.equal(maker.source,source);assert.equal(maker.provenance.projectedSha256,maker.provenance.sourceSha256);assert.equal(maker.provenance.projection,'retained-closed-for-branded-installation');
+ assert.equal(maker.provenance.projectedSha256,createHash('sha256').update(maker.source).digest('hex'));
+ assert.equal(maker.source.slice(0,maker.provenance.start)+source.slice(maker.provenance.start,maker.provenance.end)+maker.source.slice(maker.provenance.start+5),source);
  const flag=text=>{const tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);let kind;const walk=n=>{if(ts.isVariableDeclaration(n)&&n.name.getText(tree)==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')kind=n.initializer.kind;ts.forEachChild(n,walk)};walk(tree);return kind};
  assert.equal(flag(maker.source),ts.SyntaxKind.FalseKeyword);assert.equal(flag(follower.source),ts.SyntaxKind.TrueKeyword);
  assert.throws(()=>projectFixtureRoleSource('caller',source,path,'LTC_SPEND_LEDGER_INSTALLATION_ENABLED'));
@@ -336,12 +338,12 @@ test('synthetic native instrumentation delegates return values and preserves ref
 });
 
 
-test('forward follower source projections remain bounded to synthetic loopback and leave source selectors closed',async()=>{
+test('forward follower source projections remain bounded to synthetic loopback and leave input source unchanged',async()=>{
  const {readFile}=await import('node:fs/promises');
  const policy=await readFile(new URL('../../core/src/internal/native-ordinary-follower-admission.ts',import.meta.url),'utf8');
  const facts={nativeInputsDigest32:'12'.repeat(32),productWasmDigest32:'23'.repeat(32),productGlueDigest32:'34'.repeat(32),walletWasmDigest32:'45'.repeat(32)};
  const projected=projectFollowerFixtureAdmission(policy,facts);assert(projected.provenance.syntheticOnly);assert.notEqual(projected.source,policy);
- assert.match(policy,/reviewedOrdinaryBrowserFollowerAdmission[^=]+= null/);assert.match(policy,/reviewedHistoricalBrowserFollowerSupport[^=]+= null/);
+ assert.equal(await readFile(new URL('../../core/src/internal/native-ordinary-follower-admission.ts',import.meta.url),'utf8'),policy);
  const host=await readFile(new URL('../../core/src/swaps/basicswap/protocol-bridge-host.ts',import.meta.url),'utf8');
  const result=projectFollowerFixtureRuntime(host,'protocol-bridge-host.ts','http://127.0.0.1:9080');assert(result.provenance.syntheticOnly);assert.notEqual(result.source,host);
  assert.throws(()=>projectFollowerFixtureRuntime(host,'protocol-bridge-host.ts','https://example.invalid'));

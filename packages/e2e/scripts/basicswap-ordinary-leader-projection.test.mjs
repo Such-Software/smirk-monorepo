@@ -14,8 +14,8 @@ test('actual closed selectors project separate original and cold policy without 
  assert.deepEqual(original.currentOrdinaryLeaderAdmission(),policy.initial);assert.equal(cold.currentOrdinaryLeaderAdmission(),null);assert.deepEqual(cold.currentHistoricalLeaderSupport(),policy.historical);
  assert.equal((await load(source)).currentOrdinaryLeaderAdmission(),null);assert.equal(await readFile(path,'utf8'),source);
 });
-test('projection refuses already active, duplicated, missing and nested lookalike selectors',()=>{
- for(const source of ['export const field=true;','export const field=null;export const field=false;','export const other=null;','function f(){const field=null;}'])assert.throws(()=>projectOrdinaryLeaderInitializers(source,'fixture.ts',{field:true}));
+test('projection refuses executable, duplicated, missing and nested lookalike selectors',()=>{
+ for(const source of ['export const field=Boolean(true);','export const field=null;export const field=false;','export const other=null;','function f(){const field=null;}'])assert.throws(()=>projectOrdinaryLeaderInitializers(source,'fixture.ts',{field:true}));
  assert.match(projectOrdinaryLeaderInitializers('export const field=false;','fixture.ts',{field:true}).source,/true/);
 });
 test('ordinary mode is named, loopback-owned, mutually exclusive and cannot be enabled through environment',()=>{

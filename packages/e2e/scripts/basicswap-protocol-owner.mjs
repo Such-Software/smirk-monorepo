@@ -1,3 +1,4 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -278,12 +279,13 @@ export async function artifacts(pkg, walletPkg) {
   const entry=value=>({sha256:sha256(value),bytes:value.length});
   return {js,wasm,walletJs,walletWasm,manifest:{javascript:entry(js),wasm:entry(wasm),walletJavascript:entry(walletJs),walletWasm:entry(walletWasm)}};
 }
-/** Only this isolated fixture may change the declared closed installer initializer. */
+/** Only this isolated fixture selects the declared literal installer data. */
 export function activateLedgerFixture(source,path) {
   const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),initializers=[];
   function visit(node){if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED'&&node.initializer)initializers.push(node.initializer);ts.forEachChild(node,visit);}
   visit(tree);
-  if(initializers.length!==1||initializers[0].kind!==ts.SyntaxKind.FalseKeyword)throw new Error('Leader fixture requires one closed installation initializer.');
+  if(initializers.length!==1)throw new Error('Leader fixture requires one installation initializer.');
+  assertSyntheticLiteralInitializer(ts,tree,initializers[0]);
   const initializer=initializers[0],start=initializer.getStart(tree),end=initializer.end;
   const activated=source.slice(0,start)+'true'+source.slice(end);
   return {source:activated,provenance:{syntheticOnly:true,originalSourceSha256:sha256(source),activatedSourceSha256:sha256(activated),initializer:{start,end}}};

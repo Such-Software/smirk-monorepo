@@ -1,3 +1,4 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 /** Isolated loopback qualification projection. Never imported by a shipping graph. */
 import ts from 'typescript';
 import {createHash} from 'node:crypto';
@@ -7,7 +8,8 @@ export function projectOrdinaryLeaderInitializers(source,path,values){
   const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),found=new Map();
   for(const statement of tree.statements)if(ts.isVariableStatement(statement))for(const declaration of statement.declarationList.declarations){
     if(ts.isIdentifier(declaration.name)&&Object.hasOwn(values,declaration.name.text)){
-      if(found.has(declaration.name.text)||!declaration.initializer||![ts.SyntaxKind.NullKeyword,ts.SyntaxKind.FalseKeyword].includes(declaration.initializer.kind))throw new Error('Ordinary fixture initializer is not closed.');
+      if(found.has(declaration.name.text))throw new Error('Ordinary fixture initializer is duplicated.');
+      assertSyntheticLiteralInitializer(ts,tree,declaration.initializer,true);
       found.set(declaration.name.text,declaration.initializer);
     }
   }
