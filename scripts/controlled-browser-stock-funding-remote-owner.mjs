@@ -84,13 +84,14 @@ export async function awaitControlledFundingPreparation(page, preparation, curre
    need(performance.now()<deadline,'remote_funding_prepare_deadline');
    try { await page.getByTestId('operation-password').fill(password,{timeout:5000}); } catch { throw Error('remote_funding_enrollment_password_input_unavailable'); }
    current();need(performance.now()<deadline,'remote_funding_prepare_deadline');
-   try { await page.getByTestId('operation-password-confirm').click({timeout:5000}); } catch {
+   try { await page.getByTestId('operation-password-confirm').click({timeout:5000}); } catch (failure) {
     const button=page.getByTestId('operation-password-confirm');
     if(await button.count()===0)throw Error('remote_funding_enrollment_confirm_disappeared');
     if(!await button.isEnabled())throw Error('remote_funding_enrollment_confirm_disabled');
     if(!await button.isVisible())throw Error('remote_funding_enrollment_confirm_hidden');
     const hit=await button.evaluate(element=>{const rect=element.getBoundingClientRect(),top=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);return top===element||!!top&&element.contains(top);});
     if(!hit)throw Error('remote_funding_enrollment_confirm_obstructed');
+    if(failure instanceof Error && failure.name==='TimeoutError')throw Error('remote_funding_enrollment_confirm_timeout');
     throw Error('remote_funding_enrollment_confirm_unavailable');
    }
    confirmed=true;
