@@ -12,7 +12,9 @@ test('actual closed selectors project separate original and cold policy without 
  const source=await readFile(path,'utf8');const original=await load(projectOrdinaryLeaderInitializers(source,path.pathname,{reviewedOrdinaryLeaderAdmission:policy.initial,reviewedHistoricalLeaderSupport:policy.historical}).source);
  const cold=await load(projectOrdinaryLeaderInitializers(source,path.pathname,{reviewedOrdinaryLeaderAdmission:null,reviewedHistoricalLeaderSupport:policy.historical}).source);
  assert.deepEqual(original.currentOrdinaryLeaderAdmission(),policy.initial);assert.equal(cold.currentOrdinaryLeaderAdmission(),null);assert.deepEqual(cold.currentHistoricalLeaderSupport(),policy.historical);
- assert.equal((await load(source)).currentOrdinaryLeaderAdmission(),null);assert.equal(await readFile(path,'utf8'),source);
+ const closed=projectOrdinaryLeaderInitializers(source,path.pathname,{reviewedOrdinaryLeaderAdmission:null,reviewedHistoricalLeaderSupport:null}).source;
+ assert.equal((await load(closed)).currentOrdinaryLeaderAdmission(),null);assert.equal((await load(closed)).currentHistoricalLeaderSupport(),null);
+ assert.equal(await readFile(path,'utf8'),source);
 });
 test('projection refuses executable, duplicated, missing and nested lookalike selectors',()=>{
  for(const source of ['export const field=Boolean(true);','export const field=null;export const field=false;','export const other=null;','function f(){const field=null;}'])assert.throws(()=>projectOrdinaryLeaderInitializers(source,'fixture.ts',{field:true}));

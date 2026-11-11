@@ -1,3 +1,4 @@
+import '../../packages/core/src/__tests__/closed-native-source-fixture.mjs';
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync, symlinkSync, linkSync, chmodSync } from 'node:fs';
