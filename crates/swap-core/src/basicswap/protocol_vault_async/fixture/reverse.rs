@@ -75,7 +75,7 @@ fn reverse_graph_version(active:bool,version:u64) {
     let b::outbox::owned_offer::tests::reverse_tests::GraphPeers {admission,messaging,offer,mut requester,
         #[cfg(feature="basicswap-owned-follower-recovery")] recovery:recovery_messages,
         #[cfg(feature="basicswap-owned-follower-recovery")] original_checkpoint,offer_digest,
-    }=b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph_version(active,if active {172900} else {5000},version);
+    }=b::outbox::owned_offer::tests::reverse_tests::actual_reverse_for_graph_version(active,if active || (version == 8 && cfg!(feature = "basicswap-funded-leader")) {172900} else {5000},version);
     let follower_session=admission.session.clone();let original_bid=admission.reverse_bid().unwrap();
     let follower_backend=Rc::new(RefCell::new(Backend::new()));
     let live=Rc::new(Live {tick:Cell::new(0),value:Cell::new(LiveObservation {session:follower_session.digest(),generation:1,now:100}),
