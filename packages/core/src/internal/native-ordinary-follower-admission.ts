@@ -24,7 +24,7 @@ export const reviewedOrdinaryBrowserFollowerAdmission: OrdinaryFollowerAdmission
     "wowPrincipalAtoms": "11000000000"
   },
   "purpose": "ordinary-forward-follower",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/follower-recovery/v1",
@@ -38,7 +38,7 @@ export const reviewedOrdinaryBrowserFollowerAdmission: OrdinaryFollowerAdmission
 export const reviewedHistoricalBrowserFollowerSupport: OrdinaryFollowerSupport | null = {
   "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
   "purpose": "historical-forward-follower",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/follower-recovery/v1",

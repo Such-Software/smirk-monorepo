@@ -1,4 +1,4 @@
-/** Wallet-wide WOW admission and encrypted state. Fixed operation producers remain source-closed. */
+/** Wallet-wide WOW admission, ordinary operation production, and encrypted recovery state. */
 import { assertNativeFollowerWowFundingBinding, associateNativeFollowerWowFundingOperation, type NativeFollowerWowFundingBinding, type NativeFollowerWowFundingPhase } from '../swaps/basicswap/protocol-bridge-host';
 import { followerWowSourceOutputs, selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from './wow-follower-plan';
 import { fetchDecoyRings } from '../decoy-ring';
@@ -294,8 +294,8 @@ export interface WowSpendAdmission {
   excludedKeyImages(): ReadonlySet<string>;
   close(): Promise<void>;
 }
-/** Separate from installer: reviewed artifacts/storage runtime and actual send consent are still absent. */
-const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED = false;
+/** Enables ordinary ledger operations; enrollment and each send still require owner consent. */
+const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED = true;
 export interface WowSpendOperationRef { readonly type: 'wow-spend-operation'; readonly operation32: string }
 export interface WowSpendOperationSummary {
   readonly operation32: string; readonly planDigest32: string; readonly phase: WowSpendRecord['phase'];

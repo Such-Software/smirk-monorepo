@@ -24,7 +24,7 @@ export const reviewedOrdinaryBrowserReverseMakerAdmission:OrdinaryReverseAdmissi
     "wowSweepFeeAtoms": "2000000000"
   },
   "purpose": "ordinary-reverse-maker",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
@@ -38,7 +38,7 @@ export const reviewedOrdinaryBrowserReverseMakerAdmission:OrdinaryReverseAdmissi
 export const reviewedHistoricalBrowserReverseMakerSupport:OrdinaryReverseSupport|null = {
   "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
   "purpose": "historical-reverse-maker",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
@@ -61,7 +61,7 @@ export const reviewedOrdinaryBrowserReverseRequesterAdmission:OrdinaryReverseAdm
     "wowSweepFeeAtoms": "2000000000"
   },
   "purpose": "ordinary-reverse-requester",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
@@ -75,7 +75,7 @@ export const reviewedOrdinaryBrowserReverseRequesterAdmission:OrdinaryReverseAdm
 export const reviewedHistoricalBrowserReverseRequesterSupport:OrdinaryReverseSupport|null = {
   "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
   "purpose": "historical-reverse-requester",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",

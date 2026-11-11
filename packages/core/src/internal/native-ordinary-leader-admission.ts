@@ -28,7 +28,7 @@ export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = {
   "network": "mainnet",
   "protocol": 8,
   "purpose": "ordinary-native-ltc-leader",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "role": "leader",
   "schema": 1,
   "source": {
@@ -48,7 +48,7 @@ export const reviewedHistoricalLeaderSupport:OrdinaryLeaderSupport|null = {
   "network": "mainnet",
   "protocol": 8,
   "purpose": "historical-native-ltc-leader",
-  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
   "role": "leader",
   "schema": 1,
   "source": {
