@@ -94,6 +94,11 @@ export async function awaitControlledFundingPreparation(page, preparation, curre
     if(failure instanceof Error && failure.name==='TimeoutError') {
      if(failure.message.includes('not stable'))throw Error('remote_funding_enrollment_confirm_unstable');
      if(failure.message.includes('intercepts pointer events'))throw Error('remote_funding_enrollment_confirm_intercepted');
+     if(failure.message.includes('waiting for scheduled navigations'))throw Error('remote_funding_enrollment_confirm_navigation');
+     const display=await page.evaluate(()=>new Promise(resolve=>{let ticks=0;const done=()=>resolve({ticks,visible:document.visibilityState==='visible',focused:document.hasFocus()});const timer=setTimeout(done,500);requestAnimationFrame(()=>{ticks++;requestAnimationFrame(()=>{ticks++;clearTimeout(timer);done();});});}));
+     if(display.ticks<2)throw Error('remote_funding_enrollment_animation_stalled');
+     if(!display.visible)throw Error('remote_funding_enrollment_page_hidden');
+     if(!display.focused)throw Error('remote_funding_enrollment_page_unfocused');
      throw Error('remote_funding_enrollment_confirm_timeout');
     }
     throw Error('remote_funding_enrollment_confirm_unavailable');
