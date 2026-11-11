@@ -82,9 +82,10 @@ export async function awaitControlledFundingPreparation(page, preparation, curre
    need(await dialog.count()===1 && await dialog.getByText('Confirm your password to send WOW and save payment recovery details on this device.',{exact:true}).count()===1,'remote_funding_enrollment_prompt_unknown');
    need(typeof recordEnrollmentIntent==='function','remote_funding_enrollment_intent_required');await recordEnrollmentIntent();current();
    need(performance.now()<deadline,'remote_funding_prepare_deadline');
-   await page.getByTestId('operation-password').fill(password,{timeout:5000});current();
-   need(performance.now()<deadline,'remote_funding_prepare_deadline');
-   await page.getByTestId('operation-password-confirm').click({timeout:5000});confirmed=true;
+   try { await page.getByTestId('operation-password').fill(password,{timeout:5000}); } catch { throw Error('remote_funding_enrollment_password_input_unavailable'); }
+   current();need(performance.now()<deadline,'remote_funding_prepare_deadline');
+   try { await page.getByTestId('operation-password-confirm').click({timeout:5000}); } catch { throw Error('remote_funding_enrollment_confirm_unavailable'); }
+   confirmed=true;
   }
   if(confirmed&&await page.getByRole('alert').count())throw Error('remote_funding_enrollment_password_refused');
   await new Promise(resolve=>setTimeout(resolve,25));
