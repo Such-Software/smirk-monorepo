@@ -69,11 +69,14 @@ export function remoteFundingReplies(input,output,controller,maximum){
 }
 /** Drive only the separately source-selected WOW enrollment confirmation. */
 export async function awaitControlledFundingPreparation(page, preparation, current, allowEnrollment, password, deadline, recordEnrollmentIntent) {
- let settled=false, result, failure, confirmed=false;
+ let settled=false, result, failure, confirmed=false, confirmationClosed=false;
  void preparation.then(value=>{result=value;settled=true;},error=>{failure=error;settled=true;});
  while(!settled) {
   current(); need(performance.now()<deadline,'remote_funding_prepare_deadline');
-  if(!confirmed && await page.getByTestId('operation-password').count()) {
+  const promptPresent=await page.getByTestId('operation-password').count();
+  if(confirmed && !promptPresent)confirmationClosed=true;
+  need(!(confirmed && confirmationClosed && promptPresent),'remote_funding_repeated_enrollment_prompt');
+  if(!confirmed && promptPresent) {
    need(allowEnrollment,'remote_funding_unexpected_enrollment_prompt');
    const dialog=page.getByRole('dialog');
    need(await dialog.count()===1 && await dialog.getByText('Confirm your password to send WOW and save payment recovery details on this device.',{exact:true}).count()===1,'remote_funding_enrollment_prompt_unknown');

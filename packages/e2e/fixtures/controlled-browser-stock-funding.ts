@@ -187,7 +187,7 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
             if (controlledBrowserFundingWowLedgerSelected(admission.policySha256)) {
                 const installationAttempted=ledgerReadback.wow.mode==='missing';
                 enrollmentReadback=Object.freeze({schema:1,kind:'controlled-wow-enrollment',attempted:installationAttempted,state:'unknown',financialAuthority:false});
-                const wow = await enterOrdinaryWowSpend(owned);
+                const wow = await enterOrdinaryWowSpend(owned, controller!.signal);
                 try { current(); wow.assertCurrent(); need(wow.mode === 'ledger', 'browser_funding_wow_ledger_required'); }
                 finally { await wow.close(); }
                 current(); ledgerReadback=await readControlledFundingLedgers(walletKeystore,owned,current);current();

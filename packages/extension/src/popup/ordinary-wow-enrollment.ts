@@ -10,10 +10,10 @@ export class WowEnrollmentConfirmationRefusal extends Error {
 }
 
 /** Missing state is installed only after a fresh password confirmation. Existing or uncertain state is never replaced. */
-export async function enterOrdinaryWowSpend(wallet: UnlockedWallet): Promise<WowSpendAdmission> {
+export async function enterOrdinaryWowSpend(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<WowSpendAdmission> {
   assertOperationSession(wallet);
   const walletSignal = walletKeystore.captureSessionSignal(wallet), generation = walletKeystore.captureSessionGeneration();
-  const source = new AbortController(), signal = AbortSignal.any([walletSignal, source.signal]);
+  const source = new AbortController(), signal = AbortSignal.any([walletSignal, source.signal, ...(cancelSignal ? [cancelSignal] : [])]);
   const gate = WalletKeystore.wowSpendGateFor(wallet), provider = chainProviders.lws('wow');
   const epoch = lwsProviderGeneration(chainProviders, 'wow'), binding = smirkBackendBinding(provider);
   const apiGeneration = api.getBackendGeneration(), url = api.getBaseUrl(), dialect = api.getWalletApiStyle();

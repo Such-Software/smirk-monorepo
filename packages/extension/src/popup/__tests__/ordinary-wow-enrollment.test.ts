@@ -17,7 +17,7 @@ async function model() {
   const binding = { asset: 'wow', client: api }, registry = { lws: () => provider };
   const admission = { mode: 'ledger', async close() { events.push('close'); } };
   const state = { missing: true, active: true, generation: 1, epoch: 1, apiGeneration: 1,
-    authorize: async () => {}, install: async () => {}, enterHook: async () => {}, secondMode: 'ledger', unsubscribeThrows: false };
+    authorize: async () => {}, install: async () => {}, enterHook: async () => {}, secondMode: 'ledger', unsubscribeThrows: false, observedSignal: undefined as AbortSignal | undefined };
   let listener: ((key: string) => void) | undefined; const lifetimes = new Set<AbortSignal>();
   const bindSignal = (signal: AbortSignal, initial = false) => { if (initial) lifetimes.add(signal); else assert.ok(lifetimes.has(signal)); };
   const gate = { async enter(received: unknown, signal: AbortSignal) {
@@ -29,7 +29,7 @@ async function model() {
     async installWowSpendLedger(received: unknown, signal: AbortSignal) { assert.equal(received, wallet); bindSignal(signal); events.push('install'); await state.install(); state.missing = false; } };
   const assertSession = (value: unknown) => { if (value !== wallet || !state.active) throw Error('wallet changed'); };
   const storage = { subscribe(fn: (key: string) => void) { listener = fn; return () => { events.push('unsubscribe'); if (state.unsubscribeThrows) throw Error('unsubscribe'); }; } };
-  const authorize = async (value: unknown, signal: AbortSignal) => { assert.equal(value, wallet); bindSignal(signal); events.push('authorize'); await state.authorize(); };
+  const authorize = async (value: unknown, signal: AbortSignal) => { assert.equal(value, wallet); bindSignal(signal); state.observedSignal=signal; events.push('authorize'); await state.authorize(); };
   class ConfirmationRefusal extends Error { constructor(cause: unknown) { super('confirmation unavailable', { cause }); } }
   const enter = new Function('assertOperationSession','walletKeystore','WalletKeystore','chainProviders','lwsProviderGeneration','smirkBackendBinding','api','storage','BACKEND_CONFIG_KEY','authorizeWowLedgerEnrollment','WowLedgerRefusal','WowEnrollmentConfirmationRefusal', js+';return enterOrdinaryWowSpend')(
     assertSession, owner, { wowSpendGateFor: () => gate }, registry, () => state.epoch, () => binding, api, storage, 'backend', authorize, WowLedgerRefusal, ConfirmationRefusal);
@@ -105,4 +105,18 @@ test('wrong wallets and late source changes never return a retained admission', 
   const denied = await model(); denied.state.authorize = async () => { throw Error('confirmation canceled'); };
   await assert.rejects(denied.enter(denied.wallet), (error: unknown) => error instanceof Error && error.cause instanceof Error && error.cause.message === 'confirmation canceled');
   assert.equal(denied.events.includes('install'), false);
+});
+
+test('caller cancellation reaches confirmation and prevents installation', async () => {
+  const f=await model(), held=defer(), caller=new AbortController(); f.state.authorize=()=>held.promise;
+  const pending=f.enter(f.wallet,caller.signal); await new Promise(resolve=>setImmediate(resolve));
+  caller.abort(); assert.equal(f.state.observedSignal?.aborted,true); held.resolve();
+  await assert.rejects(pending); assert.equal(f.events.includes('install'),false); assert.equal(f.events.at(-1),'unsubscribe');
+});
+
+test('caller cancellation during a partial installation refuses and does not retry', async () => {
+  const f=await model(), held=defer(), caller=new AbortController(); f.state.install=()=>held.promise;
+  const pending=f.enter(f.wallet,caller.signal); await new Promise(resolve=>setImmediate(resolve));
+  caller.abort(); held.resolve(); await assert.rejects(pending); assert.equal(f.events.filter(event=>event==='install').length,1);
+  assert.equal(f.events.at(-1),'unsubscribe');
 });

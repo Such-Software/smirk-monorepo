@@ -38,3 +38,8 @@ test('preparation confirms only the selected WOW enrollment dialog and joins its
  await assert.rejects(awaitControlledFundingPreparation({...page,getByRole:()=>({count:async()=>0,getByText:()=>({count:async()=>0})})},new Promise(()=>{}),()=>{},true,'fictional',performance.now()+1000,async()=>{}),/enrollment_prompt_unknown/);
  await assert.rejects(awaitControlledFundingPreparation({...page,getByTestId:()=>({count:async()=>0})},new Promise(()=>{}),()=>{},true,'fictional',performance.now()-1),/prepare_deadline/);
 });
+test('a second enrollment confirmation refuses and cannot issue a second password',async()=>{
+ const {awaitControlledFundingPreparation}=await import('../controlled-browser-stock-funding-remote-owner.mjs');let observations=0,confirmations=0;
+ const page={getByTestId(id){return {count:async()=>id==='operation-password'?(++observations===2?0:1):0,fill:async()=>{},click:async()=>{confirmations++;}};},getByRole(role){return role==='alert'?{count:async()=>0}:{count:async()=>1,getByText:()=>({count:async()=>1})};}};
+ await assert.rejects(awaitControlledFundingPreparation(page,new Promise(()=>{}),()=>{},true,'fictional',performance.now()+1000,async()=>{}),/repeated_enrollment_prompt/);assert.equal(confirmations,1);
+});
