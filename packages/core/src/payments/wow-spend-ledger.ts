@@ -475,6 +475,45 @@ function ordinaryFee(inputCount: number, source: LwsUnspent): bigint {
     || !Number.isSafeInteger((value as { data?: unknown }).data) || (value as { data: number }).data <= 0) return fail('ordinary_fee_unavailable');
   return BigInt((value as { data: number }).data);
 }
+const exactOrdinarySweepPlans = new WeakSet<WowSpendPlan>();
+/** Quote only an unsigned, memory-only candidate. No reservation or signing authority escapes. */
+function exactOrdinarySweepPlan(session: OperationSession, input: WowSpendPlan): WowSpendPlan {
+  session.current(); assertNoUnresolvedOrdinary(session); assertLocalOrdinaryOwnership(session, input);
+  const total = input.inputs.reduce((sum, value) => sum + BigInt(value.amount), 0n);
+  const ceiling = BigInt(input.maxFee), id32 = randomId();
+  let plan = input;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    session.current();
+    const row: WowSpendRecord = { id32, kind: 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
+      authorityHistory: [session.authority(session.snapshot.revision + 1)], preparation: null, signed: null, observation: null };
+    // This candidate snapshot is validated but never installed as session state or persisted.
+    const candidate = validateWowLedgerSnapshot({ ...session.snapshot, revision: session.snapshot.revision + 1,
+      operations: [...session.snapshot.operations, row] }, session.snapshot.namespace);
+    const context = wowSpendContext(candidate, row);
+    const view = new Uint8Array(session.wallet.keys.wow.privateViewKey), spend = new Uint8Array(session.wallet.keys.wow.privateSpendKey);
+    let prepared: ReturnType<typeof walletWowSpend.prepare> | undefined;
+    try {
+      session.current(); prepared = walletWowSpend.prepare(context, view, spend); session.current();
+      if (!prepared || !(prepared.prepared instanceof Uint8Array) || !prepared.prepared.length
+        || prepared.prepared.length > WOW_LEDGER_MAX_PREPARATION) return fail('native_preparation_result');
+      const summary = validateWowNativeSummary(prepared.summary, candidate, row, prepared.prepared);
+      const checked = walletWowSpend.validatePreparation(context, prepared.prepared, view, spend); session.current();
+      if (canonicalJson(validateWowNativeSummary(checked, candidate, row, prepared.prepared)) !== canonicalJson(summary)) return fail('native_preparation_changed');
+      const fee = BigInt(summary.fee);
+      if (fee <= 0n || fee > ceiling || fee >= total) return fail('ordinary_fee_unavailable');
+      if (BigInt(plan.recipient.amount) + fee === total) {
+        // Final durable preparation must use this exact fee, never retain a quote's recipe.
+        const exact = validateWowSpendPlan({ ...plan, maxFee: fee.toString() });
+        exactOrdinarySweepPlans.add(exact); return exact;
+      }
+      plan = validateWowSpendPlan({ ...plan, recipient: { ...plan.recipient, amount: (total - fee).toString() } });
+    } finally {
+      try { if (prepared?.prepared instanceof Uint8Array) prepared.prepared.fill(0); }
+      finally { view.fill(0); spend.fill(0); }
+    }
+  }
+  return fail('ordinary_fee_unavailable');
+}
 async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>): Promise<WowSpendPlan> {
   let viewKeyHex = ''; const view = new Uint8Array(session.wallet.keys.wow.privateViewKey);
   try { if (view.length !== 32) return fail('wallet_identity'); viewKeyHex = bytesToHex(view); } finally { view.fill(0); }
@@ -539,7 +578,7 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     const payment = { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() };
     const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys.wow.publicSpendKey),
       walletPublicView32: bytesToHex(session.wallet.keys.wow.publicViewKey), changeAddress: session.wallet.addresses.wow }, payment);
-    session.current(); return built.plan;
+    session.current(); return sweep ? exactOrdinarySweepPlan(session, built.plan) : built.plan;
   } finally { viewKeyHex = ''; }
 }
 async function queryFollowerPlan(session: OperationSession, binding: NativeFollowerWowFundingBinding) {
@@ -644,6 +683,7 @@ async function prepareSignOperation(session: OperationSession, reference: WowSpe
         try {
           if (!(result.prepared instanceof Uint8Array) || result.prepared.length > WOW_LEDGER_MAX_PREPARATION) return fail('native_preparation_bounds');
           const summary = validateWowNativeSummary(result.summary, session.snapshot, row, result.prepared);
+          if (row.sweep === true && summary.fee !== row.plan.maxFee) return fail('native_preparation_changed');
           const preparation = { algorithm32: summary.algorithm32, completeContext32: summary.completeContext32,
             digest32: summary.preparationDigest32, recipeHex: bytesToHex(result.prepared), feeAtoms: summary.fee, keyImages: [...summary.keyImages32], unsignedDigest32: summary.unsignedDigest32 };
           result.prepared.fill(0);
@@ -1045,6 +1085,7 @@ export class WalletWowSpendGate {
       }
     }
     try {
+      const sweep = exactOrdinarySweepPlans.delete(input);
       const plan = validateWowSpendPlan(input);
       if (session.busy || session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) return fail('operation_capacity');
       if (controlled) {
@@ -1066,7 +1107,7 @@ export class WalletWowSpendGate {
           assertControlledReference(session, controlled, reference);
           assertControlledWow(session, controlled, plan.recipient.address, controlled.context.requestedAmountAtomic, controlled.context.sweep);
         }
-        const row: WowSpendRecord = { id32: id, kind: controlled ? 'ControlledWow' : 'OrdinaryWow', phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
+        const row: WowSpendRecord = { id32: id, kind: controlled ? 'ControlledWow' : 'OrdinaryWow', ...(sweep ? { sweep: true as const } : {}), phase: 'Reserved', plan, planDigest32: wowSpendPlanDigest(plan),
           authorityHistory: [session.authority(session.snapshot.revision + 1)], preparation: null, signed: null, observation: null };
         await persistOperationSnapshot(session, { ...session.snapshot, revision: session.snapshot.revision + 1, operations: [...session.snapshot.operations, row] });
         return operationSummary(operationRow(session, reference));

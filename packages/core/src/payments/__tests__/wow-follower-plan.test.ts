@@ -64,17 +64,18 @@ test('fixed ordinary wallet planner holds follower inputs and builds exact ordin
   followerWowSourceOutputs: (await import('../wow-follower-plan')).followerWowSourceOutputs,
   monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+30)})},
   selectFollowerWowInputs,buildFollowerWowPlan,normalizeFollowerWowDecoys,fetchDecoyRings,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+  exactOrdinarySweepPlan:(_session:unknown,plan:unknown)=>{events.push('quote');return plan;},
   ordinaryFee:(count:number)=>BigInt(count*1000),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
  });
  const normal=await query(session,'XX',15000n,false,new Set<string>());
  assert.equal(normal.recipient.amount,'15000');assert.equal(normal.inputs.length,2);
- assert.ok(events.includes('decoys'));
+ assert.ok(events.includes('decoys'));assert.ok(!events.includes('quote'));
  events.length=0;session.excluded.add(point(30));
  await assert.rejects(query(session,'XX',15000n,false,new Set<string>()),WowLedgerRefusal);
  assert.equal(events.includes('decoys'),false,'held follower input refuses before requesting decoys');
  session.excluded.clear();
  const sweep=await query(session,'XX',0n,true,new Set<string>());
- assert.equal(sweep.inputs.length,2);assert.equal(sweep.recipient.amount,'18000');
+ assert.equal(sweep.inputs.length,2);assert.equal(sweep.recipient.amount,'18000');assert.equal(events.at(-1),'quote');
 });
 
 
@@ -94,6 +95,7 @@ test('actual ordinary planner replenishes duplicate-heavy samples for a 30-input
    },followerWowSourceOutputs:(await import('../wow-follower-plan')).followerWowSourceOutputs,
    monero:{deriveOutputKeyImage:(_view:string,_spend:string,_tx:string,index:number)=>JSON.stringify({success:true,data:point(index+300)})},
    selectFollowerWowInputs,buildFollowerWowPlan,normalizeFollowerWowDecoys,fetchDecoyRings,bytesToHex,WOW_LEDGER_MAX_INPUTS:64,
+   exactOrdinarySweepPlan:(_session:unknown,plan:unknown)=>plan,
    ordinaryFee:(count:number)=>BigInt(count),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}
   });
   const plan=await query(session,'XX',sweep?0n:39000n,sweep,new Set<string>());

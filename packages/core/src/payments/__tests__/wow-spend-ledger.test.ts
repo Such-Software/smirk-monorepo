@@ -446,8 +446,8 @@ test('ordinary reservation checks latest durable state after its awaited fence',
   let release!: () => void, writes = 0;
   const held = new Promise<void>(resolve => { release = resolve; });
   const Probe = new Function('validateWowSpendPlan', 'assertLocalOrdinaryOwnership', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
-    'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest', 'persistOperationSnapshot', 'operationSummary', 'operationRow', 'WOW_LEDGER_MAX_OPERATIONS', 'fail', code)(
-      (value:unknown) => value, () => {}, () => false, unresolved, () => h('new-operation'), () => ({}), queue,
+    'exactOrdinarySweepPlans', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest', 'persistOperationSnapshot', 'operationSummary', 'operationRow', 'WOW_LEDGER_MAX_OPERATIONS', 'fail', code)(
+      (value:unknown) => value, () => {}, () => false, unresolved, new WeakSet(), () => h('new-operation'), () => ({}), queue,
       () => held, () => h('plan-digest'), async () => { writes++; }, () => ({}), () => ({}), 256, fail);
   const session = { busy: false, poisoned: false, current() {}, tasks: new Set<Promise<unknown>>(), admission: { async close() {} },
     snapshot: { operations: [] as Array<{kind:string;phase:string}>, revision: 1 }, authority() { return {}; } };

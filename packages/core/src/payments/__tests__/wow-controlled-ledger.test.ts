@@ -73,10 +73,10 @@ async function reservationHarness(controlled: AdmittedSend) {
   let id = 0;
   const Reserve = new Function('controlledClaims', 'controlledRefs', 'controlledQueryPermit', 'assertAdmittedSendOwner', 'assertControlledWow',
     'assertControlledReference', 'validateWowSpendPlan', 'WOW_LEDGER_MAX_OPERATIONS', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
-    'assertLocalOrdinaryOwnership', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest',
+    'assertLocalOrdinaryOwnership', 'exactOrdinarySweepPlans', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest',
     'persistOperationSnapshot', 'operationSummary', 'operationRow', 'fail', await sourcePart('reserveOrdinary', true))(
       controlledClaims, controlledRefs, controlledQueryPermit, assertAdmittedSendOwner, assertControlledWow, assertControlledReference,
-      (value: unknown) => value, WOW_LEDGER_MAX_OPERATIONS, () => true, () => {}, () => {}, () => h(`operation-${++id}`),
+      (value: unknown) => value, WOW_LEDGER_MAX_OPERATIONS, () => true, () => {}, () => {}, new WeakSet(), () => h(`operation-${++id}`),
       (_session: unknown, operation32: string) => Object.freeze({ type: 'wow-spend-operation', operation32 }),
       (_session: unknown, work: () => Promise<unknown>) => Promise.resolve().then(work), async () => {}, () => h('plan'),
       async (_session: unknown, next: typeof session.snapshot) => { events.push('reserved'); session.snapshot = next; },

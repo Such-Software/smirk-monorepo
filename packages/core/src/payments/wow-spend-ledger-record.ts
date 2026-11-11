@@ -70,7 +70,7 @@ export function validateWowFollowerPurpose(value: unknown): WowFollowerPurpose {
     recoveryPolicyDigest32: hash(v.recoveryPolicyDigest32), baseCapsuleDigest32: hash(v.baseCapsuleDigest32), queryDigest32: hash(v.queryDigest32) };
 }
 export interface WowSpendRecord {
-  readonly id32: string; readonly kind: 'OrdinaryWow' | 'ControlledWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly phase: WowSpendPhase;
+  readonly id32: string; readonly kind: 'OrdinaryWow' | 'ControlledWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly sweep?: true; readonly phase: WowSpendPhase;
   readonly plan: WowSpendPlan; readonly planDigest32: string; readonly authorityHistory: readonly WowRoutingAuthority[];
   readonly preparation: WowSpendPreparation | null; readonly signed: WowSignedIntent | null; readonly observation: WowSpendObservation | null;
 }
@@ -176,12 +176,16 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
   const operations = array(v.operations, WOW_LEDGER_MAX_OPERATIONS).map(raw => {
     const kind = raw && typeof raw === 'object' ? Object.getOwnPropertyDescriptor(raw, 'kind')?.value : undefined;
     const fields = ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation'];
+    const hasSweep = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'sweep');
+    if (hasSweep) fields.push('sweep');
     const row = object(raw, kind === 'FollowerWow' ? [...fields, 'purpose'] : fields);
+    if (hasSweep && (row.sweep !== true || !['OrdinaryWow', 'ControlledWow'].includes(String(kind)))) return wowLedgerFail('operation_scope');
     const purpose = kind === 'FollowerWow' ? validateWowFollowerPurpose(row.purpose) : undefined;
     if (!['OrdinaryWow', 'ControlledWow', 'FollowerWow'].includes(String(row.kind)) || typeof row.phase !== 'string' || !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed', 'ReleasedBeforePreparation', 'ReleasedBeforeSigning'].includes(row.phase))
       return wowLedgerFail('operation_scope');
     const plan = validateWowSpendPlan(row.plan), planDigest32 = hash(row.planDigest32);
     if (wowSpendPlanDigest(plan) !== planDigest32) return wowLedgerFail('plan_digest');
+    if (hasSweep && BigInt(plan.recipient.amount) + BigInt(plan.maxFee) !== plan.inputs.reduce((sum, input) => sum + BigInt(input.amount), 0n)) return wowLedgerFail('plan_balance');
     const history = array(row.authorityHistory, 32).map(entry => authority(entry, revision));
     if (!history.length) return wowLedgerFail('authority_history');
     let preparation: WowSpendPreparation | null = null, signed: WowSignedIntent | null = null, observation: WowSpendObservation | null = null;
@@ -192,7 +196,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
       const keyImages = array(p.keyImages, WOW_LEDGER_MAX_INPUTS).map(hash);
       if (p.algorithm32 !== plan.algorithm32 || p.digest32 !== wowSpendPreparationDigest(hexToBytes(recipeHex))
         || keyImages.length !== plan.inputs.length || keyImages.some((key, index) => key !== plan.inputs[index]!.keyImage32)
-        || BigInt(atoms(p.feeAtoms, true)) > BigInt(plan.maxFee)
+        || BigInt(atoms(p.feeAtoms, true)) > BigInt(plan.maxFee) || hasSweep && p.feeAtoms !== plan.maxFee
         || BigInt(atoms(p.feeAtoms, true)) + BigInt(plan.recipient.amount) > plan.inputs.reduce((sum, input) => sum + BigInt(input.amount), 0n)) return wowLedgerFail('preparation_binding');
       preparation = { algorithm32: hash(p.algorithm32), completeContext32: hash(p.completeContext32), digest32: hash(p.digest32), recipeHex,
         feeAtoms: atoms(p.feeAtoms, true), keyImages, unsignedDigest32: hash(p.unsignedDigest32) };
@@ -224,7 +228,7 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
         return wowLedgerFail('observation_binding');
       observation = { kind: o.kind as WowSpendObservation['kind'], transaction32: hash(o.transaction32), sourceAnchor32: hash(o.sourceAnchor32), keyImages };
     }
-    return { id32: hash(row.id32), kind: row.kind as WowSpendRecord['kind'], ...(purpose ? { purpose } : {}), phase: row.phase as WowSpendPhase, plan, planDigest32,
+    return { id32: hash(row.id32), kind: row.kind as WowSpendRecord['kind'], ...(purpose ? { purpose } : {}), ...(hasSweep ? { sweep: true as const } : {}), phase: row.phase as WowSpendPhase, plan, planDigest32,
       authorityHistory: history, preparation, signed, observation };
   });
   if (new Set(operations.map(row => row.id32)).size !== operations.length) return wowLedgerFail('duplicate_operation');
@@ -276,7 +280,7 @@ export function validateWowNativeSummary(raw: unknown, snapshot: WalletWowLedger
     || v.preparationDigest32 !== wowSpendPreparationDigest(recipe)) return wowLedgerFail('native_summary_binding');
   const images = array(v.keyImages32, WOW_LEDGER_MAX_INPUTS).map(hash), fee = atoms(v.fee, true);
   if (images.length !== row.plan.inputs.length || images.some((value, index) => value !== row.plan.inputs[index]!.keyImage32)
-    || BigInt(fee) > BigInt(row.plan.maxFee) || BigInt(fee) + BigInt(row.plan.recipient.amount) > row.plan.inputs.reduce((sum, value) => sum + BigInt(value.amount), 0n))
+    || BigInt(fee) > BigInt(row.plan.maxFee) || row.sweep === true && fee !== row.plan.maxFee || BigInt(fee) + BigInt(row.plan.recipient.amount) > row.plan.inputs.reduce((sum, value) => sum + BigInt(value.amount), 0n))
     return wowLedgerFail('native_summary_binding');
   const result: WowNativeSummary = { schema: 1, algorithm32: hash(v.algorithm32), namespace32: hash(v.namespace32), genesis32: hash(v.genesis32),
     operation32: hash(v.operation32), planDigest32: hash(v.planDigest32), walletPublicIdentity32: hash(v.walletPublicIdentity32),
@@ -306,7 +310,8 @@ export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPha
 
 /** Exact Signed bytes and immutable attempt prefixes survive every later ledger revision. */
 export function assertWowBroadcastTransition(before: WowSpendRecord, after: WowSpendRecord): void {
-  // Every phase preserves purpose. Native recipe context does not itself commit this data.
+  // Every phase preserves purpose and sweep intent; the native recipe context does not commit these fields.
+  if (before.sweep !== after.sweep) return wowLedgerFail('operation_scope');
   if (before.kind !== after.kind || canonicalJson(before.purpose ?? null) !== canonicalJson(after.purpose ?? null)) return wowLedgerFail('follower_purpose_changed');
   const previous = before.signed, next = after.signed;
   if (!previous) { if (next?.attempts.length) wowLedgerFail('attempt_transition'); return; }
