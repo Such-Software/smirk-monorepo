@@ -1,3 +1,5 @@
+import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
+import {projectOrdinaryLeaderInitializers} from './basicswap-ordinary-leader-projection.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -9,6 +11,22 @@ import { resolve, join, dirname, isAbsolute } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 const canonicalRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 export const CASES = Object.freeze(['ready-only','funding-unknown','complete-sweep','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-funding-headers','late-funding-body','late-acquisition','late-wrapper-expiry','stale-preflight-funding']);
+/** Restrict this fundless fixture only; ordinary application admissions remain unchanged. */
+export function projectSettlementClosedLeader(source,path){
+ const ts=createRequire(import.meta.url)('typescript'),tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),names=['reviewedOrdinaryLeaderAdmission','reviewedHistoricalLeaderSupport'],found=new Map();
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&names.includes(node.name.text)){assert.ok(!found.has(node.name.text),'Duplicate ordinary leader admission');found.set(node.name.text,node.initializer);}ts.forEachChild(node,visit);};visit(tree);
+ for(const name of names){const value=found.get(name);assert.ok(value&&(value.kind===ts.SyntaxKind.NullKeyword||ts.isObjectLiteralExpression(value)),'Ordinary leader admission must be literal data');}
+ return projectOrdinaryLeaderInitializers(source,path,{reviewedOrdinaryLeaderAdmission:null,reviewedHistoricalLeaderSupport:null});
+}
+
+/** Restrict only the synthetic LTC installer to its branded one-use path. */
+export function projectSettlementClosedLtcInstallation(source,path){
+ const ts=createRequire(import.meta.url)('typescript'),tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),found=[];
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')found.push(node.initializer);ts.forEachChild(node,visit);};visit(tree);
+ assert.equal(found.length,1,'One LTC installer selector is required');assertSyntheticLiteralInitializer(ts,tree,found[0]);
+ const start=found[0].getStart(tree),end=found[0].end,projected=source.slice(0,start)+'false'+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
+ return {source:projected,originalSha256:hash(source),projectedSha256:hash(projected)};
+}
 const qualificationServers=new WeakSet();
 /** The OS allocates the port while the actual loopback listener retains it. */
 export async function listenSettlementLoopback(server){
@@ -102,12 +120,15 @@ const exports=WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm
 admitExports(exports);
 
 const driver=join(root,'packages/e2e/fixtures/native-settlement-wallet.ts');
+let fixtureProjection,ltcProjection;
 const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,reopen,verifySubmittedContinuation,currentPhase,currentFundedPreparationDiagnostic}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()},stageDiagnostic=${boundedFundedPreparationDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);failure.fundedPreparation=stageDiagnostic(currentFundedPreparationDiagnostic(error));if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing|cold_funded_[a-z_]+)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),verifySubmittedContinuation:input=>perform(()=>verifySubmittedContinuation(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
  plugins:[nativeSettlementPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
   builder.onResolve({filter:/core\/dist\/.+\.js$/},args=>{const path=resolve(dirname(args.importer),args.path);assert.ok(path.startsWith(join(root,'packages/core/dist/')));return {path:path.replace('/core/dist/','/core/src/').replace(/\.js$/,'.ts')};});
+  builder.onLoad({filter:/core\/src\/internal\/native-ordinary-leader-admission\.ts$/},async args=>{assert.equal(args.path,join(root,'packages/core/src/internal/native-ordinary-leader-admission.ts'));assert.equal(fixtureProjection,undefined);const source=await readFile(args.path,'utf8');fixtureProjection=projectSettlementClosedLeader(source,args.path);return {contents:fixtureProjection.source,loader:'ts',resolveDir:dirname(args.path)};});
+  builder.onLoad({filter:/core\/src\/payments\/utxo-spend-ledger\.ts$/},async args=>{assert.equal(args.path,join(root,'packages/core/src/payments/utxo-spend-ledger.ts'));assert.equal(ltcProjection,undefined);const source=await readFile(args.path,'utf8');ltcProjection=projectSettlementClosedLtcInstallation(source,args.path);return {contents:ltcProjection.source,loader:'ts',resolveDir:dirname(args.path)};});
   builder.onLoad({filter:/native-leader-funding-qualification\.ts$/},args=>{assert.equal(args.path,qualificationPath);return {contents:activation.source,loader:'ts'};});
   builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'configuration',namespace:'admitted'}));
   builder.onLoad({filter:/^configuration$/,namespace:'admitted'},()=>({contents:'export const configuration=Object.freeze('+JSON.stringify({enabled:true,clientSourceCommit40,metadata:native.metadata,wasmUrl:'/swap_core_bg.wasm'})+');',loader:'js'}));
@@ -115,13 +136,14 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
   builder.onResolve({filter:/smirk_wasm\.js$/},args=>{assert.equal(resolve(args.importer),join(root,'packages/wasm/src/index.ts'));return{path:'wallet',namespace:'admitted'};});
   builder.onLoad({filter:/^(owner|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:walletPkg}));
  }}]});
+assert.ok(fixtureProjection&&ltcProjection,'Synthetic fixture projections missing');
 assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
-for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-runner-diagnostics.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
+for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-runner-diagnostics.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs','basicswap-ordinary-leader-projection.mjs','synthetic-literal-data.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-settlement-wallet.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
  'packages/core/src/keystore.ts','packages/core/src/payments/utxo-spend-ledger.ts','packages/core/src/api/client.ts','packages/core/src/chain/registry.ts','packages/wasm/src/index.ts'])if(!source.some(row=>row.path===join(root,name)))throw Error('Actual source closure is incomplete');
-await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance},null,2)+'\n');
+await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance,fixtureProjections:[{names:['reviewedOrdinaryLeaderAdmission','reviewedHistoricalLeaderSupport'],value:null,originalSha256:fixtureProjection.originalSha256,projectedSha256:fixtureProjection.projectedSha256},{names:['LTC_SPEND_LEDGER_INSTALLATION_ENABLED'],value:false,originalSha256:ltcProjection.originalSha256,projectedSha256:ltcProjection.projectedSha256}]},null,2)+'\n');
 await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
 let state;const reset=()=>{state={fundingUnknown:false,refundUnknown:false,fundingPosts:0,refundPosts:0,watchPosts:0,wowPosts:0,wowReads:0,ringReads:0,capabilitiesReads:0,ltcReads:0,relayConnections:0,events:[],headers:new Map(),wireDigests:[],fundingWire:undefined,ltc:undefined};};reset();
 const send=(res,status,value)=>{const bytes=typeof value==='string'?value:JSON.stringify(value);res.writeHead(status,{'Content-Type':typeof value==='string'?'text/plain':'application/json','Cache-Control':'no-store'});res.end(bytes);};
