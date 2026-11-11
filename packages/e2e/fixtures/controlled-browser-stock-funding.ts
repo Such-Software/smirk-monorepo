@@ -166,6 +166,7 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
     selected = admission; wallet = owned; policy = review;
     generation = walletKeystore.captureSessionGeneration(); sessionSignal = walletKeystore.captureSessionSignal(owned);
     end = performance.now() + Math.min(review.maxRunMs, review.validUntil - Date.now()); controller = new AbortController();
+    expiry = setTimeout(() => remember(new FundingRefusal('browser_funding_expired')), Math.max(1, end - performance.now()));
     capturedFetch = globalThis.fetch;
     const inputs = createInputAssessmentGuard(JSON.parse(assessment), review);
     transport = fundingTransport(capturedFetch, review.policy.operations, end, controller.signal, inputs);
@@ -197,7 +198,6 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
         }
         panel = document.createElement('section'); panel.dataset.testid = 'controlled-stock-funding'; document.body.append(panel);
         phase = 'ready'; render();
-        expiry = setTimeout(() => remember(new FundingRefusal('browser_funding_expired')), Math.max(1, end - performance.now()));
         sessionSignal.addEventListener('abort', () => remember(new FundingRefusal('browser_funding_wallet_revoked')), { once: true });
     } catch (error) { remember(error); throw error; }
 }

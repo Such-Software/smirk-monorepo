@@ -43,3 +43,8 @@ test('a second enrollment confirmation refuses and cannot issue a second passwor
  const page={getByTestId(id){return {count:async()=>id==='operation-password'?(++observations===2?0:1):0,fill:async()=>{},click:async()=>{confirmations++;}};},getByRole(role){return role==='alert'?{count:async()=>0}:{count:async()=>1,getByText:()=>({count:async()=>1})};}};
  await assert.rejects(awaitControlledFundingPreparation(page,new Promise(()=>{}),()=>{},true,'fictional',performance.now()+1000,async()=>{}),/repeated_enrollment_prompt/);assert.equal(confirmations,1);
 });
+test('a password fill that crosses the deadline never confirms enrollment',async()=>{
+ const {awaitControlledFundingPreparation}=await import('../controlled-browser-stock-funding-remote-owner.mjs');let clicked=false;
+ const page={getByTestId(id){return {count:async()=>id==='operation-password'?1:0,fill:async()=>{await new Promise(resolve=>setTimeout(resolve,30));},click:async()=>{clicked=true;}};},getByRole(role){return role==='alert'?{count:async()=>0}:{count:async()=>1,getByText:()=>({count:async()=>1})};}};
+ await assert.rejects(awaitControlledFundingPreparation(page,new Promise(()=>{}),()=>{},true,'fictional',performance.now()+10,async()=>{}),/prepare_deadline/);assert.equal(clicked,false);
+});
