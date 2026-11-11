@@ -1,6 +1,7 @@
 /** Durable public Create intent, written before keystore or authentication work.
  * The timestamp is Unix seconds. It is never refreshed by a retry. */
 import { onboardingWalletBirthday, type RestoreAsset } from '@smirk/core';
+import { canonicalJson } from '@smirk/core/internal/wallet-authority';
 import { pendingOnboardingKey, refuseOtherOnboarding, type PendingStore } from './pending-onboarding-scope';
 export interface PendingCreate {
   version: 1;
@@ -31,7 +32,7 @@ export async function readPendingCreate(storage: PendingStore, backendUrl: strin
 async function retain(storage: PendingStore, record: PendingCreate): Promise<PendingCreate> {
   await storage.set(key(record.backendUrl, record.fingerprint), record);
   const retained = await readPendingCreate(storage, record.backendUrl, record.fingerprint);
-  if (!retained || JSON.stringify(retained) !== JSON.stringify(record)) throw new Error('Create intent was not retained. Retry recovery before continuing.');
+  if (!retained || canonicalJson(retained) !== canonicalJson(record)) throw new Error('Create intent was not retained. Retry recovery before continuing.');
   return retained;
 }
 export async function writePendingCreate(storage: PendingStore, backendUrl: string, fingerprint: string): Promise<PendingCreate> {
