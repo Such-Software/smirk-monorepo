@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
@@ -19,6 +19,13 @@ test('settlement bindings resolve their exact source while all other private imp
  assert.equal(result.host,join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
  assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
  await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
+});
+test('funded preparation diagnostic accepts only bounded public stage reasons',()=>{
+ assert.equal(boundedFundedPreparationDiagnostic('stage-timer-fired'),'stage-timer-fired');
+ for(const cause of ['clock-read','wall-rollback','monotonic-value','wallet-generation','wallet-identity','wallet-check'])assert.equal(boundedFundedPreparationDiagnostic(cause),cause);
+ assert.equal(boundedFundedPreparationDiagnostic('unknown'),'unknown');
+ assert.equal(boundedFundedPreparationDiagnostic('PRIVATE_CANARY'),'unknown');
+ assert.equal(boundedFundedPreparationDiagnostic({toString(){throw Error('PRIVATE_CANARY');}}),'unknown');
 });
 test('runner requires one explicit supported browser and closed absolute arguments', () => {
   for (const browser of ['chromium','firefox']) assert.equal(admit(args(browser),{}).browser,browser);

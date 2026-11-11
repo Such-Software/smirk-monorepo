@@ -63,6 +63,8 @@ function inspectCandidateWithoutEffects(kind:'connect'|'bid'|'msg3',wires:readon
 
 let phase='initialize',walletSigns=0,nativeCloses=0,nativeFrees=0;let nativeAcquired=false;let lateAcquisition=false;let acquiredPublic:{session32:string;graphDigest32:string;capsuleDigest32:string}|undefined;
 export const currentPhase=()=>phase;
+let fundedDiagnostic:(error:unknown)=>unknown=()=>undefined;
+export const currentFundedPreparationDiagnostic=(error:unknown)=>fundedDiagnostic(error);
 interface PublicCase {schema:1;mode:'ready-only'|'funding-unknown'|'watch-missing-ltc'|'watch-false-wow'|'watch-ltc-404'|'complete-sweep'|'late-funding-headers'|'late-funding-body'|'late-acquisition'|'late-wrapper-expiry'|'stale-preflight-funding';id:string;session32:string;graphDigest32:string;capsuleDigest32:string;properties:string[]}
 interface NativeFixture {fixtureWowEvidence(ring:boolean):Uint8Array;fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array}
 let nativeCase:NativeFixture|undefined;
@@ -133,7 +135,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await measured('artifact-initialization',initializeFixture);
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
  const verifyPassword=walletKeystore.verifyPassword.bind(walletKeystore);walletKeystore.verifyPassword=(...args:Parameters<typeof verifyPassword>)=>measured('wallet-password-verify',()=>verifyPassword(...args));
- const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');
+ const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');fundedDiagnostic=error=>owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(error);
  phase='wallet';const lifetime=new AbortController(),creation=await measured('synthetic-wallet-create',()=>walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal)),wallet=walletKeystore.getUnlocked()!;check(wallet.sessionSecrets===undefined,'fresh_wallet_scoped_keys');
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);

@@ -277,6 +277,15 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  }finally{globalThis.setTimeout=realSetTimeout;diagnosticSession.session.dispose();await diagnosticSession.session.drain();}
  let getterCalls=0;const forged=Object.create(owner.ProtocolOwnerRefusal.prototype);Object.defineProperty(forged,'cause',{get(){getterCalls++;throw Error('PRIVATE_CANARY');}});
  assert.equal(owner.ProtocolOwnerRefusal.continuationDiagnostic(forged),undefined);assert.equal(getterCalls,0);
+ const originalFunded=new owner.ProtocolOwnerRefusal('storage');let first='stage-timer-fired',fundedCaught;
+ try{await owner.fixtureRetainFundedFailure(originalFunded,()=>first,async()=>{first='controller-aborted';},value=>value);}catch(error){fundedCaught=error;}
+ assert.equal(fundedCaught,originalFunded);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(fundedCaught),'stage-timer-fired');
+ const nativeError=new owner.ProtocolOwnerRefusal('peer');let observed='unknown',unchanged;
+ try{await owner.fixtureRetainFundedFailure(nativeError,()=>observed,async()=>{observed='stage-timer-fired';},value=>value);}catch(error){unchanged=error;}
+ assert.equal(unchanged,nativeError);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(unchanged),'unknown');
+
+ let cleanupCaught;const cleanupError=Error('cleanup');try{await owner.fixtureRetainFundedFailure(originalFunded,()=> 'unknown',async()=>{throw cleanupError;},value=>value);}catch(error){cleanupCaught=error;}
+ assert.equal(cleanupCaught,cleanupError);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(cleanupError),undefined);
  let retained;try{owner.fixtureRetainFailure(undefined,'unknown',()=>{throw false;});}catch(error){retained=error;}
  assert(retained instanceof owner.ProtocolOwnerRefusal);assert.equal(owner.fixtureFailureRecords.get(retained).primary,undefined);assert.equal(owner.fixtureFailureRecords.get(retained).cleanup,false);
  assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(retained),{firstSubcause:'unknown',cleanupFailed:true});
@@ -494,7 +503,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,retainFundedPreparationFailure as fixtureRetainFundedFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));

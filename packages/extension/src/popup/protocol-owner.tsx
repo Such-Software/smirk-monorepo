@@ -66,7 +66,9 @@ type SessionFailure = 'unknown'|'clock-read'|'wall-value'|'wall-rollback'|'monot
 interface ContinuationDiagnostic {readonly firstSubcause:SessionFailure;readonly cleanupFailed:boolean}
 const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;normalization:unknown;normalizationFailed:boolean;snapshot:ContinuationDiagnostic}>();
 const evidenceFailures=new WeakMap<object,WowEvidenceDiagnostic>();
+const fundedPreparationFailures=new WeakMap<object,SessionFailure>();
 export class ProtocolOwnerRefusal extends Error {
+  static fundedPreparationDiagnostic(value:unknown):SessionFailure|undefined{return value!==null&&typeof value==='object'?fundedPreparationFailures.get(value):undefined;}
   static evidenceDiagnostic(value:unknown):WowEvidenceDiagnostic|undefined{return value!==null&&typeof value==='object'?evidenceFailures.get(value):undefined;}
   static continuationDiagnostic(value:unknown):ContinuationDiagnostic|undefined{return value!==null&&typeof value==='object'?continuationFailures.get(value)?.snapshot:undefined;}
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
@@ -422,6 +424,13 @@ function retainContinuationFailure(primary:unknown,firstSubcause:SessionFailure,
   let failure:Error,normalization:unknown,normalizationFailed=false;
   try{failure=makerPolicyFailure(primary);}catch(error){normalizationFailed=true;normalization=error;failure=new ProtocolOwnerRefusal('storage');}
   continuationFailures.set(failure,{primary,cleanup,normalization,normalizationFailed,snapshot:Object.freeze({firstSubcause,cleanupFailed})});
+  throw failure;
+}
+async function retainFundedPreparationFailure(primary:unknown,firstFailure:()=>SessionFailure,retire:()=>Promise<void>,normalize:(error:unknown)=>Error):Promise<never> {
+  const firstSubcause=firstFailure();
+  await retire();
+  const failure=normalize(primary);
+  fundedPreparationFailures.set(failure,firstSubcause);
   throw failure;
 }
 function foreground():void {
@@ -1492,8 +1501,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           if(s.assertStage('prepare-funded-leader',preview.stageBinding32)>=Number(uint(policy.fundingValidUntil)))return fail('clock');
           s.settlementTransferred=true;acquired=undefined;return wrapped;
         }catch(error){
-          await retireSettlementPreparation(s,acquired,wrapped);
-          throw cache?makerPolicyFailure(error):refusal(error);
+          return await retainFundedPreparationFailure(error,()=>s.firstFailure(),()=>retireSettlementPreparation(s,acquired,wrapped),cache?makerPolicyFailure:refusal);
         }
         finally{if(capability)settlementPreparations.delete(capability);s.endStage();busy=false;}
       };
