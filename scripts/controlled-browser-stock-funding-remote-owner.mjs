@@ -91,7 +91,11 @@ export async function awaitControlledFundingPreparation(page, preparation, curre
     if(!await button.isVisible())throw Error('remote_funding_enrollment_confirm_hidden');
     const hit=await button.evaluate(element=>{const rect=element.getBoundingClientRect(),top=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);return top===element||!!top&&element.contains(top);});
     if(!hit)throw Error('remote_funding_enrollment_confirm_obstructed');
-    if(failure instanceof Error && failure.name==='TimeoutError')throw Error('remote_funding_enrollment_confirm_timeout');
+    if(failure instanceof Error && failure.name==='TimeoutError') {
+     if(failure.message.includes('not stable'))throw Error('remote_funding_enrollment_confirm_unstable');
+     if(failure.message.includes('intercepts pointer events'))throw Error('remote_funding_enrollment_confirm_intercepted');
+     throw Error('remote_funding_enrollment_confirm_timeout');
+    }
     throw Error('remote_funding_enrollment_confirm_unavailable');
    }
    confirmed=true;
