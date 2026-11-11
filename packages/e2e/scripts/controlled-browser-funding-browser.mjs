@@ -98,7 +98,7 @@ export async function withRetainedFundingBrowser({chromium,profile,extension,exp
   assertCurrent();
   const mask=process.umask(0o077);
   try {child=spawn(executable,['--headless=new','--disable-breakpad','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-extensions-with-background-pages','--disable-component-update','--disable-sync','--password-store=basic','--use-mock-keychain',
-   '--disable-extensions-except='+extension,'--load-extension='+extension,'--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--no-startup-window'],{detached:true,stdio:['ignore','ignore','ignore'],env});}finally{process.umask(mask);}
+   '--disable-extensions-except='+extension,'--load-extension='+extension,'--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','about:blank'],{detached:true,stdio:['ignore','ignore','ignore'],env});}finally{process.umask(mask);}
   closed=new Promise(resolve=>{child.once('close',(code,signal)=>{directTerminal=true;exitCode=code;exitSignal=signal;if(!retiring)cancel('funding_browser_child_lost');resolve();});child.once('error',()=>cancel('funding_browser_child_error')); });
   need(Number.isSafeInteger(child.pid)&&child.pid>1,'funding_browser_process_identity');processGroup=child.pid;
   group=createOwnedGroupObserver(()=>{try{process.kill(-processGroup,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
