@@ -17,7 +17,7 @@ import type { BoundedReadOptions } from '../api/client';
 import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
-export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = false;
+export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;
 export const LTC_LEDGER_DB = 'smirk-wallet-ltc-spend-ledger-v1';
 const STORE = 'wallets';
 export const WALLET_SPEND_PROFILE_LOCK = 'smirk-wallet-ltc-spend-profile-transition-v1';

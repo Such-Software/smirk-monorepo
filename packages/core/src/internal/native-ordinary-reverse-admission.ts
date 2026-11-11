@@ -14,12 +14,78 @@ export type OrdinaryReverseAdmission=OrdinaryReverseSupport & {readonly limits:R
  ltcPrincipalAtoms:string;wowPrincipalAtoms:string;ltcFundingFeeAtoms:string;wowDepositFeeAtoms:string;wowSweepFeeAtoms:string;
 }>};
 // Initial authoring and retained history are reviewed separately for each platform and fixed participant.
-export const reviewedOrdinaryBrowserReverseMakerAdmission:OrdinaryReverseAdmission|null=null;
-export const reviewedHistoricalBrowserReverseMakerSupport:OrdinaryReverseSupport|null=null;
+export const reviewedOrdinaryBrowserReverseMakerAdmission:OrdinaryReverseAdmission|null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "limits": {
+    "ltcFundingFeeAtoms": "10000",
+    "ltcPrincipalAtoms": "110000",
+    "wowDepositFeeAtoms": "2000000000",
+    "wowPrincipalAtoms": "11000000000",
+    "wowSweepFeeAtoms": "2000000000"
+  },
+  "purpose": "ordinary-reverse-maker",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
+export const reviewedHistoricalBrowserReverseMakerSupport:OrdinaryReverseSupport|null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "purpose": "historical-reverse-maker",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
 export const reviewedOrdinaryDesktopReverseMakerAdmission:OrdinaryReverseAdmission|null=null;
 export const reviewedHistoricalDesktopReverseMakerSupport:OrdinaryReverseSupport|null=null;
-export const reviewedOrdinaryBrowserReverseRequesterAdmission:OrdinaryReverseAdmission|null=null;
-export const reviewedHistoricalBrowserReverseRequesterSupport:OrdinaryReverseSupport|null=null;
+export const reviewedOrdinaryBrowserReverseRequesterAdmission:OrdinaryReverseAdmission|null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "limits": {
+    "ltcFundingFeeAtoms": "10000",
+    "ltcPrincipalAtoms": "110000",
+    "wowDepositFeeAtoms": "2000000000",
+    "wowPrincipalAtoms": "11000000000",
+    "wowSweepFeeAtoms": "2000000000"
+  },
+  "purpose": "ordinary-reverse-requester",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
+export const reviewedHistoricalBrowserReverseRequesterSupport:OrdinaryReverseSupport|null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "purpose": "historical-reverse-requester",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
 export const reviewedOrdinaryDesktopReverseRequesterAdmission:OrdinaryReverseAdmission|null=null;
 export const reviewedHistoricalDesktopReverseRequesterSupport:OrdinaryReverseSupport|null=null;
 export class OrdinaryReverseAdmissionRefusal extends Error {

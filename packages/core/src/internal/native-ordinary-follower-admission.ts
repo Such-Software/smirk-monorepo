@@ -16,8 +16,39 @@ export type OrdinaryFollowerAdmission = OrdinaryFollowerSupport & {
   readonly limits: Readonly<{ltcPrincipalAtoms:string;wowPrincipalAtoms:string;wowDepositFeeAtoms:string}>;
 };
 // Each platform and each historical/initial purpose requires its own reviewed evidence.
-export const reviewedOrdinaryBrowserFollowerAdmission: OrdinaryFollowerAdmission | null = null;
-export const reviewedHistoricalBrowserFollowerSupport: OrdinaryFollowerSupport | null = null;
+export const reviewedOrdinaryBrowserFollowerAdmission: OrdinaryFollowerAdmission | null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "limits": {
+    "ltcPrincipalAtoms": "110000",
+    "wowDepositFeeAtoms": "2000000000",
+    "wowPrincipalAtoms": "11000000000"
+  },
+  "purpose": "ordinary-forward-follower",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/follower-recovery/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
+export const reviewedHistoricalBrowserFollowerSupport: OrdinaryFollowerSupport | null = {
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "purpose": "historical-forward-follower",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/follower-recovery/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "browser"
+};
 export const reviewedOrdinaryDesktopFollowerAdmission: OrdinaryFollowerAdmission | null = null;
 export const reviewedHistoricalDesktopFollowerSupport: OrdinaryFollowerSupport | null = null;
 export class OrdinaryFollowerAdmissionRefusal extends Error {

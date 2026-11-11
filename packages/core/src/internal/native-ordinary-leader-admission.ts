@@ -15,8 +15,52 @@ export type OrdinaryLeaderAdmission = OrdinaryLeaderSupport & {
   readonly purpose:'ordinary-native-ltc-leader';
   readonly limits:Readonly<{ltcPrincipalAtoms:string;wowPrincipalAtoms:string;ltcFundingFeeAtoms:string;wowSweepFeeAtoms:string}>;
 }
-export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null=null;
-export const reviewedHistoricalLeaderSupport:OrdinaryLeaderSupport|null=null;
+export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = {
+  "coinFrom": "LTC",
+  "coinTo": "WOW",
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "limits": {
+    "ltcFundingFeeAtoms": "10000",
+    "ltcPrincipalAtoms": "110000",
+    "wowPrincipalAtoms": "11000000000",
+    "wowSweepFeeAtoms": "2000000000"
+  },
+  "network": "mainnet",
+  "protocol": 8,
+  "purpose": "ordinary-native-ltc-leader",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "role": "leader",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/leader-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "persistent-browser-mv3",
+  "swapType": 5
+};
+export const reviewedHistoricalLeaderSupport:OrdinaryLeaderSupport|null = {
+  "coinFrom": "LTC",
+  "coinTo": "WOW",
+  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
+  "network": "mainnet",
+  "protocol": 8,
+  "purpose": "historical-native-ltc-leader",
+  "reviewSha256": "c585c715f491a7b081e81c870aab7d58c643ba620f50f82513dd5d32cea1bec4",
+  "role": "leader",
+  "schema": 1,
+  "source": {
+    "algorithmId": "BasicSwap/LTC-WOW/leader-settlement/v1",
+    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
+    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
+    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
+    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+  },
+  "surface": "persistent-browser-mv3",
+  "swapType": 5
+};
 export const reviewedOrdinaryDesktopLeaderAdmission:OrdinaryLeaderAdmission|null=null;
 export const reviewedHistoricalDesktopLeaderSupport:OrdinaryLeaderSupport|null=null;
 export class OrdinaryLeaderAdmissionRefusal extends Error {
