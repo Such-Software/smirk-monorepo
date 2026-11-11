@@ -89,6 +89,8 @@ export async function awaitControlledFundingPreparation(page, preparation, curre
     if(await button.count()===0)throw Error('remote_funding_enrollment_confirm_disappeared');
     if(!await button.isEnabled())throw Error('remote_funding_enrollment_confirm_disabled');
     if(!await button.isVisible())throw Error('remote_funding_enrollment_confirm_hidden');
+    const hit=await button.evaluate(element=>{const rect=element.getBoundingClientRect(),top=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);return top===element||!!top&&element.contains(top);});
+    if(!hit)throw Error('remote_funding_enrollment_confirm_obstructed');
     throw Error('remote_funding_enrollment_confirm_unavailable');
    }
    confirmed=true;
