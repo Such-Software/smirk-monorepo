@@ -545,7 +545,10 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     let amount = requested, fee = ordinaryFee(sweep ? eligible.length : 1, source);
     if (sweep) {
       const total = eligible.reduce((sum, output) => sum + BigInt(output.amount), 0n);
-      if (total > 0xffff_ffff_ffff_ffffn || total <= fee) return fail('ordinary_inputs_unavailable');
+      if (total > 0xffff_ffff_ffff_ffffn || total <= 1n) return fail('ordinary_inputs_unavailable');
+      // Leave a positive provisional recipient amount so the native quote can
+      // decide whether this balance covers its fee. Never raise the ceiling.
+      if (fee >= total) fee = total - 1n;
       amount = total - fee;
     }
     let selection: ReturnType<typeof selectFollowerWowInputs> | undefined, stable = false;
