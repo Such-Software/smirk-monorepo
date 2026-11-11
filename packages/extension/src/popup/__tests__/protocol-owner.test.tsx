@@ -1,3 +1,4 @@
+import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 /** Real disposable wallet and foreground controller guards, no browser storage actor. */
 import './_chrome-stub';
 import {before,after,test} from 'node:test';
@@ -11,11 +12,11 @@ import {spawnSync} from 'node:child_process';
 import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
-import {initialize} from '@smirk/wasm';
-import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
-import {walletKeystore,storage} from '../singletons';
-import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
-import {advanceBackendGeneration} from '../backend-generation';
+const {initialize} = await import('@smirk/wasm');
+const {generateMnemonicPhrase,api,writeBackendConfig} = await import('@smirk/core');
+const {walletKeystore,storage} = await import('../singletons');
+const {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} = await import('../protocol-owner');
+const {advanceBackendGeneration} = await import('../backend-generation');
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 const check=(cause:string)=>(error:unknown)=>{assert.ok(error instanceof ProtocolOwnerRefusal);assert.equal(error.cause,cause);assert.ok(!error.message.includes('PRIVATE_CANARY'));return true;};

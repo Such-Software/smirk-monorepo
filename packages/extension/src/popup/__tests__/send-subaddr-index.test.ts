@@ -1,3 +1,4 @@
+import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 /**
  * XMR/WOW spend path: `subaddr_index` threading (Lane 4).
  *
@@ -19,12 +20,13 @@ import './_chrome-stub';
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { chainProviders, generateMnemonicPhrase, type UnlockedWallet } from '@smirk/core';
-import { monero as wasmMonero } from '@smirk/wasm';
+import type {UnlockedWallet} from '@smirk/core';
+const {chainProviders,generateMnemonicPhrase} = await import('@smirk/core');
+const {monero:wasmMonero} = await import('@smirk/wasm');
 
-import { send } from '../send-handler';
-import { walletKeystore } from '../singletons';
-import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
+const {send} = await import('../send-handler');
+const {walletKeystore} = await import('../singletons');
+const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
 
 // Storage and lock adapters prove terminal absence only in this synthetic fixture.
 beforeEach(async (t) => {

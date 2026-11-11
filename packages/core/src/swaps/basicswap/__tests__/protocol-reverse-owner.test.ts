@@ -1,6 +1,7 @@
+import '../../../__tests__/closed-native-source-fixture.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {deriveReverseMakerDescriptor,deriveReverseRequesterDescriptor,createReverseMakerOwnerCapability,createReverseRequesterOwnerCapability,claimReverseMakerOwner,claimReverseRequesterOwner,createReverseMakerStageCapability,createReverseLeaderPreparationCapability,claimReverseStage,claimReverseLeaderPreparation,retireReverseOwnerCapability,reverseOwnerChild} from '../protocol-reverse-owner';
+const {deriveReverseMakerDescriptor,deriveReverseRequesterDescriptor,createReverseMakerOwnerCapability,createReverseRequesterOwnerCapability,claimReverseMakerOwner,claimReverseRequesterOwner,createReverseMakerStageCapability,createReverseLeaderPreparationCapability,claimReverseStage,claimReverseLeaderPreparation,retireReverseOwnerCapability,reverseOwnerChild}=await import('../protocol-reverse-owner');
 const bytes=(n:number,length=32)=>n.toString(16).padStart(2,'0').repeat(length);
 const proposal={protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'260000000',fee_to:'1000',deadline:'5000'};
 const maker={schema:1,mode:'create-reverse-maker',walletScope32:bytes(1),approvalID32:bytes(2),backendIdentity32:bytes(20),session32:bytes(78),generation:'1',deadline:'5000',proposal,destination20:bytes(5,20),offerWireHex:null,offerDigest32:null};
