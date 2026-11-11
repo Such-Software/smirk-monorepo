@@ -1,5 +1,5 @@
 /** Fixed existing-wallet operator entry. No create, import, restore or key export. */
-import { api, ChromeLocalStorage, WalletKeystore, btcLtcFreshAddrsEnabled, nostrIdentityFromPrivkey,
+import { api, ChromeLocalStorage, btcLtcFreshAddrsEnabled, nostrIdentityFromPrivkey,
     buildNip98Event, nip98AuthHeader, readBackendConfig, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { walletWasmArtifactDigest } from '@smirk/wasm';
 import { sha256 } from '@noble/hashes/sha256';
