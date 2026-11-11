@@ -1,3 +1,4 @@
+import {projectLegacyOwnerPolicy,legacyOwnerPolicyPaths} from './legacy-owner-fixture-policy.mjs';
 import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -8,7 +9,7 @@ import { PUBLIC_PEER_LIMITS as PEER, PUBLIC_PEER_HOST_IMPORTS, validatePublicPee
 import { validateContinuationJob, validateContinuationResult, validateContinuationPolicy, continuationJobMs, CONTINUATION_BID_DIAGNOSTIC, publicPeerCause as continuationPeerCause } from './basicswap-continuation-peer-worker.mjs';
 import { constants } from 'node:fs';
 import { open, lstat } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
@@ -313,11 +314,17 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');
   const original=options.leaderPreparation?await bytes(ledger,4*1024*1024):undefined;
   const activation=original?activateLedgerFixture(original.toString('utf8'),ledger):undefined;
+  const legacyPolicies=[];
   const result=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:source,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
     jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
     alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
       '@smirk/internal/protocol-bridge-host':host,'@smirk/internal/protocol-owner':controller},
     plugins:[nativeMakerPrivateBindings(root),{name:'admitted-owner-and-wallet',setup(builder){
+      builder.onLoad({filter:/(native-ordinary-(leader|follower|reverse)-admission|wow-spend-ledger-policy|wow-spend-ledger)\.ts$/},async args=>{
+        const policyPath=relative(root,args.path);if(!legacyOwnerPolicyPaths.includes(policyPath))return;
+        if(resolve(args.path)!==join(root,policyPath))throw new Error('Unexpected legacy fixture policy input.');
+        const projected=projectLegacyOwnerPolicy((await bytes(args.path,4*1024*1024)).toString('utf8'),policyPath);legacyPolicies.push(projected.provenance);return {contents:projected.source,loader:'ts'};
+      });
       if(activation)builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{if(resolve(args.path)!==ledger)throw new Error('Unexpected ledger fixture input.');return {contents:activation.source,loader:'ts'};});
       builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
       builder.onResolve({filter:/smirk_wasm\.js$/},args=>{
@@ -328,7 +335,10 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
     }}]});
   assert.deepEqual((await artifacts(pkg,walletPkg)).manifest,admitted.manifest,'Owner artifacts changed during bundle.');
   if(Object.values(result.metafile.outputs).some(output=>output.imports.some(entry=>entry.path.startsWith('@smirk/internal/'))))throw new Error('Legacy owner bundle retains an unresolved private import.');
+  assert.deepEqual(legacyPolicies.map(row=>row.path).sort(),[...legacyOwnerPolicyPaths].sort(),'Legacy fixture policy closure differs.');
+  for(const row of legacyPolicies)assert.equal(sha256(await bytes(join(root,row.path),4*1024*1024)),row.originalSha256,'Legacy fixture policy source changed.');
   const inputs=[];
+  for(const name of ['basicswap-protocol-owner.mjs','legacy-owner-fixture-policy.mjs','synthetic-literal-data.mjs','synthetic-wow-installation.mjs']){const path=join(root,'packages/e2e/scripts',name);inputs.push({path,sha256:sha256(await bytes(path,4*1024*1024))});}
   for(const path of Object.keys(result.metafile.inputs)) {
     if(path.startsWith('admitted:')||path.startsWith('<'))continue;
     const absolute=resolve(root,path);
@@ -337,7 +347,7 @@ export async function bundle(pkg, walletPkg, admitted, options={}) {
   }
   for(const required of [controller,host,join(root,'packages/core/src/keystore.ts'),join(root,'packages/wasm/src/index.ts')])if(!inputs.some(row=>row.path===required))throw new Error('Current owner source closure is incomplete.');
   if(original&&sha256(await bytes(ledger,4*1024*1024))!==sha256(original))throw new Error('Product ledger source changed during fixture build.');
-  return {script:result.outputFiles[0].contents,inputs,...(activation?{syntheticActivation:activation.provenance}:{})};
+  return {script:result.outputFiles[0].contents,inputs,legacyPolicies,...(activation?{syntheticActivation:activation.provenance}:{})};
 }
 async function serve(script, wasm, walletWasm) {
   const files = new Map([
@@ -748,7 +758,7 @@ export async function main(args=process.argv.slice(2)) {
   const names=new Set(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name));
   admitOwnerExports(names,options);
   await preflightPublicPeer(options,admitted);
-  const {script,inputs,syntheticActivation}=await bundle(options.pkg,options.walletPkg,admitted,options);
+  const {script,inputs,syntheticActivation,legacyPolicies}=await bundle(options.pkg,options.walletPkg,admitted,options);
   const {server,origin}=await serve(script,admitted.wasm,admitted.walletWasm),results=[];
   let primaryCaught=false,primary;
   try {
@@ -797,7 +807,7 @@ export async function main(args=process.argv.slice(2)) {
           ?await verifyContinuationPublic(await page.evaluate(()=>protocolOwnerFixture.peer()),options):undefined;
         assert.equal(blocked(),0,'Owner fixture attempted an unadmitted request.');
         result={diagnosticOnly:execution.diagnosticOnly,...(options.diagnosticStorage?{diagnostic:pendingDiagnostic}:{}),fullSuiteQualified:false,engine:name,...(scenario?{scenario}:{}),...(peerVerification?{peerVerification}:{}),version,properties,headless:true,actualDisposableWallet:true,actualRustOwnedJournal:true,sameRealm:!publicPeer,ownerWalletSameRealm:true,...(publicPeer?{publicPeer:publicPeer.metadata()}:{}),physicalDurabilityQualified:false,
-          automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
+          automaticDescriptorDiscovery:!!options.recovery,applicationActivation:false,fundingAuthority:false,...(syntheticActivation?{syntheticLedgerActivation:syntheticActivation,leaderPreparationOnly:true}:{}),legacyPolicies,artifacts:admitted.manifest,bundleSha256:sha256(script),sourceInputs:inputs};
         },async()=>{
           assert.deepEqual((await artifacts(options.pkg,options.walletPkg)).manifest,admitted.manifest,'Public peer artifacts changed.');
           if(sha256(await bytes(fileURLToPath(new URL(continuationPeer?'./basicswap-continuation-peer-worker.mjs':'./basicswap-owned-peer-worker.mjs',import.meta.url)),64*1024))!==publicPeer.metadata().workerSourceDigest32)throw peerError('artifact');

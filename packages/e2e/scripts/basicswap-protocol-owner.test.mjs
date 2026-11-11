@@ -285,6 +285,9 @@ test('actual legacy owner builder closes its full current source graph with iner
     assert.ok(result.inputs.some(row=>row.path.endsWith(suffix)),suffix);
   assert.ok(result.inputs.every(row=>!row.path.includes('/core/dist/')));
   assert.ok(result.script.length>0);
+  assert.ok(result.legacyPolicies.some(row=>row.names.includes('WOW_SPEND_LEDGER_INSTALLATION_ENABLED')));
+  assert.ok(result.legacyPolicies.some(row=>row.names.includes('reviewedOrdinaryLeaderAdmission')));
+  assert.ok(result.inputs.some(row=>row.path.endsWith('/legacy-owner-fixture-policy.mjs')));
  });
 });
 test('legacy closed builder refuses unknown private and reverse-owner imports without an explicit admitted binding',async()=>{
@@ -365,7 +368,7 @@ async function privatePeerSource(){
  const sourcePath=fileURLToPath(new URL('./basicswap-protocol-owner.mjs',import.meta.url));
  let source=await readFile(sourcePath,'utf8');
  for(const name of ['esbuild','typescript','@playwright/test'])source=source.replace(`from '${name}'`,`from ${JSON.stringify(import.meta.resolve(name))}`);
- for(const name of ['./synthetic-literal-data.mjs','./basicswap-native-maker-session.mjs','./basicswap-browser-builders.mjs','./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-runner-diagnostics.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
+ for(const name of ['./legacy-owner-fixture-policy.mjs','./synthetic-literal-data.mjs','./basicswap-native-maker-session.mjs','./basicswap-browser-builders.mjs','./basicswap-owned-peer-worker.mjs','./basicswap-continuation-peer-worker.mjs','./basicswap-protocol-storage.mjs','./basicswap-suite.mjs','./basicswap-runner-diagnostics.mjs'])source=source.replaceAll(`'${name}'`,JSON.stringify(new URL(name,import.meta.url).href));
  const dir=await mkdtemp(join(tmpdir(),'smirk-public-peer-source-unit-')),path=join(dir,'source.mjs');
  await writeFile(path,source+'\nexport {admitOwnerChild as __childOptions,ownerChildInvocations as __childInvocations,withPublicPeerFinalization as __finalize,publicPeerModule as __module,preflightPublicPeer as __preflight,needsPublicPeer as __needsPeer,createPublicPeerWith as __createPeer,installPublicPeer as __installPeer,installContinuationPeer as __installContinuationPeer,ownedPublicPeers as __peers,peerFailures as __failures,continuationBindingObservations as __bindingObservations,continuationPeerMetadata as __peerMetadata};\n');
  try{return {api:await import(pathToFileURL(path).href),close:()=>rm(dir,{recursive:true})};}catch(error){await rm(dir,{recursive:true});throw error;}
