@@ -26,3 +26,15 @@ test('unexpected reply IDs and EOF revoke pending public work',async()=>{
 });
 
 test('safe browser causes and a primary refusal survive cleanup failure without payload text',()=>{requireRemoteBrowserAction({ok:true,cause:'none'});let primary;try{requireRemoteBrowserAction({ok:false,cause:'browser_funding_wow_ledger_ledger_header'});}catch(error){primary=error;}assert.equal(primary.message,'browser_funding_wow_ledger_ledger_header');assert.equal(remoteFundingFailureCause(new AggregateError([primary,Error('withheld private transport payload')],'remote_funding_wallet_cleanup_unknown',{cause:primary})),primary.message);assert.throws(()=>requireRemoteBrowserAction({ok:false,cause:'raw provider body'}));});
+
+test('preparation confirms only the selected WOW enrollment dialog and joins its outcome',async()=>{
+ const {awaitControlledFundingPreparation}=await import('../controlled-browser-stock-funding-remote-owner.mjs');
+ let finish,filled=false,clicked=false;const preparation=new Promise(resolve=>{finish=resolve;});
+ const page={getByTestId(id){return {count:async()=>id==='operation-password'?1:0,fill:async value=>{assert.equal(value,'fictional');filled=true;},click:async()=>{clicked=true;finish({ok:true,cause:'none'});}};},
+  getByRole(role){if(role==='alert')return{count:async()=>0};return{count:async()=>1,getByText:()=>({count:async()=>1})};}};
+ const result=await awaitControlledFundingPreparation(page,preparation,()=>{},true,'fictional',performance.now()+1000,async()=>{});
+ assert.deepEqual(result,{result:{ok:true,cause:'none'},confirmationSupplied:true});assert.ok(filled&&clicked);
+ await assert.rejects(awaitControlledFundingPreparation(page,new Promise(()=>{}),()=>{},false,'fictional',performance.now()+1000),/unexpected_enrollment_prompt/);
+ await assert.rejects(awaitControlledFundingPreparation({...page,getByRole:()=>({count:async()=>0,getByText:()=>({count:async()=>0})})},new Promise(()=>{}),()=>{},true,'fictional',performance.now()+1000,async()=>{}),/enrollment_prompt_unknown/);
+ await assert.rejects(awaitControlledFundingPreparation({...page,getByTestId:()=>({count:async()=>0})},new Promise(()=>{}),()=>{},true,'fictional',performance.now()-1),/prepare_deadline/);
+});

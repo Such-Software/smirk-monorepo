@@ -67,6 +67,27 @@ export function remoteFundingReplies(input,output,controller,maximum){
  const eof=()=>fail('remote_funding_public_peer_closed');input.on('data',data);input.once('end',eof);input.once('error',eof);
  return Object.freeze({async request(request){need(!closed&&!pending&&++id<=16&&typeof request==='string'&&Buffer.byteLength(request)<=maximum,'remote_funding_public_request_scope');let yes,no;const result=new Promise((resolve,reject)=>{yes=resolve;no=reject;});pending={id,resolve:yes,reject:no};try{await output({schema:1,kind:'funding-bridge-request',id,request});}catch{fail('remote_funding_public_write_unknown');}return await result;},dispose(){closed=true;input.off('data',data);input.off('end',eof);input.off('error',eof);input.pause();const held=pending;pending=undefined;held?.reject(Error('remote_funding_public_bridge_retired'));buffer=Buffer.alloc(0);}});
 }
+/** Drive only the separately source-selected WOW enrollment confirmation. */
+export async function awaitControlledFundingPreparation(page, preparation, current, allowEnrollment, password, deadline, recordEnrollmentIntent) {
+ let settled=false, result, failure, confirmed=false;
+ void preparation.then(value=>{result=value;settled=true;},error=>{failure=error;settled=true;});
+ while(!settled) {
+  current(); need(performance.now()<deadline,'remote_funding_prepare_deadline');
+  if(!confirmed && await page.getByTestId('operation-password').count()) {
+   need(allowEnrollment,'remote_funding_unexpected_enrollment_prompt');
+   const dialog=page.getByRole('dialog');
+   need(await dialog.count()===1 && await dialog.getByText('Confirm your password to send WOW and save payment recovery details on this device.',{exact:true}).count()===1,'remote_funding_enrollment_prompt_unknown');
+   need(typeof recordEnrollmentIntent==='function','remote_funding_enrollment_intent_required');await recordEnrollmentIntent();current();
+   await page.getByTestId('operation-password').fill(password,{timeout:5000});
+   await page.getByTestId('operation-password-confirm').click({timeout:5000});confirmed=true;
+  }
+  if(confirmed&&await page.getByRole('alert').count())throw Error('remote_funding_enrollment_password_refused');
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+ if(failure)throw failure;
+ return {result,confirmationSupplied:confirmed};
+}
+
 export async function runRemoteFundingOwner(args){
  assertFundingRuntimeArguments();for(const[key,value]of Object.entries(process.env))if(value&&(key.startsWith('VITE_')||['PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT'].includes(key)))throw Error('remote_funding_environment_override');need((args.length===5&&args[0]==='--check'||args.length===7&&args[0]==='--fund'&&args[5]==='--password-fd'&&args[6]==='3')&&args[1]==='--review'&&args[3]==='--expect-review'&&absolute(args[2])&&digest(args[4]),'remote_funding_arguments');
  need(process.platform==='linux'&&homedir()==='/home/jw'&&!process.env.BW_SESSION&&!process.env.SUCH_FLEET_OPERATOR_CONTEXT,'remote_funding_linux_outside_credentials');
@@ -108,8 +129,13 @@ export async function runRemoteFundingOwner(args){
    let primary,failed=false;try{
     await page.goto(popupUrl,{waitUntil:'domcontentloaded',timeout:10000});await page.bringToFront();current();
     const unlock=await page.evaluate(async input=>{let owner;try{owner=await import('./controlled-stock-funding.js');await owner.unlockControlledStockFunding(input.review,input.password);return{ok:true,cause:'none'};}catch(error){let cause='browser_funding_refused_or_unknown';try{const view=await owner?.controlledStockFundingView();if(view?.cause&&view.cause!=='none')cause=view.cause;else if(error instanceof Error&&/^(?:browser_funding|controlled_browser_funding)_[a-z0-9_]{1,100}$/.test(error.message))cause=error.message;}catch{}return{ok:false,cause};}},{review:publicRaw.toString('utf8'),password});requireRemoteBrowserAction(unlock);current();
-    const prepared=await page.evaluate(async input=>{let owner;try{owner=await import('./controlled-stock-funding.js');await owner.prepareControlledStockFunding(input.review,input.assessment);return{ok:true,cause:'none'};}catch{let cause='browser_funding_refused_or_unknown';try{const view=await owner?.controlledStockFundingView();if(view?.cause&&view.cause!=='none')cause=view.cause;}catch{}return{ok:false,cause};}},{review:publicRaw.toString('utf8'),assessment:assessmentRaw.toString('utf8')});
-    ledger=await page.evaluate(async()=>(await import('./controlled-stock-funding.js')).controlledStockFundingLedgerReadback());if(ledger)await newPublicFile(join(review.out,'wallet-ledger-readback.json'),Buffer.from(canonical(ledger)+'\n'));requireRemoteBrowserAction(prepared);
+    const preparation=page.evaluate(async input=>{let owner;try{owner=await import('./controlled-stock-funding.js');await owner.prepareControlledStockFunding(input.review,input.assessment);return{ok:true,cause:'none'};}catch{let cause='browser_funding_refused_or_unknown';try{const view=await owner?.controlledStockFundingView();if(view?.cause&&view.cause!=='none')cause=view.cause;}catch{}return{ok:false,cause};}},{review:publicRaw.toString('utf8'),assessment:assessmentRaw.toString('utf8')});
+    let prepared,preparationError;
+    try{prepared=await awaitControlledFundingPreparation(page,preparation,current,browserSelection.controlledBrowserFundingWowLedgerSelected(browserAdmission.policySha256),password,performance.now()+review.maxRunMs,async()=>newPublicFile(join(review.out,'wow-enrollment-intent.json'),Buffer.from(canonical({schema:1,kind:'controlled-wow-enrollment-intent',state:'confirmation-pending',financialAuthority:false})+'\n')));}catch(error){preparationError=error;}
+    ledger=await page.evaluate(async()=>(await import('./controlled-stock-funding.js')).controlledStockFundingLedgerReadback());if(ledger)await newPublicFile(join(review.out,'wallet-ledger-readback.json'),Buffer.from(canonical(ledger)+'\n'));
+    const enrollment=await page.evaluate(async()=>(await import('./controlled-stock-funding.js')).controlledStockFundingEnrollmentReadback());if(enrollment)await newPublicFile(join(review.out,'wow-enrollment-result.json'),Buffer.from(canonical(enrollment)+'\n'));
+    if(preparationError)throw preparationError;requireRemoteBrowserAction(prepared.result);
+    if(prepared.confirmationSupplied)await newPublicFile(join(review.out,'wow-enrollment-confirmation.json'),Buffer.from(canonical({schema:1,kind:'controlled-wow-enrollment-confirmation',confirmationSupplied:true,financialAuthority:false})+'\n'));
     const end=performance.now()+review.maxRunMs;
     for(let index=0;index<operationIds.length;index++){
      current();await page.getByTestId('controlled-stock-funding-send').click({timeout:5000});let confirmed=false;

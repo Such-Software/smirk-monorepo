@@ -9,7 +9,8 @@ import { readOperationPolicy } from '../../extension/src/popup/operation-auth';
 import { initializeControlledFundingWallet } from './controlled-browser-funding-wallet';
 import { readControlledFundingLedgers, controlledFundingLedgerFailure } from './controlled-browser-funding-ledgers';
 import { send } from '../../extension/src/popup/send-handler';
-import { currentControlledBrowserFundingSelection } from '../../../scripts/lib/controlled-browser-funding-selection';
+import { currentControlledBrowserFundingSelection, controlledBrowserFundingWowLedgerSelected } from '../../../scripts/lib/controlled-browser-funding-selection';
+import { enterOrdinaryWowSpend } from '../../extension/src/popup/ordinary-wow-enrollment';
 import { createInputAssessmentGuard, fundingTransport, FundingRefusal } from '../../../scripts/lib/controlled-funding-network';
 import { browserFundingSink, FUNDING_BRIDGE_NAME, fundingBridgeCanonical } from '../../../scripts/lib/controlled-browser-funding-wire';
 import { existingWalletSession } from '../../../scripts/lib/existing-wallet-auth';
@@ -38,6 +39,7 @@ let sessionSignal: AbortSignal | undefined, generation: number | undefined, end 
 let policy: PublicReview | undefined, firstCause = 'none', unlockAttempted = false, backendEpoch: number | undefined;
 let unsubscribeBackend: (() => void) | undefined;
 let ledgerReadback: Awaited<ReturnType<typeof readControlledFundingLedgers>>|undefined;
+let enrollmentReadback: Readonly<{schema:1;kind:'controlled-wow-enrollment';attempted:boolean;state:'unknown'|'ledger-observed';financialAuthority:false}>|undefined;
 const exclusions = { ltc: new Set<string>(), wow: new Set<string>() };
 const reports: Readonly<{ operationId: string; asset: 'ltc'|'wow'; status: 'submitted_unconfirmed'; txid: string }>[] = [];
 const digest = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
@@ -181,7 +183,18 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
             });
         current(); api.setAccessToken(auth.accessToken);
         ledgerReadback=await readControlledFundingLedgers(walletKeystore,owned,current);current();
-        if(review.policy.operations.some(operation=>operation.asset==='wow'))need(ledgerReadback.wow.mode==='legacy','browser_funding_enrolled_or_missing_wow_producer_closed');
+        if(review.policy.operations.some(operation=>operation.asset==='wow')) {
+            if (controlledBrowserFundingWowLedgerSelected(admission.policySha256)) {
+                const installationAttempted=ledgerReadback.wow.mode==='missing';
+                enrollmentReadback=Object.freeze({schema:1,kind:'controlled-wow-enrollment',attempted:installationAttempted,state:'unknown',financialAuthority:false});
+                const wow = await enterOrdinaryWowSpend(owned);
+                try { current(); wow.assertCurrent(); need(wow.mode === 'ledger', 'browser_funding_wow_ledger_required'); }
+                finally { await wow.close(); }
+                current(); ledgerReadback=await readControlledFundingLedgers(walletKeystore,owned,current);current();
+                need(ledgerReadback.wow.mode==='ledger','browser_funding_wow_ledger_required');
+                enrollmentReadback=Object.freeze({schema:1,kind:'controlled-wow-enrollment',attempted:installationAttempted,state:'ledger-observed',financialAuthority:false});
+            } else need(ledgerReadback.wow.mode==='legacy','browser_funding_enrolled_or_missing_wow_producer_closed');
+        }
         panel = document.createElement('section'); panel.dataset.testid = 'controlled-stock-funding'; document.body.append(panel);
         phase = 'ready'; render();
         expiry = setTimeout(() => remember(new FundingRefusal('browser_funding_expired')), Math.max(1, end - performance.now()));
@@ -190,6 +203,7 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
 }
 /** Point-in-time facts only, retained after refusal or closure for the owning public artifact. */
 export function controlledStockFundingLedgerReadback(){return ledgerReadback??null;}
+export function controlledStockFundingEnrollmentReadback(){return enrollmentReadback??null;}
 export function controlledStockFundingView() {
     return Object.freeze({ schema: 1, phase, busy: !!pending, cause: firstCause, reports: Object.freeze([...reports]), settlementVerified: false });
 }
