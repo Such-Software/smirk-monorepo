@@ -11,8 +11,27 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {nativeWalletBundle} from './basicswap-browser-builders.mjs';
-import {activateMakerIoQualification,listenMakerQualification,makerQualificationOrigin,nativeMakerPrivateBindings} from './basicswap-native-maker-session.mjs';
+import {activateMakerIoQualification,listenMakerQualification,makerQualificationOrigin,nativeMakerPrivateBindings,makerWowFixturePolicy} from './basicswap-native-maker-session.mjs';
 import {admit,admitExports,allowedRequest,main,chromiumFocusArguments,ownedChromiumEndpoint,withChromiumNativeFocus,createOwnedGroupObserver,chromiumCleanupCause,sameOwnedChromiumProfile,retireChromiumResources,settleOwnedChromium} from './basicswap-native-maker-session.mjs';
+
+test('synthetic maker bundle closes inherited ordinary WOW enrollment and production without changing shipping source',async()=>{
+ const root=fileURLToPath(new URL('../../../',import.meta.url)).replace(/\/$/,'');
+ const fixture=await makerWowFixturePolicy(root);let load;
+ fixture.plugin.setup({onLoad(options,callback){load=async path=>{assert.ok(options.filter.test(path));return callback({path});};}});
+ const values=new Map();
+ for(const record of fixture.provenance){
+  const path=join(root,record.path),before=await readFile(path,'utf8'),projected=await load(path);
+  const flag=source=>{const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true);let result;for(const statement of tree.statements)if(ts.isVariableStatement(statement))for(const binding of statement.declarationList.declarations)if(ts.isIdentifier(binding.name)&&record.names.includes(binding.name.text)){assert.equal(result,undefined);result=binding.initializer.kind===ts.SyntaxKind.TrueKeyword;}assert.notEqual(result,undefined);return result;};
+  assert.equal(flag(before),true);assert.equal(flag(projected.contents),false);assert.equal(await readFile(path,'utf8'),before);
+  assert.equal(record.syntheticOnly,true);assert.equal(record.financialAuthority,false);values.set(record.names[0],flag(projected.contents));
+ }
+ const owner=await readFile(join(root,'packages/extension/src/popup/protocol-owner.tsx'),'utf8'),tree=ts.createSourceFile('owner.tsx',owner,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let predicate;
+ const visit=node=>{if(ts.isFunctionDeclaration(node)&&node.name?.text==='createJournal'){const find=value=>{if(ts.isVariableDeclaration(value)&&ts.isIdentifier(value.name)&&value.name.text==='ordinaryEnrollment')predicate=value.initializer;ts.forEachChild(value,find);};find(node);}};tree.statements.forEach(visit);assert.ok(predicate);
+ const enroll=new Function('trade','firstCase','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','return '+predicate.getText(tree));
+ assert.equal(enroll(true,undefined,true,values.get('WOW_SPEND_LEDGER_INSTALLATION_ENABLED')),false);
+ assert.equal(values.get('WOW_ORDINARY_OPERATION_PRODUCER_ENABLED'),false);
+ await assert.rejects(load(join(root,'foreign/wow-spend-ledger.ts')));
+});
 
 test('reviewed maker bindings resolve before the closed fallback while other private imports refuse',async()=>{
  const root=await mkdtemp(join(tmpdir(),'native-maker-private-bindings-'));
