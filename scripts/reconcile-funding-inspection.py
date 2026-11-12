@@ -39,6 +39,9 @@ FILES = {
 MAX_IMAGE = 512 * 1024 * 1024
 MAX_TOTAL_IMAGE = 2 * 1024 * 1024 * 1024
 MAX_PROC = 65536
+GIT_ENV = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+           'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1',
+           'GIT_GRAFT_FILE': '/dev/null'}
 
 
 class Refusal(Exception):
@@ -116,15 +119,30 @@ def profile_and_singletons():
         raise Refusal('profile_singleton_present')
 
 
+def bounded_proc_read(path, maximum):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        parts, total = [], 0
+        while True:
+            part = os.read(fd, min(8192, maximum + 1 - total))
+            if not part: break
+            parts.append(part); total += len(part)
+            need(total <= maximum, 'process_metadata_bound')
+        return b''.join(parts)
+    finally: os.close(fd)
+
+
 def process_identity(pid):
     path = Path('/proc') / str(pid)
-    info = path.stat()
-    raw = (path / 'stat').read_bytes()
+    status = bounded_proc_read(path / 'status', 65536)
+    match = re.search(rb'^Uid:\s+([0-9]+)\s+([0-9]+)\s+[0-9]+\s+[0-9]+\s*$', status, re.MULTILINE)
+    need(match is not None, 'process_uid_unknown')
+    raw = bounded_proc_read(path / 'stat', 8192)
     end = raw.rfind(b')')
-    need(end > 0, 'process_stat_unknown')
+    need(raw.startswith(str(pid).encode() + b' (') and end > 0, 'process_stat_unknown')
     fields = raw[end + 2:].split()
-    need(len(fields) >= 20 and fields[19].isdigit(), 'process_stat_unknown')
-    return info.st_uid, fields[0], fields[2], fields[19]
+    need(len(fields) >= 20 and fields[2].isdigit() and fields[19].isdigit(), 'process_stat_unknown')
+    return int(match[1]), int(match[2]), fields[0], fields[2], fields[19]
 
 
 def current_chromium_quiescence():
@@ -145,7 +163,7 @@ def current_chromium_quiescence():
             need(time.monotonic() < deadline, 'process_observation_timeout')
             try:
                 before = process_identity(pid)
-                if before[0] != UID or before[1] in (b'Z', b'X'):
+                if UID not in before[:2] or before[2] in (b'Z', b'X'):
                     continue
                 path = Path('/proc') / str(pid) / 'exe'
                 image_name = os.path.basename(os.readlink(path)).removesuffix(' (deleted)')
@@ -266,8 +284,17 @@ class LocalMoves:
 
     def intent(self):
         physical_parents(ARCHIVE.parent)
-        os.mkdir(ARCHIVE, 0o700)
-        self.archivefd = os.open(ARCHIVE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        parent = os.lstat(ARCHIVE.parent)
+        parentfd = os.open(ARCHIVE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            need((os.fstat(parentfd).st_dev, os.fstat(parentfd).st_ino) == (parent.st_dev, parent.st_ino), 'archive_parent_changed')
+            os.mkdir(ARCHIVE.name, 0o700, dir_fd=parentfd)
+            self.archivefd = os.open(ARCHIVE.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parentfd)
+            os.fsync(parentfd)
+        finally: os.close(parentfd)
+        created = os.fstat(self.archivefd)
+        need(created.st_uid == UID and stat.S_IMODE(created.st_mode) == 0o700
+             and (created.st_dev, created.st_ino) == (os.lstat(ARCHIVE).st_dev, os.lstat(ARCHIVE).st_ino), 'archive_directory_changed')
         self.extensionfd = os.open(EXTENSION, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.ownerfd = os.open(OWNER.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         need(os.fstat(self.archivefd).st_dev == os.fstat(self.extensionfd).st_dev
@@ -282,11 +309,10 @@ class LocalMoves:
         finally:
             os.close(fd)
         os.fsync(self.archivefd)
-        parentfd = os.open(ARCHIVE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try: os.fsync(parentfd)
-        finally: os.close(parentfd)
 
     def recheck(self, remaining):
+        need((os.fstat(self.archivefd).st_dev, os.fstat(self.archivefd).st_ino)
+             == (os.lstat(ARCHIVE).st_dev, os.lstat(ARCHIVE).st_ino), 'archive_directory_changed')
         current = validate_state(remaining)
         need(current['owner_identity'] == self.check['observed']['owner_identity'], 'owner_changed_since_check')
         for name in remaining:
@@ -342,6 +368,8 @@ def main():
     if sys.argv[1] == '--apply':
         # Deliberately closed until exact source and plan receive separate review.
         need(RECONCILIATION_ADMISSION is not None, 'source_selection_closed')
+        need(sys.flags.isolated and sys.dont_write_bytecode
+             and not os.environ.get('BW_SESSION') and not os.environ.get('SUCH_FLEET_OPERATOR_CONTEXT'), 'isolated_outside_vault_required')
         need(len(sys.argv) == 4 and sys.argv[2] == '--expect-check', 'arguments')
         selected = RECONCILIATION_ADMISSION
         need(type(selected) is dict and set(selected) == {'check_sha256', 'check_source_commit'}
@@ -350,10 +378,10 @@ def main():
              and re.fullmatch('[0-9a-f]{40}', selected['check_source_commit']), 'check_not_selected')
         root, head = source_identity()
         subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', head, 'refs/remotes/such-gitea/main'],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
         subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', selected['check_source_commit'], head],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-        original = subprocess.check_output(['/usr/bin/git', '-C', str(root), 'show', selected['check_source_commit'] + ':scripts/reconcile-funding-inspection.py'], timeout=10)
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
+        original = subprocess.check_output(['/usr/bin/git', '-C', str(root), 'show', selected['check_source_commit'] + ':scripts/reconcile-funding-inspection.py'], timeout=10, env=GIT_ENV)
         current = Path(__file__).read_bytes()
         pattern = rb'^RECONCILIATION_ADMISSION = [^\n]+$'
         need(len(re.findall(pattern, original, re.MULTILINE)) == 1 and len(re.findall(pattern, current, re.MULTILINE)) == 1
@@ -374,6 +402,8 @@ def main():
         print(json.dumps({'ok': True, 'financial_authority': False, 'old_retirement_proven': False}))
         return
     need(len(sys.argv) == 2, 'arguments')
+    need(sys.flags.isolated and sys.dont_write_bytecode
+         and not os.environ.get('BW_SESSION') and not os.environ.get('SUCH_FLEET_OPERATOR_CONTEXT'), 'isolated_outside_vault_required')
     _, head = source_identity()
     now = int(time.time() * 1000)
     result = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'observed': validate_state(),
@@ -385,10 +415,8 @@ def main():
 
 def source_identity():
     root = Path(__file__).resolve().parent.parent
-    env = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
-           'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1'}
     def git(*args):
-        return subprocess.check_output(['/usr/bin/git', '-C', str(root), *args], env=env, timeout=10).decode().strip()
+        return subprocess.check_output(['/usr/bin/git', '-C', str(root), *args], env=GIT_ENV, timeout=10).decode().strip()
     need(not git('status', '--porcelain', '--untracked-files=all')
          and git('remote', 'get-url', 'such-gitea') == 'ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git', 'source_not_clean_canonical')
     head = git('rev-parse', 'HEAD')
