@@ -28,15 +28,15 @@ export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = {
   "network": "mainnet",
   "protocol": 8,
   "purpose": "ordinary-native-ltc-leader",
-  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
+  "reviewSha256": "bf5967566fd9c2465a275edf5d819efa1aac6f36cdaecfb912dc7adc0d86f0fb",
   "role": "leader",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/leader-settlement/v1",
     "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
-    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
-    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
-    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+    "productGlueDigest32": "79019ac5460ba421fd3e8da3328f474f80eb41b1c7c2bd045c94fde4cf5d255a",
+    "productWasmDigest32": "652d9f3212d33aab9d5d406f51fb7772898201e96d4e6d02ffadc89ab17754d9",
+    "walletWasmDigest32": "4ed2ceb28e6b061b6729fabac6ca01d03c32b81deb6544c0901c252652d7c468"
   },
   "surface": "persistent-browser-mv3",
   "swapType": 5
@@ -48,15 +48,15 @@ export const reviewedHistoricalLeaderSupport:OrdinaryLeaderSupport|null = {
   "network": "mainnet",
   "protocol": 8,
   "purpose": "historical-native-ltc-leader",
-  "reviewSha256": "c4c545ff141ebdaf4945079c5fa18519ef0e766151023b5cece601a016357083",
+  "reviewSha256": "bf5967566fd9c2465a275edf5d819efa1aac6f36cdaecfb912dc7adc0d86f0fb",
   "role": "leader",
   "schema": 1,
   "source": {
     "algorithmId": "BasicSwap/LTC-WOW/leader-settlement/v1",
     "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
-    "productGlueDigest32": "1a29ca8b66ddd2fd7144d4ddde092f3257318e88ac215abfdbd33ac677ffe469",
-    "productWasmDigest32": "76900c0178afdf3eeb76ca79c3142f1442ca5c2ed96f1018951657bd712353d5",
-    "walletWasmDigest32": "6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"
+    "productGlueDigest32": "79019ac5460ba421fd3e8da3328f474f80eb41b1c7c2bd045c94fde4cf5d255a",
+    "productWasmDigest32": "652d9f3212d33aab9d5d406f51fb7772898201e96d4e6d02ffadc89ab17754d9",
+    "walletWasmDigest32": "4ed2ceb28e6b061b6729fabac6ca01d03c32b81deb6544c0901c252652d7c468"
   },
   "surface": "persistent-browser-mv3",
   "swapType": 5
