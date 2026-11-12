@@ -97,7 +97,7 @@ class ReconciliationOrderTests(unittest.TestCase):
             self.assertNotEqual(owner.fixed_case_sha256(), expected)
 
     def test_check_binds_actual_source_case_bytes_and_freshness(self):
-        value = {'kind': 'funding-inspection-quiescence-check', 'source_commit': 'a' * 40,
+        value = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'source_commit': 'a' * 40,
                  'case_sha256': 'b' * 64, 'source_code_sha256': 'c' * 64,
                  'financial_authority': False, 'mutation_performed': False,
                  'checked_at_ms': 100, 'valid_until_ms': 200}
@@ -109,6 +109,7 @@ class ReconciliationOrderTests(unittest.TestCase):
                                         ('a' * 40, 'b' * 64, 'c' * 64, 200)]:
             with self.assertRaises(owner.Refusal): owner.validate_check(raw, head, case, source, now)
         with self.assertRaises(owner.Refusal): owner.validate_check(raw + b' ', 'a' * 40, 'b' * 64, 'c' * 64, 150)
+        with self.assertRaises(owner.Refusal): owner.validate_check(b'[]\n', 'a' * 40, 'b' * 64, 'c' * 64, 150)
 
     def test_marker_owner_must_be_absent_not_merely_unobservable(self):
         with patch.object(owner.os, 'kill', side_effect=ProcessLookupError):

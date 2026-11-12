@@ -68,7 +68,8 @@ def sha(raw):
 
 
 def fixed_case_sha256():
-    return sha(canonical({'schema': 1, 'profile': str(PROFILE), 'profile_node': PROFILE_NODE,
+    return sha(canonical({'schema': 1, 'uid': UID, 'browser_images': sorted(CHROME_IMAGES),
+                          'profile': str(PROFILE), 'profile_node': PROFILE_NODE,
                           'profile_birth_ns': PROFILE_BIRTH_NS, 'extension': str(EXTENSION),
                           'preimage': str(PREIMAGE), 'owner': str(OWNER), 'owner_node': OWNER_NODE,
                           'owner_pid': OWNER_PID, 'owner_sha256': OWNER_SHA, 'baseline_sha256': BASELINE_SHA,
@@ -481,7 +482,8 @@ class LocalMoves:
 
 def validate_check(raw, head, case_sha256, source_sha256, now):
     check = json.loads(raw)
-    need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
+    need(type(check) is dict and canonical(check) + b'\n' == raw and check.get('schema') == 1
+         and check.get('kind') == 'funding-inspection-quiescence-check'
          and check.get('source_commit') == head and check.get('case_sha256') == case_sha256
          and check.get('source_code_sha256') == source_sha256
          and check.get('financial_authority') is False and check.get('mutation_performed') is False
