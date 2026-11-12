@@ -85,7 +85,9 @@ export function reviewedFundingOperations(publicReview,review,assessment,receive
   &&now-targetObservedAtMs(receiveTargets.observedAt)<86400000;
  // An independently reviewed, owner-attested address pair is a separate source of
  // destination authority; it does not assert stock inventory or wallet custody.
- const attested=receiveTargets?.schema===1&&receiveTargets.kind==='owner-attested-smirk-stock-recipients'
+ const originalPair=receiveTargets?.schema===1&&receiveTargets.kind==='owner-attested-smirk-stock-recipients';
+ const inversePair=receiveTargets?.schema===2&&receiveTargets.kind==='owner-attested-smirk-stock-recipients-inverse';
+ const attested=(originalPair||inversePair)
   &&Object.keys(receiveTargets).sort().join('|')==='custodyVerified|financialAuthority|kind|observedAt|recipients|schema|settlementConfirmation|sourceReceiptSha256'
   &&receiveTargets.financialAuthority===false&&receiveTargets.custodyVerified===false
   &&receiveTargets.settlementConfirmation==='unknown'&&hex(receiveTargets.sourceReceiptSha256)
@@ -93,7 +95,7 @@ export function reviewedFundingOperations(publicReview,review,assessment,receive
   &&now-targetObservedAtMs(receiveTargets.observedAt)<86400000
   &&receiveTargets.recipients&&Object.keys(receiveTargets.recipients).sort().join('|')==='LTC|WOW'
   &&['LTC','WOW'].every(asset=>{const r=receiveTargets.recipients[asset];return r&&Object.keys(r).sort().join('|')==='address|addressSha256|side'
-   &&r.side===(asset==='LTC'?'smirk':'stock')&&typeof r.address==='string'&&r.address.length>0
+   &&r.side===(originalPair?(asset==='LTC'?'smirk':'stock'):(asset==='LTC'?'stock':'smirk'))&&typeof r.address==='string'&&r.address.length>0
    &&hex(r.addressSha256)&&fundingDigest(r.address)===r.addressSha256;});
  fundingNeed(stock||attested,'funding_receive_targets_unknown');
  const rows=publicReview.policy.operations;

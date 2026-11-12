@@ -77,6 +77,14 @@ test('owner-attested pair binds native LTC and stock WOW without claiming invent
  assert.throws(()=>reviewedFundingOperations(duplicate,f.review,f.assessment,receipt,()=>sha,now));
  const missing=copy(f.publicReview);missing.policy.operations.pop();assert.throws(()=>reviewedFundingOperations(missing,f.review,f.assessment,receipt,()=>sha,now));
 });
+test('inverse owner-attested pair binds stock LTC and Smirk WOW only',()=>{
+ const f=fixture(),first=f.publicReview.policy.operations[0],second=copy(first);first.destination='stockLTC';second.asset='wow';second.sourceAddress='sourceWOW';second.destination='smirkWOW';second.review.operationId='campaign:wow-2';f.publicReview.policy.operations=[first,second];
+ const receipt={schema:2,kind:'owner-attested-smirk-stock-recipients-inverse',observedAt:Math.floor((now-500)/1000),sourceReceiptSha256:sha,financialAuthority:false,custodyVerified:false,settlementConfirmation:'unknown',recipients:{LTC:{side:'stock',address:'stockLTC',addressSha256:fundingDigest('stockLTC')},WOW:{side:'smirk',address:'smirkWOW',addressSha256:fundingDigest('smirkWOW')}}};
+ assert.equal(reviewedFundingOperations(f.publicReview,f.review,f.assessment,receipt,()=>sha,now).operationIds.length,2);
+ for(const mutate of [x=>x.schema=1,x=>x.kind='owner-attested-smirk-stock-recipients',x=>x.recipients.LTC.side='smirk',x=>x.recipients.WOW.side='stock',x=>x.recipients.LTC.address='other',x=>x.custodyVerified=true,x=>x.settlementConfirmation='confirmed',x=>x.extra=true]){const changed=copy(receipt);mutate(changed);assert.throws(()=>reviewedFundingOperations(f.publicReview,f.review,f.assessment,changed,()=>sha,now));}
+ const duplicate=copy(f.publicReview);duplicate.policy.operations[1].asset='ltc';duplicate.policy.operations[1].sourceAddress='sourceLTC';duplicate.policy.operations[1].destination='stockLTC';assert.throws(()=>reviewedFundingOperations(duplicate,f.review,f.assessment,receipt,()=>sha,now));
+ const excessive=copy(f.publicReview);excessive.policy.operations.push(copy(excessive.policy.operations[0]));assert.throws(()=>reviewedFundingOperations(excessive,f.review,f.assessment,receipt,()=>sha,now));
+});
 
 test('fixed three-operation dispatcher joins durable outcomes after revocation and refuses new admission',async()=>{
  const {fixedRemoteDispatcher}=await import('../controlled-browser-stock-funding-financial.mjs');
