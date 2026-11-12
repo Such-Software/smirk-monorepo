@@ -8,8 +8,10 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 SOURCE = Path(__file__).resolve().parents[1] / 'reconcile-funding-inspection.py'
 spec = importlib.util.spec_from_file_location('funding_inspection_reconciliation', SOURCE)
@@ -109,10 +111,9 @@ class ReconciliationOrderTests(unittest.TestCase):
 
     def test_process_os_error_retains_safe_errno_without_process_details(self):
         output = io.StringIO()
-        with patch.object(owner.sys, 'platform', 'linux'), patch.object(owner.os, 'getuid', return_value=owner.UID), \
-             patch.object(owner.os, 'listdir', return_value=['123']), \
-             patch.object(owner, 'process_identity', side_effect=PermissionError(errno.EACCES, 'withheld')), \
+        with patch.object(owner, 'OBSERVATION') as observation, \
              patch.object(owner, 'main', side_effect=owner.current_chromium_quiescence), redirect_stdout(output):
+            observation.read.side_effect = owner.Refusal('process_metadata_unknown', errno.EACCES)
             self.assertEqual(owner.run_cli(), 1)
         result = json.loads(output.getvalue())
         self.assertEqual(result['cause'], 'process_metadata_unknown')
@@ -126,6 +127,59 @@ class ReconciliationOrderTests(unittest.TestCase):
              patch.object(owner, 'validate_state', side_effect=AssertionError('must refuse first')):
             with self.assertRaisesRegex(owner.Refusal, 'source_changed_since_admission'):
                 moves.recheck(set())
+
+    def test_privileged_channel_accepts_only_bounded_fixed_observations(self):
+        record = {'schema': 1, 'kind': 'funding-inspection-privileged-observation', 'complete': True,
+                  'declared_chromium_absent': True, 'samples': 2, 'checked_at_ms': 1,
+                  'financial_authority': False, 'mutation_performed': False, 'historical_retirement_proven': False}
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, (json.dumps(record) + '\n').encode())
+        os.close(write_fd)
+        channel = owner.PrivilegedObservation.__new__(owner.PrivilegedObservation)
+        channel.child = SimpleNamespace(stdin=io.BytesIO(), stdout=os.fdopen(read_fd, 'rb', buffering=0))
+        channel.requests = 0
+        channel.deadline = time.monotonic() + 2
+        try:
+            channel.read()
+            self.assertEqual(channel.child.stdin.getvalue(), b'READ\n')
+            channel.requests = 4
+            with self.assertRaisesRegex(owner.Refusal, 'process_observation_count_bound'):
+                channel.read()
+        finally:
+            channel.child.stdout.close()
+
+    def test_privileged_channel_joins_child_even_after_refusal(self):
+        channel = owner.PrivilegedObservation.__new__(owner.PrivilegedObservation)
+        channel.child = MagicMock()
+        channel.child.wait.return_value = 1
+        channel.close(allow_failed=True)
+        channel.child.stdin.close.assert_called_once()
+        channel.child.wait.assert_called_once_with(timeout=125)
+        channel.child.stdout.close.assert_called_once()
+
+    def test_known_chromium_refuses_before_privileged_launch(self):
+        with patch.object(owner.sys, 'platform', 'linux'), patch.object(owner.os, 'getuid', return_value=owner.UID), \
+             patch.object(owner.sys.stdin, 'isatty', return_value=True), patch.object(owner.sys.stdout, 'isatty', return_value=True), \
+             patch.object(owner.os, 'listdir', return_value=['99']), \
+             patch.object(owner.os, 'stat', return_value=SimpleNamespace(st_uid=owner.UID)), \
+             patch.object(owner.os, 'open', return_value=7), patch.object(owner.os, 'read', return_value=b'chrome\n'), \
+             patch.object(owner.os, 'close'), patch.object(owner.subprocess, 'Popen') as launch:
+            with self.assertRaisesRegex(owner.Refusal, 'known_chromium_process_present'):
+                owner.PrivilegedObservation(Path('/source'))
+            launch.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux private fixture required')
+    def test_check_receipt_is_digest_named_and_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / 'checks'
+            with patch.object(owner, 'UID', os.getuid()), patch.object(owner, 'CHECK_DIR', directory):
+                value = {'schema': 1, 'financial_authority': False}
+                digest = owner.retain_check(value)
+                target = directory / (digest + '.json')
+                self.assertEqual(owner.sha(target.read_bytes()), digest)
+                with self.assertRaises(FileExistsError):
+                    owner.retain_check(value)
+                self.assertEqual(owner.sha(target.read_bytes()), digest)
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux renameat2 is required by the owner')
     def test_actual_noreplace_preserves_both_existing_files(self):

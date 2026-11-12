@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import re
+import select
 
 # Only a separately reviewed exact check receipt can activate this owner.
 RECONCILIATION_ADMISSION = None
@@ -134,88 +135,131 @@ def marker_owner_absent():
     raise Refusal('marker_owner_live_or_reused')
 
 
-def bounded_proc_read(path, maximum):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        parts, total = [], 0
-        while True:
-            part = os.read(fd, min(8192, maximum + 1 - total))
-            if not part: break
-            parts.append(part); total += len(part)
-            need(total <= maximum, 'process_metadata_bound')
-        return b''.join(parts)
-    finally: os.close(fd)
+def known_chromium_preflight():
+    """Cheap positive-name refusal; zero matches does not prove quiescence."""
+    deadline = time.monotonic() + 10
+    entries = [name for name in os.listdir('/proc') if name.isdecimal()]
+    need(len(entries) <= MAX_PROC, 'process_count_bound')
+    for name in entries:
+        need(time.monotonic() < deadline, 'process_observation_timeout')
+        try:
+            path = Path('/proc') / name
+            if os.stat(path).st_uid != UID:
+                continue
+            fd = os.open(path / 'comm', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                comm = os.read(fd, 257)
+            finally:
+                os.close(fd)
+            need(len(comm) <= 256, 'process_metadata_bound')
+            need(comm.strip().lower() not in (b'chrome', b'chromium'), 'known_chromium_process_present')
+        except OSError as exc:
+            if exc.errno in (2, 3):
+                try: os.kill(int(name), 0)
+                except ProcessLookupError: continue
+                except OSError as presence: raise Refusal('process_metadata_unknown', presence.errno) from None
+            raise Refusal('process_metadata_unknown', exc.errno) from None
 
 
-def process_identity(pid):
-    path = Path('/proc') / str(pid)
-    status = bounded_proc_read(path / 'status', 65536)
-    match = re.search(rb'^Uid:\s+([0-9]+)\s+([0-9]+)\s+[0-9]+\s+[0-9]+\s*$', status, re.MULTILINE)
-    need(match is not None, 'process_uid_unknown')
-    raw = bounded_proc_read(path / 'stat', 8192)
-    end = raw.rfind(b')')
-    need(raw.startswith(str(pid).encode() + b' (') and end > 0, 'process_stat_unknown')
-    fields = raw[end + 2:].split()
-    need(len(fields) >= 20 and fields[2].isdigit() and fields[19].isdigit(), 'process_stat_unknown')
-    return int(match[1]), int(match[2]), fields[0], fields[2], fields[19]
+class PrivilegedObservation:
+    """One fixed native sudo child, bounded to four public observations."""
+    def __init__(self, root):
+        need(sys.platform == 'linux' and os.getuid() == UID, 'linux_user_required')
+        need(sys.stdin.isatty() and sys.stdout.isatty(), 'native_terminal_required')
+        known_chromium_preflight()
+        _, raw = checked_file(root / 'scripts/funding-inspection-privileged-observation.py', 32768,
+                              'dbf26e6e31d097ba5257fd75905eea09a16ef09cbf152da65684747c55000d81')
+        program = ("import hashlib;raw=" + repr(raw) + ";assert hashlib.sha256(raw).hexdigest()==" +
+                   repr(sha(raw)) + ";exec(compile(raw,'<fixed-public-observer>','exec'))")
+        self.child = subprocess.Popen(['/usr/bin/sudo', '/usr/bin/python3', '-I', '-B', '-c', program, '--channel'],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, bufsize=0)
+        self.deadline = time.monotonic() + 1800  # Includes the native authentication interval.
+        self.requests = 0
+
+    def read(self):
+        need(self.requests < 4, 'process_observation_count_bound')
+        self.requests += 1
+        self.child.stdin.write(b'READ\n')
+        raw = bytearray()
+        while len(raw) <= 8192 and not raw.endswith(b'\n'):
+            remaining = self.deadline - time.monotonic()
+            need(remaining > 0, 'process_observation_timeout')
+            ready, _, _ = select.select([self.child.stdout], [], [], remaining)
+            need(bool(ready), 'process_observation_timeout')
+            part = os.read(self.child.stdout.fileno(), 1)
+            need(bool(part), 'process_observation_channel_closed')
+            raw.extend(part)
+        need(len(raw) <= 8192 and raw.endswith(b'\n'), 'process_observation_response_bound')
+        value = json.loads(raw)
+        need(type(value) is dict and value.get('schema') == 1 and value.get('financial_authority') is False
+             and value.get('mutation_performed') is False, 'process_observation_response_invalid')
+        if value.get('complete') is not True:
+            causes = {'fixed_privileged_context_required', 'process_count_bound', 'process_observation_timeout',
+                      'process_uid_unknown', 'process_stat_unknown', 'process_metadata_bound', 'process_image_unknown',
+                      'process_image_total_bound', 'process_image_changed', 'process_identity_changed',
+                      'declared_chromium_process_present', 'unreviewed_chromium_image_present', 'process_metadata_unknown'}
+            cause = value.get('cause')
+            need(type(cause) is str and cause in causes, 'process_observation_response_invalid')
+            raise Refusal(cause, value.get('native_errno'))
+        need(set(value) == {'schema', 'kind', 'complete', 'declared_chromium_absent', 'samples',
+                            'checked_at_ms', 'financial_authority', 'mutation_performed', 'historical_retirement_proven'}
+             and value['kind'] == 'funding-inspection-privileged-observation'
+             and value['declared_chromium_absent'] is True and value['samples'] == 2
+             and value['historical_retirement_proven'] is False and type(value['checked_at_ms']) is int,
+             'process_observation_response_invalid')
+        self.deadline = min(self.deadline, time.monotonic() + 120)
+
+    def close(self, allow_failed=False):
+        self.child.stdin.close()
+        try:
+            # A request may still be finishing when the owner encounters an
+            # error. The privileged child owns a 120-second absolute deadline;
+            # join it before reporting rather than abandoning it on a short wait.
+            code = self.child.wait(timeout=125)
+        except subprocess.TimeoutExpired:
+            raise Refusal('process_observer_retirement_unknown') from None
+        finally:
+            self.child.stdout.close()
+        need(code == 0 or allow_failed, 'process_observer_retirement_failed')
+
+
+OBSERVATION = None
 
 
 def current_chromium_quiescence():
-    """Two complete bounded snapshots; only exact image matches may expose argv.
+    need(OBSERVATION is not None, 'privileged_process_observation_required')
+    OBSERVATION.read()
 
-    We conservatively refuse any declared image process, even if its arguments
-    name another profile. Unknown Chrome images and inaccessible metadata refuse.
-    This cannot exclude future or non-cooperating non-browser writers.
-    """
-    need(sys.platform == 'linux' and os.getuid() == UID, 'linux_user_required')
-    deadline = time.monotonic() + 60
-    cache, total = {}, 0
-    def sample():
-        nonlocal total
-        entries = [int(x) for x in os.listdir('/proc') if x.isdecimal()]
-        need(len(entries) <= MAX_PROC, 'process_count_bound')
-        for pid in entries:
-            need(time.monotonic() < deadline, 'process_observation_timeout')
+
+def retain_check(result):
+    physical_parents(CHECK_DIR.parent)
+    parentfd = os.open(CHECK_DIR.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.mkdir(CHECK_DIR.name, 0o700, dir_fd=parentfd)
+            os.fsync(parentfd)
+        except FileExistsError:
+            pass
+        directory = os.open(CHECK_DIR.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parentfd)
+        try:
+            info = os.fstat(directory)
+            need(info.st_uid == UID and stat.S_IMODE(info.st_mode) == 0o700
+                 and (info.st_dev, info.st_ino) == (os.lstat(CHECK_DIR).st_dev, os.lstat(CHECK_DIR).st_ino),
+                 'check_directory_custody')
+            raw = canonical(result) + b'\n'
+            digest = sha(raw)
+            fd = os.open(digest + '.json', os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             try:
-                before = process_identity(pid)
-                if UID not in before[:2] or before[2] in (b'Z', b'X'):
-                    continue
-                path = Path('/proc') / str(pid) / 'exe'
-                image_name = os.path.basename(os.readlink(path)).removesuffix(' (deleted)')
-                with open(path, 'rb', buffering=0) as image:
-                    s = os.fstat(image.fileno())
-                    need(stat.S_ISREG(s.st_mode) and 0 < s.st_size <= MAX_IMAGE, 'process_image_unknown')
-                    key = identity(s)
-                    if key not in cache:
-                        total += s.st_size
-                        need(total <= MAX_TOTAL_IMAGE, 'process_image_total_bound')
-                        digest = hashlib.sha256()
-                        while True:
-                            part = image.read(1048576)
-                            if not part:
-                                break
-                            digest.update(part)
-                            need(time.monotonic() < deadline, 'process_observation_timeout')
-                        need(identity(os.fstat(image.fileno())) == key, 'process_image_changed')
-                        cache[key] = digest.hexdigest()
-                after = process_identity(pid)
-                live_image = os.stat(path)
-                need(after[:2] == before[:2] and after[3:] == before[3:]
-                     and after[2] not in (b'Z', b'X')
-                     and (live_image.st_dev, live_image.st_ino) == (s.st_dev, s.st_ino),
-                     'process_identity_changed')
-                if cache[key] in CHROME_IMAGES:
-                    # Refuse even an unrelated declared browser, so no argv or
-                    # descriptor names are read, retained or guessed here.
-                    raise Refusal('declared_chromium_process_present')
-                need(image_name not in ('chrome', 'chromium'), 'unreviewed_chromium_image_present')
-            except Refusal:
-                raise
-            except OSError as exc:
-                raise Refusal('process_metadata_unknown', exc.errno) from None
-            except ValueError:
-                raise Refusal('process_metadata_unknown') from None
-    sample(); time.sleep(2); sample()
+                with os.fdopen(fd, 'wb', closefd=False) as stream:
+                    stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+            finally:
+                os.close(fd)
+            os.fsync(directory)
+            return digest
+        finally:
+            os.close(directory)
+    finally:
+        os.close(parentfd)
 
 
 def inventory(root=EXTENSION):
@@ -422,6 +466,7 @@ class LocalMoves:
 
 
 def main():
+    global OBSERVATION
     need(len(sys.argv) >= 2 and sys.argv[1] in ('--check', '--apply'), 'arguments')
     if sys.argv[1] == '--apply':
         # Deliberately closed until exact source and plan receive separate review.
@@ -449,23 +494,37 @@ def main():
              and type(check.get('checked_at_ms')) is int and type(check.get('valid_until_ms')) is int
              and check['checked_at_ms'] <= int(time.time() * 1000) < check['valid_until_ms']
              and check['valid_until_ms'] <= check['checked_at_ms'] + 86400000, 'check_invalid_or_expired')
-        need(validate_state() == check['observed'], 'check_state_changed')
-        ops = LocalMoves(check, root, head)
-        try: apply_moves(ops)
-        finally: ops.close()
+        OBSERVATION = PrivilegedObservation(root)
+        try:
+            need(validate_state() == check['observed'], 'check_state_changed')
+            ops = LocalMoves(check, root, head)
+            try: apply_moves(ops)
+            finally: ops.close()
+        finally:
+            OBSERVATION.close(allow_failed=sys.exc_info()[0] is not None)
+            OBSERVATION = None
         print(json.dumps({'ok': True, 'financial_authority': False, 'old_retirement_proven': False}))
         return
     need(len(sys.argv) == 2, 'arguments')
     need(sys.flags.isolated and sys.dont_write_bytecode
          and not os.environ.get('BW_SESSION') and not os.environ.get('SUCH_FLEET_OPERATOR_CONTEXT'), 'isolated_outside_vault_required')
-    _, head = source_identity()
+    root, head = source_identity()
+    OBSERVATION = PrivilegedObservation(root)
+    try:
+        observed = validate_state()
+    finally:
+        OBSERVATION.close(allow_failed=sys.exc_info()[0] is not None)
+        OBSERVATION = None
+    need(source_identity() == (root, head), 'source_changed_during_observation')
     now = int(time.time() * 1000)
-    result = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'observed': validate_state(),
+    result = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'observed': observed,
               'source_commit': head, 'source_code_sha256': sha(normalized_source(Path(__file__).read_bytes())),
               'checked_at_ms': now, 'valid_until_ms': now + 86400000,
               'checked_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'old_retirement_proven': False, 'financial_authority': False, 'mutation_performed': False}
-    print(canonical(result).decode())
+    digest = retain_check(result)
+    print(json.dumps({'ok': True, 'check_sha256': digest, 'check_path': str(CHECK_DIR / (digest + '.json')),
+                      'financial_authority': False, 'mutation_performed': False}))
 
 
 def source_identity():

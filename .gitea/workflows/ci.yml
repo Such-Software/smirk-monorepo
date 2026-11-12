@@ -619,6 +619,7 @@ jobs:
           fixture_tmp=$(mktemp -d "$HOME/smirk-custody-test.XXXXXXXX")
           trap 'rm -rf "$fixture_tmp"' EXIT
           TMPDIR="$fixture_tmp" PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_funding_inspection_reconciliation.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_funding_inspection_privileged_observation.py
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the
