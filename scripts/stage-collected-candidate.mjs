@@ -134,11 +134,11 @@ export function tarMembers(compressed){
 
 function nativeInventory(members,wrapper){
  const rows=[...members].map(([path,bytes])=>({path,bytes:bytes.length,sha256:hash(bytes)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
- need(rows.length===8&&rows.every(row=>row.path==='manifest.json'||/^original\/(admission|source-manifest|qualification)\.json$/.test(row.path)||/^product\/swap_core(\.d\.ts|_bg\.wasm(\.d\.ts)?|\.js)$/.test(row.path))&&rows.reduce((n,row)=>n+row.bytes,0)<=24*1024**2,'native archive inventory differs');
+ need(rows.every(row=>row.path==='manifest.json'||/^original\/(admission|source-manifest|qualification)\.json$/.test(row.path)||/^product\/swap_core(\.d\.ts|_bg\.wasm(\.d\.ts)?|\.js)$/.test(row.path)||/^wallet\/smirk_wasm(\.d\.ts|_bg\.wasm(\.d\.ts)?|\.js)$/.test(row.path))&&rows.reduce((n,row)=>n+row.bytes,0)<=48*1024**2,'native archive inventory differs');
  try{for(const name of ['original/admission.json','original/source-manifest.json','original/qualification.json'])strictStageJson(members.get(name));const manifest=strictStageJson(members.get('manifest.json'));need(manifest.selector==='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse','combined native product required');return validatePortableNativeBundle(manifest,{rows,bytes:members},wrapper);}catch(error){if(error instanceof StageRefusal)throw error;throw new StageRefusal('Candidate staging refused: native bundle '+nativeReleaseRefusalCause(error)+'.');}
 }
 function unpackRole(role,archive,receipt){
- const outer=zipMembers(archive,role==='native'?{maxBytes:24*1024**2,maxEntries:16}:{});
+ const outer=zipMembers(archive,role==='native'?{maxBytes:48*1024**2,maxEntries:24}:{});
  if(role==='native'){nativeInventory(outer,receipt.build_commit);return outer;}
  if(role==='extension'){need([...outer.keys()].every(name=>!name.includes('/')),'unexpected extension archive directory');return outer;}
  const wanted='smirk-desktop-'+role+'-v'+VERSION+'-'+receipt.build_commit+'.tar.gz';need(outer.size===1&&outer.has(wanted),'desktop wrapper archive differs');return tarMembers(outer.get(wanted));

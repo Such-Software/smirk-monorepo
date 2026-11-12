@@ -55,6 +55,15 @@ test('a development producer can report a dirty checkout but release transport r
   const inventory=await nativeBundleInventory(f.directory),manifest={...f.manifest,originalAdmissionSha256:hash(admissionBytes),files:inventory.rows};assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit));
  }finally{await f.close();}
 });
+test('historical product inventory is explicit and cannot satisfy current pair admission',async()=>{
+ const f=await fixture();try{
+  for(const name of ['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'])await rm(join(f.directory,'wallet',name));await rm(join(f.directory,'wallet'),{recursive:true});
+  const proofPath=join(f.directory,'original/qualification.json'),proof=JSON.parse(await readFile(proofPath,'utf8'));delete proof.releaseSourceClean;delete proof.walletFeature;proof.artifacts=proof.artifacts.filter(row=>row.mode==='product');const proofBytes=Buffer.from(JSON.stringify(proof));await writeFile(proofPath,proofBytes);
+  const originalPath=join(f.directory,'original/admission.json'),original=JSON.parse(await readFile(originalPath,'utf8'));original.qualification.sha256=hash(proofBytes);const raw=Buffer.from(JSON.stringify(original));await writeFile(originalPath,raw);
+  await assert.rejects(nativeBundleInventory(f.directory));const inventory=await nativeBundleInventory(f.directory,false,'historical-product');const manifest={...f.manifest,originalAdmissionSha256:hash(raw),files:inventory.rows};
+  assert.doesNotThrow(()=>validatePortableNativeBundle(manifest,inventory,commit,'historical-product'));assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit));assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit,'unknown'));
+ }finally{await f.close();}
+});
 test('sealed tuple must match every non-null browser row without changing source data',()=>{
  const tuple={nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64)};
  const modules=[{reviewedActive:{surface:'persistent-browser-mv3',source:{...tuple}},reviewedClosed:null},{reviewedHistorical:{surface:'browser',source:{...tuple}},reviewedDesktop:{surface:'desktop',source:{}}}];

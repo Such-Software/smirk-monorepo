@@ -13,7 +13,8 @@ const releaseSelectors = new Set([
 ]);
 const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
 const walletNames=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'];
-const fixedFiles=['original/admission.json','original/source-manifest.json','original/qualification.json',...productNames.map(name=>'product/'+name),...walletNames.map(name=>'wallet/'+name)].sort();
+const historicalFiles=['original/admission.json','original/source-manifest.json','original/qualification.json',...productNames.map(name=>'product/'+name)].sort();
+const fixedFiles=[...historicalFiles,...walletNames.map(name=>'wallet/'+name)].sort();
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hex=(value,length=64)=>typeof value==='string'&&new RegExp('^[0-9a-f]{'+length+'}$').test(value);
 const refusals=new WeakMap();let nativeAdmissionCause;
@@ -51,34 +52,36 @@ async function assertCurrentBrowserReleaseTuple(tuple){
  assertBrowserReleaseTuple(tuple,modules);
 }
 /** Exact membership and bytes, with no symlinks, hardlinks, hidden files or traversal. */
-export async function nativeBundleInventory(directory,includeManifest=false){
+export async function nativeBundleInventory(directory,includeManifest=false,schema='release-pair'){
+ need(['release-pair','historical-product'].includes(schema),'unknown bundle schema');
  await safePath(directory);need((await lstat(directory)).isDirectory(),'bundle is not a directory');const rows=[],bytes=new Map();let total=0,nodes=0;
- const allowed=new Set([...fixedFiles,...(includeManifest?['manifest.json']:[])]);
+ const allowed=new Set([...(schema==='historical-product'?historicalFiles:fixedFiles),...(includeManifest?['manifest.json']:[])]);
  async function visit(path,prefix=''){
   for(const name of (await readdir(path)).sort()){
    need(++nodes<=24&&/^[A-Za-z0-9_.-]+$/.test(name)&&name!=='.'&&name!=='..','invalid bundle entry');const relative=prefix+name,child=join(path,name),info=await lstat(child);need(!info.isSymbolicLink(),'bundle symlink');
-   if(info.isDirectory()){need(['original','product','wallet'].includes(relative),'unexpected bundle directory');await visit(child,relative+'/');}
+   if(info.isDirectory()){need((schema==='historical-product'?['original','product']:['original','product','wallet']).includes(relative),'unexpected bundle directory');await visit(child,relative+'/');}
    else{need(allowed.has(relative),'unexpected bundle file');const value=await read(child,relative.endsWith('.wasm')?16*1024*1024:4*1024*1024);total+=value.length;need(total<=48*1024*1024,'bundle exceeds byte bound');rows.push({path:relative,bytes:value.length,sha256:hash(value)});bytes.set(relative,value);}
   }
  }
  await visit(directory);need(allowed.size===rows.length&&rows.every(row=>allowed.has(row.path)),'bundle file missing');rows.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);return {rows,bytes};
 }
-export function validatePortableNativeBundle(manifest,inventory,expectedCommit){
+export function validatePortableNativeBundle(manifest,inventory,expectedCommit,schema='release-pair'){
+ need(['release-pair','historical-product'].includes(schema),'unknown bundle schema');
  const v=closed(manifest,['schema','kind','buildCommit40','selector','originalAdmissionSha256','files']);
  need(v.schema===1&&v.kind==='native-release-product-bundle'&&hex(expectedCommit,40)&&v.buildCommit40===expectedCommit&&releaseSelectors.has(v.selector)&&hex(v.originalAdmissionSha256)&&Array.isArray(v.files),'bundle identity differs');
- const rows=inventory.rows.filter(row=>row.path!=='manifest.json');need(v.files.length===fixedFiles.length&&JSON.stringify(v.files)===JSON.stringify(rows),'bundle inventory differs');
+ const rows=inventory.rows.filter(row=>row.path!=='manifest.json');need(v.files.length===(schema==='historical-product'?historicalFiles.length:fixedFiles.length)&&JSON.stringify(v.files)===JSON.stringify(rows),'bundle inventory differs');
  const parse=name=>JSON.parse(inventory.bytes.get(name).toString('utf8'));
  const original=closed(parse('original/admission.json'),['schema','selector','bindingsVersion','buildSourceCommit','directory','moduleSha256','wasmSha256','sourceManifest','qualification']);
  need(original.schema===1&&original.bindingsVersion==='0.2.121'&&original.selector===v.selector&&original.buildSourceCommit===expectedCommit&&hash(inventory.bytes.get('original/admission.json'))===v.originalAdmissionSha256,'original admission differs');
  const source=closed(original.sourceManifest,['path','sha256']),qualification=closed(original.qualification,['path','sha256']);
  need(typeof original.directory==='string'&&typeof source.path==='string'&&typeof qualification.path==='string'&&hex(source.sha256)&&hex(qualification.sha256)&&hash(inventory.bytes.get('original/source-manifest.json'))===source.sha256&&hash(inventory.bytes.get('original/qualification.json'))===qualification.sha256,'original receipts differ');
- const proof=parse('original/qualification.json');need(proof.schema===1&&proof.status==='passed-build-and-export-closure'&&proof.sourceCommit===expectedCommit&&proof.nativeInputsMatchGitCommit===true&&proof.sourceBeforeAfterIdentical===true&&proof.releaseSourceClean===true&&proof.financialActivation===false&&Array.isArray(proof.artifacts),'original build was not clean and qualified');
+ const proof=parse('original/qualification.json');need(proof.schema===1&&proof.status==='passed-build-and-export-closure'&&proof.sourceCommit===expectedCommit&&proof.nativeInputsMatchGitCommit===true&&proof.sourceBeforeAfterIdentical===true&&(schema==='historical-product'||proof.releaseSourceClean===true)&&proof.financialActivation===false&&Array.isArray(proof.artifacts),'original build was not clean and qualified');
  const product=proof.artifacts.filter(row=>row.mode==='product');need(product.length===1&&Array.isArray(product[0].files)&&product[0].files.length===productNames.length,'original product inventory differs');
  for(const name of productNames){const matches=product[0].files.filter(row=>typeof row.path==='string'&&row.path===original.directory+'/'+name);const bytes=inventory.bytes.get('product/'+name);need(matches.length===1&&matches[0].sha256===hash(bytes)&&matches[0].bytes===bytes.length,'qualified product file differs');}
  need(hash(inventory.bytes.get('product/swap_core.js'))===original.moduleSha256&&hash(inventory.bytes.get('product/swap_core_bg.wasm'))===original.wasmSha256,'product digest differs');
- const wallet=proof.artifacts.filter(row=>row.mode==='wallet');need(proof.walletFeature==='wallet-wow-spend-preparation'&&wallet.length===1&&Array.isArray(wallet[0].files)&&wallet[0].files.length===walletNames.length,'original wallet qualification differs');
+ if(schema==='release-pair'){const wallet=proof.artifacts.filter(row=>row.mode==='wallet');need(proof.walletFeature==='wallet-wow-spend-preparation'&&wallet.length===1&&Array.isArray(wallet[0].files)&&wallet[0].files.length===walletNames.length,'original wallet qualification differs');
  need(original.directory.endsWith('/product'),'original producer directory differs');const parent=original.directory.slice(0,-'/product'.length);
- for(const name of walletNames){const matches=wallet[0].files.filter(row=>row.path===parent+'/wallet/'+name),bytes=inventory.bytes.get('wallet/'+name);need(matches.length===1&&matches[0].sha256===hash(bytes)&&matches[0].bytes===bytes.length,'qualified wallet file differs');}
+ for(const name of walletNames){const matches=wallet[0].files.filter(row=>row.path===parent+'/wallet/'+name),bytes=inventory.bytes.get('wallet/'+name);need(matches.length===1&&matches[0].sha256===hash(bytes)&&matches[0].bytes===bytes.length,'qualified wallet file differs');}}
 
  return Object.freeze({manifest:v,original});
 }

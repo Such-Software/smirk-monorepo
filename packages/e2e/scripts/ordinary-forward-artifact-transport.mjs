@@ -5,12 +5,10 @@ import {lstat,realpath,readdir,open,mkdir} from 'node:fs/promises';
 import {dirname,join,resolve,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
-import {ORDINARY_CURRENT_SESSION_PROFILE,assertFixedOrdinarySessionProfile} from './ordinary-current-session-profile.mjs';
+import {ORDINARY_CURRENT_SESSION_PROFILE,ORDINARY_RUNNER_SESSION_PROFILE,assertFixedOrdinarySessionProfile,fixedOrdinarySessionAdmission} from './ordinary-current-session-profile.mjs';
 import {readNativeProductAdmission,nativeProductAdmissionRefusalCause} from '../../extension/native-swap-product-plugin.ts';
 import {nativeBundleInventory,validatePortableNativeBundle,localNativeProductEnvelope} from '../../../scripts/native-release-product.mjs';
-const ORIGINAL='7d18b321ac0768e3258482147185a87f901cb14745ac899fb1e7dc379e8870f6';
-const CURRENT='b609001c2922ef8879df570105bb842be39ad46c0faf848294c5764c6fb9525c';
-function fixedOriginal(profile){assertFixedOrdinarySessionProfile(profile);return profile===ORDINARY_CURRENT_SESSION_PROFILE?CURRENT:ORIGINAL;}
+function fixedOriginal(profile){return fixedOrdinarySessionAdmission(profile);}
 const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const encoded=value=>Buffer.from(JSON.stringify(value,null,2)+'\n');
@@ -34,14 +32,14 @@ export async function createQualificationFiles(out,files){
 }
 function nativeManifest(inventory,profile){return {schema:1,kind:'native-release-product-bundle',buildCommit40:profile.source,selector:profile.selector,originalAdmissionSha256:fixedOriginal(profile),files:inventory.rows};}
 function assertNative(inventory,profile){
- const {original}=validatePortableNativeBundle(nativeManifest(inventory,profile),inventory,profile.source);
+ const {original}=validatePortableNativeBundle(nativeManifest(inventory,profile),inventory,profile.source,'historical-product');
  need(original.sourceManifest.sha256===profile.inputs&&original.qualification.sha256===profile.qualification,'selected producer receipts differ');
  need(original.moduleSha256===profile.pins.productJavaScript&&original.wasmSha256===profile.pins.productWasm,'selected product differs');return original;
 }
 const extraNames={'fixture/swap_core.js':'leaderFixtureJavaScript','fixture/swap_core_bg.wasm':'leaderFixtureWasm','wallet/smirk_wasm.js':'walletJavaScript','wallet/smirk_wasm_bg.wasm':'walletWasm'};
 async function inspect(bundle,profile,receiptRequired=true,localAdmission=false){
  await safe(bundle);const top=(await readdir(bundle)).sort();need(JSON.stringify(top)===JSON.stringify(['fixture','native',...(receiptRequired?['transport.json']:[]),...(localAdmission?['local-admission.json']:[]),'wallet'].sort()),'bundle membership differs');
- const inventory=await nativeBundleInventory(join(bundle,'native'));const original=assertNative(inventory,profile),files=new Map(inventory.rows.map(row=>['native/'+row.path,inventory.bytes.get(row.path)]));
+ const inventory=await nativeBundleInventory(join(bundle,'native'),false,'historical-product');const original=assertNative(inventory,profile),files=new Map(inventory.rows.map(row=>['native/'+row.path,inventory.bytes.get(row.path)]));
  for(const directory of ['fixture','wallet']){await safe(join(bundle,directory));need((await lstat(join(bundle,directory))).isDirectory(),'artifact directory differs');const names=(await readdir(join(bundle,directory))).sort(),expected=Object.keys(extraNames).filter(name=>name.startsWith(directory+'/')).map(name=>name.split('/')[1]).sort();need(JSON.stringify(names)===JSON.stringify(expected),'artifact membership differs');}
  for(const [name,pin]of Object.entries(extraNames)){const bytes=await read(join(bundle,name),32*1024*1024);need(digest(bytes)===profile.pins[pin],'selected fixture or wallet differs');files.set(name,bytes);}
  const rows=[...files].map(([path,bytes])=>({path,bytes:bytes.length,sha256:digest(bytes)})).sort((a,b)=>a.path.localeCompare(b.path));
@@ -66,6 +64,31 @@ async function importFixed({bundle,out},profile){
  const admitted=readNativeProductAdmission(path,digest(bytes));admitted.check();await inspect(bundle,profile);await write(join(out,'transport.json'),encoded(captured.receipt));
  return {admission:path,admissionSha256:digest(bytes),originalAdmissionSha256:originalDigest,transportSha256:digest(encoded(captured.receipt)),releaseIngressProof:false,financialActivation:false};
 }
+/** Import only the exact independently collected public runner artifact. */
+export async function importRunnerQualification({collection,out}){
+ need([collection,out].every(path=>typeof path==='string'&&isAbsolute(path)&&resolve(path)===path)&&collection!==out&&!collection.startsWith(out+'/')&&!out.startsWith(collection+'/'),'runner output overlaps input');
+ const profile=ORDINARY_RUNNER_SESSION_PROFILE,expectedCollection='da1270557fffda6f0467b1439ac66c042d464128fa1575ec986b8523763e4310';
+ await safe(collection);const collectionPath=join(collection,'collection.json'),raw=await read(collectionPath,128*1024);need(digest(raw)===expectedCollection,'runner collection receipt differs');
+ const receipt=JSON.parse(raw.toString('utf8'));need(receipt.schema===1&&receipt.kind==='native-pair-public-collection'&&receipt.repositoryId===299&&receipt.runId===17418&&receipt.jobId===24111&&receipt.head===profile.source&&receipt.attempt===1&&receipt.financialAuthority===false&&receipt.releaseAuthority===false,'runner collection identity differs');
+ const receipts=['admission.json','admission.sha256','source-before.json','source-after.json','build-qualification.json','export-closure.json'];
+ const components={product:productNames,fixture:productNames,wallet:['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts']};
+ const expected=[...receipts,...Object.entries(components).flatMap(([dir,names])=>names.map(name=>dir+'/'+name))].sort();
+ need(JSON.stringify((await readdir(collection)).sort())===JSON.stringify([...receipts,'product','fixture','wallet','artifact.zip','collection.json'].sort()),'runner collection membership differs');
+ for(const [dir,names]of Object.entries(components)){await safe(join(collection,dir));need(JSON.stringify((await readdir(join(collection,dir))).sort())===JSON.stringify([...names].sort()),'runner component membership differs');}
+ need(Array.isArray(receipt.files)&&JSON.stringify(receipt.files.map(row=>row.path).sort())===JSON.stringify(expected),'runner receipt membership differs');
+ const captured=new Map();for(const row of receipt.files){need(row&&Object.keys(row).sort().join('|')==='bytes|path|sha256'&&expected.includes(row.path),'runner receipt row differs');const bytes=await read(join(collection,row.path),32*1024*1024);need(bytes.length===row.bytes&&digest(bytes)===row.sha256,'runner member differs');captured.set(row.path,bytes);}
+ const archive=await read(join(collection,'artifact.zip'),64*1024*1024);need(archive.length===receipt.archiveBytes&&digest(archive)===receipt.archiveSha256,'runner archive differs');
+ const files=new Map([['native/original/admission.json',captured.get('admission.json')],['native/original/source-manifest.json',captured.get('source-before.json')],['native/original/qualification.json',captured.get('build-qualification.json')]]);
+ for(const name of productNames)files.set('native/product/'+name,captured.get('product/'+name));
+ for(const name of Object.keys(extraNames))files.set(name,captured.get(name));
+ await createQualificationFiles(out,files);const copied=await inspect(out,profile,false);
+ const local=localNativeProductEnvelope(copied.original,join(out,'native')),bytes=encoded(local),path=join(out,'local-admission.json');await write(path,bytes);
+ const admitted=readNativeProductAdmission(path,digest(bytes));admitted.check();await write(join(out,'transport.json'),encoded(copied.receipt));
+ await verifyFixedRelocation(path,digest(bytes),profile);
+ for(const row of receipt.files)need((await read(join(collection,row.path),32*1024*1024)).equals(captured.get(row.path)),'runner member changed during import');
+ need((await read(join(collection,'artifact.zip'),64*1024*1024)).equals(archive)&&(await read(collectionPath,128*1024)).equals(raw),'runner collection changed');
+ return {admission:path,admissionSha256:digest(bytes),originalAdmissionSha256:fixedOriginal(profile),collectionSha256:expectedCollection,releaseIngressProof:false,financialActivation:false};
+}
 export const packQualification=options=>packFixed(options,ordinarySessionProfile());
 export const importQualification=options=>importFixed(options,ordinarySessionProfile());
 export const packCurrentQualification=options=>packFixed(options,ORDINARY_CURRENT_SESSION_PROFILE);
@@ -82,14 +105,15 @@ async function verifyFixedRelocation(path,expectedDigest,profile){
 }
 export const verifyHistoricalQualificationRelocation=(path,digest)=>verifyFixedRelocation(path,digest,ordinarySessionProfile());
 export const verifyCurrentQualificationRelocation=(path,digest)=>verifyFixedRelocation(path,digest,ORDINARY_CURRENT_SESSION_PROFILE);
+export const verifyRunnerQualificationRelocation=(path,digest)=>verifyFixedRelocation(path,digest,ORDINARY_RUNNER_SESSION_PROFILE);
 export function transportArguments(args){
- const mode=args[0],flags=mode==='pack'?['--admission','--fixture-pkg','--wallet-pkg','--out']:mode==='import'?['--bundle','--out']:[];
+ const mode=args[0],flags=mode==='pack'?['--admission','--fixture-pkg','--wallet-pkg','--out']:mode==='import'?['--bundle','--out']:mode==='import-runner'?['--collection','--out']:[];
  need(flags.length&&args.length===flags.length*2+1&&flags.every((flag,index)=>args[1+index*2]===flag),'fixed arguments required');
  const values=flags.map((_,index)=>args[2+index*2]);for(const value of values)need(typeof value==='string'&&isAbsolute(value)&&resolve(value)===value&&!value.includes('\0'),'canonical arguments required');
  const out=values.at(-1);need(values.slice(0,-1).every(value=>value!==out&&!value.startsWith(out+'/')),'output overlaps input');
- return mode==='pack'?{mode,admission:values[0],fixture:values[1],wallet:values[2],out}:{mode,bundle:values[0],out};
+ return mode==='pack'?{mode,admission:values[0],fixture:values[1],wallet:values[2],out}:mode==='import-runner'?{mode,collection:values[0],out}:{mode,bundle:values[0],out};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{const options=transportArguments(process.argv.slice(2));console.log(JSON.stringify(await (options.mode==='pack'?packQualification(options):importQualification(options))))}
+ try{const options=transportArguments(process.argv.slice(2));console.log(JSON.stringify(await (options.mode==='pack'?packQualification(options):options.mode==='import-runner'?importRunnerQualification(options):importQualification(options))))}
  catch(error){console.error('Qualification artifact transport refused: '+transportFailureCause(error)+'. Original evidence and partial output remain retained.');process.exitCode=1;}
 }
