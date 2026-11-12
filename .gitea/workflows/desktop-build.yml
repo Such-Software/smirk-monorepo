@@ -78,10 +78,12 @@ jobs:
           cargo install -f wasm-bindgen-cli --version "$WB_VERSION"
           cargo fetch --locked
           export CARGO_TARGET_DIR="$RUNNER_TEMP/native-release-target"
+          export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$GITHUB_WORKSPACE=/smirk" "--remap-path-prefix=$CARGO_HOME=/cargo" "--remap-path-prefix=$RUSTUP_HOME=/rustup")"
           cargo build --locked --release -p swap-core --no-default-features \
             --features browser-owned-leader-recovery --target wasm32-unknown-unknown
           wasm-bindgen --target web --out-dir "$RUNNER_TEMP/native-release-prior" \
             "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/swap_core.wasm"
+          unset CARGO_ENCODED_RUSTFLAGS
           node --import tsx packages/extension/scripts/build-native-swap-product.ts \
             --profile reverse-settlement --out "$RUNNER_TEMP/native-release-producer" \
             --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
@@ -394,10 +396,6 @@ jobs:
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
           cargo install -f wasm-bindgen-cli --version "${WB_VERSION}"
 
-      - name: Build WASM
-        shell: bash
-        run: make wasm
-
       - name: Install workspace deps
         run: npm ci
 
@@ -424,6 +422,9 @@ jobs:
         run: |
           printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
           printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-local" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_MANIFEST_SHA256=%s\n' '${{ needs.native_product.outputs.manifest_sha256 }}' >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUILD_COMMIT=%s\n' '${{ needs.admission.outputs.build_commit }}' >> "$GITHUB_ENV"
 
       - name: Build TypeScript workspace
         shell: bash
@@ -804,6 +805,9 @@ jobs:
         run: |
           printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
           printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-local" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_MANIFEST_SHA256=%s\n' '${{ needs.native_product.outputs.manifest_sha256 }}' >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUILD_COMMIT=%s\n' '${{ needs.admission.outputs.build_commit }}' >> "$GITHUB_ENV"
 
       # Version comes from the manifest, which is the source of truth. The desktop
       # legs above now resolve it the same way, so every leg of a release names

@@ -8,18 +8,20 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import yaml from 'js-yaml';
-import {nativeBundleInventory,validatePortableNativeBundle,localNativeProductEnvelope,parseNativeReleaseArguments,canonicalNativeReleasePath,nativeReleaseRefusalCause} from '../native-release-product.mjs';
+import {nativeBundleInventory,validatePortableNativeBundle,assertBrowserReleaseTuple,localNativeProductEnvelope,parseNativeReleaseArguments,canonicalNativeReleasePath,nativeReleaseRefusalCause} from '../native-release-product.mjs';
 const root=resolve(fileURLToPath(new URL('../../',import.meta.url))),hash=bytes=>createHash('sha256').update(bytes).digest('hex'),commit='a'.repeat(40);
 const policy=await import(new URL('../../packages/extension/native-swap-product-plugin.ts',import.meta.url).href);
 const recoverySelector='browser-funded-leader,browser-owned-follower-recovery';
 const reverseSelector=recoverySelector+',browser-owned-reverse';
 async function fixture(selector=recoverySelector){
- const directory=await realpath(await mkdtemp(join(tmpdir(),'native-release-public-')));await chmod(directory,0o700);for(const name of ['original','product'])await mkdir(join(directory,name),{mode:0o700});
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'native-release-public-')));await chmod(directory,0o700);for(const name of ['original','product','wallet'])await mkdir(join(directory,name),{mode:0o700});
  const source=Buffer.from('[]\n'),names=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
  const product=names.map(name=>({name,bytes:Buffer.from('public inert '+name)}));
- const qualification=Buffer.from(JSON.stringify({schema:1,status:'passed-build-and-export-closure',sourceCommit:commit,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:'/linux/producer/product/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))}]}));
+ const walletNames=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'];
+ const wallet=walletNames.map(name=>({name,bytes:Buffer.from('public inert '+name)}));
+ const qualification=Buffer.from(JSON.stringify({walletFeature:'wallet-wow-spend-preparation',schema:1,status:'passed-build-and-export-closure',sourceCommit:commit,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,releaseSourceClean:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:'/linux/producer/product/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))},{mode:'wallet',files:wallet.map(row=>({path:'/linux/producer/wallet/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))}]}));
  const original={schema:1,selector,bindingsVersion:'0.2.121',buildSourceCommit:commit,directory:'/linux/producer/product',moduleSha256:hash(product[0].bytes),wasmSha256:hash(product[1].bytes),sourceManifest:{path:'/linux/producer/source-before.json',sha256:hash(source)},qualification:{path:'/linux/producer/build-qualification.json',sha256:hash(qualification)}};
- const raw=Buffer.from(JSON.stringify(original));await writeFile(join(directory,'original/admission.json'),raw,{mode:0o600});await writeFile(join(directory,'original/source-manifest.json'),source,{mode:0o600});await writeFile(join(directory,'original/qualification.json'),qualification,{mode:0o600});for(const row of product)await writeFile(join(directory,'product',row.name),row.bytes,{mode:0o600});
+ const raw=Buffer.from(JSON.stringify(original));await writeFile(join(directory,'original/admission.json'),raw,{mode:0o600});await writeFile(join(directory,'original/source-manifest.json'),source,{mode:0o600});await writeFile(join(directory,'original/qualification.json'),qualification,{mode:0o600});for(const row of product)await writeFile(join(directory,'product',row.name),row.bytes,{mode:0o600});for(const row of wallet)await writeFile(join(directory,'wallet',row.name),row.bytes,{mode:0o600});
  const inventory=await nativeBundleInventory(directory),manifest={schema:1,kind:'native-release-product-bundle',buildCommit40:commit,selector:original.selector,originalAdmissionSha256:hash(raw),files:inventory.rows};
  return {directory,inventory,manifest,original,raw,close:()=>rm(directory,{recursive:true,force:true})};
 }
@@ -43,8 +45,30 @@ test('portable inventory refuses extra, linked, changed and missing files before
 });
 test('portable validation binds source, qualification, original admission and every product byte',async()=>{
  const f=await fixture();try{for(const change of [{buildCommit40:'b'.repeat(40)},{selector:'browser-funded-leader'},{originalAdmissionSha256:'c'.repeat(64)},{files:f.manifest.files.slice(1)}])assert.throws(()=>validatePortableNativeBundle({...f.manifest,...change},f.inventory,commit));
- for(const name of ['original/admission.json','original/source-manifest.json','original/qualification.json','product/swap_core_bg.wasm','product/swap_core.d.ts']){const bytes=new Map(f.inventory.bytes);bytes.set(name,Buffer.from('public changed bytes'));assert.throws(()=>validatePortableNativeBundle(f.manifest,{...f.inventory,bytes},commit));}
+ for(const name of ['original/admission.json','original/source-manifest.json','original/qualification.json','product/swap_core_bg.wasm','product/swap_core.d.ts','wallet/smirk_wasm_bg.wasm','wallet/smirk_wasm.d.ts']){const bytes=new Map(f.inventory.bytes);bytes.set(name,Buffer.from('public changed bytes'));assert.throws(()=>validatePortableNativeBundle(f.manifest,{...f.inventory,bytes},commit));}
  }finally{await f.close();}
+});
+test('a development producer can report a dirty checkout but release transport refuses it',async()=>{
+ const f=await fixture();try{
+  const proofPath=join(f.directory,'original/qualification.json'),proof=JSON.parse(await readFile(proofPath,'utf8'));proof.releaseSourceClean=false;const proofBytes=Buffer.from(JSON.stringify(proof));await writeFile(proofPath,proofBytes);
+  const admissionPath=join(f.directory,'original/admission.json'),admission=JSON.parse(await readFile(admissionPath,'utf8'));admission.qualification.sha256=hash(proofBytes);const admissionBytes=Buffer.from(JSON.stringify(admission));await writeFile(admissionPath,admissionBytes);
+  const inventory=await nativeBundleInventory(f.directory),manifest={...f.manifest,originalAdmissionSha256:hash(admissionBytes),files:inventory.rows};assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit));
+ }finally{await f.close();}
+});
+test('sealed tuple must match every non-null browser row without changing source data',()=>{
+ const tuple={nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64)};
+ const modules=[{reviewedActive:{surface:'persistent-browser-mv3',source:{...tuple}},reviewedClosed:null},{reviewedHistorical:{surface:'browser',source:{...tuple}},reviewedDesktop:{surface:'desktop',source:{}}}];
+ assert.doesNotThrow(()=>assertBrowserReleaseTuple(tuple,modules));
+ for(const key of Object.keys(tuple))assert.throws(()=>assertBrowserReleaseTuple({...tuple,[key]:'5'.repeat(64)},modules));
+ assert.throws(()=>assertBrowserReleaseTuple(tuple,[{reviewedClosed:null}]));
+});
+test('actual current browser rows admit their common tuple and reject a changed digest',async()=>{
+ const modules=await Promise.all(['leader','follower','reverse'].map(name=>import(new URL('../../packages/core/src/internal/native-ordinary-'+name+'-admission.ts',import.meta.url).href)));
+ const first=modules.flatMap(module=>Object.entries(module)).find(([name,row])=>name.startsWith('reviewed')&&row&&['browser','persistent-browser-mv3'].includes(row.surface));
+ if(!first){assert.throws(()=>assertBrowserReleaseTuple({nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64)},modules));return;}
+ const tuple=first[1].source;assert.doesNotThrow(()=>assertBrowserReleaseTuple(tuple,modules));
+ const changed=(tuple.productWasmDigest32[0]==='a'?'b':'a')+tuple.productWasmDigest32.slice(1);
+ assert.throws(()=>assertBrowserReleaseTuple({...tuple,productWasmDigest32:changed},modules));
 });
 test('Windows public artifact paths use drive-local canonical names without POSIX ACL claims',()=>{
  const stat={uid:99999,mode:0o666,isSymbolicLink:()=>false};assert.equal(policy.nativeProductPathStatAllowed(stat,'win32'),true);assert.equal(policy.nativeProductPathStatAllowed(stat,'linux'),false);assert.equal(policy.nativeProductPathStatAllowed({...stat,isSymbolicLink:()=>true},'win32'),false);
@@ -62,6 +86,25 @@ test('candidate jobs bind the one Linux artifact to exact source and explicit bu
 });
 test('wallet WOW preparation is explicit for candidate builds and absent from ordinary make defaults',()=>{
  const command=enabled=>execFileSync('make',['--dry-run','wasm',...(enabled===undefined?[]:['WASM_WOW_SPEND_PREPARATION='+enabled])],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']});assert.doesNotMatch(command(),/--features wallet-wow-spend-preparation/);assert.match(command('1'),/--features wallet-wow-spend-preparation/);assert.throws(()=>command('unsupported'));
+});
+test('sealed wallet mode verifies its package instead of rebuilding it',()=>{
+ const command=execFileSync('make',['--dry-run','wasm','SMIRK_SEALED_WALLET_BUNDLE=/public/bundle','SMIRK_SEALED_WALLET_MANIFEST_SHA256='+ 'a'.repeat(64),'SMIRK_SEALED_WALLET_BUILD_COMMIT='+commit],{cwd:root,encoding:'utf8'});
+ assert.match(command,/native-release-product\.mjs install-wallet/);assert.doesNotMatch(command,/cargo build|wasm-bindgen/);
+});
+test('wallet membership rejects missing or linked generated types',async()=>{
+ for(const mode of ['missing','symlink','hardlink']){const f=await fixture();try{const target=join(f.directory,'wallet/smirk_wasm.d.ts');await rm(target);if(mode==='symlink')await symlink('smirk_wasm_bg.wasm.d.ts',target);if(mode==='hardlink')await link(join(f.directory,'wallet/smirk_wasm_bg.wasm.d.ts'),target);await assert.rejects(nativeBundleInventory(f.directory));}finally{await f.close();}}
+});
+test('actual sealed wallet installer verifies before writing and refuses altered output',async()=>{
+ const ts=(await import('typescript')).default,source=await readFile(join(root,'scripts/native-release-product.mjs'),'utf8'),tree=ts.createSourceFile('portable.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const names=['safePath','read','newDirectory','write','installSealedReleaseWallet'];const bodies=names.map(name=>{const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text===name);assert.ok(node);return node.getText(tree).replace(/^export\s+/,'');}).join('\n');
+ const f=await fixture(reverseSelector),treeRoot=f.directory+'-tree',out=join(treeRoot,'crates/smirk-wasm/pkg');try{
+  await mkdir(join(treeRoot,'crates/smirk-wasm'),{recursive:true,mode:0o700});await writeFile(join(f.directory,'manifest.json'),JSON.stringify(f.manifest),{mode:0o600});
+  const digest=hash(Buffer.from(JSON.stringify(f.manifest)));let tupleChecks=0,sourceChecks=0;
+  const bindings={ROOT:treeRoot,dirname,join,lstat,readdir:(await import('node:fs/promises')).readdir,open:(await import('node:fs/promises')).open,mkdir,process,need:(ok,cause)=>assert.ok(ok,cause),nativeBundleInventory,hash,hex:v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),validatePortableNativeBundle,checkedSource:async()=>{sourceChecks++},assertCurrentBrowserReleaseTuple:async()=>{tupleChecks++},nativePolicy:async()=>policy,walletNames:['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts']};
+  const api=new Function(...Object.keys(bindings),bodies+'\nreturn {installSealedReleaseWallet};')(...Object.values(bindings)),options={commit,bundle:f.directory,digest,out};
+  await api.installSealedReleaseWallet(options);await api.installSealedReleaseWallet(options);assert.equal(tupleChecks,2);assert.equal(sourceChecks,4);
+  await writeFile(join(out,'smirk_wasm.js'),'changed');await assert.rejects(api.installSealedReleaseWallet(options));
+ }finally{await f.close();await rm(treeRoot,{recursive:true,force:true});}
 });
 test('actual consumer copies immutable receipts then re-admits the new envelope against checked source',async()=>{
  const ts=(await import('typescript')).default,source=await readFile(join(root,'scripts/native-release-product.mjs'),'utf8'),tree=ts.createSourceFile('portable.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
