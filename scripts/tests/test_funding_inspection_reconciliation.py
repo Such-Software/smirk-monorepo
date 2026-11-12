@@ -105,6 +105,26 @@ class ReconciliationOrderTests(unittest.TestCase):
         with patch.object(owner.os, 'kill', return_value=None):
             with self.assertRaisesRegex(owner.Refusal, 'marker_owner_live_or_reused'): owner.marker_owner_absent()
 
+    def test_process_os_error_retains_safe_errno_without_process_details(self):
+        output = io.StringIO()
+        with patch.object(owner.sys, 'platform', 'linux'), patch.object(owner.os, 'getuid', return_value=owner.UID), \
+             patch.object(owner.os, 'listdir', return_value=['123']), \
+             patch.object(owner, 'process_identity', side_effect=PermissionError(errno.EACCES, 'withheld')), \
+             patch.object(owner, 'main', side_effect=owner.current_chromium_quiescence), redirect_stdout(output):
+            self.assertEqual(owner.run_cli(), 1)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['cause'], 'process_metadata_unknown')
+        self.assertEqual(result['native_errno'], errno.EACCES)
+        self.assertFalse(result['mutation_performed'])
+
+    def test_source_drift_refuses_before_any_live_state_or_move(self):
+        check = {'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
+        moves = owner.LocalMoves(check, Path('/qualified'), 'a' * 40)
+        with patch.object(owner, 'source_identity', return_value=(Path('/qualified'), 'b' * 40)), \
+             patch.object(owner, 'validate_state', side_effect=AssertionError('must refuse first')):
+            with self.assertRaisesRegex(owner.Refusal, 'source_changed_since_admission'):
+                moves.recheck(set())
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux renameat2 is required by the owner')
     def test_actual_noreplace_preserves_both_existing_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -144,8 +164,9 @@ class ReconciliationOrderTests(unittest.TestCase):
             stack.enter_context(patch.object(owner, 'profile_and_singletons'))
             stack.enter_context(patch.object(owner, 'marker_owner_absent'))
             stack.enter_context(patch.object(owner, 'current_chromium_quiescence'))
-            check = {'observed': owner.validate_state()}
-            moves = owner.LocalMoves(check)
+            stack.enter_context(patch.object(owner, 'source_identity', return_value=(base, 'a' * 40)))
+            check = {'observed': owner.validate_state(), 'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
+            moves = owner.LocalMoves(check, base, 'a' * 40)
             try: owner.apply_moves(moves)
             finally: moves.close()
             self.assertFalse(marker.exists())

@@ -26,7 +26,7 @@ EXTENSION = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/prepared/ex
 PREIMAGE = Path('/home/jw/Build/smirk-controlled-browser-funding-locked-20261109/inspection-r2/retained-extension')
 OWNER = Path('/home/jw/Build/smirk-ltc-funded-recovery-20261104/recovery-owner.lock')
 ARCHIVE = Path('/home/jw/Build/smirk-funding-inspection-reconciliation-20261112')
-CHECK_PATH = Path('/home/jw/Build/smirk-financial-prep-r3-20261112/reconciliation-check.json')
+CHECK_DIR = Path('/home/jw/Build/smirk-financial-prep-r3-20261112/reconciliation-checks')
 PROFILE_NODE = (64513, 130810512)
 PROFILE_BIRTH_NS = 1793369899787524439
 OWNER_NODE = (64513, 149829466)
@@ -48,7 +48,9 @@ PROGRESS = {'phase': 'admission', 'mutation_state': 'none'}
 
 
 class Refusal(Exception):
-    pass
+    def __init__(self, cause, native_errno=None):
+        super().__init__(cause)
+        self.native_errno = native_errno if type(native_errno) is int and 0 < native_errno < 4096 else None
 
 
 def need(condition, cause):
@@ -127,8 +129,8 @@ def marker_owner_absent():
         os.kill(OWNER_PID, 0)
     except ProcessLookupError:
         return
-    except OSError:
-        raise Refusal('marker_owner_presence_unknown') from None
+    except OSError as exc:
+        raise Refusal('marker_owner_presence_unknown', exc.errno) from None
     raise Refusal('marker_owner_live_or_reused')
 
 
@@ -209,7 +211,9 @@ def current_chromium_quiescence():
                 need(image_name not in ('chrome', 'chromium'), 'unreviewed_chromium_image_present')
             except Refusal:
                 raise
-            except (OSError, ValueError):
+            except OSError as exc:
+                raise Refusal('process_metadata_unknown', exc.errno) from None
+            except ValueError:
                 raise Refusal('process_metadata_unknown') from None
     sample(); time.sleep(2); sample()
 
@@ -319,8 +323,10 @@ def normalized_source(source):
 
 
 class LocalMoves:
-    def __init__(self, check):
+    def __init__(self, check, source_root, source_head):
         self.check = check
+        self.source_root = source_root
+        self.source_head = source_head
         self.archivefd = None
         self.extensionfd = None
         self.ownerfd = None
@@ -354,6 +360,10 @@ class LocalMoves:
         os.fsync(self.archivefd)
 
     def recheck(self, remaining):
+        root, head = source_identity()
+        need(root == self.source_root and head == self.source_head
+             and sha(normalized_source(Path(__file__).read_bytes())) == self.check['source_code_sha256'],
+             'source_changed_since_admission')
         need((os.fstat(self.archivefd).st_dev, os.fstat(self.archivefd).st_ino)
              == (os.lstat(ARCHIVE).st_dev, os.lstat(ARCHIVE).st_ino), 'archive_directory_changed')
         current = validate_state(remaining)
@@ -424,7 +434,8 @@ def main():
         # Tracking-ref ancestry is a local guard only; the operator must separately
         # establish the actual protected, green source before any apply.
         current = Path(__file__).read_bytes()
-        _, raw = checked_file(CHECK_PATH, 65536, selected['check_sha256'])
+        physical_parents(CHECK_DIR)
+        _, raw = checked_file(CHECK_DIR / (selected['check_sha256'] + '.json'), 65536, selected['check_sha256'])
         check = json.loads(raw)
         need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
              and type(check.get('source_commit')) is str and re.fullmatch('[0-9a-f]{40}', check['source_commit'])
@@ -434,7 +445,7 @@ def main():
              and check['checked_at_ms'] <= int(time.time() * 1000) < check['valid_until_ms']
              and check['valid_until_ms'] <= check['checked_at_ms'] + 86400000, 'check_invalid_or_expired')
         need(validate_state() == check['observed'], 'check_state_changed')
-        ops = LocalMoves(check)
+        ops = LocalMoves(check, root, head)
         try: apply_moves(ops)
         finally: ops.close()
         print(json.dumps({'ok': True, 'financial_authority': False, 'old_retirement_proven': False}))
@@ -469,7 +480,8 @@ def run_cli():
         return 0
     except (Refusal, OSError, ValueError, subprocess.SubprocessError) as exc:
         cause = exc.args[0] if isinstance(exc, Refusal) else 'filesystem_or_process_unknown'
-        number = exc.errno if isinstance(exc, OSError) and type(exc.errno) is int and 0 < exc.errno < 4096 else None
+        number = (exc.native_errno if isinstance(exc, Refusal) else
+                  exc.errno if isinstance(exc, OSError) and type(exc.errno) is int and 0 < exc.errno < 4096 else None)
         state = PROGRESS['mutation_state']
         print(json.dumps({'ok': False, 'cause': cause, 'phase': PROGRESS['phase'], 'native_errno': number,
                           'financial_authority': False, 'mutation_performed': False if state == 'none' else None,
