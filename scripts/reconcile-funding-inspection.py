@@ -29,6 +29,7 @@ CHECK_PATH = Path('/home/jw/Build/smirk-financial-prep-r3-20261112/reconciliatio
 PROFILE_NODE = (64513, 130810512)
 PROFILE_BIRTH_NS = 1793369899787524439
 OWNER_NODE = (64513, 149829466)
+OWNER_PID = 3020702
 OWNER_SHA = 'a1fcf4860e51fd5150918951d3ca5c3f3fc965ae5a53c5ebc91cb3298e652aa6'
 BASELINE_SHA = 'bc30c720ba5cfc2dc02d176f156a0a9d03156bc2eac5f3fcd8ff2cb8bdcf4da6'
 CHROME_IMAGES = frozenset({'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801'})
@@ -118,6 +119,16 @@ def profile_and_singletons():
         except FileNotFoundError:
             continue
         raise Refusal('profile_singleton_present')
+
+
+def marker_owner_absent():
+    try:
+        os.kill(OWNER_PID, 0)
+    except ProcessLookupError:
+        return
+    except OSError:
+        raise Refusal('marker_owner_presence_unknown') from None
+    raise Refusal('marker_owner_live_or_reused')
 
 
 def bounded_proc_read(path, maximum):
@@ -229,7 +240,7 @@ def inventory(root=EXTENSION):
 def validate_state(remaining=None):
     if remaining is None:
         remaining = set(FILES)
-    profile_and_singletons(); physical_parents(OWNER.parent)
+    profile_and_singletons(); marker_owner_absent(); physical_parents(OWNER.parent)
     owner, _ = checked_file(OWNER, 4096, OWNER_SHA, OWNER_NODE)
     rows, directories = inventory(); by_name = {r['path']: r for r in rows}
     placement_nodes = {}
@@ -246,7 +257,7 @@ def validate_state(remaining=None):
     need(sha(canonical({'schema': 1, 'files': preimage})) == BASELINE_SHA
          and directories == preimage_directories, 'original_preimage_changed')
     current_chromium_quiescence()
-    profile_and_singletons()
+    profile_and_singletons(); marker_owner_absent()
     need(identity(os.lstat(OWNER)) == identity(owner), 'owner_changed_during_observation')
     return {'profile_node': list(map(str, PROFILE_NODE)), 'owner_node': list(map(str, OWNER_NODE)),
             'owner_identity': list(map(str, identity(owner))), 'placement_identity': placement_nodes,

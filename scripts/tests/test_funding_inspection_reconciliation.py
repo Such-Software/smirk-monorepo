@@ -96,6 +96,14 @@ class ReconciliationOrderTests(unittest.TestCase):
         self.assertFalse(owner.same_source_without_selection(original, selected.replace(b'body', b'other')))
         self.assertFalse(owner.same_source_without_selection(original, selected + b'RECONCILIATION_ADMISSION = None\n'))
 
+    def test_marker_owner_must_be_absent_not_merely_unobservable(self):
+        with patch.object(owner.os, 'kill', side_effect=ProcessLookupError):
+            owner.marker_owner_absent()
+        with patch.object(owner.os, 'kill', side_effect=PermissionError):
+            with self.assertRaisesRegex(owner.Refusal, 'marker_owner_presence_unknown'): owner.marker_owner_absent()
+        with patch.object(owner.os, 'kill', return_value=None):
+            with self.assertRaisesRegex(owner.Refusal, 'marker_owner_live_or_reused'): owner.marker_owner_absent()
+
     @unittest.skipUnless(sys.platform == 'linux', 'Linux renameat2 is required by the owner')
     def test_actual_noreplace_preserves_both_existing_files(self):
         with tempfile.TemporaryDirectory() as d:
@@ -133,6 +141,7 @@ class ReconciliationOrderTests(unittest.TestCase):
                                 ('RECONCILIATION_ADMISSION', {'check_sha256': 'a' * 64})]:
                 stack.enter_context(patch.object(owner, name, value))
             stack.enter_context(patch.object(owner, 'profile_and_singletons'))
+            stack.enter_context(patch.object(owner, 'marker_owner_absent'))
             stack.enter_context(patch.object(owner, 'current_chromium_quiescence'))
             check = {'observed': owner.validate_state()}
             moves = owner.LocalMoves(check)
