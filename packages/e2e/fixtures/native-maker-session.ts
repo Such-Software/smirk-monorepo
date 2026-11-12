@@ -156,14 +156,14 @@ export async function run(input:{password:string;relay:string}):Promise<{schema:
    const before=(await published()).length;await approved(maker.publish('offer'),input.password);const offer=(await published())[before]!;check(offer,'offer_not_published');
    const firstDigest=bytesToHex(sha256(offer));await approved(maker.publish('offer'),input.password);check(bytesToHex(sha256((await published())[before+1]!))===firstDigest,'offer_retry_changed');
    if(trade===0)await foregroundPublicationChecks(maker,firstDigest);
-   maker.listen();await request('/fixture/await-listener');
-   if(trade===0){await foregroundListenerChecks(maker,firstDigest);maker.listen();await request('/fixture/await-listener');}
-   const connect=peerWire(await peerJob(trade,'connect',{offer:Array.from(offer),now:String(Math.floor(Date.now()/1000))}));await inject([connect]);
+   if(trade===0){maker.listen();await request('/fixture/await-listener');await foregroundListenerChecks(maker,firstDigest);}
+   const connect=peerWire(await peerJob(trade,'connect',{offer:Array.from(offer),now:String(Math.floor(Date.now()/1000))}));
+   maker.listen();await request('/fixture/await-listener');await inject([connect]);
    await wait(()=>maker!.view().connects.length===1,'connect_not_authenticated');await maker.stopListening();
    phase=`trade_${trade}_ack`;await approved(maker.answerConnect(maker.view().connects[0]!.digest32),input.password);const ackStart=(await published()).length;
    await approved(maker.publish('ack'),input.password);const ack=(await published())[ackStart]!;check(ack,'ack_not_published');
-   maker.listen();await request('/fixture/await-listener');const publicBid=await peerJob(trade,'bid',{ack:Array.from(ack),now:String(Math.floor(Date.now()/1000))});check(Array.isArray(publicBid)&&publicBid.length===5,'fixture_event_shape');const bid=(publicBid as unknown[]).map(peerWire);
-   await inject([bid[4]!,bid[2]!,bid[3]!,bid[1]!,bid[1]!,bid[0]!]);await wait(()=>maker!.view().bids.some(row=>row.state==='complete-unverified'),'bid_not_collected');await maker.stopListening();
+   const publicBid=await peerJob(trade,'bid',{ack:Array.from(ack),now:String(Math.floor(Date.now()/1000))});check(Array.isArray(publicBid)&&publicBid.length===5,'fixture_event_shape');const bid=(publicBid as unknown[]).map(peerWire);
+   maker.listen();await request('/fixture/await-listener');await inject([bid[4]!,bid[2]!,bid[3]!,bid[1]!,bid[1]!,bid[0]!]);await wait(()=>maker!.view().bids.some(row=>row.state==='complete-unverified'),'bid_not_collected');await maker.stopListening();
    const parent=maker.view().bids[0]!.parentId28;maker.verifyBid(parent);
    phase=`trade_${trade}_leader`;await approved(maker.prepareLeader(parent),input.password,'protocol-leader-confirm');const graph=await graphForCurrentReservation();
    if(trade===0)await approved(maker.enrollRecoveryCatalog(),input.password);else await maker.openExistingRecoveryCatalog();
