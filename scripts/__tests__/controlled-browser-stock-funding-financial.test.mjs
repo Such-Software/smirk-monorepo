@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateFinancialReview,selectedFinancialReview,reviewedFundingOperations,FINANCIAL_PURPOSE,
- ORIGINAL_CAMPAIGN,FUNDING_BACKEND,fundingDigest,FinancialOwnerRefusal } from '../controlled-browser-stock-funding-financial.mjs';
+ ORIGINAL_CAMPAIGN,FUNDING_BACKEND,fundingDigest,FinancialOwnerRefusal,financialFundingOwnerAdmissions,financialOwnerFailureCause } from '../controlled-browser-stock-funding-financial.mjs';
 const home='/Users/jw',now=100000,sha='a'.repeat(64);
 const copy=value=>JSON.parse(JSON.stringify(value));
 function fixture(){
@@ -23,7 +23,7 @@ function fixture(){
  return{review,publicReview,assessment,targets};
 }
 test('financial owner is source-closed before public files, credentials or network',()=>{
- assert.throws(()=>selectedFinancialReview(sha),error=>error instanceof FinancialOwnerRefusal&&error.cause==='funding_source_closed');
+ assert.throws(()=>selectedFinancialReview(sha,null),error=>error instanceof FinancialOwnerRefusal&&error.cause==='funding_source_closed');
  const row=Object.freeze({schema:1,reviewSha256:sha,codeSha256:sha,activationEvidenceSha256:sha});
  assert.equal(selectedFinancialReview(sha,Object.freeze([row])),row);
  assert.throws(()=>selectedFinancialReview('b'.repeat(64),Object.freeze([row])));
@@ -120,13 +120,16 @@ test('reported submission must agree with authoritative retained Outbox outcome 
  for(const processGroup of [undefined,null,1,-1,'4321'])assert.equal(knownRemoteRetirement({retirement:{...retirement,processGroup}}),false);
 });
 
-test('actual financial CLI refuses at NULL admission before reading an arbitrary review',async()=>{
+test('actual financial CLI refuses an unselected review before reading an arbitrary file',async()=>{
  const {spawnSync}=await import('node:child_process');
  const path=new URL('../controlled-browser-stock-funding-owner.mjs',import.meta.url);
- const result=spawnSync(process.execPath,[path.pathname,'--fund','--review','/unread/owner.json','--expect-review','a'.repeat(64)],
+ const selected=new Set(Array.isArray(financialFundingOwnerAdmissions)?financialFundingOwnerAdmissions.map(row=>row.reviewSha256):[]);
+ let n=0,candidate;do{candidate=fundingDigest('fictional-unselected-review-'+n++);}while(selected.has(candidate));
+ let expected;try{selectedFinancialReview(candidate);assert.fail('unselected review unexpectedly admitted');}catch(error){assert.ok(error instanceof FinancialOwnerRefusal);expected=financialOwnerFailureCause(error);}
+ const result=spawnSync(process.execPath,[path.pathname,'--fund','--review','/unread/owner.json','--expect-review',candidate],
   {encoding:'utf8',timeout:5000,env:{HOME:'/Users/jw',PATH:'/usr/bin:/bin'}});
  assert.equal(result.status,1);assert.equal(result.stdout,'');
- assert.deepEqual(JSON.parse(result.stderr),{ok:false,cause:'funding_source_closed',financialAuthority:false});
+ assert.deepEqual(JSON.parse(result.stderr),{ok:false,cause:expected,financialAuthority:false});
 });
 test('unrecognized private or provider text is withheld from public causes',async()=>{
  const {financialOwnerFailureCause}=await import('../controlled-browser-stock-funding-financial.mjs');
@@ -153,4 +156,17 @@ test('budget preflight detects retained IDs and cumulative capacity without rese
  const before=JSON.stringify(snapshot);assertBudgetCapacity(snapshot,publicReview.policy);assert.equal(JSON.stringify(snapshot),before);
  assert.throws(()=>assertBudgetCapacity({...snapshot,reservations:[{intent:{intentId:'campaign:ltc-1'}}]},publicReview.policy));
  assert.throws(()=>assertBudgetCapacity({...snapshot,cumulativeReserved:{LTC:ORIGINAL_CAMPAIGN.caps.LTC,WOW:'0'}},publicReview.policy));
+});
+test('real CLI admission stays ahead of file access for closed and finite source data',async t=>{
+ const {mkdtemp,mkdir,copyFile,symlink,writeFile,rm,realpath}=await import('node:fs/promises'),{tmpdir}=await import('node:os'),{join}=await import('node:path'),{fileURLToPath}=await import('node:url'),{spawnSync}=await import('node:child_process');
+ const root=await realpath(await mkdtemp(join(tmpdir(),'funding-selector-test-')));t.after(()=>rm(root,{recursive:true,force:true}));await mkdir(join(root,'scripts/lib'),{recursive:true});
+ for(const name of ['controlled-browser-stock-funding-owner.mjs','controlled-browser-stock-funding-financial.mjs'])await copyFile(fileURLToPath(new URL('../'+name,import.meta.url)),join(root,'scripts',name));
+ await copyFile(fileURLToPath(new URL('../lib/controlled-funding-assessment-selection.mjs',import.meta.url)),join(root,'scripts/lib/controlled-funding-assessment-selection.mjs'));
+ await symlink(fileURLToPath(new URL('../../packages',import.meta.url)),join(root,'packages'));
+ const expectedId='b'.repeat(64),unknown='c'.repeat(64),file=join(root,'scripts/lib/controlled-funding-financial-selection.mjs');
+ for(const [data,cause] of [['Object.freeze([])','funding_source_closed'],[`Object.freeze([Object.freeze({schema:1,reviewSha256:"${expectedId}",codeSha256:"${sha}",activationEvidenceSha256:"${sha}"})])`,'funding_review_not_selected']]){
+  await writeFile(file,'export const financialFundingOwnerAdmissions='+data+';\n');
+  const run=spawnSync(process.execPath,[join(root,'scripts/controlled-browser-stock-funding-owner.mjs'),'--fund','--review','/unread/owner.json','--expect-review',unknown],{encoding:'utf8',timeout:5000,env:{HOME:'/Users/jw',PATH:'/usr/bin:/bin'}});
+  assert.equal(run.status,1);assert.equal(run.stdout,'');assert.deepEqual(JSON.parse(run.stderr),{ok:false,cause,financialAuthority:false});
+ }
 });
