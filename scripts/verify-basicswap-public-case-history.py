@@ -33,7 +33,7 @@ def modern_reference():
     module=importlib.util.module_from_spec(importlib.util.spec_from_file_location('history_modern_reference',path))
     exec(compile(raw,str(path),'exec'),module.__dict__);module.reference();return module
 PUBLIC_CAUSES = set()
-RETIREMENT_SHA = 'c2c38e9cd0ad6337aa6adc8ce71b4818b043cbaff88428302b26e884fb52164e'
+RETIREMENT_SHA = '71b09298a631d930debdeb535c14299d856d4bdb0a12974c455c1f1a2d4f078e'
 # Offer direction and participant differ from script-chain payment order.
 LEGACY_CELLS = frozenset((('LtcForWow', 'Maker', 'Leader', 'Follower'),
                    ('WowForLtc', 'Taker', 'Leader', 'Follower'),

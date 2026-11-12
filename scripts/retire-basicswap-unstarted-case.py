@@ -1003,12 +1003,15 @@ def public_unsigned_inputs(refs, current, home):
     need(isinstance(refs, list) and 1 <= len(refs) <= 8, 'bounded_unsigned_cases_required')
     result = []
     for ref in refs:
-        m.exact(ref, ('controller', 'envelope', 'journal_node', 'files'))
+        m.exact(ref, ('controller', 'envelope', 'journal_node', 'files') + (('reference_observation',) if current['schema']==5 else ()))
         for key in ('controller', 'envelope'): reference(ref[key])
         validate_node(ref['journal_node']); m.exact(ref['files'], PUBLIC_JOURNAL_FILES + (('publish.custody.json',) if 'publish.custody.json' in ref['files'] else ()))
         original_raw = referenced(ref['controller']); original = m.decode(original_raw)
         need(canonical(original) == original_raw and original.get('schema') == current['schema'] and original['schema'] in (4,5), 'canonical_original_public_case_required')
         case = original['case']
+        if original['schema']==5:
+            reference(ref['reference_observation'])
+            need(ref['reference_observation']==original['referenceEvidence'], 'unsigned_original_observation_changed')
         m.validate_public_case(original, 'Maker', home=home, retained=True) if original['schema']==5 else m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
         need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,) if original['schema']==5 else (PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
         need(case['case_id'] != current['case']['case_id'], 'distinct_successor_case_required')
