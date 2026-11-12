@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 
-export const STOCK_REFERENCE_SHA256='667d068dee6a69ac29bcb38859779bb0f7a63bfdbd06d70df491edee0de96100';
+export const STOCK_REFERENCE_SHA256='ab748940af948d4e847240120b141ecca34585624b9ae66b5d77d5fe80854359';
 const raw=readFileSync(new URL('../../../scripts/basicswap-stock-reference.json',import.meta.url));
 if(createHash('sha256').update(raw).digest('hex')!==STOCK_REFERENCE_SHA256)throw Error('Stock reference source changed');
 const source=JSON.parse(raw);
