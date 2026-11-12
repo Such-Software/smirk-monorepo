@@ -164,6 +164,9 @@ class ReconciliationOrderTests(unittest.TestCase):
             stack.enter_context(patch.object(owner, 'profile_and_singletons'))
             stack.enter_context(patch.object(owner, 'marker_owner_absent'))
             stack.enter_context(patch.object(owner, 'current_chromium_quiescence'))
+            # The disposable fixture lives under the system temporary directory;
+            # production ancestor custody remains exercised by the actual check.
+            stack.enter_context(patch.object(owner, 'physical_parents'))
             stack.enter_context(patch.object(owner, 'source_identity', return_value=(base, 'a' * 40)))
             check = {'observed': owner.validate_state(), 'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
             moves = owner.LocalMoves(check, base, 'a' * 40)
