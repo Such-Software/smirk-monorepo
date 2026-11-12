@@ -60,7 +60,7 @@ jobs:
         run: |
           bash scripts/ci/with-apt-lock.sh bash -euc '
             sudo apt-get update
-            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang llvm
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang-19=1:19.1.7-3+b1 llvm-19=1:19.1.7-3+b1
           '
       - name: Install isolated rustup
         run: bash scripts/ci/install-rustup-job-scoped.sh
@@ -70,10 +70,12 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Build and qualify the fixed settlement product
         env:
-          CC_wasm32_unknown_unknown: clang
+          CC_wasm32_unknown_unknown: /usr/bin/clang-19
         run: |
           set -euo pipefail
-          export AR_wasm32_unknown_unknown="$(command -v llvm-ar)"
+          test "$(dpkg-query -W -f='${Version}' clang-19)" = '1:19.1.7-3+b1' || { echo 'Release clang package differs.' >&2; exit 1; }
+          test "$(dpkg-query -W -f='${Version}' llvm-19)" = '1:19.1.7-3+b1' || { echo 'Release LLVM package differs.' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown=/usr/bin/llvm-ar-19
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
           cargo install -f wasm-bindgen-cli --version "$WB_VERSION"
           cargo fetch --locked
