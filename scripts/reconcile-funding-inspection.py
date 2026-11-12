@@ -204,6 +204,7 @@ class PrivilegedObservation:
              and value.get('mutation_performed') is False, 'process_observation_response_invalid')
         if value.get('complete') is not True:
             causes = {'fixed_privileged_context_required', 'process_count_bound', 'process_observation_timeout',
+                      'channel_deadline_expired', 'channel_request_invalid', 'fixed_channel_required',
                       'process_uid_unknown', 'process_stat_unknown', 'process_metadata_bound', 'process_image_unknown',
                       'process_image_total_bound', 'process_image_changed', 'process_identity_changed',
                       'declared_chromium_process_present', 'unreviewed_chromium_image_present', 'process_metadata_unknown'}

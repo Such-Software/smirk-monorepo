@@ -157,6 +157,21 @@ class ReconciliationOrderTests(unittest.TestCase):
         finally:
             channel.child.stdout.close()
 
+    def test_privileged_channel_preserves_owned_deadline_refusal(self):
+        record = {'schema': 1, 'complete': False, 'cause': 'channel_deadline_expired', 'native_errno': None,
+                  'financial_authority': False, 'mutation_performed': False}
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, (json.dumps(record) + '\n').encode()); os.close(write_fd)
+        channel = owner.PrivilegedObservation.__new__(owner.PrivilegedObservation)
+        channel.child = SimpleNamespace(stdin=io.BytesIO(), stdout=os.fdopen(read_fd, 'rb', buffering=0))
+        channel.requests = 0
+        channel.deadline = time.monotonic() + 2
+        try:
+            with self.assertRaisesRegex(owner.Refusal, 'channel_deadline_expired'):
+                channel.read()
+        finally:
+            channel.child.stdout.close()
+
     def test_privileged_channel_joins_child_even_after_refusal(self):
         channel = owner.PrivilegedObservation.__new__(owner.PrivilegedObservation)
         channel.child = MagicMock()
