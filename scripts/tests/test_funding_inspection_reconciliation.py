@@ -75,8 +75,18 @@ class ReconciliationOrderTests(unittest.TestCase):
 
     def test_apply_is_closed_before_source_or_filesystem_reads(self):
         with patch.object(sys, 'argv', ['owner', '--apply', '--expect-check', 'a' * 64]), \
+             patch.object(owner, 'RECONCILIATION_ADMISSION', None), \
              patch.object(owner, 'source_identity', side_effect=AssertionError('should not read')):
             with self.assertRaisesRegex(owner.Refusal, 'source_selection_closed'): owner.main()
+
+    def test_wrong_case_refuses_before_source_or_sudo(self):
+        with patch.object(sys, 'argv', ['owner', '--apply', '--expect-check', 'a' * 64]), \
+             patch.object(sys, 'flags', SimpleNamespace(isolated=True)), patch.object(sys, 'dont_write_bytecode', True), \
+             patch.dict(os.environ, {'BW_SESSION': '', 'SUCH_FLEET_OPERATOR_CONTEXT': ''}), \
+             patch.object(owner, 'RECONCILIATION_ADMISSION', {'case_sha256': 'b' * 64, 'review_sha256': 'c' * 64}), \
+             patch.object(owner, 'source_identity', side_effect=AssertionError('should not read')), \
+             patch.object(owner, 'PrivilegedObservation', side_effect=AssertionError('should not prompt')):
+            with self.assertRaisesRegex(owner.Refusal, 'source_selection_invalid'): owner.main()
 
     def test_cli_reports_partial_failure_and_native_errno_truthfully(self):
         moves = FakeMoves('move:controlled-stock-funding.js', OSError(errno.EXDEV, 'refused'))
