@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '0cb892d01046787570b2fcb12084fc9a602e91cf2bc9b7655dd4f5a2835be588'
+MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -55,7 +55,7 @@ _HISTORY = None
 _MV3_MODULE = None
 _PUBLIC_RETIREMENT = None
 _PUBLIC_HISTORY = None
-PUBLIC_HISTORY_SHA = '78bc85fdc3f461636a1e4725eb91a20b0c33881c74a8cdffee2cd0e48162861f'
+PUBLIC_HISTORY_SHA = '4aaefeb752dea0934634410755674d1ba288046764c52c96d1231f567380c091'
 _PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.

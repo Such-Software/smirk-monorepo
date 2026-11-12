@@ -78,8 +78,8 @@ def reference():
 
 def process(value):
     exact(value, PROCESS_FIELDS)
-    for field in ('pid', 'ppid'):
-        need(type(value[field]) is int and 1 < value[field] < 2**31, 'stock_reference_process_identity')
+    need(type(value['pid']) is int and 1 < value['pid'] < 2**31, 'stock_reference_process_identity')
+    need(type(value['ppid']) is int and 1 <= value['ppid'] < 2**31, 'stock_reference_process_identity')
     for field in ('uid', 'ruid'):
         need(type(value[field]) is int and 0 <= value[field] < 2**32, 'stock_reference_process_identity')
     need(value['uid'] == value['ruid'], 'stock_reference_process_owner')

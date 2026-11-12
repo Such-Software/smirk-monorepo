@@ -39,6 +39,19 @@ class ReferenceEvidenceTest(unittest.TestCase):
         self.assertEqual(r.validate_projection(evidence, review, now=150, home='/owned/home'), evidence)
         self.assertGreater(int(evidence['profileNode']['inode']), 2**53)
 
+    def test_detached_supervisor_keeps_exact_engine_parent_link(self):
+        review, evidence = fixture('/owned/home')
+        evidence['supervisor']['ppid'] = 1
+        self.assertEqual(r.validate_projection(evidence, review, now=150, home='/owned/home'), evidence)
+        for role, field, value in [('supervisor', 'pid', 1), ('engine', 'pid', 1),
+                                   ('supervisor', 'ppid', 0), ('supervisor', 'ppid', True),
+                                   ('supervisor', 'ppid', 2**31), ('engine', 'ppid', 1)]:
+            review, invalid = fixture('/owned/home')
+            invalid['supervisor']['ppid'] = 1
+            invalid[role][field] = value
+            with self.subTest(role=role, field=field, value=value), self.assertRaises(r.Refusal):
+                r.validate_projection(invalid, review, now=150, home='/owned/home')
+
     def test_legacy_source_peer_protocol_schema_cannot_acquire_modern_authority(self):
         for field, value in [('sourceCommit', '277b46b0278f1cc76199f7e847988647a1b36e38'),
                              ('peer', 'peer-b'), ('protocol', 7), ('version', '0.19.0'),

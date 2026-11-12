@@ -257,7 +257,7 @@ def decode(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(Refusal('nonfinite_json_refused')))
 
 
-MODERN_REFERENCE_SHA = '91ba80544e6b0ad3aa928215c02d25537d41f2a007f71e468731798449327e36'
+MODERN_REFERENCE_SHA = 'c4c5cfe26bcc2e8aec15130079aa5732e8f324ccb1794681a53dc0bc7413d26a'
 _MODERN_REFERENCE = None
 _MODERN_REFERENCE_CAUSES = frozenset()
 
