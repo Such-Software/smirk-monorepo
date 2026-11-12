@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import {spawnSync} from 'node:child_process';
 import {ORDINARY_CURRENT_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
 import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient,assertColdReversePrepared} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
@@ -78,4 +79,9 @@ test('cold recovery binds its own V5 identity and preserves the separate reserva
  assert.doesNotThrow(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before}));
  for(const changed of [{operation32:leader.operation32},{locatorId:'other'},{preparedDigest32:'other'},{checkpointDigest32:'other'},{fundingReady:true}])assert.throws(()=>assertColdReversePrepared({...cold,...changed},leader,prepared,before,{...before}));
  assert.throws(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before,ltcEnvelopeDigest32:'other'}));
+});
+
+test('reverse harness retains its fixed relocation owner across the scoped TypeScript import',()=>{
+ const script=`import './packages/e2e/scripts/basicswap-native-reverse-wallet.mjs';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';const parent=pathToFileURL(process.cwd()+'/packages/e2e/scripts/basicswap-native-reverse-wallet.mjs').href;const {tsImport}=createRequire(parent)('tsx/esm/api');await tsImport(pathToFileURL(process.cwd()+'/packages/extension/native-swap-product-plugin.ts').href,parent);const transport=await import('./packages/e2e/scripts/ordinary-forward-artifact-transport.mjs');if(typeof transport.verifyRunnerQualificationRelocation!=='function')throw Error('relocation owner unavailable');`;
+ const result=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script],{cwd:root,encoding:'utf8',timeout:15000});assert.equal(result.status,0);
 });
