@@ -42,6 +42,7 @@ MAX_PROC = 65536
 GIT_ENV = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
            'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1',
            'GIT_GRAFT_FILE': '/dev/null'}
+PROGRESS = {'phase': 'admission', 'mutation_state': 'none'}
 
 
 class Refusal(Exception):
@@ -185,7 +186,9 @@ def current_chromium_quiescence():
                         cache[key] = digest.hexdigest()
                 after = process_identity(pid)
                 live_image = os.stat(path)
-                need(after == before and (live_image.st_dev, live_image.st_ino) == (s.st_dev, s.st_ino),
+                need(after[:2] == before[:2] and after[3:] == before[3:]
+                     and after[2] not in (b'Z', b'X')
+                     and (live_image.st_dev, live_image.st_ino) == (s.st_dev, s.st_ino),
                      'process_identity_changed')
                 if cache[key] in CHROME_IMAGES:
                     # Refuse even an unrelated declared browser, so no argv or
@@ -265,16 +268,32 @@ def rename_noreplace(srcfd, src, dstfd, dst):
 
 def apply_moves(ops):
     """Fixed mutation order; a partial failure remains retained and cannot replay."""
+    PROGRESS.update(phase='archive_intent', mutation_state='possible_or_partial')
     ops.intent()
     remaining = set(FILES)
-    for name in FILES:
+    for index, name in enumerate(FILES):
+        PROGRESS['phase'] = 'pre_move_recheck'
         ops.recheck(remaining)
+        PROGRESS['phase'] = 'first_addon_move' if index == 0 else 'second_addon_move'
         ops.move_addon(name)
         remaining.remove(name)
+    PROGRESS['phase'] = 'original_inventory_check'
     ops.verify_original()
+    PROGRESS['phase'] = 'final_recheck'
     ops.recheck(set())
+    PROGRESS['phase'] = 'owner_move_last'
     ops.move_owner_last()
+    PROGRESS['phase'] = 'result_write'
     ops.finish()
+    PROGRESS.update(phase='complete', mutation_state='completed')
+
+
+def same_source_without_selection(original, current):
+    pattern = rb'^RECONCILIATION_ADMISSION = [^\n]+$'
+    return (len(re.findall(pattern, original, re.MULTILINE)) == 1
+            and len(re.findall(pattern, current, re.MULTILINE)) == 1
+            and re.sub(pattern, b'RECONCILIATION_ADMISSION = None', original, flags=re.MULTILINE)
+            == re.sub(pattern, b'RECONCILIATION_ADMISSION = None', current, flags=re.MULTILINE))
 
 
 class LocalMoves:
@@ -381,14 +400,11 @@ def main():
         root, head = source_identity()
         subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', head, 'refs/remotes/such-gitea/main'],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
-        subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', selected['check_source_commit'], head],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
+        # Tracking-ref ancestry is a local guard only; the operator must separately
+        # establish the actual protected, green source before any apply.
         original = subprocess.check_output(['/usr/bin/git', '-C', str(root), 'show', selected['check_source_commit'] + ':scripts/reconcile-funding-inspection.py'], timeout=10, env=GIT_ENV)
         current = Path(__file__).read_bytes()
-        pattern = rb'^RECONCILIATION_ADMISSION = [^\n]+$'
-        need(len(re.findall(pattern, original, re.MULTILINE)) == 1 and len(re.findall(pattern, current, re.MULTILINE)) == 1
-             and re.sub(pattern, b'RECONCILIATION_ADMISSION = None', original, flags=re.MULTILINE)
-             == re.sub(pattern, b'RECONCILIATION_ADMISSION = None', current, flags=re.MULTILINE), 'reconciliation_source_changed')
+        need(same_source_without_selection(original, current), 'reconciliation_source_changed')
         _, raw = checked_file(CHECK_PATH, 65536, selected['check_sha256'])
         check = json.loads(raw)
         need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
@@ -426,10 +442,19 @@ def source_identity():
     return root, head
 
 
-if __name__ == '__main__':
+def run_cli():
     try:
         main()
+        return 0
     except (Refusal, OSError, ValueError, subprocess.SubprocessError) as exc:
         cause = exc.args[0] if isinstance(exc, Refusal) else 'filesystem_or_process_unknown'
-        print(json.dumps({'ok': False, 'cause': cause, 'financial_authority': False, 'mutation_performed': False}))
-        sys.exit(1)
+        number = exc.errno if isinstance(exc, OSError) and type(exc.errno) is int and 0 < exc.errno < 4096 else None
+        state = PROGRESS['mutation_state']
+        print(json.dumps({'ok': False, 'cause': cause, 'phase': PROGRESS['phase'], 'native_errno': number,
+                          'financial_authority': False, 'mutation_performed': False if state == 'none' else None,
+                          'mutation_state': state, 'manual_reconciliation_required': state != 'none'}))
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(run_cli())

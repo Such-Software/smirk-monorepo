@@ -1,5 +1,8 @@
 import errno
 from contextlib import ExitStack
+from contextlib import redirect_stdout
+import io
+import json
 import importlib.util
 import os
 from pathlib import Path
@@ -34,6 +37,9 @@ class FakeMoves:
 
 
 class ReconciliationOrderTests(unittest.TestCase):
+    def setUp(self):
+        owner.PROGRESS.update(phase='admission', mutation_state='none')
+
     def test_success_keeps_owner_until_both_addons_and_original_verification(self):
         moves = FakeMoves()
         owner.apply_moves(moves)
@@ -69,6 +75,26 @@ class ReconciliationOrderTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['owner', '--apply', '--expect-check', 'a' * 64]), \
              patch.object(owner, 'source_identity', side_effect=AssertionError('should not read')):
             with self.assertRaisesRegex(owner.Refusal, 'source_selection_closed'): owner.main()
+
+    def test_cli_reports_partial_failure_and_native_errno_truthfully(self):
+        moves = FakeMoves('move:controlled-stock-funding.js', OSError(errno.EXDEV, 'refused'))
+        output = io.StringIO()
+        with patch.object(owner, 'main', side_effect=lambda: owner.apply_moves(moves)), redirect_stdout(output):
+            self.assertEqual(owner.run_cli(), 1)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['phase'], 'second_addon_move')
+        self.assertEqual(result['native_errno'], errno.EXDEV)
+        self.assertEqual(result['mutation_state'], 'possible_or_partial')
+        self.assertIsNone(result['mutation_performed'])
+        self.assertTrue(result['manual_reconciliation_required'])
+        self.assertNotIn('move_owner', moves.events)
+
+    def test_source_comparison_only_permits_one_selector_initializer_change(self):
+        original = b'header\nRECONCILIATION_ADMISSION = None\nbody\n'
+        selected = b"header\nRECONCILIATION_ADMISSION = {'check_sha256': 'x'}\nbody\n"
+        self.assertTrue(owner.same_source_without_selection(original, selected))
+        self.assertFalse(owner.same_source_without_selection(original, selected.replace(b'body', b'other')))
+        self.assertFalse(owner.same_source_without_selection(original, selected + b'RECONCILIATION_ADMISSION = None\n'))
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux renameat2 is required by the owner')
     def test_actual_noreplace_preserves_both_existing_files(self):
