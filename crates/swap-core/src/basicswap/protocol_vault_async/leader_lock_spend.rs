@@ -10,7 +10,17 @@ use bitcoin::consensus::serialize;
 pub(in crate::basicswap) const ACTIVE_MESSAGE_TTL_SECONDS: u32 =
     if cfg!(feature = "basicswap-funded-leader") { super::ACTIVE_BID_MESSAGE_TTL_SECONDS } else { 3600 };
 pub(super) const COMPACT_PROFILE: &[u8] = b"StockKalOwnershipCompactV1\0";
+pub(super) const KEY_PROOF_PROFILE: &[u8] = b"StockKalOwnershipKeyProofV2\0";
 pub(super) const COMPACT_MESSAGE: &[u8] = plain_refund::COMPACT_MESSAGE;
+pub(super) fn proof_binding(version: u64, key: &[u8], bid: &[u8; 28]) -> Result<([u8; 32], [u8; 32])> {
+    match version {
+        7 => Ok((hash(COMPACT_PROFILE), hash(COMPACT_MESSAGE))),
+        8 => Ok((hash(KEY_PROOF_PROFILE), super::super::key_proof::digest(
+            key.try_into().map_err(|_| Failure::Identity)?, bid,
+        ))),
+        _ => Err(Failure::Identity),
+    }
+}
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Binding {
@@ -128,6 +138,9 @@ impl Binding {
         };
         let statement = super::super::otves_statement::bind_retained_leader_lock_spend(&bound)
             .map_err(Failure::Protocol)?;
+        let (compact_profile, compact_message) = proof_binding(
+            previous.own.context.maker.terms().protocol_version, &previous.own.public, &previous.binding.bid,
+        )?;
         Ok(Self {
             source_v5: source,
             session: session.digest(),
@@ -147,8 +160,8 @@ impl Binding {
             sent: now,
             expires,
             deadline,
-            compact_profile: hash(COMPACT_PROFILE),
-            compact_message: hash(COMPACT_MESSAGE),
+            compact_profile,
+            compact_message,
         })
     }
     pub(super) fn validate(
@@ -195,7 +208,7 @@ impl Prepared {
     ) -> Result<()> {
         let b = &s.binding;
         let own = &s.previous.own;
-        plain_refund::verify_compact(&own.public, &self.compact)?;
+        plain_refund::verify_leader_proof(own.context.maker.terms().protocol_version, &own.public, &b.bid, &self.compact)?;
         let msg: [u8; 32] = b.b2[384..416].try_into().map_err(|_| Failure::Identity)?;
         super::super::verification::verify_ecdsa_otves(
             &self.adaptor,

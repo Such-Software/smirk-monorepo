@@ -12,7 +12,11 @@ fn reverse_terms()->b::Offer {
 }
 fn reverse_approval()->ReverseMakerApproval {reverse_approval_until(5000)}
 fn reverse_approval_until(cutoff:u64)->ReverseMakerApproval {
+    reverse_approval_until_version(cutoff,7)
+}
+fn reverse_approval_until_version(cutoff:u64,version:u64)->ReverseMakerApproval {
     let mut terms=reverse_terms();
+    terms.protocol_version=version;
     if cfg!(feature="basicswap-funded-leader") && cutoff>=172900 {terms.lock_value=172800;}
     ReverseMakerApproval::new([1;32],[2;32],&terms,(260000000,1000),[5;20],cutoff).unwrap()
 }
@@ -28,8 +32,11 @@ struct Peers {
 fn peers()->Peers {peers_active(false)}
 fn peers_active(active:bool)->Peers {peers_until(active,5000)}
 fn peers_until(active:bool,cutoff:u64)->Peers {
+    peers_until_version(active,cutoff,7)
+}
+fn peers_until_version(active:bool,cutoff:u64,version:u64)->Peers {
     let (maker_store,maker_live,_,mut rng)=setup();
-    let approval=reverse_approval_until(cutoff);
+    let approval=reverse_approval_until_version(cutoff,version);
     let scope=approval.namespace([20;32]).unwrap();
     context_for(&maker_store,&maker_live,scope,approval.commitment());
     let mut maker=run(Outbox::create_reverse_owned(maker_store.clone(),approval.protector(&[4;32],[20;32]).unwrap(),
@@ -183,7 +190,10 @@ pub(in crate::basicswap) fn actual_reverse_for_graph(active:bool)->GraphPeers {
     actual_reverse_for_graph_until(active,5000)
 }
 pub(in crate::basicswap) fn actual_reverse_for_graph_until(active:bool,cutoff:u64)->GraphPeers {
-    let mut p=peers_until(active,cutoff);let wire=run(p.requester.commit_intent(&mut p.rng)).unwrap();
+    actual_reverse_for_graph_version(active,cutoff,7)
+}
+pub(in crate::basicswap) fn actual_reverse_for_graph_version(active:bool,cutoff:u64,version:u64)->GraphPeers {
+    let mut p=peers_until_version(active,cutoff,version);let wire=run(p.requester.commit_intent(&mut p.rng)).unwrap();
     let (mut bound,admitted)=p.maker.admit(&wire).unwrap();let mut requester=Some(p.requester);
     let admission=b::protocol_vault_async::admission::AdmittedPreBid::from_reverse(admitted);
     #[cfg(feature="basicswap-owned-follower-recovery")]
@@ -191,7 +201,7 @@ pub(in crate::basicswap) fn actual_reverse_for_graph_until(active:bool,cutoff:u6
         let before=p.maker_store.0.borrow().bytes.clone();let draws=p.rng.draws.get();
         let record=run(bound.capture_recovery(&admission)).unwrap();
         assert_eq!(p.maker_store.0.borrow().bytes,before);assert_eq!(p.rng.draws.get(),draws);
-        let approval=reverse_approval_until(cutoff);
+        let approval=reverse_approval_until_version(cutoff,version);
         record.authenticate_archived(&approval.protector(&[4;32],[20;32]).unwrap(),&admission).unwrap();
         assert!(record.authenticate_archived(&approval.protector(&[6;32],[20;32]).unwrap(),&admission).is_err());
         record

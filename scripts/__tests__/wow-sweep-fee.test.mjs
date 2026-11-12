@@ -26,3 +26,20 @@ test('actual helper refuses fees outside the original ceiling and erases bytes',
 test('actual helper erases bytes on native validation error and owner revocation',()=>{for(const options of [{validationError:true},{drift:true}]){const f=fixture(options);try{assert.throws(f.run);}finally{f.retire();}}});
 
 test('actual helper refuses malformed or oversized native recipes and still erases private copies',()=>{for(const options of [{malformed:true},{oversized:true}]){const f=fixture(options);try{assert.throws(f.run,/native_preparation_result/);}finally{f.retire();}}});
+
+test('ordinary sweep query reaches exact quoting below the rough estimate without raising its ceiling',async()=>{
+ const declaration=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='queryOrdinaryPlan');assert.ok(declaration);
+ const code=ts.transpileModule(declaration.getText(tree)+'\nreturn queryOrdinaryPlan;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const total of [0n,1n,1704n,3000n,4500n,6000n]){
+  let quoted=false;const output={amount:String(total),public_key:'public-output',tx_pub_key:'public-tx',index:0,global_index:1,subaddr_index:{major:0,minor:0},spend_key_images:[]};
+  const bindings={WOW_LEDGER_MAX_INPUTS:32,bytesToHex:()=> 'public-marker',ordinaryQuery:async()=>({outputs:[output],per_byte_fee:1,fee_mask:1}),
+   followerWowSourceOutputs:v=>v.outputs,monero:{deriveOutputKeyImage:()=>JSON.stringify({success:true,data:'public-image'})},ordinaryFee:()=>4500n,
+   selectFollowerWowInputs:(_source,_images,_excluded,payment)=>{assert.ok(BigInt(payment.amount)>0n);assert.ok(BigInt(payment.maxFee)<=4500n);assert.equal(BigInt(payment.amount)+BigInt(payment.maxFee),total);return {inputs:[{globalIndex:'1'}]};},
+   fetchDecoyRings:async()=>({ok:true,rings:[]}),normalizeFollowerWowDecoys:v=>v.outputs,
+   buildFollowerWowPlan:(_selection,_rings,_wallet,payment)=>({plan:payment}),exactOrdinarySweepPlan:(_session,plan)=>{quoted=true;return plan;},fail:reason=>{throw Error(reason);}};
+  const query=Function(...Object.keys(bindings),code)(...Object.values(bindings));
+  const session={current(){},excluded:new Set(),wallet:{addresses:{wow:'public-address'},keys:{wow:{privateViewKey:new Uint8Array(32),privateSpendKey:new Uint8Array(32)}}}};
+  if(total<=1n){await assert.rejects(query(session,'public-recipient',0n,true,new Set()),/ordinary_inputs_unavailable/);assert.equal(quoted,false);}
+  else{await query(session,'public-recipient',0n,true,new Set());assert.equal(quoted,true);}
+ }
+});

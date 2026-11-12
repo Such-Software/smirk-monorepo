@@ -263,7 +263,7 @@ pub(super) async fn materialize<S: AsyncFencedStore, C: LiveContext, R: CryptoRn
         Some(bid_id)=>NegotiationPayload::ReverseIntentAccept(super::super::negotiation::ReverseIntentAccept {
             bid_id,pkaf,kbvf,kbsf_dleag,dest_af,
         }),
-        _=>NegotiationPayload::Bid(Bid {protocol_version:7,offer_id,
+        _=>NegotiationPayload::Bid(Bid {protocol_version:v.admission.terms.protocol_version,offer_id,
             time_valid:(v.admission.negotiation_deadline()-now).min(3600),
             amount:v.admission.terms.amount_from,amount_to:v.admission.terms.amount_to,
             pkaf,kbvf,kbsf_dleag,dest_af,message_nets:v.admission.terms.message_nets.clone()}),

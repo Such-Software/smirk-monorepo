@@ -280,8 +280,32 @@ pub(super) fn verify_compact(public: &[u8], bytes: &[u8]) -> Result<()> {
         .verify_prehash(&hash(COMPACT_MESSAGE), &sig)
         .map_err(|_| Failure::Identity)
 }
-#[cfg(feature = "basicswap-native-lock-spend")]
+#[cfg(any(feature = "basicswap-native-lock-spend", feature = "basicswap-owned-follower"))]
+pub(super) fn verify_leader_proof(version: u64, public: &[u8], bid: &[u8; 28], bytes: &[u8]) -> Result<()> {
+    match version {
+        7 => verify_compact(public, bytes),
+        8 => super::super::key_proof::verify(
+            public.try_into().map_err(|_| Failure::Identity)?, bid, bytes,
+        ).map_err(Failure::Protocol),
+        _ => Err(Failure::Identity),
+    }
+}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
 pub(super) fn validate_lock_spend_nonces(
+    key: &[u8],
+    first_m: &[u8; 32],
+    first: &[u8],
+    second_m: &[u8; 32],
+    second: &[u8],
+    compact: &[u8],
+) -> Result<[Zeroizing<Scalar>; 3]> {
+    validate_lock_spend_nonces_for(7, &[0; 28], key, first_m, first, second_m, second, compact)
+}
+#[cfg(feature = "basicswap-native-lock-spend")]
+#[allow(clippy::too_many_arguments)] // All three existing signatures and the retained bid are checked together.
+pub(super) fn validate_lock_spend_nonces_for(
+    version: u64,
+    bid: &[u8; 28],
     key: &[u8],
     first_m: &[u8; 32],
     first: &[u8],
@@ -291,18 +315,21 @@ pub(super) fn validate_lock_spend_nonces(
 ) -> Result<[Zeroizing<Scalar>; 3]> {
     let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
     let public = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?;
-    verify_compact(
-        public.verifying_key().to_sec1_point(true).as_bytes(),
-        compact,
-    )?;
-    let sig = Signature::from_slice(compact).map_err(|_| Failure::Identity)?;
+    let public_bytes: [u8; 33] = public.verifying_key().to_sec1_point(true).as_bytes().try_into().map_err(|_| Failure::Identity)?;
+    verify_leader_proof(version, &public_bytes, bid, compact)?;
+    let (signature_bytes, message) = match version {
+        7 => (compact, hash(leader_lock_spend::COMPACT_MESSAGE)),
+        8 => (&compact[33..], super::super::key_proof::digest(&public_bytes, bid)),
+        _ => return Err(Failure::Identity),
+    };
+    let sig = Signature::from_slice(signature_bytes).map_err(|_| Failure::Identity)?;
     let mut der = Zeroizing::new(sig.to_der().as_bytes().to_vec());
     der.push(1);
     #[allow(unused_mut)]
     let mut values = [
         effective_recovery_nonce(key, first_m, first)?,
         effective_recovery_nonce(key, second_m, second)?,
-        effective_recovery_nonce(key, &hash(leader_lock_spend::COMPACT_MESSAGE), &der)?,
+        effective_recovery_nonce(key, &message, &der)?,
     ];
     #[cfg(test)]
     {
@@ -329,10 +356,21 @@ fn sign_lock_spend_compact_inner(
 ) -> Result<CompactBundle> {
     let (key, s) = started.plain_parts();
     let key: &[u8; 32] = key.try_into().map_err(|_| Failure::Identity)?;
-    let bytes = compute(key, &hash(leader_lock_spend::COMPACT_MESSAGE))?;
+    let version = s.previous.own.context.maker.terms().protocol_version;
+    let public: [u8; 33] = SigningKey::from_slice(key).map_err(|_| Failure::Identity)?
+        .verifying_key().to_sec1_point(true).as_bytes().try_into().map_err(|_| Failure::Identity)?;
+    let message = match version {
+        7 => hash(leader_lock_spend::COMPACT_MESSAGE),
+        8 => super::super::key_proof::digest(&public, &s.binding.bid),
+        _ => return Err(Failure::Identity),
+    };
+    let bytes = compute(key, &message)?;
     let sig = Signature::from_der(&bytes[..bytes.len() - 1]).map_err(|_| Failure::Identity)?;
-    let compact = Zeroizing::new(sig.to_bytes().to_vec());
-    let values = validate_lock_spend_nonces(
+    let mut compact = Zeroizing::new(Vec::with_capacity(if version == 8 { 97 } else { 64 }));
+    if version == 8 { compact.extend_from_slice(&public); }
+    compact.extend_from_slice(&sig.to_bytes());
+    let values = validate_lock_spend_nonces_for(
+        version, &s.binding.bid,
         key,
         &s.previous.own.graph.sighash,
         &s.previous.own.signature,
@@ -374,10 +412,38 @@ fn native_lock_spend_all_plain_effective_nonce_pairs() {
     let compact = Signature::from_der(&third[..third.len() - 1])
         .unwrap()
         .to_bytes();
+    let public: [u8; 33] = SigningKey::from_slice(&key).unwrap().verifying_key()
+        .to_sec1_point(true).as_bytes().try_into().unwrap();
+    assert!(verify_leader_proof(7, &public, &[1; 28], &compact).is_ok());
+    assert!(verify_leader_proof(8, &public, &[1; 28], &compact).is_err());
     assert!(validate_lock_spend_nonces(&key, &m1, &first, &m2, &second, &compact).is_ok());
     for case in 1..=6 {
         force_lock_plain_collision(case);
         assert!(validate_lock_spend_nonces(&key, &m1, &first, &m2, &second, &compact).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+#[test]
+fn native_v8_lock_spend_checks_nonce_and_bid_binding() {
+    let mut key = [0u8; 32];
+    key[31] = 1;
+    let public: [u8; 33] = SigningKey::from_slice(&key).unwrap().verifying_key()
+        .to_sec1_point(true).as_bytes().try_into().unwrap();
+    let bid = [0x11; 28];
+    let m1 = [1u8; 32];
+    let m2 = [2u8; 32];
+    let first = compute(&key, &m1).unwrap();
+    let second = compute(&key, &m2).unwrap();
+    let third = compute(&key, &super::super::key_proof::digest(&public, &bid)).unwrap();
+    let mut proof = public.to_vec();
+    proof.extend_from_slice(&Signature::from_der(&third[..third.len() - 1]).unwrap().to_bytes());
+    assert!(validate_lock_spend_nonces_for(8, &bid, &key, &m1, &first, &m2, &second, &proof).is_ok());
+    assert!(validate_lock_spend_nonces_for(8, &[0x12; 28], &key, &m1, &first, &m2, &second, &proof).is_err());
+    assert!(validate_lock_spend_nonces_for(7, &bid, &key, &m1, &first, &m2, &second, &proof).is_err());
+    for case in 1..=6 {
+        force_lock_plain_collision(case);
+        assert!(validate_lock_spend_nonces_for(8, &bid, &key, &m1, &first, &m2, &second, &proof).is_err());
     }
 }
 

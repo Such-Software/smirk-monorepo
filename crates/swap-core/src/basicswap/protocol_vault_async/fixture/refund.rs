@@ -26,7 +26,13 @@ pub(super) struct RetainedExchange {
     lock_spend_host: Rc<Host>,
 }
 pub(super) fn retained_exchange() -> RetainedExchange {
-    let (leader, follower) = setup_exchange();
+    retained_exchange_from(setup_exchange())
+}
+#[cfg(all(test, feature = "basicswap-native-lock-spend"))]
+pub(super) fn retained_exchange_v8() -> RetainedExchange {
+    retained_exchange_from(super::leader::setup_refund_exchange_v8())
+}
+fn retained_exchange_from((leader, follower): (leader::LeaderHarness, leader::FollowerHarness)) -> RetainedExchange {
     run(
         &leader.backend,
         leader.vault.begin(Request::CreateV3).unwrap(),

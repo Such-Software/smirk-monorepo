@@ -110,7 +110,7 @@ impl RequesterBinding {
     pub(super) fn from_import(
         claim: super::browser_follower::ImportedFollowerClaim,
     ) -> Result<Self> {
-        Self::parse(&claim.into_text())
+        Self::parse_public_claim(&claim.into_text(), &Construction::Prototype)
     }
     #[cfg(test)]
     pub(super) fn from_test_claim(claim: &str) -> Result<Self> {
@@ -119,7 +119,17 @@ impl RequesterBinding {
 
     #[cfg(all(target_arch = "wasm32", feature = "browser-owned-follower"))]
     pub(super) fn from_initial_active_import(claim: super::browser_follower::ImportedFollowerClaim) -> Result<Self> {
-        Self::parse_original(&claim.into_text(), &Construction::InitialActive)
+        Self::parse_public_claim(&claim.into_text(), &Construction::InitialActive)
+    }
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "browser-owned-follower")))]
+    fn parse_public_claim(json: &str, construction: &Construction) -> Result<Self> {
+        let binding = Self::parse_original(json, construction)?;
+        crate::basicswap::require_new_adaptor_protocol(binding.terms.protocol_version)?;
+        Ok(binding)
+    }
+    #[cfg(test)]
+    pub(super) fn from_public_test_claim(json: &str, active: bool) -> Result<Self> {
+        Self::parse_public_claim(json, if active { &Construction::InitialActive } else { &Construction::Prototype })
     }
     #[cfg(test)]
     pub(super) fn from_initial_active_test_claim(claim:&str)->Result<Self> {

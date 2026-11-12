@@ -132,8 +132,8 @@ pub fn bind_statement(
         }
         _ => return Err(Error("statement initial negotiation direction differs")),
     };
-    if protocol != 7 {
-        return Err(Error("statement requires protocol seven"));
+    if !matches!(protocol, 7 | 8) {
+        return Err(Error("statement requires a supported adaptor protocol"));
     }
     follower_parent.check_binding(&context(false), now)?;
     accept_parent.check_binding(&context(true), now)?;

@@ -63,6 +63,8 @@ function inspectCandidateWithoutEffects(kind:'connect'|'bid'|'msg3',wires:readon
 
 let phase='initialize',walletSigns=0,nativeCloses=0,nativeFrees=0;let nativeAcquired=false;let lateAcquisition=false;let acquiredPublic:{session32:string;graphDigest32:string;capsuleDigest32:string}|undefined;
 export const currentPhase=()=>phase;
+let fundedDiagnostic:(error:unknown)=>unknown=()=>undefined;
+export const currentFundedPreparationDiagnostic=(error:unknown)=>fundedDiagnostic(error);
 interface PublicCase {schema:1;mode:'ready-only'|'funding-unknown'|'watch-missing-ltc'|'watch-false-wow'|'watch-ltc-404'|'complete-sweep'|'late-funding-headers'|'late-funding-body'|'late-acquisition'|'late-wrapper-expiry'|'stale-preflight-funding';id:string;session32:string;graphDigest32:string;capsuleDigest32:string;properties:string[]}
 interface NativeFixture {fixtureWowEvidence(ring:boolean):Uint8Array;fixtureLtcEvidence(height:bigint,refund:Uint8Array,claim:Uint8Array):Uint8Array}
 let nativeCase:NativeFixture|undefined;
@@ -110,7 +112,7 @@ async function retainedSignedFunding(wallet:import('../../core/src/keystore').Un
  const value=await new Promise<Parameters<typeof codec.open>[0]>((yes,no)=>{const open=indexedDB.open(LTC_LEDGER_DB,1);open.onerror=()=>no(new Error('ledger_open'));open.onsuccess=()=>{const db=open.result,tx=db.transaction('wallets'),read=tx.objectStore('wallets').get(codec.namespace);tx.oncomplete=()=>{db.close();yes(read.result);};tx.onabort=()=>{db.close();no(new Error('ledger_read'));};};});
  return codec.open(value).operations.some(op=>op.attempted&&['Unknown','ExactBroadcastIntent','Submitted'].includes(op.state)&&typeof op.wire==='string'&&op.wire.length>0&&typeof op.txid==='string');
 }
-const proposal=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
+const proposal=()=>({protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 async function savedFileFlow(settlement:import('../../extension/src/popup/protocol-owner').OwnedSettlementHandle,journal:{suspendForeground():Promise<void>;resumeForeground():void},password:string,signal:AbortSignal):Promise<void>{
  let pending=false,reopening=false,blurred=false,pause:Promise<void>|undefined;
  const status=document.createElement('output');status.dataset.testid='settlement-file-state';document.body.append(status);
@@ -133,7 +135,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
  check(typeof input.password==='string'&&input.password.length===64,'fixture_password');lateAcquisition=input.mode==='late-acquisition';const native=await measured('artifact-initialization',initializeFixture);
  const {storage,walletKeystore}=await import('../../extension/src/popup/singletons');
  const verifyPassword=walletKeystore.verifyPassword.bind(walletKeystore);walletKeystore.verifyPassword=(...args:Parameters<typeof verifyPassword>)=>measured('wallet-password-verify',()=>verifyPassword(...args));
- const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');
+ const {chainProviders}=await import('../../core/src/chain/registry');const {SmirkUtxoProvider,SmirkLwsProvider}=await import('../../core/src/chain/smirk-backend');const owner=await import('../../extension/src/popup/protocol-owner');fundedDiagnostic=error=>owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(error);
  phase='wallet';const lifetime=new AbortController(),creation=await measured('synthetic-wallet-create',()=>walletKeystore.createSyntheticLeaderQualification(input.password,lifetime.signal)),wallet=walletKeystore.getUnlocked()!;check(wallet.sessionSecrets===undefined,'fresh_wallet_scoped_keys');
  const config={url:location.origin+'/api/v1',apiStyle:'namespaced' as const,chosenAt:Date.now()};api.setBaseUrl(config.url);api.setWalletApiStyle(config.apiStyle);await writeBackendConfig(storage,config);
  chainProviders.setUtxo('ltc',new SmirkUtxoProvider('ltc',api));chainProviders.setLws('wow',new SmirkLwsProvider('wow',api));await walletKeystore.installLtcSpendLedger(wallet);

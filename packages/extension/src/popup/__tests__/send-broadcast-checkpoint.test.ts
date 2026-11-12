@@ -1,14 +1,17 @@
+import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 import './_chrome-stub';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test, beforeEach, afterEach, mock } from 'node:test';
-import { generateMnemonicPhrase, WalletKeystore, api, chainProviders, SmirkApi, SmirkUtxoProvider, SmirkLwsProvider, type UnlockedWallet, type UtxoChainProvider, type LwsChainProvider } from '@smirk/core';
-import { bitcoin, monero } from '@smirk/wasm';
-import { walletKeystore } from '../singletons';
-import { send } from '../send-handler';
-import { setSendJournalScope, SEND_JOURNAL_KEY } from '../send-journal';
-import { utxoTransactionId, type ControlledSend, type DurableSendSink, type PreparedSend } from '../send-broadcast-checkpoint';
-import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
+import type {UnlockedWallet,UtxoChainProvider,LwsChainProvider} from '@smirk/core';
+const {generateMnemonicPhrase,WalletKeystore,api,chainProviders,SmirkApi,SmirkUtxoProvider,SmirkLwsProvider} = await import('@smirk/core');
+const {bitcoin,monero} = await import('@smirk/wasm');
+const {walletKeystore} = await import('../singletons');
+const {send} = await import('../send-handler');
+const {setSendJournalScope,SEND_JOURNAL_KEY} = await import('../send-journal');
+import type {ControlledSend,DurableSendSink,PreparedSend} from '../send-broadcast-checkpoint';
+const {utxoTransactionId} = await import('../send-broadcast-checkpoint');
+const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
 // Public inert serialization, not a valid spend. Signer and network calls are mocks.
 const UTXO_WIRE = '02000000011111111111111111111111111111111111111111111111111111111111111111000000000100ffffffff01e803000000000000015100000000';
 const WOW_WIRE = 'deadbeef';

@@ -33,7 +33,7 @@ impl ReverseTerms {
     }
     fn validate(&self) -> Result<()> {
         let t = self.offer();
-        if t.protocol_version != 7 || t.coin_from != 9 || t.coin_to != 3
+        if !matches!(t.protocol_version, 7 | 8) || t.coin_from != 9 || t.coin_to != 3
             || t.amount_to <= 100_000 || t.amount_to >= 1_000_000_000_000_000
             || t.amount_from <= 100_000_000 || t.amount_from >= 1_000_000_000_000_000_000
             || t.min_bid_amount != t.amount_from || !(600..=172800).contains(&t.time_valid)
@@ -200,7 +200,7 @@ impl ReverseResponderRoute {
         let crate::basicswap::negotiation::NegotiationPayload::ReverseIntent(i)=intent.payload()
             else {return Err(Error("reverse follower requires authenticated intent"));};
         let terms=self.approval.terms();let r=&self.route;
-        if now<r.checked_at || now<intent.sent() || i.protocol_version!=7 || i.offer_id!=r.offer_id
+        if now<r.checked_at || now<intent.sent() || i.protocol_version!=terms.protocol_version || i.offer_id!=r.offer_id
             || i.amount_from!=terms.amount_from || i.amount_to!=terms.amount_to || i.message_nets!="nostr"
             || i.time_valid>terms.time_valid {return Err(Error("reverse follower intent terms differ"));}
         let deadline=r.deadline.min(intent.expires()).min(intent.sent().checked_add(i.time_valid)
@@ -270,7 +270,7 @@ impl ReverseRequesterRoute {
         let t=self.approval.terms();
         let time_valid=(self.route.deadline-sent).min(t.time_valid);
         if time_valid<600 {return Err(Error("reverse intent validity is too short"));}
-        Ok(crate::basicswap::negotiation::ReverseIntent {protocol_version:7,offer_id:self.route.offer_id,
+        Ok(crate::basicswap::negotiation::ReverseIntent {protocol_version:t.protocol_version,offer_id:self.route.offer_id,
             time_valid,amount_from:t.amount_from,amount_to:t.amount_to,message_nets:t.message_nets})
     }
     pub(in crate::basicswap) fn expected_accept(&self,bid:[u8;28])->ExpectedContext {

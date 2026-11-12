@@ -1,12 +1,15 @@
+import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 import './_chrome-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { api, chainProviders, decodeUrlFragmentKey, decryptPublicTipPayload, generateMnemonicPhrase, type UnlockedWallet } from '@smirk/core';
-import { monero } from '@smirk/wasm';
-import { dispatchSocialTip } from '../tip-handler';
-import { walletKeystore } from '../singletons';
-import { prepareSyntheticWowSpendFixture } from './_wow-spend-fixture';
-import { decryptTipKeyBackup, decryptTipKeyBackupFragment, storeTipKeyBackup, type TipKeyBackup } from '../tip-key-backup';
+import type {UnlockedWallet} from '@smirk/core';
+const {api,chainProviders,decodeUrlFragmentKey,decryptPublicTipPayload,generateMnemonicPhrase} = await import('@smirk/core');
+const {monero} = await import('@smirk/wasm');
+const {dispatchSocialTip} = await import('../tip-handler');
+const {walletKeystore} = await import('../singletons');
+const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
+import type {TipKeyBackup} from '../tip-key-backup';
+const {decryptTipKeyBackup,decryptTipKeyBackupFragment,storeTipKeyBackup} = await import('../tip-key-backup');
 
 const PREFIX = 'smirk:tip-key-backup:';
 const BTC_KEY = new Uint8Array(32).fill(7);

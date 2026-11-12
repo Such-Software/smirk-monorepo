@@ -158,6 +158,10 @@ fn chain_times(
 fn original_follower_recovery_claim_refund_share_sweep_and_swipe() {
     original_follower_chain(60, true);
 }
+#[test]
+fn v8_follower_recovery_claim_refund_share_sweep_and_swipe() {
+    original_follower_chain_version(60, true, 8);
+}
 pub(super) fn exercise(
     setup: &Setup,
     release: &[u8],

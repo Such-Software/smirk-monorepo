@@ -640,6 +640,7 @@ impl FixedFundedClaim {
 impl State {
     pub(super) fn fixed_funded_claim(
         &self,
+        protocol_version: u64,
         bound: &refund_admission::BoundRefund,
         lock: &crate::basicswap::ltc_graph::SuppliedLockTransaction,
         terms: &crate::basicswap::ltc_graph::Terms,
@@ -660,7 +661,7 @@ impl State {
         {
             return Err(Failure::Identity);
         }
-        plain_refund::verify_compact(&bound.kal, &msg4.compact)?;
+        plain_refund::verify_leader_proof(protocol_version, &bound.kal, &bound.bid, &msg4.compact)?;
         let message = graph.sighashes(lock, terms).map_err(Failure::Protocol)?[3];
         let token = FixedFundedClaim {
             share: Zeroizing::new(

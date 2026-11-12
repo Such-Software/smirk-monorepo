@@ -421,6 +421,15 @@ export function activateMakerIoQualification(source,configuration,server){
  const start=node.getStart(tree),end=node.end,projected=source.slice(0,start)+'Object.freeze('+JSON.stringify(configuration)+')'+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
  return {source:projected,provenance:{purpose:configuration.purpose,syntheticOnly:true,financialAuthority:false,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
 }
+/** Maker I/O uses synthetic wallet creation, independently of ordinary WOW enrollment. */
+export async function makerWowFixturePolicy(root){
+ const {projectLegacyOwnerPolicy}=await import('./legacy-owner-fixture-policy.mjs');
+ const policies=new Map(),provenance=[];
+ for(const path of ['packages/core/src/payments/wow-spend-ledger-policy.ts','packages/core/src/payments/wow-spend-ledger.ts']){
+  const file=join(root,path),projected=projectLegacyOwnerPolicy(await readFile(file,'utf8'),path);policies.set(file,projected.source);provenance.push(projected.provenance);
+ }
+ return {provenance,plugin:{name:'maker-wow-fixture-policy',setup(builder){builder.onLoad({filter:/wow-spend-ledger(?:-policy)?\.ts$/},args=>{assert.ok(policies.has(args.path),'Unexpected maker WOW policy path');return{contents:policies.get(args.path),loader:'ts'};});}}};
+}
 /** Read-only preparation for reviewed source/bundle equivalence, no service or browser startup. */
 export async function prepareFixture(options,server) {
 const {nativeWalletBundle}=await import('./basicswap-browser-builders.mjs');
@@ -450,12 +459,13 @@ const ioQualification=server?activateMakerIoQualification(qualificationSource,{s
 admitExports(WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(value=>value.name),
  WebAssembly.Module.exports(await WebAssembly.compile(admitted.counterpartyWasm)).map(value=>value.name));
 const ledger=join(root,'packages/core/src/payments/utxo-spend-ledger.ts');const ledgerSource=await readFile(ledger,'utf8');const activation=common.activateLedgerFixture(ledgerSource,ledger);
+const wowPolicy=await makerWowFixturePolicy(root);
 const driver=join(root,'packages/e2e/fixtures/native-maker-session.ts');
 const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,currentPhase}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()};const coordinatorDiagnostic=${makerCoordinatorDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure={...normalize(error,performance.now()-start),coordinator:coordinatorDiagnostic(error)};if(error instanceof Error&&new Set(["offer_clock_boundary_missing", "fixture_password", "fixture_route_refused", "control_missing", "password_control_missing", "fixture_event_shape", "fixture_event_bound", "wallet_artifact", "ledger_open", "ledger_read", "ledger_reservation_missing", "offer_not_published", "offer_retry_changed", "connect_not_authenticated", "ack_not_published", "bid_not_collected", "accept_batch_missing", "accept_batch_not_submitted", "msg3_not_authenticated", "native_settlement_missing", "retained_catalog_missing", "retained_store_missing", "backend_aba_revived", "physical_close_not_joined", "native_not_freed_after_terminal", "wallet_funding_signature", "unexpected_funding", "public_factory_not_closed", "fixture_wallet_missing", "factory_terms_missing", "factory_password_missing", "factory_cancel_not_settled", "factory_cancel_exposed_actor", "factory_cancel_prompt_retained", "foreground_wallet_replaced", "foreground_original_actor_replaced", "foreground_password_missing", "foreground_dom_blur_missing", "foreground_pause_missing", "foreground_password_not_canceled", "foreground_canceled_publication_sent", "foreground_focus_not_restored", "foreground_focus_resumed_automatically", "foreground_focus_started_io", "foreground_offer_identity_changed", "foreground_resume_sent_without_approval", "foreground_cached_retry_changed", "foreground_selected_listener_missing", "foreground_resume_before_terminal", "foreground_browser_close_missing"]).has(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.makerSessionFixture={run:input=>perform(()=>run(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
  jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
- plugins:[nativeMakerPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
+ plugins:[nativeMakerPrivateBindings(root),wowPolicy.plugin,{name:'exact-fundless-artifacts',setup(builder){
   builder.onLoad({filter:/native-leader-funding-qualification\.ts$/},args=>{assert.equal(args.path,qualificationPath);return {contents:ioQualification?.source??qualificationSource,loader:'ts'};});
   builder.onLoad({filter:/utxo-spend-ledger\.ts$/},args=>{assert.equal(resolve(args.path),ledger);return{contents:activation.source,loader:'ts'};});
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner-wasm$/},()=>({path:'owner',namespace:'admitted'}));
@@ -469,7 +479,7 @@ const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.st
 for(const name of ['packages/e2e/fixtures/native-maker-session.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
  'packages/core/src/swaps/basicswap/protocol-bridge-host.ts','packages/core/src/swaps/basicswap/settlement-runtime.ts','packages/core/src/swaps/basicswap/settlement-store.ts','packages/core/src/swaps/basicswap/settlement-transport.ts',
  'packages/core/src/keystore.ts','packages/core/src/payments/utxo-spend-ledger.ts','packages/core/src/api/client.ts','packages/core/src/chain/registry.ts','packages/wasm/src/index.ts'])if(!source.some(row=>row.path===join(root,name)))throw Error('Actual source closure is incomplete');
-return {admitted,built,source,activation,ioQualification,nativeAdmission:native.metadata,checkNativeAdmission:native.check,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash};
+return {admitted,built,source,activation,wowPolicy,ioQualification,nativeAdmission:native.metadata,checkNativeAdmission:native.check,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash};
 }
 export async function main(args=process.argv.slice(2),env=process.env) {
 const options=admit(args,env),q=options.out;
@@ -477,7 +487,7 @@ if(options.browser==='firefox')assertFirefoxFocusPlatform();
 // Refuse existing output before loading build/browser dependencies. Never remove caller paths.
 await mkdir(q,{mode:0o700});
 const writeReport=(path,bytes)=>writeFile(path,bytes,{flag:'wx',mode:0o600});
-let {admitted,built,source,activation,ioQualification,nativeAdmission,checkNativeAdmission,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
+let {admitted,built,source,activation,wowPolicy,ioQualification,nativeAdmission,checkNativeAdmission,readArtifacts,withProfile,bounded,chromium,firefox,WebSocketServer,Transaction,hash}=await prepareFixture(options);
 const focusedFirefox=options.browser==='firefox'?await prepareFirefoxNativeFocus(firefox,q):undefined;
 const common=await import('./basicswap-protocol-owner.mjs');
 const peerArtifacts={...admitted,js:admitted.counterpartyJs,wasm:admitted.counterpartyWasm,manifest:admitted.manifest.counterparty};
@@ -549,8 +559,8 @@ const origin=await bounded(listenMakerQualification(server),'loopback listen'),r
 let password=randomBytes(32).toString('hex'),activePage,blocked=0;const started=performance.now();
 try{
  // Bind the named synthetic initializer only after the actual loopback listener owns its port.
- const final=await prepareFixture(options,server);assert.deepEqual(final.admitted.manifest,admitted.manifest);({built,source,ioQualification,nativeAdmission,checkNativeAdmission}=final);checkNativeAdmission();
- await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,nativeAdmission,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance,ioQualification:ioQualification.provenance},null,2)+'\n');
+ const final=await prepareFixture(options,server);assert.deepEqual(final.admitted.manifest,admitted.manifest);({built,source,wowPolicy,ioQualification,nativeAdmission,checkNativeAdmission}=final);checkNativeAdmission();
+ await writeReport(q+'/inputs.json',JSON.stringify({artifacts:admitted.manifest,nativeAdmission,source,bundleSha256:hash(built.outputFiles[0].contents),activation:activation.provenance,wowPolicy:wowPolicy.provenance,ioQualification:ioQualification.provenance},null,2)+'\n');
  await writeReport(q+'/bundle.js',built.outputFiles[0].contents);
  const profileRunner=options.browser==='chromium'?work=>withChromiumNativeFocus(chromium,work,receipt=>writeReport(q+'/browser-terminal.json',JSON.stringify(receipt,null,2)+'\n')):work=>withProfile(focusedFirefox,work);
  const result=await profileRunner(async(context)=>{

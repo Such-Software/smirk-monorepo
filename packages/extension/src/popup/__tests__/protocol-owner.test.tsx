@@ -1,3 +1,4 @@
+import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 /** Real disposable wallet and foreground controller guards, no browser storage actor. */
 import './_chrome-stub';
 import {before,after,test} from 'node:test';
@@ -11,11 +12,11 @@ import {spawnSync} from 'node:child_process';
 import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
-import {initialize} from '@smirk/wasm';
-import {generateMnemonicPhrase,api,writeBackendConfig} from '@smirk/core';
-import {walletKeystore,storage} from '../singletons';
-import {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} from '../protocol-owner';
-import {advanceBackendGeneration} from '../backend-generation';
+const {initialize} = await import('@smirk/wasm');
+const {generateMnemonicPhrase,api,writeBackendConfig} = await import('@smirk/core');
+const {walletKeystore,storage} = await import('../singletons');
+const {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} = await import('../protocol-owner');
+const {advanceBackendGeneration} = await import('../backend-generation');
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
 const check=(cause:string)=>(error:unknown)=>{assert.ok(error instanceof ProtocolOwnerRefusal);assert.equal(error.cause,cause);assert.ok(!error.message.includes('PRIVATE_CANARY'));return true;};
@@ -277,6 +278,15 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  }finally{globalThis.setTimeout=realSetTimeout;diagnosticSession.session.dispose();await diagnosticSession.session.drain();}
  let getterCalls=0;const forged=Object.create(owner.ProtocolOwnerRefusal.prototype);Object.defineProperty(forged,'cause',{get(){getterCalls++;throw Error('PRIVATE_CANARY');}});
  assert.equal(owner.ProtocolOwnerRefusal.continuationDiagnostic(forged),undefined);assert.equal(getterCalls,0);
+ const originalFunded=new owner.ProtocolOwnerRefusal('storage');let first='stage-timer-fired',fundedCaught;
+ try{await owner.fixtureRetainFundedFailure(originalFunded,()=>first,async()=>{first='controller-aborted';},value=>value);}catch(error){fundedCaught=error;}
+ assert.equal(fundedCaught,originalFunded);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(fundedCaught),'stage-timer-fired');
+ const nativeError=new owner.ProtocolOwnerRefusal('peer');let observed='unknown',unchanged;
+ try{await owner.fixtureRetainFundedFailure(nativeError,()=>observed,async()=>{observed='stage-timer-fired';},value=>value);}catch(error){unchanged=error;}
+ assert.equal(unchanged,nativeError);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(unchanged),'unknown');
+
+ let cleanupCaught;const cleanupError=Error('cleanup');try{await owner.fixtureRetainFundedFailure(originalFunded,()=> 'unknown',async()=>{throw cleanupError;},value=>value);}catch(error){cleanupCaught=error;}
+ assert.equal(cleanupCaught,cleanupError);assert.equal(owner.ProtocolOwnerRefusal.fundedPreparationDiagnostic(cleanupError),undefined);
  let retained;try{owner.fixtureRetainFailure(undefined,'unknown',()=>{throw false;});}catch(error){retained=error;}
  assert(retained instanceof owner.ProtocolOwnerRefusal);assert.equal(owner.fixtureFailureRecords.get(retained).primary,undefined);assert.equal(owner.fixtureFailureRecords.get(retained).cleanup,false);
  assert.deepEqual(owner.ProtocolOwnerRefusal.continuationDiagnostic(retained),{firstSubcause:'unknown',cleanupFailed:true});
@@ -494,7 +504,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,retainFundedPreparationFailure as fixtureRetainFundedFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
@@ -802,9 +812,9 @@ test('reverse public projections preserve offer order and independently bind the
  const js=ts.transpileModule(nodes.map(node=>node.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const {hexToBytes}=await import('@noble/hashes/utils');const deps={encoder:new TextEncoder(),hexToBytes,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {reverseProposal,reverseView,reverseTransport};`)(deps);
- const proposal={...p(),coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',fee_from:'260000000',fee_to:'1000',deadline:'10000'};
+ const proposal={...p(),protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',fee_from:'260000000',fee_to:'1000',deadline:'10000'};
  const checked=api.reverseProposal(proposal);assert(Object.isFrozen(checked));assert.equal(checked.amount_from,proposal.amount_from);
- for(const wrong of [{...proposal,coin_from:'3',coin_to:'9'},{...proposal,amount_from:proposal.amount_to,amount_to:proposal.amount_from},{...proposal,approved:true},{...proposal,fee_to:'0'}])assert.throws(()=>api.reverseProposal(wrong));
+ for(const wrong of [{...proposal,protocol_version:'7'},{...proposal,coin_from:'3',coin_to:'9'},{...proposal,amount_from:proposal.amount_to,amount_to:proposal.amount_from},{...proposal,approved:true},{...proposal,fee_to:'0'}])assert.throws(()=>api.reverseProposal(wrong));
  let invoked=0;const getter={...proposal};Object.defineProperty(getter,'fee_to',{get(){invoked++;return '1000';}});assert.throws(()=>api.reverseProposal(getter));assert.equal(invoked,0);
  const session={deadline:10000,checkOwner:()=>9000};
  for(const [participant,origin,role] of [['maker','reverse-maker-follower-v1','follower'],['requester','reverse-requester-leader-v1','leader']]){
@@ -1222,7 +1232,7 @@ test('fresh follower qualification maker binds purpose, custody, fixed terms and
  const body=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace('export async function','async function');
  const now=2000000000,creation={},wallet={sessionExpiresAtMs:(now+172860)*1000},config={purpose:'synthetic-native-follower-funding',origin:'http://127.0.0.1:9000'},relay=config.origin.replace('http:','ws:')+'/relay',sentinel={};let forwarded=0;
  const invoke=new Function('currentNativeLeaderFundingQualification','walletKeystore','WalletKeystore','proposal','clock','api','fail','createNativeMakerOwned',body+';return createSyntheticFollowerFundingQualificationMaker;')(()=>config,{getUnlocked:()=>wallet},{assertSyntheticLeaderCreation:(value:unknown)=>{if(value!==creation)throw sentinel;}},(value:unknown)=>value,()=>now*1000,{getBaseUrl:()=>config.origin+'/api/v1',getWalletApiStyle:()=>'namespaced'},(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},(...args:unknown[])=>{assert.equal(args[4],creation);forwarded++;return sentinel;});
- const fixed={...p(),lock_value:'172800',deadline:String(now+172800)};
+ const fixed={...p(),protocol_version:'8',lock_value:'172800',deadline:String(now+172800)};
  assert.equal(await invoke(creation,fixed,[relay],'03'+'11'.repeat(32),new AbortController().signal),sentinel);assert.equal(forwarded,1);
  for(const bad of [{...fixed,time_valid:'1200'},{...fixed,amount_from:'2'},{...fixed,deadline:String(now+172739)},{...fixed,deadline:String(now+172801)},{...fixed,message_nets:'caller'}])await assert.rejects(invoke(creation,bad,[relay],'03'+'11'.repeat(32),new AbortController().signal));
  await assert.rejects(invoke({},fixed,[relay],'03'+'11'.repeat(32),new AbortController().signal),error=>error===sentinel);
@@ -1246,7 +1256,7 @@ test('settlement qualification requires its own purpose, fresh custody, fixed te
  const now=2000000000,creation={},wallet={sessionExpiresAtMs:(now+7200)*1000},configuration={purpose:'synthetic-native-settlement-wallet',origin:'http://127.0.0.1:39572'},relay=configuration.origin.replace('http:','ws:')+'/relay';
  let base=configuration.origin+'/api/v1',forwarded=0,closed=false,suspends=0,resumes=0,drained=false;const session={checkOwner(){if(closed)throw Error('Closed owner');},foregroundEpoch:{suspend(){suspends++;},resume(){resumes++;}},async drain(){drained=true;}};
  const invoke=new Function('currentNativeLeaderFundingQualification','walletKeystore','WalletKeystore','proposal','clock','api','fail','createJournal','foreground',code+';return createSyntheticSettlementQualificationJournal;')(()=>configuration,{getUnlocked:()=>wallet},{assertSyntheticLeaderCreation:(value:unknown)=>{if(value!==creation)throw Error('Unbranded custody');}},(value:unknown)=>value,()=>now*1000,{getBaseUrl:()=>base,getWalletApiStyle:()=>'namespaced'},(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},async(...args:any[])=>{assert.equal(args[1],true);assert.equal(args[5].creation,creation);args[5].opened(session);forwarded++;return {close(){closed=true;}};},()=>{});
- const fixed={...p(),lock_value:'172800',deadline:String(now+7200)},signal=new AbortController().signal;
+ const fixed={...p(),protocol_version:'8',lock_value:'172800',deadline:String(now+7200)},signal=new AbortController().signal;
  for(const purpose of ['synthetic-native-leader-postsign','synthetic-native-follower-funding']){configuration.purpose=purpose;await assert.rejects(invoke(creation,fixed,[relay],signal));}
  configuration.purpose='synthetic-native-settlement-wallet';
  await assert.rejects(invoke({},fixed,[relay],signal));
@@ -1269,7 +1279,7 @@ test('cancel during synthetic settlement suspension joins native retirement and 
  // Use the actual manager and the same cancellation binding as createJournal.
  const open=async(...args:any[])=>{cancel.signal.addEventListener('abort',()=>session.dispose(),{once:true});const life=actual.manage({async close(){closed++;},free(){freed++;}},session);args[5].opened(session);return {close:life.close};};
  const invoke=new Function(...Object.keys(values),'createJournal',code+';return createSyntheticSettlementQualificationJournal;')(...Object.values(values),open);
- const handle=await invoke(creation,{...p(),lock_value:'172800',deadline:String(now+7200)},[config.origin.replace('http:','ws:')+'/relay'],cancel.signal);
+ const handle=await invoke(creation,{...p(),protocol_version:'8',lock_value:'172800',deadline:String(now+7200)},[config.origin.replace('http:','ws:')+'/relay'],cancel.signal);
  const suspended=handle.suspendForeground(),refused=assert.rejects(suspended);cancel.abort();let retired=false;const closing=handle.close().then(()=>{retired=true;});
  await new Promise<void>(resolve=>setImmediate(resolve));assert.equal(closed,1);assert.equal(freed,0);assert.equal(retired,false);assert.throws(()=>handle.resumeForeground());
  release();await Promise.all([refused,closing]);assert.equal(freed,1);assert.equal(retired,true);assert.equal(resumed,0);await handle.close();assert.equal(freed,1);

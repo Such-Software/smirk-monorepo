@@ -66,7 +66,9 @@ type SessionFailure = 'unknown'|'clock-read'|'wall-value'|'wall-rollback'|'monot
 interface ContinuationDiagnostic {readonly firstSubcause:SessionFailure;readonly cleanupFailed:boolean}
 const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;normalization:unknown;normalizationFailed:boolean;snapshot:ContinuationDiagnostic}>();
 const evidenceFailures=new WeakMap<object,WowEvidenceDiagnostic>();
+const fundedPreparationFailures=new WeakMap<object,SessionFailure>();
 export class ProtocolOwnerRefusal extends Error {
+  static fundedPreparationDiagnostic(value:unknown):SessionFailure|undefined{return value!==null&&typeof value==='object'?fundedPreparationFailures.get(value):undefined;}
   static evidenceDiagnostic(value:unknown):WowEvidenceDiagnostic|undefined{return value!==null&&typeof value==='object'?evidenceFailures.get(value):undefined;}
   static continuationDiagnostic(value:unknown):ContinuationDiagnostic|undefined{return value!==null&&typeof value==='object'?continuationFailures.get(value)?.snapshot:undefined;}
   constructor(readonly cause: Cause, readonly storage?: Readonly<{kind:string;operation:bigint;notWritten:string|null;cause:string}>) { super(`Protocol journal refused: ${storage?.cause ?? cause}.`); }
@@ -128,7 +130,7 @@ function proposal(value: unknown): OwnedJournalProposal {
   for (const key of digits) { uint(v[key]); copy[key] = v[key] as string; }
   if (v.message_nets !== 'nostr') return fail('arguments'); copy.message_nets = 'nostr';
   const n = (key: typeof digits[number]) => uint(copy[key]);
-  if (n('protocol_version')!==7n || n('coin_from')!==3n || n('coin_to')!==9n || n('amount_from')<=100000n || n('amount_from')>=1000000000000000n
+  if (![7n,8n].includes(n('protocol_version')) || n('coin_from')!==3n || n('coin_to')!==9n || n('amount_from')<=100000n || n('amount_from')>=1000000000000000n
     || n('amount_to')<=100000000n || n('amount_to')>=1000000000000000000n || n('min_bid_amount')!==n('amount_from')
     || n('time_valid')<600n || n('time_valid')>172800n || n('lock_type')!==2n || n('lock_value')<7200n || n('lock_value')>345600n
     || n('swap_type')!==5n || n('fee_from')===0n || n('fee_to')===0n || n('deadline')>8640000000000n) return fail('arguments');
@@ -422,6 +424,13 @@ function retainContinuationFailure(primary:unknown,firstSubcause:SessionFailure,
   let failure:Error,normalization:unknown,normalizationFailed=false;
   try{failure=makerPolicyFailure(primary);}catch(error){normalizationFailed=true;normalization=error;failure=new ProtocolOwnerRefusal('storage');}
   continuationFailures.set(failure,{primary,cleanup,normalization,normalizationFailed,snapshot:Object.freeze({firstSubcause,cleanupFailed})});
+  throw failure;
+}
+async function retainFundedPreparationFailure(primary:unknown,firstFailure:()=>SessionFailure,retire:()=>Promise<void>,normalize:(error:unknown)=>Error):Promise<never> {
+  const firstSubcause=firstFailure();
+  await retire();
+  const failure=normalize(primary);
+  fundedPreparationFailures.set(failure,firstSubcause);
   throw failure;
 }
 function foreground():void {
@@ -1045,7 +1054,7 @@ export async function createSyntheticLeaderQualificationMaker(creation:Synthetic
   const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
   if(configuration.purpose!=='synthetic-native-leader-postsign')return fail('capability');
   if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
-  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  const p=proposal(input),fixed={protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
   for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
   const now=Math.floor(clock()/1000),until=Number(p.deadline),valid=Number(p.time_valid);
   if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||!Number.isSafeInteger(valid)
@@ -1060,7 +1069,7 @@ export async function createSyntheticMakerIoQualificationMaker(creation:Syntheti
   if(configuration.purpose!=='synthetic-native-maker-io')return fail('capability');
   if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
   if(!(cancelSignal instanceof AbortSignal)||cancelSignal.aborted)return fail('canceled');
-  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  const p=proposal(input),fixed={protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
   for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
   const now=Math.floor(clock()/1000),until=Number(p.deadline);
   if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)||until-now<172800||until-now>173100
@@ -1073,7 +1082,7 @@ export async function createSyntheticFollowerFundingQualificationMaker(creation:
   const configuration=currentNativeLeaderFundingQualification(),wallet=walletKeystore.getUnlocked();
   if(configuration.purpose!=='synthetic-native-follower-funding')return fail('capability');
   if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
-  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  const p=proposal(input),fixed={protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
   for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
   const now=Math.floor(clock()/1000),until=Number(p.deadline);
   if(p.message_nets!=='nostr'||!Number.isSafeInteger(now)||!Number.isSafeInteger(until)
@@ -1087,7 +1096,7 @@ export async function createSyntheticSettlementQualificationJournal(creation:Syn
   if(configuration.purpose!=='synthetic-native-settlement-wallet')return fail('capability');
   if(!wallet)return fail('wallet');WalletKeystore.assertSyntheticLeaderCreation(creation,walletKeystore,wallet);
   if(!(cancelSignal instanceof AbortSignal)||cancelSignal.aborted)return fail('canceled');
-  const p=proposal(input),fixed={protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
+  const p=proposal(input),fixed={protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:'1000',fee_to:'260000000'};
   for(const[key,value]of Object.entries(fixed))if((p as unknown as Record<string,string>)[key]!==value)return fail('arguments');
   const now=Math.floor(clock()/1000),until=Number(p.deadline);
   if(p.message_nets!=='nostr'||until-now<600||until-now>7200||wallet.sessionExpiresAtMs!==undefined&&until>Math.floor(wallet.sessionExpiresAtMs/1000))return fail('clock');
@@ -1492,8 +1501,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
           if(s.assertStage('prepare-funded-leader',preview.stageBinding32)>=Number(uint(policy.fundingValidUntil)))return fail('clock');
           s.settlementTransferred=true;acquired=undefined;return wrapped;
         }catch(error){
-          await retireSettlementPreparation(s,acquired,wrapped);
-          throw cache?makerPolicyFailure(error):refusal(error);
+          return await retainFundedPreparationFailure(error,()=>s.firstFailure(),()=>retireSettlementPreparation(s,acquired,wrapped),cache?makerPolicyFailure:refusal);
         }
         finally{if(capability)settlementPreparations.delete(capability);s.endStage();busy=false;}
       };
@@ -3468,7 +3476,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
 
 
 type ReverseLeaderDescriptor=Omit<JournalDescriptor,'codec'|'direction'>&Readonly<{codec:'owned-reverse-request-v1';direction:'wow-for-ltc'}>;
-export type NativeReverseMakerProposal=OwnedJournalProposal&Readonly<{protocol_version:'7';coin_from:'9';coin_to:'3';swap_type:'5';lock_type:'2';message_nets:'nostr'}>;
+export type NativeReverseMakerProposal=OwnedJournalProposal&Readonly<{protocol_version:'8';coin_from:'9';coin_to:'3';swap_type:'5';lock_type:'2';message_nets:'nostr'}>;
 export interface NativeReverseOwnerView {
  readonly schema:1;readonly origin:'reverse-maker-follower-v1'|'reverse-requester-leader-v1';readonly direction:'wow-for-ltc';readonly protocolRole:'follower'|'leader';
  readonly economicAmounts:Readonly<{ltcAtoms:string;wowAtoms:string}>;readonly offerAmounts:Readonly<{coinFrom:'9';coinTo:'3';amountFrom:string;amountTo:string}>;
@@ -3487,7 +3495,7 @@ export interface NativeReverseOffer extends Omit<NativeFollowerOffer,'proposal'>
 function reverseProposal(input:unknown):NativeReverseMakerProposal {
  const row=plain(input,proposalKeys),copy=Object.fromEntries(proposalKeys.map(key=>[key,row[key]]));
  for(const key of digits)uint(copy[key]);
- if(copy.protocol_version!=='7'||copy.coin_from!=='9'||copy.coin_to!=='3'||copy.swap_type!=='5'||copy.lock_type!=='2'||copy.message_nets!=='nostr'
+ if(copy.protocol_version!=='8'||copy.coin_from!=='9'||copy.coin_to!=='3'||copy.swap_type!=='5'||copy.lock_type!=='2'||copy.message_nets!=='nostr'
   ||uint(copy.amount_to)<=100000n||uint(copy.amount_to)>=1000000000000000n||uint(copy.amount_from)<=100000000n||uint(copy.amount_from)>=1000000000000000000n
   ||copy.min_bid_amount!==copy.amount_from||uint(copy.time_valid)<600n||uint(copy.time_valid)>172800n||uint(copy.lock_value)<7200n||uint(copy.lock_value)>345600n
   ||uint(copy.fee_from)===0n||uint(copy.fee_to)===0n||uint(copy.deadline)>8640000000000n)return fail('arguments');

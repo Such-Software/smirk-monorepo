@@ -20,7 +20,7 @@ async function approved<T>(work:Promise<T>,password:string,controls:string|reado
  return work;
 }
 // Five minutes cover approval and local preparation without changing offer validity.
-export const makerSessionProposal=(now=Math.floor(Date.now()/1000))=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(now+172800+300)});
+export const makerSessionProposal=(now=Math.floor(Date.now()/1000))=>({protocol_version:'8',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'172800',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(now+172800+300)});
 /** A returned owner is never a closed-gate success, even if its retirement fails. */
 export async function requireClosedMakerFactory(factory:()=>Promise<{close():Promise<void>}>):Promise<void>{
  let exposed=false,rejected=false;

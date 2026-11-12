@@ -1,5 +1,6 @@
 /** Durable public choices, never scan credentials. Read before session bootstrap. */
 import { validateOnboardingIntent, type ImportIntent } from '@smirk/core';
+import { canonicalJson } from '@smirk/core/internal/wallet-authority';
 import { pendingOnboardingKey, refuseOtherOnboarding, type PendingStore } from './pending-onboarding-scope';
 
 export interface PendingImport {
@@ -31,13 +32,13 @@ export async function writePendingImport(storage: Store, backendUrl: string, fin
   await refuseOtherOnboarding(storage, 'import', backendUrl, fingerprint);
   const old = await readPendingImport(storage, backendUrl, fingerprint);
   if (old) {
-    if (JSON.stringify(old.intent) !== JSON.stringify(intent)) throw new Error('Different import choices are already retained. Cancel that import explicitly before replacing them.');
+    if (canonicalJson(old.intent) !== canonicalJson(intent)) throw new Error('Different import choices are already retained. Cancel that import explicitly before replacing them.');
     return;
   }
   const record: PendingImport = { version: 1, backendUrl, fingerprint, intent: structuredClone(intent), phase: 'pending' };
   await storage.set(key(backendUrl, fingerprint), record);
   const retained = await readPendingImport(storage, backendUrl, fingerprint);
-  if (!retained || JSON.stringify(retained) !== JSON.stringify(record)) throw new Error('Import choices were not retained. No wallet should be created.');
+  if (!retained || canonicalJson(retained) !== canonicalJson(record)) throw new Error('Import choices were not retained. No wallet should be created.');
 }
 /** Call only after admitImportRestore acknowledges every enabled scan. Keeps choices for reload recovery. */
 export async function markPendingImportAdmitted(storage: Store, backendUrl: string, fingerprint: string): Promise<void> {
@@ -45,7 +46,7 @@ export async function markPendingImportAdmitted(storage: Store, backendUrl: stri
   if (!old) throw new Error('No retained import exists to acknowledge.');
   await storage.set(key(backendUrl, fingerprint), { ...old, phase: 'admitted' });
   const retained = await readPendingImport(storage, backendUrl, fingerprint);
-  if (retained?.phase !== 'admitted' || JSON.stringify(retained.intent) !== JSON.stringify(old.intent)) throw new Error('Import acknowledgement was not retained. Retry recovery.');
+  if (retained?.phase !== 'admitted' || canonicalJson(retained.intent) !== canonicalJson(old.intent)) throw new Error('Import acknowledgement was not retained. Retry recovery.');
 }
 /** Explicit wallet forget/cancel only, never after an advisory plan or ordinary unlock. */
 export async function clearPendingImport(storage: Store, backendUrl: string, fingerprint: string): Promise<void> {
@@ -65,7 +66,7 @@ export async function replacePendingImportAfterReview(storage: Store, backendUrl
   const next: PendingImport = { version: 1, backendUrl, fingerprint, intent: structuredClone(intent), phase: 'pending' };
   await storage.set(key(backendUrl, fingerprint), next);
   const retained = await readPendingImport(storage, backendUrl, fingerprint);
-  if (!retained || JSON.stringify(retained) !== JSON.stringify(next)) throw new Error('Revised import choices were not retained. Retry recovery.');
+  if (!retained || canonicalJson(retained) !== canonicalJson(next)) throw new Error('Revised import choices were not retained. Retry recovery.');
 }
 
 
@@ -80,7 +81,7 @@ export async function replacePendingCreateWithImportAfterReview(storage: Store, 
   const next: PendingImport = { version: 1, backendUrl, fingerprint, intent: structuredClone(intent), phase: 'pending' };
   await storage.set(key(backendUrl, fingerprint), next);
   const retained = await readPendingImport(storage, backendUrl, fingerprint);
-  if (!retained || JSON.stringify(retained) !== JSON.stringify(next)) throw new Error('Reviewed import choices were not retained. Create recovery remains blocked.');
+  if (!retained || canonicalJson(retained) !== canonicalJson(next)) throw new Error('Reviewed import choices were not retained. Create recovery remains blocked.');
   await storage.remove(createKey);
   if (await storage.get<unknown>(createKey) !== null) throw new Error('Create-to-Import review is incomplete. Retry explicit review.');
 }

@@ -1091,9 +1091,13 @@ function Compose({
 
   // For UTXO assets, gate Continue on a picked fee. For others, the
   // fee is computed at sign-time, so amount-only validation is enough.
-  const canContinue = usesFeePicker
+  // WOW's rough estimate can exceed a small balance that its exact native
+  // quote can spend. Keep the preview unknown and let that quote decide.
+  const wowMaxNeedsExactQuote = assetId === 'wow' && sweep && balanceAtomic > 1n
+    && sweepFee !== null && sweepFee > 0n && balanceAtomic <= sweepFee;
+  const canContinue = !validationError && (wowMaxNeedsExactQuote || (usesFeePicker
     ? selectedFeeSat !== null && effectiveAtomic !== null && effectiveAtomic > 0n && !validationError
-    : effectiveAtomic !== null && effectiveAtomic > 0n && !validationError;
+    : effectiveAtomic !== null && effectiveAtomic > 0n && !validationError));
 
   const totalAtomic =
     effectiveAtomic !== null && selectedFeeSat !== null
@@ -1316,6 +1320,9 @@ function Compose({
           </strong>
         </div>
       )}
+      {wowMaxNeedsExactQuote && <div data-testid="send-max-exact-fee-note" style={{ fontSize: 11, color: 'var(--smirk-fg-muted)' }}>
+        The estimate leaves no spendable amount. The exact fee will be checked before sending.
+      </div>}
       {/* Max on XMR/WOW sends balance minus this estimate, so Continue waits
           for it. Say so while it loads, and why if it does not arrive. */}
       {!usesFeePicker && estimateLoading && (

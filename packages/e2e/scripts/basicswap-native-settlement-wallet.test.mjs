@@ -5,7 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
+import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
@@ -19,6 +19,33 @@ test('settlement bindings resolve their exact source while all other private imp
  assert.equal(result.host,join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
  assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
  await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
+});
+test('funded preparation diagnostic accepts only bounded public stage reasons',()=>{
+ assert.equal(boundedFundedPreparationDiagnostic('stage-timer-fired'),'stage-timer-fired');
+ for(const cause of ['clock-read','wall-rollback','monotonic-value','wallet-generation','wallet-identity','wallet-check'])assert.equal(boundedFundedPreparationDiagnostic(cause),cause);
+ assert.equal(boundedFundedPreparationDiagnostic('unknown'),'unknown');
+ assert.equal(boundedFundedPreparationDiagnostic('PRIVATE_CANARY'),'unknown');
+ assert.equal(boundedFundedPreparationDiagnostic({toString(){throw Error('PRIVATE_CANARY');}}),'unknown');
+});
+test('synthetic leader projection closes only both source data rows and preserves the actual module',async()=>{
+ const path=new URL('../../core/src/internal/native-ordinary-leader-admission.ts',import.meta.url).pathname,source=await readFile(path,'utf8'),ts=(await import('typescript')).default;
+ const project=projectSettlementClosedLeader(source,path),compile=async text=>{const js=ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;return import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));};
+ const original=await compile(source),closed=await compile(project.source);
+ assert.equal(closed.currentOrdinaryLeaderAdmission(),null);assert.equal(closed.currentHistoricalLeaderSupport(),null);
+ assert.deepEqual(Object.keys(closed).sort(),Object.keys(original).sort());
+ assert.throws(()=>closed.ordinaryLeaderProposal({}));assert.throws(()=>original.ordinaryLeaderProposal({}));
+ assert.equal((await readFile(path,'utf8')),source);
+ const already=projectSettlementClosedLeader(project.source,path);assert.equal(already.source,project.source);
+ for(const bad of [source.replace(/reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission\|null\s*=\s*\{/, 'reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = acquire('),source+'\nexport const reviewedOrdinaryLeaderAdmission=null;'])assert.throws(()=>projectSettlementClosedLeader(bad,path));
+});
+test('synthetic LTC selector projection changes only the literal and rejects foreign forms',async()=>{
+ const path=new URL('../../core/src/payments/utxo-spend-ledger.ts',import.meta.url).pathname,source=await readFile(path,'utf8'),ts=(await import('typescript')).default;
+ const projected=projectSettlementClosedLtcInstallation(source,path),tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),nodes=[];
+ const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='LTC_SPEND_LEDGER_INSTALLATION_ENABLED')nodes.push(node.initializer);ts.forEachChild(node,visit);};visit(tree);
+ assert.equal(nodes.length,1);const start=nodes[0].getStart(tree),end=nodes[0].end;
+ assert.equal(projected.source,source.slice(0,start)+'false'+source.slice(end));assert.equal((await readFile(path,'utf8')),source);
+ assert.equal(projectSettlementClosedLtcInstallation(projected.source,path).source,projected.source);
+ for(const bad of [source.slice(0,start)+'Boolean(false)'+source.slice(end),source+'\nexport const LTC_SPEND_LEDGER_INSTALLATION_ENABLED=false;'])assert.throws(()=>projectSettlementClosedLtcInstallation(bad,path));
 });
 test('runner requires one explicit supported browser and closed absolute arguments', () => {
   for (const browser of ['chromium','firefox']) assert.equal(admit(args(browser),{}).browser,browser);

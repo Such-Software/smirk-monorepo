@@ -375,7 +375,7 @@ fn every_declared_field_bound_is_enforced_on_decode_and_encode() {
     for kind in [5, 12] {
         let good = payload(kind).encode().unwrap();
         for (field, values) in [
-            (1, vec![0, 6, 8, u64::MAX]),
+            (1, vec![0, 6, 9, u64::MAX]),
             (3, vec![0, 599, 86401, u64::MAX]),
             (4, vec![0]),
             (5, vec![0]),
@@ -389,6 +389,7 @@ fn every_declared_field_bound_is_enforced_on_decode_and_encode() {
                 .is_err());
             }
         }
+        assert!(NegotiationPayload::decode(&changed_field(&good, 1, Field::Integer(8))).is_ok());
         for ttl in [600, 86400] {
             assert!(
                 NegotiationPayload::decode(&changed_field(&good, 3, Field::Integer(ttl))).is_ok()

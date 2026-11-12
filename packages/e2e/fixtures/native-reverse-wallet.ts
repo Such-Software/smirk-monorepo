@@ -48,7 +48,7 @@ export async function initializeRole(input:{role:'maker'|'requester';password:st
  if(!input.cold)await storage.set('smirk.security.operation-password.v1',{requirePasswordForSends:true,requirePasswordForSigning:false});
  phase=input.cold?'cold-initialized':'initialized';return {role,finiteCustody:true,cold:input.cold===true};
 }
-const proposal=()=>({protocol_version:'7',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'260000000',fee_to:'1000',deadline:String(epoch+172800)});
+const proposal=()=>({protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',time_valid:'3600',lock_type:'2',lock_value:'172800',swap_type:'5',message_nets:'nostr',fee_from:'260000000',fee_to:'1000',deadline:String(epoch+172800)});
 export async function createMaker(relay:string,discovery:string){
  check(role==='maker'&&!maker,'maker_state');phase='maker-create';maker=await approved((await owner()).createNativeReverseMaker(proposal(),[relay],discovery));
  return {metadata:maker.observe(),transport:maker.transportBinding()};

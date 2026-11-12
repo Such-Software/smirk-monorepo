@@ -12,9 +12,9 @@ test('closed follower source fixture refuses on both platforms',async()=>ordinar
 test('policy is value-only, immutable and enforces forward principal and fee limits',()=>{
  const parsed=parseOrdinaryFollowerSupport(admission(),false) as OrdinaryFollowerAdmission;
  assert.ok(Object.isFrozen(parsed)&&Object.isFrozen(parsed.source)&&Object.isFrozen(parsed.limits));
- const terms={protocol_version:'7',coin_from:'3',coin_to:'9',swap_type:'5',amount_from:'1000000',amount_to:'100000000000'};
+ const terms={protocol_version:'8',coin_from:'3',coin_to:'9',swap_type:'5',amount_from:'1000000',amount_to:'100000000000'};
  assert.doesNotThrow(()=>assertOrdinaryFollowerTerms(parsed,terms,'50000'));
- for(const changed of [{coin_from:'9'},{coin_to:'3'},{swap_type:'4'},{amount_from:'1000001'},{amount_to:'100000000001'}])assert.throws(()=>assertOrdinaryFollowerTerms(parsed,{...terms,...changed},'50000'));
+ for(const changed of [{protocol_version:'7'},{coin_from:'9'},{coin_to:'3'},{swap_type:'4'},{amount_from:'1000001'},{amount_to:'100000000001'}])assert.throws(()=>assertOrdinaryFollowerTerms(parsed,{...terms,...changed},'50000'));
  assert.throws(()=>assertOrdinaryFollowerTerms(parsed,terms,'50001'));
  let reads=0;const poisoned={...admission(),get source(){reads++;throw Error('must not execute')}};
  assert.throws(()=>parseOrdinaryFollowerSupport(poisoned,false));assert.equal(reads,0);
@@ -49,7 +49,7 @@ test('Core forward witness binds native-origin facts to wallet, parent, child, s
  const parentNamespace=h(enc('Smirk/native-active-follower-outbox-namespace/v1'),hexToBytes(wallet32),hexToBytes(id),hexToBytes(approval),hexToBytes(backend));
  const artifact={...source,sourceCommit40:'98'.repeat(20)},initial=parseOrdinaryFollowerSupport(admission(),false) as OrdinaryFollowerAdmission;
  const {limits:_,...historicalRow}=admission();const historical=parseOrdinaryFollowerSupport({...historicalRow,purpose:'historical-forward-follower'},true);
- const base={schema:1,kind:'forward-requester',codec:'owned-request-active-v1',wallet32,approvalId32:id,approval32:approval,backend32:backend,parentNamespace32:parentNamespace,parentSession32:parentSession,childSession32:childSession,intent32:intent,activePolicy32:'18'.repeat(32),offerDigest32:offer,generation:'7',deadline:'900',protocol_version:'7',coin_from:'3',coin_to:'9',swap_type:'5',amount_from:'1000000',amount_to:'100000000000',fee_from:feeFrom,fee_to:feeTo};
+ const base={schema:1,kind:'forward-requester',codec:'owned-request-active-v1',wallet32,approvalId32:id,approval32:approval,backend32:backend,parentNamespace32:parentNamespace,parentSession32:parentSession,childSession32:childSession,intent32:intent,activePolicy32:'18'.repeat(32),offerDigest32:offer,generation:'7',deadline:'900',protocol_version:'8',coin_from:'3',coin_to:'9',swap_type:'5',amount_from:'1000000',amount_to:'100000000000',fee_from:feeFrom,fee_to:feeTo};
  function setup(patch:Record<string,unknown>={}){
   const actor={},token={},host={},witnesses=new WeakMap(),facts={...base,...patch};let used=false,selectedInitial:unknown=initial,selectedHistorical:unknown=historical;
   const verifier={consume(value:unknown,actual:unknown,parent:unknown){if(value!==token||actual!==actor||parent!==host||used)throw Error('native origin refused');used=true;return JSON.stringify(facts);}};

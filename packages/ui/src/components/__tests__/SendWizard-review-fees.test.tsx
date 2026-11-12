@@ -112,6 +112,7 @@ function parseDecimal(decimals: number, text: string): bigint | null {
 
 interface HostProps {
   assetId: string;
+  balance?: bigint | undefined;
   fees: Calls<FeeTiers>;
   estimates: Calls<bigint | null>;
   counts: Calls<number | null>;
@@ -120,7 +121,7 @@ interface HostProps {
   feeRates?: ((assetId: string) => Promise<FeeTiers>) | undefined;
 }
 
-function Host({ assetId, fees, estimates, counts, submits, feeRates }: HostProps) {
+function Host({ assetId, balance, fees, estimates, counts, submits, feeRates }: HostProps) {
   // Subscribing re-renders the host on every session write, and each render
   // hands SendWizard new callback identities, as the popup does.
   useSessionState();
@@ -128,7 +129,7 @@ function Host({ assetId, fees, estimates, counts, submits, feeRates }: HostProps
     assetIds: [assetId],
     validateAddress: () => null,
     parseAmount: (id: string, text: string) => parseDecimal(id === 'btc' || id === 'ltc' ? 8 : 12, text),
-    resolveBalance: (id: string) => (id === 'btc' || id === 'ltc' ? 1_000_000n : 10n ** 12n),
+    resolveBalance: (id: string) => balance ?? (id === 'btc' || id === 'ltc' ? 1_000_000n : 10n ** 12n),
     resolveFeeRates: (id: string) => (feeRates ? feeRates(id) : fees.request()),
     resolveSendFeeEstimate: () => estimates.request(),
     resolveSweepInputCount: () => counts.request(),
@@ -187,6 +188,7 @@ async function mount(
   step: number,
   fields: Record<string, unknown>,
   feeRates?: (assetId: string) => Promise<FeeTiers>,
+  balance?: bigint,
 ): Promise<Mounted> {
   const store = new SessionStateStore(new InMemoryStorage());
   await store.update((s) => {
@@ -194,6 +196,7 @@ async function mount(
   });
   const props: HostProps = {
     assetId: fields.fromAssetId as string,
+    balance,
     fees: new Calls<FeeTiers>(),
     estimates: new Calls<bigint | null>(),
     counts: new Calls<number | null>(),
@@ -554,6 +557,44 @@ test('Compose: a fee service that never replies ends on the popup fallback tiers
 // ---------------------------------------------------------------------------
 
 const XMR_MAX = { fromAssetId: 'xmr', toAddress: DESTINATION, amountText: '', feeTier: 'normal', sweep: true };
+
+test('WOW Max can request an exact quote when the rough estimate exceeds a positive balance', async () => {
+  const m = await mount(2, { ...XMR_MAX, fromAssetId: 'wow' }, undefined, 3000n);
+  assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), true);
+  for (const d of m.estimates.pending()) d.resolve(4500n);
+  await settle();
+  assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), false);
+  assert.ok(byTestId(m.root, 'send-max-exact-fee-note'));
+  click(byTestId(m.root, 'send-compose-continue')!);
+  await settle();
+  assert.equal((await m.store.load()).wizards.send?.fields.previewAmountAtomic, undefined);
+  assert.deepEqual(m.submits, []);
+});
+
+test('WOW Max still refuses an unavailable rough estimate', async () => {
+  const m = await mount(2, { ...XMR_MAX, fromAssetId: 'wow' }, undefined, 3000n);
+  for (const d of m.estimates.pending()) d.resolve(null);
+  await settle();
+  assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), true);
+  assert.equal(shown(m.root, 'send-max-exact-fee-note'), false);
+});
+
+for (const balance of [0n, 1n, 4500n]) test(`WOW Max quote admission preserves the balance boundary (${balance})`, async () => {
+  const m = await mount(2, { ...XMR_MAX, fromAssetId: 'wow' }, undefined, balance);
+  for (const d of m.estimates.pending()) d.resolve(4500n);
+  await settle();
+  assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), balance <= 1n);
+  assert.equal(shown(m.root, 'send-max-exact-fee-note'), balance > 1n);
+  assert.deepEqual(m.submits, []);
+});
+
+test('WOW typed amounts remain bounded by balance and do not borrow the Max quote path', async () => {
+  const m = await mount(2, { ...XMR_MAX, fromAssetId: 'wow', sweep: false, amountText: '1' }, undefined, 3000n);
+  for (const d of m.estimates.pending()) d.resolve(4500n);
+  await settle();
+  assert.equal(isDisabled(byTestId(m.root, 'send-compose-continue')!), true);
+  assert.equal(shown(m.root, 'send-max-exact-fee-note'), false);
+});
 
 test('XMR Compose Max: session writes neither re-estimate nor turn Continue off', async () => {
   const m = await mount(2, XMR_MAX);

@@ -52,7 +52,7 @@ impl Offer {
         }
         let valid_protocol = match offer.swap_type {
             1 => !privacy_from && !privacy_to && (4..=5).contains(&offer.protocol_version),
-            5 => (6..=7).contains(&offer.protocol_version),
+            5 => (6..=8).contains(&offer.protocol_version),
             _ => false,
         };
         if !valid_protocol {

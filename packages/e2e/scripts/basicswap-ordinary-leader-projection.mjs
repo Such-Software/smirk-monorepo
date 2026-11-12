@@ -20,7 +20,7 @@ export function projectOrdinaryLeaderInitializers(source,path,values){
 }
 export function ordinaryLeaderFixtureSelection(native,walletDigest,extensionDirectory,algorithmId){
   const extensionId=hash(extensionDirectory).slice(0,32).replace(/[0-9a-f]/g,n=>String.fromCharCode(97+parseInt(n,16)));
-  const common={schema:1,reviewSha256:hash('fundless ordinary leader qualification only'),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:7,swapType:5,surface:'persistent-browser-mv3',extensionId,
+  const common={schema:1,reviewSha256:hash('fundless ordinary leader qualification only'),network:'mainnet',role:'leader',coinFrom:'LTC',coinTo:'WOW',protocol:8,swapType:5,surface:'persistent-browser-mv3',extensionId,
     source:{nativeInputsDigest32:native.sourceManifestSha256,productWasmDigest32:native.wasmSha256,productGlueDigest32:native.moduleSha256,walletWasmDigest32:walletDigest,algorithmId}};
   return {initial:{...common,purpose:'ordinary-native-ltc-leader',limits:{ltcPrincipalAtoms:'101000',wowPrincipalAtoms:'50000000000',ltcFundingFeeAtoms:'10000',wowSweepFeeAtoms:'1000000000'}},historical:{...common,purpose:'historical-native-ltc-leader'}};
 }

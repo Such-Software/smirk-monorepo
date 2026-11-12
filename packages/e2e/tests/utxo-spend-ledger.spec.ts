@@ -222,12 +222,13 @@ test.beforeAll(async () => {
   function visit(node: ts.Node) { if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'LTC_SPEND_LEDGER_INSTALLATION_ENABLED' && node.initializer)
     initializers.push(node.initializer); ts.forEachChild(node, visit); }
   visit(tree);
-  if (initializers.length !== 1 || initializers[0]!.kind !== ts.SyntaxKind.FalseKeyword)
-    throw new Error('Fixture requires one closed installation initializer');
+  if (initializers.length !== 1 || ![ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.TrueKeyword].includes(initializers[0]!.kind))
+    throw new Error('Fixture requires one literal installation initializer');
   const initializer = initializers[0]!;
+  const closed = source.slice(0, initializer.getStart(tree)) + 'false' + source.slice(initializer.end);
   const activated = source.slice(0, initializer.getStart(tree)) + 'true' + source.slice(initializer.end);
   const pins = [];
-  for (const [name, input] of [['closed', source], ['synthetic-activated', activated]] as const) {
+  for (const [name, input] of [['closed', closed], ['synthetic-activated', activated]] as const) {
     const result = await build({ stdin: { contents: fixture, resolveDir: root, loader: 'ts' }, write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', alias: {
       '@smirk/core/internal/wallet-authority': resolve(root, 'packages/core/src/internal/wallet-authority.ts'),
       '@smirk/core/internal/send-broadcast-checkpoint': resolve(root, 'packages/core/src/payments/send-broadcast-checkpoint.ts'),

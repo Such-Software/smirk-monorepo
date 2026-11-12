@@ -192,13 +192,24 @@ test('the Send qualification loader binds the fixed bridge only in its dedicated
   const methods=object.properties.filter(p=>ts.isMethodDeclaration(p)&&['resolveId','load'].includes(p.name.getText(ast)));
   const body=ts.transpileModule('const hook = {'+methods.map(p=>p.getText(ast)).join(',')+'};',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
   const qualificationPath=join(root,'packages/core/dist/payments/wow-spend-ledger-qualification.js');
+  const policyPath=join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js');
+  const originalPolicy=fs.readFileSync(policyPath,'utf8');
+  const policyTree=ts.createSourceFile('policy.js',originalPolicy,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+  const policyDeclaration=policyTree.statements.flatMap(statement=>ts.isVariableStatement(statement)
+    ? [...statement.declarationList.declarations].filter(declaration=>ts.isIdentifier(declaration.name)
+      && declaration.name.text==='WOW_SPEND_LEDGER_INSTALLATION_ENABLED') : []);
+  assert.equal(policyDeclaration.length,1,'The dedicated fixture selects the fixed installation constant');
+  const initializer=policyDeclaration[0].initializer;
+  assert.ok(initializer&&[ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword].includes(initializer.kind));
+  const closedPolicy=Buffer.from(originalPolicy.slice(0,initializer.getStart(policyTree))+'false'+originalPolicy.slice(initializer.end));
+
   const bridgePath=join(root,'packages/core/dist/payments/wow-ordinary-send-qualification-bridge.js');
   const walletJs=Buffer.from('export const wasm_bindgen = () => { throw new Error("Inert metadata-only glue"); };');
   const metadata={schema:1,sourceCommit:'1'.repeat(40),walletJavascript32:hash('glue'),walletWasm32:hash('module'),nativeAdmission32:hash('admission')};
   const { nativeSwapProductPlugin }=await tsImport(pathToFileURL(join(root,'packages/extension/native-swap-product-plugin.ts')).href,import.meta.url);
   const inputs=new Map(), observed=new Map();
   const hook=new Function('qualification','qualificationPath','bridgePath','wowInstallPath','options','ROOT','walletJs','inputs','hash','read','resolve','dirname','join',body+';return hook;')(
-    metadata,qualificationPath,bridgePath,join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js'),{purpose:'wow-ordinary-send'},root,walletJs,inputs,hash,path=>fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
+    metadata,qualificationPath,bridgePath,join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js'),{purpose:'wow-ordinary-send'},root,walletJs,inputs,hash,path=>path===policyPath?closedPolicy:fs.readFileSync(path),resolve,(await import('node:path')).dirname,join);
   const result=await build({configFile:false,root,publicDir:false,envDir:fixture(t).root,logLevel:'silent',esbuild:nativeRecoveryJsxOptions(),
     plugins:[nativeSwapProductPlugin(),{name:'send-actual-loader-diagnostic',enforce:'pre',...hook,moduleParsed(info){observed.set(info.id,info.code);}}],
     build:{write:false,minify:false,rollupOptions:{input:join(root,'packages/e2e/fixtures/wow-ordinary-send.ts'),preserveEntrySignatures:'strict'}}});
@@ -212,10 +223,10 @@ test('the Send qualification loader binds the fixed bridge only in its dedicated
   for (const [path, code] of observed) if (path.startsWith(root + '/') && path.endsWith('.tsx'))
     assert.doesNotMatch(code, /\bReact\.createElement\s*\(/, 'the dedicated build must not depend on an unbound React global');
   assert.equal(inputs.get(bridgePath),hash(fs.readFileSync(bridgePath)));
-  const policyPath=join(root,'packages/core/dist/payments/wow-spend-ledger-policy.js');
-  assert.equal(inputs.get(policyPath),hash(fs.readFileSync(policyPath)));
+  assert.equal(inputs.get(policyPath),hash(closedPolicy));
   assert.match(observed.get(policyPath) ?? '', /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*true/);
-  assert.match(fs.readFileSync(policyPath,'utf8'), /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*false/);
+  assert.match(closedPolicy.toString('utf8'), /WOW_SPEND_LEDGER_INSTALLATION_ENABLED\s*=\s*false/);
+  assert.equal(fs.readFileSync(policyPath,'utf8'),originalPolicy,'The dedicated fixture preserves the actual source policy bytes');
   assert.ok(outputs.some(row=>row.type==='chunk'&&row.isEntry&&row.exports.includes('startSyntheticWowSend')));
   // Import the generated singleton chunk and its actual relative dependency graph.
   // A valid Rollup chunk split must not change this initialization property.

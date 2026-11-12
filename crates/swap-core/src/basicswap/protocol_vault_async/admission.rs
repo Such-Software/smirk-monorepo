@@ -82,7 +82,7 @@ impl LocalTradeIntent {
             || destination == [0; 20]
             || terms.coin_from != 3
             || terms.coin_to != 9
-            || terms.protocol_version != 7
+            || !matches!(terms.protocol_version, 7 | 8)
             || terms.swap_type != 5
             || terms.amount_from <= 100_000
             || terms.amount_to <= 100_000_000
@@ -402,7 +402,7 @@ impl RecoveryAdmission {
         let x=self.terms;
         let terms=Offer{protocol_version:x[0],coin_from:x[1],coin_to:x[2],amount_from:x[3],amount_to:x[4],
             min_bid_amount:x[5],time_valid:x[6],lock_type:x[7],lock_value:x[8],swap_type:x[9],message_nets:self.nets.clone()};
-        if x[10]!=0 || x[0]!=7 || x[1]!=3 || x[2]!=9 || x[9]!=5 || x[7]!=2 || self.nets!="nostr"
+        if x[10]!=0 || !matches!(x[0],7|8) || x[1]!=3 || x[2]!=9 || x[9]!=5 || x[7]!=2 || self.nets!="nostr"
             || self.wallet==[0;32] || self.approval==[0;32] || self.backend==[0;32] || self.source_session==[0;32]
             || self.generation==0 || self.fees.0==0 || self.fees.1==0 || self.destination==[0;20]
             || self.checked>=self.short_until || self.route_checked>self.checked || self.short_until>=self.until

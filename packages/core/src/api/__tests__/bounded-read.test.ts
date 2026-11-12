@@ -85,7 +85,9 @@ test('bounded HTTP errors reveal status only after counting their bodies', async
   }, async () => response([bytes('untrusted diagnostic')], 429));
 });
 
-test('already aborted calls perform no fetch and success clears its timeout', async () => {
+test('already aborted calls perform no fetch and success clears its timeout', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  context.mock.method(performance, 'now', () => 0);
   let calls = 0; let transportSignal: AbortSignal | undefined;
   const caller = new AbortController(); caller.abort();
   await fakeFetch(async () => {
@@ -93,7 +95,7 @@ test('already aborted calls perform no fetch and success clears its timeout', as
     assert.equal((await client.request('/read', { boundedRead: options(caller) })).code, 'BOUNDED_ABORTED');
     assert.equal(calls, 0);
     assert.equal((await client.request('/read', { boundedRead: options(new AbortController(), { timeoutMs: 10 }) })).status, 200);
-    await new Promise((done) => setTimeout(done, 20));
+    context.mock.timers.tick(20);
     assert.equal(transportSignal?.aborted, false);
   }, async (_url, init) => { calls++; transportSignal = init!.signal!; return response([bytes('{}')]); });
 });

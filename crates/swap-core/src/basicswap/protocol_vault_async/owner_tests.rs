@@ -24,6 +24,18 @@ pub(super) fn claim_json(mode: &str, descriptor: Option<&str>) -> String {
 fn binding() -> OwnedStoreBinding {
     OwnedStoreBinding::from_test_claim(&claim_json("create", None)).unwrap()
 }
+#[test]
+fn public_maker_creation_requires_current_protocol() {
+    for mode in ["create", "create-trade"] {
+        let mut claim: serde_json::Value = serde_json::from_str(&claim_json("create", None)).unwrap();
+        claim["mode"] = mode.into();
+        let legacy = claim.to_string();
+        assert!(OwnedStoreBinding::from_test_claim(&legacy).is_ok());
+        assert!(OwnedStoreBinding::parse_public_claim(&legacy).is_err());
+        claim["proposal"]["protocol_version"] = "8".into();
+        assert!(OwnedStoreBinding::parse_public_claim(&claim.to_string()).is_ok());
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,

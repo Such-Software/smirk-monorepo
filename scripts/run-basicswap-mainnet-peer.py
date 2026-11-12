@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import ctypes
 import errno
+import getpass
 import hashlib
 import json
 import logging
@@ -25,9 +26,10 @@ import stat
 import subprocess
 import sys
 import time
+import warnings
 from urllib.parse import urlsplit
 
-PIN = '277b46b0278f1cc76199f7e847988647a1b36e38'
+PIN = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 ASSETS = {'particl', 'litecoin', 'wownero'}
 class Refusal(Exception): pass
 
@@ -171,7 +173,20 @@ def stock_imports(plan):
     from basicswap.interface.prepare_util import PrepareContext
     return prepare, run, PrepareContext
 
-def prepare_profile(plan, name, digest):
+def prompt_http_password():
+    need(sys.stdin.isatty(), 'hidden_password_requires_interactive_tty')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', getpass.GetPassWarning)
+            password = getpass.getpass('New local UI password: ')
+            confirmation = getpass.getpass('Confirm local UI password: ')
+    except (getpass.GetPassWarning, EOFError, OSError):
+        raise Refusal('hidden_password_input_unavailable') from None
+    need(bool(password) and password == confirmation, 'password_empty_or_confirmation_mismatch')
+    return password
+
+def prepare_profile(plan, name, digest, http_password=None):
+    operator_password = http_password is not None
     root = Path(plan['directory']); node(root, 0o700, True)
     profile = root / name; need(not profile.exists() and not profile.is_symlink(), 'profile_exists_never_reset')
     profile.mkdir(mode=0o700); syncdir(root)
@@ -191,14 +206,15 @@ def prepare_profile(plan, name, digest):
             elif network['type'] == 'smsg': network['enabled'] = False
         part = config['chainclients']['particl']; part['bindir'] = str(Path(plan['executables']['particld']['path']).parent); part['manage_daemon'] = True
         ltc = config['chainclients']['litecoin']; ltc.update(connection_type='electrum', manage_daemon=False, electrum_clearnet_servers=['{host}:{port}:ssl'.format(**plan['electrum'])], electrum_onion_servers=[])
-        wow = config['chainclients']['wownero']; wallet_user = 'dedicated-engine'; wallet_password = secrets.token_urlsafe(32); http_password = secrets.token_urlsafe(32)
+        wow = config['chainclients']['wownero']; wallet_user = 'dedicated-engine'; wallet_password = secrets.token_urlsafe(32)
+        if http_password is None: http_password = secrets.token_urlsafe(32)
         wow.update(manage_daemon=False, manage_wallet_daemon=False, rpchost=plan['wow_daemon']['host'], rpcport=plan['wow_daemon']['port'], walletrpchost='127.0.0.1', walletrpcuser=wallet_user, walletrpcpassword=wallet_password, core_version_no='0.11.5.0', trusted_daemon=False)
         from basicswap.util.rfc2440 import rfc2440_hash_password
         config['client_auth_hash'] = rfc2440_hash_password(http_password)
         # Config is still exclusively owned, unstarted and fresh. No existing wallet
         # configuration is ever rewritten by this phase.
         with config_file.open('w') as stream: json.dump(config, stream, indent=2); stream.flush(); os.fsync(stream.fileno())
-        fresh_json(profile / 'local-controller-auth.json', {'http_password': http_password})
+        fresh_json(profile / 'local-controller-auth.json', {'mode': 'operator-hidden-password'} if operator_password else {'http_password': http_password})
         part_config = Path(part['datadir']) / 'particl.conf'
         remove = ('zmqpubsmsg=', 'zmqpubhashwtx=', 'serverkeyzmq=', 'staking=', 'debug=', 'debuglogfile=', 'printtoconsole=', 'connect=', 'listen=', 'dnsseed=', 'findpeers=', 'maxconnections=')
         lines = [line for line in part_config.read_text().splitlines() if not line.startswith(remove)]
@@ -339,7 +355,10 @@ def main():
     parser = SafeParser(description=__doc__)
     parser.add_argument('--plan', required=True); parser.add_argument('--action', choices=['check', 'prepare', 'initialize', 'run'], default='check')
     parser.add_argument('--peer', choices=['peer-a', 'peer-b']); parser.add_argument('--reviewed-source-sha256'); parser.add_argument('--reviewed-plan-sha256'); parser.add_argument('--child', action='store_true', help=argparse.SUPPRESS)
-    args = parser.parse_args(); plan_path = canonical(Path(args.plan)); plan = read_private(plan_path); digest = sha(plan_path)
+    parser.add_argument('--prompt-ui-password', action='store_true', help='Choose local UI password through hidden TTY input during fresh prepare only')
+    args = parser.parse_args()
+    need(not args.prompt_ui_password or (args.action == 'prepare' and not args.child), 'password_prompt_requires_fresh_prepare')
+    plan_path = canonical(Path(args.plan)); plan = read_private(plan_path); digest = sha(plan_path)
     root = check(plan)
     if args.action == 'check': return {'ok': True, 'scope': 'public_preflight_only', 'network': 'mainnet', 'runtime_started': False, 'wallets_initialized': False}
     need(args.reviewed_source_sha256 == sha(Path(__file__)) and args.reviewed_plan_sha256 == digest, 'reviewed_source_and_plan_hashes_required')
@@ -353,8 +372,12 @@ def main():
         child_plan_path = args.plan
         child(plan, args.peer, args.action)
     elif args.action == 'prepare':
+        if root.exists(): node(root, 0o700, True)
+        profile = root / args.peer
+        need(not profile.exists() and not profile.is_symlink(), 'profile_exists_never_reset')
+        http_password = prompt_http_password() if args.prompt_ui_password else None
         if not root.exists(): root.mkdir(mode=0o700); syncdir(root.parent)
-        node(root, 0o700, True); prepare_profile(plan, args.peer, digest)
+        node(root, 0o700, True); prepare_profile(plan, args.peer, digest, http_password)
     else: supervise(plan, args.peer, args.action, digest, args)
     return {'ok': True, 'action': args.action, 'peer': args.peer, 'funding_authority': False, 'chain_confirmation': 'unknown'}
 

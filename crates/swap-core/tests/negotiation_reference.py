@@ -189,7 +189,8 @@ def main():
             canonical(kind, dict(fields, time_valid=86400))
             for invalid in (599, 86401):
                 refused(payload(kind, dict(fields, time_valid=invalid)), divergence=True)
-            for invalid in (0, 6, 8):
+            canonical(kind, dict(fields, protocol_version=8))
+            for invalid in (0, 6, 9):
                 refused(payload(kind, dict(fields, protocol_version=invalid)), divergence=True)
         # Every required field is omitted independently. Optional network default
         # omission is the sole allowed absence in these fully populated vectors.

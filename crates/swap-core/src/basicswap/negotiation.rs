@@ -239,7 +239,7 @@ fn prefix(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 fn initial(version: u64, ttl: u64, amount: u64, amount_to: u64, nets: &str) -> Result<()> {
-    if version != 7
+    if !matches!(version, 7 | 8)
         || !(600..=86_400).contains(&ttl)
         || amount == 0
         || amount_to == 0

@@ -100,7 +100,7 @@ fn publication_refuses_unsupported_terms_before_work() {
         match change {
             0 => terms.coin_to = 6,
             1 => terms.coin_to = 99,
-            2 => terms.protocol_version = 8,
+            2 => terms.protocol_version = 9,
             3 => terms.swap_type = 1,
             4 => terms.min_bid_amount -= 1,
             5 => terms.amount_to = 0,
