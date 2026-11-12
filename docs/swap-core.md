@@ -16,7 +16,13 @@ separate implementations and qualification.
 
 ## Implemented scope
 
-The reference is [BasicSwap v0.19.0](https://github.com/basicswap/basicswap/tree/277b46b0278f1cc76199f7e847988647a1b36e38),
+The current interoperability target is BasicSwap v0.19.2 at
+`d9313b20fc131251b50a4cf1cbcabeefbb006656`, adaptor protocol 8. The v0.19.0
+reference and protocol 7 details below describe the earlier implementation and
+retained historical cases. A new stock operation still requires its own reviewed
+source, runtime and admission evidence.
+
+The original reference was [BasicSwap v0.19.0](https://github.com/basicswap/basicswap/tree/277b46b0278f1cc76199f7e847988647a1b36e38),
 commit `277b46b0278f1cc76199f7e847988647a1b36e38`, distributed under the MIT license.
 Message compatibility is limited to its Nostr transport and uncompressed SMSG
 payload format 2. The separate public graph scope is described below.
