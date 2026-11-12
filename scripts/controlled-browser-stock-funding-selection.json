@@ -1,12 +1,12 @@
 {
   "operations": [
     {
-      "assessmentReviewSha256": "45d08920307847148a370611986c9f8b77b7f8ffe4820b88078edaf61b311de6",
+      "assessmentReviewSha256": "cfa1f1b98f4e9de521bdd93bc20fb66b5f320dc28d6c78d7d69e5c29d9bc2044",
       "nodeSha256": "27db838bb204ef7c21df2931f5656e4c8fb32e6e947f363a402b49714d32b5b1",
       "purpose": "mac-alice-funding-readonly-assessment",
       "pythonSha256": "7ebde552773a4045532637b114d645a313e045ac07b26f5e520bf039f1e34063",
-      "readerReviewSha256": "e4f3a23e57242678bcc23b39396fad37780dcb5341644f30dbf760be8d584a34",
-      "reviewId": "0da54cba98e9ac250907421920aeee0c",
+      "readerReviewSha256": "64e374f0652542a307503d4a25033abc3e6584d54b00ddb364a180111e50f46d",
+      "reviewId": "abab1846f6a396caefd183e5f7a1f11c",
       "schema": 1
     }
   ],
