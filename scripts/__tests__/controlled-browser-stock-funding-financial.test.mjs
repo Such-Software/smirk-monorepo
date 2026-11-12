@@ -4,6 +4,11 @@ import { validateFinancialReview,selectedFinancialReview,reviewedFundingOperatio
  ORIGINAL_CAMPAIGN,FUNDING_BACKEND,fundingDigest,FinancialOwnerRefusal,financialFundingOwnerAdmissions,financialOwnerFailureCause } from '../controlled-browser-stock-funding-financial.mjs';
 const home='/Users/jw',now=100000,sha='a'.repeat(64);
 const copy=value=>JSON.parse(JSON.stringify(value));
+test('each source-admitted financial review is selectable and immutable',()=>{
+ if(financialFundingOwnerAdmissions===null){assert.throws(()=>selectedFinancialReview(sha));return;}
+ assert.ok(Array.isArray(financialFundingOwnerAdmissions)&&Object.isFrozen(financialFundingOwnerAdmissions));
+ for(const row of financialFundingOwnerAdmissions){assert.ok(Object.isFrozen(row));assert.equal(selectedFinancialReview(row.reviewSha256),row);}
+});
 function fixture(){
  const review={schema:1,kind:'controlled-stock-funding-financial-review',purpose:FINANCIAL_PURPOSE,wallet:'alice',financialAuthority:false,
  reviewedAt:now-1000,validUntil:now+60000,maxRunMs:1000,out:home+'/Build/run/funding',codeSha256:sha,runtime:{schema:1},
