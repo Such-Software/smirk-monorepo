@@ -195,9 +195,43 @@ test('no readonly report escapes before the stable final height read',async()=>{
  f.effects.request=async(route:string,body?:any,auth?:string)=>{if(route==='/wallet/heights'&&++count===2)await held;return original(route,body,auth);};
  let settled=false;const pending=assessExistingFundingInputs('inert fictional input',f.scope,f.effects).then(value=>{settled=true;return value;});await new Promise(resolve=>setTimeout(resolve,0));assert.equal(settled,false);release();assert.equal((await pending).financialAuthority,false);assert.equal(f.erased(),true);
 });
-test('readonly request transport enforces sixteen-call and original deadline bounds',async()=>{
+test('readonly request transport enforces twenty actual-fetch and original deadline bounds',async()=>{
  let calls=0;const fetcher=async(url:any)=>{calls++;const response=new Response('{}',{status:200});Object.defineProperty(response,'url',{value:url});return response;};
  const transport=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+10000,new AbortController().signal);
- for(let i=0;i<16;i++)await transport('/wallet/heights',undefined,'Bearer fictional');await assert.rejects(transport('/wallet/heights',undefined,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(calls,16);
- const expired=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()-1,new AbortController().signal);await assert.rejects(expired('/wallet/heights',undefined,'Bearer fictional'));assert.equal(calls,16);
+ for(let i=0;i<20;i++)await transport('/wallet/heights',undefined,'Bearer fictional');await assert.rejects(transport('/wallet/heights',undefined,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(calls,20);
+ const expired=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()-1,new AbortController().signal);await assert.rejects(expired('/wallet/heights',undefined,'Bearer fictional'));assert.equal(calls,20);
+});
+
+function retryTransport(statuses:number[],options:{body?:string;foreign?:boolean;redirected?:boolean;cancelStalls?:boolean;requirePriorCancel?:boolean;deadlineMs?:number}={}){
+ const state={calls:0,canceled:0,methods:[] as string[]},controller=new AbortController();
+ const fetcher=async(url:any,init:any)=>{if(options.requirePriorCancel)assert.equal(state.canceled,state.calls);state.calls++;state.methods.push(init.method);const status=statuses[Math.min(state.calls-1,statuses.length-1)]!;
+  const body=new ReadableStream<Uint8Array>({start(stream){stream.enqueue(new TextEncoder().encode(options.body??'{}'));stream.close();},cancel(){state.canceled++;if(options.cancelStalls)return new Promise<void>(()=>{});}});
+  const response=new Response(body,{status});Object.defineProperty(response,'url',{value:options.foreign?'https://other.invalid/':url});Object.defineProperty(response,'redirected',{value:options.redirected??false});return response;};
+ return{state,controller,request:boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+(options.deadlineMs??5000),controller.signal)};
+}
+const fictionalWowBody={asset:'wow',address:'fictional-public-address',view_key:'fictional-private-value'};
+test('WOW unspent retries only HTTP503 and cancels each discarded body before success',async()=>{
+ const f=retryTransport([503,503,200],{requirePriorCancel:true});assert.deepEqual(await f.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'),{});
+ assert.equal(f.state.calls,3);assert.equal(f.state.canceled,2);assert.deepEqual(f.state.methods,['POST','POST','POST']);
+});
+test('WOW unspent exhaustion and non503 failures retain a fixed route-specific cause',async()=>{
+ for(const [statuses,calls,code] of [[[503],3,'assessment_wow_unspent_http_503'],[[500],1,'assessment_wow_unspent_http_500']] as const){
+  const f=retryTransport([...statuses]);await assert.rejects(f.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code===code);assert.equal(f.state.calls,calls);assert.equal(f.state.canceled,calls);
+ }
+});
+test('auth, other reads, malformed success and foreign responses never acquire retry authority',async()=>{
+ for(const route of ['/auth/nostr','/wallet/lws/history','/wallet/heights'] as const){const f=retryTransport([503]);await assert.rejects(f.request(route,route==='/wallet/lws/history'?fictionalWowBody:undefined,route==='/auth/nostr'?'Nostr fictional':'Bearer fictional'));assert.equal(f.state.calls,1);}
+ for(const options of [{body:'not JSON'}, {foreign:true}, {redirected:true}]){const f=retryTransport([options.body?200:503],options);await assert.rejects(f.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'));assert.equal(f.state.calls,1);}
+ const financial=retryTransport([200]);await assert.rejects(financial.request('/wallet/lws/submit_tx' as any,fictionalWowBody,'Bearer fictional'));assert.equal(financial.state.calls,0);
+});
+test('unspent backoff and body cancellation remain bounded by abort and the original deadline',async()=>{
+ const aborted=retryTransport([503]);const pending=aborted.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional');setTimeout(()=>aborted.controller.abort(),30);await assert.rejects(pending);assert.equal(aborted.state.calls,1);
+ for(const cancelStalls of [false,true]){const f=retryTransport([503],{deadlineMs:40,cancelStalls});await assert.rejects(f.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'));assert.equal(f.state.calls,1);}
+ const before=retryTransport([503]);before.controller.abort();await assert.rejects(before.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'));assert.equal(before.state.calls,0);
+});
+test('retry attempts consume the shared actual-fetch budget',async()=>{
+ // The same bounded owner has room for two failed attempts, not a fresh three-call budget.
+ const state={calls:0},controller=new AbortController();const fetcher=async(url:any)=>{state.calls++;const response=new Response('{}',{status:state.calls<=18?200:503});Object.defineProperty(response,'url',{value:url});return response;};
+ const request=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+5000,controller.signal);for(let i=0;i<18;i++)await request('/wallet/heights',undefined,'Bearer fictional');
+ await assert.rejects(request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(state.calls,20);
 });
