@@ -106,6 +106,23 @@ class ClosedTests(unittest.TestCase):
             with self.assertRaisesRegex(p.Refusal,'stock_credit_selection_unknown'):daemon.collect('1'*64)
 
 class GraphTests(SelectedFixture):
+    def test_modern_read_only_graph_requires_42_11_and_protocol_8(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            db=Path(directory).resolve()/'modern.db';con=sqlite3.connect(db);db.chmod(0o600)
+            con.executescript("CREATE TABLE kv_int(key TEXT,value INTEGER); INSERT INTO kv_int VALUES ('db_version',42),('db_data_version',11);")
+            con.executescript('CREATE TABLE offers(offer_id BLOB,protocol_version INTEGER,coin_from INTEGER,coin_to INTEGER,amount_from INTEGER,amount_to INTEGER,bid_reversed INTEGER); CREATE TABLE bids(bid_id BLOB,offer_id BLOB,amount INTEGER,amount_to INTEGER,was_sent INTEGER,was_received INTEGER); CREATE TABLE xmr_swaps(bid_id BLOB,b_lock_tx_id BLOB,dest_bl TEXT); CREATE TABLE transactions(bid_id BLOB,tx_type INTEGER,txid BLOB,spend_txid BLOB);')
+            bid,offer,lock,sweep=(bytes.fromhex(x*n) for x,n in [('1',56),('2',56),('3',64),('4',64)])
+            con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?)',(offer,8,3,9,100,1000,0));con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?)',(bid,offer,100,1000,0,1));con.execute('INSERT INTO xmr_swaps VALUES (?,?,?)',(bid,lock,None));con.execute('INSERT INTO transactions VALUES (?,?,?,?)',(bid,12,lock,sweep));con.commit();con.close()
+            read=lambda modern:module.read_case_graph(db,bid.hex(),offer.hex(),lock.hex(),sweep.hex(),'100','1000',lambda:None,'synthetic-primary',modern=modern)
+            before=db.read_bytes();self.assertEqual(read(True)['lock']['spend_txid'],sweep.hex());self.assertEqual(db.read_bytes(),before)
+            with self.assertRaises(ValueError):read(False)
+            con=sqlite3.connect(db);con.execute('UPDATE offers SET protocol_version=7');con.commit();con.close()
+            with self.assertRaises(ValueError):read(True)
+            con=sqlite3.connect(db);con.execute('UPDATE offers SET protocol_version=8');con.execute("UPDATE kv_int SET value=40 WHERE key='db_version'");con.commit();con.close()
+            with self.assertRaises(ValueError):read(True)
+
     def test_read_only_exact_case_graph_and_foreign_deltas(self):
         import sqlite3
         import tempfile

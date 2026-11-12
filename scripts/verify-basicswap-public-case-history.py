@@ -25,8 +25,15 @@ import time
 ROOT = Path(__file__).resolve().parent
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PUBLIC_CASE_HISTORY_ADMISSIONS = None
+MODERN_REFERENCE_SHA = '91ba80544e6b0ad3aa928215c02d25537d41f2a007f71e468731798449327e36'
+
+def modern_reference():
+    path=ROOT/'lib/basicswap_stock_reference.py';raw=path.read_bytes()
+    need(len(raw)<=128*1024 and hashlib.sha256(raw).hexdigest()==MODERN_REFERENCE_SHA, 'public_history_reference_source_changed')
+    module=importlib.util.module_from_spec(importlib.util.spec_from_file_location('history_modern_reference',path))
+    exec(compile(raw,str(path),'exec'),module.__dict__);module.reference();return module
 PUBLIC_CAUSES = set()
-RETIREMENT_SHA = '2a7b20204081cf6316fa09b1459cfa172c42d1f5045671dce3a2753095d90117'
+RETIREMENT_SHA = 'c2c38e9cd0ad6337aa6adc8ce71b4818b043cbaff88428302b26e884fb52164e'
 # Offer direction and participant differ from script-chain payment order.
 LEGACY_CELLS = frozenset((('LtcForWow', 'Maker', 'Leader', 'Follower'),
                    ('WowForLtc', 'Taker', 'Leader', 'Follower'),
@@ -73,11 +80,11 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
 
 
-def cell(case):
+def cell(case, *, modern=False):
     need(type(case) is dict, 'public_history_role')
     result = tuple(case.get(key) for key in ('direction', 'stock_side', 'stock_role', 'native_role'))
     need(all(type(value) is str for value in result) and result in CELLS and case.get('network') == 'mainnet'
-         and type(case.get('protocol')) is int and case['protocol'] == 7,
+         and type(case.get('protocol')) is int and case['protocol'] == (8 if modern else 7),
          'public_history_role')
     return result
 
@@ -132,7 +139,8 @@ def validate_candidate(body, columns, now):
     """Pure evidence-shape check. The return value is never source admission."""
     exact(body, ('schema', 'kind', 'reviewed_at', 'valid_until', 'campaign_id',
                  'stock', 'prior', 'rows', 'quiet_inventory', 'successor'))
-    need(type(body['schema']) is int and body['schema'] == 1
+    modern = body.get('schema') == 2
+    need(type(body['schema']) is int and body['schema'] in (1,2)
          and body['kind'] == 'ordinary-stock-completed-history', 'public_history_scope')
     need(type(body['reviewed_at']) is int and type(body['valid_until']) is int
          and body['reviewed_at'] <= now < body['valid_until']
@@ -145,7 +153,7 @@ def validate_candidate(body, columns, now):
                   'wow_address_sha256', 'initial_inventory'))
     for key in ('plan_sha256', 'ltc_address_sha256', 'wow_address_sha256'):
         digest(stock[key])
-    need(stock['peer'] == 'peer-b', 'public_history_fixed_peer')
+    need(stock['peer'] == ('peer-a' if modern else 'peer-b'), 'public_history_fixed_peer')
     exact(stock['profile_node'], ('device', 'inode'))
     need(all(type(v) is str and re.fullmatch('0|[1-9][0-9]{0,23}', v)
              for v in stock['profile_node'].values()) and int(stock['profile_node']['inode']) > 0,
@@ -155,7 +163,7 @@ def validate_candidate(body, columns, now):
                       'network', 'protocol', 'ltc_atoms', 'wow_atoms', 'messaging_rows'))
     need(type(successor['messaging_rows']) is list and len(successor['messaging_rows']) <= 2, 'public_history_messaging_bound')
     for row in successor['messaging_rows']: exact(row, columns['smsgaddresses'])
-    digest(successor['case_id']); selected_cell = cell(successor)
+    digest(successor['case_id']); selected_cell = cell(successor, modern=modern)
     atoms(successor['ltc_atoms']); atoms(successor['wow_atoms'])
     prior = body['prior']
     need(type(prior) is list and 1 <= len(prior) < len(CELLS), 'public_history_prior_bound')
@@ -165,7 +173,7 @@ def validate_candidate(body, columns, now):
                     'stock_role', 'native_role', 'network', 'protocol', 'ltc_atoms', 'wow_atoms',
                     'transactions', 'evidence'))
         digest(old['case_id']); digest(old['review_id']); identifier(old['offer_id']); identifier(old['bid_id'])
-        selected = cell(old)
+        selected = cell(old, modern=modern)
         need(old['case_id'] != successor['case_id'] and old['case_id'] not in cases
              and old['offer_id'] not in offers and old['bid_id'] not in bids
              and selected != selected_cell and selected not in cells, 'public_history_duplicate_case')
@@ -176,7 +184,7 @@ def validate_candidate(body, columns, now):
             if key in ('ltc_refund', 'ltc_refund_spend') and value is None: continue
             digest(value); need(value not in transactions, 'public_history_duplicate_transaction'); transactions.add(value)
         exact(old['evidence'], ('case_review', 'stock_completion', 'ltc_settlement',
-                               'wow_settlement', 'campaign_snapshot'))
+                               'wow_settlement', 'campaign_snapshot') + (('reference_observation',) if modern else ()))
     rows = body['rows']; exact(rows, columns)
     for table, fields in columns.items():
         need(type(rows[table]) is list and len(rows[table]) <= 64, 'public_history_row_bound')
@@ -302,12 +310,27 @@ def selected_references(case_id):
 
 def bind_case(candidate, review):
     case = review['case']; expected = candidate['successor']
-    need(review['schema'] == 4 and case['case_id'] == expected['case_id']
+    need(review['schema'] == (5 if candidate['schema']==2 else 4) and case['case_id'] == expected['case_id']
          and all(case[key] == value for key, value in expected.items() if key != 'messaging_rows')
          and review['sources']['stock_plan_sha256'] == candidate['stock']['plan_sha256']
          and case['peer'] == candidate['stock']['peer']
          and all(case[coin + '_address_sha256'] == candidate['stock'][coin + '_address_sha256'] for coin in ('ltc', 'wow')),
          'public_history_successor_scope_changed')
+
+
+def modern_public_rows(connection, columns):
+    """Exact d931 42/11 public columns, preserving the unchanged archive reader."""
+    versions = connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+    need(len(versions)==2 and dict(versions)=={'db_version':42,'db_data_version':11}
+         and all(type(value) is int for _, value in versions), 'public_history_modern_database_versions')
+    for table in ('actions','prefunded_transactions'):
+        need(connection.execute('SELECT COUNT(*) FROM '+table).fetchone()[0]==0, 'public_history_pending_stock_work')
+    result={}
+    for table, fields in columns.items():
+        rows=connection.execute('SELECT '+','.join(fields)+' FROM '+table+' LIMIT 65').fetchall()
+        need(len(rows)<=64, 'public_history_row_bound')
+        result[table]=sorted([{key:value.hex() if isinstance(value,bytes) else value for key,value in zip(fields,row)} for row in rows],key=canonical)
+    return result
 
 
 def snapshot_public_rows(candidate, connected_owner, review, plan, maker):
@@ -328,7 +351,7 @@ def snapshot_public_rows(candidate, connected_owner, review, plan, maker):
                  'need': need, 'COLUMNS': columns, 'canonical': canonical, 'sqlite3': sqlite3,
                  'os': os, 'stat': stat, 'time': time, 'Path': Path, 'quote': quote, 'Refusal': Refusal}
     exec(functions(archive, ('public_rows', 'database_snapshot')), namespace)
-    original = namespace['public_rows']
+    original = (lambda connection: modern_public_rows(connection, columns)) if candidate['schema']==2 else namespace['public_rows']
     def complete_rows(connection):
         rows = original(connection)
         for table in ('wallet_locked_utxos', 'automationlinks'):
@@ -385,7 +408,7 @@ def assert_stage(candidate, observed, summary, case, stage, offer_id=None, bid_i
             remaining.pop(matches[0])
         delta[table] = remaining
     own = case['stock_side'] == 'Maker'; reverse = case['direction'] == 'WowForLtc'
-    need(cell(case) == cell(candidate['successor']) and case['case_id'] == candidate['successor']['case_id'],
+    need(cell(case,modern=candidate['schema']==2) == cell(candidate['successor'],modern=candidate['schema']==2) and case['case_id'] == candidate['successor']['case_id'],
          'public_history_current_case_changed')
     has_offer, has_bid = stage != 'publish', stage in ('accept', 'new_sent_bid')
     need((own and stage in ('publish', 'accept')) or (not own and stage in ('new_offer', 'new_sent_bid')),
@@ -394,13 +417,13 @@ def assert_stage(candidate, observed, summary, case, stage, offer_id=None, bid_i
         identifier(offer_id)
         need(len(delta['offers']) == len(delta['xmr_offers']) == 1, 'public_history_current_offer_inventory')
         row = delta['offers'][0]; source, target = ('wow', 'ltc') if reverse else ('ltc', 'wow')
-        need(row['offer_id'] == offer_id and row['protocol_version'] == 7 and row['swap_type'] == 5
+        need(row['offer_id'] == offer_id and row['protocol_version'] == (8 if candidate['schema']==2 else 7) and row['swap_type'] == 5
              and row['coin_from'] == (9 if reverse else 3) and row['coin_to'] == (3 if reverse else 9)
              and row['amount_from'] == atoms(case[source + '_atoms']) and row['amount_to'] == atoms(case[target + '_atoms'])
              and row['min_bid_amount'] == row['amount_from'] and row['was_sent'] == int(own)
              and row['bid_reversed'] == int(reverse) and row['message_nets'] == 'nostr'
              and row['addr_from'] == case['local_messaging_address' if own else 'peer_messaging_address']
-             and row['addr_to'] == case['peer_messaging_address' if own else 'local_messaging_address']
+             and row['addr_to'] == (modern_reference().discovery_address() if candidate['schema']==2 else case['peer_messaging_address' if own else 'local_messaging_address'])
              and type(row['created_at']) is int and type(row['expire_at']) is int
              and row['created_at'] <= now < row['expire_at']
              and 600 <= row['expire_at'] - row['created_at'] <= case['offer_ttl_secs']
@@ -472,13 +495,19 @@ def verify_completed_evidence(support, candidate):
         else:
             need(index == 0, 'public_history_prior_completed_chain_missing')
         original = checked_value(support, plan['controller'], canonical_required=True); case = original.get('case', {})
-        need(original.get('schema') == 4 and case.get('case_id') == old['case_id']
+        need(original.get('schema') == (5 if candidate['schema']==2 else 4) and case.get('case_id') == old['case_id']
              and case.get('review_id') == old['review_id']
              and all(case.get(key) == old[key] for key in ('direction', 'stock_side', 'stock_role', 'native_role', 'network', 'protocol', 'ltc_atoms', 'wow_atoms'))
              and case.get('peer') == candidate['stock']['peer']
              and original.get('sources', {}).get('stock_plan_sha256') == candidate['stock']['plan_sha256']
              and all(case.get(coin + '_address_sha256') == candidate['stock'][coin + '_address_sha256'] for coin in ('ltc', 'wow')),
              'public_history_original_case_changed')
+        if candidate['schema']==2:
+            need(refs['reference_observation']==original.get('referenceEvidence'), 'public_history_original_observation_changed')
+            observation=checked_value(support,refs['reference_observation'],canonical_required=True)
+            reference=modern_reference()
+            reference.validate_projection(observation,original,retained=True)
+            need(observation['profileNode']==candidate['stock']['profile_node'], 'public_history_original_profile_changed')
         checked_value(support, plan['nativeFacts'], canonical_required=True)
         action = original.get('action', {}); own = old['stock_side'] == 'Maker'
         operation = 'accept' if own else 'take'
@@ -491,7 +520,7 @@ def verify_completed_evidence(support, candidate):
              and receipt.get('offer_id') == old['offer_id'] and receipt.get('bid_id') == old['bid_id'],
              'public_history_original_acknowledgement_changed')
         if own:
-            need(receipt.get('case_sha256') == hashlib.sha256(canonical({'case': case, 'sources': original['sources']})).hexdigest(),
+            need(receipt.get('case_sha256') == hashlib.sha256(canonical({'case': case, 'sources': original['sources']} | ({'referenceEvidence':original['referenceEvidence']} if candidate['schema']==2 else {}))).hexdigest(),
                  'public_history_original_case_digest_changed')
         else:
             need(receipt.get('case_id') == old['case_id'] and receipt.get('review_sha256') == refs['case_review']['sha256'],

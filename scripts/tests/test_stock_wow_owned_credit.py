@@ -102,7 +102,7 @@ class OwnerJoinTests(TestCase):
         def self_address(address):self.assertEqual(address,primary)
         class Keccak:
             def Keccak(self,*args):return b'ABCD'.hex()
-        child.public_receive_decoders=lambda _: {'base58':Base58(),'wowparams':SimpleNamespace(params={'mainnet':{'address_prefix':128}}),'keccak':SimpleNamespace(Keccak=Keccak)}
+        child.public_receive_decoders=lambda _,**kw: {'base58':Base58(),'wowparams':SimpleNamespace(params={'mainnet':{'address_prefix':128}}),'keccak':SimpleNamespace(Keccak=Keccak)}
         stock_selection={'support':support,'retirement':{'path':str(source.with_name('retire-basicswap-unstarted-case.py')),'sha256':'7'*64},'node':'/synthetic/node','nodeSha256':'8'*64,'worker':'/synthetic/worker','workerSha256':'9'*64,'cwd':'/synthetic','mainAddressSha256':primary_hash,'depositAddressSha256':deposit_hash,'daemon':plan['wow_daemon']}
         if real_worker:
             digest=lambda path:hashlib.sha256(path.read_bytes()).hexdigest()
@@ -116,7 +116,7 @@ class OwnerJoinTests(TestCase):
         def read_bytes(path,**kwargs):return config if str(path).endswith('configuration-complete.json') else guard_raw
         budgets=[]
         class Rpc:
-            def __init__(self,*args):self.primary_address=None;self.budget=args[5];budgets.append(self.budget)
+            def __init__(self,*args,**kwargs):self.primary_address=None;self.budget=args[5];budgets.append(self.budget)
             def _call(self,*args):
                 self.assert_timer();self.budget.requests+=2;self.budget.check();return {'address':primary,'addresses':[{'address_index':0,'address':primary},{'address_index':1,'address':'synthetic-deposit'}]}
             def borrow_primary(self,stock):
@@ -127,18 +127,18 @@ class OwnerJoinTests(TestCase):
             def assert_stock(self,stock):
                 if stock!=expected:raise AssertionError('stock baseline changed')
         graph={'bid':{'bid_id':bid,'offer_id':offer},'swap':{'bid_id':bid,'b_lock_tx_id':lock},'lock':{'bid_id':bid,'tx_type':12,'txid':lock,'spend_txid':sweep}}
-        def graph_read(*args):
+        def graph_read(*args,**kwargs):
             calls['graph']+=1;result=json.loads(json.dumps(graph))
             if failure=='graph' and calls['graph']>1:result['lock']['spend_txid']='9'*64
             return result
         tip={'status':'OK','nettype':'mainnet','untrusted':False,'height':vector['evidence']['tip_height']+1 if vector else 110,'top_block_hash':vector['evidence']['tip_hash'] if vector else 'b'*64}
         class Daemon:
-            def __init__(self,*args):self.budget=args[3]
+            def __init__(self,*args,**kwargs):self.budget=args[3]
             def collect(self,tx):
                 self.budget.requests+=5;self.budget.check();return {'wireDigest32':vector['identity']['wireDigest32'] if vector else 'c'*64,'daemonBefore':tip,'daemonAfter':tip,'evidence':vector['evidence'] if vector else {}}
             def _request(self,*args):
                 self.budget.requests+=1;self.budget.check();return tip|({'top_block_hash':'d'*64} if failure=='tip' else {})
-        def worker(node,nsha,path,wsha,cwd,raw,key,deadline,boundary):
+        def worker(node,nsha,path,wsha,cwd,raw,key,deadline,boundary,**kwargs):
             body=json.loads(raw);self.assertEqual(body['stock']['graph'],graph);self.assertEqual(body['native']['depositTransaction32'],lock)
             key[:]=bytes(len(key));events.append('worker')
             if failure=='selection':stock_selection['mainAddressSha256']='f'*64
