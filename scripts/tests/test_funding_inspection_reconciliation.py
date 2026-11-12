@@ -40,7 +40,7 @@ class FakeMoves:
 
 class ReconciliationOrderTests(unittest.TestCase):
     def setUp(self):
-        owner.PROGRESS.update(phase='admission', mutation_state='none')
+        owner.PROGRESS.update(phase='admission', mutation_state='none', observer_retirement='not_started', observer_cleanup='known')
 
     def test_success_keeps_owner_until_both_addons_and_original_verification(self):
         moves = FakeMoves()
@@ -91,15 +91,24 @@ class ReconciliationOrderTests(unittest.TestCase):
         self.assertTrue(result['manual_reconciliation_required'])
         self.assertNotIn('move_owner', moves.events)
 
-    def test_source_comparison_only_permits_one_selector_initializer_change(self):
-        original = b'header\nRECONCILIATION_ADMISSION = None\nbody\n'
-        selected = b"header\nRECONCILIATION_ADMISSION = {'check_sha256': '" + b'a' * 64 + b"'}\nbody\n"
-        self.assertEqual(owner.normalized_source(original), owner.normalized_source(selected))
-        self.assertNotEqual(owner.normalized_source(original), owner.normalized_source(selected.replace(b'body', b'other')))
-        with self.assertRaises(owner.Refusal): owner.normalized_source(selected + b'RECONCILIATION_ADMISSION = None\n')
-        with self.assertRaises(owner.Refusal): owner.normalized_source(b'RECONCILIATION_ADMISSION = dict()\n')
-        with self.assertRaises(owner.Refusal): owner.normalized_source(selected.replace(b'}\n', b'}; arbitrary_call()\n'))
-        with self.assertRaises(owner.Refusal): owner.normalized_source(b'RECONCILIATION_ADMISSION = (\nNone\n)\n')
+    def test_fixed_case_changes_when_a_bound_artifact_changes(self):
+        expected = owner.fixed_case_sha256()
+        with patch.object(owner, 'BASELINE_SHA', 'b' * 64):
+            self.assertNotEqual(owner.fixed_case_sha256(), expected)
+
+    def test_check_binds_actual_source_case_bytes_and_freshness(self):
+        value = {'kind': 'funding-inspection-quiescence-check', 'source_commit': 'a' * 40,
+                 'case_sha256': 'b' * 64, 'source_code_sha256': 'c' * 64,
+                 'financial_authority': False, 'mutation_performed': False,
+                 'checked_at_ms': 100, 'valid_until_ms': 200}
+        raw = owner.canonical(value) + b'\n'
+        self.assertEqual(owner.validate_check(raw, 'a' * 40, 'b' * 64, 'c' * 64, 150), value)
+        for head, case, source, now in [('d' * 40, 'b' * 64, 'c' * 64, 150),
+                                        ('a' * 40, 'd' * 64, 'c' * 64, 150),
+                                        ('a' * 40, 'b' * 64, 'd' * 64, 150),
+                                        ('a' * 40, 'b' * 64, 'c' * 64, 200)]:
+            with self.assertRaises(owner.Refusal): owner.validate_check(raw, head, case, source, now)
+        with self.assertRaises(owner.Refusal): owner.validate_check(raw + b' ', 'a' * 40, 'b' * 64, 'c' * 64, 150)
 
     def test_marker_owner_must_be_absent_not_merely_unobservable(self):
         with patch.object(owner.os, 'kill', side_effect=ProcessLookupError):
@@ -121,7 +130,7 @@ class ReconciliationOrderTests(unittest.TestCase):
         self.assertFalse(result['mutation_performed'])
 
     def test_source_drift_refuses_before_any_live_state_or_move(self):
-        check = {'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
+        check = {'source_code_sha256': owner.sha(SOURCE.read_bytes())}
         moves = owner.LocalMoves(check, Path('/qualified'), 'a' * 40)
         with patch.object(owner, 'source_identity', return_value=(Path('/qualified'), 'b' * 40)), \
              patch.object(owner, 'validate_state', side_effect=AssertionError('must refuse first')):
@@ -156,6 +165,18 @@ class ReconciliationOrderTests(unittest.TestCase):
         channel.child.stdin.close.assert_called_once()
         channel.child.wait.assert_called_once_with(timeout=125)
         channel.child.stdout.close.assert_called_once()
+
+    def test_pipe_close_failure_still_joins_and_preserves_primary_failure(self):
+        channel = owner.PrivilegedObservation.__new__(owner.PrivilegedObservation)
+        channel.child = MagicMock()
+        channel.child.stdin.close.side_effect = OSError(errno.EIO, 'withheld')
+        channel.child.wait.return_value = 1
+        with patch.object(owner, 'OBSERVATION', channel):
+            owner.retire_observation(primary_active=True)
+        channel.child.wait.assert_called_once_with(timeout=125)
+        channel.child.stdout.close.assert_called_once()
+        self.assertEqual(owner.PROGRESS['observer_cleanup'], 'unknown')
+        self.assertEqual(owner.PROGRESS['observer_retirement'], 'joined')
 
     def test_known_chromium_refuses_before_privileged_launch(self):
         with patch.object(owner.sys, 'platform', 'linux'), patch.object(owner.os, 'getuid', return_value=owner.UID), \
@@ -215,7 +236,7 @@ class ReconciliationOrderTests(unittest.TestCase):
                                 ('OWNER', marker), ('OWNER_NODE', (info.st_dev, info.st_ino)),
                                 ('OWNER_SHA', owner.sha(b'marker')), ('BASELINE_SHA', baseline),
                                 ('FILES', files), ('ARCHIVE', base / 'archive'),
-                                ('RECONCILIATION_ADMISSION', {'check_sha256': 'a' * 64})]:
+                                ('RECONCILIATION_ADMISSION', {'case_sha256': 'a' * 64, 'review_sha256': 'b' * 64})]:
                 stack.enter_context(patch.object(owner, name, value))
             stack.enter_context(patch.object(owner, 'profile_and_singletons'))
             stack.enter_context(patch.object(owner, 'marker_owner_absent'))
@@ -223,7 +244,7 @@ class ReconciliationOrderTests(unittest.TestCase):
             inventory = owner.inventory
             stack.enter_context(patch.object(owner, 'inventory', side_effect=lambda root=None: inventory(extension if root is None else root)))
             stack.enter_context(patch.object(owner, 'source_identity', return_value=(base, 'a' * 40)))
-            check = {'observed': owner.validate_state(), 'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
+            check = {'observed': owner.validate_state(), 'source_code_sha256': owner.sha(SOURCE.read_bytes()), 'check_sha256': 'a' * 64}
             moves = owner.LocalMoves(check, base, 'a' * 40)
             try: owner.apply_moves(moves)
             finally: moves.close()

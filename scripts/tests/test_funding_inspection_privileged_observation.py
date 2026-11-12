@@ -2,6 +2,8 @@ import importlib.util
 import io
 import errno
 import json
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import stat
@@ -17,10 +19,11 @@ spec.loader.exec_module(observer)
 class ObservationChannelTests(unittest.TestCase):
     def run_channel(self, requests, result):
         output = io.StringIO()
-        stdin = SimpleNamespace(buffer=io.BytesIO(requests))
-        with patch.object(observer.sys, 'argv', ['observer', '--channel']), \
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, requests)
+        os.close(write_fd)
+        with os.fdopen(read_fd, 'r') as stdin, patch.object(observer.sys, 'argv', ['observer', '--channel']), \
              patch.object(observer.sys, 'stdin', stdin), patch.object(observer.sys, 'stdout', output), \
-             patch.object(observer.select, 'select', side_effect=lambda *_: ([stdin], [], [])), \
              patch.object(observer, 'collect', side_effect=result):
             code = observer.main()
         return code, [json.loads(line) for line in output.getvalue().splitlines()]
@@ -33,6 +36,16 @@ class ObservationChannelTests(unittest.TestCase):
     def test_invalid_request_refuses_before_observation(self):
         with self.assertRaisesRegex(observer.Refusal, 'channel_request_invalid'):
             self.run_channel(b'OTHER\n', AssertionError('unexpected observation'))
+
+    def test_partial_real_pipe_expires_without_writer_close(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            os.write(write_fd, b'R')
+            with os.fdopen(read_fd, 'r') as stdin, patch.object(observer.sys, 'stdin', stdin):
+                with self.assertRaisesRegex(observer.Refusal, 'channel_deadline_expired'):
+                    observer.read_request(time.monotonic() + 0.05)
+        finally:
+            os.close(write_fd)
 
     def test_observation_refusal_preserves_safe_errno(self):
         code, rows = self.run_channel(b'READ\n', observer.Refusal('process_metadata_unknown', 13))

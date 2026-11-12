@@ -4,7 +4,6 @@
 This is a present-time cooperative quiescence check, not proof that the old
 browser retired normally. It never reads wallet records, keys or ledger data.
 """
-import ast
 import ctypes
 import datetime
 import hashlib
@@ -19,7 +18,7 @@ import time
 import re
 import select
 
-# Only a separately reviewed exact check receipt can activate this owner.
+# Only a separately reviewed exact case can activate this owner.
 RECONCILIATION_ADMISSION = None
 UID = 1000
 PROFILE = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/alice-profile-r1')
@@ -39,13 +38,14 @@ FILES = {
     'controlled-stock-funding.html': (323, '5c9e12931e0df2a9df4281cc468937ee1b6837c863f574878d9b6e7935a4dfba'),
     'controlled-stock-funding.js': (322182, '9630cf9b236ab41b362c3315ba40ab5a6dbfa759ff2447506ac8aeb8ca528f5f'),
 }
+OBSERVER_SHA = 'bcbada9ca314e526f2d7ee38bde28a343c69419e509d6f1ffe72e701d6f2ec11'
 MAX_IMAGE = 512 * 1024 * 1024
 MAX_TOTAL_IMAGE = 2 * 1024 * 1024 * 1024
 MAX_PROC = 65536
 GIT_ENV = {'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
            'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_REPLACE_OBJECTS': '1',
            'GIT_GRAFT_FILE': '/dev/null'}
-PROGRESS = {'phase': 'admission', 'mutation_state': 'none'}
+PROGRESS = {'phase': 'admission', 'mutation_state': 'none', 'observer_retirement': 'not_started'}
 
 
 class Refusal(Exception):
@@ -65,6 +65,15 @@ def canonical(value):
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def fixed_case_sha256():
+    return sha(canonical({'schema': 1, 'profile': str(PROFILE), 'profile_node': PROFILE_NODE,
+                          'profile_birth_ns': PROFILE_BIRTH_NS, 'extension': str(EXTENSION),
+                          'preimage': str(PREIMAGE), 'owner': str(OWNER), 'owner_node': OWNER_NODE,
+                          'owner_pid': OWNER_PID, 'owner_sha256': OWNER_SHA, 'baseline_sha256': BASELINE_SHA,
+                          'files': FILES, 'observer_sha256': OBSERVER_SHA, 'archive': str(ARCHIVE),
+                          'check_directory': str(CHECK_DIR), 'operation': 'two-addons-then-owner-last'}))
 
 
 def identity(s):
@@ -167,12 +176,12 @@ class PrivilegedObservation:
         need(sys.platform == 'linux' and os.getuid() == UID, 'linux_user_required')
         need(sys.stdin.isatty() and sys.stdout.isatty(), 'native_terminal_required')
         known_chromium_preflight()
-        _, raw = checked_file(root / 'scripts/funding-inspection-privileged-observation.py', 32768,
-                              'dbf26e6e31d097ba5257fd75905eea09a16ef09cbf152da65684747c55000d81')
+        _, raw = checked_file(root / 'scripts/funding-inspection-privileged-observation.py', 32768, OBSERVER_SHA)
         program = ("import hashlib;raw=" + repr(raw) + ";assert hashlib.sha256(raw).hexdigest()==" +
                    repr(sha(raw)) + ";exec(compile(raw,'<fixed-public-observer>','exec'))")
         self.child = subprocess.Popen(['/usr/bin/sudo', '/usr/bin/python3', '-I', '-B', '-c', program, '--channel'],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None, bufsize=0)
+        PROGRESS['observer_retirement'] = 'unknown'
         self.deadline = time.monotonic() + 1800  # Includes the native authentication interval.
         self.requests = 0
 
@@ -210,20 +219,47 @@ class PrivilegedObservation:
         self.deadline = min(self.deadline, time.monotonic() + 120)
 
     def close(self, allow_failed=False):
-        self.child.stdin.close()
+        failure = None
+        try:
+            self.child.stdin.close()
+        except OSError as exc:
+            failure = Refusal('process_observer_pipe_close_unknown', exc.errno)
         try:
             # A request may still be finishing when the owner encounters an
             # error. The privileged child owns a 120-second absolute deadline;
             # join it before reporting rather than abandoning it on a short wait.
             code = self.child.wait(timeout=125)
         except subprocess.TimeoutExpired:
-            raise Refusal('process_observer_retirement_unknown') from None
+            failure = failure or Refusal('process_observer_retirement_unknown')
+            code = None
+        except OSError as exc:
+            failure = failure or Refusal('process_observer_retirement_unknown', exc.errno)
+            code = None
         finally:
-            self.child.stdout.close()
+            try:
+                self.child.stdout.close()
+            except OSError as exc:
+                failure = failure or Refusal('process_observer_pipe_close_unknown', exc.errno)
+        if code is not None:
+            PROGRESS['observer_retirement'] = 'joined'
+        if failure:
+            raise failure
         need(code == 0 or allow_failed, 'process_observer_retirement_failed')
 
 
 OBSERVATION = None
+
+
+def retire_observation(primary_active):
+    global OBSERVATION
+    try:
+        OBSERVATION.close(allow_failed=primary_active)
+    except Refusal:
+        PROGRESS['observer_cleanup'] = 'unknown'
+        if not primary_active:
+            raise
+    finally:
+        OBSERVATION = None
 
 
 def current_chromium_quiescence():
@@ -348,29 +384,6 @@ def apply_moves(ops):
     PROGRESS.update(phase='complete', mutation_state='completed')
 
 
-def normalized_source(source):
-    pattern = rb'^RECONCILIATION_ADMISSION = [^\n]+$'
-    need(len(source) <= 256 * 1024 and len(re.findall(pattern, source, re.MULTILINE)) == 1, 'reconciliation_source_selection_unknown')
-    try:
-        tree = ast.parse(source)
-        assignments = [node for node in tree.body if isinstance(node, ast.Assign)
-                       and any(isinstance(target, ast.Name) and target.id == 'RECONCILIATION_ADMISSION' for target in node.targets)]
-        need(len(assignments) == 1 and len(assignments[0].targets) == 1, 'reconciliation_source_selection_unknown')
-        assignment = assignments[0]
-        lines = source.splitlines()
-        need(assignment.lineno == assignment.end_lineno and assignment.col_offset == 0
-             and not lines[assignment.lineno - 1][assignment.end_col_offset:].strip(),
-             'reconciliation_source_selection_unknown')
-        value = ast.literal_eval(assignments[0].value)
-        need(value is None or type(value) is dict and set(value) == {'check_sha256'}
-             and type(value['check_sha256']) is str and re.fullmatch('[0-9a-f]{64}', value['check_sha256'])
-             and value['check_sha256'] != '0' * 64,
-             'reconciliation_source_selection_unknown')
-    except (SyntaxError, ValueError, TypeError):
-        raise Refusal('reconciliation_source_selection_unknown') from None
-    return re.sub(pattern, b'RECONCILIATION_ADMISSION = None', source, flags=re.MULTILINE)
-
-
 class LocalMoves:
     def __init__(self, check, source_root, source_head):
         self.check = check
@@ -398,7 +411,7 @@ class LocalMoves:
         need(os.fstat(self.archivefd).st_dev == os.fstat(self.extensionfd).st_dev
              == os.fstat(self.ownerfd).st_dev, 'archive_cross_device')
         raw = canonical({'schema': 1, 'kind': 'funding-inspection-reconciliation-intent',
-                         'check_sha256': RECONCILIATION_ADMISSION['check_sha256'],
+                         'check_sha256': self.check['check_sha256'],
                          'state': 'moves_may_occur_no_automatic_retry', 'financial_authority': False}) + b'\n'
         fd = os.open('intent.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.archivefd)
         try:
@@ -411,7 +424,7 @@ class LocalMoves:
     def recheck(self, remaining):
         root, head = source_identity()
         need(root == self.source_root and head == self.source_head
-             and sha(normalized_source(Path(__file__).read_bytes())) == self.check['source_code_sha256'],
+             and sha(Path(__file__).read_bytes()) == self.check['source_code_sha256'],
              'source_changed_since_admission')
         need((os.fstat(self.archivefd).st_dev, os.fstat(self.archivefd).st_ino)
              == (os.lstat(ARCHIVE).st_dev, os.lstat(ARCHIVE).st_ino), 'archive_directory_changed')
@@ -465,6 +478,18 @@ class LocalMoves:
             if fd is not None: os.close(fd)
 
 
+def validate_check(raw, head, case_sha256, source_sha256, now):
+    check = json.loads(raw)
+    need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
+         and check.get('source_commit') == head and check.get('case_sha256') == case_sha256
+         and check.get('source_code_sha256') == source_sha256
+         and check.get('financial_authority') is False and check.get('mutation_performed') is False
+         and type(check.get('checked_at_ms')) is int and type(check.get('valid_until_ms')) is int
+         and check['checked_at_ms'] <= now < check['valid_until_ms']
+         and check['valid_until_ms'] <= check['checked_at_ms'] + 86400000, 'check_invalid_or_expired')
+    return check
+
+
 def main():
     global OBSERVATION
     need(len(sys.argv) >= 2 and sys.argv[1] in ('--check', '--apply'), 'arguments')
@@ -475,9 +500,12 @@ def main():
              and not os.environ.get('BW_SESSION') and not os.environ.get('SUCH_FLEET_OPERATOR_CONTEXT'), 'isolated_outside_vault_required')
         need(len(sys.argv) == 4 and sys.argv[2] == '--expect-check', 'arguments')
         selected = RECONCILIATION_ADMISSION
-        need(type(selected) is dict and set(selected) == {'check_sha256'}
-             and all(type(selected[k]) is str for k in selected), 'source_selection_invalid')
-        need(sys.argv[3] == selected['check_sha256'] and re.fullmatch('[0-9a-f]{64}', sys.argv[3]), 'check_not_selected')
+        need(type(selected) is dict and set(selected) == {'case_sha256', 'review_sha256'}
+             and all(type(selected[k]) is str and re.fullmatch('[0-9a-f]{64}', selected[k])
+                     and selected[k] != '0' * 64 for k in selected)
+             and selected['case_sha256'] == fixed_case_sha256(), 'source_selection_invalid')
+        check_sha256 = sys.argv[3]
+        need(re.fullmatch('[0-9a-f]{64}', check_sha256) and check_sha256 != '0' * 64, 'check_not_selected')
         root, head = source_identity()
         subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', head, 'refs/remotes/such-gitea/main'],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
@@ -485,15 +513,9 @@ def main():
         # establish the actual protected, green source before any apply.
         current = Path(__file__).read_bytes()
         physical_parents(CHECK_DIR)
-        _, raw = checked_file(CHECK_DIR / (selected['check_sha256'] + '.json'), 65536, selected['check_sha256'])
-        check = json.loads(raw)
-        need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
-             and type(check.get('source_commit')) is str and re.fullmatch('[0-9a-f]{40}', check['source_commit'])
-             and check.get('source_code_sha256') == sha(normalized_source(current))
-             and check.get('financial_authority') is False and check.get('mutation_performed') is False
-             and type(check.get('checked_at_ms')) is int and type(check.get('valid_until_ms')) is int
-             and check['checked_at_ms'] <= int(time.time() * 1000) < check['valid_until_ms']
-             and check['valid_until_ms'] <= check['checked_at_ms'] + 86400000, 'check_invalid_or_expired')
+        _, raw = checked_file(CHECK_DIR / (check_sha256 + '.json'), 65536, check_sha256)
+        check = validate_check(raw, head, selected['case_sha256'], sha(current), int(time.time() * 1000))
+        check['check_sha256'] = check_sha256
         OBSERVATION = PrivilegedObservation(root)
         try:
             need(validate_state() == check['observed'], 'check_state_changed')
@@ -501,8 +523,7 @@ def main():
             try: apply_moves(ops)
             finally: ops.close()
         finally:
-            OBSERVATION.close(allow_failed=sys.exc_info()[0] is not None)
-            OBSERVATION = None
+            retire_observation(sys.exc_info()[0] is not None)
         print(json.dumps({'ok': True, 'financial_authority': False, 'old_retirement_proven': False}))
         return
     need(len(sys.argv) == 2, 'arguments')
@@ -513,12 +534,11 @@ def main():
     try:
         observed = validate_state()
     finally:
-        OBSERVATION.close(allow_failed=sys.exc_info()[0] is not None)
-        OBSERVATION = None
+        retire_observation(sys.exc_info()[0] is not None)
     need(source_identity() == (root, head), 'source_changed_during_observation')
     now = int(time.time() * 1000)
     result = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'observed': observed,
-              'source_commit': head, 'source_code_sha256': sha(normalized_source(Path(__file__).read_bytes())),
+              'source_commit': head, 'case_sha256': fixed_case_sha256(), 'source_code_sha256': sha(Path(__file__).read_bytes()),
               'checked_at_ms': now, 'valid_until_ms': now + 86400000,
               'checked_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'old_retirement_proven': False, 'financial_authority': False, 'mutation_performed': False}
@@ -549,7 +569,9 @@ def run_cli():
         state = PROGRESS['mutation_state']
         print(json.dumps({'ok': False, 'cause': cause, 'phase': PROGRESS['phase'], 'native_errno': number,
                           'financial_authority': False, 'mutation_performed': False if state == 'none' else None,
-                          'mutation_state': state, 'manual_reconciliation_required': state != 'none'}))
+                          'mutation_state': state, 'manual_reconciliation_required': state != 'none',
+                          'observer_retirement': PROGRESS['observer_retirement'],
+                          'observer_cleanup': PROGRESS.get('observer_cleanup', 'known')}))
         return 1
 
 

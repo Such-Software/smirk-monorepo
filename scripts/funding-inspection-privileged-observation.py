@@ -114,14 +114,28 @@ def collect(deadline):
             'mutation_performed': False, 'historical_retirement_proven': False}
 
 
+def read_request(deadline):
+    raw = bytearray()
+    while len(raw) < 6:
+        remaining = deadline - time.monotonic()
+        need(remaining > 0, 'channel_deadline_expired')
+        ready, _, _ = select.select([sys.stdin.fileno()], [], [], remaining)
+        need(bool(ready), 'channel_deadline_expired')
+        part = os.read(sys.stdin.fileno(), 1)
+        if not part:
+            need(not raw, 'channel_request_invalid')
+            return b''
+        raw.extend(part)
+        if part == b'\n':
+            break
+    return bytes(raw)
+
+
 def main():
     need(sys.argv[1:] == ['--channel'], 'fixed_channel_required')
     deadline = time.monotonic() + 120
     for _ in range(4):
-        ready, _, _ = select.select([sys.stdin], [], [], max(0, deadline - time.monotonic()))
-        if not ready:
-            return 1
-        request = sys.stdin.buffer.readline(6)
+        request = read_request(deadline)
         if not request:
             return 0
         need(request == b'READ\n', 'channel_request_invalid')
