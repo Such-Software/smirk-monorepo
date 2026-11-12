@@ -238,7 +238,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
         if(binding.inventory){
           need(channelPhase==='pre-post'&&!dispatched,'inventory-cannot-dispatch');
           const timing=checkInventoryClock(binding.inventoryClock,review);
-          result=binding.credit?verifyPublicStockCreditResult(message,review,binding.reviewDigest,binding.creditSelection,timing.startedAtMs,timing.nowMs):verifyPublicStockInventoryResult(message,review,binding.reviewDigest,binding.inventoryRelays,timing.startedAtMs,timing.nowMs);
+          result=binding.credit?verifyPublicStockCreditResult(message,review,binding.reviewDigest,binding.creditSelection,timing.startedAtMs,timing.nowMs):verifyPublicStockInventoryResult(message,review,binding.reviewDigest,binding.inventoryRelays,timing.startedAtMs,timing.nowMs,selection,os.homedir());
           ownBoundary(review,caseValue,binding,owner);channelPhase='completed';return;
         }
         if (channelPhase === 'pre-post') {
@@ -286,7 +286,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
       try {
         channelBytes += bytes.length; need(channelBytes <= 16384 && bytes.every(byte => byte === 10 || byte >= 32 && byte <= 126), 'child-channel-bound');
         buffer += bytes.toString('ascii'); let at;
-        while ((at = buffer.indexOf('\n')) >= 0) { const frame = buffer.slice(0, at); buffer = buffer.slice(at + 1); need(frame.length > 0 && frame.length <= 4096, 'child-frame-bound'); observed(JSON.parse(frame)); }
+        while ((at = buffer.indexOf('\n')) >= 0) { const frame = buffer.slice(0, at); buffer = buffer.slice(at + 1); const modernInventory=binding.inventory&&!binding.credit&&selection.schema===2&&review.schema===4;observed(decodeStockChildFrame(frame,modernInventory)); }
       } catch (error) { fail(error); }
     }); child.stdio[3].on('error', fail);
     timer = setTimeout(() => { try { refuse('child-command-deadline'); } catch (error) { fail(error); } }, Math.max(1, Math.min(90000, (binding.inventory?binding.inventoryClock.deadline:review.valid_until*1000)-Date.now())));
@@ -350,6 +350,16 @@ function stockReferenceSources(selection){
  const refs=[{value:{path:path.join(ROOT,'scripts/basicswap-stock-reference.json'),sha256:selection.reference.contractSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-stock-reference.mjs'),sha256:selection.reference.moduleSha256},privateFile:false}];
  for(const item of refs)reference(item.value,false);return refs;
 }
+export function decodeStockChildFrame(frame,modernInventory){
+ need(typeof frame==='string'&&frame.length>0&&frame.length<=(modernInventory?8192:4096),'child-frame-bound');
+ const message=JSON.parse(frame);need(frame.length<=4096||modernInventory&&message?.schema===2&&message?.phase==='inventory','child-frame-bound');return message;
+}
+function persistStockReferenceObservation(home,case32,observation){
+ need(HASH.test(case32),'stock-reference-case');const dir=path.join(home,'Build','smirk-stock-reference-evidence');
+ for(let ancestor=path.dirname(dir);;ancestor=path.dirname(ancestor)){const node=fs.lstatSync(ancestor);need(node.isDirectory()&&(!(node.mode&0o022)||node.uid===0&&Boolean(node.mode&0o1000)),'unsafe-stock-reference-ancestor');if(ancestor===path.dirname(ancestor))break;}
+ try{fs.mkdirSync(dir,{mode:0o700});syncDirectory(path.dirname(dir));}catch(error){if(error?.code!=='EEXIST')throw error;}
+ privateDirectory(dir);const sha256=createPrivateRecord(dir,case32+'.json',observation);return Object.freeze({path:path.join(dir,case32+'.json'),sha256});
+}
 async function inventoryMain(args){
  const selection=PUBLIC_INVENTORY_ADMISSION;need(selection!==null&&ADMISSION===null,'inventory-source-admission-unavailable');assertInventorySelectionWindow(selection);
  need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
@@ -367,7 +377,9 @@ async function inventoryMain(args){
   const binding={ordinary:true,inventory:true,inventoryRelays:stockPlan.relays,operation:'inspect',exposure:{snapshot:owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},refs,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
   value=await runOwnedStockChild(selection,review,{case32:input.digest},binding,owner);
  }catch(error){caught=true;primary=error;}
- const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;
+ const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);
+ if(selection.schema===2)return Object.freeze({...value,referenceEvidence:persistStockReferenceObservation(os.homedir(),input.digest,value.referenceObservation)});
+ return value;
 }
 
 
