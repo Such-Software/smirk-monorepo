@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {checkOrdinaryStockFacts,checkForwardClaimStockComparison,readRenderedOrdinaryStockFacts,copyRenderedOrdinaryStockFacts,readRenderedOrdinaryFollowerClaim} from './ordinary-stock-facts-oracle.mjs';
 import {ordinarySessionProfile} from './ordinary-forward-session-profile.mjs';
-import {ORDINARY_CURRENT_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
+import {ORDINARY_CURRENT_SESSION_PROFILE,ORDINARY_RUNNER_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
 import {execFileSync} from 'node:child_process';
 const profile=ordinarySessionProfile(),client=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const h=n=>String(n).repeat(64),id=n=>String(n).repeat(56),sender='0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -20,6 +20,9 @@ test('facts are bound to the same fixed association selected by the owning fixtu
  }
 });
 test('synthetic comparison never accepts a different role or expired offer',()=>{const value=facts('reverse-maker-follower');assert.throws(()=>checkOrdinaryStockFacts(value,'forward-requester-follower',2000));value.offer.validUntil='1999';assert.throws(()=>checkOrdinaryStockFacts(value,'reverse-maker-follower',2000));});
+test('runner association compares only protocol 8 facts across all ordinary roles',()=>{
+ for(const role of ['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower']){const value=facts(role,ORDINARY_RUNNER_SESSION_PROFILE);value.offer.proposal.protocol_version='8';assert.equal(checkOrdinaryStockFacts(value,role,2000,ORDINARY_RUNNER_SESSION_PROFILE).parentComparisonPassed,true);value.offer.proposal.protocol_version='7';assert.throws(()=>checkOrdinaryStockFacts(value,role,2000,ORDINARY_RUNNER_SESSION_PROFILE));}
+});
 
 test('the rendered public-details component calls the real Session facts method with no arguments',async()=>{
  const ts=(await import('typescript')).default,{readFile}=await import('node:fs/promises');

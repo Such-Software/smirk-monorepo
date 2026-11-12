@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {STOCK_REFERENCE_SHA256,STOCK_REFERENCE} from './basicswap-stock-reference.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
 import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCause,validatePublicStockInventory,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
@@ -20,6 +21,25 @@ function fixture(side='Maker',reverse=true){
  return {selected,controller,plan,facts,accept,validate:()=>validatePublicStockPlan(selected,plan,controller,plan.nativeFacts===null?null:facts,1000,'/public/home')};
 }
 function budget(t,f){const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ordinary-budget-'));fs.chmodSync(dir,0o700);const location=path.join(dir,'campaign');let owner=MainnetCampaignBudget.create(location,f.selected.campaign);t.after(()=>{owner.close();fs.rmSync(dir,{recursive:true,force:true});});return {get owner(){return owner;},reopen(){owner.close();owner=MainnetCampaignBudget.open(location,f.selected.campaign);},bytes:()=>fs.readFileSync(path.join(location,'checkpoint.json'))};}
+test('legacy selection cannot adopt a modern tuple, and unverified modern evidence stays closed',()=>{
+ const f=fixture();f.validate();f.controller.case.source_commit='d9313b20fc131251b50a4cf1cbcabeefbb006656';f.controller.case.protocol=8;assert.throws(f.validate);
+ f.selected.schema=2;f.selected.reference={id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)};f.controller.schema=5;
+ assert.throws(f.validate);
+ f.selected.reference.contractSha256=h(9);assert.throws(f.validate,error=>publicStockCause(error)==='public-stock-reference');
+});
+test('profile schema cannot invoke an accessor',()=>{
+ const f=fixture();let invoked=false;Object.defineProperty(f.selected,'schema',{get(){invoked=true;return 2}});assert.throws(f.validate);assert.equal(invoked,false);
+});
+test('modern observation binds source, database, configuration and actual case before reservations',t=>{
+ const f=fixture(),r=STOCK_REFERENCE['modern-0192'];f.selected.schema=2;f.selected.helperSha256=r.configuration.helperSha256;f.selected.reference={id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)};
+ f.controller.schema=5;Object.assign(f.controller.case,{source_commit:r.sourceCommit,protocol:r.protocol,peer:r.peer});f.controller.sources.helper_sha256=r.configuration.helperSha256;
+ const process=(pid,ppid)=>({pid,uid:501,ruid:501,ppid,started_seconds:10,started_micros:1,executable:'/public/python',executable_sha256:h(1)});
+ const row={schema:1,kind:'stock-reference-observation',referenceId:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,stockPlanSha256:f.selected.stockPlanSha256,helperSha256:r.configuration.helperSha256,sourceCommit:r.sourceCommit,version:r.version,protocol:r.protocol,peer:r.peer,profileNode:{device:'1',inode:'2'},configurationReceiptSha256:h(2),configurationState:r.configuration.state,configHashes:Object.fromEntries(r.configuration.boundFiles.map(p=>[p,h(3)])),database:{version:r.dbSchema.version,dataVersion:r.dbSchema.dataVersion},engine:process(123,122),supervisor:process(122,1),observedAt:900,validUntil:2000,financialAuthority:false};
+ const bytes=()=>Buffer.from(publicStockCanonical(row));f.controller.referenceEvidence={path:'/public/home/Build/smirk-stock-reference-evidence/'+f.controller.case.case_id+'.json',sha256:hash(bytes())};
+ const validate=()=>validatePublicStockPlan(f.selected,f.plan,f.controller,null,1000,'/public/home',bytes());
+ const b=budget(t,f);assert.throws(()=>reservePublicStockExposure(b.owner,f.selected,f.controller));validate();reservePublicStockExposure(b.owner,f.selected,f.controller);
+ for(const alter of [x=>x.sourceCommit='277b46b0278f1cc76199f7e847988647a1b36e38',x=>x.version='0.19.0',x=>x.protocol=7,x=>x.peer='peer-b',x=>x.database.version=40,x=>delete x.configHashes['basicswap.json'],x=>x.engine.pid=124,x=>x.validUntil=999]){const before=structuredClone(row);alter(row);f.controller.referenceEvidence.sha256=hash(bytes());assert.throws(validate);Object.assign(row,before);}
+});
 test('all remaining cells require the fixed role, amount order and action-specific native facts',()=>{
  for(const [side,reverse]of [['Maker',false],['Maker',true],['Taker',true],['Taker',false]]){const f=fixture(side,reverse);f.validate();if(side==='Maker'){f.accept();f.validate();}for(const mutate of [f=>f.controller.case.stock_role='unknown',f=>f.facts.economicAmounts.ltcAtoms='101',f=>f.facts.offer.proposal.coin_from='0',f=>f.facts.source={...f.facts.source,productWasmDigest32:h(9)},f=>f.facts.financialAuthority=true]){const g=fixture(side,reverse);if(side==='Maker')g.accept();mutate(g);assert.throws(g.validate);}}
 });
