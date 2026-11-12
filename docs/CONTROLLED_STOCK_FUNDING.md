@@ -88,3 +88,20 @@ a fixed public PATH. The child checks the wrapper's alias before normalizing it 
 keeps its inherited bounded session untouched. Alias and target identity are rechecked
 by the existing Fleet owner. Fixed known refusal categories and bounded native error
 numbers are reported without forwarding subprocess output or private values.
+
+Public producer manifests normally require their producer commit to be an ancestor
+of the consumer. A separate default-null source selector can admit only the exact
+initial Alice pair policy and two independently reviewed public manifests after a
+server rebase. It records each original producer commit truthfully, plus the exact
+independent artifact and lead reviews. Only a definite negative ancestry result can
+use that admission; missing Git objects and unknown results refuse. Every existing
+current-input, producer-blob, runtime, wallet, metafile and buffered bundle check
+still runs. The final consumer requires its own qualified protected source and
+separate financial admission. This public provenance selector grants neither.
+
+The selector and provenance helper belong to both consumer code closures, but are
+excluded from artifact input graphs. A validator code change requires a fresh public
+memory build before selecting its actual manifest. Retain old manifests unchanged;
+never normalize their source inputs, relabel producer commits or substitute a tree
+comparison for the complete byte checks. Populate the selector only after the fresh
+artifact review and exact lead review, then qualify the complete consumer normally.

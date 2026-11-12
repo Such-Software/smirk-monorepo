@@ -23,7 +23,7 @@ export function financialOwnerFailureCause(error){
  const name=error?.constructor?.name,code=error?.code;
  if(['FundingOutboxError','MainnetBudgetError','FundingRefusal'].includes(name)&&typeof code==='string'&&/^[a-z][a-z0-9_]{0,60}$/.test(code))
   return 'funding_'+code;
- if(error instanceof Error&&/^funding_(?:memory|ssh|public_input|runtime)_[a-z0-9_]{1,60}$/.test(error.message))return error.message;
+ if(error instanceof Error&&/^funding_(?:memory|ssh|public_input|public_producer|runtime)_[a-z0-9_]{1,60}$/.test(error.message))return error.message;
  if(['ENOENT','EACCES','EPERM','ELOOP','ENOTDIR','EIO','EMFILE','ENOSPC','EEXIST','ERR_MODULE_NOT_FOUND'].includes(code))return 'funding_storage_'+code.toLowerCase();
  return 'funding_owner_refused_or_unknown';
 }
@@ -194,6 +194,7 @@ const FINANCIAL_SOURCE = ['scripts/controlled-browser-stock-funding-owner.mjs','
  'scripts/controlled-browser-stock-funding-ssh.mjs','scripts/basicswap-funding-outbox.ts','scripts/fund-basicswap-from-smirk.ts',
  'scripts/lib/controlled-browser-funding-wire.ts','scripts/lib/controlled-funding-network.ts','scripts/lib/controlled-funding-assessment.ts',
  'scripts/lib/controlled-funding-owner-bindings.ts','scripts/lib/controlled-funding-storage.ts',
+ 'scripts/lib/controlled-funding-public-producer.mjs','scripts/lib/controlled-funding-public-producer-selection.mjs',
  'scripts/lib/existing-wallet-auth.ts','scripts/observe-demo-balances.ts','packages/core/src','packages/extension/src/popup','packages/wasm/src',
  'packages/e2e/fixtures/basicswap-mainnet-budget.mjs','packages/e2e/fixtures/controlled-funding-memory-producer.ts',
  'packages/e2e/scripts/controlled-funding-memory-producer.mjs','packages/e2e/scripts/controlled-browser-funding-runtime.mjs',
@@ -248,7 +249,8 @@ export async function runFinancialFundingOwner(args){
  const walletBytes=await readFundingPublicInput(join(review.walletDirectory,'smirk_wasm_bg.wasm'),16*1024*1024);
  fundingNeed(fundingDigest(walletBytes)===WASM&&fundingDigest(await readFundingPublicInput(join(review.walletDirectory,'smirk_wasm.js'),4*1024*1024))===JS,'funding_wallet_artifact');
  const {validateControlledFundingMemoryProducer,loadControlledFundingMemoryProducer}=await import('../packages/e2e/scripts/controlled-funding-memory-producer.mjs');
- const memoryManifest=await validateControlledFundingMemoryProducer({root:ROOT,producerPath:review.memoryProducerPath,expectedSha256:review.memoryProducerSha256,expectedManifestSha256:review.memoryProducerManifestSha256,walletDirectory:review.walletDirectory});
+ const memoryManifest=await validateControlledFundingMemoryProducer({root:ROOT,producerPath:review.memoryProducerPath,expectedSha256:review.memoryProducerSha256,expectedManifestSha256:review.memoryProducerManifestSha256,walletDirectory:review.walletDirectory,
+  provenanceContext:{purpose:FINANCIAL_PURPOSE,policySha256:fundingDigest('smirk-basicswap-funding-outbox-v1\0policy\0'+fundingCanonical(publicRead.value.policy))}});
  const producer=await loadControlledFundingMemoryProducer(memoryManifest);
  fundingNeed(typeof producer.withExistingOutboxRoot==='function','funding_memory_producer_export');
  const {startFundingRemote}=await import('./controlled-browser-stock-funding-ssh.mjs');

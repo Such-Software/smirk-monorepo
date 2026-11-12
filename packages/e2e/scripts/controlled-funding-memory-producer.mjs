@@ -8,6 +8,7 @@ import { builtinModules } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { readFundingPublicInput } from './controlled-browser-funding-addon.mjs';
 import { fundingRuntimeSnapshot } from './controlled-browser-funding-runtime.mjs';
+import { requireControlledFundingPublicProducer } from '../../../scripts/lib/controlled-funding-public-producer.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url))),JS='3d3fecd9d2fa66f1ef096fb94ea2a597d149f41af6f65175795e486d1533261c',WASM='6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0';
 const need=(value,cause)=>{if(!value)throw Error(cause);},hash=raw=>createHash('sha256').update(raw).digest('hex');
 const canonical=value=>Array.isArray(value)?'['+value.map(canonical).join(',')+']':value&&typeof value==='object'?'{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}':JSON.stringify(value);
@@ -41,13 +42,14 @@ export async function buildControlledFundingMemoryProducer(walletDirectory,out){
  await writeFile(join(out,'memory-producer.mjs'),bytes,{flag:'wx',mode:0o600});await writeFile(join(out,'metafile.json'),metafile,{flag:'wx',mode:0o600});await writeFile(join(out,'memory-producer.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
  need(hash(await readFundingPublicInput(join(out,'memory-producer.mjs'),8*1024*1024))===manifest.javascript.sha256,'funding_memory_output_readback');return{ok:true,producer:join(out,'memory-producer.mjs'),sha256:manifest.javascript.sha256,manifest:join(out,'memory-producer.json'),privateInputsRead:false,financialAuthority:false};
 }
-export async function validateControlledFundingMemoryProducer({root,producerPath,expectedSha256,expectedManifestSha256,walletDirectory}){
+export async function validateControlledFundingMemoryProducer({root,producerPath,expectedSha256,expectedManifestSha256,walletDirectory,provenanceContext=null}){
  need(root===resolve(root)&&await realpath(root)===root&&producerPath===join(dirname(producerPath),'memory-producer.mjs')&&/^[0-9a-f]{64}$/.test(expectedSha256),'funding_memory_validation_paths');
  const head=source(root),raw=await readFundingPublicInput(join(dirname(producerPath),'memory-producer.json'),1024*1024);
  need(typeof expectedManifestSha256==='string'&&/^[0-9a-f]{64}$/.test(expectedManifestSha256)&&hash(raw)===expectedManifestSha256,'funding_memory_reviewed_manifest_required');
  const manifest=JSON.parse(raw),bytes=await readFundingPublicInput(producerPath,8*1024*1024);
  need(manifest.schema===1&&manifest.kind==='controlled-funding-memory-producer'&&manifest.privateInputsRead===false&&manifest.financialAuthority===false&&manifest.javascript?.path==='memory-producer.mjs'&&manifest.javascript.bytes===bytes.length&&manifest.javascript.sha256===expectedSha256&&hash(bytes)===expectedSha256,'funding_memory_manifest_or_bundle');
- need(/^[0-9a-f]{40}$/.test(manifest.sourceCommit)&&manifest.sourceInputs&&Object.keys(manifest.sourceInputs).length<=4096&&[SELF,ENTRY,'scripts/fund-basicswap-from-smirk.ts'].every(path=>Object.hasOwn(manifest.sourceInputs,path)),'funding_memory_source_scope');git(root,['merge-base','--is-ancestor',manifest.sourceCommit,head]);
+ need(/^[0-9a-f]{40}$/.test(manifest.sourceCommit)&&manifest.sourceInputs&&Object.keys(manifest.sourceInputs).length<=4096&&[SELF,ENTRY,'scripts/fund-basicswap-from-smirk.ts'].every(path=>Object.hasOwn(manifest.sourceInputs,path)),'funding_memory_source_scope');
+ requireControlledFundingPublicProducer({root,consumerCommit:head,kind:'memory-producer',producerCommit:manifest.sourceCommit,manifestSha256:expectedManifestSha256,sourceInputPaths:Object.keys(manifest.sourceInputs),context:provenanceContext});
  for(const [path,digest]of Object.entries(manifest.sourceInputs)){need(typeof digest==='string'&&/^[0-9a-f]{64}$/.test(digest)&&relative(root,resolve(root,path))===path&&!path.startsWith('node_modules/'),'funding_memory_source_path');need(hash(git(root,['show',manifest.sourceCommit+':'+path]))===digest&&hash(await readFundingPublicInput(join(root,path),4*1024*1024))===digest,'funding_memory_retained_source_changed');}
  need(manifest.walletJavascriptSha256===JS&&manifest.walletWasmSha256===WASM&&hash(await readFundingPublicInput(join(walletDirectory,'smirk_wasm.js'),4*1024*1024))===JS&&hash(await readFundingPublicInput(join(walletDirectory,'smirk_wasm_bg.wasm'),16*1024*1024))===WASM,'funding_memory_validation_wallet_pair');
  need(hash(await readFundingPublicInput(join(dirname(producerPath),'metafile.json'),1024*1024))===manifest.metafileSha256&&canonical(await fundingRuntimeSnapshot(root))===canonical(manifest.runtime)&&source(root)===head,'funding_memory_validation_runtime_changed');
