@@ -1,6 +1,6 @@
 /** Existing-account observation extension. No registration, scan, decoys, signing or submission. */
 import { createHash } from 'node:crypto';
-import { BASE, boundedRequest, deriveMaterial, reconcileWow, publicFailure, type Material, type KeyImage } from '../observe-demo-balances';
+import { BASE, Refusal, boundedRequest, deriveMaterial, reconcileWow, publicFailure, type Material, type KeyImage } from '../observe-demo-balances';
 import { existingWalletSession } from './existing-wallet-auth';
 export class AssessmentRefusal extends Error { constructor(readonly code: string) { super(code); } }
 export function assessmentFailureCause(error: unknown): string {
@@ -23,11 +23,11 @@ export function boundedFundingAssessmentRequest(fetcher: typeof fetch,deadline: 
  const stages:Record<ReadonlyAssessmentRoute,string>={'/auth/check-restore':'auth_restore','/auth/nostr':'auth_login','/wallet/utxo/balance':'ltc_balance','/wallet/utxo/utxos':'ltc_utxos','/wallet/lws/balance':'wow_balance','/wallet/lws/unspent_outs':'wow_unspent','/wallet/lws/history':'wow_history','/wallet/heights':'heights'};
  // Two auth calls plus two seven-read snapshots and two extra unspent attempts per snapshot.
  let calls=0;const countedFetch:typeof fetch=async(...args)=>{need(!signal.aborted&&performance.now()<deadline&&++calls<=20,'assessment_request_deadline_or_bound');return fetcher(...args);};
- const original=boundedRequest(countedFetch,deadline),legacy=new Set(['/auth/check-restore','/auth/nostr','/wallet/utxo/balance','/wallet/utxo/utxos','/wallet/lws/balance']);
+ const original=boundedRequest(async(...args)=>{try{return await countedFetch(...args);}catch(error){if(error instanceof AssessmentRefusal)throw new Refusal(error.code.slice('assessment_'.length));throw error;}},deadline),legacy=new Set(['/auth/check-restore','/auth/nostr','/wallet/utxo/balance','/wallet/utxo/utxos','/wallet/lws/balance']);
  return async(route,body,authorization)=>{
   need(!signal.aborted&&performance.now()<deadline,'assessment_request_deadline_or_bound');
   need(Object.hasOwn(stages,route),'assessment_endpoint_refused');const stage=stages[route];
-  if(legacy.has(route)){try{return await original(route as Parameters<typeof original>[0],body,authorization);}catch(error){const cause=assessmentFailureCause(error);if(/^assessment_http_[1-5][0-9]{2}$/.test(cause))throw new AssessmentRefusal('assessment_'+stage+'_'+cause.slice('assessment_'.length));throw error;}}
+  if(legacy.has(route)){try{return await original(route as Parameters<typeof original>[0],body,authorization);}catch(error){const cause=assessmentFailureCause(error);if(cause==='assessment_request_deadline_or_bound')throw new AssessmentRefusal(cause);if(/^assessment_http_[1-5][0-9]{2}$/.test(cause))throw new AssessmentRefusal('assessment_'+stage+'_'+cause.slice('assessment_'.length));throw error;}}
   const heights=route==='/wallet/heights';need(heights?body===undefined&&authorization?.startsWith('Bearer '):body?.asset==='wow'&&typeof body.address==='string'&&typeof body.view_key==='string'&&authorization?.startsWith('Bearer '),'assessment_request_scope');
   const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
   const timer=setTimeout(abort,Math.min(10000,Math.max(1,deadline-performance.now())));
@@ -37,16 +37,17 @@ export function boundedFundingAssessmentRequest(fetcher: typeof fetch,deadline: 
     const response=await countedFetch(BASE+route,{method:heights?'GET':'POST',redirect:'error',cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,
      headers:{'Content-Type':'application/json',...(authorization?{Authorization:authorization}:{})},...(body?{body:JSON.stringify(body)}:{})});
     need(Number.isInteger(response.status)&&response.status>=100&&response.status<=599,'assessment_http_status_unknown');
-    need(!response.redirected&&response.url===BASE+route&&response.body,'assessment_response_origin_or_body');
+    need(!response.redirected&&response.url===BASE+route,'assessment_response_origin_or_body');
     if(!response.ok){
      // Discard the error body without reading or logging it. Cancellation has the same bounded owner.
-     await new Promise<void>((resolve,reject)=>{const canceled=()=>{controller.signal.removeEventListener('abort',failed);},failed=()=>{canceled();reject(new AssessmentRefusal('assessment_request_timeout'));};controller.signal.addEventListener('abort',failed,{once:true});if(controller.signal.aborted){failed();return;}response.body!.cancel().then(()=>{canceled();resolve();},()=>{canceled();reject(new AssessmentRefusal('assessment_response_cancel_unknown'));});});
+     if(response.body)await new Promise<void>((resolve,reject)=>{const canceled=()=>{controller.signal.removeEventListener('abort',failed);},failed=()=>{canceled();reject(new AssessmentRefusal('assessment_request_timeout'));};controller.signal.addEventListener('abort',failed,{once:true});if(controller.signal.aborted){failed();return;}response.body!.cancel().then(()=>{canceled();resolve();},()=>{canceled();reject(new AssessmentRefusal('assessment_response_cancel_unknown'));});});
      if(route==='/wallet/lws/unspent_outs'&&response.status===503&&attempt<2){
       await new Promise<void>((resolve,reject)=>{const finish=()=>{clearTimeout(backoff);controller.signal.removeEventListener('abort',failed);resolve();},failed=()=>{clearTimeout(backoff);controller.signal.removeEventListener('abort',failed);reject(new AssessmentRefusal('assessment_request_timeout'));},backoff=setTimeout(finish,250*(attempt+1));controller.signal.addEventListener('abort',failed,{once:true});if(controller.signal.aborted)failed();});
       continue;
      }
      throw new AssessmentRefusal('assessment_'+stage+'_http_'+response.status);
     }
+    need(response.body,'assessment_response_origin_or_body');
     const reader=response.body!.getReader(),parts:Uint8Array[]=[];let total=0;
     try{while(true){const next=await reader.read();if(next.done)break;total+=next.value.length;need(total<=2*1024*1024,'assessment_reply_bound');parts.push(next.value);}
      const bytes=Buffer.concat(parts);try{return record(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}catch(error){if(error instanceof AssessmentRefusal)throw error;throw new AssessmentRefusal('assessment_response_json');}finally{bytes.fill(0);}

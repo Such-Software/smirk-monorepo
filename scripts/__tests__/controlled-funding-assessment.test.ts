@@ -202,11 +202,11 @@ test('readonly request transport enforces twenty actual-fetch and original deadl
  const expired=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()-1,new AbortController().signal);await assert.rejects(expired('/wallet/heights',undefined,'Bearer fictional'));assert.equal(calls,20);
 });
 
-function retryTransport(statuses:number[],options:{body?:string;foreign?:boolean;redirected?:boolean;cancelStalls?:boolean;requirePriorCancel?:boolean;deadlineMs?:number}={}){
+function retryTransport(statuses:number[],options:{emptyBody?:boolean;emptyErrorBody?:boolean;body?:string;foreign?:boolean;redirected?:boolean;cancelStalls?:boolean;requirePriorCancel?:boolean;deadlineMs?:number}={}){
  const state={calls:0,canceled:0,methods:[] as string[]},controller=new AbortController();
  const fetcher=async(url:any,init:any)=>{if(options.requirePriorCancel)assert.equal(state.canceled,state.calls);state.calls++;state.methods.push(init.method);const status=statuses[Math.min(state.calls-1,statuses.length-1)]!;
   const body=new ReadableStream<Uint8Array>({start(stream){stream.enqueue(new TextEncoder().encode(options.body??'{}'));stream.close();},cancel(){state.canceled++;if(options.cancelStalls)return new Promise<void>(()=>{});}});
-  const response=new Response(body,{status});Object.defineProperty(response,'url',{value:options.foreign?'https://other.invalid/':url});Object.defineProperty(response,'redirected',{value:options.redirected??false});return response;};
+  const response=new Response(options.emptyBody||(options.emptyErrorBody&&status===503)?null:body,{status});Object.defineProperty(response,'url',{value:options.foreign?'https://other.invalid/':url});Object.defineProperty(response,'redirected',{value:options.redirected??false});return response;};
  return{state,controller,request:boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+(options.deadlineMs??5000),controller.signal)};
 }
 const fictionalWowBody={asset:'wow',address:'fictional-public-address',view_key:'fictional-private-value'};
@@ -234,4 +234,13 @@ test('retry attempts consume the shared actual-fetch budget',async()=>{
  const state={calls:0},controller=new AbortController();const fetcher=async(url:any)=>{state.calls++;const response=new Response('{}',{status:state.calls<=18?200:503});Object.defineProperty(response,'url',{value:url});return response;};
  const request=boundedFundingAssessmentRequest(fetcher as typeof fetch,performance.now()+5000,controller.signal);for(let i=0;i<18;i++)await request('/wallet/heights',undefined,'Bearer fictional');
  await assert.rejects(request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(state.calls,20);
+});
+
+test('empty verified unspent 503 retries while empty success and foreign errors refuse',async()=>{
+ const recovered=retryTransport([503,200],{emptyErrorBody:true});assert.deepEqual(await recovered.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'),{});assert.equal(recovered.state.calls,2);assert.equal(recovered.state.canceled,0);
+ for(const options of [{emptyBody:true},{emptyErrorBody:true,foreign:true},{emptyErrorBody:true,redirected:true}]){const f=retryTransport([options.emptyBody?200:503],options);await assert.rejects(f.request('/wallet/lws/unspent_outs',fictionalWowBody,'Bearer fictional'));assert.equal(f.state.calls,1);}
+});
+test('legacy reads preserve shared fetch-budget refusal through the existing request owner',async()=>{
+ const f=retryTransport([200]);for(let i=0;i<20;i++)await f.request('/wallet/heights',undefined,'Bearer fictional');
+ await assert.rejects(f.request('/wallet/utxo/balance',{asset:'ltc',address:'fictional-public-address'},'Bearer fictional'),error=>error instanceof AssessmentRefusal&&error.code==='assessment_request_deadline_or_bound');assert.equal(f.state.calls,20);
 });
