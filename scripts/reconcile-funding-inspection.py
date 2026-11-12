@@ -184,7 +184,9 @@ def current_chromium_quiescence():
                         need(identity(os.fstat(image.fileno())) == key, 'process_image_changed')
                         cache[key] = digest.hexdigest()
                 after = process_identity(pid)
-                need(after == before, 'process_identity_changed')
+                live_image = os.stat(path)
+                need(after == before and (live_image.st_dev, live_image.st_ino) == (s.st_dev, s.st_ino),
+                     'process_identity_changed')
                 if cache[key] in CHROME_IMAGES:
                     # Refuse even an unrelated declared browser, so no argv or
                     # descriptor names are read, retained or guessed here.
