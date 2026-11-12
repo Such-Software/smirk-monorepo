@@ -96,6 +96,8 @@ class ReconciliationOrderTests(unittest.TestCase):
         self.assertNotEqual(owner.normalized_source(original), owner.normalized_source(selected.replace(b'body', b'other')))
         with self.assertRaises(owner.Refusal): owner.normalized_source(selected + b'RECONCILIATION_ADMISSION = None\n')
         with self.assertRaises(owner.Refusal): owner.normalized_source(b'RECONCILIATION_ADMISSION = dict()\n')
+        with self.assertRaises(owner.Refusal): owner.normalized_source(selected.replace(b'}\n', b'}; arbitrary_call()\n'))
+        with self.assertRaises(owner.Refusal): owner.normalized_source(b'RECONCILIATION_ADMISSION = (\nNone\n)\n')
 
     def test_marker_owner_must_be_absent_not_merely_unobservable(self):
         with patch.object(owner.os, 'kill', side_effect=ProcessLookupError):

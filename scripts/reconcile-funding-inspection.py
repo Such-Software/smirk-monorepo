@@ -312,6 +312,11 @@ def normalized_source(source):
         assignments = [node for node in tree.body if isinstance(node, ast.Assign)
                        and any(isinstance(target, ast.Name) and target.id == 'RECONCILIATION_ADMISSION' for target in node.targets)]
         need(len(assignments) == 1 and len(assignments[0].targets) == 1, 'reconciliation_source_selection_unknown')
+        assignment = assignments[0]
+        lines = source.splitlines()
+        need(assignment.lineno == assignment.end_lineno and assignment.col_offset == 0
+             and not lines[assignment.lineno - 1][assignment.end_col_offset:].strip(),
+             'reconciliation_source_selection_unknown')
         value = ast.literal_eval(assignments[0].value)
         need(value is None or type(value) is dict and set(value) == {'check_sha256'}
              and type(value['check_sha256']) is str and re.fullmatch('[0-9a-f]{64}', value['check_sha256'])
