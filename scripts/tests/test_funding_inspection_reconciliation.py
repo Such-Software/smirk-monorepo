@@ -167,6 +167,8 @@ class ReconciliationOrderTests(unittest.TestCase):
             # The disposable fixture lives under the system temporary directory;
             # production ancestor custody remains exercised by the actual check.
             stack.enter_context(patch.object(owner, 'physical_parents'))
+            inventory = owner.inventory
+            stack.enter_context(patch.object(owner, 'inventory', side_effect=lambda root=None: inventory(extension if root is None else root)))
             stack.enter_context(patch.object(owner, 'source_identity', return_value=(base, 'a' * 40)))
             check = {'observed': owner.validate_state(), 'source_code_sha256': owner.sha(owner.normalized_source(SOURCE.read_bytes()))}
             moves = owner.LocalMoves(check, base, 'a' * 40)
