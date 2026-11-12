@@ -551,7 +551,7 @@ jobs:
         run: node --test packages/e2e/scripts/basicswap-native-maker-session-dependencies.test.mjs
 
       - name: Native product fixture guards (fundless)
-        run: node --test packages/e2e/scripts/basicswap-native-follower-wallet.test.mjs packages/e2e/scripts/ordinary-forward-session.test.mjs packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs
+        run: node --import tsx --test packages/e2e/scripts/basicswap-native-follower-wallet.test.mjs packages/e2e/scripts/ordinary-forward-session.test.mjs packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs
 
       # Topological order matters: `tsc -p` emits, so each consumer needs its
       # dependencies' dist/ already populated. `make libs` derives the order from
@@ -562,7 +562,7 @@ jobs:
           npm run build -w @smirk/extension
 
       - name: Ordinary reverse Session fixture guards (fundless)
-        run: node --test packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs packages/e2e/scripts/ordinary-reverse-session.test.mjs
+        run: node --import tsx --test packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs packages/e2e/scripts/ordinary-reverse-session.test.mjs
 
       - name: Typecheck workspace
         run: |

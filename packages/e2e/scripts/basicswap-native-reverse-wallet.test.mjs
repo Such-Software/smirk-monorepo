@@ -81,7 +81,16 @@ test('cold recovery binds its own V5 identity and preserves the separate reserva
  assert.throws(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before,ltcEnvelopeDigest32:'other'}));
 });
 
-test('reverse harness retains its fixed relocation owner across the scoped TypeScript import',()=>{
+test('each owning CI cohort loads the reverse relocation owner across the scoped TypeScript import',async()=>{
  const script=`import './packages/e2e/scripts/basicswap-native-reverse-wallet.mjs';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';const parent=pathToFileURL(process.cwd()+'/packages/e2e/scripts/basicswap-native-reverse-wallet.mjs').href;const {tsImport}=createRequire(parent)('tsx/esm/api');await tsImport(pathToFileURL(process.cwd()+'/packages/extension/native-swap-product-plugin.ts').href,parent);const transport=await import('./packages/e2e/scripts/ordinary-forward-artifact-transport.mjs');if(typeof transport.verifyRunnerQualificationRelocation!=='function')throw Error('relocation owner unavailable');`;
- const result=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script],{cwd:root,encoding:'utf8',timeout:15000});assert.equal(result.status,0);
+ const workflow=require('js-yaml').load(await read('.gitea/workflows/ci.yml'));
+ const target='packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs';
+ const cohorts=Object.values(workflow.jobs).flatMap(job=>job.steps??[]).flatMap(step=>typeof step.run==='string'?step.run.split('\n'):[]).map(line=>line.trim().split(/\s+/)).filter(args=>args.includes(target));
+ assert.ok(cohorts.length>0,'Reverse fixture has no owning CI cohort');
+ for(const command of cohorts){
+  assert.equal(command[0],'node');const firstTest=command.findIndex(arg=>arg.endsWith('.test.mjs'));assert.ok(firstTest>0);
+  const flags=command.slice(1,firstTest).filter(arg=>arg!=='--test');
+  const result=spawnSync(process.execPath,[...flags,'--input-type=module','-e',script],{cwd:root,env:{...process.env,NODE_OPTIONS:''},encoding:'utf8',timeout:15000});
+  assert.equal(result.status,0,result.stderr||'Owning CI invocation could not load its reverse fixture');
+ }
 });
