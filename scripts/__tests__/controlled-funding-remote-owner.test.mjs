@@ -62,6 +62,8 @@ test('remote validation cannot replace closed or finite source-owned admission',
  const selected='d'.repeat(64),unknown='e'.repeat(64),row=`Object.freeze({schema:1,remoteReviewSha256:"${selected}",codeSha256:"${digest}",activationEvidenceSha256:"${digest}"})`;
  for(const [suffix,initializer] of [['closed','null'],['finite',`Object.freeze([${row}])`]]){
   const dir=join(root,suffix);await mkdir(join(dir,'scripts/lib'),{recursive:true});await copyFile(join(root,'scripts/controlled-browser-stock-funding-remote-owner.mjs'),join(dir,'scripts/controlled-browser-stock-funding-remote-owner.mjs'));await symlink(join(root,'packages'),join(dir,'packages'));
+  for(const name of ['controlled-funding-public-producer.mjs','controlled-funding-public-producer-selection.mjs'])
+   await copyFile(fileURLToPath(new URL('../lib/'+name,import.meta.url)),join(dir,'scripts/lib',name));
   await writeFile(join(dir,'scripts/lib/controlled-funding-remote-selection.mjs'),'export const remoteFundingAdmission='+initializer+';\n');
   const owner=await import(pathToFileURL(join(dir,'scripts/controlled-browser-stock-funding-remote-owner.mjs')).href),original=owner.remoteFundingAdmission;
   assert.equal(owner.validateRemoteFundingReview(review,digest,null,now),review);
