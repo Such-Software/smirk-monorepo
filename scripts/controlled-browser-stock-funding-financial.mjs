@@ -77,19 +77,34 @@ export function reviewedFundingOperations(publicReview,review,assessment,receive
   &&now<publicReview.validUntil&&publicReview.validUntil<=review.validUntil&&publicReview.validUntil<=publicReview.reviewedAt+86400000
   &&publicReview.maxRunMs===review.maxRunMs&&Number.isSafeInteger(publicReview.ltcFeeRateSatPerVb)
   &&publicReview.ltcFeeRateSatPerVb>=1&&publicReview.ltcFeeRateSatPerVb<=100,'funding_public_review_lifetime_or_fee');
- fundingNeed(receiveTargets?.schema===1&&receiveTargets.kind==='ordinary-stock-inventory-observation'
+ const stock=receiveTargets?.schema===1&&receiveTargets.kind==='ordinary-stock-inventory-observation'
   &&['peer-a','peer-b'].includes(receiveTargets.peer)&&hex(receiveTargets.reviewSha256)
   &&receiveTargets.case32===receiveTargets.reviewSha256&&Number.isSafeInteger(receiveTargets.enginePid)&&receiveTargets.enginePid>1
   &&receiveTargets.financialAuthority===false&&receiveTargets.custodyVerified===false&&receiveTargets.settlementConfirmation==='unknown'
   &&receiveTargets.receiveTargets&&targetObservedAtMs(receiveTargets.observedAt)<=now
-  &&now-targetObservedAtMs(receiveTargets.observedAt)<86400000,'funding_receive_targets_unknown');
+  &&now-targetObservedAtMs(receiveTargets.observedAt)<86400000;
+ // An independently reviewed, owner-attested address pair is a separate source of
+ // destination authority; it does not assert stock inventory or wallet custody.
+ const attested=receiveTargets?.schema===1&&receiveTargets.kind==='owner-attested-smirk-stock-recipients'
+  &&Object.keys(receiveTargets).sort().join('|')==='custodyVerified|financialAuthority|kind|observedAt|recipients|schema|settlementConfirmation|sourceReceiptSha256'
+  &&receiveTargets.financialAuthority===false&&receiveTargets.custodyVerified===false
+  &&receiveTargets.settlementConfirmation==='unknown'&&hex(receiveTargets.sourceReceiptSha256)
+  &&Number.isSafeInteger(receiveTargets.observedAt)&&targetObservedAtMs(receiveTargets.observedAt)<=now
+  &&now-targetObservedAtMs(receiveTargets.observedAt)<86400000
+  &&receiveTargets.recipients&&Object.keys(receiveTargets.recipients).sort().join('|')==='LTC|WOW'
+  &&['LTC','WOW'].every(asset=>{const r=receiveTargets.recipients[asset];return r&&Object.keys(r).sort().join('|')==='address|addressSha256|side'
+   &&r.side===(asset==='LTC'?'smirk':'stock')&&typeof r.address==='string'&&r.address.length>0
+   &&hex(r.addressSha256)&&fundingDigest(r.address)===r.addressSha256;});
+ fundingNeed(stock||attested,'funding_receive_targets_unknown');
  const rows=publicReview.policy.operations;
- fundingNeed(Array.isArray(rows)&&rows.length>0&&rows.length<=2,'funding_operation_scope');
- const ids=new Set();
+ fundingNeed(Array.isArray(rows)&&rows.length>0&&rows.length<=2&&(!attested||rows.length===2),'funding_operation_scope');
+ const ids=new Set(),assets=new Set();
  for(const row of rows){
-  const asset=row.asset?.toUpperCase(),target=receiveTargets.receiveTargets[asset],wallet=receiveTargets.wallets?.[asset];
-  fundingNeed(['LTC','WOW'].includes(asset)&&target?.coin===asset&&target.network==='mainnet'&&wallet?.expected_seed===true
-   &&target.address===row.destination&&hex(target.addressSha256)&&fundingDigest(target.address)===target.addressSha256,'funding_receive_target_binding');
+  const asset=row.asset?.toUpperCase(),target=receiveTargets.receiveTargets?.[asset],wallet=receiveTargets.wallets?.[asset];
+  fundingNeed(['LTC','WOW'].includes(asset)&&(stock?target?.coin===asset&&target.network==='mainnet'&&wallet?.expected_seed===true
+   &&target.address===row.destination&&hex(target.addressSha256)&&fundingDigest(target.address)===target.addressSha256
+   :receiveTargets.recipients[asset].address===row.destination&&!assets.has(asset)),'funding_receive_target_binding');
+  assets.add(asset);
   fundingNeed(row.sourceAddress===assessment[row.asset]?.sourceAddress&&row.review?.walletFingerprint===publicReview.policy.walletFingerprint
    &&row.review.backendUrl===FUNDING_BACKEND&&Number.isSafeInteger(row.review.validUntil)&&now<row.review.validUntil
    &&row.review.validUntil<=publicReview.validUntil&&typeof row.review.operationId==='string'
@@ -97,8 +112,8 @@ export function reviewedFundingOperations(publicReview,review,assessment,receive
   ids.add(row.review.operationId);
  }
  // The owning Outbox policy validator checks exact fields, amounts, caps, addresses and review IDs.
- // The selected review separately links this target-file digest to the actual owned stock
- // producer and inventory. expected_seed alone is not independent destination-custody proof.
+ // The selected review binds the target-file digest to the genuine stock producer or
+ // the owner-attested pair. Neither expected_seed nor attestation proves custody.
  const policyHash=policySha256(publicReview.policy);fundingNeed(hex(policyHash),'funding_policy_digest');
  return Object.freeze({policyHash,operationIds:Object.freeze([...ids])});
 }

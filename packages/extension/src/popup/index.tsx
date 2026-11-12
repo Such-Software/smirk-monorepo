@@ -271,6 +271,7 @@ import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftSta
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
 import { RefreshIconButton, ScanProgressBanner } from './routes/misc';
+import { scanEntryForDisplay } from './routes/scan-progress-observation';
 import { BootstrappingPlaceholder, BootstrapErrorScreen } from './routes/bootstrap-screens';
 import { BrowseTab } from './routes/browse';
 
@@ -4184,7 +4185,7 @@ function HomeRouter({
   // the scanner reaches the chain tip, and where "0" is "waiting"
   // rather than "broken". UX needs to make that distinction obvious.
   const scanningAssets = balances
-    ? (Object.entries(balances) as Array<[string, { scanProgress?: { scannedHeight: number; blockchainHeight: number; fraction: number } }]>).filter(
+    ? (Object.entries(balances) as Array<[string, { stale?: boolean; error?: string; scanProgress?: { scannedHeight: number; blockchainHeight: number; fraction: number } }]>).filter(
         ([, b]) => b.scanProgress !== undefined,
       )
     : [];
@@ -4387,11 +4388,10 @@ function HomeRouter({
           />
           {scanningAssets.length > 0 ? (
             <ScanProgressBanner
-              entries={scanningAssets.map(([assetId, b]) => ({
-                assetId,
-                ...b.scanProgress!,
-              }))}
-              refreshedAt={session?.refreshedAt ?? null}
+              entries={scanningAssets.map(([assetId, b]) => scanEntryForDisplay(
+                assetId, { ...b, scanProgress: b.scanProgress! }, session,
+              ))}
+              scope={JSON.stringify([wallet.fingerprint, api.getBaseUrl(), api.getBackendGeneration()])}
             />
           ) : null}
         </>

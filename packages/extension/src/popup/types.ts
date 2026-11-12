@@ -15,8 +15,8 @@ export interface WalletSession {
   error: string | null;
   /** True while a balance refresh is in flight, for UI spinners. */
   refreshing: boolean;
-  /** When the latest balance fetch COMPLETED (even if some assets errored). Used
-   *  by the scan-progress banner's "last refreshed" line. Distinct from
+  /** When the latest balance fetch COMPLETED (even if some assets errored).
+   *  Not a scan-progress timestamp. Distinct from
    *  {@link lastSuccessAt}, which only advances when fresh data actually landed. */
   refreshedAt: Date | null;
   /** Unix ms when balances FIRST went stale (a fetch errored while we held a

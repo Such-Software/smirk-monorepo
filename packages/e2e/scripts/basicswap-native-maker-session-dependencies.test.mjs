@@ -273,3 +273,32 @@ test('closed public maker assertion refuses exposed handles even when their reti
  for(const fail of [false,true])await assert.rejects(actual(async()=>({async close(){retired++;if(fail)throw Error('retirement refused');}})));
  assert.equal(retired,2);
 });
+
+test('synthetic CONNECT and BID finish slow peer preparation before their bounded selected listener',async()=>{
+ const source=await readFile(new URL('../fixtures/native-maker-session.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('maker.ts',source,ts.ScriptTarget.Latest,true);let statements;
+ const visit=node=>{if(ts.isForStatement(node)&&node.initializer&&ts.isVariableDeclarationList(node.initializer)&&node.initializer.declarations.some(value=>ts.isIdentifier(value.name)&&value.name.text==='trade'))statements=[...node.statement.statements];ts.forEachChild(node,visit);};visit(tree);assert.ok(statements);
+ const calls=(node,name,literal)=>{let found=false;const inspect=value=>{if(ts.isCallExpression(value)&&ts.isIdentifier(value.expression)&&value.expression.text===name&&(literal===undefined||value.arguments.some(arg=>ts.isStringLiteral(arg)&&arg.text===literal)))found=true;ts.forEachChild(value,inspect);};inspect(node);return found;};
+ const declarationIndex=name=>statements.findIndex(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(value=>ts.isIdentifier(value.name)&&value.name.text===name));
+ for(const stage of ['connect','bid'])for(const trade of [0,1]){
+  const first=stage==='connect'?statements.findIndex(node=>calls(node,'foregroundPublicationChecks'))+1:statements.findIndex(node=>calls(node,'check','ack_not_published'))+1;
+  const prepared=declarationIndex(stage==='connect'?'connect':'publicBid');assert.ok(first>0&&prepared>=first);
+  const end=statements.findIndex((node,index)=>index>prepared&&ts.isExpressionStatement(node)&&ts.isAwaitExpression(node.expression)&&ts.isCallExpression(node.expression.expression)&&ts.isPropertyAccessExpression(node.expression.expression.expression)&&node.expression.expression.expression.name.text==='stopListening');assert.ok(end>prepared);
+  const body=statements.slice(first,end+1).map(node=>node.getText(tree)).join('\n');
+  const code=ts.transpileModule(`async function exercise(){${body}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
+  let clock=0,until=0,active=false,preparedCount=0,acquired=0,retired=0,injected;
+  const batch=stage==='connect'?[new Uint8Array([1])]:Array.from({length:5},(_,i)=>new Uint8Array([i]));
+  const maker={listen(){assert.equal(active,false);active=true;until=clock+30000;acquired++;},view(){return {connects:[{}],bids:injected?[{state:'complete-unverified'}]:[]};},async stopListening(){assert.equal(active,true);active=false;retired++;}};
+  const context={trade,offer:new Uint8Array([2]),ack:new Uint8Array([3]),firstDigest:'public-fixture-digest',maker,Date,Array,Math,Uint8Array,
+   check(value){assert.ok(value);},peerWire:value=>value,
+   async foregroundListenerChecks(){assert.equal(active,true);active=false;retired++;},
+   async peerJob(selectedTrade,kind){assert.equal(selectedTrade,trade);assert.equal(kind,stage);assert.equal(active,false,'peer work must not consume the selected listener lifetime');clock+=37195;preparedCount++;return stage==='connect'?batch[0]:batch;},
+   async request(path){assert.equal(path,'/fixture/await-listener');assert.equal(active,true);assert.ok(clock<until);},
+   async inject(wires){assert.equal(preparedCount,1);assert.equal(active,true);assert.ok(clock<until);injected=wires;},
+   async wait(predicate){assert.ok(predicate());}};
+  await runInNewContext(code+'\nexercise()',context);
+  assert.equal(active,false);assert.equal(preparedCount,1);assert.equal(acquired,stage==='connect'&&trade===0?2:1);assert.equal(retired,acquired);
+  const expected=stage==='connect'?[batch[0]]:[batch[4],batch[2],batch[3],batch[1],batch[1],batch[0]];
+  assert.equal(injected.length,expected.length);injected.forEach((wire,index)=>assert.equal(wire,expected[index]));
+ }
+});
