@@ -43,7 +43,7 @@ export function checkOrdinaryStockFacts(facts,role,now=Math.floor(Date.now()/100
 
 /** Fundless, synthetic stock journal compared with both genuine rendered native reads. */
 export function checkForwardClaimStockComparison(facts,claim,acceptedAt,now=Math.floor(Date.now()/1000),association=ordinarySessionProfile()){
- const {selected,plan,controller,home}=stockComparisonFixture(facts,'forward-requester-follower',acceptedAt,association);
+ const {selected,plan,controller,home,observation}=stockComparisonFixture(facts,'forward-requester-follower',acceptedAt,association);
  const canonical=value=>Buffer.from(publicStockCanonical(value)),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
  const review=h(8),c=controller.case,caseHash=sha(canonical({case:c,sources:controller.sources})),decimal=(value,places)=>{const n=BigInt(value),scale=10n**BigInt(places);return String(n/scale)+'.'+String(n%scale).padStart(places,'0');};
  plan.controller.sha256=sha(canonical(controller));plan.nativeFacts.sha256=sha(canonical(facts));
@@ -51,8 +51,8 @@ export function checkForwardClaimStockComparison(facts,claim,acceptedAt,now=Math
  const intent=(operation,route,body)=>({schema:1,case_sha256:caseHash,review_sha256:review,operation,path:route,body,body_sha256:sha(canonical(body)),state:'submission_may_occur'});
  const publication={schema:1,case_sha256:caseHash,operation:'publish',offer_id:controller.action.offer_id,state:'unverified_stock_acknowledgement'},acceptance={...publication,operation:'accept',bid_id:controller.action.bid_id};
  const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'smirk-synthetic-stock-'));fs.chmodSync(dir,0o700);let budget;
- try{budget=MainnetCampaignBudget.create(path.join(dir,'campaign'),selected.campaign);reservePublicStockExposure(budget,selected,{...controller,action:{operation:'publish'}});
-  const args={selected,plan,controller,factsRaw:canonical(facts),claimRaw:canonical(claim),publishIntentRaw:canonical(intent('publish','/json/offers/new',publishBody)),publishReceiptRaw:canonical(publication),acceptIntentRaw:canonical(intent('accept','/json/bids/'+controller.action.bid_id,{accept:true})),acceptReceiptRaw:canonical(acceptance),publishReviewDigest:review,acceptReviewDigest:review,acceptedAt,now,home,budget};
+ try{budget=MainnetCampaignBudget.create(path.join(dir,'campaign'),selected.campaign);const publicationController={...controller,action:{operation:'publish'}};if(observation)validatePublicStockPlan(selected,{...plan,nativeFacts:null},publicationController,null,acceptedAt,home,observation);reservePublicStockExposure(budget,selected,publicationController);
+ const args={selected,plan,controller,factsRaw:canonical(facts),claimRaw:canonical(claim),publishIntentRaw:canonical(intent('publish','/json/offers/new',publishBody)),publishReceiptRaw:canonical(publication),acceptIntentRaw:canonical(intent('accept','/json/bids/'+controller.action.bid_id,{accept:true})),acceptReceiptRaw:canonical(acceptance),publishReviewDigest:review,acceptReviewDigest:review,acceptedAt,now,home,budget,referenceEvidence:observation};
   const before=budget.snapshot(),result=compareForwardFollowerClaim(args);assert.deepEqual(budget.snapshot(),before);
   for(const mutation of [v=>{v.offerEventId32=h(9);},v=>{v.observation.bid.frameDigest32=h(9);},v=>{v.observation.claim.receivedAtoms='0';},v=>{v.observation.claim.chainworkVerified=true;},v=>{v.completedStockCustody=true;}]){const altered=structuredClone(claim);mutation(altered);assert.throws(()=>compareForwardFollowerClaim({...args,claimRaw:canonical(altered)}));}
   assert.deepEqual(budget.snapshot(),before);return {...result,syntheticStock:true,mutationsRefused:true};

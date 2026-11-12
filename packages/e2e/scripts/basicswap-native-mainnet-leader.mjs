@@ -344,12 +344,18 @@ function assertSelectedRuntime(selection) {
 function assertInventorySelectionWindow(selected){
  need(Number.isSafeInteger(selected.notAfter)&&selected.notAfter>0&&Date.now()<selected.notAfter*1000,'inventory-source-window-expired');
 }
+function stockReferenceSources(selection){
+ if(selection.schema!==2)return [];
+ exact(selection.reference,['id','contractSha256','moduleSha256']);
+ const refs=[{value:{path:path.join(ROOT,'scripts/basicswap-stock-reference.json'),sha256:selection.reference.contractSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-stock-reference.mjs'),sha256:selection.reference.moduleSha256},privateFile:false}];
+ for(const item of refs)reference(item.value,false);return refs;
+}
 async function inventoryMain(args){
  const selection=PUBLIC_INVENTORY_ADMISSION;need(selection!==null&&ADMISSION===null,'inventory-source-admission-unavailable');assertInventorySelectionWindow(selection);
  need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
- assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
+ assertSelectedRuntime(selection);const referenceSources=stockReferenceSources(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
  validatePublicStockInventory(selection,review,Math.floor(Date.now()/1000));
- const refs=[{value:{path:CHILD,sha256:selection.childSha256},privateFile:false},
+ const refs=[...referenceSources,{value:{path:CHILD,sha256:selection.childSha256},privateFile:false},
   {value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
   {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},
   {value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
@@ -369,17 +375,18 @@ async function creditMain(args){
  const selected=PUBLIC_CREDIT_ADMISSION;need(selected!==null&&ADMISSION===null,'credit-source-admission-unavailable');
  const selection=selected.inventory;assertInventorySelectionWindow(selection);
  need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
- assertSelectedRuntime(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
+ assertSelectedRuntime(selection);const referenceSources=stockReferenceSources(selection);const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
  validatePublicStockCredit(selected,review,Math.floor(Date.now()/1000));
  const evidence=review.evidence,acceptPlan=decodePublicStockJson(reference(evidence.acceptPlan)),publishReview=decodePublicStockJson(reference(evidence.publishReview));
  const controller=decodePublicStockJson(reference(acceptPlan.controller));
+ let originalReferenceEvidence=null;if(selected.original.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');originalReferenceEvidence=reference(controller.referenceEvidence);}
  exact(publishReview,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(publishReview,'retired')?['retired']:[])]);
  need(publishReview.schema===3&&publishReview.kind==='ordinary-stock-operation'&&publishReview.nativeFacts===null&&publishReview.controller&&acceptPlan?.nativeFacts&&acceptPlan.controller,'credit-original-review');
  const publishedController=decodePublicStockJson(reference(publishReview.controller));
  need(same(publishedController,{...controller,action:{operation:'publish'}})&&publishReview.valid_until===acceptPlan.valid_until&&selected.depositAddressSha256===controller.case.wow_address_sha256,'credit-original-publication');
  const journal=controller.case.directory;
  for(const [key,name]of [['publishIntent','publish.intent.json'],['publishReceipt','publish.receipt.json'],['acceptIntent','accept.intent.json'],['acceptReceipt','accept.receipt.json']])need(evidence[key].path===path.join(journal,name),'credit-original-journal');
- const refs=[{value:{path:CHILD,sha256:selection.childSha256},privateFile:false},
+ const refs=[...referenceSources,...(originalReferenceEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:{path:CHILD,sha256:selection.childSha256},privateFile:false},
   {value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
   {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},
   {value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
@@ -395,7 +402,7 @@ async function creditMain(args){
  try{owner=MainnetCampaignBudget.open(selection.campaignDirectory,selection.campaign);
   const checkCase=()=>{
    const factsRaw=reference(acceptPlan.nativeFacts),claimRaw=reference(evidence.claim),claim=decodePublicStockJson(claimRaw);
-   compareForwardFollowerClaim({selected:selected.original,plan:acceptPlan,controller,factsRaw,claimRaw,publishIntentRaw:reference(evidence.publishIntent),publishReceiptRaw:reference(evidence.publishReceipt),acceptIntentRaw:reference(evidence.acceptIntent),acceptReceiptRaw:reference(evidence.acceptReceipt),publishReviewDigest:evidence.publishReview.sha256,acceptReviewDigest:evidence.acceptPlan.sha256,acceptedAt:evidence.acceptedAt,now:Math.floor(Date.now()/1000),home:os.homedir(),budget:owner});
+   compareForwardFollowerClaim({selected:selected.original,plan:acceptPlan,controller,factsRaw,claimRaw,publishIntentRaw:reference(evidence.publishIntent),publishReceiptRaw:reference(evidence.publishReceipt),acceptIntentRaw:reference(evidence.acceptIntent),acceptReceiptRaw:reference(evidence.acceptReceipt),publishReviewDigest:evidence.publishReview.sha256,acceptReviewDigest:evidence.acceptPlan.sha256,acceptedAt:evidence.acceptedAt,now:Math.floor(Date.now()/1000),home:os.homedir(),budget:owner,referenceEvidence:originalReferenceEvidence});
    const o=claim.observation,c=controller.case;
    need(same(review.candidate,{case32:c.case_id,offerId28:claim.offerId28,bidId28:o.bid.id28,native:{role:'forward-requester-follower',direction:'LtcForWow',offerId28:claim.offerId28,bidId28:o.bid.id28,session32:o.session32,depositTransaction32:o.deposit.txid32,depositWireDigest32:o.recovery.depositWireDigest32},ltcAtoms:c.ltc_atoms,wowAtoms:c.wow_atoms,maxSweepFeeAtoms:c.wow_fee_reserve_atoms}),'credit-native-case-changed');
   };
@@ -405,21 +412,22 @@ async function creditMain(args){
  const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;
 }
 
-export function readCompletedPublicStockPrior(old,refs) {
-    exact(old.evidence,['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot']);
+export function readCompletedPublicStockPrior(old,refs,modern=false) {
+    exact(old.evidence,['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot',...(modern?['reference_observation']:[])]);
     const plan=decodePublicStockJson(reference(old.evidence.case_review)),original=decodePublicStockJson(reference(plan.controller));
     const saved=decodeReviewedStockEvidence(reference(old.evidence.campaign_snapshot));
     need(plan.nativeFacts!==null&&typeof plan.nativeFacts==='object','public-stock-completed-native-facts-required');
     decodePublicStockJson(reference(plan.nativeFacts));
+    if(modern)need(HASH.test(original.case?.case_id)&&same(old.evidence.reference_observation,original.referenceEvidence)&&old.evidence.reference_observation.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',original.case.case_id+'.json'),'fixed-stock-reference-evidence');
     refs.push({value:plan.controller,privateFile:true},{value:plan.nativeFacts,privateFile:true});
     for(const value of Object.values(old.evidence))refs.push({value,privateFile:true});
     if(plan.completed){exact(plan.completed,['source','baseline','independentReview']);for(const [key,value]of Object.entries(plan.completed))refs.push({value,privateFile:key!=='source'});}
-    return {plan,controller:original,snapshot:saved.snapshot??saved};
+    return {plan,controller:original,snapshot:saved.snapshot??saved,...(modern?{referenceEvidence:reference(old.evidence.reference_observation)}:{})};
 }
 
 export function readCompletedPublicStockPriors(baseline,refs) {
   need(Array.isArray(baseline.prior)&&baseline.prior.length>0&&baseline.prior.length<=3,'public-stock-completed-prior-bound');
-  return baseline.prior.map(old=>readCompletedPublicStockPrior(old,refs));
+  return baseline.prior.map(old=>readCompletedPublicStockPrior(old,refs,baseline.schema===2));
 }
 
 async function ordinaryMain(args) {
@@ -427,11 +435,7 @@ async function ordinaryMain(args) {
   need(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null,'native-precharge-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
   assertSelectedRuntime(selection);
-  const referenceSources=selection.schema===2?[
-    {value:{path:path.join(ROOT,'scripts/basicswap-stock-reference.json'),sha256:selection.reference.contractSha256},privateFile:false},
-    {value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-stock-reference.mjs'),sha256:selection.reference.moduleSha256},privateFile:false},
-  ]:[];
-  for(const item of referenceSources)reference(item.value);
+  const referenceSources=stockReferenceSources(selection);
   const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
   exact(review,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(review,'retired')?['retired']:[]),...(Object.hasOwn(review,'completed')?['completed']:[])]);
   const controller=decodePublicStockJson(reference(review.controller)),facts=review.nativeFacts===null?null:decodePublicStockJson(reference(review.nativeFacts));
@@ -451,7 +455,7 @@ async function ordinaryMain(args) {
    const baseline=decodePublicStockJson(reference(completedRefs.baseline)),approval=decodePublicStockJson(reference(completedRefs.independentReview));
    const prior=readCompletedPublicStockPriors(baseline,refs);
    for(const value of [baseline.stock?.initial_inventory,baseline.quiet_inventory])refs.push({value,privateFile:true});
-   completed=verifyPublicStockCompletedBudget(selection,controller,baseline,approval,prior,Math.floor(Date.now()/1000));
+   completed=verifyPublicStockCompletedBudget(selection,controller,baseline,approval,prior,Math.floor(Date.now()/1000),os.homedir());
   }
   for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
   let owner,value,primary,caught=false;const cleanup=[];

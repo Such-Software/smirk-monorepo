@@ -129,6 +129,11 @@ test('inventory admission is exact source scope without fictitious wallet or fun
  const f=fixture();const selected=Object.fromEntries(['schema','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign'].map(k=>[k,f.selected[k]]));selected.kind='ordinary-stock-inventory-profile';selected.notAfter=3000;
  const plan={schema:3,kind:'ordinary-stock-inventory',sources:{...f.controller.sources,self_sha256:selected.childSha256},peer:'peer-b',engine_pid:123,valid_until:2000};
  assert.equal(validatePublicStockInventory(selected,plan,1000).financialAuthority,false);
+ const r=STOCK_REFERENCE['modern-0192'],modern={...selected,schema:2,helperSha256:r.configuration.helperSha256,reference:{id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)}};
+ const modernPlan={...plan,schema:4,peer:r.peer,sources:{...plan.sources,helper_sha256:r.configuration.helperSha256}};
+ assert.equal(validatePublicStockInventory(modern,modernPlan,1000).financialAuthority,false);
+ for(const bad of [{...modernPlan,peer:'peer-b'},{...modernPlan,schema:3}])assert.throws(()=>validatePublicStockInventory(modern,bad,1000));
+ assert.throws(()=>validatePublicStockInventory(selected,modernPlan,1000));
  for(const notAfter of [undefined,0,999,1000,1999,Number.NaN])assert.throws(()=>validatePublicStockInventory({...selected,notAfter},plan,1000));
  assert.equal(validatePublicStockInventory({...selected,notAfter:2000},plan,1000).financialAuthority,false);
  const primaryPlan={...plan,includeWowPrimary:true};assert.throws(()=>validatePublicStockInventory(selected,primaryPlan,1000));
@@ -173,6 +178,11 @@ test('stock credit remains read-only and binds the selected case, recipient, amo
  const sources={self_sha256:h(3),observer_path:'/public/observer',observer_sha256:h(5),helper_path:'/public/helper',helper_sha256:h(6),stock_plan_path:'/public/plan',stock_plan_sha256:h(7)};
  const plan={schema:3,kind:'ordinary-stock-credit',sources,peer:'peer-b',engine_pid:123,valid_until:2000,candidate,evidence};
  assert.equal(validatePublicStockCredit(selected,plan,1000).financialAuthority,false);
+ const r=STOCK_REFERENCE['modern-0192'],reference={id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)};
+ const modern={...selected,inventory:{...inventory,schema:2,helperSha256:r.configuration.helperSha256,reference},original:{...f.selected,schema:2,helperSha256:r.configuration.helperSha256,reference},support:{...selected.support,lifecycle:{...selected.support.lifecycle,sha256:r.configuration.helperSha256}}};
+ const modernPlan={...plan,schema:4,peer:r.peer,sources:{...sources,helper_sha256:r.configuration.helperSha256}};
+ assert.equal(validatePublicStockCredit(modern,modernPlan,1000).financialAuthority,false);
+ assert.throws(()=>validatePublicStockCredit(modern,{...modernPlan,peer:'peer-b'},1000));assert.throws(()=>validatePublicStockCredit({...modern,original:f.selected},modernPlan,1000));
  const receipt={schema:1,kind:'stock-leader-wow-recipient-comparison',case32:candidate.case32,offerId28:candidate.offerId28,bidId28:candidate.bidId28,session32:native.session32,recipientAddressSha256:selected.mainAddressSha256,financialAuthority:false,chainworkVerified:false,nonOwnedOutputAmountsVerified:false,stockOwnerVerified:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:false,recipientOwnershipVerified:true,ownedAmountCommitmentsVerified:true,wireDigestMatched:true,canonicalTransactionHashVerified:true,daemonWireDigestMatched:true,stockGraphDataMatched:true,transaction32:h(1),wireDigest32:h(2),tipHash32:h(3),chainTrust:'selected-backend-daemon',confirmations:10,inclusionHeight:100,tipHeight:109,unownedOutputCount:1,outputs:[{index:0,publicKey32:h(8),amountAtoms:'995'}],principalAtoms:'1000',receivedAtoms:'995',feeAtoms:'5'};
  const message={schema:1,phase:'credit',case32:h(9),reviewSha256:h(9),receipt};
  assert.equal(verifyPublicStockCreditResult(message,plan,h(9),selected,1000000,1000100).settlementVerified,false);
@@ -195,6 +205,18 @@ function completedHistory(current,previous,snapshots){
  const inputs=previous.map((f,i)=>({plan:f.plan,controller:f.controller,snapshot:snapshots[i]}));
  return {baseline,approval,inputs,verify:()=>verifyPublicStockCompletedBudget(current.selected,current.controller,baseline,approval,inputs,1000)};
 }
+test('modern completed history binds retained observation without renewing its admission',t=>{
+ const a=fixture('Maker',false),b=fixture('Taker',true),r=STOCK_REFERENCE['modern-0192'];b.controller.case.case_id=h(9);a.controller.case.valid_until=950;a.plan.valid_until=950;
+ const prepare=f=>{f.selected.schema=2;f.selected.helperSha256=r.configuration.helperSha256;f.selected.reference={id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)};f.controller.schema=5;Object.assign(f.controller.case,{source_commit:r.sourceCommit,protocol:r.protocol,peer:r.peer});f.controller.sources.helper_sha256=r.configuration.helperSha256;
+  const proc=(pid,ppid)=>({pid,uid:501,ruid:501,ppid,started_seconds:10,started_micros:1,executable:'/public/python',executable_sha256:h(1)}),row={schema:1,kind:'stock-reference-observation',referenceId:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,stockPlanSha256:f.selected.stockPlanSha256,helperSha256:r.configuration.helperSha256,sourceCommit:r.sourceCommit,version:r.version,protocol:r.protocol,peer:r.peer,profileNode:{device:'1',inode:'2'},configurationReceiptSha256:h(2),configurationState:r.configuration.state,configHashes:Object.fromEntries(r.configuration.boundFiles.map(p=>[p,h(3)])),database:{version:r.dbSchema.version,dataVersion:r.dbSchema.dataVersion},engine:proc(123,122),supervisor:proc(122,1),observedAt:900,validUntil:f.controller.case.valid_until,financialAuthority:false};
+  const raw=Buffer.from(publicStockCanonical(row));f.controller.referenceEvidence={path:'/public/home/Build/smirk-stock-reference-evidence/'+f.controller.case.case_id+'.json',sha256:hash(raw)};return raw;};
+ const raw=prepare(a);prepare(b);a.selected.campaign.caps={LTC:'1500',WOW:'15000'};b.selected.campaign.caps={LTC:'1500',WOW:'15000'};
+ const book=budget(t,a);validatePublicStockPlan(a.selected,a.plan,a.controller,null,925,'/public/home',raw);reservePublicStockExposure(book.owner,a.selected,a.controller);a.accept();const history=completedHistory(b,[a],[book.owner.snapshot()]);
+ history.baseline.schema=2;history.baseline.stock.peer=r.peer;history.baseline.prior[0].evidence.reference_observation=a.controller.referenceEvidence;history.inputs[0].referenceEvidence=raw;
+ const references=[history.baseline.stock.initial_inventory,history.baseline.quiet_inventory,...Object.keys(history.baseline.prior[0].evidence).sort().map(k=>history.baseline.prior[0].evidence[k])];history.approval.baseline_sha256=hash(publicStockCanonical(history.baseline));history.approval.evidence_sha256=hash(publicStockCanonical(references));
+ assert.ok(verifyPublicStockCompletedBudget(b.selected,b.controller,history.baseline,history.approval,history.inputs,1000,'/public/home'));
+ history.inputs[0].referenceEvidence=Buffer.from('changed');assert.throws(()=>verifyPublicStockCompletedBudget(b.selected,b.controller,history.baseline,history.approval,history.inputs,1000,'/public/home'));
+});
 test('completed-history source stays closed and only exact fixed successor references can be selected',()=>{
  const f=fixture(),home='/public/home',root='/public/source';f.plan.completed={source:{path:root+'/scripts/verify-basicswap-public-case-history.py',sha256:h(1)},baseline:{path:home+'/Build/smirk-stock-completed-history-20261109/'+f.controller.case.case_id+'/baseline.json',sha256:h(2)},independentReview:{path:home+'/Build/smirk-stock-completed-history-20261109/'+f.controller.case.case_id+'/independent-review.json',sha256:h(3)}};
  const selection=[{case_id:f.controller.case.case_id,helperSha256:h(1),baselineSha256:h(2),independentReviewSha256:h(3)}];

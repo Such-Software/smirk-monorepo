@@ -444,6 +444,15 @@ test('actual parent reads three exact prior sources before budget acquisition an
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test('modern reference sources are verified before the parent can read a review',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('function stockReferenceSources('),end=source.indexOf('async function inventoryMain(',start);assert.ok(start>=0&&end>start);
+ const seen=[],context=vm.createContext({path,ROOT:'/fixed',exact(value,keys){assert.equal(Object.keys(value).sort().join(','),Array.from(keys).sort().join(','));},reference(value,privateFile){seen.push({path:value.path,privateFile});if(value.sha256==='changed')throw Error('changed source');}});
+ const module=new vm.SourceTextModule(source.slice(start,end)+'\nexport {stockReferenceSources};',{context});await module.link(()=>{});await module.evaluate();
+ assert.equal(module.namespace.stockReferenceSources({schema:1}).length,0);
+ const selected={schema:2,reference:{id:'modern-0192',contractSha256:'fixed',moduleSha256:'changed'}};assert.throws(()=>module.namespace.stockReferenceSources(selected));
+ assert.deepEqual(seen.map(row=>row.path),['/fixed/scripts/basicswap-stock-reference.json','/fixed/packages/e2e/scripts/basicswap-stock-reference.mjs']);assert.ok(seen.every(row=>row.privateFile===false));
+});
 test('actual ordinary parent checks native accounting before every stock operation',async()=>{
  const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
  const start=source.indexOf('async function ordinaryMain('),end=source.indexOf('async function nativePrechargeMain(',start);
@@ -454,7 +463,7 @@ test('actual ordinary parent checks native accounting before every stock operati
   const review={controller:{},nativeFacts:null},selection={campaignDirectory:'/campaign',campaign:{},budgetModuleSha256:'4'.repeat(64),comparisonModuleSha256:'5'.repeat(64),childSha256:'6'.repeat(64),makerSha256:'7'.repeat(64)};
   const context=vm.createContext({PUBLIC_ADMISSION:selection,PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,
    process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,os:{homedir:()=>'/home'},fileURLToPath:()=>'/owner',ROOT:'/root',CHILD:'/child',
-   need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
+   need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},stockReferenceSources:()=>[],parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
    decodePublicStockJson:()=>++decodes===1?review:controller,exact(){},reference(){},identity:()=>'',fs:{lstatSync:()=>({})},
    validatePublicStockPlan:()=>({operation}),selectPublicStockCompletedHistory:()=>null,
    MainnetCampaignBudget:{open(){opened++;return {close(){closed++;}};}},
