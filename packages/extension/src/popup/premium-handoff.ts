@@ -34,7 +34,8 @@ export function premiumPaymentDraft(option: WalletPayOption, now: number = Date.
 export function openPremiumPaymentInSend(
   store: SessionStateStore,
   option: WalletPayOption,
-  confirmReplace: (question: string) => boolean,
+  confirmReplace: (question: string) => boolean | Promise<boolean>,
+  assertCurrent: () => void = () => {},
 ): Promise<SendHandoff> {
-  return openSendOnDraft(store, premiumPaymentDraft(option), 'this premium payment', confirmReplace);
+  return openSendOnDraft(store, premiumPaymentDraft(option), 'this premium payment', confirmReplace, assertCurrent);
 }

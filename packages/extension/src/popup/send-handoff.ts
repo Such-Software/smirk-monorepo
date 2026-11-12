@@ -12,7 +12,7 @@
  * would leave the reply impossible to finalize. Send's own Cancel is the way
  * out of that exchange, and it also releases the reserved inputs.
  */
-import type { GoblinPayRequest, SessionStateStore, WizardState } from '@smirk/core';
+import { canonicalJson, type GoblinPayRequest, type SessionStateStore, type WizardState } from '@smirk/core';
 import { SEND_WIZARD_ID, sendShowsReceipt } from '@smirk/ui';
 
 /** The route Send renders on. */
@@ -36,8 +36,8 @@ export function sendDraftInProgress(send: WizardState | undefined): boolean {
  */
 export function sendGrinExchangeInFlight(send: WizardState | undefined): boolean {
   if (!send || sendShowsReceipt(send)) return false;
-  const f = send.fields as { grinSlateId?: string; grinSenderContextJson?: string };
-  return !!f.grinSlateId || !!f.grinSenderContextJson;
+  const f = send.fields as { grinSlateId?: string; grinSenderContextJson?: string; grinLegacyPending?: boolean };
+  return !!f.grinSlateId || !!f.grinSenderContextJson || f.grinLegacyPending === true;
 }
 
 /** What became of a request to open Send on a prepared draft. */
@@ -69,19 +69,25 @@ export async function openSendOnDraft(
   store: SessionStateStore,
   draft: WizardState,
   what: string,
-  confirmReplace: (question: string) => boolean,
+  confirmReplace: (question: string) => boolean | Promise<boolean>,
+  assertCurrent: () => void = () => {},
 ): Promise<SendHandoff> {
+  assertCurrent();
   const before = (await store.load()).wizards[SEND_WIZARD_ID];
+  assertCurrent();
+  const snapshot = canonicalJson(before ?? null);
   if (sendGrinExchangeInFlight(before)) return { opened: false, refusal: grinExchangeRefusal(what) };
   const asked = sendDraftInProgress(before);
-  if (asked && !confirmReplace(`You have a Send draft in progress. Replace it with ${what}?`)) {
+  if (asked && !await confirmReplace(`You have a Send draft in progress. Replace it with ${what}?`)) {
     return { opened: false };
   }
   try {
+    assertCurrent();
     await store.update((s) => {
+      assertCurrent();
       const now = s.wizards[SEND_WIZARD_ID];
       if (sendGrinExchangeInFlight(now)) throw new SendChanged(grinExchangeRefusal(what));
-      if (!asked && sendDraftInProgress(now)) {
+      if (canonicalJson(now ?? null) !== snapshot) {
         throw new SendChanged(`Send changed while ${what} was opening. Nothing was replaced; try again.`);
       }
       s.wizards[SEND_WIZARD_ID] = draft;
@@ -112,9 +118,10 @@ export function payLinkSendDraft(pay: GoblinPayRequest, now: number = Date.now()
 export async function openPayLinkInSend(
   store: SessionStateStore,
   pay: GoblinPayRequest,
-  confirmReplace: (question: string) => boolean,
+  confirmReplace: (question: string) => boolean | Promise<boolean>,
+  assertCurrent: () => void = () => {},
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const handoff = await openSendOnDraft(store, payLinkSendDraft(pay), 'this pay link', confirmReplace);
+  const handoff = await openSendOnDraft(store, payLinkSendDraft(pay), 'this pay link', confirmReplace, assertCurrent);
   if (handoff.opened) return { ok: true };
   return { ok: false, error: handoff.refusal ?? 'Kept your Send draft. The pay link was not opened.' };
 }

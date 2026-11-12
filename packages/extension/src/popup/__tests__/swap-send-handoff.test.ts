@@ -228,7 +228,7 @@ async function tapOpenSend(
       asked.push(question);
       return confirm(question);
     },
-    alert: (message) => told.push(message),
+    alert: (message) => { told.push(message); },
   });
   const opened = await openSendFromDeposit(onOpenSend, deposit, () =>
     new Wizard(store, wizardId, {}).patchFields({ step: 3 }),
@@ -562,4 +562,57 @@ test('paying premium from the wallet keeps a Send draft when the replace is decl
   assert.ok(refused.refusal, 'a refused handoff says why');
   await assertRetainedGrinExchange(grin.storage, await grin.store.load());
   assert.equal(grin.storage.history.length, grinWrites, 'a refused premium handoff writes nothing');
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('async draft consent waits and preserves a changed Send draft', async () => {
+  const {store,storage}=await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,LTC_DRAFT);
+  const answer=deferred<boolean>(),asked=deferred<void>();
+  const opening=openPremiumPaymentInSend(store,PREMIUM_BTC,()=>{asked.resolve();return answer.promise;});
+  await asked.promise;
+  assert.deepEqual((await store.load()).wizards[SEND_WIZARD_ID],LTC_DRAFT);
+  const other=await secondWindow(storage);
+  await other.update(s=>{s.wizards[SEND_WIZARD_ID]!.fields.amountText='2.75';});
+  await settle();answer.resolve(true);
+  const result=await opening;assert.equal(result.opened,false);assert(result.refusal);
+  assert.equal((await store.load()).wizards[SEND_WIZARD_ID]!.fields.amountText,'2.75');
+});
+test('an asynchronous false answer never opens Send, and an unchanged accepted draft can open',async()=>{
+ for(const accepted of [false,true]){
+  const {store}=await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,LTC_DRAFT);
+  const answer=deferred<boolean>(),asked=deferred<void>();
+  const opening=openPremiumPaymentInSend(store,PREMIUM_BTC,()=>{asked.resolve();return answer.promise;});
+  await asked.promise;answer.resolve(accepted);const result=await opening;
+  assert.equal(result.opened,accepted);
+  assert.equal((await store.load()).wizards[SEND_WIZARD_ID]!.fields.toAddress,accepted?PREMIUM_BTC.address:LTC_DRAFT.fields.toAddress);
+ }
+});
+test('a Grin exchange arriving while consent is open is retained',async()=>{
+ const {store,storage}=await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,LTC_DRAFT);
+ const answer=deferred<boolean>(),asked=deferred<void>();
+ const opening=openPremiumPaymentInSend(store,PREMIUM_BTC,()=>{asked.resolve();return answer.promise;});
+ await asked.promise;
+ const state=await storage.get<SessionState>(KEY);assert(state);
+ await storage.set(KEY,{...state,wizards:{...state.wizards,[SEND_WIZARD_ID]:GRIN_EXCHANGE}});await settle();
+ answer.resolve(true);const result=await opening;assert.equal(result.opened,false);assert(result.refusal);
+ await assertRetainedGrinExchange(storage,await store.load());
+});
+test('a captured wallet retired during consent cannot update Send',async()=>{
+ const {store,storage}=await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,LTC_DRAFT);
+ const answer=deferred<boolean>(),asked=deferred<void>();let current=true;
+ const opening=openPremiumPaymentInSend(store,PREMIUM_BTC,()=>{asked.resolve();return answer.promise;},()=>{assert(current,'captured wallet retired');});
+ await asked.promise;const before=storage.history.length;current=false;answer.resolve(true);
+ await assert.rejects(opening);assert.equal(storage.history.length,before);
+ assert.deepEqual((await store.load()).wizards[SEND_WIZARD_ID],LTC_DRAFT);
+});
+test('handoff refusal waits for its asynchronous in-app message',async()=>{
+ const {store}=await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,GRIN_EXCHANGE);
+ const message=deferred<void>(),shown=deferred<void>();let done=false;
+ const opening=swapOpenSendHandler(store,{confirm:async()=>true,alert:()=>{shown.resolve();return message.promise;}})(TROCADOR_DEPOSIT).then(value=>{done=true;return value;});
+ await shown.promise;assert.equal(done,false);message.resolve();assert.equal(await opening,false);
 });

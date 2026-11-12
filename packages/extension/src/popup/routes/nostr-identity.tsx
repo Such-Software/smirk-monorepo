@@ -33,6 +33,7 @@ import { nip05HomeDomain } from '../nip05';
 import { walletKeystore, store } from '../singletons';
 import { writeSessionCache } from '../session-cache';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
+import { confirmAction, useActionDialogScope } from '../action-dialog';
 
 /**
  * Settings → Nostr identities (P2 multi-identity switcher). One wallet, many
@@ -94,6 +95,17 @@ export function NostrIdentityRoute({
   const [backupText, setBackupText] = useState('');
   const [showRestore, setShowRestore] = useState(false);
   const [publishingProfile, setPublishingProfile] = useState(false);
+  const actionDialog = useActionDialogScope(activeWallet, vault, keySource);
+  const inputAtRender = useRef({ nsec, backupText });
+  inputAtRender.current = { nsec, backupText };
+  const identityActionCurrent = () => {
+    if (!actionDialog.isCurrent()) return false;
+    try { assertOperationSession(activeWallet); return true; } catch { return false; }
+  };
+  const assertIdentityCurrent = () => {
+    if (!identityActionCurrent()) throw new Error('The identity, wallet, or input changed while confirmation was open.');
+  };
+
 
   useEffect(() => {
     if (keySource) {
@@ -205,7 +217,9 @@ export function NostrIdentityRoute({
     setBusy(op);
     setError(undefined);
     try {
+      assertIdentityCurrent();
       await saveVault(keySource, next);
+      assertIdentityCurrent();
       setVault(next);
       // Keep the session-cached active key in sync so a switched burner/imported
       // identity survives a warm resume too (see nostr-vault.ts).
@@ -225,31 +239,32 @@ export function NostrIdentityRoute({
     if (!vault || !keySource) return;
     void commit('add-derived', addDerivedIdentity(vault, keySource).vault);
   };
-  const onAddBurner = () => {
+  const onAddBurner = async () => {
     if (!vault || !keySource) return;
     // Burner keys are random, NOT seed-derived; restoring the seed on a new
     // device will not bring them back. Make that explicit at creation time.
-    const ok = window.confirm(
+    const ok = await confirmAction(
       'Create a new burner identity?\n\n' +
         'A burner has a fresh random key that is NOT part of your seed phrase. ' +
         'Restoring your seed on a new device will NOT recover it. back up its nsec ' +
-        '(🔑 Reveal) if you want to keep it.',
+        '(🔑 Reveal) if you want to keep it.', actionDialog.signal,
     );
-    if (!ok) return;
+    if (!ok || !identityActionCurrent()) return;
     void commit('add-burner', addBurnerIdentity(vault, vaultCrypto(keySource).encrypt).vault);
   };
-  const onImport = () => {
+  const onImport = async () => {
     if (!vault || !keySource || !nsec.trim()) return;
+    const importedText = nsec.trim();
     // Imported keys are external: stored encrypted here but outside your seed.
-    const ok = window.confirm(
+    const ok = await confirmAction(
       'Import this nsec?\n\n' +
         'Imported keys are stored encrypted in this wallet but are NOT part of your ' +
         'seed phrase. Keep your own backup of the nsec. restoring your seed elsewhere ' +
-        'will not recover it.',
+        'will not recover it.', actionDialog.signal,
     );
-    if (!ok) return;
+    if (!ok || !identityActionCurrent() || inputAtRender.current.nsec.trim() !== importedText) return;
     try {
-      const next = importIdentity(vault, nsec.trim(), vaultCrypto(keySource).encrypt).vault;
+      const next = importIdentity(vault, importedText, vaultCrypto(keySource).encrypt).vault;
       setNsec('');
       void commit('import', next);
     } catch (e) {
@@ -262,13 +277,13 @@ export function NostrIdentityRoute({
     setRenaming(null);
     void commit('rename', next);
   };
-  const onRemove = (id: StoredIdentity) => {
+  const onRemove = async (id: StoredIdentity) => {
     if (!vault) return;
     const backupNote =
       id.source === 'derived'
         ? 'It can be re-derived from your seed.'
         : 'Its key is NOT in your seed. back up the nsec first or it is gone.';
-    if (!window.confirm(`Remove "${id.label ?? shortNpub(id.npub)}"?\n\n${backupNote}`)) return;
+    if (!await confirmAction(`Remove "${id.label ?? shortNpub(id.npub)}"?\n\n${backupNote}`, actionDialog.signal) || !identityActionCurrent()) return;
     try {
       void commit('remove', removeIdentity(vault, id.pubkeyHex));
     } catch (e) {
@@ -315,15 +330,15 @@ export function NostrIdentityRoute({
       setRevealedNsec(null);
       return;
     }
-    const ok = window.confirm(
+    const ok = await confirmAction(
       `Reveal the secret key (nsec) for "${id.label ?? shortNpub(id.npub)}"?\n\n` +
         'Anyone with this nsec fully controls this identity. Only reveal it to back it ' +
-        'up somewhere safe. never paste it into a website.',
+        'up somewhere safe. never paste it into a website.', actionDialog.signal,
     );
-    if (!ok) return;
+    if (!ok || !identityActionCurrent()) return;
     try {
       await authorizeOperation('sign', activeWallet, "Reveal this identity's private key");
-      assertOperationSession(activeWallet);
+      assertIdentityCurrent();
       const resolved = resolveIdentity(vault, id.pubkeyHex, keySource, vaultCrypto(keySource).decrypt);
       setRevealedNsec({ pubkeyHex: id.pubkeyHex, nsec: encodeNsec(resolved.privateKey) });
     } catch (e) {
@@ -420,17 +435,23 @@ export function NostrIdentityRoute({
     if (!text) return;
     if (
       isForeignVaultBackup(keySource, text) &&
-      !window.confirm(
+      !await confirmAction(
         'This backup was made with a DIFFERENT wallet seed, so its keys cannot be ' +
-          'decrypted here. Continue anyway?',
+          'decrypted here. Continue anyway?', actionDialog.signal,
       )
     ) {
       return;
     }
+    if (!identityActionCurrent() || inputAtRender.current.backupText.trim() !== text) return;
+    const assertRestoreCurrent = () => {
+      assertIdentityCurrent();
+      if (inputAtRender.current.backupText.trim() !== text) throw new Error('The backup input changed while restore was pending.');
+    };
     setBusy('restore');
     setError(undefined);
     try {
-      const merged = await restoreVaultBackup(keySource, text);
+      const merged = await restoreVaultBackup(keySource, text, assertRestoreCurrent);
+      assertIdentityCurrent();
       setVault(merged);
       void refreshActiveNostrKeyCache(activeWallet);
       setBackupText('');

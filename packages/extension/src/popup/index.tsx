@@ -193,6 +193,7 @@ import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
 import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
+import { confirmAction, useActionDialogScope } from './action-dialog';
 import { bootstrapAuthInExtension } from './jobs/bootstrap-in-extension';
 import { canHostOnboarding, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
@@ -3074,6 +3075,11 @@ function HomeRouter({
   const showFiat = capAllowsPrices(caps);
   const showTip = capHasTips(caps);
   const balancesHidden = sessionState.ui.balanceHidden;
+  const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
+  const assertDialogCurrent = () => {
+    if (!actionDialog.isCurrent()) throw new Error('The wallet or screen changed while confirmation was open.');
+    assertOperationSession(wallet);
+  };
   const toggleBalancesHidden = () => {
     void store.update((s) => {
       s.ui.balanceHidden = !s.ui.balanceHidden;
@@ -3420,23 +3426,29 @@ function HomeRouter({
             }
             if (res.keyChanged) {
               const prev = shortNpub(encodeNpub(hexToBytes(res.pinnedPubkeyHex)));
-              const ok = window.confirm(
+              const ok = await confirmAction(
                 `⚠️ The Nostr key for ${toAddress} CHANGED since you last used it.\n\n` +
                   `Previously: ${prev}\nNow:        ${shortNpub(res.resolution.npub)}\n\n` +
                   `This can happen legitimately (key rotation) or mean the name was hijacked. ` +
-                  `Only continue if you trust this change.`,
+                  `Only continue if you trust this change.`, actionDialog.signal,
               );
-              if (!ok) return { ok: false, error: 'Send cancelled — key change not confirmed' };
+              if (!ok) return { ok: false, error: 'Send canceled: key change not confirmed' };
+              assertDialogCurrent();
+              assertGrinSession();
               await nip05Resolver.confirmPin(toAddress, res.resolution.pubkeyHex, {
                 homeDomain: instanceHomeDomain(),
               });
             } else if (res.firstSeen) {
-              const ok = window.confirm(
+              const ok = await confirmAction(
                 `Pay ${toAddress}?\n\nResolves to ${shortNpub(res.resolution.npub)}.\n` +
-                  `Smirk will remember this key and warn you if it ever changes.`,
+                  `Smirk will remember this key and warn you if it ever changes.`, actionDialog.signal,
               );
-              if (!ok) return { ok: false, error: 'Send cancelled' };
+              if (!ok) return { ok: false, error: 'Send canceled' };
+              assertDialogCurrent();
+              assertGrinSession();
             }
+            assertDialogCurrent();
+            assertGrinSession();
             recipientPubkeyHex = res.resolution.pubkeyHex;
           }
           // Bare grin1 slatepack address: look up its registered owner so we can
@@ -3789,7 +3801,7 @@ function HomeRouter({
             // draft in progress is replaced only if the user agrees, and a
             // Grin payment waiting for its reply never is: its sender context
             // lives only in Send.
-            return openPayLinkInSend(store, pay, (question) => window.confirm(question));
+            return openPayLinkInSend(store, pay, (question) => confirmAction(question, actionDialog.signal), () => { assertDialogCurrent(); assertGrinSession(); });
           }
           await ensureWasmInit();
           // Derive the slatepack secret upfront so we can decrypt
