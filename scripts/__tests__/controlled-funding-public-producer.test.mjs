@@ -16,7 +16,7 @@ const sample=(producer='a'.repeat(40))=>({schema:1,caseId:'initial-alice-pair-pu
  artifacts:{'inline-addon':{producerCommit:producer,manifestSha256:'d'.repeat(64)},'memory-producer':{producerCommit:producer,manifestSha256:'e'.repeat(64)}}});
 const context={purpose:'mac-alice-funding-outbox-key',policySha256:policy};
 const artifact={kind:'memory-producer',producerCommit:'a'.repeat(40),manifestSha256:'e'.repeat(64),sourceInputPaths:['packages/core/src/index.ts']};
-const clone=value=>structuredClone(value);
+const frozen=value=>{if(value&&typeof value==='object'){for(const item of Object.values(value))frozen(item);Object.freeze(value);}return value;};
 
 test('absent source admission refuses independently of current activation data',()=>{
  for(const value of [null,undefined,{},[],false])assert.throws(()=>validateInitialPublicProducerAdmission(value,artifact,context),error=>{
@@ -25,20 +25,26 @@ test('absent source admission refuses independently of current activation data',
  });
 });
 test('the exact reviewed artifact map admits only the initial purpose and policy',()=>{
- assert.doesNotThrow(()=>validateInitialPublicProducerAdmission(sample(),artifact,context));
- assert.doesNotThrow(()=>validateInitialPublicProducerAdmission(sample(),{...artifact,kind:'inline-addon',manifestSha256:'d'.repeat(64)},
+ assert.doesNotThrow(()=>validateInitialPublicProducerAdmission(frozen(sample()),artifact,context));
+ assert.doesNotThrow(()=>validateInitialPublicProducerAdmission(frozen(sample()),{...artifact,kind:'inline-addon',manifestSha256:'d'.repeat(64)},
   {purpose:'original-alice-browser-stock-funding',policySha256:policy}));
  for(const change of [s=>s.caseId='other',s=>s.policySha256='f'.repeat(64),s=>s.independentArtifactReviewSha256=null,
   s=>s.leadReviewSha256='0'.repeat(64),s=>s.artifacts['memory-producer'].producerCommit='f'.repeat(40),
   s=>s.artifacts['memory-producer'].manifestSha256='f'.repeat(64),s=>delete s.artifacts['inline-addon'],s=>s.artifacts.extra={},s=>s.extra=true]){
-  const s=sample();change(s);assert.throws(()=>validateInitialPublicProducerAdmission(s,artifact,context));
+  const s=sample();change(s);assert.throws(()=>validateInitialPublicProducerAdmission(frozen(s),artifact,context));
  }
  for(const value of [null,{...context,purpose:'readonly-assessment'},{...context,policySha256:'f'.repeat(64)},{...context,extra:true}])
-  assert.throws(()=>validateInitialPublicProducerAdmission(sample(),artifact,value));
+  assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),artifact,value));
  for(const value of [{...artifact,kind:'other'},{...artifact,producerCommit:'f'.repeat(40)},{...artifact,manifestSha256:'f'.repeat(64)}])
-  assert.throws(()=>validateInitialPublicProducerAdmission(sample(),value,context));
+  assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),value,context));
  for(const prefix of ['', '/home/jw/src/smirk/'])for(const path of ['scripts/lib/controlled-funding-public-producer.mjs','scripts/lib/controlled-funding-public-producer-selection.mjs'])
-  assert.throws(()=>validateInitialPublicProducerAdmission(sample(),{...artifact,sourceInputPaths:[prefix+path]},context));
+  assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),{...artifact,sourceInputPaths:[prefix+path]},context));
+});
+
+test('source authority refuses mutable top-level and nested selector data',()=>{
+ const mutable=sample(),nested=Object.freeze(sample()),rows=sample();Object.freeze(rows.artifacts);Object.freeze(rows);
+ for(const selection of[mutable,nested,rows])assert.throws(()=>validateInitialPublicProducerAdmission(selection,artifact,context));
+ assert.doesNotThrow(()=>validateInitialPublicProducerAdmission(frozen(sample()),artifact,context));
 });
 
 test('real Git default ancestry and exact negative-only admission remain distinct',async t=>{
@@ -50,7 +56,7 @@ test('real Git default ancestry and exact negative-only admission remain distinc
  git('checkout','-qb','consumer',base);git('commit','--allow-empty','-qm','test: rebased consumer');const consumer=git('rev-parse','HEAD');
  const helper=readFileSync(new URL('../lib/controlled-funding-public-producer.mjs',import.meta.url));
  const load=async(name,selection)=>{const dir=join(root,name);mkdirSync(dir);writeFileSync(join(dir,'controlled-funding-public-producer.mjs'),helper);
-  writeFileSync(join(dir,'controlled-funding-public-producer-selection.mjs'),'export const initialPublicProducerAdmission = '+JSON.stringify(selection)+';\n');
+  writeFileSync(join(dir,'controlled-funding-public-producer-selection.mjs'),'const frozen='+frozen.toString()+';export const initialPublicProducerAdmission = frozen('+JSON.stringify(selection)+');\n');
   return import(pathToFileURL(join(dir,'controlled-funding-public-producer.mjs')).href);};
  const closed=await load('closed',null),selected=await load('selected',sample(producer));
  const args={...artifact,root,consumerCommit:consumer,producerCommit:producer,context};
@@ -81,7 +87,7 @@ test('the actual memory validator retains every byte check after selected proven
   const raw=Buffer.from(JSON.stringify(manifest));
   current.set(join(dirname(producerPath),'memory-producer.json'),raw);current.set(producerPath,bundle);current.set(join(dirname(producerPath),'metafile.json'),metafile);
   current.set(join(walletDirectory,'smirk_wasm.js'),js);current.set(join(walletDirectory,'smirk_wasm_bg.wasm'),wasm);
-  const selection=sample();selection.artifacts['memory-producer'].manifestSha256=hash(raw);
+  const selection=sample();selection.artifacts['memory-producer'].manifestSha256=hash(raw);frozen(selection);
   const state={runtime,current,producer};if(change)change(state);
   const verified=new WeakMap(),need=value=>assert.ok(value);
   const requireProvenance=({kind,producerCommit,manifestSha256,sourceInputPaths,context})=>validateInitialPublicProducerAdmission(selection,{kind,producerCommit,manifestSha256,sourceInputPaths},context);

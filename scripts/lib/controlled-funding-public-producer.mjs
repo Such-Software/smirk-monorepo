@@ -11,11 +11,11 @@ const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype
 
 /** Pure validation. The operational entrypoint always uses its own source selector. */
 export function validateInitialPublicProducerAdmission(selection,artifact,context){
- need(exact(selection,['schema','caseId','policySha256','independentArtifactReviewSha256','leadReviewSha256','artifacts'])
+ need(exact(selection,['schema','caseId','policySha256','independentArtifactReviewSha256','leadReviewSha256','artifacts'])&&Object.isFrozen(selection)
   &&selection.schema===1&&selection.caseId==='initial-alice-pair-public-producers-v1'&&selection.policySha256===POLICY
   &&hex(selection.independentArtifactReviewSha256,64)&&hex(selection.leadReviewSha256,64),'funding_public_producer_source_closed');
- need(exact(selection.artifacts,Object.keys(PURPOSES)),'funding_public_producer_artifact_scope');
- for(const row of Object.values(selection.artifacts))need(exact(row,['producerCommit','manifestSha256'])&&hex(row.producerCommit,40)&&hex(row.manifestSha256,64),'funding_public_producer_artifact_binding');
+ need(exact(selection.artifacts,Object.keys(PURPOSES))&&Object.isFrozen(selection.artifacts),'funding_public_producer_artifact_scope');
+ for(const row of Object.values(selection.artifacts))need(exact(row,['producerCommit','manifestSha256'])&&Object.isFrozen(row)&&hex(row.producerCommit,40)&&hex(row.manifestSha256,64),'funding_public_producer_artifact_binding');
  need(exact(artifact,['kind','producerCommit','manifestSha256','sourceInputPaths'])&&Object.hasOwn(PURPOSES,artifact.kind)
   &&exact(context,['purpose','policySha256'])&&context.purpose===PURPOSES[artifact.kind]&&context.policySha256===POLICY,'funding_public_producer_consumer_scope');
  need(Array.isArray(artifact.sourceInputPaths)&&artifact.sourceInputPaths.length>0&&artifact.sourceInputPaths.length<=4096
