@@ -5,9 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
+test('only modern inventory result frames may exceed the original bound',()=>{
+ const frame=JSON.stringify({schema:2,phase:'inventory',padding:'x'.repeat(5000)});assert.equal(decodeStockChildFrame(frame,true).phase,'inventory');assert.throws(()=>decodeStockChildFrame(frame,false));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:1,phase:'inventory',padding:'x'.repeat(5000)}),true));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:2,phase:'bound',padding:'x'.repeat(5000)}),true));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:2,phase:'inventory',padding:'x'.repeat(8200)}),true));
+});
 function syntheticCase() {
   const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'stock-budget-public-')); fs.chmodSync(directory, 0o700);
   const location = path.join(directory, 'campaign');
@@ -444,6 +447,36 @@ test('actual parent reads three exact prior sources before budget acquisition an
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
 
+test('modern reference sources are verified before the parent can read a review',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const start=source.indexOf('function stockReferenceSources('),end=source.indexOf('async function inventoryMain(',start);assert.ok(start>=0&&end>start);
+ const seen=[],context=vm.createContext({path,ROOT:'/fixed',exact(value,keys){assert.equal(Object.keys(value).sort().join(','),Array.from(keys).sort().join(','));},reference(value,privateFile){seen.push({path:value.path,privateFile});if(value.sha256==='changed')throw Error('changed source');}});
+ const module=new vm.SourceTextModule(source.slice(start,end)+'\nexport {stockReferenceSources};',{context});await module.link(()=>{});await module.evaluate();
+ assert.equal(module.namespace.stockReferenceSources({schema:1}).length,0);
+ const selected={schema:2,reference:{id:'modern-0192',contractSha256:'fixed',moduleSha256:'changed'}};assert.throws(()=>module.namespace.stockReferenceSources(selected));
+ assert.deepEqual(seen.map(row=>row.path),['/fixed/scripts/basicswap-stock-reference.json','/fixed/packages/e2e/scripts/basicswap-stock-reference.mjs']);assert.ok(seen.every(row=>row.privateFile===false));
+});
+test('owned stock observation is private, create-only and retains exact bytes',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const own=source.slice(source.indexOf('function identity('),source.indexOf('function parse(')),writer=source.slice(source.indexOf('function privateDirectory('),source.indexOf('function preIntentJournal(')),persist=source.slice(source.indexOf('function persistStockReferenceObservation('),source.indexOf('async function inventoryMain('));
+ const dir=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'stock-reference-test-'));fs.chmodSync(dir,0o700);fs.mkdirSync(path.join(dir,'Build'),{mode:0o700});
+ try{const context=vm.createContext({fs,path,process,Buffer,HASH:/^[0-9a-f]{64}$/,need(ok){if(!ok)throw Error('refused');},hash:bytes=>createHash('sha256').update(bytes).digest('hex'),stable:value=>JSON.stringify(value)});
+  const module=new vm.SourceTextModule(own+writer+persist+'\nexport {persistStockReferenceObservation};',{context});await module.link(()=>{});await module.evaluate();
+  const id='1'.repeat(64),result=module.namespace.persistStockReferenceObservation(dir,id,{schema:1});assert.equal(fs.statSync(result.path).mode&0o777,0o600);assert.equal(fs.readFileSync(result.path,'utf8'),'{"schema":1}');assert.throws(()=>module.namespace.persistStockReferenceObservation(dir,id,{schema:2}));assert.equal(fs.readFileSync(result.path,'utf8'),'{"schema":1}');
+  const other=path.join(dir,'other'),linkHome=path.join(dir,'link-home');fs.mkdirSync(other,{mode:0o700});fs.mkdirSync(linkHome,{mode:0o700});fs.symlinkSync(other,path.join(linkHome,'Build'));assert.throws(()=>module.namespace.persistStockReferenceObservation(linkHome,'2'.repeat(64),{schema:1}));assert.equal(fs.readdirSync(other).length,0);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('modern inventory persists only after child and budget retirement succeed',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const body=source.slice(source.indexOf('async function inventoryMain('),source.indexOf('async function creditMain('));
+ for(const fail of [false,true]){const steps=[],selection={schema:2,childSha256:'1',makerSha256:'2',budgetModuleSha256:'3',comparisonModuleSha256:'4',stockPlanSha256:'5',campaignDirectory:'/campaign',campaign:{}},review={sources:{observer_path:'/observer',observer_sha256:'6',helper_path:'/helper',helper_sha256:'7',stock_plan_path:'/plan',stock_plan_sha256:'5'}};
+  const context=vm.createContext({PUBLIC_INVENTORY_ADMISSION:selection,ADMISSION:null,process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,os:{homedir:()=>'/home'},fileURLToPath:()=>'/owner',ROOT:'/root',CHILD:'/child',Buffer,Date,
+   need(ok){if(!ok)throw Error('refused');},assertInventorySelectionWindow(){},assertSelectedRuntime(){},stockReferenceSources:()=>[],parse:()=>({file:'/review',digest:'case'}),readOwned:()=>Buffer.from('x'),hash:()=> 'case',decodePublicStockJson:()=>review,validatePublicStockInventory(){},reference:()=>Buffer.from('{"relays":[]}'),identity:()=>'',fs:{lstatSync:()=>({})},
+   MainnetCampaignBudget:{open(){return {snapshot:()=>({})}}},async runOwnedStockChild(){steps.push('child');if(fail)throw Error('failed');return {referenceObservation:{schema:1}};},retireStockBudget(){steps.push('retire');return false;},retired(_caught,error){return error;},persistStockReferenceObservation(){steps.push('persist');return {path:'/fixed',sha256:'x'}}});
+  const module=new vm.SourceTextModule(body+'\nexport {inventoryMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});await module.link(()=>{});await module.evaluate();
+  if(fail){await assert.rejects(module.namespace.inventoryMain([]));assert.deepEqual(steps,['child','retire']);}else{await module.namespace.inventoryMain([]);assert.deepEqual(steps,['child','retire','persist']);}
+ }
+});
 test('actual ordinary parent checks native accounting before every stock operation',async()=>{
  const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
  const start=source.indexOf('async function ordinaryMain('),end=source.indexOf('async function nativePrechargeMain(',start);
@@ -454,7 +487,7 @@ test('actual ordinary parent checks native accounting before every stock operati
   const review={controller:{},nativeFacts:null},selection={campaignDirectory:'/campaign',campaign:{},budgetModuleSha256:'4'.repeat(64),comparisonModuleSha256:'5'.repeat(64),childSha256:'6'.repeat(64),makerSha256:'7'.repeat(64)};
   const context=vm.createContext({PUBLIC_ADMISSION:selection,PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,
    process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,os:{homedir:()=>'/home'},fileURLToPath:()=>'/owner',ROOT:'/root',CHILD:'/child',
-   need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
+   need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},stockReferenceSources:()=>[],parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
    decodePublicStockJson:()=>++decodes===1?review:controller,exact(){},reference(){},identity:()=>'',fs:{lstatSync:()=>({})},
    validatePublicStockPlan:()=>({operation}),selectPublicStockCompletedHistory:()=>null,
    MainnetCampaignBudget:{open(){opened++;return {close(){closed++;}};}},

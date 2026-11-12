@@ -1,5 +1,10 @@
 {
   "gitBlob": "ae6f4606c6143c0f179e7af739c7b9f435ffaee6",
+  "messaging": {
+    "gitBlob": "4ba0461b3bcb428b441d11d5644fa7de13339f2a",
+    "sha256": "e19b044fcce320cc3991db9da7b3b7fff761cc6e3c23159006c0576ca52020db",
+    "sourcePath": "scripts/prepare-basicswap-messaging.py"
+  },
   "purpose": "historical fundless tests only",
   "retirement": {
     "gitBlob": "a1e3ef1688ceb265c535455f287ef2b6fc5e354e",

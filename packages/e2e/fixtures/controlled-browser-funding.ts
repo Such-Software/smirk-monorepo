@@ -10,6 +10,7 @@ import { storage, walletKeystore } from '../../extension/src/popup/singletons';
 import { OPERATION_POLICY_KEY } from '../../extension/src/popup/operation-auth';
 import { send } from '../../extension/src/popup/send-handler';
 import { WalletKeystore, type UnlockedWallet } from '@smirk/core';
+import { WowLedgerRefusal } from '../../core/src/payments/wow-spend-ledger-record';
 import { browserFundingSink, FUNDING_BRIDGE_NAME } from '../../../scripts/lib/controlled-browser-funding-wire';
 import { createInputAssessmentGuard, fundingTransport } from '../../../scripts/lib/controlled-funding-network';
 import { fundingBridgeCanonical } from '../../../scripts/lib/controlled-browser-funding-wire';
@@ -35,7 +36,7 @@ function fictionalInputs(owned: UnlockedWallet) {
  const decoys = Array.from({ length: 42 }, (_, i) => ({ global_index: 200 + i, public_key: G.multiply(BigInt(i + 40)).toHex(), rct: G.multiply(BigInt(i + 2)).add(H.multiply(amount)).toHex() }));
  return { output, decoys };
 }
-async function bootstrap(input: { password: string; create: boolean; expectedWallet32?: string }) {
+async function bootstrap(input: { password: string; create: boolean; expectedWallet32?: string; allowMissingWow?: boolean }) {
  need(location.protocol === 'chrome-extension:' && location.hostname === chrome.runtime.id && location.pathname === '/popup.html' && !location.search && !location.hash);
  need(typeof navigator.locks?.request === 'function' && typeof indexedDB.databases === 'function');
  const response = await fetch(chrome.runtime.getURL('wallet.wasm'));
@@ -55,8 +56,10 @@ async function bootstrap(input: { password: string; create: boolean; expectedWal
  input.password = '';
  api.setBaseUrl(BASE); api.setWalletApiStyle('namespaced'); api.setAccessToken(crypto.randomUUID());
  const owned = wallet; walletKeystore.assertUnlockedWallet(owned);
- const admission = await WalletKeystore.wowSpendGateFor(owned).enter(owned);
- try { storageMode = admission.mode; need(storageMode === 'legacy'); } finally { await admission.close(); }
+ let admission: Awaited<ReturnType<WalletKeystore['beginWowSpend']>>|undefined;
+ try { admission=await WalletKeystore.wowSpendGateFor(owned).enter(owned); storageMode=admission.mode; need(storageMode==='legacy'); }
+ catch(error) { if(input.allowMissingWow && error instanceof WowLedgerRefusal && error.cause==='ledger_enrollment_required') storageMode='missing'; else throw error; }
+ finally { await admission?.close(); }
  const fixture = fictionalInputs(owned); fictional = fixture;
  syntheticFetch = async (input, init) => {
   walletKeystore.assertUnlockedWallet(owned);

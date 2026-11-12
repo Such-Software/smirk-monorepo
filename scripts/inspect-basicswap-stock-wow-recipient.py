@@ -17,10 +17,12 @@ sys_source = Path(__file__).resolve().with_name('inspect-basicswap-stock-followe
 INSPECTOR_SHA256 = '6ab4e941dccc20f0b4a8bdc63ad771d3c3e4f3a677f8ecc779e8f5acbad27c7d'
 # A future protected source change must select an exact reviewed runtime.
 STOCK_WOW_CREDIT_ADMISSION = None
+MODERN_STOCK_WOW_CREDIT_ADMISSION = None
+MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
 _CREDIT_REFUSAL = None
 
-def require_credit_admission():
-    selected=STOCK_WOW_CREDIT_ADMISSION
+def require_credit_admission(*, modern=False):
+    selected=MODERN_STOCK_WOW_CREDIT_ADMISSION if modern else STOCK_WOW_CREDIT_ADMISSION
     if selected is None:raise ValueError('stock_credit_source_closed')
     fields={'support','retirement','node','nodeSha256','worker','workerSha256','cwd','mainAddressSha256','depositAddressSha256','daemon'}
     if type(selected) is not dict or set(selected)!=fields:raise ValueError('stock_credit_selection_unknown')
@@ -65,14 +67,15 @@ class ReceiptWalletRpc:
     _calls = (('get_address', {'account_index': 0}), ('query_key', {'key_type': 'view_key'}),
               ('get_address', {'account_index': 0}))
 
-    def __init__(self, inspector, old, owner, credential, rpc_class, budget, guard):
+    def __init__(self, inspector, old, owner, credential, rpc_class, budget, guard, *, modern=False):
+        self.modern=modern
         self.inspector, self.old, self.owner, self.credential = inspector, old, owner, credential
         self.rpc_class, self.budget, self.guard, self.calls = rpc_class, budget, guard, 0
         self.primary_address = None
 
     def _call(self, method, params):
         p = self.inspector
-        try:require_credit_admission()
+        try:require_credit_admission(modern=self.modern)
         except ValueError as error:raise p.Refusal(error.args[0]) from None
         p.need(self.calls < len(self._calls) and (method, params) == self._calls[self.calls], 'receipt_wallet_sequence_required')
         self.calls += 1
@@ -110,7 +113,7 @@ class ReceiptWalletRpc:
         """Fixed account-zero view borrow, bracketed by actual primary identity."""
         import resource
         p = self.inspector; key = None; self.primary_address = None
-        try:require_credit_admission()
+        try:require_credit_admission(modern=self.modern)
         except ValueError as error:raise p.Refusal(error.args[0]) from None
         p.need(resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'receipt_core_dump_disabled_required')
         try:
@@ -143,7 +146,7 @@ def _descriptor_snapshot():
     return result
 
 
-def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wow_atoms, guard, primary_address):
+def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wow_atoms, guard, primary_address, *, modern=False):
     """Read a fixed graph with SQLite DB/WAL/SHM fds bound to anchored objects.
 
     SQL is query-only and the main database descriptor is read-only. SQLite may
@@ -158,7 +161,7 @@ def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wo
     import threading
     import time
     from urllib.parse import quote
-    require_credit_admission()
+    require_credit_admission(modern=modern)
     if threading.active_count()!=1:raise ValueError('stock_graph_process_not_isolated')
     if any(type(value) is not str or re.fullmatch(pattern, value) is None or not any(c != '0' for c in value)
            for value, pattern in ((bid_id, '[0-9a-f]{56}'), (offer_id, '[0-9a-f]{56}'), (lock_id, '[0-9a-f]{64}'))):
@@ -212,7 +215,7 @@ def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wo
                 if item==path and fcntl.fcntl(sqlite_fds[item],fcntl.F_GETFL)&os.O_ACCMODE!=os.O_RDONLY:raise ValueError('stock_graph_sql_write_unknown')
             guard()
         audit()
-        if len(versions)!=2 or dict(versions)!={'db_version':40,'db_data_version':10}:raise ValueError('stock_graph_schema_unknown')
+        if len(versions)!=2 or dict(versions)!=({'db_version':42,'db_data_version':11} if modern else {'db_version':40,'db_data_version':10}):raise ValueError('stock_graph_schema_unknown')
         offers=connection.execute('SELECT offer_id,protocol_version,coin_from,coin_to,amount_from,amount_to,bid_reversed FROM offers WHERE offer_id=? LIMIT 2',(bytes.fromhex(offer_id),)).fetchall()
         bids=connection.execute('SELECT bid_id,offer_id,amount,amount_to,was_sent,was_received FROM bids WHERE bid_id=? LIMIT 2',(bytes.fromhex(bid_id),)).fetchall()
         swaps=connection.execute('SELECT bid_id,b_lock_tx_id,dest_bl FROM xmr_swaps WHERE bid_id=? LIMIT 2',(bytes.fromhex(bid_id),)).fetchall()
@@ -220,7 +223,7 @@ def read_case_graph(database, bid_id, offer_id, lock_id, sweep_id, ltc_atoms, wo
         if len(locks)!=1 or type(locks[0][3]) is not bytes or len(locks[0][3])!=32 or not any(locks[0][3]) or locks[0][3]==bytes.fromhex(lock_id):raise ValueError('stock_graph_sweep_unknown')
         actual_sweep=locks[0][3].hex()
         if sweep_id is not None and actual_sweep!=sweep_id:raise ValueError('stock_graph_sweep_unknown')
-        if offers!=[(bytes.fromhex(offer_id),7,3,9,int(ltc_atoms),int(wow_atoms),0)] or len(bids)!=1 or bids[0][:4]!=(bytes.fromhex(bid_id),bytes.fromhex(offer_id),int(ltc_atoms),int(wow_atoms)) or bids[0][4] not in (None,0) or bids[0][5]!=1 or len(swaps)!=1 or swaps[0][:2]!=(bytes.fromhex(bid_id),bytes.fromhex(lock_id)) or swaps[0][2] not in (None,'',primary_address) or locks[0][:3]!=(bytes.fromhex(bid_id),12,bytes.fromhex(lock_id)):raise ValueError('stock_graph_case_unknown')
+        if offers!=[(bytes.fromhex(offer_id),8 if modern else 7,3,9,int(ltc_atoms),int(wow_atoms),0)] or len(bids)!=1 or bids[0][:4]!=(bytes.fromhex(bid_id),bytes.fromhex(offer_id),int(ltc_atoms),int(wow_atoms)) or bids[0][4] not in (None,0) or bids[0][5]!=1 or len(swaps)!=1 or swaps[0][:2]!=(bytes.fromhex(bid_id),bytes.fromhex(lock_id)) or swaps[0][2] not in (None,'',primary_address) or locks[0][:3]!=(bytes.fromhex(bid_id),12,bytes.fromhex(lock_id)):raise ValueError('stock_graph_case_unknown')
         audit();result={'bid':{'bid_id':bid_id,'offer_id':offer_id},'swap':{'bid_id':bid_id,'b_lock_tx_id':lock_id},'lock':{'bid_id':bid_id,'tx_type':12,'txid':lock_id,'spend_txid':actual_sweep}}
         connection.close();connection=None
         after_fds=_descriptor_snapshot()
@@ -266,7 +269,7 @@ def _checked_source(path, expected, limit, deadline, retain=False):
 def _checked_file(path,expected,limit,deadline):return _checked_source(path,expected,limit,deadline)[0]
 def _checked_bundle(path,expected,deadline):return _checked_source(path,expected,2*1024*1024,deadline,True)
 
-def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, public_json, view_key, deadline, guard):
+def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, public_json, view_key, deadline, guard, *, modern=False):
     """Private bounded pipe to one retired verifier. No active admission is provided.
 
     Source-selected caller must pin the full module/dependency closure and retain
@@ -282,7 +285,7 @@ def run_fixed_credit_worker(node, node_sha256, worker, worker_sha256, cwd, publi
     if not isinstance(view_key, bytearray):
         raise ValueError('worker_key_buffer_unknown')
     try:
-        require_credit_admission()
+        require_credit_admission(modern=modern)
         if resource.getrlimit(resource.RLIMIT_CORE)[0] != 0 or len(view_key) != 32 or type(public_json) is not bytes or not 0 < len(public_json) <= 8*1024*1024:
             raise ValueError('worker_private_boundary_unknown')
         if not isinstance(deadline, (int,float)) or not time.monotonic() < deadline <= time.monotonic()+30:
@@ -384,8 +387,9 @@ def observe_owned_stock_credit(review, scope, candidate):
     import sys
     import time
     from types import SimpleNamespace
-    require_credit_admission()
-    selected=STOCK_WOW_CREDIT_ADMISSION
+    modern=type(review)is dict and review.get('schema')==5
+    require_credit_admission(modern=modern)
+    selected=MODERN_STOCK_WOW_CREDIT_ADMISSION if modern else STOCK_WOW_CREDIT_ADMISSION
     global _CREDIT_REFUSAL
     p=fixed_inspector();_CREDIT_REFUSAL=p.Refusal
     # Five fixed wallet RPCs may each need one Digest challenge; six fixed
@@ -410,8 +414,11 @@ def observe_owned_stock_credit(review, scope, candidate):
     p.exact(selected['support'],tuple(p.SUPPORT))
     selected_bytes=json.dumps(selected,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
     p.need(channel.credit_node_sha256==selected['nodeSha256'] and channel.credit_selection_sha256==hashlib.sha256(selected_bytes).hexdigest(),'stock_credit_runtime_changed')
+    expected_support=dict(p.SUPPORT)
+    if modern:
+        expected_support.update(lifecycle=m.modern_reference().reference()['configuration']['helperSha256'],observer=MODERN_OBSERVER_SHA)
     source_inputs={'sources':{}}
-    for name,expected in p.SUPPORT.items():
+    for name,expected in expected_support.items():
         ref=selected['support'][name];raw=p.reference(ref);p.need(ref['sha256']==expected,'stock_credit_support_changed')
         source_inputs['sources'][name]=(raw,Path(ref['path']))
     for name in ('lifecycle','observer'):
@@ -431,18 +438,18 @@ def observe_owned_stock_credit(review, scope, candidate):
         budget=p.Budget(review['case']['valid_until'])
         owner,request,observer=m._prepare_runtime(review,scope,child_path,inventory=True)
         plan=m.decode(m.read_bytes(m.absolute(review['sources']['stock_plan_path']),private=True))
-        p.need(plan['network']=='mainnet' and review['case']['peer']=='peer-b' and plan['wow_daemon']==selected['daemon'], 'stock_credit_runtime_changed')
+        p.need(plan['network']=='mainnet' and review['case']['peer']==('peer-a' if modern else 'peer-b') and plan['wow_daemon']==selected['daemon'], 'stock_credit_runtime_changed')
         wallet_identity=retire.public_current_wallet_identity(owner,review,plan)
         profile=Path(owner.profile);config_path=profile/'configuration-complete.json'
-        config=p.decode(p.read_bytes(config_path));p.need(config.get('plan_sha256')==review['sources']['stock_plan_sha256'] and config.get('source')==p.PIN and config.get('profile_node')==[int(wallet_identity['profile_node']['device']),int(wallet_identity['profile_node']['inode'])], 'stock_credit_configuration_changed')
+        config=p.decode(p.read_bytes(config_path));p.need(config.get('plan_sha256')==review['sources']['stock_plan_sha256'] and config.get('source')==(m.modern_reference().reference()['sourceCommit'] if modern else p.PIN) and config.get('profile_node')==[int(wallet_identity['profile_node']['device']),int(wallet_identity['profile_node']['inode'])], 'stock_credit_configuration_changed')
         config_sha=p.digest(config.get('config_sha256',{}).get('wownero/wownero-wallet-rpc.conf'))
-        guard_receipt_path=Path(observer.__file__).parent/'connected-owner-guard/build-qualification.json'
+        guard_receipt_path=(observer.GUARD_ROOT if modern else Path(observer.__file__).parent/'connected-owner-guard')/'build-qualification.json'
         guard_raw=p.read_bytes(guard_receipt_path,private=False);p.need(p.sha(guard_raw)==observer.GUARD_RECEIPT_SHA, 'stock_credit_guard_changed')
         native_guard=p.decode(guard_raw)
         wallet_scope={'profile':profile,'peer':{'profile_node':wallet_identity['profile_node'],'engine':wallet_identity['engine'],'supervisor':wallet_identity['supervisor']},'wallet':wallet_identity['wallet'],'port':34798+plan['peers'][review['case']['peer']],'guard':native_guard,'config_sha256':config_sha}
         facade=SimpleNamespace(no_links=p.no_links,decode=p.decode,read_bytes=p.read_bytes,sha=p.sha)
         def boundary():
-            p.need(STOCK_WOW_CREDIT_ADMISSION is selected and hashlib.sha256(json.dumps(selected,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()==channel.credit_selection_sha256,'stock_credit_selection_changed')
+            p.need((MODERN_STOCK_WOW_CREDIT_ADMISSION if modern else STOCK_WOW_CREDIT_ADMISSION) is selected and hashlib.sha256(json.dumps(selected,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()==channel.credit_selection_sha256,'stock_credit_selection_changed')
             scope.check();owner.check();budget.check()
         boundary();wallet_owner=cached.WalletOwner(facade,old,wallet_scope,boundary)
         credential=cached.credential_loader(facade,old,wallet_owner,{'wallet':wallet_scope,'daemon':plan['wow_daemon']},boundary)
@@ -458,26 +465,26 @@ def observe_owned_stock_credit(review, scope, candidate):
             p.need(value['expected_seed'] is True and value['deposit_address_sha256']==selected['depositAddressSha256'], 'stock_credit_wallet_identity_changed');return value
         wallet_status()
         stock={'main_address_sha256':selected['mainAddressSha256'],'deposit_address_sha256':selected['depositAddressSha256']}
-        first_rpc=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary)
+        first_rpc=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary,modern=modern)
         first=first_rpc._call('get_address',{'account_index':0});p.addresses(first,stock);primary=first['address']
-        codecs=child.public_receive_decoders(plan)
+        codecs=child.public_receive_decoders(plan,modern=modern)
         decoded=bytes.fromhex(codecs['base58'].decode(primary));params=codecs['wowparams'].params['mainnet'];prefix=params['address_prefix']
         p.need(len(decoded)==70 and decoded[:2]==bytes(((prefix&0x7f)|0x80,prefix>>7)) and codecs['base58'].encode(decoded.hex())==primary, 'stock_credit_primary_address_unknown')
         checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(decoded[:-4])*8,decoded[:-4].hex()),1088,512,256,False))[:4]
         p.need(decoded[-4:]==checksum,'stock_credit_primary_address_unknown')
-        graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],None,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary)
-        sweep=graph['lock']['spend_txid'];daemon=ReceiptDaemonRpc(p,old,plan['wow_daemon'],budget,boundary);observed=daemon.collect(sweep)
-        wallet=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary);key=wallet.borrow_primary(stock)
+        graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],None,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary,modern=modern)
+        sweep=graph['lock']['spend_txid'];daemon=ReceiptDaemonRpc(p,old,plan['wow_daemon'],budget,boundary,modern=modern);observed=daemon.collect(sweep)
+        wallet=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary,modern=modern);key=wallet.borrow_primary(stock)
         p.need(wallet.primary_address==primary,'stock_credit_wallet_identity_changed');wallet_status()
-        current_graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],sweep,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary)
+        current_graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],sweep,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary,modern=modern)
         p.need(current_graph==graph and retire.public_current_wallet_identity(owner,review,plan)==wallet_identity,'stock_credit_owner_changed')
         stock_projection={'network':'mainnet','expectedSeedBefore':True,'expectedSeedAfter':True,'primaryBefore':{'address':primary},'primaryAfter':{'address':wallet.primary_address},'primaryAddressSha256':selected['mainAddressSha256'],'offerId28':candidate['offerId28'],'bidId28':candidate['bidId28'],'lockTransaction32':native['depositTransaction32'],'sweepTransaction32':sweep,'sweepWireDigest32':observed['wireDigest32'],'principalAtoms':candidate['wowAtoms'],'maxSweepFeeAtoms':candidate['maxSweepFeeAtoms'],'graph':graph}
         public={'case32':candidate['case32'],'offerId28':candidate['offerId28'],'bidId28':candidate['bidId28'],'native':native,'stock':stock_projection,'daemonBefore':observed['daemonBefore'],'daemonAfter':observed['daemonAfter'],'evidence':observed['evidence'],'publicSpendKey':decoded[2:34].hex(),'publicViewKey':decoded[34:66].hex()}
-        receipt=run_fixed_credit_worker(selected['node'],selected['nodeSha256'],selected['worker'],selected['workerSha256'],selected['cwd'],json.dumps(public,separators=(',',':')).encode(),key,min(budget.deadline,outer_deadline),boundary)
+        receipt=run_fixed_credit_worker(selected['node'],selected['nodeSha256'],selected['worker'],selected['workerSha256'],selected['cwd'],json.dumps(public,separators=(',',':')).encode(),key,min(budget.deadline,outer_deadline),boundary,modern=modern)
         key=None;wallet_status()
-        last_rpc=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary)
+        last_rpc=ReceiptWalletRpc(p,old,wallet_owner,credential,rpc_class,budget,boundary,modern=modern)
         last=last_rpc._call('get_address',{'account_index':0});p.addresses(last,stock);p.need(last['address']==primary,'stock_credit_wallet_identity_changed')
-        final_graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],sweep,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary)
+        final_graph=read_case_graph(profile/'db.sqlite',candidate['bidId28'],candidate['offerId28'],native['depositTransaction32'],sweep,candidate['ltcAtoms'],candidate['wowAtoms'],boundary,primary,modern=modern)
         p.need(final_graph==graph and p.daemon_tip(daemon._request('/get_info',{}))==p.daemon_tip(observed['daemonAfter']), 'stock_credit_observation_changed')
         boundary();wallet_owner.check();p.need(retire.public_current_wallet_identity(owner,review,plan)==wallet_identity,'stock_credit_owner_changed')
         return receipt
@@ -488,13 +495,14 @@ def observe_owned_stock_credit(review, scope, candidate):
 
 class ReceiptDaemonRpc:
     """Fixed selected-daemon transaction, two blocks and bracketed tip reads."""
-    def __init__(self, inspector, old, endpoint, budget, guard):
+    def __init__(self, inspector, old, endpoint, budget, guard, *, modern=False):
+        self.modern=modern
         self.inspector,self.old,self.endpoint,self.budget,self.guard = inspector,old,endpoint,budget,guard
 
     def _request(self, path, body):
         import json
         p, budget, guard = self.inspector,self.budget,self.guard
-        try:require_credit_admission()
+        try:require_credit_admission(modern=self.modern)
         except ValueError as error:raise p.Refusal(error.args[0]) from None
         class Connection(http.client.HTTPConnection):
             response_class = p.bounded_response(self.old, budget)
@@ -512,7 +520,7 @@ class ReceiptDaemonRpc:
 
     def collect(self, transaction32):
         p=self.inspector
-        try:require_credit_admission()
+        try:require_credit_admission(modern=self.modern)
         except ValueError as error:raise p.Refusal(error.args[0]) from None
         p.need(type(transaction32)is str and re.fullmatch('[0-9a-f]{64}',transaction32) and transaction32!='0'*64,'receipt_sweep_identity_unknown')
         first=self._request('/get_info',{});height,tip=p.daemon_tip(first);p.need(height>1,'receipt_daemon_tip_unknown')

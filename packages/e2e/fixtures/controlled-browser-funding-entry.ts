@@ -19,6 +19,7 @@ export function prepareControlledStockFunding(review: string, assessment: string
     return owner(review).then(value => value.prepareControlledStockFunding(review, assessment));
 }
 export async function controlledStockFundingLedgerReadback(){return loaded?(await loaded).controlledStockFundingLedgerReadback():null;}
+export async function controlledStockFundingEnrollmentReadback(){return loaded?(await loaded).controlledStockFundingEnrollmentReadback():null;}
 export async function controlledStockFundingView() {
     if (!loaded) return Object.freeze({ schema: 1, phase: 'not-started', busy: false, cause: 'none', reports: [], settlementVerified: false });
     return (await loaded).controlledStockFundingView();

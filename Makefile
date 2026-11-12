@@ -72,6 +72,10 @@ $(error WASM_WOW_SPEND_PREPARATION must be 0 or 1)
 endif
 WALLET_WASM_FEATURE_FLAGS := $(if $(filter 1,$(WASM_WOW_SPEND_PREPARATION)),--features wallet-wow-spend-preparation,)
 
+ifneq ($(SMIRK_SEALED_WALLET_BUNDLE),)
+wasm:
+	@node --import tsx scripts/native-release-product.mjs install-wallet --bundle "$$SMIRK_SEALED_WALLET_BUNDLE" --expect-manifest "$$SMIRK_SEALED_WALLET_MANIFEST_SHA256" --out "$$PWD/crates/smirk-wasm/pkg" --build-commit "$$SMIRK_SEALED_WALLET_BUILD_COMMIT"
+else
 wasm:
 	@# Reproducible wasm: --remap-path-prefix normalizes the build directory and the
 	@# cargo home out of the binary. rustc otherwise hashes absolute paths into symbol
@@ -92,6 +96,7 @@ wasm:
 	@echo ""
 	@echo "WASM bundle built:"
 	@ls -lh crates/smirk-wasm/pkg/
+endif
 
 # Node-loadable WASM bundle for the smoke harness (--target nodejs).
 # Produces CommonJS-compatible output that Node can load directly.

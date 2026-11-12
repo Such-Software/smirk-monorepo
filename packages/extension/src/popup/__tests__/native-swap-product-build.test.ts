@@ -10,13 +10,19 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { parseNativeProductBuildArguments, assertNewNativeProductOutput, assertNoEffectiveCargoConfiguration, buildNativeSwapProduct, readNativeCargoOutput, NativeProductBuildRefusal } from '../../../scripts/build-native-swap-product';
+import { parseNativeProductBuildArguments, nativeProductRemapFlags, assertNewNativeProductOutput, assertNoEffectiveCargoConfiguration, buildNativeSwapProduct, readNativeCargoOutput, NativeProductBuildRefusal } from '../../../scripts/build-native-swap-product';
 import { nativeCompileInputs } from '../../../native-swap-product-plugin';
 
 const root = resolve(fileURLToPath(new URL('../../../../../', import.meta.url)));
 const refusal = (error: unknown) => error instanceof NativeProductBuildRefusal;
 function temporary() { return realpathSync(mkdtempSync(join(tmpdir(), 'smirk-product-build-guard-'))); }
 const args = (out: string) => ['--out', out, '--cargo', '/unavailable/cargo', '--wasm-bindgen', '/unavailable/wasm-bindgen', '--target-dir', '/unavailable/target', '--prior-product', '/unavailable/prior.wasm'];
+
+test('native compiler remap is fixed and refuses ambiguous roots', () => {
+  const flags = nativeProductRemapFlags('/public checkout/source', '/owner/cargo', '/owner/rustup');
+  assert.deepEqual(flags, ['--remap-path-prefix=/public checkout/source=/smirk', '--remap-path-prefix=/owner/cargo=/cargo', '--remap-path-prefix=/owner/rustup=/rustup']);
+  for (const path of ['relative', '/owner/../other', '/owner/line\nbreak']) assert.throws(() => nativeProductRemapFlags(path, '/owner/cargo', '/owner/rustup'), refusal);
+});
 
 test('missing, unknown, repeated and relative options refuse before any build', () => {
   const full = args('/unavailable/new-output');

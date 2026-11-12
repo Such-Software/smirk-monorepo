@@ -163,6 +163,7 @@ export function fundingTransport(fetcher: typeof fetch, operations: FundingNetwo
     const assertCurrent = () => { need(!closed && !signal.aborted && performance.now() < deadline, 'funding_transport_deadline'); need(assessment, 'input_assessment_required'); assessment.assertCurrent(); };
     const wrapped: typeof fetch = async (input, init) => {
         assertCurrent();
+        need(!init?.signal?.aborted, 'request_timeout_or_cancelled');
         need(typeof input === 'string' && input.startsWith(BASE + '/') && init?.method === 'POST' && typeof init.body !== 'object', 'request_scope_refused');
         const path = input.slice(BASE.length), broadcast = path === '/wallet/utxo/broadcast' || path === '/wallet/lws/submit_tx';
         need((READ_ROUTES as readonly string[]).includes(path) || broadcast, 'endpoint_not_allowed');
@@ -193,10 +194,15 @@ export function fundingTransport(fetcher: typeof fetch, operations: FundingNetwo
         const controller = new AbortController();
         controllers.add(controller);
         const abort = () => controller.abort();
+        const requestSignal = init.signal;
         signal.addEventListener('abort', abort, { once: true });
+        requestSignal?.addEventListener('abort', abort, { once: true });
+        if (signal.aborted || requestSignal?.aborted) abort();
         const timer = setTimeout(abort, Math.max(1, Math.min(path.endsWith('/random_outs') ? 90000 : 30000, deadline - performance.now())));
         try {
+            need(!controller.signal.aborted, 'request_timeout_or_cancelled');
             const response = await fetcher(input, { ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: controller.signal });
+            need(!controller.signal.aborted, 'request_timeout_or_cancelled');
             need(!response.redirected && response.url === input, 'response_origin_changed');
             const reader = response.body?.getReader();
             need(reader, 'empty_response');
@@ -205,6 +211,7 @@ export function fundingTransport(fetcher: typeof fetch, operations: FundingNetwo
             try {
                 while (true) {
                     const r = await reader.read();
+                    need(!controller.signal.aborted, 'request_timeout_or_cancelled');
                     if (r.done)
                         break;
                     chunks.push(r.value);
@@ -244,6 +251,7 @@ export function fundingTransport(fetcher: typeof fetch, operations: FundingNetwo
             clearTimeout(timer);
             controllers.delete(controller);
             signal.removeEventListener('abort', abort);
+            requestSignal?.removeEventListener('abort', abort);
         }
     };
     return { fetch: wrapped, requests: () => count, close() { closed = true; permit = undefined; for (const c of controllers)

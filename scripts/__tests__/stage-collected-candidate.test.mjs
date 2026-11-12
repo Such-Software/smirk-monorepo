@@ -9,7 +9,7 @@ import {collectionPolicy,strictStageJson,readDeclaredBytes,zipMembers,tarMembers
 import {spawnSync} from 'node:child_process';
 import {recordArtifacts,verifyArtifacts} from '../release-artifacts.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),source='a'.repeat(40),wrapper='b'.repeat(40),tree='c'.repeat(40),ingressBase='d'.repeat(40),version='0.3.2';
-const workflow='286a56fe11738b3d45cd43490ad83bf8c2fa1bc1528c70445b91504f1d268573';
+const workflow=hash(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml',import.meta.url)));
 const jobs=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
 const roles=['native','macos','linux','windows','extension'];
 function zip(entries){
@@ -24,9 +24,10 @@ function tar(entries){
 const memberRows=map=>[...map].map(([name,data])=>({name,data}));
 function native(){
  const selector='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',directory='/public/producer/product',members=new Map(),product=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'].map(name=>({name,data:Buffer.from('public inert '+name)}));
- const sourceManifest=Buffer.from('[]\n'),qualification=Buffer.from(JSON.stringify({schema:1,status:'passed-build-and-export-closure',sourceCommit:wrapper,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:directory+'/'+row.name,bytes:row.data.length,sha256:hash(row.data)}))}]}));
+ const wallet=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'].map(name=>({name,data:Buffer.from('public inert '+name)}));
+ const sourceManifest=Buffer.from('[]\n'),qualification=Buffer.from(JSON.stringify({walletFeature:'wallet-wow-spend-preparation',releaseSourceClean:true,schema:1,status:'passed-build-and-export-closure',sourceCommit:wrapper,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:directory+'/'+row.name,bytes:row.data.length,sha256:hash(row.data)}))},{mode:'wallet',files:wallet.map(row=>({path:'/public/producer/wallet/'+row.name,bytes:row.data.length,sha256:hash(row.data)}))}]}));
  const admission=Buffer.from(JSON.stringify({schema:1,selector,bindingsVersion:'0.2.121',buildSourceCommit:wrapper,directory,moduleSha256:hash(product[0].data),wasmSha256:hash(product[1].data),sourceManifest:{path:'/public/source.json',sha256:hash(sourceManifest)},qualification:{path:'/public/qualification.json',sha256:hash(qualification)}}));
- members.set('original/admission.json',admission);members.set('original/source-manifest.json',sourceManifest);members.set('original/qualification.json',qualification);for(const row of product)members.set('product/'+row.name,row.data);
+ members.set('original/admission.json',admission);members.set('original/source-manifest.json',sourceManifest);members.set('original/qualification.json',qualification);for(const row of product)members.set('product/'+row.name,row.data);for(const row of wallet)members.set('wallet/'+row.name,row.data);
  const rows=[...members].map(([path,data])=>({path,bytes:data.length,sha256:hash(data)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);members.set('manifest.json',Buffer.from(JSON.stringify({schema:1,kind:'native-release-product-bundle',buildCommit40:wrapper,selector,originalAdmissionSha256:hash(admission),files:rows})));return members;
 }
 function fixture(t){
@@ -101,7 +102,7 @@ test('changed archive bytes, unknown collection members and linked input refuse 
  for(const mode of ['changed','extra','symlink','hardlink']){const f=fixture(t),file=join(f.collection,'linux.zip');if(mode==='changed')writeFileSync(file,'changed public');if(mode==='extra')writeFileSync(join(f.collection,'extra'),'public');if(mode==='symlink'){rmSync(file);symlinkSync(join(f.collection,'macos.zip'),file);}if(mode==='hardlink'){rmSync(file);linkSync(join(f.collection,'macos.zip'),file);}assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
 });
 test('native producer drift and unrecorded platform content refuse before destination creation',t=>{
- for(const mode of ['native','unknown','provenance']){const f=fixture(t);if(mode==='native')f.members.native.set('product/swap_core.js',Buffer.from('different public bytes'));if(mode==='unknown')f.members.linux.set('unknown-private-file.txt',Buffer.from('public sentinel'));if(mode==='provenance'){const key='RELEASE-PROVENANCE-linux-v'+version+'.json',receipt=JSON.parse(f.members.linux.get(key));receipt.approved_source_commit='f'.repeat(40);f.members.linux.set(key,Buffer.from(JSON.stringify(receipt)));}f.save();assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
+ for(const mode of ['native','wallet','unknown','provenance']){const f=fixture(t);if(mode==='wallet')f.members.native.delete('wallet/smirk_wasm_bg.wasm');if(mode==='native')f.members.native.set('product/swap_core.js',Buffer.from('different public bytes'));if(mode==='unknown')f.members.linux.set('unknown-private-file.txt',Buffer.from('public sentinel'));if(mode==='provenance'){const key='RELEASE-PROVENANCE-linux-v'+version+'.json',receipt=JSON.parse(f.members.linux.get(key));receipt.approved_source_commit='f'.repeat(40);f.members.linux.set(key,Buffer.from(JSON.stringify(receipt)));}f.save();assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
 });
 test('actual duplicate-key collection, platform and native metadata refuse before destination creation',t=>{
  for(const mode of ['collection','platform','native']){const f=fixture(t);

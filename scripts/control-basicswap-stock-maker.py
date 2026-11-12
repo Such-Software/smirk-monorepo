@@ -40,6 +40,11 @@ def need(value, cause):
 
 
 def cause(error):
+    if type(error)is RuntimeError and len(error.args)==1 and error.args[0] in ('modern_observer_path_changed','modern_observer_custody_changed','modern_observer_changed_during_read','modern_observer_source_changed'):
+        return error.args[0]
+    if _MODERN_REFERENCE is not None and type(error) is _MODERN_REFERENCE.Refusal:
+        code=error.args[0] if len(error.args)==1 else None
+        return code if type(code)is str and code in _MODERN_REFERENCE_CAUSES else 'modern_reference_guard_unknown'
     if isinstance(error, Refusal):
         return str(error)
     # Literal public guard codes from the exact source-pinned adapters.
@@ -252,6 +257,31 @@ def decode(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(Refusal('nonfinite_json_refused')))
 
 
+MODERN_REFERENCE_SHA = 'c4c5cfe26bcc2e8aec15130079aa5732e8f324ccb1794681a53dc0bc7413d26a'
+_MODERN_REFERENCE = None
+_MODERN_REFERENCE_CAUSES = frozenset()
+
+def modern_reference():
+    global _MODERN_REFERENCE, _MODERN_REFERENCE_CAUSES
+    path = Path(__file__).resolve().parent / 'lib/basicswap_stock_reference.py'
+    raw = read_bytes(path, maximum=128*1024)
+    need(sha(raw) == MODERN_REFERENCE_SHA, 'modern_reference_source_changed')
+    if _MODERN_REFERENCE is None:
+        spec = importlib.util.spec_from_file_location('owned_modern_stock_reference', path)
+        module = importlib.util.module_from_spec(spec)
+        exec(compile(raw, str(path), 'exec'), module.__dict__)
+        import ast
+        _MODERN_REFERENCE_CAUSES = frozenset(node.value for node in ast.walk(ast.parse(raw)) if isinstance(node,ast.Constant) and type(node.value)is str and re.fullmatch('stock_reference_[a-z_]+',node.value))
+        _MODERN_REFERENCE = module
+    _MODERN_REFERENCE.reference()
+    return _MODERN_REFERENCE
+
+def case_binding(review):
+    value = {'case': review['case'], 'sources': review['sources']}
+    if review['schema'] == 5 and review['action'] != {'operation':'inspect'}:
+        value['referenceEvidence'] = review['referenceEvidence']
+    return sha(canonical(value))
+
 # Schema 4 is a new public case, never an amendment to a historical review.
 PUBLIC_CASE_FIELDS = ('direction', 'stock_side', 'stock_role', 'native_role', 'network', 'protocol',
                       'wow_fee_reserve_atoms', 'max_ltc_exposure_atoms', 'max_wow_exposure_atoms')
@@ -265,18 +295,19 @@ def public_mapping(case):
     return ('wow', 'ltc', 9, 3, 'Wownero', 'Litecoin', 11, 8, True) if reverse else ('ltc', 'wow', 3, 9, 'Litecoin', 'Wownero', 8, 11, False)
 
 
-def validate_public_case(value, participant, now=None, home=None):
+def validate_public_case(value, participant, now=None, home=None, *, retained=False):
     now = int(time.time()) if now is None else now
     home = Path(pwd.getpwuid(os.getuid()).pw_dir) if home is None else Path(home)
-    exact(value, ('schema', 'sources', 'case', 'action'))
-    need(type(value['schema']) is int and value['schema'] == 4 and participant in ('Maker', 'Taker'), 'public_stock_case_required')
+    modern = value.get('schema') == 5
+    exact(value, ('schema', 'sources', 'case', 'action') + (('referenceEvidence',) if modern else ()))
+    need(type(value['schema']) is int and value['schema'] in (4, 5) and participant in ('Maker', 'Taker'), 'public_stock_case_required')
     case = value['case']
     need(isinstance(case, dict) and all(key in case for key in PUBLIC_CASE_FIELDS), 'explicit_public_case_fields_required')
     reverse = public_mapping(case)[-1]
     role = 'Follower' if (participant == 'Maker') == reverse else 'Leader'
     need(case['stock_side'] == participant and case['stock_role'] == role
          and case['native_role'] == ('Leader' if role == 'Follower' else 'Follower')
-         and case['network'] == 'mainnet' and type(case['protocol']) is int and case['protocol'] == 7,
+         and case['network'] == 'mainnet' and type(case['protocol']) is int and case['protocol'] == (8 if modern else 7),
          'stock_case_role_direction_or_protocol_mismatch')
     # Reuse the exact public scalar/source/address validation of schema 2. This
     # projection is validation only; original schema-4 bytes own every receipt.
@@ -289,8 +320,12 @@ def validate_public_case(value, participant, now=None, home=None):
         directory = absolute(case['directory'])
         need(directory == home / 'Library' / 'Application Support' / ('Smirk-stock-taker-' + case['case_id']), 'dedicated_taker_case_appdata_required')
         base['directory'] = str(home / 'Library' / 'Application Support' / ('Smirk-stock-maker-' + case['case_id']))
-    validate({'schema': 2, 'sources': value['sources'], 'case': base,
-              'action': value['action'] if participant == 'Maker' else {'operation': 'publish'}}, now, home)
+    _validate_base({'schema': 2, 'sources': value['sources'], 'case': base,
+              'action': value['action'] if participant == 'Maker' else {'operation': 'publish'}}, now, home, modern=modern, retained=retained)
+    if modern:
+        modern_reference().read_evidence(value, now=now, home=home, retained=retained)
+        need(case['local_messaging_address']!=modern_reference().discovery_address(), 'modern_local_identity_distinct_from_discovery')
+        if participant=='Maker':need(case['peer_messaging_address']==modern_reference().discovery_address(), 'modern_public_discovery_required')
     for key in ('case_id', 'review_id'):
         need(case[key] != '0' * 64, 'nonzero_public_case_identity_required')
     for coin in ('ltc', 'wow'):
@@ -301,8 +336,11 @@ def validate_public_case(value, participant, now=None, home=None):
 
 
 def validate(value, now=None, home=None):
-    if isinstance(value, dict) and value.get('schema') == 4:
+    if isinstance(value, dict) and value.get('schema') in (4, 5):
         return validate_public_case(value, 'Maker', now, home)
+    return _validate_base(value, now, home)
+
+def _validate_base(value, now=None, home=None, *, modern=False, retained=False):
     now = int(time.time()) if now is None else now
     home = Path(pwd.getpwuid(os.getuid()).pw_dir) if home is None else Path(home)
     exact(value, ('schema', 'sources', 'case', 'action'))
@@ -323,9 +361,10 @@ def validate(value, now=None, home=None):
         need(case['retired_offer']['source']['path'] == str(Path(__file__).resolve().with_name('retire-basicswap-unstarted-case.py')), 'fixed_retirement_source_required')
     for name in ('case_id', 'review_id', 'ltc_address_sha256', 'wow_address_sha256'):
         need(isinstance(case[name], str) and HEX.fullmatch(case[name]), 'case_public_digest_required')
-    need(case['source_commit'] == PIN and case['peer'] == 'peer-b', 'stock_counterpart_scope_required')
+    row = modern_reference().reference() if modern else {'sourceCommit': PIN, 'peer': 'peer-b'}
+    need(case['source_commit'] == row['sourceCommit'] and case['peer'] == row['peer'], 'stock_counterpart_scope_required')
     integer(case['engine_pid'], 2, (1 << 31) - 1)
-    integer(case['valid_until'], now + 1, now + 86400)
+    integer(case['valid_until'], 1, 2**53-1) if retained and modern else integer(case['valid_until'], now + 1, now + 86400)
     integer(case['offer_ttl_secs'], 600, 86400)
     integer(case['lock_secs'], 7200, 345600)
     for name in ('ltc_atoms', 'wow_atoms', 'ltc_fee_reserve_atoms', 'max_ltc_fee_rate', 'max_wow_fee_rate', 'ltc_fee_rate', 'wow_fee_rate'):
@@ -427,10 +466,10 @@ class Journal:
         try:
             self.check()
             known = {'binding.json', 'publish.intent.json', 'publish.receipt.json', 'accept.intent.json', 'accept.receipt.json', 'author.lease'}
-            if review['schema'] == 4:
+            if review['schema'] in (4, 5):
                 known |= {'runtime-owner.json', 'publish.custody.json', 'accept.custody.json'}
             need(set(os.listdir(self.fd)) <= known, 'unknown_case_files_require_reconciliation')
-            self.binding = {'schema': 1, 'case_sha256': sha(canonical({'case': review['case'], 'sources': review['sources']}))}
+            self.binding = {'schema': 1, 'case_sha256': case_binding(review)}
             if created:
                 self.write('binding.json', self.binding)
             else:
@@ -603,15 +642,21 @@ def flag(value):
     return bool(value)
 
 
+def offer_destination(case, own=True):
+    if case.get('protocol')==8 and case.get('source_commit')==modern_reference().reference()['sourceCommit']:
+        return modern_reference().discovery_address()
+    return case['peer_messaging_address' if own else 'local_messaging_address']
+
+
 def offer_check(raw, offer_id, case, now, own=True):
     need(isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict), 'exact_own_offer_required')
     o = raw[0]
     source, target, _, _, source_name, target_name, source_places, target_places, reverse = public_mapping(case)
     sequence = ((case['lock_secs'] + 511) // 512) | (1 << 22)
-    need(o.get('offer_id') == offer_id and o.get('swap_type') == 5 and o.get('coin_from') == source_name and o.get('coin_to') == target_name and o.get('addr_from') == case['local_messaging_address' if own else 'peer_messaging_address'] and o.get('addr_to') == case['peer_messaging_address' if own else 'local_messaging_address'] and o.get('message_nets') == 'nostr', 'offer_peer_pair_or_identity_mismatch')
+    need(o.get('offer_id') == offer_id and o.get('swap_type') == 5 and o.get('coin_from') == source_name and o.get('coin_to') == target_name and o.get('addr_from') == case['local_messaging_address' if own else 'peer_messaging_address'] and o.get('addr_to') == offer_destination(case,own) and o.get('message_nets') == 'nostr', 'offer_peer_pair_or_identity_mismatch')
     for field, expected in (('amount_from', case[source + '_atoms']), ('amount_to', case[target + '_atoms']), ('min_bid_amount', case[source + '_atoms'])) + ((('tracking_total_budget', case[source + '_atoms']),) if own else ()):
         need(atoms(o.get(field), target_places if field == 'amount_to' else source_places) == int(expected), 'offer_amount_mismatch')
-    need(flag(o.get('is_own_offer')) == own and not flag(o.get('is_expired')) and not flag(o.get('is_revoked')) and not flag(o.get('rate_negotiable')) and not flag(o.get('is_public')), 'offer_role_or_state_mismatch')
+    need(flag(o.get('is_own_offer')) == own and not flag(o.get('is_expired')) and not flag(o.get('is_revoked')) and not flag(o.get('rate_negotiable')) and flag(o.get('is_public')) == (case.get('protocol')==8), 'offer_role_or_state_mismatch')
     if not own:
         need('auto_accept_type' in o and (o['auto_accept_type'] is None or type(o['auto_accept_type']) is int and o['auto_accept_type'] == 0), 'received_offer_automation_changed')
     fields = (('lock_time_1', sequence), ('lock_time_2', sequence))
@@ -633,7 +678,12 @@ def offer_check(raw, offer_id, case, now, own=True):
 def bid_check(bid, bid_id, offer_id, case, now, received):
     source, target, _, _, source_name, target_name, source_places, target_places, reverse = public_mapping(case)
     need(isinstance(bid, dict) and ID.fullmatch(bid_id), 'exact_bid_required')
-    need(bid.get('offer_id') == offer_id and bid.get('coin_from') == source_name and bid.get('coin_to') == target_name and bid.get('addr_from') == case['peer_messaging_address'] and bid.get('message_nets') == 'nostr', 'bid_peer_pair_or_offer_mismatch')
+    modern=case.get('protocol')==8
+    sender=bid.get('addr_from')
+    if modern:
+        modern_reference().checked_smsg_address(sender)
+        need(sender not in (case['local_messaging_address'],modern_reference().discovery_address()), 'modern_authenticated_bid_sender_required')
+    need(bid.get('offer_id') == offer_id and bid.get('coin_from') == source_name and bid.get('coin_to') == target_name and (modern or bid.get('addr_from') == case['peer_messaging_address']) and bid.get('message_nets') == 'nostr', 'bid_peer_pair_or_offer_mismatch')
     need(atoms(bid.get('amt_from'), source_places) == int(case[source + '_atoms']) and atoms(bid.get('amt_to'), target_places) == int(case[target + '_atoms']), 'bid_amount_mismatch')
     # Stock's received-bid constructor leaves was_sent NULL. Missing fields
     # still refuse; only the documented inactive role may be explicitly null.
@@ -653,7 +703,7 @@ def offer_body(case, now):
     need(ttl >= 600, 'insufficient_offer_admission_remaining')
     for coin in ('ltc', 'wow'):
         need(amount(case[coin + '_fee_rate']) <= amount(case['max_' + coin + '_fee_rate']), 'requested_fee_rate_exceeds_reviewed_ceiling_' + coin)
-    return {'coin_from': source_id, 'coin_to': target_id, 'swap_type': 'adaptor_sig', 'amt_from': decimal(case[source + '_atoms'], source_places), 'amt_to': decimal(case[target + '_atoms'], target_places), 'amt_bid_min': decimal(case[source + '_atoms'], source_places), 'addr_from': case['local_messaging_address'], 'addr_to': case['peer_messaging_address'], 'automation_strat_id': -1, 'offer_mode': 'one_time', 'lockseconds': case['lock_secs'], 'valid_for_seconds': ttl, 'fee_rate_from': decimal(case[source + '_fee_rate'], source_places), 'fee_rate_to': decimal(case[target + '_fee_rate'], target_places)}
+    return {'coin_from': source_id, 'coin_to': target_id, 'swap_type': 'adaptor_sig', 'amt_from': decimal(case[source + '_atoms'], source_places), 'amt_to': decimal(case[target + '_atoms'], target_places), 'amt_bid_min': decimal(case[source + '_atoms'], source_places), 'addr_from': case['local_messaging_address'], 'addr_to': offer_destination(case), 'automation_strat_id': -1, 'offer_mode': 'one_time', 'lockseconds': case['lock_secs'], 'valid_for_seconds': ttl, 'fee_rate_from': decimal(case[source + '_fee_rate'], source_places), 'fee_rate_to': decimal(case[target + '_fee_rate'], target_places)}
 
 
 def execute_action(review, review_sha256, journal, request, ready, deadline):
@@ -675,11 +725,17 @@ def execute_action(review, review_sha256, journal, request, ready, deadline):
         return {'operation': operation, 'offer_id': offer_id, 'settlement_verified': False}
     offer_id, bid_id = action['offer_id'], action['bid_id']
     expires = offer_check(request('GET', '/json/offers/' + offer_id + '?with_extra_info=true'), offer_id, case, deadline.check())
-    bid_expires = bid_check(request('GET', '/json/bids/' + bid_id), bid_id, offer_id, case, deadline.check(), True)
+    received_bid=request('GET','/json/bids/'+bid_id)
+    bid_expires = bid_check(received_bid, bid_id, offer_id, case, deadline.check(), True)
     deadline.narrow(min(expires, bid_expires))
     path, body = '/json/bids/' + bid_id, {'accept': True}
     journal.begin(operation, path, body, review_sha256)
+    if review['schema']==5:
+        again=request('GET','/json/bids/'+bid_id)
+        bid_check(again,bid_id,offer_id,case,deadline.check(),True)
+        need(again['addr_from']==received_bid['addr_from'], 'modern_authenticated_bid_sender_changed')
     result = request('POST', path, body)
+    if review['schema']==5:need(result.get('addr_from')==received_bid['addr_from'], 'modern_authenticated_bid_sender_changed')
     bid_check(result, bid_id, offer_id, case, deadline.check(), False)
     journal.finish(operation, {'offer_id': offer_id, 'bid_id': bid_id})
     return {'operation': operation, 'offer_id': offer_id, 'bid_id': bid_id, 'settlement_verified': False}
@@ -689,7 +745,7 @@ def check_readiness(case, operation, request, project_networks, relays, retained
     summary = request('GET', '/json')
     need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
     version = request('GET', '/json/updatestatus')
-    need(isinstance(version, dict) and version.get('current_version') == '0.19.0', 'stock_version_unknown')
+    need(isinstance(version, dict) and version.get('current_version') == ('0.19.2' if case.get('protocol') == 8 and case.get('source_commit') == modern_reference().reference()['sourceCommit'] else '0.19.0'), 'stock_version_unknown')
     for name in ('num_swapping', 'num_sent_bids', 'num_sent_active_bids', 'num_watched_outputs'):
         need(type(summary.get(name)) is int and summary[name] == 0, 'other_stock_work_present')
     expected = 0 if operation == 'publish' else 1
@@ -718,7 +774,11 @@ def check_network_wallets(case, request, project_networks, relays):
             # height. Never manufacture wallet_blocks from another field.
             need(raw.get('connection_type') == 'electrum', 'reviewed_ltc_electrum_connection_required')
             need(atoms(raw.get('unconfirmed'), 8) == 0, 'ltc_unconfirmed_balance_present')
-            need(balance >= (0 if case.get('stock_role') == 'Follower' else int(case['ltc_atoms'])) + int(case['ltc_fee_reserve_atoms']), 'maker_balance_with_fee_reserve_unavailable')
+            # The reviewed v8 follower spends the chain-A lock output; d931
+            # deducts its claim fee from that output, without a wallet input.
+            modern_follower=case.get('protocol')==8 and case.get('stock_role')=='Follower'
+            minimum=0 if modern_follower else (0 if case.get('stock_role')=='Follower' else int(case['ltc_atoms']))+int(case['ltc_fee_reserve_atoms'])
+            need(balance>=minimum, 'maker_balance_with_fee_reserve_unavailable')
         else:
             need(integer(raw.get('wallet_blocks'), 1, (1 << 63) - 1) >= blocks, 'wow_wallet_sync_unknown')
             if 'direction' in case:
@@ -749,7 +809,7 @@ def _prepare_runtime(review, journal, controller_path=None, *, inventory=False):
     need(sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'macos_with_disabled_core_dumps_required')
     sources, case = review['sources'], review['case']
     sys.dont_write_bytecode = True
-    if review['schema']==4:
+    if review['schema'] in (4,5):
         # Execute precisely the retained source bytes, never reopen a checked path.
         require_ordinary_plan_owner(review,journal)
         def checked_module(name,key):
@@ -766,9 +826,9 @@ def _prepare_runtime(review, journal, controller_path=None, *, inventory=False):
     global REVIEWED_REFUSAL_TYPES
     REVIEWED_REFUSAL_TYPES = (helper.Refusal, observer.Refusal)
     need(observer.HELPER_SHA == sources['helper_sha256'], 'observer_dependency_binding_mismatch')
-    if review['schema']==4:require_ordinary_plan_owner(review,journal)
+    if review['schema'] in (4,5):require_ordinary_plan_owner(review,journal)
     else:need(observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_dependency_binding_mismatch')
-    need(not inventory or review['schema']==4 and review['action']=={'operation':'inspect'}, 'inventory_requires_owned_read_operation')
+    need(not inventory or review['schema'] in (4,5) and review['action']=={'operation':'inspect'}, 'inventory_requires_owned_read_operation')
     plan = decode(read_bytes(Path(sources['stock_plan_path']), private=True))
     helper.check(plan)
     need(sha(read_bytes(Path(sources['helper_path']))) == sources['helper_sha256'], 'helper_changed_during_import')
@@ -790,6 +850,19 @@ def _prepare_runtime(review, journal, controller_path=None, *, inventory=False):
         check_sources(review, controller_path)
         return exchange(owner, authorization, deadline, method, path, body)
 
+    if review['schema'] == 5:
+        reference_owner = modern_reference()
+        raw_request = request
+        def verify_reference():
+            if inventory:
+                return reference_owner.actual_projection(review, owner, helper, plan, raw_request)
+            return reference_owner.recheck(review, owner, helper, plan, raw_request)
+        verify_reference()
+        def request(method, path, body=None):
+            # Reopen real retained inputs before every mutation. The internal
+            # version GET uses the original guarded exchange, never recursion.
+            if method != 'GET': verify_reference()
+            return raw_request(method, path, body)
     if inventory:return owner,request,observer
 
     def ready(operation):
@@ -822,7 +895,7 @@ def run(argv=None):
     data = read_bytes(absolute(args.review), private=True)
     review = validate(decode(data))
     need(canonical(review) == data, 'canonical_review_required')
-    if args.execute and review['schema'] == 4:
+    if args.execute and review['schema'] in (4,5):
         raise Refusal('public_stock_case_requires_reviewed_budget_owner')
     if args.execute:
         need(args.expect_review == sha(data), 'exact_review_required')

@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
+MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -55,7 +55,7 @@ _HISTORY = None
 _MV3_MODULE = None
 _PUBLIC_RETIREMENT = None
 _PUBLIC_HISTORY = None
-PUBLIC_HISTORY_SHA = '35592237b7e7984eb22d30d76e25e83bd1e99a16774d4038d0a252bac9df041f'
+PUBLIC_HISTORY_SHA = '4aaefeb752dea0934634410755674d1ba288046764c52c96d1231f567380c091'
 _PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
@@ -73,6 +73,8 @@ def need(value, code):
 
 
 def public_cause(error, history=None):
+    if m._MODERN_REFERENCE is not None and type(error)is m._MODERN_REFERENCE.Refusal:
+        return m.cause(error)
     if _PUBLIC_HISTORY is not None and type(error) is _PUBLIC_HISTORY.Refusal:
         return _PUBLIC_HISTORY.public_cause(error)
     if _PUBLIC_RETIREMENT is not None and type(error) is _PUBLIC_RETIREMENT.Refusal:
@@ -801,7 +803,9 @@ class OwnedStockChannel:
             raw=os.read(4,4097);need(raw, 'owned_parent_eof');raise Refusal('unexpected_parent_data')
 
     def send(self,value):
-        raw=m.canonical(value)+b'\n';need(len(raw)<=4096, 'owned_frame_bound')
+        raw=m.canonical(value)+b'\n'
+        modern_inventory=self.operation=='inspect' and self.phase=='ready' and value.get('schema')==2 and value.get('phase')=='inventory'
+        need(len(raw)<=(8192 if modern_inventory else 4096), 'owned_frame_bound')
         offset=0
         while offset<len(raw):
             _,w,_=select.select([],[3],[],2);need(w, 'owned_channel_write_deadline')
@@ -872,8 +876,8 @@ def run_owned_mv3_child(argv):
     need(_MV3_PARENT_CHANNEL is None and sys.platform=='darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0]==0, 'fixed_owned_child_only')
     path=m.absolute(argv[1]);raw=m.read_bytes(path);need(m.sha(raw)==argv[3], 'fixed_owned_review_changed')
     review=m.decode(raw);need(m.canonical(review)==raw, 'canonical_review_required')
-    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-credit':return run_owned_public_credit(path,argv[3],review)
-    if review.get('schema')==3 and review.get('kind')=='ordinary-stock-inventory':return run_owned_public_inventory(path,argv[3],review)
+    if review.get('schema') in (3,4) and review.get('kind')=='ordinary-stock-credit':return run_owned_public_credit(path,argv[3],review)
+    if review.get('schema') in (3,4) and review.get('kind')=='ordinary-stock-inventory':return run_owned_public_inventory(path,argv[3],review)
     if review.get('schema')==3 and review.get('kind')=='ordinary-stock-operation':return run_owned_public_child(path,argv[3],review)
     context=mv3_take_context(review,m.sha(m.read_bytes(Path(__file__),maximum=128*1024)),int(time.time()))
     channel=OwnedStockChannel(path,argv[3],context['case']['case32']);_MV3_PARENT_CHANNEL=channel
@@ -906,14 +910,18 @@ PUBLIC_RECEIVE_CODECS = (
     ('keccak','basicswap/contrib/Keccak.py','bfe9ab7e36ab3bfc4d3e5753c16db6db620865387bedcaedf8a9563b54ef773d'),
 )
 
-def public_receive_decoders(plan):
+def public_receive_decoders(plan, *, modern=False):
     need(plan['network']=='mainnet', 'receive_target_mainnet_required')
     root=m.absolute(plan['reference']);result={}
-    for name,relative,digest in PUBLIC_RECEIVE_CODECS:
+    codecs = PUBLIC_RECEIVE_CODECS
+    if modern:
+        codecs = tuple((name, 'basicswap/contrib/test_framework/segwit_addr.py', 'fbeb2a01fdae651877262c4902d237dd28d56f0e35b0fc137d3dd97854b18b08') if name == 'segwit' else (name, relative, digest) for name, relative, digest in codecs)
+    for name,relative,digest in codecs:
         path=root/relative;raw=m.read_bytes(path,maximum=65536)
         need(m.sha(raw)==digest, 'receive_target_codec_source_changed')
         spec=importlib.util.spec_from_file_location('reviewed_receive_'+name,path)
         module=importlib.util.module_from_spec(spec);exec(compile(raw,str(path),'exec'),module.__dict__);result[name]=module
+    result['modern'] = modern
     return result
 
 
@@ -928,9 +936,11 @@ def public_receive_targets(wallets,expected,codecs):
         need(type(expected[coin])is str and m.HEX.fullmatch(expected[coin]) and expected[coin]!='0'*64 and digest==expected[coin], 'receive_target_observed_hash_changed')
         try:
             if coin=='LTC':
-                version,payload=codecs['segwit'].decode('ltc',address)
+                decode = codecs['segwit'].decode_segwit_address if codecs.get('modern') else codecs['segwit'].decode
+                encode = codecs['segwit'].encode_segwit_address if codecs.get('modern') else codecs['segwit'].encode
+                version,payload=decode('ltc',address)
                 need(version==0 and payload is not None and len(payload)==20
-                     and codecs['segwit'].encode('ltc',version,payload)==address, 'receive_target_ltc_checksum_or_network')
+                     and encode('ltc',version,payload)==address, 'receive_target_ltc_checksum_or_network')
             else:
                 decoded=bytes.fromhex(codecs['base58'].decode(address))
                 # Exact pinned stock mainnet standard and subaddress prefixes.
@@ -977,19 +987,25 @@ class PublicInventoryScope:
 # A separate reviewed source selection is required before a read-only credit
 # child can load its private-view verifier. This cannot enable financial actions.
 STOCK_CREDIT_OWNER_SOURCE_SHA = None
+MODERN_STOCK_CREDIT_OWNER_SOURCE_SHA = None
 
 def run_owned_public_credit(path,digest,plan):
     global _MV3_PARENT_CHANNEL
-    need(STOCK_CREDIT_OWNER_SOURCE_SHA is not None, 'stock_credit_owner_source_closed')
-    need(type(STOCK_CREDIT_OWNER_SOURCE_SHA)is str and m.HEX.fullmatch(STOCK_CREDIT_OWNER_SOURCE_SHA) and STOCK_CREDIT_OWNER_SOURCE_SHA!='0'*64, 'stock_credit_owner_source_unknown')
+    modern=type(plan)is dict and plan.get('schema')==4
+    selected=MODERN_STOCK_CREDIT_OWNER_SOURCE_SHA if modern else STOCK_CREDIT_OWNER_SOURCE_SHA
+    need(selected is not None, 'stock_credit_owner_source_closed')
+    need(type(selected)is str and m.HEX.fullmatch(selected) and selected!='0'*64, 'stock_credit_owner_source_unknown')
     m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until','candidate','evidence'))
-    need(plan['schema']==3 and plan['kind']=='ordinary-stock-credit' and plan['peer']=='peer-b', 'owned_credit_plan_required')
+    need(type(plan['schema'])is int and plan['schema'] in (3,4) and plan['kind']=='ordinary-stock-credit' and plan['peer']==('peer-a' if modern else 'peer-b'), 'owned_credit_plan_required')
     m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
     m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
     review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    if modern:
+        row=m.modern_reference().reference();review['schema']=5
+        review['case'].update(source_commit=row['sourceCommit'],protocol=row['protocol'])
     m.check_sources(review,Path(__file__))
     source=Path(__file__).resolve().with_name('inspect-basicswap-stock-wow-recipient.py')
-    raw=m.read_bytes(source,private=False,maximum=256*1024);need(m.sha(raw)==STOCK_CREDIT_OWNER_SOURCE_SHA, 'stock_credit_owner_source_changed')
+    raw=m.read_bytes(source,private=False,maximum=256*1024);need(m.sha(raw)==selected, 'stock_credit_owner_source_changed')
     spec=importlib.util.spec_from_file_location('owned_stock_credit',source);credit=importlib.util.module_from_spec(spec)
     exec(compile(raw,str(source),'exec'),credit.__dict__)
     channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
@@ -1017,16 +1033,21 @@ def run_owned_public_credit(path,digest,plan):
 
 def run_owned_public_inventory(path,digest,plan):
     global _MV3_PARENT_CHANNEL
+    modern = plan.get('schema') == 4
     targets='expectedReceiveAddressSha256' in plan;primary_requested='includeWowPrimary' in plan
     m.exact(plan,('schema','kind','sources','peer','engine_pid','valid_until')+(('expectedReceiveAddressSha256',) if targets else ())+(('includeWowPrimary',) if primary_requested else ()))
     if primary_requested:need(plan['includeWowPrimary'] is True,'owned_wow_primary_disclosure_required')
     if targets:
         m.exact(plan['expectedReceiveAddressSha256'],('LTC','WOW'))
         need(all(type(v)is str and m.HEX.fullmatch(v) and v!='0'*64 for v in plan['expectedReceiveAddressSha256'].values()), 'owned_receive_target_hashes_required')
-    need(plan['schema']==3 and plan['kind']=='ordinary-stock-inventory' and plan['peer'] in ('peer-a','peer-b'), 'owned_inventory_plan_required')
+    need(type(plan['schema']) is int and plan['schema'] in (3,4) and plan['kind']=='ordinary-stock-inventory' and (plan['peer']=='peer-a' if modern else plan['peer'] in ('peer-a','peer-b')), 'owned_inventory_plan_required')
     m.integer(plan['engine_pid'],2,2**31-1);m.integer(plan['valid_until'],int(time.time())+1,int(time.time())+86400)
     m.exact(plan['sources'],('self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256'))
     review={'schema':4,'sources':plan['sources'],'case':{'case_id':digest,'peer':plan['peer'],'engine_pid':plan['engine_pid'],'valid_until':plan['valid_until']},'action':{'operation':'inspect'}}
+    if modern:
+        row = m.modern_reference().reference()
+        review['schema'] = 5
+        review['case'].update(source_commit=row['sourceCommit'], protocol=row['protocol'])
     m.check_sources(review,Path(__file__))
     channel=OwnedStockChannel(path,digest,digest,'inspect');_MV3_PARENT_CHANNEL=channel
     caught=False;primary=None;cleanup=[];result=None
@@ -1036,7 +1057,7 @@ def run_owned_public_inventory(path,digest,plan):
         owner,request,observer=m._prepare_runtime(review,scope,Path(__file__),inventory=True)
         scope.check();before=(copy.deepcopy(owner.engine),copy.deepcopy(owner.supervisor))
         stock_plan=m.decode(m.read_bytes(m.absolute(plan['sources']['stock_plan_path']),private=True))
-        decoders=public_receive_decoders(stock_plan) if targets or primary_requested else None
+        decoders=public_receive_decoders(stock_plan,modern=modern) if targets or primary_requested else None
         summary=observer.project_summary(request('GET','/json'))
         networks=observer.project_networks(request('GET','/json/networks'),stock_plan['relays'])
         raw_wallets={coin:request('GET','/json/wallets/'+coin) for coin in ('LTC','WOW')}
@@ -1047,6 +1068,13 @@ def run_owned_public_inventory(path,digest,plan):
         result={'schema':1,'phase':'inventory','case32':digest,'reviewSha256':digest,'peer':plan['peer'],'enginePid':owner.engine['pid'],
                 'observedAt':int(time.time()),'summary':summary,'networks':networks,'wallets':wallets,
                 'financialAuthority':False,'settlementConfirmation':'unknown','custodyVerified':False}
+        if modern:
+            # These facts were captured by the exact actual owner before reads.
+            # Reopen them once more after the ordinary wallet observations.
+            helper=owner.helper
+            result['schema']=2
+            result['referenceObservation']=m.modern_reference().actual_projection(review,owner,helper,stock_plan,request)
+            result['observedAt']=result['referenceObservation']['observedAt']
         if targets:result['receiveTargets']=receive_targets
         if primary_requested:result['wowPrimary']=wow_primary
         need(channel.phase=='ready', 'inventory_phase_changed');channel.send(result);channel.phase='completed'
@@ -1110,12 +1138,13 @@ def public_owned_context(plan):
     need(m.canonical(review)==raw, 'canonical_review_required')
     side=review.get('case',{}).get('stock_side');review=m.validate_public_case(review,side)
     need(review['case']['valid_until']==plan['valid_until'], 'owned_public_deadline_changed')
-    need((review['case']['direction'],side) in (('LtcForWow','Maker'),('WowForLtc','Maker'),('WowForLtc','Taker')), 'owned_public_cell_required')
+    need((review['case']['direction'],side) in (('LtcForWow','Maker'),('WowForLtc','Maker'),('WowForLtc','Taker')) or review['schema']==5 and (review['case']['direction'],side)==('LtcForWow','Taker'), 'owned_public_cell_required')
     operation=review['action']['operation']
     if operation=='publish':need(plan['nativeFacts'] is None, 'publication_precedes_native_case')
     else:
         facts=plan['nativeFacts'];m.exact(facts,('path','sha256'))
         need(m.sha(m.read_bytes(m.absolute(facts['path']),private=True))==facts['sha256'], 'owned_native_facts_changed')
+        if review['schema']==5:m.modern_reference().native_case_association(review,facts)
     public_completed_support(plan,review)
     m.check_sources(review,Path(__file__) if side=='Taker' else None)
     need(m.sha(m.read_bytes(MAKER_PATH))==MAKER_SHA, 'fixed_maker_support_changed')
@@ -1167,6 +1196,7 @@ def run_owned_public_child(path,digest,plan):
         custody=public_custody_support(plan)
         completed=public_completed_support(plan,review)
         refs=[{'path':str(path),'sha256':digest},plan['controller']]+([] if plan['nativeFacts'] is None else [plan['nativeFacts']])
+        if review['schema']==5:refs.append(review['referenceEvidence'])
         if completed is not None:refs += [plan['completed']['baseline'],plan['completed']['independentReview']]
         if case['stock_side']=='Maker':journal=PublicMakerJournal(review,channel,refs)
         else:journal=PublicTakeJournal(review,digest,Path(pwd.getpwuid(os.getuid()).pw_dir),channel,refs)
@@ -1199,7 +1229,7 @@ def run_owned_public_child(path,digest,plan):
             journal.check();owner.check()
             need(module.runtime_owner(owner,review,stock_plan,m)==runtime, 'current_completed_runtime_changed')
             summary=request('GET','/json');version=request('GET','/json/updatestatus')
-            need(isinstance(version,dict) and version.get('current_version')=='0.19.0', 'stock_version_unknown')
+            need(isinstance(version,dict) and version.get('current_version')==('0.19.2' if review['schema']==5 else '0.19.0'), 'stock_version_unknown')
             rows=module.snapshot_public_rows(candidate,owner,review,stock_plan,m)
             proof=module.assert_stage(candidate,rows,summary,case,stage,review['action'].get('offer_id'),
                 review['action'].get('bid_id') if operation=='accept' else current_bid)
@@ -1406,7 +1436,7 @@ def public_taker_readiness(case, stage, request, project_networks, relays, retai
     summary = request('GET', '/json')
     need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
     version = request('GET', '/json/updatestatus')
-    need(isinstance(version, dict) and version.get('current_version') == '0.19.0', 'stock_version_unknown')
+    need(isinstance(version, dict) and version.get('current_version') == ('0.19.2' if case.get('protocol')==8 and case.get('source_commit')==m.modern_reference().reference()['sourceCommit'] else '0.19.0'), 'stock_version_unknown')
     sent = int(stage == 'new_sent_bid')
     expected = {'num_network_offers': 1, 'num_sent_offers': 0, 'num_sent_active_offers': 0,
                 'num_sent_bids': sent, 'num_sent_active_bids': sent, 'num_recv_bids': 0,
@@ -1489,7 +1519,7 @@ def run(argv=None):
     args = parser.parse_args(argv)
     raw = m.read_bytes(m.absolute(args.review), private=True)
     decoded=m.decode(raw)
-    if type(decoded) is dict and decoded.get('schema') == 4:
+    if type(decoded) is dict and decoded.get('schema') in (4,5):
         return run_public_case(raw, decoded, args.execute)
     current=type(decoded)is dict and decoded.get('schema')==2
     if current:

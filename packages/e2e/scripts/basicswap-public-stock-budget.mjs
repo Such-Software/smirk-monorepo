@@ -1,13 +1,16 @@
 /** Fixed ordinary stock accounting and public comparisons. No standalone execution authority. */
 import {createHash,ECDH} from 'node:crypto';
 import path from 'node:path';
+import {STOCK_REFERENCE,STOCK_REFERENCE_SHA256,requireStockReference} from './basicswap-stock-reference.mjs';
 const H=/^[0-9a-f]{64}$/, ID=/^[0-9a-f]{56}$/, U=/^(0|[1-9][0-9]{0,19})$/;
 const causes=new WeakMap();
+const modernValidations=new WeakMap();
 export function publicStockCause(error){return causes.get(error)??null;}
 function need(ok,cause){if(!ok){const error=new Error('Ordinary stock admission refused');causes.set(error,cause);throw error;}}
 function exact(row,keys){need(row&&typeof row==='object'&&!Array.isArray(row)&&[Object.prototype,null].includes(Object.getPrototypeOf(row)),'public-stock-record');const d=Object.getOwnPropertyDescriptors(row);need(Reflect.ownKeys(d).length===keys.length&&keys.every(k=>Object.hasOwn(d,k)&&Object.hasOwn(d[k],'value')),'public-stock-fields');}
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 export function publicStockCanonical(row){if(Array.isArray(row))return '['+row.map(publicStockCanonical).join(',')+']';if(row&&typeof row==='object')return '{'+Object.keys(row).sort().map(k=>JSON.stringify(k)+':'+publicStockCanonical(row[k])).join(',')+'}';return JSON.stringify(row);}
+export function publicStockCaseBinding(controller){return {case:controller.case,sources:controller.sources,...(controller.schema===5?{referenceEvidence:controller.referenceEvidence}:{})};}
 export function decodePublicStockJson(bytes){let value;try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{need(false,'public-stock-invalid-json');}need(bytes.equals(Buffer.from(publicStockCanonical(value))),'public-stock-noncanonical-json');return value;}
 /** Existing owners may pretty-print receipts. Preserve their raw hash while rejecting duplicate decoded keys. */
 export function decodeReviewedStockEvidence(bytes){
@@ -33,18 +36,43 @@ function atoms(x,positive=false){need(typeof x==='string'&&U.test(x)&&BigInt(x)<
 function fixedPath(x){need(typeof x==='string'&&path.isAbsolute(x)&&path.resolve(x)===x&&!/[\x00-\x1f\x7f]/.test(x),'public-stock-path');return x;}
 function ref(x){exact(x,['path','sha256']);fixedPath(x.path);digest(x.sha256);}
 function decimal(raw,places){const n=atoms(raw),scale=10n**BigInt(places);return String(n/scale)+'.'+String(n%scale).padStart(places,'0');}
+export function stockMessagingAddress(sender,reference){
+ need(typeof sender==='string'&&/^(02|03)[0-9a-f]{64}$/.test(sender)&&reference?.messagingPrefix===56,'public-stock-messaging-key');
+ let key;try{key=ECDH.convertKey(Buffer.from(sender,'hex'),'secp256k1',undefined,undefined,'compressed');}catch{need(false,'public-stock-messaging-key');}
+ need(key.toString('hex')===sender,'public-stock-messaging-key');const first=createHash('sha256').update(key).digest(),payload=Buffer.concat([Buffer.from([reference.messagingPrefix]),createHash('ripemd160').update(first).digest()]);
+ const checksum=createHash('sha256').update(createHash('sha256').update(payload).digest()).digest().subarray(0,4),bytes=Buffer.concat([payload,checksum]),alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';let value=BigInt('0x'+bytes.toString('hex')),out='';while(value){out=alphabet[Number(value%58n)]+out;value/=58n;}for(const byte of bytes){if(byte!==0)break;out='1'+out;}return out;
+}
 export function publicStockCell(controller){
  const c=controller.case,a=controller.action;
- need(controller.schema===4&&c.network==='mainnet'&&c.protocol===7,'public-stock-schema');
+ need(c.network==='mainnet'&&(controller.schema===4&&c.protocol===7||controller.schema===5&&c.protocol===8),'public-stock-schema');
+ if(controller.schema===5){let reference;try{reference=requireStockReference('modern-0192');}catch{need(false,'public-stock-reference-evidence');}need(c.source_commit===reference.sourceCommit&&c.peer===reference.peer&&c.protocol===reference.protocol,'public-stock-reference');}
  const rows=[['LtcForWow','Maker','Leader','Follower','forward-requester-follower'],['LtcForWow','Taker','Follower','Leader','forward-maker-leader'],['WowForLtc','Maker','Follower','Leader','reverse-requester-leader'],['WowForLtc','Taker','Leader','Follower','reverse-maker-follower']];
  const row=rows.find(([direction,side,stock,native])=>c.direction===direction&&c.stock_side===side&&c.stock_role===stock&&c.native_role===native);
  need(row,'public-stock-cell');need(c.stock_side==='Maker'?['publish','accept'].includes(a.operation):a.operation==='take','public-stock-action');
  return {role:row[4],reverse:c.direction==='WowForLtc',operation:a.operation};
 }
+function validateModernStockObservation(selected,controller,bytes,now,home,reference){
+ const c=controller.case;ref(controller.referenceEvidence);
+ need(controller.referenceEvidence.path===path.join(home,'Build','smirk-stock-reference-evidence',c.case_id+'.json')&&Buffer.isBuffer(bytes)&&hash(bytes)===controller.referenceEvidence.sha256,'public-stock-reference-observation');
+ const row=decodeReviewedStockEvidence(bytes);
+ exact(row,['schema','kind','case32','referenceId','contractSha256','stockPlanSha256','helperSha256','observerSha256','sourceCommit','version','protocol','peer','profileNode','configurationReceiptSha256','configurationState','configHashes','database','engine','supervisor','observedAt','validUntil','financialAuthority']);
+ need(row.schema===1&&row.kind==='stock-reference-observation'&&row.case32===c.case_id&&row.referenceId===selected.reference.id&&row.contractSha256===STOCK_REFERENCE_SHA256&&row.stockPlanSha256===selected.stockPlanSha256&&row.helperSha256===reference.configuration.helperSha256&&row.helperSha256===selected.helperSha256&&row.observerSha256===selected.observerSha256&&row.sourceCommit===reference.sourceCommit&&row.version===reference.version&&row.protocol===reference.protocol&&row.peer===reference.peer&&row.financialAuthority===false,'public-stock-reference-binding');
+ need(Number.isSafeInteger(row.observedAt)&&row.observedAt>0&&Number.isSafeInteger(row.validUntil)&&row.observedAt<row.validUntil&&row.validUntil-row.observedAt<=86400&&c.valid_until<=row.validUntil&&(now===null||row.observedAt<=now&&now<row.validUntil),'public-stock-reference-window');
+ exact(row.profileNode,['device','inode']);need(Object.values(row.profileNode).every(x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,23})$/.test(x)),'public-stock-reference-profile');
+ digest(row.configurationReceiptSha256);need(row.configurationState===reference.configuration.state,'public-stock-reference-configuration');exact(row.configHashes,reference.configuration.boundFiles);for(const value of Object.values(row.configHashes))digest(value);
+ exact(row.database,['version','dataVersion']);need(row.database.version===reference.dbSchema.version&&row.database.dataVersion===reference.dbSchema.dataVersion,'public-stock-reference-database');
+ for(const process of [row.engine,row.supervisor]){exact(process,['pid','uid','ruid','ppid','started_seconds','started_micros','executable','executable_sha256']);for(const key of ['pid','uid','ruid','ppid','started_seconds','started_micros'])need(Number.isSafeInteger(process[key])&&process[key]>=0,'public-stock-reference-process');fixedPath(process.executable);digest(process.executable_sha256);}
+ need(row.engine.pid===c.engine_pid&&row.engine.ppid===row.supervisor.pid&&row.engine.pid>1&&row.supervisor.pid>1&&row.engine.uid===row.engine.ruid&&row.engine.uid===row.supervisor.uid&&row.supervisor.uid===row.supervisor.ruid&&row.engine.started_micros<1000000&&row.supervisor.started_micros<1000000,'public-stock-reference-process');
+}
 /** A source profile is explicit, reusable scope; runtime plan bytes are separately reviewed. */
-export function validatePublicStockPlan(selected,plan,controller,facts,now,home){
- exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
- need(selected.schema===1&&selected.kind==='ordinary-stock-owner-profile','public-stock-profile');
+export function validatePublicStockPlan(selected,plan,controller,facts,now,home,referenceEvidence=null){
+ modernValidations.delete(controller);
+ const schema=selected&&typeof selected==='object'?Object.getOwnPropertyDescriptor(selected,'schema'):null;
+ need(schema&&Object.hasOwn(schema,'value'),'public-stock-profile');const modern=schema.value===2;
+ exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
+ need((selected.schema===1||modern)&&selected.kind==='ordinary-stock-owner-profile','public-stock-profile');
+ let stockReference=null;
+ if(modern){exact(selected.reference,['id','contractSha256','moduleSha256']);digest(selected.reference.moduleSha256);need(selected.reference.id==='modern-0192'&&selected.reference.contractSha256===STOCK_REFERENCE_SHA256,'public-stock-reference');try{stockReference=requireStockReference(selected.reference.id);}catch{need(false,'public-stock-reference-evidence');}}
  for(const key of ['nodeSha256','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256'])digest(selected[key]);fixedPath(selected.python);fixedPath(selected.campaignDirectory);
  need(/^[0-9a-f]{40}$/.test(selected.clientSourceCommit40)&&/[1-9a-f]/.test(selected.clientSourceCommit40),'public-stock-client-source');
  exact(selected.source,['algorithmId','sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32']);
@@ -54,22 +82,25 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home)
  exact(plan,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(plan,'retired')?['retired']:[]),...(Object.hasOwn(plan,'completed')?['completed']:[])]);
  need(Object.hasOwn(plan,'retired')===Object.hasOwn(selected,'retirementSha256'),'public-stock-retirement-profile-required');
  if(Object.hasOwn(selected,'retirementSha256'))digest(selected.retirementSha256);
- if(Object.hasOwn(plan,'retired')){exact(plan.retired,['source','prior']);ref(plan.retired.source);digest(selected.retirementSha256);need(plan.retired.source.sha256===selected.retirementSha256,'public-stock-retirement-source');need(Array.isArray(plan.retired.prior)&&plan.retired.prior.length<=8,'public-stock-retired-case-bound');for(const old of plan.retired.prior){exact(old,['controller','envelope','journal_node','files']);ref(old.controller);ref(old.envelope);exact(old.journal_node,['device','inode']);need(Object.values(old.journal_node).every(x=>typeof x==='string'&&/^[1-9][0-9]{0,23}$/.test(x)),'public-stock-retired-node');exact(old.files,['binding.json','publish.intent.json','publish.receipt.json','runtime-owner.json',...(Object.hasOwn(old.files,'publish.custody.json')?['publish.custody.json']:[])]);for(const value of Object.values(old.files))digest(value);}}
+ if(Object.hasOwn(plan,'retired')){exact(plan.retired,['source','prior']);ref(plan.retired.source);digest(selected.retirementSha256);need(plan.retired.source.sha256===selected.retirementSha256,'public-stock-retirement-source');need(Array.isArray(plan.retired.prior)&&plan.retired.prior.length<=8,'public-stock-retired-case-bound');for(const old of plan.retired.prior){exact(old,['controller','envelope','journal_node','files',...(modern?['reference_observation']:[])]);ref(old.controller);ref(old.envelope);if(modern)ref(old.reference_observation);exact(old.journal_node,['device','inode']);need(Object.values(old.journal_node).every(x=>typeof x==='string'&&/^[1-9][0-9]{0,23}$/.test(x)),'public-stock-retired-node');exact(old.files,['binding.json','publish.intent.json','publish.receipt.json','runtime-owner.json',...(Object.hasOwn(old.files,'publish.custody.json')?['publish.custody.json']:[])]);for(const value of Object.values(old.files))digest(value);}}
  need(plan.schema===3&&plan.kind==='ordinary-stock-operation','public-stock-plan');ref(plan.controller);if(plan.nativeFacts!==null)ref(plan.nativeFacts);
- exact(controller,['schema','sources','case','action']);const c=controller.case;
+ exact(controller,['schema','sources','case','action',...(modern?['referenceEvidence']:[])]);const c=controller.case;
  exact(c,['case_id','review_id','source_commit','peer','engine_pid','valid_until','directory','local_messaging_address','peer_messaging_address','ltc_atoms','wow_atoms','ltc_fee_reserve_atoms','max_ltc_fee_rate','max_wow_fee_rate','ltc_fee_rate','wow_fee_rate','offer_ttl_secs','lock_secs','ltc_address_sha256','wow_address_sha256','direction','stock_side','stock_role','native_role','network','protocol','wow_fee_reserve_atoms','max_ltc_exposure_atoms','max_wow_exposure_atoms']);
  const cell=publicStockCell(controller);
+ need(controller.schema===(modern?5:4),'public-stock-reference-schema');
  for(const [key,min,max]of [['engine_pid',2,2147483647],['offer_ttl_secs',600,86400],['lock_secs',7200,345600]])need(Number.isSafeInteger(c[key])&&c[key]>=min&&c[key]<=max,'public-stock-case-bounds');
  for(const coin of ['ltc','wow'])need(atoms(c[coin+'_fee_rate'],true)<=atoms(c['max_'+coin+'_fee_rate'],true),'public-stock-fee-rate');
  for(const key of ['local_messaging_address','peer_messaging_address'])need(typeof c[key]==='string'&&/^[A-Za-z0-9]{26,128}$/.test(c[key]),'public-stock-messaging-address');
  need(c.local_messaging_address!==c.peer_messaging_address,'public-stock-distinct-messaging-address');
+ if(modern&&c.stock_side==='Maker')need(c.peer_messaging_address===stockMessagingAddress(stockReference.discoveryPublicKey33,stockReference),'public-stock-discovery-address');
  need(Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400&&c.valid_until===plan.valid_until,'public-stock-admission-window');
- digest(c.case_id);digest(c.review_id);need(c.source_commit==='277b46b0278f1cc76199f7e847988647a1b36e38'&&c.peer==='peer-b'&&Number.isSafeInteger(c.engine_pid)&&c.engine_pid>1,'public-stock-engine');
+ digest(c.case_id);digest(c.review_id);need((modern?c.source_commit===stockReference.sourceCommit&&c.protocol===stockReference.protocol&&c.peer===stockReference.peer:c.source_commit==='277b46b0278f1cc76199f7e847988647a1b36e38'&&c.peer==='peer-b')&&Number.isSafeInteger(c.engine_pid)&&c.engine_pid>1,'public-stock-engine');
  need(c.directory===path.join(home,'Library/Application Support','Smirk-stock-'+c.stock_side.toLowerCase()+'-'+c.case_id),'public-stock-journal');
+ if(modern)validateModernStockObservation(selected,controller,referenceEvidence,now,home,stockReference);
  const s=controller.sources;exact(s,['self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256']);
  need(s.self_sha256===selected[c.stock_side==='Maker'?'makerSha256':'childSha256']&&s.observer_sha256===selected.observerSha256&&s.helper_sha256===selected.helperSha256&&s.stock_plan_sha256===selected.stockPlanSha256,'public-stock-runtime-source');
  for(const asset of ['LTC','WOW']){const coin=asset.toLowerCase();digest(c[coin+'_address_sha256']);const cap=atoms(c['max_'+coin+'_exposure_atoms'],true);need(cap<=atoms(selected.maxExposure[asset],true)&&atoms(c[coin+'_atoms'],true)+atoms(c[coin+'_fee_reserve_atoms'])<=cap,'public-stock-exposure');}
- if(cell.operation==='publish'){exact(controller.action,['operation']);need(plan.nativeFacts===null&&facts===null,'public-stock-publish-is-pre-native');return cell;}
+ if(cell.operation==='publish'){exact(controller.action,['operation']);need(plan.nativeFacts===null&&facts===null,'public-stock-publish-is-pre-native');if(modern)modernValidations.set(controller,{selected:hash(Buffer.from(publicStockCanonical(selected))),controller:hash(Buffer.from(publicStockCanonical(controller)))});return cell;}
  need(plan.nativeFacts!==null&&facts!==null,'public-stock-native-facts-required');
  exact(facts,['schema','kind','role','direction','offer','phase','economicAmounts','submittedBid','acceptedBid','walletFingerprint','backendIdentity32','relayUrls','source','clientSourceCommit40','financialAuthority','stockReceiptVerified']);
  need(facts.phase===(cell.operation==='accept'?'awaiting-accept':'awaiting-connect'),'public-stock-native-phase');
@@ -83,13 +114,14 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home)
  const o=facts.offer;exact(o,['schema','kind','digest32','eventId32','offerId28','sender33','route32','validUntil','proposal']);digest(o.digest32);digest(o.eventId32);digest(o.route32);
  need(typeof o.sender33==='string'&&/^(02|03)[0-9a-f]{64}$/.test(o.sender33),'public-stock-native-sender');
  try{need(ECDH.convertKey(Buffer.from(o.sender33,'hex'),'secp256k1',undefined,undefined,'compressed').toString('hex')===o.sender33,'public-stock-native-sender');}catch{need(false,'public-stock-native-sender');}
+ if(modern&&c.stock_side==='Taker')need(c.peer_messaging_address===stockMessagingAddress(o.sender33,stockReference),'public-stock-native-peer-address');
  need(o.schema===1&&o.kind==='offer'&&ID.test(o.offerId28)&&/[1-9a-f]/.test(o.offerId28)&&o.offerId28===controller.action.offer_id&&atoms(o.validUntil,true)>BigInt(now),'public-stock-native-offer');
  const p=o.proposal,from=cell.reverse?'wow':'ltc',to=cell.reverse?'ltc':'wow';
  exact(p,['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type','fee_from','fee_to','message_nets']);
- need(p.protocol_version==='7'&&p.coin_from===(cell.reverse?'9':'3')&&p.coin_to===(cell.reverse?'3':'9')&&p.amount_from===c[from+'_atoms']&&p.amount_to===c[to+'_atoms']&&p.min_bid_amount===p.amount_from&&p.lock_type==='2'&&p.lock_value===String(c.lock_secs)&&p.swap_type==='5'&&p.message_nets==='nostr'&&p.fee_from===c[from+'_fee_rate']&&p.fee_to===c[to+'_fee_rate']&&atoms(p.time_valid,true)>=600n&&atoms(p.time_valid,true)<=BigInt(c.offer_ttl_secs),'public-stock-native-terms');
+ need(p.protocol_version===String(c.protocol)&&p.coin_from===(cell.reverse?'9':'3')&&p.coin_to===(cell.reverse?'3':'9')&&p.amount_from===c[from+'_atoms']&&p.amount_to===c[to+'_atoms']&&p.min_bid_amount===p.amount_from&&p.lock_type==='2'&&p.lock_value===String(c.lock_secs)&&p.swap_type==='5'&&p.message_nets==='nostr'&&p.fee_from===c[from+'_fee_rate']&&p.fee_to===c[to+'_fee_rate']&&atoms(p.time_valid,true)>=600n&&atoms(p.time_valid,true)<=BigInt(c.offer_ttl_secs),'public-stock-native-terms');
  if(cell.operation==='accept'){exact(controller.action,['operation','offer_id','bid_id']);const b=facts.submittedBid;exact(b,['id28','eventId32','frameDigest32']);digest(b.eventId32);digest(b.frameDigest32);need(ID.test(b.id28)&&b.id28===controller.action.bid_id&&facts.acceptedBid===null,'public-stock-submitted-bid');}
  else{exact(controller.action,['operation','offer_id']);need(facts.submittedBid===null&&facts.acceptedBid===null,'public-stock-maker-already-accepted');}
- return cell;
+ if(modern)modernValidations.set(controller,{selected:hash(Buffer.from(publicStockCanonical(selected))),controller:hash(Buffer.from(publicStockCanonical(controller)))});return cell;
 }
 const completedStockProofs=new WeakMap();
 /** Source admission precedes baseline/evidence reads and the durable budget writer. */
@@ -107,9 +139,9 @@ export function selectPublicStockCompletedHistory(selection,plan,controller,home
  return chosen;
 }
 /** Exact reviewed data only. This proof cannot open a wallet, book or new operation. */
-export function verifyPublicStockCompletedBudget(selected,controller,baseline,approval,prior,now){
+export function verifyPublicStockCompletedBudget(selected,controller,baseline,approval,prior,now,home=null){
  exact(baseline,['schema','kind','reviewed_at','valid_until','campaign_id','stock','prior','rows','quiet_inventory','successor']);
- need(baseline.schema===1&&baseline.kind==='ordinary-stock-completed-history'&&baseline.campaign_id===selected.campaign.campaignId,'public-stock-completed-scope');
+ const modern=selected.schema===2;need(baseline.schema===(modern?2:1)&&baseline.kind==='ordinary-stock-completed-history'&&baseline.campaign_id===selected.campaign.campaignId,'public-stock-completed-scope');
  need(Number.isSafeInteger(now)&&Number.isSafeInteger(baseline.reviewed_at)&&Number.isSafeInteger(baseline.valid_until)
   &&baseline.reviewed_at<=now&&now<baseline.valid_until&&baseline.valid_until-baseline.reviewed_at<=86400
   &&controller.case.valid_until<=baseline.valid_until,'public-stock-completed-lifetime');
@@ -128,9 +160,9 @@ export function verifyPublicStockCompletedBudget(selected,controller,baseline,ap
   const old=baseline.prior[i],actual=prior[i];
   exact(old,['case_id','review_id','offer_id','bid_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms','transactions','evidence']);
   digest(old.case_id);digest(old.review_id);need(ID.test(old.offer_id)&&/[1-9a-f]/.test(old.offer_id)&&ID.test(old.bid_id)&&/[1-9a-f]/.test(old.bid_id)&&!offers.has(old.offer_id)&&!bids.has(old.bid_id)&&old.case_id!==controller.case.case_id&&!seen.has(old.case_id),'public-stock-completed-prior-case');seen.add(old.case_id);offers.add(old.offer_id);bids.add(old.bid_id);
-  exact(actual,['plan','controller','snapshot']);exact(actual.controller,['schema','sources','case','action']);
+  exact(actual,['plan','controller','snapshot',...(modern?['referenceEvidence']:[])]);exact(actual.controller,['schema','sources','case','action',...(modern?['referenceEvidence']:[])]);
   const c=actual.controller.case;
-  need(actual.plan?.schema===3&&actual.plan.kind==='ordinary-stock-operation'&&actual.controller.schema===4&&c.peer===controller.case.peer
+  need(actual.plan?.schema===3&&actual.plan.kind==='ordinary-stock-operation'&&actual.controller.schema===(modern?5:4)&&c.peer===controller.case.peer
    &&c.source_commit===controller.case.source_commit&&actual.controller.sources.stock_plan_sha256===selected.stockPlanSha256
    &&['ltc','wow'].every(coin=>c[coin+'_address_sha256']===controller.case[coin+'_address_sha256']),'public-stock-completed-prior-wallet');
   for(const key of ['case_id','review_id','direction','stock_side','stock_role','native_role','network','protocol','ltc_atoms','wow_atoms'])need(c[key]===old[key],'public-stock-completed-prior-binding');
@@ -138,7 +170,8 @@ export function verifyPublicStockCompletedBudget(selected,controller,baseline,ap
   need(actual.controller.action.offer_id===old.offer_id&&(actual.controller.action.operation==='take'||actual.controller.action.operation==='accept'&&actual.controller.action.bid_id===old.bid_id),'public-stock-completed-terminal-plan');
   exact(old.transactions,['ltc_lock','ltc_redeem','wow_lock','wow_claim','ltc_refund','ltc_refund_spend']);
   for(const key of ['ltc_lock','ltc_redeem','wow_lock','wow_claim']){digest(old.transactions[key]);need(!transactions.has(old.transactions[key]),'public-stock-completed-duplicate-transaction');transactions.add(old.transactions[key]);}
-  exact(old.evidence,['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot']);
+  exact(old.evidence,['case_review','stock_completion','ltc_settlement','wow_settlement','campaign_snapshot',...(modern?['reference_observation']:[])]);
+  if(modern){need(typeof home==='string'&&same(old.evidence.reference_observation,actual.controller.referenceEvidence),'public-stock-completed-reference');validateModernStockObservation(selected,actual.controller,actual.referenceEvidence,null,home,requireStockReference('modern-0192'));}
   for(const key of Object.keys(old.evidence).sort())references.push(old.evidence[key]);
   exact(actual.snapshot,['version','campaign','reservations','cumulativeReserved','sendPermission','chainConfirmation']);
   need(actual.snapshot.version===1&&actual.snapshot.sendPermission===false&&actual.snapshot.chainConfirmation==='unknown'&&same(actual.snapshot.campaign,selected.campaign)&&Array.isArray(actual.snapshot.reservations)&&actual.snapshot.reservations.length<=64,'public-stock-completed-snapshot');
@@ -164,7 +197,7 @@ export function verifyPublicStockCompletedCustodyProof(raw,runtimeRaw,proof,cont
   &&same(v.expected_summary,summary)&&v.financial_authority===false&&v.reservations_released===false,'public-stock-completed-custody-binding');digest(v.snapshot_sha256);
  exact(runtime,['schema','kind','case_id','case_sha256','engine','supervisor','groups','profile_node','stock_plan_sha256']);
  need(runtime.schema===1&&runtime.kind==='ordinary-stock-runtime-owner'&&runtime.case_id===c.case_id
-  &&runtime.case_sha256===hash(Buffer.from(publicStockCanonical({case:c,sources:controller.sources})))&&runtime.engine?.pid===c.engine_pid
+  &&runtime.case_sha256===hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))))&&runtime.engine?.pid===c.engine_pid
   &&runtime.engine?.ppid===runtime.supervisor?.pid&&runtime.stock_plan_sha256===controller.sources.stock_plan_sha256,'public-stock-completed-runtime');
  return Object.freeze({case32:c.case_id,financialAuthority:false,reservationsReleased:false});
 }
@@ -186,12 +219,15 @@ function completedBudgetCases(proof,snapshot,selected,controller){
 }
 
 /** Reservations charge the entire reviewed wallet envelope, not an asserted transaction fee. */
-export function reservePublicStockExposure(budget,selected,controller,pending=null,retainedSnapshot=null,completed=null){
- const c=controller.case,cell=publicStockCell(controller),snapshot=budget.snapshot();need(same(snapshot.campaign,selected.campaign),'public-stock-campaign');
+export function reservePublicStockExposure(budget,selected,controller,pending=null,retainedSnapshot=null,completed=null,home=null){
+ const c=controller.case,cell=publicStockCell(controller);
+ if(controller.schema===5){const proof=modernValidations.get(controller);need(proof&&proof.selected===hash(Buffer.from(publicStockCanonical(selected)))&&proof.controller===hash(Buffer.from(publicStockCanonical(controller))),'public-stock-reference-not-validated');}
+ const snapshot=budget.snapshot();need(same(snapshot.campaign,selected.campaign),'public-stock-campaign');
  const rows=['LTC','WOW'].map(asset=>({intentId:'stock-'+c.case_id+'-'+asset,caseId:c.case_id,asset,amount:c['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+c[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+c.case_id}));
- if(pending!==null){exact(pending,['retired','prior','offerIds']);need(Array.isArray(pending.offerIds)&&pending.offerIds.length===pending.prior.length&&new Set(pending.offerIds).size===pending.offerIds.length&&pending.offerIds.every(x=>typeof x==='string'&&ID.test(x)&&/[1-9a-f]/.test(x)),'public-stock-retired-offer-binding');need(Array.isArray(pending.retired?.prior)&&pending.retired.prior.length===pending.prior.length,'public-stock-retired-inputs');}
+ const modern=controller.schema===5;
+ if(pending!==null){exact(pending,['retired','prior','offerIds',...(modern?['observations']:[])]);need(Array.isArray(pending.offerIds)&&pending.offerIds.length===pending.prior.length&&new Set(pending.offerIds).size===pending.offerIds.length&&pending.offerIds.every(x=>typeof x==='string'&&ID.test(x)&&/[1-9a-f]/.test(x)),'public-stock-retired-offer-binding');need(Array.isArray(pending.retired?.prior)&&pending.retired.prior.length===pending.prior.length&&(!modern||Array.isArray(pending.observations)&&pending.observations.length===pending.prior.length),'public-stock-retired-inputs');}
  const prior=pending?.prior??[];need(Array.isArray(prior)&&prior.length<=8&&new Set(prior.map(x=>x.case.case_id)).size===prior.length,'public-stock-retired-case-bound');
- for(const old of prior){exact(old,['schema','sources','case','action']);need(old.case&&old.sources&&old.action,'public-stock-retired-record');need(old.schema===4&&old.case.stock_side==='Maker'&&old.action.operation==='publish'&&old.case.case_id!==c.case_id&&old.sources.stock_plan_sha256===selected.stockPlanSha256&&['ltc','wow'].every(coin=>old.case[coin+'_address_sha256']===c[coin+'_address_sha256']),'public-stock-retired-scope');const oldRows=snapshot.reservations.filter(r=>r.intent.caseId===old.case.case_id);need(oldRows.length===2&&['LTC','WOW'].every(asset=>oldRows.some(r=>r.reportedTransactionId===null&&same(r.intent,{intentId:'stock-'+old.case.case_id+'-'+asset,caseId:old.case.case_id,asset,amount:old.case['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+old.case[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+old.case.case_id}))),'public-stock-retired-reservations');}
+ for(const [index,old] of prior.entries()){exact(old,['schema','sources','case','action',...(modern?['referenceEvidence']:[])]);need(old.case&&old.sources&&old.action,'public-stock-retired-record');need(old.schema===(modern?5:4)&&old.case.stock_side==='Maker'&&old.action.operation==='publish'&&old.case.case_id!==c.case_id&&old.sources.stock_plan_sha256===selected.stockPlanSha256&&(!modern||old.case.source_commit===c.source_commit&&old.case.peer===c.peer)&&['ltc','wow'].every(coin=>old.case[coin+'_address_sha256']===c[coin+'_address_sha256']),'public-stock-retired-scope');if(modern){need(typeof home==='string'&&same(pending.retired.prior[index].reference_observation,old.referenceEvidence),'public-stock-retired-reference');validateModernStockObservation(selected,old,pending.observations[index],null,home,requireStockReference('modern-0192'));}const oldRows=snapshot.reservations.filter(r=>r.intent.caseId===old.case.case_id);need(oldRows.length===2&&['LTC','WOW'].every(asset=>oldRows.some(r=>r.reportedTransactionId===null&&same(r.intent,{intentId:'stock-'+old.case.case_id+'-'+asset,caseId:old.case.case_id,asset,amount:old.case['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+old.case[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+old.case.case_id}))),'public-stock-retired-reservations');}
  const completedCases=completedBudgetCases(completed,snapshot,selected,controller);need(!pending||completedCases.length===0,'public-stock-mixed-history');
  const own=snapshot.reservations.filter(r=>r.intent.caseId===c.case_id);
  for(const row of snapshot.reservations){need(row.intent.caseId===c.case_id||completedCases.includes(row.intent.caseId)||prior.some(x=>x.case.case_id===row.intent.caseId)||(!rows.some(x=>x.sourceWalletScope===row.intent.sourceWalletScope)&&row.intent.backend!==rows[0].backend),'public-stock-custody-reconciliation-required');}
@@ -205,7 +241,7 @@ export function verifyPublicStockIntent(raw,controller,reviewDigest){
  const c=controller.case,cell=publicStockCell(controller),v=decodePublicStockJson(raw);
  const base=cell.operation==='take'?['schema','case_id','review_sha256','operation','path','body','body_sha256','state']:['schema','case_sha256','review_sha256','operation','path','body','body_sha256','state'];exact(v,base);
  need(v.schema===1&&v.operation===cell.operation&&v.review_sha256===reviewDigest&&v.state==='submission_may_occur'&&hash(Buffer.from(publicStockCanonical(v.body)))===v.body_sha256,'public-stock-durable-intent');
- need(cell.operation==='take'?v.case_id===c.case_id:v.case_sha256===hash(Buffer.from(publicStockCanonical({case:c,sources:controller.sources}))),'public-stock-intent-case');
+ need(cell.operation==='take'?v.case_id===c.case_id:v.case_sha256===hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller)))),'public-stock-intent-case');
  const from=cell.reverse?'wow':'ltc',to=cell.reverse?'ltc':'wow',fp=cell.reverse?11:8,tp=cell.reverse?8:11;
  let expected;
  if(cell.operation==='accept'){need(v.path==='/json/bids/'+controller.action.bid_id,'public-stock-accept-path');expected={accept:true};}
@@ -223,7 +259,7 @@ export function verifyPublicStockCustodyProof(raw,runtimeRaw,captured,controller
  need(captured.pendingCustody.length>0&&v.schema===1&&v.kind==='ordinary-stock-unsigned-custody'&&v.case_id===controller.case.case_id&&v.operation===controller.action.operation&&v.retained_sha256===captured.retainedDigest32&&v.runtime_sha256===hash(runtimeRaw)&&same(v.retired_case_ids,captured.pendingCustody)&&same(v.retired_offer_ids,captured.retiredOfferIds)&&v.financial_authority===false&&v.reservations_released===false,'public-stock-custody-proof-binding');
  need(Array.isArray(v.retired_offer_ids)&&v.retired_offer_ids.length===captured.pendingCustody.length&&new Set(v.retired_offer_ids).size===v.retired_offer_ids.length&&v.retired_offer_ids.every(x=>typeof x==='string'&&ID.test(x)),'public-stock-retired-offers');
  exact(runtime,['schema','kind','case_id','case_sha256','engine','supervisor','groups','profile_node','stock_plan_sha256']);
- need(runtime.schema===1&&runtime.kind==='ordinary-stock-runtime-owner'&&runtime.case_id===controller.case.case_id&&runtime.case_sha256===hash(Buffer.from(publicStockCanonical({case:controller.case,sources:controller.sources})))&&runtime.engine?.pid===controller.case.engine_pid&&runtime.engine?.ppid===runtime.supervisor?.pid&&runtime.stock_plan_sha256===controller.sources.stock_plan_sha256,'public-stock-current-runtime-proof');
+ need(runtime.schema===1&&runtime.kind==='ordinary-stock-runtime-owner'&&runtime.case_id===controller.case.case_id&&runtime.case_sha256===hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))))&&runtime.engine?.pid===controller.case.engine_pid&&runtime.engine?.ppid===runtime.supervisor?.pid&&runtime.stock_plan_sha256===controller.sources.stock_plan_sha256,'public-stock-current-runtime-proof');
  return Object.freeze({case32:controller.case.case_id,financialAuthority:false,reservationsReleased:false});
 }
 
@@ -231,10 +267,12 @@ export function verifyPublicStockCustodyProof(raw,runtimeRaw,captured,controller
 /** Read-only scope is separate from financial admission and needs no wallet facts yet. */
 export function validatePublicStockInventory(selected,plan,now){
  const disclosed=Boolean(selected&&typeof selected==='object'&&Object.hasOwn(selected,'receiveTargets')),primary=Boolean(selected&&typeof selected==='object'&&Object.hasOwn(selected,'wowPrimaryTarget'));
- exact(selected,['schema','kind','notAfter','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign',...(disclosed?['receiveTargets']:[]),...(primary?['wowPrimaryTarget']:[])]);
+ const schema=selected&&typeof selected==='object'?Object.getOwnPropertyDescriptor(selected,'schema'):null;need(schema&&Object.hasOwn(schema,'value'),'public-stock-inventory-profile');const modern=schema.value===2;
+ exact(selected,['schema','kind','notAfter','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign',...(modern?['reference']:[]),...(disclosed?['receiveTargets']:[]),...(primary?['wowPrimaryTarget']:[])]);
  need(!disclosed||selected.receiveTargets==='existing-ltc-wow-mainnet','public-stock-target-disclosure-unavailable');
  need(!primary||selected.wowPrimaryTarget==='existing-wow-mainnet-primary-v1','public-stock-primary-disclosure-unavailable');
- need(selected.schema===1&&selected.kind==='ordinary-stock-inventory-profile'&&Number.isSafeInteger(selected.notAfter)&&selected.notAfter>now,'public-stock-inventory-profile');
+ need((selected.schema===1||modern)&&selected.kind==='ordinary-stock-inventory-profile'&&Number.isSafeInteger(selected.notAfter)&&selected.notAfter>now,'public-stock-inventory-profile');
+ let stockReference=null;if(modern){exact(selected.reference,['id','contractSha256','moduleSha256']);digest(selected.reference.moduleSha256);need(selected.reference.id==='modern-0192'&&selected.reference.contractSha256===STOCK_REFERENCE_SHA256,'public-stock-reference');stockReference=requireStockReference(selected.reference.id);need(selected.helperSha256===stockReference.configuration.helperSha256,'public-stock-reference-helper');}
  for(const key of ['nodeSha256','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256'])digest(selected[key]);
  fixedPath(selected.python);fixedPath(selected.campaignDirectory);
  const targets=Boolean(plan&&typeof plan==='object'&&Object.hasOwn(plan,'expectedReceiveAddressSha256')),requestPrimary=Boolean(plan&&typeof plan==='object'&&Object.hasOwn(plan,'includeWowPrimary'));
@@ -242,7 +280,7 @@ export function validatePublicStockInventory(selected,plan,now){
  need(!targets||disclosed,'public-stock-target-disclosure-unavailable');
  need(!requestPrimary||primary&&plan.includeWowPrimary===true,'public-stock-primary-disclosure-unavailable');
  if(targets){exact(plan.expectedReceiveAddressSha256,['LTC','WOW']);for(const coin of ['LTC','WOW'])digest(plan.expectedReceiveAddressSha256[coin]);}
- need(plan.schema===3&&plan.kind==='ordinary-stock-inventory'&&['peer-a','peer-b'].includes(plan.peer),'public-stock-inventory-plan');
+ need(plan.schema===(modern?4:3)&&plan.kind==='ordinary-stock-inventory'&&(modern?plan.peer===stockReference.peer:['peer-a','peer-b'].includes(plan.peer)),'public-stock-inventory-plan');
  need(Number.isSafeInteger(plan.engine_pid)&&plan.engine_pid>1&&plan.engine_pid<2147483648&&Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400&&plan.valid_until<=selected.notAfter,'public-stock-inventory-bounds');
  exact(plan.sources,['self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256']);
  need(plan.sources.self_sha256===selected.childSha256,'public-stock-inventory-child');
@@ -254,6 +292,8 @@ export function validatePublicStockInventory(selected,plan,now){
 export function validatePublicStockCredit(selected,plan,now){
  exact(selected,['inventory','original','creditSource','retirement','worker','support','mainAddressSha256','depositAddressSha256']);
  need(selected.original&&same(selected.original.campaign,selected.inventory.campaign)&&selected.original.stockPlanSha256===selected.inventory.stockPlanSha256,'public-stock-credit-campaign');
+ need(selected.original.schema===selected.inventory.schema&&(selected.inventory.schema!==2||same(selected.original.reference,selected.inventory.reference)),'public-stock-credit-reference');
+ if(selected.inventory.schema===2)need(['helperSha256','observerSha256','stockPlanSha256'].every(key=>selected.original[key]===selected.inventory[key]),'public-stock-credit-reference-sources');
  for(const key of ['creditSource','retirement','worker'])ref(selected[key]);
  exact(selected.support,['lifecycle','observer','cached_reader','http_reader']);for(const value of Object.values(selected.support))ref(value);
  digest(selected.mainAddressSha256);digest(selected.depositAddressSha256);
@@ -263,7 +303,7 @@ export function validatePublicStockCredit(selected,plan,now){
  for(const key of ['acceptPlan','publishReview','publishIntent','publishReceipt','acceptIntent','acceptReceipt','claim'])ref(plan.evidence[key]);
  need(Number.isSafeInteger(plan.evidence.acceptedAt)&&plan.evidence.acceptedAt>0&&plan.evidence.acceptedAt<=now,'public-stock-credit-case');
  const {candidate,evidence,...inventory}=plan;validatePublicStockInventory(selected.inventory,{...inventory,kind:'ordinary-stock-inventory'},now);
- need(plan.kind==='ordinary-stock-credit'&&plan.peer==='peer-b','public-stock-credit-plan');
+ need(plan.kind==='ordinary-stock-credit'&&plan.peer===(selected.inventory.schema===2?STOCK_REFERENCE['modern-0192'].peer:'peer-b'),'public-stock-credit-plan');
  exact(candidate,['case32','offerId28','bidId28','native','ltcAtoms','wowAtoms','maxSweepFeeAtoms']);digest(candidate.case32);
  need(ID.test(candidate.offerId28)&&/[1-9a-f]/.test(candidate.offerId28)&&ID.test(candidate.bidId28)&&/[1-9a-f]/.test(candidate.bidId28),'public-stock-credit-case');
  for(const key of ['ltcAtoms','wowAtoms'])atoms(candidate[key],true);atoms(candidate.maxSweepFeeAtoms);
@@ -289,9 +329,11 @@ export function verifyPublicStockCreditResult(message,plan,reviewDigest,selected
  need(r.chainTrust==='selected-backend-daemon'&&Number.isSafeInteger(r.confirmations)&&r.confirmations>=10&&r.principalAtoms===c.wowAtoms&&atoms(r.receivedAtoms,true)+atoms(r.feeAtoms)===atoms(c.wowAtoms,true)&&atoms(r.feeAtoms)<=atoms(c.maxSweepFeeAtoms),'public-stock-credit-result');
  return Object.freeze({...r,financialAuthority:false,nativeCausalityVerified:false,stockCustodyVerified:false,settlementVerified:false});
 }
-export function verifyPublicStockInventoryResult(value,review,digest32,relays,startedAtMs,nowMs){
- exact(value,['schema','phase','case32','reviewSha256','peer','enginePid','observedAt','summary','networks','wallets','financialAuthority','settlementConfirmation','custodyVerified',...(Object.hasOwn(review,'expectedReceiveAddressSha256')?['receiveTargets']:[]),...(Object.hasOwn(review,'includeWowPrimary')?['wowPrimary']:[])]);
- need(value.schema===1&&value.phase==='inventory'&&value.case32===digest32&&value.reviewSha256===digest32&&value.peer===review.peer&&value.enginePid===review.engine_pid&&value.financialAuthority===false&&value.settlementConfirmation==='unknown'&&value.custodyVerified===false,'public-stock-inventory-result');
+export function verifyPublicStockInventoryResult(value,review,digest32,relays,startedAtMs,nowMs,selected=null,home=null){
+ const modern=review.schema===4;
+ exact(value,['schema','phase','case32','reviewSha256','peer','enginePid','observedAt','summary','networks','wallets','financialAuthority','settlementConfirmation','custodyVerified',...(modern?['referenceObservation']:[]),...(Object.hasOwn(review,'expectedReceiveAddressSha256')?['receiveTargets']:[]),...(Object.hasOwn(review,'includeWowPrimary')?['wowPrimary']:[])]);
+ need(value.schema===(modern?2:1)&&value.phase==='inventory'&&value.case32===digest32&&value.reviewSha256===digest32&&value.peer===review.peer&&value.enginePid===review.engine_pid&&value.financialAuthority===false&&value.settlementConfirmation==='unknown'&&value.custodyVerified===false,'public-stock-inventory-result');
+ if(modern){const row=value.referenceObservation,reference=requireStockReference('modern-0192');exact(row,['schema','kind','case32','referenceId','contractSha256','stockPlanSha256','helperSha256','observerSha256','sourceCommit','version','protocol','peer','profileNode','configurationReceiptSha256','configurationState','configHashes','database','engine','supervisor','observedAt','validUntil','financialAuthority']);exact(row.profileNode,['device','inode']);exact(row.database,['version','dataVersion']);exact(row.configHashes,reference.configuration.boundFiles);for(const item of [row.engine,row.supervisor])exact(item,['pid','uid','ruid','ppid','started_seconds','started_micros','executable','executable_sha256']);need(selected?.schema===2&&typeof home==='string'&&row.observedAt===value.observedAt,'public-stock-reference-profile');const bytes=Buffer.from(publicStockCanonical(row));const controller={case:{case_id:digest32,engine_pid:review.engine_pid,valid_until:review.valid_until},referenceEvidence:{path:path.join(home,'Build','smirk-stock-reference-evidence',digest32+'.json'),sha256:hash(bytes)}};validateModernStockObservation(selected,controller,bytes,Math.floor(nowMs/1000),home,reference);}
  const uint=x=>Number.isSafeInteger(x)&&x>=0;
  need(uint(startedAtMs)&&uint(nowMs)&&nowMs>=startedAtMs&&nowMs-startedAtMs<30000&&nowMs<review.valid_until*1000
   &&uint(value.observedAt)&&value.observedAt>=Math.floor(startedAtMs/1000)&&value.observedAt<=Math.floor(nowMs/1000)&&nowMs-value.observedAt*1000<30000,'public-stock-inventory-observation-time');
@@ -330,17 +372,17 @@ export function verifyPublicStockInventoryResult(value,review,digest32,relays,st
 /** Compare public forward-follower facts with a stock maker journal and its charged budget.
  * This is a data consistency check only: its arguments do not authenticate their origin,
  * establish stock credit, release budget, or authorize another operation. */
-export function compareForwardFollowerClaim({selected,plan,controller,factsRaw,claimRaw,publishIntentRaw,publishReceiptRaw,acceptIntentRaw,acceptReceiptRaw,publishReviewDigest,acceptReviewDigest,acceptedAt,now,home,budget}){
+export function compareForwardFollowerClaim({selected,plan,controller,factsRaw,claimRaw,publishIntentRaw,publishReceiptRaw,acceptIntentRaw,acceptReceiptRaw,publishReviewDigest,acceptReviewDigest,acceptedAt,now,home,budget,referenceEvidence=null}){
  for(const raw of [factsRaw,claimRaw,publishIntentRaw,publishReceiptRaw,acceptIntentRaw,acceptReceiptRaw])need(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=65536,'public-stock-comparison-input');
  const facts=decodePublicStockJson(factsRaw),claim=decodePublicStockJson(claimRaw),publication=decodePublicStockJson(publishReceiptRaw),acceptance=decodePublicStockJson(acceptReceiptRaw);
  digest(publishReviewDigest);digest(acceptReviewDigest);
  need(Number.isSafeInteger(acceptedAt)&&Number.isSafeInteger(now)&&acceptedAt>0&&now>=acceptedAt,'public-stock-comparison-clock');
- const cell=validatePublicStockPlan(selected,plan,controller,facts,acceptedAt,home);
+ const cell=validatePublicStockPlan(selected,plan,controller,facts,acceptedAt,home,referenceEvidence);
  need(plan.controller.sha256===hash(Buffer.from(publicStockCanonical(controller)))&&plan.nativeFacts.sha256===hash(factsRaw),'public-stock-comparison-reviewed-input');
  need(cell.role==='forward-requester-follower'&&cell.operation==='accept'&&controller.case.stock_side==='Maker','public-stock-comparison-role');
  const publicationController={...controller,action:{operation:'publish'}};
  verifyPublicStockIntent(publishIntentRaw,publicationController,publishReviewDigest);verifyPublicStockIntent(acceptIntentRaw,controller,acceptReviewDigest);
- const caseHash=hash(Buffer.from(publicStockCanonical({case:controller.case,sources:controller.sources})));
+ const caseHash=hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))));
  exact(publication,['schema','case_sha256','operation','offer_id','state']);exact(acceptance,['schema','case_sha256','operation','offer_id','bid_id','state']);
  need(publication.schema===1&&publication.case_sha256===caseHash&&publication.operation==='publish'&&publication.state==='unverified_stock_acknowledgement'&&publication.offer_id===facts.offer.offerId28,'public-stock-comparison-publication');
  need(acceptance.schema===1&&acceptance.case_sha256===caseHash&&acceptance.operation==='accept'&&acceptance.state==='unverified_stock_acknowledgement'&&acceptance.offer_id===publication.offer_id&&acceptance.bid_id===facts.submittedBid.id28,'public-stock-comparison-acceptance');

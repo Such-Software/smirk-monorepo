@@ -33,7 +33,9 @@ MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.p
 MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
 OBSERVER_SHA = 'cdb1ad6e241fbeaeb42f6eb04821e9cb4c843d32d84dad31977f011e4a7061c0'
 LIFECYCLE_SHA = '04af22fc9803840711cf3703d8853f104a9de36e7a4daf9433214eabe6c9bf5a'
-PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
+MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
+LEGACY_PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
+PUBLIC_MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() not in (MAKER_SHA, PUBLIC_MAKER_SHA):
     raise SystemExit('reviewed maker support source changed')
@@ -915,8 +917,10 @@ def public_runtime_owner(owner, review, plan):
     _public_support()
     owner.check()
     case = review['case']
-    need(review['sources']['helper_sha256'] == LIFECYCLE_SHA and review['sources']['observer_sha256'] == OBSERVER_SHA, 'fixed_owned_lifecycle_required')
-    need(review['schema'] == 4 and case['engine_pid'] == owner.engine['pid'], 'ordinary_runtime_case_changed')
+    modern=review['schema']==5
+    helper_sha=m.modern_reference().reference()['configuration']['helperSha256'] if modern else LIFECYCLE_SHA
+    need(review['sources']['helper_sha256'] == helper_sha and review['sources']['observer_sha256'] == (MODERN_OBSERVER_SHA if modern else OBSERVER_SHA), 'fixed_owned_lifecycle_required')
+    need(review['schema'] in (4,5) and case['engine_pid'] == owner.engine['pid'], 'ordinary_runtime_case_changed')
     process(owner.engine); process(owner.supervisor)
     need(owner.engine['ppid'] == owner.supervisor['pid'], 'ordinary_runtime_supervision_changed')
     profile = Path(plan['directory']) / case['peer']
@@ -925,7 +929,7 @@ def public_runtime_owner(owner, review, plan):
     groups = _owned_groups(owner.supervisor['pid'])
     need(owner.engine['pid'] in groups, 'ordinary_engine_group_missing')
     result = {'schema': 1, 'kind': 'ordinary-stock-runtime-owner', 'case_id': case['case_id'],
-              'case_sha256': sha(canonical({'case': case, 'sources': review['sources']})),
+              'case_sha256': m.case_binding(review),
               'engine': copy.deepcopy(owner.engine), 'supervisor': copy.deepcopy(owner.supervisor), 'groups': groups,
               'profile_node': node(info), 'stock_plan_sha256': review['sources']['stock_plan_sha256']}
     owner.check()
@@ -936,11 +940,13 @@ def public_runtime_owner(owner, review, plan):
 # Source preparation only. A future reviewed owner must implement its exact
 # admission and call this from the genuine retained ConnectedOwner lifetime.
 STOCK_WOW_WALLET_IDENTITY_ADMISSION = None
+MODERN_STOCK_WOW_WALLET_IDENTITY_ADMISSION = None
 
 def _require_stock_wallet_identity_admission(review,plan):
-    selected=STOCK_WOW_WALLET_IDENTITY_ADMISSION
+    modern=review['schema']==5
+    selected=MODERN_STOCK_WOW_WALLET_IDENTITY_ADMISSION if modern else STOCK_WOW_WALLET_IDENTITY_ADMISSION
     if selected is None:raise Refusal('stock_wallet_identity_source_closed')
-    need(type(selected)is dict and set(selected)=={'schema','kind','stockPlanSha256','walletImageSha256','peer'} and type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='ordinary-stock-wallet-process-v1' and selected['peer']=='peer-b', 'stock_wallet_identity_selection_unknown')
+    need(type(selected)is dict and set(selected)=={'schema','kind','stockPlanSha256','walletImageSha256','peer'} and type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='ordinary-stock-wallet-process-v1' and selected['peer']==('peer-a' if modern else 'peer-b'), 'stock_wallet_identity_selection_unknown')
     for key in ('stockPlanSha256','walletImageSha256'):
         need(type(selected[key])is str and m.HEX.fullmatch(selected[key]) and selected[key]!='0'*64, 'stock_wallet_identity_selection_unknown')
     need(review['case']['peer']==selected['peer'] and review['sources']['stock_plan_sha256']==selected['stockPlanSha256'] and plan['executables']['wow_wallet_rpc']['sha256']==selected['walletImageSha256'], 'stock_wallet_identity_selection_changed')
@@ -997,14 +1003,17 @@ def public_unsigned_inputs(refs, current, home):
     need(isinstance(refs, list) and 1 <= len(refs) <= 8, 'bounded_unsigned_cases_required')
     result = []
     for ref in refs:
-        m.exact(ref, ('controller', 'envelope', 'journal_node', 'files'))
+        m.exact(ref, ('controller', 'envelope', 'journal_node', 'files') + (('reference_observation',) if current['schema']==5 else ()))
         for key in ('controller', 'envelope'): reference(ref[key])
         validate_node(ref['journal_node']); m.exact(ref['files'], PUBLIC_JOURNAL_FILES + (('publish.custody.json',) if 'publish.custody.json' in ref['files'] else ()))
         original_raw = referenced(ref['controller']); original = m.decode(original_raw)
-        need(canonical(original) == original_raw and original.get('schema') == 4, 'canonical_original_public_case_required')
+        need(canonical(original) == original_raw and original.get('schema') == current['schema'] and original['schema'] in (4,5), 'canonical_original_public_case_required')
         case = original['case']
-        m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
-        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] == PUBLIC_MAKER_SHA, 'only_unaccepted_publication_reconciles')
+        if original['schema']==5:
+            reference(ref['reference_observation'])
+            need(ref['reference_observation']==original['referenceEvidence'], 'unsigned_original_observation_changed')
+        m.validate_public_case(original, 'Maker', home=home, retained=True) if original['schema']==5 else m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
+        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,) if original['schema']==5 else (PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
         need(case['case_id'] != current['case']['case_id'], 'distinct_successor_case_required')
         need(all(case[key] == current['case'][key] for key in ('peer', 'ltc_address_sha256', 'wow_address_sha256')), 'retained_wallet_identity_changed')
         need(all(original['sources'][key] == current['sources'][key] for key in ('observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256')), 'retained_runtime_sources_changed')
@@ -1021,7 +1030,7 @@ def public_unsigned_inputs(refs, current, home):
             raw = referenced({'path': str(journal / name), 'sha256': ref['files'][name]})
             records[name] = m.decode(raw)
             need(canonical(records[name]) == raw, 'noncanonical_retained_public_record')
-        binding = {'schema': 1, 'case_sha256': sha(canonical({'case': case, 'sources': original['sources']}))}
+        binding = {'schema': 1, 'case_sha256': m.case_binding(original)}
         need(records['binding.json'] == binding, 'unsigned_case_binding_changed')
         intent, receipt = records['publish.intent.json'], records['publish.receipt.json']
         m.exact(intent, ('schema', 'case_sha256', 'operation', 'path', 'body', 'body_sha256', 'review_sha256', 'state'))
@@ -1063,7 +1072,7 @@ def public_unsigned_database(profile, retained, current, owner, current_bid=None
     try:
         connection.execute('PRAGMA query_only=ON'); connection.set_progress_handler(lambda: int(time.monotonic() > end), 1000); connection.execute('BEGIN')
         versions = connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
-        need(len(versions) == 2 and dict(versions) == {'db_version': 40, 'db_data_version': 10}, 'pinned_database_versions_required')
+        need(len(versions) == 2 and dict(versions) == ({'db_version':42,'db_data_version':11} if current['schema']==5 else {'db_version':40,'db_data_version':10}), 'pinned_database_versions_required')
         for table in ('actions', 'transactions', 'prefunded_transactions', 'wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
             need(connection.execute('SELECT COUNT(*) FROM ' + table).fetchone()[0] == 0, 'unresolved_stock_funding_or_action_history')
         offer_ids = {bytes.fromhex(row['offer_id']) for row in retained}
@@ -1083,8 +1092,10 @@ def public_unsigned_database(profile, retained, current, owner, current_bid=None
             created = m.integer(item['created_at'], 1, case['valid_until'] - 1); expiry = m.integer(item['expire_at'], created + 600, 2**53 - 1)
             need(expiry == created + row['ttl'] and now > expiry + 600, 'retained_offer_not_expired')
             need(owner.engine['started_seconds'] > expiry + 600 and owner.supervisor['started_seconds'] > expiry + 600, 'successor_started_before_old_offer_expired')
-            expected = (source_id,target_id,int(case[source+'_atoms']),int(case[target+'_atoms']),int(case[source+'_atoms']),row['ttl'],2,case['lock_secs'],5,case['local_messaging_address'],case['peer_messaging_address'],created,expiry,1,int(reverse),0,'nostr',0,0)
+            expected = (source_id,target_id,int(case[source+'_atoms']),int(case[target+'_atoms']),int(case[source+'_atoms']),row['ttl'],2,case['lock_secs'],5,case['local_messaging_address'],m.offer_destination(case),created,expiry,1,int(reverse),0,'nostr',0,0)
             need(found[0] == expected, 'retained_offer_terms_changed')
+            if current['schema']==5:
+                need(connection.execute('SELECT protocol_version FROM offers WHERE offer_id=?',(bytes.fromhex(row['offer_id']),)).fetchall()==[(8,)], 'modern_retained_offer_protocol_changed')
             seq=((case['lock_secs']+511)//512)|(1<<22)
             rates=connection.execute('SELECT a_fee_rate,b_fee_rate,lock_time_1,lock_time_2 FROM xmr_offers WHERE offer_id=?',(bytes.fromhex(row['offer_id']),)).fetchall()
             need(rates == [(int(case[source+'_fee_rate']),int(case[target+'_fee_rate']),seq,seq)], 'retained_offer_chain_fees_changed')

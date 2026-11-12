@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
+import {spawnSync} from 'node:child_process';
 import {ORDINARY_CURRENT_SESSION_PROFILE} from './ordinary-current-session-profile.mjs';
 import {projectReversePolicies,projectReverseRuntime,allowedReverseRequest,admitReverse,ownerFailureCauses,ownerStorageCauses,ownerFollowerNativeCauses,boundedReverseFailure,publicDiscoveryRecipient,assertColdReversePrepared} from './basicswap-native-reverse-wallet.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript'),root=new URL('../../../',import.meta.url);
@@ -78,4 +79,18 @@ test('cold recovery binds its own V5 identity and preserves the separate reserva
  assert.doesNotThrow(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before}));
  for(const changed of [{operation32:leader.operation32},{locatorId:'other'},{preparedDigest32:'other'},{checkpointDigest32:'other'},{fundingReady:true}])assert.throws(()=>assertColdReversePrepared({...cold,...changed},leader,prepared,before,{...before}));
  assert.throws(()=>assertColdReversePrepared(cold,leader,prepared,before,{...before,ltcEnvelopeDigest32:'other'}));
+});
+
+test('each owning CI cohort loads the reverse relocation owner across the scoped TypeScript import',async()=>{
+ const script=`import './packages/e2e/scripts/basicswap-native-reverse-wallet.mjs';import {createRequire} from 'node:module';import {pathToFileURL} from 'node:url';const parent=pathToFileURL(process.cwd()+'/packages/e2e/scripts/basicswap-native-reverse-wallet.mjs').href;const {tsImport}=createRequire(parent)('tsx/esm/api');await tsImport(pathToFileURL(process.cwd()+'/packages/extension/native-swap-product-plugin.ts').href,parent);const transport=await import('./packages/e2e/scripts/ordinary-forward-artifact-transport.mjs');if(typeof transport.verifyRunnerQualificationRelocation!=='function')throw Error('relocation owner unavailable');`;
+ const workflow=require('js-yaml').load(await read('.gitea/workflows/ci.yml'));
+ const target='packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs';
+ const cohorts=Object.values(workflow.jobs).flatMap(job=>job.steps??[]).flatMap(step=>typeof step.run==='string'?step.run.split('\n'):[]).map(line=>line.trim().split(/\s+/)).filter(args=>args.includes(target));
+ assert.ok(cohorts.length>0,'Reverse fixture has no owning CI cohort');
+ for(const command of cohorts){
+  assert.equal(command[0],'node');const firstTest=command.findIndex(arg=>arg.endsWith('.test.mjs'));assert.ok(firstTest>0);
+  const flags=command.slice(1,firstTest).filter(arg=>arg!=='--test');
+  const result=spawnSync(process.execPath,[...flags,'--input-type=module','-e',script],{cwd:root,env:{...process.env,NODE_OPTIONS:''},encoding:'utf8',timeout:15000});
+  assert.equal(result.status,0,result.stderr||'Owning CI invocation could not load its reverse fixture');
+ }
 });

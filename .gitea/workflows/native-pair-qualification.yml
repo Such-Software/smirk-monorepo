@@ -1,0 +1,146 @@
+name: Native pair qualification
+
+# Public producer evidence only. This job does not seal, sign or admit a release.
+on:
+  push:
+    branches: [fix/sealed-release-wallet-20261111]
+    paths:
+      - .gitea/workflows/native-pair-qualification.yml
+      - packages/extension/scripts/build-native-swap-product.ts
+      - packages/extension/native-swap-product-plugin.ts
+      - packages/extension/src/popup/native-swap-product-policy.ts
+      - scripts/basicswap-funded-leader-wasm.mjs
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PAIR_ROOT: ${{ runner.temp }}/native-pair-${{ github.run_id }}
+      CARGO_HOME: ${{ runner.temp }}/native-pair-${{ github.run_id }}/cargo
+      RUSTUP_HOME: ${{ runner.temp }}/native-pair-${{ github.run_id }}/rustup
+      EXPECTED_SHA: ${{ github.sha }}
+      RUN_ID: ${{ github.run_id }}
+      EVENT_NAME: ${{ github.event_name }}
+      REPOSITORY: ${{ github.repository }}
+      REF: ${{ github.ref }}
+      EVENT_SHA: ${{ github.sha }}
+    steps:
+      - name: Admit exact qualification request
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_NAME" == push && "$REPOSITORY" == such-gitea/smirk-monorepo ]] || { echo 'Qualification requires the canonical repository push.' >&2; exit 1; }
+          [[ "$REF" == refs/heads/fix/sealed-release-wallet-20261111 ]] || { echo 'Qualification requires the exact reviewed topic.' >&2; exit 1; }
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EVENT_SHA" == "$EXPECTED_SHA" ]] || { echo 'Qualification requires the exact full event commit.' >&2; exit 1; }
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Qualification requires a numeric run identity.' >&2; exit 1; }
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check source identity
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA" || { echo 'Qualification checkout commit differs.' >&2; exit 1; }
+          state="$(git status --porcelain --untracked-files=all)" || { echo 'Qualification checkout status read failed.' >&2; exit 1; }
+          test -z "$state" || { echo 'Qualification checkout is not clean.' >&2; exit 1; }
+      - name: Own temporary build directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$PAIR_ROOT"
+          trap 'rm -rf -- "$PAIR_ROOT"' ERR
+          echo 'PAIR_ROOT_OWNED=1' >> "$GITHUB_ENV"
+          trap - ERR
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked JavaScript dependencies
+        run: npm ci
+      - name: Install pinned public WASM build tools
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get update
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y clang-19=1:19.1.7-3+b1 llvm-19=1:19.1.7-3+b1
+          '
+      - name: Install isolated rustup
+        run: bash scripts/ci/install-rustup-job-scoped.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+          targets: wasm32-unknown-unknown
+      - name: Build the qualified pair
+        env:
+          CC_wasm32_unknown_unknown: /usr/bin/clang-19
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(dpkg-query -W -f='${Version}' clang-19)" = '1:19.1.7-3+b1' || { echo 'Qualification clang package differs.' >&2; exit 1; }
+          test "$(dpkg-query -W -f='${Version}' llvm-19)" = '1:19.1.7-3+b1' || { echo 'Qualification LLVM package differs.' >&2; exit 1; }
+          export AR_wasm32_unknown_unknown=/usr/bin/llvm-ar-19
+          WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
+          cargo install -f wasm-bindgen-cli --version "$WB_VERSION"
+          cargo fetch --locked
+          export CARGO_TARGET_DIR="$PAIR_ROOT/target"
+          mkdir -m 700 "$CARGO_TARGET_DIR"
+          export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$GITHUB_WORKSPACE=/smirk" "--remap-path-prefix=$CARGO_HOME=/cargo" "--remap-path-prefix=$RUSTUP_HOME=/rustup")"
+          cargo build --locked --release -p swap-core --no-default-features \
+            --features browser-owned-leader-recovery --target wasm32-unknown-unknown
+          wasm-bindgen --target web --out-dir "$PAIR_ROOT/prior" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/swap_core.wasm"
+          unset CARGO_ENCODED_RUSTFLAGS
+          node --import tsx packages/extension/scripts/build-native-swap-product.ts \
+            --profile reverse-settlement --out "$PAIR_ROOT/result" \
+            --cargo "$(command -v cargo)" --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --target-dir "$CARGO_TARGET_DIR" --prior-product "$PAIR_ROOT/prior/swap_core_bg.wasm"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA" || { echo 'Qualification checkout commit differs.' >&2; exit 1; }
+          state="$(git status --porcelain --untracked-files=all)" || { echo 'Qualification checkout status read failed.' >&2; exit 1; }
+          test -z "$state" || { echo 'Qualification checkout is not clean.' >&2; exit 1; }
+      - name: Upload public qualification evidence
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: smirk-native-pair-qualification-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/admission.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/admission.sha256
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/source-before.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/source-after.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/build-qualification.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/export-closure.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/product/
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/fixture/
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/wallet/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload public producer failure evidence
+        if: failure()
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: smirk-native-pair-failure-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/*.log
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/admission.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/admission.sha256
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/source-before.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/source-after.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/build-qualification.json
+            ${{ runner.temp }}/native-pair-${{ github.run_id }}/result/export-closure.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Retire temporary build directory
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${PAIR_ROOT_OWNED:-}" == 1 ]]; then
+            case "$PAIR_ROOT" in "$RUNNER_TEMP"/native-pair-[0-9]*) rm -rf -- "$PAIR_ROOT" ;; *) echo 'Qualification cleanup path differs.' >&2; exit 1 ;; esac
+          fi

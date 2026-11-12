@@ -24,7 +24,7 @@ import sys
 import time
 import base64
 
-MAKER_SHA = '1e4d3a133421ed110377804dfeb7a8816d7e7dfdfb271055c9e26252c6b6735d'
+MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
 # This is committed public source, not an operator-supplied executable.
 _source = MAKER_PATH.read_bytes()
@@ -36,6 +36,8 @@ sys.dont_write_bytecode = True
 exec(compile(_source, str(MAKER_PATH), 'exec'), m.__dict__)
 Refusal, need, sha, canonical = m.Refusal, m.need, m.sha, m.canonical
 read_bytes, exact, integer, absolute, decode = m.read_bytes, m.exact, m.integer, m.absolute, m.decode
+MODERN_MESSAGING_ADMISSION = None
+MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
 LIMIT = 65536
 PUBKEY = re.compile(r'0[23][0-9a-f]{64}\Z')
 
@@ -48,7 +50,8 @@ def directory_for(review, home=None):
 def validate(review, now=None):
     now = int(time.time()) if now is None else now
     exact(review, ('schema', 'sources', 'setup', 'action'))
-    need(type(review['schema']) is int and review['schema'] == 1, 'unsupported_messaging_review_schema')
+    modern=review.get('schema')==2
+    need(type(review['schema']) is int and review['schema'] in (1,2), 'unsupported_messaging_review_schema')
     sources, setup = review['sources'], review['setup']
     exact(sources, ('self_sha256', 'observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256'))
     for name in ('self_sha256', 'observer_sha256', 'helper_sha256', 'stock_plan_sha256'):
@@ -58,18 +61,24 @@ def validate(review, now=None):
     exact(setup, ('setup_id', 'review_id', 'source_commit', 'peer', 'engine_pid', 'valid_until', 'expected_network_address', 'ltc_address_sha256', 'wow_address_sha256'))
     for name in ('setup_id', 'review_id', 'ltc_address_sha256', 'wow_address_sha256'):
         need(isinstance(setup[name], str) and m.HEX.fullmatch(setup[name]), 'setup_public_digest_required')
-    need(setup['source_commit'] == m.PIN and setup['peer'] in ('peer-a', 'peer-b'), 'pinned_dedicated_peer_required')
+    row=m.modern_reference().reference() if modern else {'sourceCommit':m.PIN}
+    need(setup['source_commit'] == row['sourceCommit'] and (setup['peer']==row['peer'] if modern else setup['peer'] in ('peer-a','peer-b')), 'pinned_dedicated_peer_required')
     integer(setup['engine_pid'], 2, (1 << 31) - 1)
     integer(setup['valid_until'], now + 1, now + 86400)
     address(setup['expected_network_address'])
+    if modern:need(setup['expected_network_address']==m.modern_reference().discovery_address(), 'modern_discovery_context_required')
     action = review['action']
-    need(isinstance(action, dict) and action.get('operation') in ('new', 'add-peer'), 'named_messaging_operation_required')
-    exact(action, ('operation',) if action['operation'] == 'new' else ('operation', 'own_receipt_sha256', 'peer_receipt_sha256', 'peer_address', 'peer_pubkey'))
-    if action['operation'] == 'add-peer':
+    need(isinstance(action, dict) and action.get('operation') in (('new','add-peer','add-native-peer') if modern else ('new','add-peer')), 'named_messaging_operation_required')
+    exact(action, ('operation',) if action['operation']=='new' else ('operation','own_receipt_sha256','peer_receipt_sha256','peer_address','peer_pubkey') + (('native_facts_path','max_ltc_balance_atoms','max_wow_balance_atoms') if action['operation']=='add-native-peer' else ()))
+    if action['operation'] in ('add-peer','add-native-peer'):
         for name in ('own_receipt_sha256', 'peer_receipt_sha256'):
             need(isinstance(action[name], str) and m.HEX.fullmatch(action[name]), 'retained_identity_receipt_digest_required')
         address(action['peer_address'])
         need(isinstance(action['peer_pubkey'], str) and PUBKEY.fullmatch(action['peer_pubkey']), 'peer_public_key_shape_invalid')
+        if action['operation']=='add-native-peer':
+            absolute(action['native_facts_path'])
+            for coin in ('ltc','wow'):m.amount(action['max_'+coin+'_balance_atoms'])
+            need(action['peer_address']==m.modern_reference().smsg_address(action['peer_pubkey']), 'native_public_sender_address_mismatch')
     return review
 
 
@@ -148,7 +157,7 @@ class MessagingJournal(m.Journal):
 
 
 def allowed(method, path):
-    return (method == 'GET' and path in ('/json', '/json/updatestatus', '/json/networks', '/json/wallets/LTC', '/json/wallets/WOW', '/json/smsgaddresses')) or (method == 'POST' and path in ('/json/smsgaddresses/new', '/json/smsgaddresses/add'))
+    return (method=='GET' and re.fullmatch(r'/json/offers/[0-9a-f]{56}\?with_extra_info=true',path) is not None) or (method == 'GET' and path in ('/json', '/json/updatestatus', '/json/networks', '/json/wallets/LTC', '/json/wallets/WOW', '/json/smsgaddresses')) or (method == 'POST' and path in ('/json/smsgaddresses/new', '/json/smsgaddresses/add'))
 
 
 def exchange(owner, authorization, deadline, method, path, body=None):
@@ -156,7 +165,7 @@ def exchange(owner, authorization, deadline, method, path, body=None):
     if method == 'POST':
         exact(body, ('addressnote',) if path.endswith('/new') else ('addressnote', 'addresspubkey'))
         prefix = 'recv' if path.endswith('/new') else 'peer'
-        need(isinstance(body['addressnote'], str) and re.fullmatch('smirk-' + prefix + r'-[0-9a-f]{64}-peer-[ab]', body['addressnote']), 'fixed_messaging_note_required')
+        need(isinstance(body['addressnote'], str) and re.fullmatch('smirk-' + prefix + r'-[0-9a-f]{64}-(peer-[ab]|native)', body['addressnote']), 'fixed_messaging_note_required')
         if path.endswith('/add'):
             need(isinstance(body['addresspubkey'], str) and PUBKEY.fullmatch(body['addresspubkey']), 'fixed_peer_public_key_required')
     deadline.check()
@@ -225,12 +234,43 @@ def public_identity(receipt, expected_peer, stock_plan_sha256):
     return receipt
 
 
+def native_identity(review):
+    """Exact reviewed existing ordinary Session maker facts, not a caller key."""
+    action=review['action'];raw=read_bytes(Path(action['native_facts_path']),private=True)
+    need(sha(raw)==action['peer_receipt_sha256'], 'native_public_case_receipt_changed')
+    facts=decode(raw)
+    need(canonical(facts)==raw, 'canonical_native_public_case_required')
+    exact(facts,('schema','kind','role','direction','offer','phase','submittedBid','acceptedBid','economicAmounts','walletFingerprint','backendIdentity32','relayUrls','source','clientSourceCommit40','financialAuthority','stockReceiptVerified'))
+    need(type(facts['schema'])is int and facts['schema']==1 and facts['kind']=='native-ordinary-stock-case'
+         and facts['role'] in ('forward-maker-leader','reverse-maker-follower') and facts['financialAuthority'] is False
+         and facts['stockReceiptVerified'] is False and facts['submittedBid'] is None and facts['acceptedBid'] is None,
+         'original_native_maker_public_case_required')
+    reverse=facts['role']=='reverse-maker-follower'
+    need(facts['direction']==('WowForLtc' if reverse else 'LtcForWow'), 'native_maker_direction_mismatch')
+    offer=facts['offer'];exact(offer,('schema','kind','digest32','eventId32','offerId28','sender33','route32','validUntil','proposal'))
+    need(type(offer['schema'])is int and offer['schema']==1 and offer['kind']=='offer' and offer['sender33']==action['peer_pubkey'], 'native_maker_sender_mismatch')
+    for key in ('digest32','eventId32','route32'):
+        need(type(offer[key])is str and m.HEX.fullmatch(offer[key]) and offer[key]!='0'*64, 'native_maker_offer_digest_required')
+    need(type(offer['offerId28'])is str and m.ID.fullmatch(offer['offerId28']) and offer['offerId28']!='0'*56, 'native_maker_offer_identity_required')
+    need(type(offer['validUntil'])is str and re.fullmatch('[1-9][0-9]{0,15}',offer['validUntil']) and int(offer['validUntil'])>=review['setup']['valid_until'], 'native_maker_offer_expiry_changed')
+    proposal=offer['proposal'];need(type(proposal)is dict and proposal.get('protocol_version')=='8' and proposal.get('coin_from')==('9' if reverse else '3') and proposal.get('coin_to')==('3' if reverse else '9') and proposal.get('message_nets')=='nostr', 'native_maker_offer_protocol_changed')
+    return {'address':action['peer_address'],'pubkey':offer['sender33'],'facts':facts}
+
+
 def identity_receipts(review, home=None):
     action, setup = review['action'], review['setup']
     own_path = directory_for(review, home) / 'new.receipt.json'
     other_peer = 'peer-b' if setup['peer'] == 'peer-a' else 'peer-a'
     other = {'sources': review['sources'], 'setup': {**setup, 'peer': other_peer}}
     peer_path = directory_for(other, home) / 'new.receipt.json'
+    if action['operation']=='add-native-peer':
+        raw=read_bytes(own_path,private=True)
+        need(sha(raw)==action['own_receipt_sha256'], 'retained_identity_receipt_changed')
+        own=public_identity(decode(raw),setup['peer'],review['sources']['stock_plan_sha256'])
+        need(own['case_sha256']==stable_binding(review)['case_sha256'] and own['setup_id']==setup['setup_id'], 'own_identity_setup_binding_mismatch')
+        peer=native_identity(review)
+        need(peer['address']!=own['address'] and peer['pubkey']!=own['pubkey'], 'exact_distinct_peer_identity_required')
+        return own,peer
     identities = []
     for path, digest, peer in ((own_path, action['own_receipt_sha256'], setup['peer']), (peer_path, action['peer_receipt_sha256'], other_peer)):
         raw = read_bytes(path, private=True)
@@ -254,12 +294,13 @@ def import_inventory(rows, setup, own, peer=None, note=None):
 
 def check_readiness(review, request, project_networks, relays, identities=None):
     setup = review['setup']
+    native=review['schema']==2 and review['action']['operation']=='add-native-peer'
     summary = request('GET', '/json')
     need(isinstance(summary, dict) and summary.get('network') == 'mainnet', 'stock_network_unknown')
     for name in ('num_swapping', 'num_network_offers', 'num_sent_offers', 'num_sent_active_offers', 'num_recv_bids', 'num_sent_bids', 'num_sent_active_bids', 'num_recv_active_bids', 'num_available_bids', 'num_watched_outputs'):
-        need(type(summary.get(name)) is int and summary[name] == 0, 'funded_or_previous_swap_work_present')
+        need(type(summary.get(name)) is int and summary[name] == (1 if native and name=='num_network_offers' else 0), 'funded_or_previous_swap_work_present')
     version = request('GET', '/json/updatestatus')
-    need(isinstance(version, dict) and version.get('current_version') == '0.19.0', 'pinned_stock_version_required')
+    need(isinstance(version, dict) and version.get('current_version') == ('0.19.2' if review['schema']==2 else '0.19.0'), 'pinned_stock_version_required')
     networks = request('GET', '/json/networks')
     projected = project_networks(networks, relays)
     need(projected['enabled'] and projected['active'] and not projected['key_pending_restart'] and not projected['restart_required'] and projected['relays_receiving'] > 0 and all(r['connected'] and r['receiving'] for r in projected['relays']), 'isolated_nostr_readiness_unknown')
@@ -269,11 +310,28 @@ def check_readiness(review, request, project_networks, relays, identities=None):
         need(isinstance(raw, dict) and raw.get('expected_seed') is True and raw.get('locked') is False and isinstance(raw.get('deposit_address'), str), 'owned_unlocked_wallet_unknown')
         need(sha(raw['deposit_address'].encode()) == setup[coin.lower() + '_address_sha256'], 'owned_wallet_address_changed')
         blocks = integer(raw.get('blocks'), 1, (1 << 63) - 1)
-        need(m.atoms(raw.get('balance'), places) == 0 and m.atoms(raw.get('unconfirmed'), places) == 0, 'messaging_setup_requires_zero_wallets')
+        balance=m.atoms(raw.get('balance'),places);unconfirmed=m.atoms(raw.get('unconfirmed'),places)
+        if native:
+            need(0<=balance and 0<=unconfirmed and balance+unconfirmed<=m.amount(review['action']['max_'+coin.lower()+'_balance_atoms']), 'native_import_wallet_balance_exceeds_review')
+        else:need(balance==0 and unconfirmed==0, 'messaging_setup_requires_zero_wallets')
         if coin == 'LTC':
             need(raw.get('connection_type') == 'electrum', 'reviewed_ltc_electrum_connection_required')
         else:
             need(integer(raw.get('wallet_blocks'), 1, (1 << 63) - 1) >= blocks, 'wow_wallet_sync_unknown')
+    if native:
+        facts=native_identity(review)['facts'];offer=facts['offer'];terms=offer['proposal'];reverse=facts['direction']=='WowForLtc'
+        rows=request('GET','/json/offers/'+offer['offerId28']+'?with_extra_info=true')
+        need(type(rows)is list and len(rows)==1 and type(rows[0])is dict, 'selected_native_offer_inventory_required')
+        row=rows[0]
+        need(row.get('offer_id')==offer['offerId28'] and row.get('addr_from')==review['action']['peer_address']
+             and row.get('addr_to')==m.modern_reference().discovery_address() and row.get('message_nets')=='nostr'
+             and m.flag(row.get('is_public')) and not m.flag(row.get('is_own_offer')) and not m.flag(row.get('is_expired')) and not m.flag(row.get('is_revoked'))
+             and row.get('swap_type')==5 and row.get('coin_from')==('Wownero' if reverse else 'Litecoin') and row.get('coin_to')==('Litecoin' if reverse else 'Wownero'), 'selected_native_offer_identity_changed')
+        for key,places in (('amount_from',11 if reverse else 8),('amount_to',8 if reverse else 11),('min_bid_amount',11 if reverse else 8)):
+            need(m.atoms(row.get(key),places)==m.amount(terms[key]), 'selected_native_offer_terms_changed')
+        sequence=((m.amount(terms['lock_value'])+511)//512)|(1<<22)
+        need(row.get('lock_time_1')==row.get('lock_time_2')==sequence and row.get('feerate_from')==m.amount(terms['fee_from']) and row.get('feerate_to')==m.amount(terms['fee_to'])
+             and row.get('expire_at')==int(offer['validUntil']) and row.get('created_at')==int(offer['validUntil'])-m.amount(terms['time_valid']), 'selected_native_offer_terms_changed')
     rows = request('GET', '/json/smsgaddresses')
     if identities is None:
         baseline(rows, setup)
@@ -301,7 +359,7 @@ def add_peer(review, review_sha256, journal, request, deadline, identities):
     own, peer = identities
     need(not journal.exists('peer.intent.json'), 'peer_import_never_replayed')
     import_inventory(request('GET', '/json/smsgaddresses'), review['setup'], own)
-    other = 'peer-b' if review['setup']['peer'] == 'peer-a' else 'peer-a'
+    other = 'native' if review['action']['operation']=='add-native-peer' else ('peer-b' if review['setup']['peer']=='peer-a' else 'peer-a')
     note = 'smirk-peer-' + review['setup']['setup_id'] + '-' + other
     body = {'addressnote': note, 'addresspubkey': peer['pubkey']}
     deadline.check()
@@ -317,13 +375,34 @@ def add_peer(review, review_sha256, journal, request, deadline, identities):
 
 def runtime(review, journal=None, identities=None):
     sources, setup = review['sources'], review['setup']
+    modern=review['schema']==2
+    if modern:
+        selected=MODERN_MESSAGING_ADMISSION
+        need(type(selected)is dict, 'modern_messaging_source_closed')
+        exact(selected,('schema','kind','stockPlanSha256','peer','operations','nativeSource','clientSourceCommit40','maxBalances'))
+        need(type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='modern-stock-messaging-v1'
+             and selected['stockPlanSha256']==sources['stock_plan_sha256'] and selected['peer']==setup['peer']=='peer-a'
+             and selected['operations']==['new','add-native-peer'] and review['action']['operation'] in selected['operations'], 'modern_messaging_selection_changed')
+        exact(selected['maxBalances'],('LTC','WOW'))
+        for asset,cap in (('LTC',10000000),('WOW',100000000000000)):
+            need(0<m.amount(selected['maxBalances'][asset])<=cap, 'modern_messaging_campaign_cap')
+        exact(selected['nativeSource'],('nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'))
+        need(all(type(v)is str and m.HEX.fullmatch(v) and v!='0'*64 for v in selected['nativeSource'].values())
+             and type(selected['clientSourceCommit40'])is str and re.fullmatch('[0-9a-f]{40}',selected['clientSourceCommit40']), 'modern_messaging_native_source_required')
+        if review['action']['operation']=='add-native-peer':
+            facts=native_identity(review)['facts']
+            need(facts['source']==selected['nativeSource'] and facts['clientSourceCommit40']==selected['clientSourceCommit40'], 'modern_messaging_native_source_changed')
+            for asset in ('LTC','WOW'):
+                need(m.amount(review['action']['max_'+asset.lower()+'_balance_atoms'])<=m.amount(selected['maxBalances'][asset]), 'modern_messaging_campaign_cap')
     helper = m.load_module('reviewed_stock_lifecycle', sources['helper_path'])
     observer = m.load_module('reviewed_stock_public_observer', sources['observer_path'])
     check_sources(review)
     m.REVIEWED_REFUSAL_TYPES = (helper.Refusal, observer.Refusal)
-    need(observer.HELPER_SHA == sources['helper_sha256'] and observer.PLAN_SHA == sources['stock_plan_sha256'], 'observer_dependency_binding_mismatch')
+    need(observer.HELPER_SHA == sources['helper_sha256'] and (modern or observer.PLAN_SHA == sources['stock_plan_sha256']), 'observer_dependency_binding_mismatch')
     plan = decode(read_bytes(Path(sources['stock_plan_path']), private=True))
     helper.check(plan)
+    if modern:
+        need(sources['helper_sha256']==m.modern_reference().reference()['configuration']['helperSha256'] and sources['observer_sha256']==MODERN_OBSERVER_SHA, 'modern_messaging_runtime_source_changed')
     owner = observer.ConnectedOwner(helper, plan, setup['peer'], setup['engine_pid'])
     profile = Path(plan['directory']) / setup['peer']
     deadline = m.Deadline(setup['valid_until'])
@@ -355,6 +434,15 @@ def runtime(review, journal=None, identities=None):
             need(intent['path'] == path and intent['body'] == body and intent['body_sha256'] == sha(canonical(body)), 'messaging_intent_request_mismatch')
             state['post_used'] = True  # A connect/response failure never grants a retry.
         return exchange(owner, authorization, deadline, method, path, body)
+    if modern:
+        actual={'schema':5,'sources':sources,'case':{'case_id':setup['setup_id'],'source_commit':setup['source_commit'],'protocol':8,'peer':setup['peer'],'engine_pid':setup['engine_pid'],'valid_until':setup['valid_until']}}
+        original_request=request
+        def recheck():
+            return m.modern_reference().actual_projection(actual,owner,helper,plan,original_request)
+        recheck()
+        def request(method,path,body=None):
+            if method!='GET':recheck()
+            return original_request(method,path,body)
     return owner, deadline, state, request, lambda: check_readiness(review, request, observer.project_networks, plan['relays'], identities)
 
 
@@ -377,14 +465,14 @@ def run(argv=None):
         if review['action']['operation'] == 'new':
             need(not os.path.lexists(directory_for(review)), 'messaging_setup_already_attempted_requires_reconciliation')
     check_sources(review)
-    if review['action']['operation'] == 'add-peer':
+    if review['action']['operation'] in ('add-peer','add-native-peer'):
         identity_receipts(review)  # Public receipts only, including default check.
     if not args.execute:
         return {'ok': True, 'phase': 'public_check_only', 'review_sha256': sha(raw), 'private_auth_read': False, 'http_requested': False, 'durable_state_changed': False, 'funding_authority': False}
     journal = None
     try:
         identities = None
-        if review['action']['operation'] == 'add-peer':
+        if review['action']['operation'] in ('add-peer','add-native-peer'):
             identities = identity_receipts(review)
             journal = MessagingJournal(review)
         _, deadline, state, request, ready = runtime(review, journal, identities)

@@ -10,6 +10,13 @@ do not establish readiness.
 
 ## Target and reference
 
+The current interoperability target is BasicSwap v0.19.2 at
+`d9313b20fc131251b50a4cf1cbcabeefbb006656`, adaptor protocol 8. The v0.19.0
+and protocol 7 material below documents the earlier qualification and retained
+historical cases. Those records keep their original reference and do not authorize
+a new protocol 8 stock operation. A modern stock operation requires its own
+reviewed source, configuration, database and runtime evidence.
+
 v0.3.2 requires native Rust/WASM settlement in both the desktop application and
 the browser extension. The local BasicSwap engine is an interoperability and
 qualification harness, not a substitute release implementation.
@@ -21,7 +28,7 @@ settlement with it. Use ordinary Litecoin SegWit outputs and current Wownero con
 No Wownero `unlock_time`, FCMP++, Grin NRD, sidechain or new consensus predicate is
 required by this target. This does not establish a direct WOW/Grin or WOW/XMR protocol.
 
-Pin BasicSwap v0.19.0 source `277b46b0278f1cc76199f7e847988647a1b36e38`. Its
+The original target pinned BasicSwap v0.19.0 source `277b46b0278f1cc76199f7e847988647a1b36e38`. Its
 [ordinary](https://github.com/basicswap/basicswap/blob/277b46b0278f1cc76199f7e847988647a1b36e38/doc/protocols/adaptor_sig.md)
 and
 [reversed](https://github.com/basicswap/basicswap/blob/277b46b0278f1cc76199f7e847988647a1b36e38/doc/protocols/adaptor_sig_reversed.md)

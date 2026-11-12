@@ -1,4 +1,6 @@
 import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
+// Load the fixed relocation owner before tsImport creates its scoped loader.
+import './ordinary-forward-artifact-transport.mjs';
 /** Two genuine reverse product owners and a cold V5 read, on disposable loopback profiles. */
 import assert from 'node:assert/strict';
 import { WOW_INSTALL_POLICY_SOURCE, projectSyntheticWowProducer } from './synthetic-wow-installation.mjs';

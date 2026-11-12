@@ -31,3 +31,14 @@ export function selectControlledBrowserFundingPolicy(policySha256:string):Readon
 export function currentControlledBrowserFundingSelection():Readonly<ControlledBrowserFundingSelection>{
  if(claimed)return validated(claimed);if(controlledBrowserFundingSelection)return validated(controlledBrowserFundingSelection);throw Error('controlled_browser_funding_source_closed');
 }
+
+/** Separate, exact-policy approval for the controlled WOW ledger producer. */
+export const controlledBrowserFundingWowLedgerSelection: Readonly<{policySha256:string;activationEvidenceSha256:string}> | null = null;
+export function controlledBrowserFundingWowLedgerSelected(policySha256:string):boolean {
+ const selected=controlledBrowserFundingWowLedgerSelection;
+ if(selected===null)return false;
+ if(!Object.isFrozen(selected)||Object.keys(selected).sort().join('|')!=='activationEvidenceSha256|policySha256'
+  ||![selected.policySha256,selected.activationEvidenceSha256].every(value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value)&&/[1-9a-f]/.test(value)))
+  throw Error('controlled_browser_funding_wow_ledger_selection_invalid');
+ return selected.policySha256===policySha256;
+}
