@@ -10,8 +10,9 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
   const [snapshot,setSnapshot]=useState<{wallet:UnlockedWallet;rows:readonly WowRecoveryRow[]}|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(false);
   const rows=snapshot?.wallet===wallet?snapshot.rows:null;
   const active=useRef<AbortController|null>(null),consent=useRef<AbortController|null>(null),generation=useRef(0),mounted=useRef(false),currentWallet=useRef(wallet),currentRows=useRef(rows);currentWallet.current=wallet;currentRows.current=rows;
-  useEffect(()=>{mounted.current=true;generation.current++;setSnapshot(null);setMessage('');setConfirming(false);return()=>{mounted.current=false;generation.current++;active.current?.abort();consent.current?.abort();};},[wallet]);
-  useEffect(()=>{const hidden=()=>{if(document.visibilityState!=='visible'){generation.current++;active.current?.abort();consent.current?.abort();setSnapshot(null);setBusy(false);setConfirming(false);}};document.addEventListener('visibilitychange',hidden);return()=>document.removeEventListener('visibilitychange',hidden);},[]);
+  const retirePending=()=>{active.current?.abort();consent.current?.abort();active.current=null;consent.current=null;};
+  useEffect(()=>{mounted.current=true;generation.current++;setSnapshot(null);setMessage('');setBusy(false);setConfirming(false);return()=>{mounted.current=false;generation.current++;retirePending();};},[wallet]);
+  useEffect(()=>{const hidden=()=>{if(document.visibilityState!=='visible'){generation.current++;retirePending();setSnapshot(null);setBusy(false);setConfirming(false);}};document.addEventListener('visibilitychange',hidden);return()=>document.removeEventListener('visibilitychange',hidden);},[]);
   const run=async (work:(signal:AbortSignal)=>Promise<readonly WowRecoveryRow[]>)=>{
     if(!mounted.current||currentWallet.current!==wallet||active.current||consent.current||document.visibilityState!=='visible')return;
     const controller=new AbortController(),epoch=generation.current;active.current=controller;setBusy(true);setMessage('');
