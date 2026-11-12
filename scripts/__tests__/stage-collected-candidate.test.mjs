@@ -9,7 +9,7 @@ import {collectionPolicy,strictStageJson,readDeclaredBytes,zipMembers,tarMembers
 import {spawnSync} from 'node:child_process';
 import {recordArtifacts,verifyArtifacts} from '../release-artifacts.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),source='a'.repeat(40),wrapper='b'.repeat(40),tree='c'.repeat(40),ingressBase='d'.repeat(40),version='0.3.2';
-const workflow='286a56fe11738b3d45cd43490ad83bf8c2fa1bc1528c70445b91504f1d268573';
+const workflow=hash(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml',import.meta.url)));
 const jobs=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
 const roles=['native','macos','linux','windows','extension'];
 function zip(entries){
