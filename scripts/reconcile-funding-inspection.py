@@ -4,6 +4,7 @@
 This is a present-time cooperative quiescence check, not proof that the old
 browser retired normally. It never reads wallet records, keys or ledger data.
 """
+import ast
 import ctypes
 import datetime
 import hashlib
@@ -299,12 +300,22 @@ def apply_moves(ops):
     PROGRESS.update(phase='complete', mutation_state='completed')
 
 
-def same_source_without_selection(original, current):
+def normalized_source(source):
     pattern = rb'^RECONCILIATION_ADMISSION = [^\n]+$'
-    return (len(re.findall(pattern, original, re.MULTILINE)) == 1
-            and len(re.findall(pattern, current, re.MULTILINE)) == 1
-            and re.sub(pattern, b'RECONCILIATION_ADMISSION = None', original, flags=re.MULTILINE)
-            == re.sub(pattern, b'RECONCILIATION_ADMISSION = None', current, flags=re.MULTILINE))
+    need(len(source) <= 256 * 1024 and len(re.findall(pattern, source, re.MULTILINE)) == 1, 'reconciliation_source_selection_unknown')
+    try:
+        tree = ast.parse(source)
+        assignments = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == 'RECONCILIATION_ADMISSION' for target in node.targets)]
+        need(len(assignments) == 1 and len(assignments[0].targets) == 1, 'reconciliation_source_selection_unknown')
+        value = ast.literal_eval(assignments[0].value)
+        need(value is None or type(value) is dict and set(value) == {'check_sha256'}
+             and type(value['check_sha256']) is str and re.fullmatch('[0-9a-f]{64}', value['check_sha256'])
+             and value['check_sha256'] != '0' * 64,
+             'reconciliation_source_selection_unknown')
+    except (SyntaxError, ValueError, TypeError):
+        raise Refusal('reconciliation_source_selection_unknown') from None
+    return re.sub(pattern, b'RECONCILIATION_ADMISSION = None', source, flags=re.MULTILINE)
 
 
 class LocalMoves:
@@ -404,22 +415,20 @@ def main():
              and not os.environ.get('BW_SESSION') and not os.environ.get('SUCH_FLEET_OPERATOR_CONTEXT'), 'isolated_outside_vault_required')
         need(len(sys.argv) == 4 and sys.argv[2] == '--expect-check', 'arguments')
         selected = RECONCILIATION_ADMISSION
-        need(type(selected) is dict and set(selected) == {'check_sha256', 'check_source_commit'}
+        need(type(selected) is dict and set(selected) == {'check_sha256'}
              and all(type(selected[k]) is str for k in selected), 'source_selection_invalid')
-        need(sys.argv[3] == selected['check_sha256'] and re.fullmatch('[0-9a-f]{64}', sys.argv[3])
-             and re.fullmatch('[0-9a-f]{40}', selected['check_source_commit']), 'check_not_selected')
+        need(sys.argv[3] == selected['check_sha256'] and re.fullmatch('[0-9a-f]{64}', sys.argv[3]), 'check_not_selected')
         root, head = source_identity()
         subprocess.run(['/usr/bin/git', '-C', str(root), 'merge-base', '--is-ancestor', head, 'refs/remotes/such-gitea/main'],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=GIT_ENV)
         # Tracking-ref ancestry is a local guard only; the operator must separately
         # establish the actual protected, green source before any apply.
-        original = subprocess.check_output(['/usr/bin/git', '-C', str(root), 'show', selected['check_source_commit'] + ':scripts/reconcile-funding-inspection.py'], timeout=10, env=GIT_ENV)
         current = Path(__file__).read_bytes()
-        need(same_source_without_selection(original, current), 'reconciliation_source_changed')
         _, raw = checked_file(CHECK_PATH, 65536, selected['check_sha256'])
         check = json.loads(raw)
         need(canonical(check) + b'\n' == raw and check.get('kind') == 'funding-inspection-quiescence-check'
-             and check.get('source_commit') == selected['check_source_commit']
+             and type(check.get('source_commit')) is str and re.fullmatch('[0-9a-f]{40}', check['source_commit'])
+             and check.get('source_code_sha256') == sha(normalized_source(current))
              and check.get('financial_authority') is False and check.get('mutation_performed') is False
              and type(check.get('checked_at_ms')) is int and type(check.get('valid_until_ms')) is int
              and check['checked_at_ms'] <= int(time.time() * 1000) < check['valid_until_ms']
@@ -436,7 +445,8 @@ def main():
     _, head = source_identity()
     now = int(time.time() * 1000)
     result = {'schema': 1, 'kind': 'funding-inspection-quiescence-check', 'observed': validate_state(),
-              'source_commit': head, 'checked_at_ms': now, 'valid_until_ms': now + 86400000,
+              'source_commit': head, 'source_code_sha256': sha(normalized_source(Path(__file__).read_bytes())),
+              'checked_at_ms': now, 'valid_until_ms': now + 86400000,
               'checked_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
               'old_retirement_proven': False, 'financial_authority': False, 'mutation_performed': False}
     print(canonical(result).decode())

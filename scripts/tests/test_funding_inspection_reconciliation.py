@@ -91,10 +91,11 @@ class ReconciliationOrderTests(unittest.TestCase):
 
     def test_source_comparison_only_permits_one_selector_initializer_change(self):
         original = b'header\nRECONCILIATION_ADMISSION = None\nbody\n'
-        selected = b"header\nRECONCILIATION_ADMISSION = {'check_sha256': 'x'}\nbody\n"
-        self.assertTrue(owner.same_source_without_selection(original, selected))
-        self.assertFalse(owner.same_source_without_selection(original, selected.replace(b'body', b'other')))
-        self.assertFalse(owner.same_source_without_selection(original, selected + b'RECONCILIATION_ADMISSION = None\n'))
+        selected = b"header\nRECONCILIATION_ADMISSION = {'check_sha256': '" + b'a' * 64 + b"'}\nbody\n"
+        self.assertEqual(owner.normalized_source(original), owner.normalized_source(selected))
+        self.assertNotEqual(owner.normalized_source(original), owner.normalized_source(selected.replace(b'body', b'other')))
+        with self.assertRaises(owner.Refusal): owner.normalized_source(selected + b'RECONCILIATION_ADMISSION = None\n')
+        with self.assertRaises(owner.Refusal): owner.normalized_source(b'RECONCILIATION_ADMISSION = dict()\n')
 
     def test_marker_owner_must_be_absent_not_merely_unobservable(self):
         with patch.object(owner.os, 'kill', side_effect=ProcessLookupError):
