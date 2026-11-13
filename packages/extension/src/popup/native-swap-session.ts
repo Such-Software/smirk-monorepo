@@ -27,6 +27,8 @@ import {NativeReverseLeaderCoordinator,type NativeReverseLeaderView} from './nat
 import {nativeReverseRequesterTransport,nativeReverseOwnerTransport,type NativeReverseTransportScope} from './native-reverse-transport';
 import {NativeReverseRefusal,type ReverseRelayIo} from './native-reverse-coordinator-base';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
+import {currentNativePrechargeIdentityAdmission} from './native-precharge-identity';
+import {configuration as nativeProductConfiguration} from '@smirk/internal/native-swap-product-config';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from './native-ordinary-follower-source';
 import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
 import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../../core/dist/internal/native-ordinary-reverse-admission.js';
@@ -681,6 +683,25 @@ export class NativeSwapSession {
     return 'available';
   }
   #takerForeground():void{this.#check();if(typeof document==='undefined'||document.visibilityState!=='visible'||!document.hasFocus())return refuse('surface');}
+
+  /** User-requested wallet association only, never a spend or swap admission. */
+  publicPrechargeIdentity():Readonly<{schema:1;kind:'native-precharge-identity';reviewSha256:string;extensionId:string;clientSourceCommit40:string;walletFingerprint:string;backendIdentity32:string;ltcAddressSha256:string;wowAddressSha256:string;observedAtMs:number;expiresAtMs:number;profileCustodyVerified:false;financialAuthority:false;sendPermission:false}>{
+    if(arguments.length!==0)return refuse('record');this.#takerForeground();if(isActionPopup())return refuse('surface');
+    if(this.#busy||this.#foregroundJobs||this.#jobs.size||this.#maker||this.#taker||this.#followerRecovery||this.#hasReverse()||this.#firstCaseOwner)return refuse('busy');
+    const admission=currentNativePrechargeIdentityAdmission();if(!admission)return refuse('unavailable');
+    if(!nativeProductConfiguration.enabled||!/^(?!0{40}$)[0-9a-f]{40}$/.test(nativeProductConfiguration.clientSourceCommit40))return refuse('unavailable');
+    const clientSourceCommit40=nativeProductConfiguration.clientSourceCommit40;
+    const capture=()=>{
+      const walletFingerprint=this.#wallet.fingerprint,backendIdentity32=settlementBackendIdentity(this.#backend.url,this.#style),addresses=this.#wallet.addresses;
+      if(!/^(?!0{64}$)[0-9a-f]{64}$/.test(walletFingerprint)||typeof addresses.ltc!=='string'||typeof addresses.wow!=='string')return refuse('record');
+      const ltcAddressSha256=bytesToHex(sha256(new TextEncoder().encode(addresses.ltc))),wowAddressSha256=bytesToHex(sha256(new TextEncoder().encode(addresses.wow)));
+      if(backendIdentity32!==admission.backendIdentity32||ltcAddressSha256!==admission.ltcAddressSha256||wowAddressSha256!==admission.wowAddressSha256)return refuse('changed');
+      return {walletFingerprint,backendIdentity32,ltcAddressSha256,wowAddressSha256};
+    };
+    const before=capture(),observedAtMs=Date.now();this.#takerForeground();const after=currentNativePrechargeIdentityAdmission();
+    if(!after||JSON.stringify(after)!==JSON.stringify(admission)||!nativeProductConfiguration.enabled||nativeProductConfiguration.clientSourceCommit40!==clientSourceCommit40||!Number.isSafeInteger(observedAtMs)||observedAtMs<admission.reviewedAtMs||observedAtMs>=admission.expiresAtMs||JSON.stringify(capture())!==JSON.stringify(before))return refuse('changed');
+    return Object.freeze({schema:1,kind:'native-precharge-identity',reviewSha256:admission.reviewSha256,extensionId:admission.extensionId,clientSourceCommit40,...before,observedAtMs,expiresAtMs:admission.expiresAtMs,profileCustodyVerified:false,financialAuthority:false,sendPermission:false});
+  }
   #takerContext(expected:NativeTakerContext):void {
     this.#check();const fields=Object.getOwnPropertyDescriptors(expected);
     if(Reflect.ownKeys(fields).length!==2||!fields.scopeKey||!('value'in fields.scopeKey)||!fields.revision||!('value'in fields.revision)
