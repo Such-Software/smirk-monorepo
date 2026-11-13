@@ -5,10 +5,13 @@ import { dirname, isAbsolute, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
+import { currentPrivateDesktopCandidatePin, type PrivateDesktopCandidatePin } from '../core/src/internal/native-private-desktop-candidate';
+import { parseOrdinaryReverseSupport } from '../core/src/internal/native-ordinary-reverse-admission';
 import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTINUITY_MODULE } from './native-swap-product-disabled-config';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
+const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
@@ -195,28 +198,57 @@ export function captureNativeClientSource(root: string): Readonly<{ sourceCommit
   } });
 }
 
+/** Fixed, independently reviewed rows only; no caller chooses a digest or role. */
+export function validatePrivateDesktopCandidate(pin:Readonly<PrivateDesktopCandidatePin>|null,bytes:Uint8Array,metadata:NativeProductMetadata,walletSha256:string):string {
+  need(pin,'Private desktop candidate source selection is closed.');
+  need(metadata.selector===REVERSE_PRODUCT_SELECTOR&&hex(pin.evidenceSha256),'Private desktop candidate product is not admitted.');
+  need(digest(bytes)===pin.evidenceSha256,'Private desktop candidate evidence digest differs.');
+  const evidence=parse(Buffer.from(bytes));exact(evidence,['schema','kind','initial','historical']);
+  need(evidence.schema===1&&evidence.kind==='private-desktop-reverse-requester-candidate'&&JSON.stringify(evidence.initial)===JSON.stringify(pin.initial)&&JSON.stringify(evidence.historical)===JSON.stringify(pin.historical),'Private desktop candidate evidence differs from source.');
+  const initial=parseOrdinaryReverseSupport(pin.initial,'ordinary-reverse-requester'),historical=parseOrdinaryReverseSupport(pin.historical,'historical-reverse-requester');
+  need(initial.surface==='desktop'&&historical.surface==='desktop'&&initial.appIdentifier==='cash.smirk.wallet'&&historical.appIdentifier===initial.appIdentifier&&initial.appVersion==='0.3.2'&&historical.appVersion===initial.appVersion&&initial.windowLabel==='main'&&historical.windowLabel===initial.windowLabel&&JSON.stringify(initial.bundleTypes)==='[\"app\"]'&&JSON.stringify(historical.bundleTypes)===JSON.stringify(initial.bundleTypes)&&initial.reviewSha256===historical.reviewSha256&&JSON.stringify(initial.source)===JSON.stringify(historical.source)&&JSON.stringify(initial.source)===JSON.stringify({nativeInputsDigest32:metadata.sourceManifestSha256,productWasmDigest32:metadata.wasmSha256,productGlueDigest32:metadata.moduleSha256,walletWasmDigest32:initial.source.walletWasmDigest32,algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'}),'Private desktop candidate source differs from product.');
+  need(walletSha256===initial.source.walletWasmDigest32,'Private desktop wallet artifact differs.');
+  return JSON.stringify({evidenceSha256:pin.evidenceSha256,initial:pin.initial,historical:pin.historical});
+}
+
 /** Shared desktop/extension boundary. Absence of explicit evidence emits no product. */
-export function nativeSwapProductPlugin(): Plugin {
+export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): Plugin {
   const admissionPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION;
   const admissionSha = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+  const candidatePath = process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
+  let candidateDefine:string='null', candidateEvidenceSha256:string|undefined, candidateWalletSha256:string|undefined;
+  const checkCandidate=()=>{
+    const selected=resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE];
+    need(selected===candidateDefine, 'Private desktop candidate define changed.');
+    if(candidateEvidenceSha256!==undefined){need(surface==='desktop'&&resolvedConfiguration?.root===resolve(ROOT,'packages/desktop')&&resolvedConfiguration.configFile===resolve(ROOT,'packages/desktop/vite.config.ts'),'Private desktop candidate build surface changed.');need(candidatePath&&candidateEvidenceSha256&&digest(read(candidatePath,128*1024))===candidateEvidenceSha256,'Private desktop candidate evidence changed.');need(candidateWalletSha256&&digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===candidateWalletSha256,'Private desktop wallet artifact changed.');}
+  };
   let admitted: Admission | undefined, wasmAsset: string | undefined;
   let clientSource: ReturnType<typeof captureNativeClientSource> | undefined;
-  let resolvedConfiguration: { readonly define?: Record<string, unknown> | undefined } | undefined;
+  let resolvedConfiguration: { readonly define?: Record<string, unknown> | undefined;readonly root?:string;readonly configFile?:string|false } | undefined;
   let command = '';
   return {
     name: 'native-swap-product',
     config(config, environment) {
-      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_DESKTOP_DEFINE), 'Client source define is owned by the fixed producer.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
-      if (!admissionPath) return;
+      need(!candidatePath || surface==='desktop', 'Private candidate is restricted to the desktop build.');
+      need(!candidatePath || admissionPath, 'Private desktop candidate requires the native product.');
+      if(candidatePath)need(currentPrivateDesktopCandidatePin(),'Private desktop candidate source selection is closed.');
+      if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine}};
       need(environment.command === 'build', 'Native product admission supports explicit builds only.');
       admitted = readNativeProductAdmission(admissionPath, admissionSha!);
+      if(candidatePath){
+        const pin=currentPrivateDesktopCandidatePin();need(pin,'Private desktop candidate source selection is closed.');
+        const bytes=read(candidatePath,128*1024);candidateWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));
+        candidateDefine=validatePrivateDesktopCandidate(pin,bytes,admitted.metadata,candidateWalletSha256);candidateEvidenceSha256=pin.evidenceSha256;
+      }
       clientSource = captureNativeClientSource(ROOT);
-      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata) } };
+      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata),[PRIVATE_DESKTOP_DEFINE]:candidateDefine } };
     },
     configResolved(config) {
       resolvedConfiguration = config;
       command = config.command;
+      checkCandidate();
       if (admitted) {
         need(clientSource && config.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&config.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata),
           'Client source define changed after fixed producer selection.');
@@ -224,6 +256,7 @@ export function nativeSwapProductPlugin(): Plugin {
       } else need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE), 'Disabled product has no client source define.');
     },
     buildStart() {
+      checkCandidate();
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       if (!admissionPath) return;
       need(command === 'build', 'Native product admission supports explicit builds only.');
@@ -260,6 +293,7 @@ export function nativeSwapProductPlugin(): Plugin {
         return { code: freezeFollowerOriginModule(admitted.module.toString('utf8'),admitted.metadata.selector), map: null };
       }
       if (id === CONFIG) {
+        checkCandidate();
         if (admitted) { need(clientSource, 'Client source identity is missing.');
           need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
           clientSource.check(); }
@@ -270,6 +304,7 @@ export function nativeSwapProductPlugin(): Plugin {
       return null;
     },
     generateBundle: { order: 'post', handler(_options, bundle) {
+      checkCandidate();
       if (!admitted) return;
       need(clientSource, 'Client source identity is missing.');
       need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
@@ -279,7 +314,7 @@ export function nativeSwapProductPlugin(): Plugin {
       need(output?.type === 'chunk', 'Native product bundled module is missing.');
       this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata, clientSourceCommit40: clientSource.sourceCommit40,
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
-        bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), financialActivation: false }, null, 2) + '\n' });
+        bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}), financialActivation: false }, null, 2) + '\n' });
     } },
   };
 }
