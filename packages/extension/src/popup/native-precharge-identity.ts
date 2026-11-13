@@ -4,7 +4,7 @@ export interface NativePrechargeIdentityAdmission {
  readonly reviewSha256:string;readonly backendIdentity32:string;readonly ltcAddressSha256:string;readonly wowAddressSha256:string;
  readonly reviewedAtMs:number;readonly expiresAtMs:number;
 }
-export const reviewedNativePrechargeIdentityAdmission:Readonly<NativePrechargeIdentityAdmission>|null=Object.freeze({schema:1,purpose:'native-precharge-identity',extensionId:'gcloijobmhcjmacnogighdjaphmimhbl',reviewSha256:'9879f717b1dcb5564429fa2d98672358bac96a06fa8c1a14b7ddb5814eee30b9',backendIdentity32:'2c6ab10718d94ae1adae9836d48acf574899ffa7755950df87646297a2d2624a',ltcAddressSha256:'4351ba722f3838fbf6991a2eb5cf82dbeec3791fa00c128d8636cac93e4d4999',wowAddressSha256:'03df4a6da024237b66aaea4d52a91dc2a1b050fcfcccc90be446da49cdb6d68c',reviewedAtMs:1794536395829,expiresAtMs:1794584295000});
+export const reviewedNativePrechargeIdentityAdmission:Readonly<NativePrechargeIdentityAdmission>|null=Object.freeze({schema:1,purpose:'native-precharge-identity',extensionId:'gcloijobmhcjmacnogighdjaphmimhbl',reviewSha256:'9f6478961b4a451275b78f6ba835ea891416b99ba2aea1d8df5051cb8e7639b4',backendIdentity32:'2c6ab10718d94ae1adae9836d48acf574899ffa7755950df87646297a2d2624a',ltcAddressSha256:'4351ba722f3838fbf6991a2eb5cf82dbeec3791fa00c128d8636cac93e4d4999',wowAddressSha256:'03df4a6da024237b66aaea4d52a91dc2a1b050fcfcccc90be446da49cdb6d68c',reviewedAtMs:1794581711309,expiresAtMs:1794668111309});
 
 export function parseNativePrechargeIdentityAdmission(value:unknown,now:number):Readonly<NativePrechargeIdentityAdmission>{
  if(!value||typeof value!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw Error('Precharge identity admission refused.');

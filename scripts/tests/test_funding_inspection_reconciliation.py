@@ -101,6 +101,19 @@ class ReconciliationOrderTests(unittest.TestCase):
         self.assertTrue(result['manual_reconciliation_required'])
         self.assertNotIn('move_owner', moves.events)
 
+    def test_configured_case_matches_its_actual_bound_inputs(self):
+        selected = owner.RECONCILIATION_ADMISSION
+        if selected is None:
+            self.skipTest('No custody case is selected.')
+        self.assertEqual(selected['case_sha256'], owner.fixed_case_sha256())
+
+    def test_observer_change_revokes_the_configured_case(self):
+        selected = owner.RECONCILIATION_ADMISSION
+        if selected is None:
+            self.skipTest('No custody case is selected.')
+        with patch.object(owner, 'OBSERVER_SHA', owner.sha(b'a different observer')):
+            self.assertNotEqual(selected['case_sha256'], owner.fixed_case_sha256())
+
     def test_fixed_case_changes_when_a_bound_artifact_changes(self):
         expected = owner.fixed_case_sha256()
         with patch.object(owner, 'BASELINE_SHA', 'b' * 64):

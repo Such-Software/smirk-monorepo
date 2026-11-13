@@ -12,7 +12,9 @@ import sys
 import time
 
 UID = 1000
-IMAGES = {'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801'}
+# Digest and exact byte length identify the reviewed Chromium image. Size only
+# excludes nonmatches; every same-size image is still hashed regardless of name.
+IMAGES = {'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801': 278568152}
 MAX_IMAGE = 512 * 1024 * 1024
 MAX_TOTAL = 2 * 1024 * 1024 * 1024
 
@@ -70,30 +72,35 @@ def collect(deadline):
                 if UID not in before[:2] or before[2] in (b'Z', b'X'):
                     continue
                 path = Path('/proc') / str(pid) / 'exe'
-                name = os.path.basename(os.readlink(path)).removesuffix(' (deleted)')
+                link = os.readlink(path)
+                name = os.path.basename(link).removesuffix(' (deleted)')
+                need(name not in ('chrome', 'chromium'), 'unreviewed_chromium_image_present')
                 with open(path, 'rb', buffering=0) as image:
                     info = os.fstat(image.fileno())
                     need(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_IMAGE, 'process_image_unknown')
                     stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                    if stamp not in cache:
-                        total += info.st_size
-                        need(total <= MAX_TOTAL, 'process_image_total_bound')
+                    if info.st_size in IMAGES.values() and stamp not in cache:
+                        need(total + info.st_size <= MAX_TOTAL, 'process_image_total_bound')
                         digest = hashlib.sha256()
-                        while True:
-                            part = image.read(1048576)
-                            if not part:
-                                break
+                        read = 0
+                        while read < info.st_size:
+                            part = image.read(min(1048576, info.st_size - read))
+                            need(bool(part), 'process_image_changed')
+                            read += len(part)
+                            total += len(part)
+                            need(total <= MAX_TOTAL, 'process_image_total_bound')
                             digest.update(part)
                             need(time.monotonic() < deadline, 'process_observation_timeout')
-                        after = os.fstat(image.fileno())
-                        need(stamp == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns), 'process_image_changed')
                         cache[stamp] = digest.hexdigest()
+                    after = os.fstat(image.fileno())
+                    need(stamp == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns), 'process_image_changed')
                 after = identity(pid)
                 live = os.stat(path)
+                need(os.readlink(path) == link, 'process_identity_changed')
                 need(before[:2] == after[:2] and before[3:] == after[3:] and after[2] not in (b'Z', b'X')
                      and (live.st_dev, live.st_ino) == (info.st_dev, info.st_ino), 'process_identity_changed')
-                need(cache[stamp] not in IMAGES, 'declared_chromium_process_present')
-                need(name not in ('chrome', 'chromium'), 'unreviewed_chromium_image_present')
+                if info.st_size in IMAGES.values():
+                    need(cache[stamp] not in IMAGES, 'declared_chromium_process_present')
             except OSError as exc:
                 if exc.errno in (errno.ENOENT, errno.ESRCH):
                     try:

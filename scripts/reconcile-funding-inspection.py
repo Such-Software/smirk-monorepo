@@ -19,8 +19,8 @@ import re
 import select
 
 # Only a separately reviewed exact case can activate this owner.
-RECONCILIATION_ADMISSION = {'case_sha256': '9c6075a557e89aacccc8ab2a897a6dfaf577782d0efe3aef9038b4ca85982097',
-                            'review_sha256': '0bb3b0e68788030a1adb7c361aa765a8af44de99e2e0e6e83adf15a08288bddf'}
+RECONCILIATION_ADMISSION = {'case_sha256': '5fe45e9c7108370455f7f6bd36bdec0dc5899fc8a87ab477f15255f90866cdb7',
+                            'review_sha256': '8c529ec175f01b1c5cbeef34917b1c698da759db25a1bbda92d1277300fdd1b2'}
 UID = 1000
 PROFILE = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/alice-profile-r1')
 EXTENSION = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/prepared/extension')
@@ -39,7 +39,7 @@ FILES = {
     'controlled-stock-funding.html': (323, '5c9e12931e0df2a9df4281cc468937ee1b6837c863f574878d9b6e7935a4dfba'),
     'controlled-stock-funding.js': (322182, '9630cf9b236ab41b362c3315ba40ab5a6dbfa759ff2447506ac8aeb8ca528f5f'),
 }
-OBSERVER_SHA = 'bcbada9ca314e526f2d7ee38bde28a343c69419e509d6f1ffe72e701d6f2ec11'
+OBSERVER_SHA = 'd2cf5d572225f14c756c22f47a50a00e29dbd33076c59ec352c8ae943b559aed'
 MAX_IMAGE = 512 * 1024 * 1024
 MAX_TOTAL_IMAGE = 2 * 1024 * 1024 * 1024
 MAX_PROC = 65536
