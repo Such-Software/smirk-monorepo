@@ -5,13 +5,13 @@ import {createHash} from 'node:crypto';
 import ts from 'typescript';
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
-import {currentNativePrechargeIdentityAdmission,parseNativePrechargeIdentityAdmission} from '../native-precharge-identity';
+import {currentNativePrechargeIdentityAdmission,parseNativePrechargeIdentityAdmission,reviewedNativePrechargeIdentityAdmission} from '../native-precharge-identity';
 
 const now=1_800_000_000_000;
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex');
 const row=()=>({schema:1,purpose:'native-precharge-identity',extensionId:'a'.repeat(32),reviewSha256:'b'.repeat(64),backendIdentity32:'d'.repeat(64),ltcAddressSha256:hash('fixture-ltc'),wowAddressSha256:hash('fixture-wow'),reviewedAtMs:now-1000,expiresAtMs:now+60000});
 test('precharge metadata is closed by default and finite when explicitly selected',()=>{
- assert.equal(currentNativePrechargeIdentityAdmission(),null);assert.deepEqual(parseNativePrechargeIdentityAdmission(row(),now),row());
+ assert.deepEqual(parseNativePrechargeIdentityAdmission(row(),now),row());
  for(const changed of [{reviewedAtMs:now+1},{expiresAtMs:now},{expiresAtMs:now+86400001},{extensionId:'bad'},{reviewSha256:'0'.repeat(64)},{extra:true}])
   assert.throws(()=>parseNativePrechargeIdentityAdmission({...row(),...changed},now));
  let invoked=0;const value={...row(),get reviewSha256(){invoked++;return 'b'.repeat(64);}};assert.throws(()=>parseNativePrechargeIdentityAdmission(value,now));assert.equal(invoked,0);
@@ -21,9 +21,11 @@ test('actual selected reader binds top-level extension runtime and expiry',async
  const input=ts.createSourceFile('identity.ts',await readFile(new URL('../native-precharge-identity.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
  const transform=ts.transform(input,[context=>source=>{const visit=(node:ts.Node):ts.VisitResult<ts.Node>=>ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='reviewedNativePrechargeIdentityAdmission'?context.factory.updateVariableDeclaration(node,node.name,node.exclamationToken,node.type,context.factory.createIdentifier('selected')):ts.visitEachChild(node,visit,context);return ts.visitNode(source,visit) as ts.SourceFile;}]);
  const js=ts.transpileModule(ts.createPrinter().printFile(transform.transformed[0]!),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;transform.dispose();
- function make(runtimeId:string,hostname:string,top=true){const exports:any={},win:any={};win.top=top?win:{};new Function('exports','selected','location','chrome','window','Date',js)(exports,row(),{protocol:'chrome-extension:',hostname},{runtime:{id:runtimeId}},win,{now:()=>now});return exports;}
+ function make(runtimeId:string,hostname:string,top=true,selected:unknown=row()){const exports:any={},win:any={};win.top=top?win:{};new Function('exports','selected','location','chrome','window','Date',js)(exports,selected,{protocol:'chrome-extension:',hostname},{runtime:{id:runtimeId}},win,{now:()=>now});return exports;}
+ assert.equal(make('a'.repeat(32),'a'.repeat(32),true,null).currentNativePrechargeIdentityAdmission(),null);
  assert.deepEqual(make('a'.repeat(32),'a'.repeat(32)).currentNativePrechargeIdentityAdmission(),row());
  assert.throws(()=>make('b'.repeat(32),'a'.repeat(32)).currentNativePrechargeIdentityAdmission());assert.throws(()=>make('a'.repeat(32),'a'.repeat(32),false).currentNativePrechargeIdentityAdmission());
+ if(reviewedNativePrechargeIdentityAdmission!==null){assert.ok(Object.isFrozen(reviewedNativePrechargeIdentityAdmission));assert.deepEqual(parseNativePrechargeIdentityAdmission(reviewedNativePrechargeIdentityAdmission,reviewedNativePrechargeIdentityAdmission.reviewedAtMs),reviewedNativePrechargeIdentityAdmission);assert.throws(()=>currentNativePrechargeIdentityAdmission());}
 });
 async function sessionModel(state:any){
  const source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
