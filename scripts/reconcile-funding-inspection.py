@@ -39,7 +39,7 @@ FILES = {
     'controlled-stock-funding.html': (323, '5c9e12931e0df2a9df4281cc468937ee1b6837c863f574878d9b6e7935a4dfba'),
     'controlled-stock-funding.js': (322182, '9630cf9b236ab41b362c3315ba40ab5a6dbfa759ff2447506ac8aeb8ca528f5f'),
 }
-OBSERVER_SHA = 'bcbada9ca314e526f2d7ee38bde28a343c69419e509d6f1ffe72e701d6f2ec11'
+OBSERVER_SHA = 'd2cf5d572225f14c756c22f47a50a00e29dbd33076c59ec352c8ae943b559aed'
 MAX_IMAGE = 512 * 1024 * 1024
 MAX_TOTAL_IMAGE = 2 * 1024 * 1024 * 1024
 MAX_PROC = 65536
