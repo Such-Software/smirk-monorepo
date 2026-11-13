@@ -131,6 +131,12 @@ function reference(ref, privateFile = true) { exact(ref, ['path','sha256']); nee
 function parse(args) { need(args.length === 4 && args[0] === '--review' && args[2] === '--expect-review' && HASH.test(args[3]), 'fixed-arguments'); return { file: args[1], digest: args[3] }; }
 
 // Same-host clocks bound observation freshness; the original review is never renewed.
+// Retained journals keep their original reviewed source; this never selects executable code.
+export function retainedMakerSource(schema,digest,current){
+ const previous='74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63';
+ const legacy='2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae';
+ return (schema===4||schema===5)&&(digest===current||digest===previous||(schema===4&&digest===legacy));
+}
 function startInventoryClock(review){
   const wall=Date.now(),mono=performance.now();
   need(Number.isSafeInteger(wall)&&Number.isFinite(mono)&&mono>=0&&wall<review.valid_until*1000,'inventory-clock-admission');
@@ -266,7 +272,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     need(!primaryCaught,'owner-canceled-before-child');
     child = spawn(selection.python, childArgs, { cwd: ROOT, detached: true, shell: false,
       env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: stockChildStdio(selection.schema===2) });
-    terminal = new Promise(resolve => { child.once('close', (code, signal) => {terminalKnown=true;if(code===2)childCleanupFailed=true;else if(signal===null&&(code===0||childFailureDelivered&&code===1))childCleanupFailed??=false;else if(childCleanupFailed!==true)childCleanupFailed=null;resolve({code,signal});}); });
+    terminal = new Promise(resolve => { child.once('close', (code, signal) => {terminalKnown=true;if(authStarted&&!authKnown)try{refuse('stock-child-exited-during-auth');}catch(error){fail(error);}if(code===2)childCleanupFailed=true;else if(signal===null&&(code===0||childFailureDelivered&&code===1))childCleanupFailed??=false;else if(childCleanupFailed!==true)childCleanupFailed=null;resolve({code,signal});}); });
     child.once('error',fail);
     child.stdio[4].on('error',fail);
     const observed = message => {
@@ -533,7 +539,7 @@ async function ordinaryMain(args) {
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
     {value:{path:CHILD,sha256:selection.childSha256},privateFile:false},{value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
     ...['observer','helper','stock_plan'].map(name=>({value:{path:controller.sources[name+'_path'],sha256:controller.sources[name+'_sha256']},privateFile:name==='stock_plan'}))];
-  const prior=[],offerIds=[],priorObservations=[];if(review.retired){need(review.retired.source.path===path.join(ROOT,'scripts/retire-basicswap-unstarted-case.py'),'fixed-retirement-owner-required');refs.push({value:review.retired.source,privateFile:false});for(const retired of review.retired.prior){const original=decodePublicStockJson(reference(retired.controller));need(original.schema===(selection.schema===2?5:4)&&original.case&&HASH.test(original.case.case_id)&&original.case.directory===path.join(os.homedir(),'Library/Application Support','Smirk-stock-maker-'+original.case.case_id)&&original.sources?.self_sha256===selection.makerSha256,'retained-maker-journal-scope');prior.push(original);if(selection.schema===2){need(same(retired.reference_observation,original.referenceEvidence)&&original.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',original.case.case_id+'.json'),'fixed-stock-reference-evidence');priorObservations.push(reference(original.referenceEvidence));refs.push({value:original.referenceEvidence,privateFile:true});}offerIds.push(decodePublicStockJson(reference({path:path.join(original.case.directory,'publish.receipt.json'),sha256:retired.files['publish.receipt.json']})).offer_id);refs.push({value:retired.controller,privateFile:true},{value:retired.envelope,privateFile:true});for(const [name,sha256]of Object.entries(retired.files))refs.push({value:{path:path.join(original.case.directory,name),sha256},privateFile:true});}}
+  const prior=[],offerIds=[],priorObservations=[];if(review.retired){need(review.retired.source.path===path.join(ROOT,'scripts/retire-basicswap-unstarted-case.py'),'fixed-retirement-owner-required');refs.push({value:review.retired.source,privateFile:false});for(const retired of review.retired.prior){const original=decodePublicStockJson(reference(retired.controller));need(original.schema===(selection.schema===2?5:4)&&original.case&&HASH.test(original.case.case_id)&&original.case.directory===path.join(os.homedir(),'Library/Application Support','Smirk-stock-maker-'+original.case.case_id)&&retainedMakerSource(original.schema,original.sources?.self_sha256,selection.makerSha256),'retained-maker-journal-scope');prior.push(original);if(selection.schema===2){need(same(retired.reference_observation,original.referenceEvidence)&&original.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',original.case.case_id+'.json'),'fixed-stock-reference-evidence');priorObservations.push(reference(original.referenceEvidence));refs.push({value:original.referenceEvidence,privateFile:true});}offerIds.push(decodePublicStockJson(reference({path:path.join(original.case.directory,'publish.receipt.json'),sha256:retired.files['publish.receipt.json']})).offer_id);refs.push({value:retired.controller,privateFile:true},{value:retired.envelope,privateFile:true});for(const [name,sha256]of Object.entries(retired.files))refs.push({value:{path:path.join(original.case.directory,name),sha256},privateFile:true});}}
   let completed=null;
   if(completedSelection){
    const completedRefs=review.completed;

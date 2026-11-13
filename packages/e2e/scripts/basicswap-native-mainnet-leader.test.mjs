@@ -5,9 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
+test('only known historical maker sources are admitted for retained journals',()=>{
+ const current='1'.repeat(64),prior='74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63',legacy='2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae';
+ for(const schema of [4,5]){assert.ok(retainedMakerSource(schema,current,current));assert.ok(retainedMakerSource(schema,prior,current));assert.equal(retainedMakerSource(schema,'f'.repeat(64),current),false);}
+ assert.ok(retainedMakerSource(4,legacy,current));assert.equal(retainedMakerSource(5,legacy,current),false);assert.equal(retainedMakerSource(6,prior,current),false);
+});
 test('stock child retains its existing public channels without a tty',()=>{
  const legacy=stockChildStdio(null),interactive=stockChildStdio({fd:3});
  assert.deepEqual(legacy,['ignore','pipe','pipe','pipe','pipe']);
@@ -118,7 +123,7 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null, modern = false) {
+async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null, modern = false, authCrash = false) {
   const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
@@ -132,14 +137,15 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
   if(ordinary)Object.assign(binding,{ordinary:true,operation:ordinary.action.operation,controller:ordinary,exposure:{snapshot:value.owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},childSha256:digest(fs.readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',sourcePath)))});
   const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough(),...(modern?[new PassThrough()]:[])];
-  const sent=[],signals=[];let stop;
+  const sent=[],signals=[],helperSignals=[];let stop,terminalRestored=false;
   child.stop=()=>{child.emit('close',0,null);};
   const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
   processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
-  const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console});
-  const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
+  const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console,testRestored:()=>{terminalRestored=true;}});
+  let spawns=0;
+  const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){if(++spawns===1){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}assert.equal(authCrash,true);const helper=new EventEmitter();helper.stderr=new PassThrough();helper.kill=signal=>{helperSignals.push(signal);queueMicrotask(()=>{helper.emit('exit',null,signal);helper.stderr.end();helper.emit('close',null,signal);});};queueMicrotask(()=>child.emit('close',null,'SIGKILL'));return helper;}};
   const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
-  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
+  const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+(authCrash?'\nopenStockTty=()=>({fd:3});retireStockTty=()=>testRestored();':'')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
   function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
   function durableIntent(){
@@ -168,8 +174,16 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
     binding.attempt=module.namespace.beginPreIntentAttempt(attempt,ordinary,binding.exposure);
   }
   const task=module.namespace.runOwnedStockChild(selected,value.review,value.publicCase,binding,value.owner);
-  return {task,sent,signals,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
+  return {task,sent,signals,helperSignals,terminalRestored:()=>terminalRestored,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
 }
+
+test('stock child exit during input retires reader and restores terminal promptly',async()=>{
+ const value=syntheticCase();
+ try{
+  const model=await childModel(value,({message,frame,binding})=>{if(message.phase==='bound-go')frame({schema:1,phase:'auth-required',case32:caseId,reviewSha256:binding.reviewDigest});},null,false,false,null,true,true);
+  await assert.rejects(model.task);assert.ok(model.helperSignals.includes('SIGTERM'));assert.equal(model.terminalRestored(),true);assert.ok(!model.sent.some(x=>x.phase==='auth-ready'));
+ }finally{value.close();}
+});
 
 test('generated modern mode completes without opening a terminal',async()=>{
  const value=syntheticCase();
