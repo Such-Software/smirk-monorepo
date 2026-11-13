@@ -36,7 +36,7 @@ sys.dont_write_bytecode = True
 exec(compile(_source, str(MAKER_PATH), 'exec'), m.__dict__)
 Refusal, need, sha, canonical = m.Refusal, m.need, m.sha, m.canonical
 read_bytes, exact, integer, absolute, decode = m.read_bytes, m.exact, m.integer, m.absolute, m.decode
-MODERN_MESSAGING_ADMISSION = None
+MODERN_MESSAGING_ADMISSION = {'schema':1,'kind':'modern-stock-local-identity-v1','stockPlanSha256':'7f8b7dba00c86a21b5d4c1ffade0adc273db65b349541cc05e5006d311342af8','peer':'peer-a','operations':['new']}
 MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
 LIMIT = 65536
 PUBKEY = re.compile(r'0[23][0-9a-f]{64}\Z')

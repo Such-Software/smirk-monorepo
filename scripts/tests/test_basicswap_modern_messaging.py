@@ -95,6 +95,16 @@ class NativeImportTests(unittest.TestCase):
         with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(self.review,selected)
         with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(review,None)
 
+    def test_actual_selected_local_identity_is_new_only(self):
+        review=copy.deepcopy(self.review);review['action']={'operation':'new'}
+        if s.MODERN_MESSAGING_ADMISSION is None:
+            with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(review,None)
+            return
+        review['sources']['stock_plan_sha256']=s.MODERN_MESSAGING_ADMISSION['stockPlanSha256']
+        self.assertIs(s.validate_modern_messaging_selection(review,s.MODERN_MESSAGING_ADMISSION),s.MODERN_MESSAGING_ADMISSION)
+        review['action']={'operation':'add-native-peer'}
+        with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(review,s.MODERN_MESSAGING_ADMISSION)
+
     def test_public_check_runs_the_same_local_selection_guard(self):
         review=copy.deepcopy(self.review);review['action']={'operation':'new'}
         selected={'schema':1,'kind':'modern-stock-local-identity-v1','stockPlanSha256':review['sources']['stock_plan_sha256'],'peer':'peer-a','operations':['new']}
