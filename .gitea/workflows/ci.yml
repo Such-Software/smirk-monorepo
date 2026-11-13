@@ -614,6 +614,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_stock_reference.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_modern_stock.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_modern_messaging.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_operator_auth.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_hidden_tty_reader.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_mac_alice_outbox_custody.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_controlled_browser_stock_funding_controller.py
           umask 077

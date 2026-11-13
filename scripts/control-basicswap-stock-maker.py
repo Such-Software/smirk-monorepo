@@ -7,6 +7,7 @@ never another attempt. Stock retains its normal swap/recovery responsibilities.
 Fee fields bound advertised rates, not future total wallet fees or settlement.
 """
 import argparse
+import atexit
 import base64
 import errno
 import hashlib
@@ -19,8 +20,12 @@ import re
 import pwd
 import resource
 import signal
+import select
+import socket
 import stat
+import struct
 import sys
+import termios
 import time
 
 PIN = '277b46b0278f1cc76199f7e847988647a1b36e38'
@@ -433,6 +438,109 @@ class Deadline:
         self.check()
 
 
+_HIDDEN_AUTH = []
+
+
+def clear_hidden_auth():
+    while _HIDDEN_AUTH:
+        value = _HIDDEN_AUTH.pop()
+        value[:] = b'\0' * len(value)
+
+
+atexit.register(clear_hidden_auth)
+
+
+def prepare_operator_auth(owner, helper, profile, plan_sha256, deadline, guard, tty_fd=None, prompt_request=None, prompt_confirm=None):
+    """Prove the accepted socket, then read a hidden marker and optional TTY input."""
+    deadline.check(); guard(); owner.check()
+    connection = socket.create_connection(('127.0.0.1', owner.port), timeout=min(10, max(.001, deadline.end-time.monotonic())))
+    try:
+        owner.connected(connection); owner.check(); guard(); deadline.check()
+        helper.validate_retained_config(profile, plan_sha256)
+        auth = helper.read_private(profile / 'local-controller-auth.json')
+    finally:
+        connection.close()
+    if auth != {'mode':'operator-hidden-password'}:
+        need(type(auth) is dict and 'mode' not in auth, 'stock_auth_marker_invalid')
+        return None
+    deadline.check(); guard(); owner.check()
+    if tty_fd == 5:
+        try:info=os.fstat(5)
+        except OSError:raise Refusal('stock_private_auth_channel_required') from None
+        need((stat.S_ISSOCK(info.st_mode) or stat.S_ISFIFO(info.st_mode)) and info.st_uid==os.getuid(), 'stock_private_auth_channel_required')
+        need(callable(prompt_request) and callable(prompt_confirm), 'stock_private_auth_parent_required')
+        raw=bytearray();value=bytearray();end=min(deadline.end,time.monotonic()+60)
+        try:
+            prompt_request()
+            while True:
+                left=end-time.monotonic();need(left>0,'stock_hidden_input_timeout')
+                ready,_,_=select.select([5],[],[],left);need(bool(ready),'stock_hidden_input_timeout')
+                part=os.read(5,1029-len(raw));need(len(raw)+len(part)<=1028,'stock_hidden_input_bound')
+                if not part:break
+                raw.extend(part)
+            need(len(raw)>=5 and struct.unpack('>I',raw[:4])[0]==len(raw)-4 and len(raw)-4<=1024,'stock_private_auth_frame_invalid')
+            value.extend(raw[4:])
+            try:value.decode('utf-8')
+            except UnicodeError:raise Refusal('stock_hidden_input_utf8') from None
+            prompt_confirm();deadline.check();guard();owner.check()
+            _HIDDEN_AUTH.append(value);return value
+        except BaseException:
+            value[:]=b'\0'*len(value);raise
+        finally:
+            raw[:]=b'\0'*len(raw);os.close(5)
+    try:
+        need(tty_fd is None, 'stock_hidden_tty_unavailable')
+        fd = os.open('/dev/tty', os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        raise Refusal('stock_hidden_tty_unavailable') from None
+    value = bytearray(); old = None; previous_term = None
+    try:
+        info = os.fstat(fd)
+        need(stat.S_ISCHR(info.st_mode) and os.isatty(fd), 'stock_hidden_tty_unavailable')
+        old = termios.tcgetattr(fd); hidden = termios.tcgetattr(fd); hidden[3] &= ~termios.ECHO
+        previous_term = signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(Refusal('stock_hidden_input_canceled')))
+        termios.tcsetattr(fd, termios.TCSANOW, hidden)
+        os.write(fd, b'Stock UI password: ')
+        end = min(deadline.end, time.monotonic()+60)
+        while True:
+            left = end-time.monotonic(); need(left > 0, 'stock_hidden_input_timeout')
+            ready, _, _ = select.select([fd], [], [], left); need(bool(ready), 'stock_hidden_input_timeout')
+            part = os.read(fd, 1); need(bool(part), 'stock_hidden_input_unavailable')
+            if part in (b'\n',b'\r'): break
+            value.extend(part); need(len(value) <= 1024, 'stock_hidden_input_bound')
+        need(bool(value), 'stock_hidden_input_empty')
+        try: value.decode('utf-8')
+        except UnicodeError: raise Refusal('stock_hidden_input_utf8') from None
+        deadline.check(); guard(); owner.check()
+        _HIDDEN_AUTH.append(value)
+        return value
+    except BaseException:
+        value[:] = b'\0' * len(value)
+        raise
+    finally:
+        primary=sys.exc_info()[1]
+        cleanup_failed = False
+        try:
+            if old is not None:
+                try: termios.tcflush(fd, termios.TCIFLUSH)
+                except BaseException: cleanup_failed = True
+                try: termios.tcsetattr(fd, termios.TCSANOW, old)
+                except BaseException: cleanup_failed = True
+        finally:
+            try:
+                if previous_term is not None: signal.signal(signal.SIGTERM, previous_term)
+            finally:
+                try: os.close(fd)
+                except BaseException: cleanup_failed = True
+        if cleanup_failed:
+            value[:] = b'\0' * len(value)
+            _HIDDEN_AUTH[:] = [item for item in _HIDDEN_AUTH if item is not value]
+            if primary is not None:
+                primary.stock_tty_cleanup_unknown=True
+            else:
+                raise Refusal('stock_hidden_tty_restore_unknown')
+
+
 class Journal:
     """Public operation data only, owner-private files. No replay/recovery write API.
 
@@ -834,17 +942,30 @@ def _prepare_runtime(review, journal, controller_path=None, *, inventory=False):
     need(sha(read_bytes(Path(sources['helper_path']))) == sources['helper_sha256'], 'helper_changed_during_import')
     owner = observer.ConnectedOwner(helper, plan, case['peer'], case['engine_pid'])
     profile = Path(plan['directory']) / case['peer']
+    deadline = Deadline(case['valid_until'])
+    hidden = None
+    if review['schema'] == 5:
+        def admission_guard():
+            journal.check(); check_sources(review, controller_path)
+        channel=journal.channel
+        def request_hidden():
+            channel.send({'schema':1,'phase':'auth-required','case32':channel.case32,'reviewSha256':channel.review_digest})
+        def confirm_hidden():channel.receive('auth-ready')
+        hidden = prepare_operator_auth(owner, helper, profile, sources['stock_plan_sha256'], deadline, admission_guard, tty_fd=5,
+                                       prompt_request=request_hidden,prompt_confirm=confirm_hidden)
 
     def authorization():
         journal.check()
         check_sources(review, controller_path)
         helper.validate_retained_config(profile, sources['stock_plan_sha256'])
         auth = helper.read_private(profile / 'local-controller-auth.json')
+        if hidden is not None:
+            need(auth == {'mode':'operator-hidden-password'} and any(value is hidden for value in _HIDDEN_AUTH), 'stock_auth_marker_invalid')
+            return 'Basic ' + base64.b64encode(b':' + bytes(hidden)).decode()
         password = auth.get('http_password')
         need(isinstance(password, str) and 20 <= len(password) <= 128 and password.isascii(), 'generated_controller_auth_invalid')
         return 'Basic ' + base64.b64encode((':' + password).encode()).decode()
 
-    deadline = Deadline(case['valid_until'])
     def request(method, path, body=None):
         journal.check()
         check_sources(review, controller_path)
@@ -919,5 +1040,7 @@ if __name__ == '__main__':
     except BaseException as error:
         if isinstance(error, SystemExit):
             raise
-        print(json.dumps({'ok': False, 'cause': cause(error), 'settlement_verified': False}))
+        print(json.dumps({'ok': False, 'cause': cause(error), **({'terminal_cleanup_unknown':True} if vars(error).get('stock_tty_cleanup_unknown') else {}), 'settlement_verified': False}))
         raise SystemExit(1)
+    finally:
+        clear_hidden_auth()

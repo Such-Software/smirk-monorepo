@@ -5,9 +5,34 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
+test('stock child retains its existing public channels without a tty',()=>{
+ const legacy=stockChildStdio(null),interactive=stockChildStdio({fd:3});
+ assert.deepEqual(legacy,['ignore','pipe','pipe','pipe','pipe']);
+ assert.deepEqual(interactive.slice(0,5),legacy);assert.equal(interactive[5],'pipe');
+});
+test('native input diagnostics admit only fixed bounded public fields',()=>{
+ const value={schema:1,kind:'stock-hidden-input-refused',cause:'stock_hidden_input_timeout',nativeErrno:null,cleanupFailed:true,cleanup:[{cause:'stock_hidden_tty_restore_unknown',nativeErrno:5}]};
+ assert.deepEqual(readerDiagnostic(Buffer.from(JSON.stringify(value))),value);
+ assert.equal(readerDiagnostic(Buffer.from(JSON.stringify({...value,cause:'arbitrary'}))),null);
+ assert.equal(readerDiagnostic(Buffer.from(JSON.stringify({...value,extra:'private'}))),null);
+ assert.equal(readerDiagnostic(Buffer.alloc(2049)),null);
+});
+test('inventory observation clock excludes only admitted prompt while retaining absolute and regression bounds',async()=>{
+ const vm=await import('node:vm');let wall=100000,mono=1000;
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const slice=source.slice(source.indexOf('function startInventoryClock('),source.indexOf('function ownBoundary('));
+ const module=new vm.SourceTextModule(`${slice}\nexport {startInventoryClock,checkInventoryClock,pauseInventoryForAuth,resumeInventoryAfterAuth}`,{context:vm.createContext({Date:{now:()=>wall},performance:{now:()=>mono},Number,Math,need(ok){if(!ok)throw Error('clock refused');}})});
+ await module.link(()=>{throw Error('unexpected import');});await module.evaluate();
+ const {startInventoryClock,checkInventoryClock,pauseInventoryForAuth,resumeInventoryAfterAuth}=module.namespace, review={valid_until:1000};
+ const clock=startInventoryClock(review);pauseInventoryForAuth(clock,review);assert.throws(()=>pauseInventoryForAuth(clock,review));
+ wall+=45000;mono+=45000;resumeInventoryAfterAuth(clock,review);assert.equal(clock.startedAtMs,wall);checkInventoryClock(clock,review);
+ wall-=1;assert.throws(()=>checkInventoryClock(clock,review));wall+=1;
+ wall+=30000;mono+=30000;assert.throws(()=>checkInventoryClock(clock,review));
+ wall=100000;mono=1000;const absolute=startInventoryClock(review);pauseInventoryForAuth(absolute,review);wall+=90000;mono+=90000;assert.throws(()=>resumeInventoryAfterAuth(absolute,review));
+});
 test('only modern inventory result frames may exceed the original bound',()=>{
  const frame=JSON.stringify({schema:2,phase:'inventory',padding:'x'.repeat(5000)});assert.equal(decodeStockChildFrame(frame,true).phase,'inventory');assert.throws(()=>decodeStockChildFrame(frame,false));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:1,phase:'inventory',padding:'x'.repeat(5000)}),true));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:2,phase:'bound',padding:'x'.repeat(5000)}),true));assert.throws(()=>decodeStockChildFrame(JSON.stringify({schema:2,phase:'inventory',padding:'x'.repeat(8200)}),true));
 });
@@ -112,7 +137,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
   processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
   const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console});
-  const childProcess={spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
+  const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}};
   const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
   const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();

@@ -30,7 +30,7 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
+MAKER_SHA = '15dae2a7f010c463a035e21b2a9e5a980936a117838829eee09fe6ae58d09768'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -812,7 +812,9 @@ class OwnedStockChannel:
             n=os.write(3,raw[offset:]);need(n>0, 'owned_channel_write_failed');offset+=n
 
     def receive(self,phase,intent_digest=None):
-        end=time.monotonic()+2
+        # The parent must join the native reader and restore its terminal before
+        # acknowledging authentication. Other protocol responses remain at 2s.
+        end=time.monotonic()+(8 if phase=='auth-ready' else 2)
         while b'\n'not in self.buffer:
             remaining=end-time.monotonic();need(remaining>0, 'owned_parent_response_deadline')
             ready,_,_=select.select([4],[],[],remaining);need(ready, 'owned_parent_response_deadline')
@@ -867,7 +869,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
         source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
-    return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup)}
+    return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup) or bool(vars(selected).get('stock_tty_cleanup_unknown'))}
 
 
 def run_owned_mv3_child(argv):
@@ -1558,6 +1560,8 @@ if __name__ == '__main__':
                 try:os.write(3,m.canonical(owned_child_failure_frame(True,error,[]))+b'\n')
                 except BaseException:raise SystemExit(2)
             raise SystemExit(2 if retired and error.cleanup else 1)
+        finally:
+            m.clear_hidden_auth()
         raise SystemExit(0)
     try:
         print(json.dumps(run(), sort_keys=True))
@@ -1566,3 +1570,5 @@ if __name__ == '__main__':
             raise
         print(json.dumps({'ok': False, 'cause': public_cause(error), 'settlement_verified': False}))
         raise SystemExit(1)
+    finally:
+        m.clear_hidden_auth()

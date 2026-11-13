@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('modern_messaging',ROOT/'scripts/prepare-basicswap-messaging.py')
@@ -35,6 +36,7 @@ class NativeImportTests(unittest.TestCase):
         self.persist();self.mode='native';self.summary={k:0 for k in ('num_swapping','num_network_offers','num_sent_offers','num_sent_active_offers','num_recv_bids','num_sent_bids','num_sent_active_bids','num_recv_active_bids','num_available_bids','num_watched_outputs')};self.summary.update(network='mainnet',num_network_offers=1)
         self.offer={'offer_id':'7'*56,'addr_from':r.smsg_address(OTHER),'addr_to':r.discovery_address(),'message_nets':'nostr','is_public':True,'is_own_offer':False,'is_expired':False,'is_revoked':False,'swap_type':5,'coin_from':'Litecoin','coin_to':'Wownero','amount_from':'0.0011','amount_to':'0.11','min_bid_amount':'0.0011','lock_time_1':((7200+511)//512)|(1<<22),'lock_time_2':((7200+511)//512)|(1<<22),'feerate_from':1000,'feerate_to':100000,'expire_at':now+3600,'created_at':now}
         self.balances={'LTC':'0.01','WOW':'1'}
+        self.unconfirmed={'LTC':'0','WOW':'0'}
     def persist(self):
         raw=s.canonical(self.facts);self.path.write_bytes(raw);self.path.chmod(0o600);self.review['action']['peer_receipt_sha256']=s.sha(raw)
     def request(self,method,path,body=None):
@@ -50,7 +52,7 @@ class NativeImportTests(unittest.TestCase):
         if path.startswith('/json/offers/'):return [copy.deepcopy(self.offer)]
         if path.startswith('/json/wallets/'):
             coin=path.rsplit('/',1)[1]
-            return {'expected_seed':True,'locked':False,'deposit_address':'FictionalLtc' if coin=='LTC' else 'FictionalWow','blocks':100,'wallet_blocks':100,'balance':self.balances[coin],'unconfirmed':'0','connection_type':'electrum'}
+            return {'expected_seed':True,'locked':False,'deposit_address':'FictionalLtc' if coin=='LTC' else 'FictionalWow','blocks':100,'wallet_blocks':100,'balance':self.balances[coin],'unconfirmed':self.unconfirmed[coin],'connection_type':'electrum'}
         raise AssertionError('Unexpected fixture request')
     def ready(self):
         projection=lambda *_:{'enabled':True,'active':True,'key_pending_restart':False,'restart_required':False,'relays_receiving':1,'relays':[{'connected':True,'receiving':True}]}
@@ -82,5 +84,47 @@ class NativeImportTests(unittest.TestCase):
         with self.assertRaises(s.Refusal):self.ready()
     def test_source_admission_remains_closed_without_private_runtime(self):
         with self.assertRaises(s.Refusal):s.runtime(self.review)
+
+    def test_local_identity_only_selector_cannot_grant_native_import(self):
+        review=copy.deepcopy(self.review);review['action']={'operation':'new'}
+        selected={'schema':1,'kind':'modern-stock-local-identity-v1','stockPlanSha256':review['sources']['stock_plan_sha256'],'peer':'peer-a','operations':['new']}
+        self.assertIs(s.validate_modern_messaging_selection(review,selected),selected)
+        for changes in ({'peer':'peer-b'},{'stockPlanSha256':'e'*64},{'operations':['new','add-native-peer']},{'schema':True},{'nativeSource':{}},{'kind':'modern-stock-messaging-v1'}):
+            with self.subTest(changes=changes),self.assertRaises(s.Refusal):
+                s.validate_modern_messaging_selection(review,{**selected,**changes})
+        with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(self.review,selected)
+        with self.assertRaises(s.Refusal):s.validate_modern_messaging_selection(review,None)
+
+    def test_public_check_runs_the_same_local_selection_guard(self):
+        review=copy.deepcopy(self.review);review['action']={'operation':'new'}
+        selected={'schema':1,'kind':'modern-stock-local-identity-v1','stockPlanSha256':review['sources']['stock_plan_sha256'],'peer':'peer-a','operations':['new']}
+        raw=s.canonical(review)
+        with patch.object(s,'read_bytes',return_value=raw),patch.object(s,'check_sources'),patch.object(s,'MODERN_MESSAGING_ADMISSION',selected):
+            result=s.run(['--review','/public/review.json','--check'])
+            self.assertTrue(result['ok']);self.assertFalse(result['http_requested'])
+        with patch.object(s,'read_bytes',return_value=raw),patch.object(s,'check_sources'),patch.object(s,'MODERN_MESSAGING_ADMISSION',None):
+            with self.assertRaises(s.Refusal):s.run(['--review','/public/review.json','--check'])
+
+    def test_existing_full_messaging_selection_remains_finite(self):
+        selected={'schema':1,'kind':'modern-stock-messaging-v1','stockPlanSha256':self.review['sources']['stock_plan_sha256'],'peer':'peer-a','operations':['new','add-native-peer'],
+                  'nativeSource':self.facts['source'],'clientSourceCommit40':self.facts['clientSourceCommit40'],'maxBalances':{'LTC':'1000000','WOW':'100000000000'}}
+        self.assertIs(s.validate_modern_messaging_selection(self.review,selected),selected)
+        for changes in ({'peer':'peer-b'},{'operations':['add-native-peer']},{'clientSourceCommit40':'0'*40},{'maxBalances':{'LTC':'1','WOW':'1'}}):
+            with self.subTest(changes=changes),self.assertRaises(s.Refusal):
+                s.validate_modern_messaging_selection(self.review,{**selected,**changes})
+
+    def test_local_new_readiness_refuses_funded_wallet_and_existing_work(self):
+        self.review['action']={'operation':'new'};self.inventory=self.inventory[:1]
+        self.summary['num_network_offers']=0;self.balances={'LTC':'0','WOW':'0'}
+        projection=lambda *_:{'enabled':True,'active':True,'key_pending_restart':False,'restart_required':False,'relays_receiving':1,'relays':[{'connected':True,'receiving':True}]}
+        s.check_readiness(self.review,self.request,projection,[],None)
+        self.balances['WOW']='0.00000000001'
+        with self.assertRaises(s.Refusal):s.check_readiness(self.review,self.request,projection,[],None)
+        self.balances['WOW']='0';self.unconfirmed['LTC']='0.00000001'
+        with self.assertRaises(s.Refusal):s.check_readiness(self.review,self.request,projection,[],None)
+        self.unconfirmed['LTC']='0';self.summary['num_sent_offers']=1
+        with self.assertRaises(s.Refusal):s.check_readiness(self.review,self.request,projection,[],None)
+        self.summary['num_sent_offers']=0;self.inventory.append({'addr':'fictional-existing-identity','type':3,'active_ind':1})
+        with self.assertRaises(s.Refusal):s.check_readiness(self.review,self.request,projection,[],None)
 
 if __name__=='__main__':unittest.main()

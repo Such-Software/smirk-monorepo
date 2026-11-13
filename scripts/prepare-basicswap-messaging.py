@@ -24,7 +24,7 @@ import sys
 import time
 import base64
 
-MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
+MAKER_SHA = '15dae2a7f010c463a035e21b2a9e5a980936a117838829eee09fe6ae58d09768'
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
 # This is committed public source, not an operator-supplied executable.
 _source = MAKER_PATH.read_bytes()
@@ -373,12 +373,16 @@ def add_peer(review, review_sha256, journal, request, deadline, identities):
     return {'receipt': str(journal.path / 'peer.receipt.json'), 'receipt_sha256': sha(read_bytes(journal.path / 'peer.receipt.json', private=True)), 'private_key_exported': False, 'peer_enrollment_complete': False, 'funding_authority': False}
 
 
-def runtime(review, journal=None, identities=None):
+def validate_modern_messaging_selection(review, selected):
     sources, setup = review['sources'], review['setup']
-    modern=review['schema']==2
-    if modern:
-        selected=MODERN_MESSAGING_ADMISSION
-        need(type(selected)is dict, 'modern_messaging_source_closed')
+    need(type(selected)is dict, 'modern_messaging_source_closed')
+    if selected.get('kind')=='modern-stock-local-identity-v1':
+        exact(selected,('schema','kind','stockPlanSha256','peer','operations'))
+        need(type(selected['schema'])is int and selected['schema']==1
+             and selected['stockPlanSha256']==sources['stock_plan_sha256']
+             and selected['peer']==setup['peer']=='peer-a' and selected['operations']==['new']
+             and review['action']['operation']=='new', 'modern_messaging_selection_changed')
+    else:
         exact(selected,('schema','kind','stockPlanSha256','peer','operations','nativeSource','clientSourceCommit40','maxBalances'))
         need(type(selected['schema'])is int and selected['schema']==1 and selected['kind']=='modern-stock-messaging-v1'
              and selected['stockPlanSha256']==sources['stock_plan_sha256'] and selected['peer']==setup['peer']=='peer-a'
@@ -394,6 +398,14 @@ def runtime(review, journal=None, identities=None):
             need(facts['source']==selected['nativeSource'] and facts['clientSourceCommit40']==selected['clientSourceCommit40'], 'modern_messaging_native_source_changed')
             for asset in ('LTC','WOW'):
                 need(m.amount(review['action']['max_'+asset.lower()+'_balance_atoms'])<=m.amount(selected['maxBalances'][asset]), 'modern_messaging_campaign_cap')
+    return selected
+
+
+def runtime(review, journal=None, identities=None):
+    sources, setup = review['sources'], review['setup']
+    modern=review['schema']==2
+    if modern:
+        validate_modern_messaging_selection(review, MODERN_MESSAGING_ADMISSION)
     helper = m.load_module('reviewed_stock_lifecycle', sources['helper_path'])
     observer = m.load_module('reviewed_stock_public_observer', sources['observer_path'])
     check_sources(review)
@@ -416,10 +428,14 @@ def runtime(review, journal=None, identities=None):
             need(not os.path.lexists(directory_for(review)), 'messaging_setup_already_attempted_requires_reconciliation')
         else:
             state['journal'].check()
+    hidden = m.prepare_operator_auth(owner, helper, profile, sources['stock_plan_sha256'], deadline, current) if modern else None
     def authorization():
         current()
         helper.validate_retained_config(profile, sources['stock_plan_sha256'])
         auth = helper.read_private(profile / 'local-controller-auth.json')
+        if hidden is not None:
+            need(auth == {'mode':'operator-hidden-password'} and any(value is hidden for value in m._HIDDEN_AUTH), 'stock_auth_marker_invalid')
+            return 'Basic ' + base64.b64encode(b':' + bytes(hidden)).decode()
         password = auth.get('http_password')
         need(isinstance(password, str) and 20 <= len(password) <= 128 and password.isascii(), 'generated_controller_auth_invalid')
         return 'Basic ' + base64.b64encode((':' + password).encode()).decode()
@@ -459,6 +475,8 @@ def run(argv=None):
     raw = read_bytes(absolute(args.review), private=True)
     review = validate(decode(raw))
     need(canonical(review) == raw, 'canonical_review_required')
+    if review['schema']==2:
+        validate_modern_messaging_selection(review, MODERN_MESSAGING_ADMISSION)
     if args.execute:
         need(args.expect_review == sha(raw), 'exact_messaging_review_required')
         need(sys.platform == 'darwin' and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'macos_with_disabled_core_dumps_required')
@@ -488,8 +506,11 @@ def run(argv=None):
             result = add_peer(review, sha(raw), journal, request, deadline, identities)
         return {'ok': True, 'phase': 'receive_identity_acknowledged' if identities is None else 'peer_public_key_import_acknowledged', 'peer': review['setup']['peer'], **result}
     finally:
-        if journal is not None:
-            journal.close()
+        try:
+            if journal is not None:
+                journal.close()
+        finally:
+            m.clear_hidden_auth()
 
 
 
@@ -498,5 +519,5 @@ if __name__ == '__main__':
         print(json.dumps(run(), sort_keys=True))
     except BaseException as error:
         if isinstance(error, SystemExit): raise
-        print(json.dumps({'ok': False, 'cause': m.cause(error), 'funding_authority': False}))
+        print(json.dumps({'ok': False, 'cause': m.cause(error), **({'terminal_cleanup_unknown':True} if vars(error).get('stock_tty_cleanup_unknown') else {}), 'funding_authority': False}))
         raise SystemExit(1)

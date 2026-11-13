@@ -431,12 +431,12 @@ def observe_owned_stock_credit(review, scope, candidate):
     spec=importlib.util.spec_from_file_location('stock_credit_retirement',retirement_path);retire=importlib.util.module_from_spec(spec)
     exec(compile(retirement_bytes,str(retirement_path),'exec'),retire.__dict__);retire._public_support()
     p.need(signal.getitimer(signal.ITIMER_REAL)==(0.0,0.0),'stock_credit_deadline_owner_required')
+    owner,request,observer=m._prepare_runtime(review,scope,child_path,inventory=True)
     previous=signal.signal(signal.SIGALRM,lambda *_:(_ for _ in ()).throw(ValueError('stock_credit_deadline_unknown')))
     outer_deadline=time.monotonic()+30
     signal.setitimer(signal.ITIMER_REAL,30);key=None
     try:
         budget=p.Budget(review['case']['valid_until'])
-        owner,request,observer=m._prepare_runtime(review,scope,child_path,inventory=True)
         plan=m.decode(m.read_bytes(m.absolute(review['sources']['stock_plan_path']),private=True))
         p.need(plan['network']=='mainnet' and review['case']['peer']==('peer-a' if modern else 'peer-b') and plan['wow_daemon']==selected['daemon'], 'stock_credit_runtime_changed')
         wallet_identity=retire.public_current_wallet_identity(owner,review,plan)
