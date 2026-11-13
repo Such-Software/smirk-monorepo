@@ -118,7 +118,7 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null) {
+async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null, modern = false) {
   const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
@@ -131,7 +131,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});
   const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
   if(ordinary)Object.assign(binding,{ordinary:true,operation:ordinary.action.operation,controller:ordinary,exposure:{snapshot:value.owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},childSha256:digest(fs.readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',sourcePath)))});
-  const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough()];
+  const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough(),...(modern?[new PassThrough()]:[])];
   const sent=[],signals=[];let stop;
   child.stop=()=>{child.emit('close',0,null);};
   const processModel=Object.assign(new EventEmitter(),{getuid:process.getuid,execPath:process.execPath,argv:[process.execPath,'/not-the-entry']});
@@ -158,7 +158,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   }
   value.publicCase.offer={offerId28:'1'.repeat(56)};
   child.stdio[4].on('data',raw=>{const message=JSON.parse(String(raw));sent.push(message);behavior({message,frame,durableIntent,child,value,binding,processModel});});
-  const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64),nodeSha256:'8'.repeat(64)};
+  const selected={python:'/unused/python',path:'/unused',stockPlanSha256:'7'.repeat(64),nodeSha256:'8'.repeat(64),...(modern?{schema:2}:{})};
   if(inventory){if(Object.hasOwn(value.review,'expectedReceiveAddressSha256'))selected.receiveTargets='existing-ltc-wow-mainnet';if(Object.hasOwn(value.review,'includeWowPrimary'))selected.wowPrimaryTarget='existing-wow-mainnet-primary-v1';Object.assign(binding,{inventory:true,inventoryRelays:['ws://127.0.0.1:1234'],operation:'inspect'});value.publicCase.case32=binding.reviewDigest;}
   if(creditSelection)Object.assign(binding,{credit:true,creditSelection,creditSelectionDigest:'9'.repeat(64)});
   if(attempts){
@@ -170,6 +170,17 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   const task=module.namespace.runOwnedStockChild(selected,value.review,value.publicCase,binding,value.owner);
   return {task,sent,signals,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
 }
+
+test('generated modern mode completes without opening a terminal',async()=>{
+ const value=syntheticCase();
+ try{
+  const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+   if(message.phase==='bound-go')frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:durableIntent()});
+   else{frame({schema:1,phase:'result',offerId28:'1'.repeat(56),bidId28:'2'.repeat(56)});setImmediate(()=>child.stop());}
+  },null,false,false,null,true);
+  await model.task;assert.equal(model.child.stdio[5].destroyed,true);
+ }finally{value.close();}
+});
 
 test('actual child body retains real budget through held terminal and dispatches only after durable intent',async()=>{
   const value=syntheticCase();let release,seen;const boundary=new Promise(resolve=>{seen=resolve;});

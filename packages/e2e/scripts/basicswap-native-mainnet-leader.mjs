@@ -248,7 +248,7 @@ export function retireStockTty(tty){
  }finally{try{fs.closeSync(tty.fd);}catch{failed=true;}}
  need(!failed,'stock-terminal-restore-unknown');
 }
-export function stockChildStdio(tty){return ['ignore','pipe','pipe','pipe','pipe',...(tty?['pipe']:[])];}
+export function stockChildStdio(modern){return ['ignore','pipe','pipe','pipe','pipe',...(modern?['pipe']:[])];}
 
 async function runOwnedStockChild(selection, review, caseValue, binding, owner) {
   let child, terminal, timer, tty, authChild, authTerminal, authKnown=false, authExited=false, authStarted=false, primary, primaryCaught = false, dispatched = false, result, channelPhase = 'binding', terminalKnown=false, rejectFailure, childCleanupFailed=null, childFailureDelivered=false;
@@ -264,9 +264,8 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     ownBoundary(review, caseValue, binding, owner);
     if(binding.attempt)checkPreIntentAttempt(binding.attempt,binding.controller);
     need(!primaryCaught,'owner-canceled-before-child');
-    if(selection.schema===2)tty=openStockTty();
     child = spawn(selection.python, childArgs, { cwd: ROOT, detached: true, shell: false,
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: stockChildStdio(tty) });
+      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: os.homedir(), PYTHONDONTWRITEBYTECODE: '1' }, stdio: stockChildStdio(selection.schema===2) });
     terminal = new Promise(resolve => { child.once('close', (code, signal) => {terminalKnown=true;if(code===2)childCleanupFailed=true;else if(signal===null&&(code===0||childFailureDelivered&&code===1))childCleanupFailed??=false;else if(childCleanupFailed!==true)childCleanupFailed=null;resolve({code,signal});}); });
     child.once('error',fail);
     child.stdio[4].on('error',fail);
@@ -276,9 +275,10 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
         if (message?.phase==='failure') {exact(message,['schema','phase','cause','cleanupFailed']);need(message.schema===1 && typeof message.cause==='string' && /^[a-z][a-z0-9_]{1,127}$/.test(message.cause) && typeof message.cleanupFailed==='boolean','child-failure-shape');childFailureDelivered=true;childCleanupFailed=message.cleanupFailed||childCleanupFailed===true;refuse(message.cause);}
         if(message?.phase==='auth-required'){
           exact(message,['schema','phase','case32','reviewSha256']);
-          need(selection.schema===2&&channelPhase==='pre-post'&&!authStarted&&tty&&message.schema===1&&message.case32===caseValue.case32&&message.reviewSha256===binding.reviewDigest,'stock-hidden-auth-scope');
+          need(selection.schema===2&&channelPhase==='pre-post'&&!authStarted&&message.schema===1&&message.case32===caseValue.case32&&message.reviewSha256===binding.reviewDigest,'stock-hidden-auth-scope');
           authStarted=true;ownBoundary(review,caseValue,binding,owner);
           if(binding.inventory){pauseInventoryForAuth(binding.inventoryClock,review);clearTimeout(timer);timer=setTimeout(()=>{try{refuse('child-command-deadline');}catch(error){fail(error);}},Math.max(1,binding.inventoryClock.deadline-Date.now()));}
+          tty=openStockTty();need(tty,'stock-hidden-tty-unavailable');
           const reader=readOwned(HIDDEN_READER,32768,false);need(hash(reader)===HIDDEN_READER_SHA,'stock-hidden-reader-changed');
           const program=`import base64,hashlib;raw=base64.b64decode(${JSON.stringify(reader.toString('base64'))},validate=True);assert hashlib.sha256(raw).hexdigest()==${JSON.stringify(HIDDEN_READER_SHA)};exec(compile(raw,'<fixed-stock-tty-reader>','exec'),{'__name__':'__main__'})`;
           authChild=spawn(selection.python,['-I','-B','-c',program],{cwd:ROOT,detached:false,shell:false,
@@ -370,7 +370,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     if(!authKnown){unknown=true;try{refuse('stock-hidden-reader-retirement-unknown');}catch(error){cleanup.push(error);}}
   }
   if (child) {
-    const destroyPipes=()=>{for(const stream of [child.stdio[4],child.stdio[3],child.stdout,child.stderr])try{stream?.destroy();}catch(error){cleanup.push(error);}};
+    const destroyPipes=()=>{for(const stream of [child.stdio[5],child.stdio[4],child.stdio[3],child.stdout,child.stderr])try{stream?.destroy();}catch(error){cleanup.push(error);}};
     if(!childFailureDelivered)destroyPipes();
     const wait=milliseconds=>new Promise(resolve=>{const timer=setTimeout(()=>resolve(false),milliseconds);terminal.then(()=>{clearTimeout(timer);resolve(true);});});
     for (const [signal,milliseconds]of [[childFailureDelivered?null:'SIGTERM',1500],['SIGKILL',1500]]) {
