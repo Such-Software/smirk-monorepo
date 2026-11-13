@@ -1,5 +1,5 @@
 /** Fixed reviewed remote operations only. A caller review cannot enable the owner. */
 export const remoteFundingAdmission = Object.freeze({schema: 1,
-  remoteReviewSha256: 'cfdc148b8ece7e6ab3be48bea64313934e01ed4829f3a8a9ee10fa709bf03e2d',
-  codeSha256: 'c64b769021a64af162c2556917dd86a1e465c19200be61b7a9a6ead4f54f0b3f',
-  activationEvidenceSha256: 'e9213d63b1d52fd595a7f84c3448325b8e953b1ab962c08787727a6ab0863f0b'});
+  remoteReviewSha256: '61d2f6e8917c846da96c862fe4d93f4a2ba82bb4e8aed0db4e52648da8ed67df',
+  codeSha256: '069d3e00919d46617ce47457129fdab17a9906d6a0b6cf2c474bd3da723510f5',
+  activationEvidenceSha256: 'fea0c5f8773edd3fc06114c601d04646f933ecb77e0970e5cc0e96cb90b74da3'});
