@@ -197,8 +197,10 @@ test('the Messages identity picker switches to a burner and back (no publishing)
   const rows = page.locator('[data-testid^="nostr-identity-"]');
   await expect(rows.first()).toBeVisible({ timeout: 30_000 });
   const before = await rows.count();
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByTestId('nostr-add-burner').click();
+  await expect(page.getByTestId('action-dialog')).toBeVisible();
+  await expect(page.getByTestId('action-dialog-cancel')).toBeVisible();
+  await page.getByTestId('action-dialog-continue').click();
   await expect(rows).toHaveCount(before + 1, { timeout: 30_000 });
   // Adding a burner never switches the active identity.
   await expect(page.getByTestId('nostr-npub')).toHaveText(primaryNpub);

@@ -514,8 +514,10 @@ function defineScenarios(): void {
 
     const rowIds = async () => rows.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-testid') ?? ''));
     const before = await rowIds();
-    page.once('dialog', (dialog) => void dialog.accept());
     await footage.tap(page.getByTestId('nostr-add-burner'), 'add a burner identity');
+    await expect(page.getByTestId('action-dialog')).toBeVisible();
+    await expect(page.getByTestId('action-dialog-cancel')).toBeVisible();
+    await page.getByTestId('action-dialog-continue').click();
     await expect(rows).toHaveCount(before.length + 1, { timeout: 30_000 });
     const added = (await rowIds()).filter((id) => !before.includes(id));
     expect(added, 'adding a burner did not add exactly one identity').toHaveLength(1);
@@ -532,8 +534,10 @@ function defineScenarios(): void {
     await expect.poll(async () => ((await active.textContent()) ?? '').trim(), { timeout: 15_000 }).toBe(npub);
     await footage.settled(page, 'seed identity active');
 
-    page.once('dialog', (dialog) => void dialog.accept());
     await footage.tap(page.getByTestId(`nostr-remove-${burnerHex}`), 'remove the burner');
+    await expect(page.getByTestId('action-dialog')).toBeVisible();
+    await expect(page.getByTestId('action-dialog-cancel')).toBeVisible();
+    await page.getByTestId('action-dialog-continue').click();
     await expect(rows).toHaveCount(before.length, { timeout: 30_000 });
     await expect(page.getByTestId(`nostr-identity-${burnerHex}`)).toHaveCount(0);
     await footage.result(page, 'burner removed');
