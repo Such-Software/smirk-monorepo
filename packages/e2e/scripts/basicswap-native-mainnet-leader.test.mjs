@@ -143,7 +143,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   processModel.kill=(_pid,signal)=>{signals.push(signal);if(signal===0 && Object.hasOwn(child,'groupError'))throw child.groupError;if(signal===0 && child.groupVisible)return true;if(signal!==0){queueMicrotask(()=>child.emit('close',null,signal));return true;}const e=new Error('no owned process');e.code='ESRCH';throw e;};
   const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console,testRestored:()=>{terminalRestored=true;}});
   let spawns=0;
-  const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){if(++spawns===1){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}assert.equal(authCrash,true);const helper=new EventEmitter();helper.stderr=new PassThrough();helper.kill=signal=>{helperSignals.push(signal);queueMicrotask(()=>{helper.emit('exit',null,signal);helper.stderr.end();helper.emit('close',null,signal);});};queueMicrotask(()=>child.emit('close',null,'SIGKILL'));return helper;}};
+  const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){if(++spawns===1){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}assert.ok(authCrash);const helper=new EventEmitter();helper.stderr=new PassThrough();helper.kill=signal=>{helperSignals.push(signal);queueMicrotask(()=>{helper.emit('exit',null,signal);helper.stderr.end();helper.emit('close',null,signal);});};queueMicrotask(()=>{if(authCrash==='reported')child.stdio[3].write(JSON.stringify({schema:1,phase:'failure',cause:'stock_fixed_child_refusal',cleanupFailed:true})+'\n');child.emit('close',null,'SIGKILL');});return helper;}};
   const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
   const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+(authCrash?'\nopenStockTty=()=>({fd:3});retireStockTty=()=>testRestored();':'')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
@@ -177,6 +177,14 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   return {task,sent,signals,helperSignals,terminalRestored:()=>terminalRestored,child,processModel,verifyRuntime:module.namespace.assertSelectedRuntime,diagnostic:module.namespace.stockOperatorDiagnostic,retireBudget:module.namespace.retireStockBudget,holdsOwner:module.namespace.holdsOwner,wrapRetirement:module.namespace.wrapRetirement};
 }
 
+test('reported child refusal during input retains its cause and cleanup status',async()=>{
+ const value=syntheticCase();
+ try{
+  const model=await childModel(value,({message,frame,binding})=>{if(message.phase==='bound-go')frame({schema:1,phase:'auth-required',case32:caseId,reviewSha256:binding.reviewDigest});},null,false,false,null,true,'reported');
+  let failure;try{await model.task;}catch(error){failure=error;}
+  assert.ok(failure);const diagnostic=model.diagnostic(failure);assert.equal(diagnostic.cause,'stock_fixed_child_refusal');assert.equal(diagnostic.cleanupFailed,true);assert.ok(model.helperSignals.includes('SIGTERM'));assert.equal(model.terminalRestored(),true);
+ }finally{value.close();}
+});
 test('stock child exit during input retires reader and restores terminal promptly',async()=>{
  const value=syntheticCase();
  try{

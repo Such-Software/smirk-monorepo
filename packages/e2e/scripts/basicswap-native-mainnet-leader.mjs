@@ -276,9 +276,11 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
     child.once('error',fail);
     child.stdio[4].on('error',fail);
     const observed = message => {
+      if(message?.phase==='failure'){
+        try{exact(message,['schema','phase','cause','cleanupFailed']);need(message.schema===1&&typeof message.cause==='string'&&/^[a-z][a-z0-9_]{1,127}$/.test(message.cause)&&typeof message.cleanupFailed==='boolean','child-failure-shape');childFailureDelivered=true;childCleanupFailed=message.cleanupFailed||childCleanupFailed===true;refuse(message.cause);}catch(error){fail(error);}return;
+      }
       sequence = sequence.then(async () => {
         need(!primaryCaught, 'child-revoked');
-        if (message?.phase==='failure') {exact(message,['schema','phase','cause','cleanupFailed']);need(message.schema===1 && typeof message.cause==='string' && /^[a-z][a-z0-9_]{1,127}$/.test(message.cause) && typeof message.cleanupFailed==='boolean','child-failure-shape');childFailureDelivered=true;childCleanupFailed=message.cleanupFailed||childCleanupFailed===true;refuse(message.cause);}
         if(message?.phase==='auth-required'){
           exact(message,['schema','phase','case32','reviewSha256']);
           need(selection.schema===2&&channelPhase==='pre-post'&&!authStarted&&message.schema===1&&message.case32===caseValue.case32&&message.reviewSha256===binding.reviewDigest,'stock-hidden-auth-scope');
