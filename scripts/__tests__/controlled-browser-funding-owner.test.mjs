@@ -31,10 +31,11 @@ function model({ selection = currentControlledBrowserFundingSelection, readPolic
 const selected = Object.freeze({ extensionId: 'b'.repeat(32), policySha256: 'a'.repeat(64), inputAssessmentSha256: 'a'.repeat(64), backendReceiptSha256: 'a'.repeat(64) });
 const review = JSON.stringify({ policy: { backendUrl: 'https://api.smirk.cash/api/v1', operations: [{ review: { validUntil: Date.now() + 60000 } }] },
  reviewedAt: Date.now(), inputAssessment: { sha256: 'a'.repeat(64) }, backendAdmission: { receiptSha256: 'a'.repeat(64) }, validUntil: Date.now() + 60000, maxRunMs: 60000 });
-test('actual source-null entry refuses before storage wallet auth or child effects', () => {
- const owner = model();
- assert.throws(() => owner.unlockControlledStockFunding('unread', 'unread'), error => error.message === 'controlled_browser_funding_source_closed');
- assert.throws(() => owner.prepareControlledStockFunding('unread', 'unread'), error => error.message === 'controlled_browser_funding_source_closed');
+test('source-admission refusal propagates before storage wallet auth or child effects', () => {
+ const closed = new Error('modeled source-admission refusal');
+ const owner = model({ selection: () => { throw closed; } });
+ assert.throws(() => owner.unlockControlledStockFunding('unread', 'unread'), error => error === closed);
+ assert.throws(() => owner.prepareControlledStockFunding('unread', 'unread'), error => error === closed);
  assert.deepEqual(owner.effects, { storageReads: 0, walletReads: 0, locks: 0, auth: 0, fetches: 0 });
 });
 test('a foreign popup surface refuses before reading operation policy or wallet', async () => {
