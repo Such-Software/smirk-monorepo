@@ -47,7 +47,7 @@ class Guards(unittest.TestCase):
         with patch.object(m.importlib.util,'spec_from_file_location',side_effect=AssertionError('owner import')):
             for args in ([],['--run'],['--unlock-local']):
                 with self.assertRaises(m.Refusal):m.main(args)
-        with patch.object(r,'stock_source_pins',side_effect=AssertionError('runtime')):
+        with patch.object(r,'read_owned',return_value=b'null'),patch.object(r,'stock_source_pins',side_effect=AssertionError('runtime')):
             with self.assertRaises(r.Refusal):r.stock_local_binding()
     def test_selection_rejects_other_purpose_and_partial_or_caller_grants(self):
         for value in (None,{}, {'purpose':'native-ltc-cancellation'}, {'schema':1,'purpose':r.STOCK_PURPOSE}):
