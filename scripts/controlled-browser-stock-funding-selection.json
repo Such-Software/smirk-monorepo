@@ -17,6 +17,15 @@
       "readerReviewSha256": "07ae996fd478c10f0367f0376a6d7388f5fa2606d8602c87a17580a1fce1e6d1",
       "reviewId": "3aff53333825c3753c3541afb9421ec0",
       "schema": 1
+    },
+    {
+      "assessmentReviewSha256": "0a61828ee90d472201b720b54b0fe6b7fc092225334201ea00e03de6f25a56a2",
+      "nodeSha256": "27db838bb204ef7c21df2931f5656e4c8fb32e6e947f363a402b49714d32b5b1",
+      "purpose": "mac-alice-funding-readonly-assessment",
+      "pythonSha256": "7ebde552773a4045532637b114d645a313e045ac07b26f5e520bf039f1e34063",
+      "readerReviewSha256": "1c1b4ce2b4a7c00c4c58545ed1aec542e63c972864461ad0d90df6d9716915bf",
+      "reviewId": "bedef59c45256c52a839f99ec57432bd",
+      "schema": 1
     }
   ],
   "schema": 1
