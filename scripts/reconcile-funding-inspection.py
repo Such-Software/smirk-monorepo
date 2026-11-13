@@ -19,8 +19,8 @@ import re
 import select
 
 # Only a separately reviewed exact case can activate this owner.
-RECONCILIATION_ADMISSION = {'case_sha256': '9c6075a557e89aacccc8ab2a897a6dfaf577782d0efe3aef9038b4ca85982097',
-                            'review_sha256': '0bb3b0e68788030a1adb7c361aa765a8af44de99e2e0e6e83adf15a08288bddf'}
+RECONCILIATION_ADMISSION = {'case_sha256': '5fe45e9c7108370455f7f6bd36bdec0dc5899fc8a87ab477f15255f90866cdb7',
+                            'review_sha256': '8c529ec175f01b1c5cbeef34917b1c698da759db25a1bbda92d1277300fdd1b2'}
 UID = 1000
 PROFILE = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/alice-profile-r1')
 EXTENSION = Path('/home/jw/Build/smirk-first-native-r6-case-20261027/prepared/extension')
