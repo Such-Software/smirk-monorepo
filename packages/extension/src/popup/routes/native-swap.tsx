@@ -6,6 +6,7 @@ import { NativeFollowerPanel } from '../native-follower-panel';
 import {NativeReverseMakerPanel,NativeReverseRequesterPanel} from '../native-reverse-panels';
 import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
 import {NativeOrdinaryPublicDetails} from '../native-ordinary-public-details';
+import {NativePrechargeIdentityPanel} from '../native-precharge-identity-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
@@ -212,6 +213,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
   <h1>Peer-to-peer swaps</h1>
+  <NativePrechargeIdentityPanel manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
    {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}

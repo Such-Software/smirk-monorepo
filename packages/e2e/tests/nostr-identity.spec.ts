@@ -36,8 +36,6 @@ test('Settings → Nostr identities: switcher CRUD + link round-trip', async ({
   );
 
   const page = await context.newPage();
-  // Auto-accept the "remove identity" confirm() dialog when it fires.
-  page.on('dialog', (d) => void d.accept());
 
   // ── 1. onboarding: import alice → authenticated (real balance rendered) ──
   await importAndUnlock(page, { extensionId, mnemonic: MNEMONIC! });
@@ -62,6 +60,9 @@ test('Settings → Nostr identities: switcher CRUD + link round-trip', async ({
 
   // ── add a BURNER (random, seed-independent) → a second row appears ──────
   await page.getByTestId('nostr-add-burner').click();
+  await expect(page.getByTestId('action-dialog')).toBeVisible();
+  await expect(page.getByTestId('action-dialog-cancel')).toBeVisible();
+  await page.getByTestId('action-dialog-continue').click();
   await expect(idRows).toHaveCount(2);
   await expect(page.locator('#root')).toContainText(/burner/i);
 
@@ -79,6 +80,9 @@ test('Settings → Nostr identities: switcher CRUD + link round-trip', async ({
 
   // ── remove the burner → back to a single identity ───────────────────────
   await page.locator('[data-testid^="nostr-remove-"]').first().click();
+  await expect(page.getByTestId('action-dialog')).toBeVisible();
+  await expect(page.getByTestId('action-dialog-cancel')).toBeVisible();
+  await page.getByTestId('action-dialog-continue').click();
   await expect(idRows).toHaveCount(1);
 
   // ── 4. REAL link round-trip for the active (seed) identity ──────────────
