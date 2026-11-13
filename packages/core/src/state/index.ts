@@ -62,6 +62,7 @@ export {
   SessionStateStore,
   migrate,
   withoutWriteStamp,
+  canonicalJson,
 } from './session-state';
 export type { Migration, SessionState, Route, WizardState } from './session-state';
 

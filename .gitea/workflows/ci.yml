@@ -603,6 +603,7 @@ jobs:
             packages/e2e/scripts/basicswap-first-entry-file-projection.test.mjs \
             packages/e2e/scripts/basicswap-native-first-leader.test.mjs \
             packages/e2e/scripts/basicswap-native-linux-identity.test.mjs \
+            packages/e2e/scripts/controlled-funding-selection-projection.test.mjs \
             packages/e2e/fixtures/native-first-leader-credit.test.ts \
             packages/e2e/fixtures/native-stock-wow-credit.test.ts
           node --experimental-vm-modules --test --test-timeout=120000 \
@@ -613,8 +614,15 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_stock_reference.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_modern_stock.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_basicswap_modern_messaging.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_operator_auth.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_stock_hidden_tty_reader.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_mac_alice_outbox_custody.py
           PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_controlled_browser_stock_funding_controller.py
+          umask 077
+          fixture_tmp=$(mktemp -d "$HOME/smirk-custody-test.XXXXXXXX")
+          trap 'rm -rf "$fixture_tmp"' EXIT
+          TMPDIR="$fixture_tmp" PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_funding_inspection_reconciliation.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/tests/test_funding_inspection_privileged_observation.py
 
       # The guards of every live E2E lane (areas A to H) and of the v0.3.1
       # release runner: the frame guards and recorders (in real Chromium), the

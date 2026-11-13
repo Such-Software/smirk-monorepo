@@ -65,15 +65,17 @@ export function swapDepositDraft(deposit: SwapInFlight, now: number = Date.now()
 export function openSwapDepositInSend(
   store: SessionStateStore,
   deposit: SwapInFlight,
-  confirmReplace: (question: string) => boolean,
+  confirmReplace: (question: string) => boolean | Promise<boolean>,
+  assertCurrent: () => void = () => {},
 ): Promise<SendHandoff> {
-  return openSendOnDraft(store, swapDepositDraft(deposit), 'this swap deposit', confirmReplace);
+  return openSendOnDraft(store, swapDepositDraft(deposit), 'this swap deposit', confirmReplace, assertCurrent);
 }
 
-/** How the popup asks and tells: `window.confirm` and `window.alert`, injected for tests. */
+/** In-app consent and information, with synchronous test callbacks supported. */
 export interface HandoffDialogs {
-  confirm(question: string): boolean;
-  alert(message: string): void;
+  confirm(question: string): boolean | Promise<boolean>;
+  alert(message: string): void | Promise<void>;
+  assertCurrent?(): void;
 }
 
 /**
@@ -86,8 +88,8 @@ export function swapOpenSendHandler(
   dialogs: HandoffDialogs,
 ): (deposit: SwapInFlight) => Promise<boolean> {
   return async (deposit) => {
-    const handoff = await openSwapDepositInSend(store, deposit, (question) => dialogs.confirm(question));
-    if (handoff.refusal) dialogs.alert(handoff.refusal);
+    const handoff = await openSwapDepositInSend(store, deposit, (question) => dialogs.confirm(question), () => dialogs.assertCurrent?.());
+    if (handoff.refusal) await dialogs.alert(handoff.refusal);
     return handoff.opened;
   };
 }

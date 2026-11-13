@@ -35,7 +35,8 @@ OBSERVER_SHA = 'cdb1ad6e241fbeaeb42f6eb04821e9cb4c843d32d84dad31977f011e4a7061c0
 LIFECYCLE_SHA = '04af22fc9803840711cf3703d8853f104a9de36e7a4daf9433214eabe6c9bf5a'
 MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
 LEGACY_PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
-PUBLIC_MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
+PRIOR_PUBLIC_MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
+PUBLIC_MAKER_SHA = '15dae2a7f010c463a035e21b2a9e5a980936a117838829eee09fe6ae58d09768'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() not in (MAKER_SHA, PUBLIC_MAKER_SHA):
     raise SystemExit('reviewed maker support source changed')
@@ -1013,7 +1014,7 @@ def public_unsigned_inputs(refs, current, home):
             reference(ref['reference_observation'])
             need(ref['reference_observation']==original['referenceEvidence'], 'unsigned_original_observation_changed')
         m.validate_public_case(original, 'Maker', home=home, retained=True) if original['schema']==5 else m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
-        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,) if original['schema']==5 else (PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
+        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA) if original['schema']==5 else (PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
         need(case['case_id'] != current['case']['case_id'], 'distinct_successor_case_required')
         need(all(case[key] == current['case'][key] for key in ('peer', 'ltc_address_sha256', 'wow_address_sha256')), 'retained_wallet_identity_changed')
         need(all(original['sources'][key] == current['sources'][key] for key in ('observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256')), 'retained_runtime_sources_changed')

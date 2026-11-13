@@ -9,7 +9,7 @@ export interface ControlledBrowserFundingSelection {
     readonly extensionId: string;
     readonly walletWasmSha256: string;
 }
-export const controlledBrowserFundingSelection: Readonly<ControlledBrowserFundingSelection> | null = null;
+export const controlledBrowserFundingSelection: Readonly<ControlledBrowserFundingSelection> | null = Object.freeze({"backendReceiptSha256":"365be85202dd7ea0c2b1030a6793002eb76d2cbe6fd188d8a02a31dd0066ce8e","extensionId":"bleihakflfjkkellikdlfjkgbcbmcmil","inputAssessmentSha256":"f0d5fc43aea70e5f9dba6ceae93d3ab36fb051f46f459061e0becbdc44cbe05d","originalExtensionDirectorySha256":"bc30c720ba5cfc2dc02d176f156a0a9d03156bc2eac5f3fcd8ff2cb8bdcf4da6","policySha256":"c493e40706e04bb1787b50a618878b09f9555136b96310fd37a58c1c9d2a9d14","receiveTargetsReceiptSha256":"97bb09ce139c479788fb6b89806159d7b95eb20a74959463c623682189a01c29","retainedProfileIdentitySha256":"f18c7aea4ddc6b2c2d4e185f63cdfe65571c5c68cf0d50c1bd1a6b7e9de6c38f","walletWasmSha256":"6206ebf139e19d5db7f74066373521cfe721478cce9e94fdf8180ff35711f8d0"});
 /** Finite campaign policy set. Each page may claim only one exact policy for its lifetime. */
 export const controlledBrowserFundingSelectionSet: ReadonlyArray<Readonly<ControlledBrowserFundingSelection>>|null=null;
 let claimed:Readonly<ControlledBrowserFundingSelection>|undefined;
@@ -33,7 +33,7 @@ export function currentControlledBrowserFundingSelection():Readonly<ControlledBr
 }
 
 /** Separate, exact-policy approval for the controlled WOW ledger producer. */
-export const controlledBrowserFundingWowLedgerSelection: Readonly<{policySha256:string;activationEvidenceSha256:string}> | null = null;
+export const controlledBrowserFundingWowLedgerSelection: Readonly<{policySha256:string;activationEvidenceSha256:string}> | null = Object.freeze({"policySha256":"c493e40706e04bb1787b50a618878b09f9555136b96310fd37a58c1c9d2a9d14","activationEvidenceSha256":"17ba4a344d7f9dda02144c10ecc2af6ace7f3cfc878a1a6239e72217576e8f0f"});
 export function controlledBrowserFundingWowLedgerSelected(policySha256:string):boolean {
  const selected=controlledBrowserFundingWowLedgerSelection;
  if(selected===null)return false;

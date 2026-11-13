@@ -101,7 +101,7 @@ class ModernStockTests(unittest.TestCase):
     def test_modern_unsigned_input_reopens_the_exact_parent_observation(self):
         u=load('modern_unsigned_input_fixture',Path(__file__).with_name('test_basicswap_public_unsigned_custody.py'))
         with tempfile.TemporaryDirectory() as directory:
-            sample=u.Fixture(Path(directory).resolve());old=sample.old;case=old['case'];old['schema']=5
+            sample=u.Fixture(Path(directory).resolve(),maker_sha=u.r.PRIOR_PUBLIC_MAKER_SHA);old=sample.old;case=old['case'];old['schema']=5
             case.update(source_commit=r.reference()['sourceCommit'],protocol=8,peer='peer-a',peer_messaging_address=r.discovery_address())
             _,evidence=g.fixture(sample.home);evidence.update(case32=case['case_id'],observedAt=case['valid_until']-1800,validUntil=case['valid_until'],stockPlanSha256=old['sources']['stock_plan_sha256'])
             evidence['engine']['pid']=case['engine_pid']
@@ -118,9 +118,28 @@ class ModernStockTests(unittest.TestCase):
                 if name=='publish.intent.json':value.update(body=body,body_sha256=m.sha(m.canonical(body)),review_sha256=sample.envelope['sha256'])
                 sample.refs['files'][name]=u.write(journal/name,value)['sha256']
             sample.refs.update(controller=sample.original,envelope=sample.envelope,reference_observation=old['referenceEvidence'])
+            original=Path(sample.original['path']).read_bytes()
             self.assertEqual(sample.inputs()[0]['offer_id'],sample.offer)
+            self.assertEqual(Path(sample.original['path']).read_bytes(),original)
             sample.refs['reference_observation']=dict(old['referenceEvidence'],sha256='f'*64)
             with self.assertRaises(u.r.Refusal):sample.inputs()
+
+            # Rebuild internally consistent synthetic journals for invalid source
+            # identities so refusal cannot be attributed to a stale digest.
+            sample.refs['reference_observation']=old['referenceEvidence']
+            for forbidden in (u.r.LEGACY_PUBLIC_MAKER_SHA,'f'*64):
+                old['sources']['self_sha256']=forbidden
+                sample.current['sources']=copy.deepcopy(old['sources'])
+                sample.original=u.write(Path(sample.original['path']),old)
+                envelope['controller']=sample.original
+                sample.envelope=u.write(Path(sample.envelope['path']),envelope)
+                binding_digest=m.case_binding(old)
+                for name in sample.refs['files']:
+                    value=m.decode((journal/name).read_bytes());value['case_sha256']=binding_digest
+                    if name=='publish.intent.json':value['review_sha256']=sample.envelope['sha256']
+                    sample.refs['files'][name]=u.write(journal/name,value)['sha256']
+                sample.refs.update(controller=sample.original,envelope=sample.envelope)
+                with self.assertRaises(u.r.Refusal):sample.inputs()
 
     def test_native_submitted_bid_and_authenticated_stock_sender_are_separate(self):
         native=load('modern_native_facts_fixture',Path(__file__).with_name('test_basicswap_modern_messaging.py'))

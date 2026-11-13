@@ -12,6 +12,7 @@ import { store } from '../singletons';
 import { cancelInboxItem } from '../inbox-actions';
 import { MessagesRoute } from './messages';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
+import { showMessage, useActionDialogScope } from '../action-dialog';
 
 /**
  * InboxPasteRouter: universal paste-and-dispatch screen.
@@ -411,6 +412,7 @@ export function InboxRouter({
 }) {
   const { navigate, route } = useRoute();
   const [actionError, setActionError] = useState<string | null>(null);
+  const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertGrinReady = () => {
     if (!restoreContext) return;
     if (restoreContext.fingerprint !== wallet.fingerprint) throw new Error('Restore context belongs to a different wallet.');
@@ -495,7 +497,7 @@ export function InboxRouter({
     });
     assertGrinReady();
     if (cancelRes.error) {
-      window.alert(`Couldn't cancel: ${cancelRes.error}`);
+      await showMessage(`Couldn't cancel: ${cancelRes.error}`, actionDialog.signal);
       return;
     }
     await onRefresh();

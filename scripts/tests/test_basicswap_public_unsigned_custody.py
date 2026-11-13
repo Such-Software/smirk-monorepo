@@ -24,9 +24,9 @@ def write(path,value):
 def node(path):return r.node(path.stat())
 
 class Fixture:
-    def __init__(self,home,reverse=True):
+    def __init__(self,home,reverse=True,maker_sha=None):
         self.home=home;self.now=int(time.time());(home/'Library/Application Support').mkdir(parents=True)
-        self.old=f.review(home,'Maker',reverse);self.old['sources'].update(self_sha256=r.PUBLIC_MAKER_SHA,helper_sha256=r.LIFECYCLE_SHA,observer_sha256=r.OBSERVER_SHA)
+        self.old=f.review(home,'Maker',reverse);self.old['sources'].update(self_sha256=maker_sha or r.PUBLIC_MAKER_SHA,helper_sha256=r.LIFECYCLE_SHA,observer_sha256=r.OBSERVER_SHA)
         plan=write(home/'stock-plan.json',{'directory':str(home),'peers':{'peer-b':1}});self.old['sources']['stock_plan_path']=plan['path'];self.old['sources']['stock_plan_sha256']=plan['sha256']
         c=self.old['case'];c.update(valid_until=self.now-9000,engine_pid=111,offer_ttl_secs=600)
         c['case_id']='1'*64;c['directory']=str(home/'Library/Application Support'/('Smirk-stock-maker-'+c['case_id']))
@@ -63,6 +63,16 @@ class Fixture:
 class UnsignedTests(unittest.TestCase):
     def setUp(self):self.temp=tempfile.TemporaryDirectory(prefix='stock-unsigned-');self.home=Path(self.temp.name).resolve();self.f=Fixture(self.home)
     def tearDown(self):self.temp.cleanup()
+    def test_prior_public_maker_retained_schema4_remains_readable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sample=Fixture(Path(directory).resolve(),maker_sha=r.PRIOR_PUBLIC_MAKER_SHA)
+            original=Path(sample.original['path']).read_bytes()
+            self.assertEqual(sample.inputs()[0]['offer_id'],sample.offer)
+            self.assertEqual(Path(sample.original['path']).read_bytes(),original)
+    def test_prior_public_maker_never_becomes_current_executable_support(self):
+        with patch.object(r,'sha',return_value=r.PRIOR_PUBLIC_MAKER_SHA):
+            with self.assertRaisesRegex(r.Refusal,'ordinary_retirement_support_required'):
+                r._public_support()
     def test_expired_unaccepted_publication_has_exact_history_in_both_directions(self):
         before={p.name:p.read_bytes() for p in Path(self.f.old['case']['directory']).iterdir()};db=(self.f.profile/'db.sqlite').read_bytes()
         facts=self.f.check();self.assertEqual(facts['retired_case_ids'],[self.f.old['case']['case_id']]);self.assertEqual(facts['retired_offer_ids'],[self.f.offer]);self.assertEqual((self.f.profile/'db.sqlite').read_bytes(),db);self.assertEqual({p.name:p.read_bytes() for p in Path(self.f.old['case']['directory']).iterdir()},before)

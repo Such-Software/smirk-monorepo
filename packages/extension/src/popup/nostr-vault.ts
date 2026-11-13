@@ -85,11 +85,14 @@ function looksLikeVault(v: unknown): v is IdentityVault {
 }
 
 /** Load this wallet's vault, seeding a fresh account-0 one on first use. */
-export async function loadVault(keySource: NostrKeySource): Promise<IdentityVault> {
+export async function loadVault(keySource: NostrKeySource, assertCurrent: () => void = () => {}): Promise<IdentityVault> {
+  assertCurrent();
   const raw = await storage.get(vaultStorageKey(keySource));
+  assertCurrent();
   if (looksLikeVault(raw)) return raw;
   const seeded = initIdentityVault(keySource);
   await storage.set(vaultStorageKey(keySource), seeded);
+  assertCurrent();
   return seeded;
 }
 
@@ -115,10 +118,14 @@ export async function exportVaultBackup(keySource: NostrKeySource): Promise<stri
 /** Restore a backup into this wallet's vault. Decrypts under the mnemonic (throws
  *  on a wrong-seed file), merges (base wins on conflicts, appends new identities +
  *  secrets), persists, and returns the merged vault. */
-export async function restoreVaultBackup(keySource: NostrKeySource, text: string): Promise<IdentityVault> {
+export async function restoreVaultBackup(keySource: NostrKeySource, text: string, assertCurrent: () => void = () => {}): Promise<IdentityVault> {
+  assertCurrent();
   const incoming = parseVaultBackup(text, vaultCrypto(keySource).decrypt);
-  const merged = mergeVault(await loadVault(keySource), incoming);
+  const current = await loadVault(keySource, assertCurrent);
+  assertCurrent();
+  const merged = mergeVault(current, incoming);
   await saveVault(keySource, merged);
+  assertCurrent();
   return merged;
 }
 

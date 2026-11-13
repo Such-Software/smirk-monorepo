@@ -40,7 +40,8 @@ import {
   clearPendingPremium,
 } from '../premium-pending';
 import { openPremiumPaymentInSend } from '../premium-handoff';
-import { store } from '../singletons';
+import { store, walletKeystore } from '../singletons';
+import { confirmAction, useActionDialogScope } from '../action-dialog';
 
 const muted = { fontSize: 12, opacity: 0.65, lineHeight: 1.5 } as const;
 
@@ -94,6 +95,10 @@ export function PremiumPurchase({
   const [lastChecked, setLastChecked] = useState<number | null>(null);
   const [pollTick, setPollTick] = useState(0);
   const checking = useRef(false);
+  const actionDialog = useActionDialogScope(fingerprint, apiBase, pending);
+  const assertDialogCurrent = () => {
+    if (!actionDialog.isCurrent()) throw new Error('The invoice or wallet changed while confirmation was open.');
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -194,7 +199,13 @@ export function PremiumPurchase({
     if (!option) return;
     setMessage(null);
     try {
-      const handoff = await openPremiumPaymentInSend(store, option, (q) => window.confirm(q));
+      const capturedWallet = await walletKeystore.getState();
+      const assertCaptured = () => {
+        assertDialogCurrent();
+        if (capturedWallet.kind !== 'unlocked' || capturedWallet.wallet.fingerprint !== fingerprint) throw new Error('Unlock this wallet before opening its payment.');
+        walletKeystore.assertUnlockedWallet(capturedWallet.wallet);
+      };
+      const handoff = await openPremiumPaymentInSend(store, option, (q) => confirmAction(q, actionDialog.signal), assertCaptured);
       if (handoff.refusal) setMessage({ tone: 'error', text: handoff.refusal });
     } catch {
       setMessage({ tone: 'error', text: 'Could not open Send. Pay at the checkout instead.' });

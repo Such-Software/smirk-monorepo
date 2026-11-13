@@ -11,18 +11,18 @@ import { installMiniDom,miniDocument,byTestId,click,type MiniElement } from '../
 
 let root:MiniElement,restore:()=>void,previousWindow:PropertyDescriptor|undefined;
 const flush=()=>act(()=>new Promise(resolve=>setTimeout(resolve,0)));
-beforeEach(()=>{restore=installMiniDom();root=miniDocument.createElement('div');Object.assign(miniDocument,{visibilityState:'visible',addEventListener(){},removeEventListener(){}});previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');Object.defineProperty(globalThis,'window',{configurable:true,value:{confirm:()=>true}});});
+beforeEach(()=>{restore=installMiniDom();root=miniDocument.createElement('div');Object.assign(miniDocument,{visibilityState:'visible',addEventListener(){},removeEventListener(){}});previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window');Object.defineProperty(globalThis,'window',{configurable:true,value:{confirm:()=>{throw Error('Browser-native confirmation must not be used.');}}});});
 afterEach(()=>{render(null,root as unknown as Element);restore();if(previousWindow)Object.defineProperty(globalThis,'window',previousWindow);else Reflect.deleteProperty(globalThis,'window');});
-async function panel(read:Function,action:Function){
+async function panel(read:Function,action:Function,confirm:Function=async()=>true){
  const source=await readFile(new URL('../wow-payment-recovery-panel.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('panel.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='WowPaymentRecoveryPanel');assert.ok(fn);
  const code=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn WowPaymentRecoveryPanel',{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'h'}}).outputText;
- return new Function('h','useEffect','useRef','useState','formatAmountWithTicker','readWowRecovery','actOnWowRecovery','WowLedgerRefusal',code)(h,useEffect,useRef,useState,formatAmountWithTicker,read,action,WowLedgerRefusal);
+ return new Function('h','useEffect','useRef','useState','formatAmountWithTicker','readWowRecovery','actOnWowRecovery','WowLedgerRefusal','confirmAction',code)(h,useEffect,useRef,useState,formatAmountWithTicker,read,action,WowLedgerRefusal,confirm);
 }
 const row={operation32:'1'.repeat(64),planDigest32:'2'.repeat(64),kind:'OrdinaryWow',phase:'Signed',recipient:'WW',amountAtomic:'100000000000',maxFeeAtomic:'1000',feeAtomic:'500',transaction32:'3'.repeat(64),attempt:'none'};
 test('rendered panel reads only on gesture and requires a separate confirmation to submit',async()=>{
- let reads=0,actions=0,allow=false;const wallet={};(globalThis as any).window.confirm=()=>allow;
- const Panel=await panel(async()=>{reads++;return [row];},async()=>{actions++;return null;});
+ let reads=0,actions=0,allow=false;const wallet={};
+ const Panel=await panel(async()=>{reads++;return [row];},async()=>{actions++;return null;},async()=>allow);
  act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();assert.equal(reads,0);assert.equal(actions,0);
  click(byTestId(root,'wow-recovery-read')!);await flush();assert.equal(reads,1);assert.ok(root.textContent.includes('1 WOW'));
  click(byTestId(root,'wow-recovery-broadcast')!);await flush();assert.equal(actions,0);
@@ -33,12 +33,66 @@ test('late reads for a replaced wallet are not rendered',async()=>{
  act(()=>render(h(Panel,{wallet:first}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
  act(()=>render(h(Panel,{wallet:second}),root as unknown as Element));finish([row]);await flush();assert.equal(byTestId(root,'wow-recovery-broadcast'),null);
 });
+test('a replacement wallet can read before an aborted old request finishes',async()=>{
+ let finish!:(rows:unknown[])=>void,reads=0,oldSignal:AbortSignal|undefined;
+ const first={},second={},newRow={...row,operation32:'5'.repeat(64),recipient:'new wallet'};
+ const Panel=await panel(async(wallet:unknown,signal:AbortSignal)=>{reads++;if(wallet===first){oldSignal=signal;return new Promise(resolve=>{finish=resolve;});}return [newRow];},async()=>null);
+ act(()=>render(h(Panel,{wallet:first}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
+ act(()=>render(h(Panel,{wallet:second}),root as unknown as Element));await flush();assert.equal(oldSignal?.aborted,true);
+ click(byTestId(root,'wow-recovery-read')!);await flush();assert.equal(reads,2);assert.ok(root.textContent.includes('new wallet'));
+ finish([row]);await flush();assert.ok(root.textContent.includes('new wallet'));assert.ok(!root.textContent.includes('to WW'));
+});
+test('returning to the page can read again without waiting on an aborted hidden request',async()=>{
+ let finish!:(rows:unknown[])=>void,reads=0,signal:AbortSignal|undefined,visibility!:()=>void;
+ Object.assign(miniDocument,{addEventListener(type:string,listener:()=>void){if(type==='visibilitychange')visibility=listener;}});
+ const wallet={},fresh={...row,recipient:'fresh result'},Panel=await panel(async(_wallet:unknown,next:AbortSignal)=>{reads++;if(reads===1){signal=next;return new Promise(resolve=>{finish=resolve;});}return [fresh];},async()=>null);
+ act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
+ Object.assign(miniDocument,{visibilityState:'hidden'});visibility();await flush();assert.equal(signal?.aborted,true);
+ Object.assign(miniDocument,{visibilityState:'visible'});click(byTestId(root,'wow-recovery-read')!);await flush();assert.equal(reads,2);assert.ok(root.textContent.includes('fresh result'));
+ finish([row]);await flush();assert.ok(root.textContent.includes('fresh result'));
+});
 test('detached controls and a hidden page cannot start a payment action',async()=>{
- let actions=0,confirmations=0;const wallet={},other={};(globalThis as any).window.confirm=()=>{confirmations++;return true;};
- const Panel=await panel(async()=>[row],async()=>{actions++;return null;});act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();
+ let actions=0,confirmations=0;const wallet={},other={};
+ const Panel=await panel(async()=>[row],async()=>{actions++;return null;},async()=>{confirmations++;return true;});act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();
  click(byTestId(root,'wow-recovery-read')!);await flush();const old=byTestId(root,'wow-recovery-broadcast')!;
  Object.assign(miniDocument,{visibilityState:'hidden'});click(old);await flush();assert.equal(confirmations,0);assert.equal(actions,0);
  Object.assign(miniDocument,{visibilityState:'visible'});act(()=>render(h(Panel,{wallet:other}),root as unknown as Element));await flush();click(old);await flush();assert.equal(confirmations,0);assert.equal(actions,0);
+});
+
+test('pending consent blocks duplicate actions and reads until an explicit answer',async()=>{
+ let reads=0,actions=0,questions=0,answer!:(value:boolean)=>void;
+ const wallet={},Panel=await panel(async()=>{reads++;return [row];},async()=>{actions++;return null;},()=>{questions++;return new Promise<boolean>(resolve=>{answer=resolve;});});
+ act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
+ const control=byTestId(root,'wow-recovery-broadcast')!;click(control);await flush();click(control);click(byTestId(root,'wow-recovery-read')!);await flush();
+ assert.equal(questions,1);assert.equal(reads,1);assert.equal(actions,0);
+ answer(true);await flush();assert.equal(actions,1);assert.equal(reads,2);
+});
+
+test('late consent after a wallet replacement cannot start recovery',async()=>{
+ let actions=0,answer!:(value:boolean)=>void,signal:AbortSignal|undefined;
+ const first={},second={},Panel=await panel(async()=>[row],async()=>{actions++;return null;},(_question:string,next:AbortSignal)=>{signal=next;return new Promise<boolean>(resolve=>{answer=resolve;});});
+ act(()=>render(h(Panel,{wallet:first}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();click(byTestId(root,'wow-recovery-broadcast')!);await flush();
+ act(()=>render(h(Panel,{wallet:second}),root as unknown as Element));await flush();assert.equal(signal?.aborted,true);
+ assert.equal(byTestId(root,'wow-recovery-broadcast'),null);click(byTestId(root,'wow-recovery-read')!);await flush();assert.ok(byTestId(root,'wow-recovery-broadcast'));
+ answer(true);await flush();assert.equal(actions,0);
+});
+
+test('late consent on a hidden page or after unmount cannot start recovery',async()=>{
+ for(const leave of ['hidden','unmount']){
+  let actions=0,answer!:(value:boolean)=>void,signal:AbortSignal|undefined;
+  const wallet={},Panel=await panel(async()=>[row],async()=>{actions++;return null;},(_question:string,next:AbortSignal)=>{signal=next;return new Promise<boolean>(resolve=>{answer=resolve;});});
+  Object.assign(miniDocument,{visibilityState:'visible'});act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();click(byTestId(root,'wow-recovery-broadcast')!);await flush();
+  if(leave==='hidden')Object.assign(miniDocument,{visibilityState:'hidden'});
+  else{act(()=>render(null,root as unknown as Element));await flush();assert.equal(signal?.aborted,true);}
+  answer(true);await flush();assert.equal(actions,0);render(null,root as unknown as Element);
+ }
+});
+
+test('a detached control for a replaced saved row cannot ask for consent',async()=>{
+ let reads=0,questions=0,actions=0;
+ const wallet={},Panel=await panel(async()=>{reads++;return [reads===1?row:{...row,operation32:'4'.repeat(64)}];},async()=>{actions++;return null;},async()=>{questions++;return true;});
+ act(()=>render(h(Panel,{wallet}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();const old=byTestId(root,'wow-recovery-broadcast')!;
+ click(byTestId(root,'wow-recovery-read')!);await flush();click(old);await flush();assert.equal(questions,0);assert.equal(actions,0);
 });
 
 test('read-only recovery distinguishes a never-enrolled wallet from damaged or missing enrolled state',async()=>{

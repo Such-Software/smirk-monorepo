@@ -202,6 +202,22 @@ class PublicHistoryTests(unittest.TestCase):
                 with self.assertRaises(m.Refusal):m.assert_stage(checked,bad,summary,case,stage,offer,bid,now=150)
                 with self.assertRaises(m.Refusal):m.assert_stage(checked,rows,summary|{'num_swapping':1},case,stage,offer,bid,now=150)
 
+    def test_snapshot_source_mismatch_refuses_before_database_access(self):
+        body,_=fixture();case=current_case(body,('WowForLtc','Maker','Follower','Leader'))
+        review={'schema':4,'case':case,'sources':{'stock_plan_sha256':body['stock']['plan_sha256']}}
+        maker=types.SimpleNamespace(read_bytes=lambda path,maximum:b'foreign retirement source')
+        with patch.object(m.sqlite3,'connect',side_effect=AssertionError('database access reached')) as connect:
+            with self.assertRaises(m.Refusal):
+                m.snapshot_public_rows(body,None,review,{},maker)
+            connect.assert_not_called()
+
+    def test_runtime_source_mismatch_refuses_before_import(self):
+        maker=types.SimpleNamespace(read_bytes=lambda path,maximum:b'foreign retirement source')
+        with patch.object(m.importlib.util,'spec_from_file_location',side_effect=AssertionError('runtime import reached')) as load:
+            with self.assertRaises(m.Refusal):
+                m.runtime_owner(None,{}, {},maker)
+            load.assert_not_called()
+
     def test_existing_snapshot_projection_reads_only_public_columns_and_refuses_pending_wallet_work(self):
         body,_=fixture();case=current_case(body,('WowForLtc','Maker','Follower','Leader'))
         with tempfile.TemporaryDirectory() as directory:

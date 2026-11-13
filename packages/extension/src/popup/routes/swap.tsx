@@ -25,6 +25,8 @@ import { confirmThorchainSwap, thorchainGatewayHost, thorchainOffered, thorchain
 import { nonlogsOffered, nonlogsSwap, ownAddressesOnly } from '../nonlogs';
 import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
+import { confirmAction, showMessage, useActionDialogScope } from '../action-dialog';
+import { assertOperationSession } from '../operation-auth';
 import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } from '../swap-status';
 
 /**
@@ -48,6 +50,12 @@ export function SwapRouter(props: SwapRouterProps) {
  return <ProviderSwapRouter {...props} />;
 }
 function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer }: SwapRouterProps) {
+  const { route } = useRoute();
+  const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
+  const assertDialogCurrent = () => {
+    if (!actionDialog.isCurrent()) throw new Error('The swap screen changed while confirmation was open.');
+    assertOperationSession(wallet);
+  };
   const available = (asset: string) => !restoreContext || !['xmr', 'wow', 'grin'].includes(asset)
     || (!restoreContext.skippedAssets.includes(asset as 'xmr' | 'wow' | 'grin') && !!restoreContext.assets[asset as 'xmr' | 'wow' | 'grin']);
   const requirePair = (pair: { fromAsset: string; toAsset: string }) => {
@@ -626,8 +634,9 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
       // payment waiting for its reply never is. Resolves false when Send did
       // not open, so the swap stays on its deposit step.
       onOpenSend={swapOpenSendHandler(store, {
-        confirm: (question) => window.confirm(question),
-        alert: (message) => window.alert(message),
+        confirm: (question) => confirmAction(question, actionDialog.signal),
+        alert: (message) => showMessage(message, actionDialog.signal),
+        assertCurrent: assertDialogCurrent,
       })}
       onTrocadorFetchStatus={async (id) => {
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
