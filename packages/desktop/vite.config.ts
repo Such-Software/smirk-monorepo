@@ -296,7 +296,7 @@ export default defineConfig({
       },
     },
   },
-  plugins: [nativeSwapProductPlugin(), copyAssetsForDesktop()],
+  plugins: [nativeSwapProductPlugin('desktop'), copyAssetsForDesktop()],
   esbuild: {
     jsx: 'automatic',
     jsxImportSource: 'preact',

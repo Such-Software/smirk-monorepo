@@ -1,3 +1,4 @@
+import {currentPrivateDesktopCandidatePin} from './native-private-desktop-candidate';
 /** Reviewed reverse source data. Only a genuine native handoff can establish a financial owner. */
 export type OrdinaryReverseSurface='browser'|'desktop';
 export type OrdinaryReversePurpose='ordinary-reverse-maker'|'historical-reverse-maker'|'ordinary-reverse-requester'|'historical-reverse-requester';
@@ -130,8 +131,21 @@ function selected(surface:OrdinaryReverseSurface,row:OrdinaryReverseSupport|null
 }
 export function currentOrdinaryReverseMakerAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseMakerAdmission:reviewedOrdinaryDesktopReverseMakerAdmission,'ordinary-reverse-maker') as Readonly<OrdinaryReverseAdmission>|null;}
 export function currentHistoricalReverseMakerSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseMakerSupport:reviewedHistoricalDesktopReverseMakerSupport,'historical-reverse-maker');}
-export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission,'ordinary-reverse-requester') as Readonly<OrdinaryReverseAdmission>|null;}
-export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport,'historical-reverse-requester');}
+declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__?:unknown}}
+// Captured once; product builds replace this expression with a build-owned literal.
+const privateDesktopInjection=(()=>{if(!currentPrivateDesktopCandidatePin())return null;try{const value=import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__;return value?JSON.stringify(value):null;}catch{return null;}})();
+/** Source pin and build-owned injection must agree; runtime inputs never enable this. */
+function privateRequester(surface:OrdinaryReverseSurface,kind:'initial'|'historical'):OrdinaryReverseSupport|null {
+ if(surface!=='desktop')return null;
+ const pin=currentPrivateDesktopCandidatePin(),injected=privateDesktopInjection;
+ if(!pin||!injected)return null;
+ if(injected!==JSON.stringify({evidenceSha256:pin.evidenceSha256,initial:pin.initial,historical:pin.historical}))return fail('schema');
+ const initial=parseOrdinaryReverseSupport(pin.initial,'ordinary-reverse-requester'),historical=parseOrdinaryReverseSupport(pin.historical,'historical-reverse-requester');
+ if(initial.surface!=='desktop'||historical.surface!=='desktop'||initial.appIdentifier!=='cash.smirk.wallet'||historical.appIdentifier!==initial.appIdentifier||initial.appVersion!=='0.3.2'||historical.appVersion!==initial.appVersion||initial.windowLabel!=='main'||historical.windowLabel!==initial.windowLabel||JSON.stringify(initial.bundleTypes)!=='[\"app\"]'||JSON.stringify(historical.bundleTypes)!==JSON.stringify(initial.bundleTypes)||initial.reviewSha256!==historical.reviewSha256||JSON.stringify(initial.source)!==JSON.stringify(historical.source))return fail('schema');
+ return kind==='initial'?initial:historical;
+}
+export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission??privateRequester(surface,'initial'),'ordinary-reverse-requester') as Readonly<OrdinaryReverseAdmission>|null;}
+export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport??privateRequester(surface,'historical'),'historical-reverse-requester');}
 function terms(policy:OrdinaryReverseAdmission,value:Readonly<Record<string,unknown>>):void{
  if(value.protocol_version!=='8'||value.coin_from!=='9'||value.coin_to!=='3'||value.swap_type!=='5')return fail('terms');
  if(BigInt(atoms(value.amount_to))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(value.amount_from))>BigInt(policy.limits.wowPrincipalAtoms))return fail('limits');
