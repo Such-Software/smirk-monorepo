@@ -32,6 +32,7 @@ import {
   type LtcSpendOperation,
   chainProviders,
   api,
+  readBackendConfig,
   smirkBackendBinding,
   applyRelayFloor,
   btcLtcFreshAddrsEnabled,
@@ -1038,6 +1039,21 @@ function recordSendFor(wallet: UnlockedWallet, entry: Parameters<typeof recordSe
   void recordSend(entry, sendJournalKey(btcPrivateKey)).catch(() => undefined);
 }
 
+/** Check the durable selection before asking for a WOW send confirmation.
+ * The ledger repeats its authoritative routing check after confirmation. */
+async function preflightWowBackendSelection(wallet: UnlockedWallet): Promise<void> {
+  assertOperationSession(wallet);
+  const generation = api.getBackendGeneration(), url = api.getBaseUrl(), dialect = api.getWalletApiStyle();
+  let selected;
+  try { selected = await readBackendConfig(storage); }
+  catch { throw new WowLedgerRefusal('backend_selection_unavailable'); }
+  assertOperationSession(wallet);
+  if (api.getBackendGeneration() !== generation || api.getBaseUrl() !== url || api.getWalletApiStyle() !== dialect)
+    throw new WowLedgerRefusal('routing_changed');
+  if (!selected || selected.url !== url || selected.apiStyle !== dialect || !Number.isSafeInteger(selected.chosenAt))
+    throw new WowLedgerRefusal('backend_selection_required');
+}
+
 /**
  * Top-level send dispatcher. SendWizard.onSubmit calls this with the
  * collected Compose-screen fields; we route to per-asset implementations.
@@ -1074,10 +1090,15 @@ export async function send(
     return { ok: false, error: 'Transaction fee rate must be finite and positive.' };
   let lease: LtcSpendLease | undefined;
   try {
+    if (fields.fromAssetId === 'wow') await preflightWowBackendSelection(wallet);
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
   } catch (error) {
-    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
+    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
+      ? 'In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending WOW.'
+      : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'
+      ? 'Could not read your saved server selection. Check Settings > Backend and try again.'
+      : error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
       ? 'Saved WOW payment history has reached its limit. New WOW payments are unavailable; unfinished saved payments can still be reviewed.'
       : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
     if (fields.fromAssetId !== 'ltc') throw error;
