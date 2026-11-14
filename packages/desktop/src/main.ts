@@ -28,7 +28,7 @@ import {
 import { installChromeShim } from './chrome-shim';
 import {currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from '../../core/dist/internal/native-ordinary-leader-admission.js';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from '../../core/dist/internal/native-ordinary-follower-admission.js';
-import {currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../core/dist/internal/native-ordinary-reverse-admission.js';
+import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../core/dist/internal/native-ordinary-reverse-admission.js';
 import {initializeOrdinaryLeaderPlatform} from './native-ordinary-leader-platform';
 import { installDesktopLocalSwaps } from './local-swaps';
 import { installDesktopHttp } from './native-http';
@@ -100,7 +100,7 @@ async function boot(): Promise<void> {
     await installBrowserController();
     await installDesktopLocalSwaps();
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
-    try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
+    try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
     stage = 'wallet interface';
     await import('@smirk/extension/popup');
   } catch {

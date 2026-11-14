@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {nativeSwapProductPlugin,validatePrivateDesktopCandidate} from '../../../native-swap-product-plugin';
-import {currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../../../core/src/internal/native-ordinary-reverse-admission';
+import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../../../core/src/internal/native-ordinary-reverse-admission';
 import {currentPrivateDesktopCandidatePin,type PrivateDesktopCandidatePin} from '../../../../core/src/internal/native-private-desktop-candidate';
 const h=(c:string)=>c.repeat(64);
 const source={algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1' as const,nativeInputsDigest32:h('1'),productWasmDigest32:h('2'),productGlueDigest32:h('3'),walletWasmDigest32:h('4')};
@@ -12,8 +12,9 @@ const historical={...target,purpose:'historical-reverse-requester' as const};
 const bytes=Buffer.from(JSON.stringify({schema:1,kind:'private-desktop-reverse-requester-candidate',initial,historical}));
 const pin:PrivateDesktopCandidatePin={evidenceSha256:createHash('sha256').update(bytes).digest('hex'),initial,historical};
 const metadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:h('1'),wasmSha256:h('2'),moduleSha256:h('3')};
-test('current desktop source is closed even with candidate environment',()=>{
- assert.equal(currentPrivateDesktopCandidatePin(),null);
+test('default runtime injection leaves desktop roles closed',()=>{
+ assert.equal(currentOrdinaryReverseMakerAdmission('desktop'),null);
+ assert.equal(currentHistoricalReverseMakerSupport('desktop'),null);
  assert.equal(currentOrdinaryReverseRequesterAdmission('desktop'),null);
  assert.equal(currentHistoricalReverseRequesterSupport('desktop'),null);
  assert.ok(currentOrdinaryReverseRequesterAdmission('browser'));
@@ -39,11 +40,11 @@ test('reserved candidate define refuses configuration and post-resolution inject
  const resolved:any={command:'build',define:{[key]:'null'}};plugin.configResolved(resolved);resolved.define[key]='{}';
  assert.throws(()=>plugin.buildStart());assert.throws(()=>plugin.generateBundle.handler({},{}));
 });
-test('desktop selection stays closed and candidate input cannot select browser',()=>{
+test('candidate input cannot select browser or an invalid desktop product',()=>{
  const oldCandidate=process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE,oldNative=process.env.SMIRK_NATIVE_SWAP_ADMISSION,oldDigest=process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
  try{process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE='/synthetic';process.env.SMIRK_NATIVE_SWAP_ADMISSION='/synthetic';process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256=h('1');
   assert.throws(()=>(nativeSwapProductPlugin() as any).config({},{command:'build'}),/desktop build/);
-  assert.throws(()=>(nativeSwapProductPlugin('desktop') as any).config({},{command:'build'}),/source selection is closed/);
+  assert.throws(()=>(nativeSwapProductPlugin('desktop') as any).config({},{command:'build'}));
  }finally{for(const [key,value] of [['SMIRK_PRIVATE_DESKTOP_CANDIDATE',oldCandidate],['SMIRK_NATIVE_SWAP_ADMISSION',oldNative],['SMIRK_NATIVE_SWAP_ADMISSION_SHA256',oldDigest]] as const){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });
 
@@ -79,4 +80,26 @@ test('actual build hooks admit only the fixed test pin and recheck evidence and 
  resolved.define[key]='{}';assert.throws(()=>plugin.buildStart.call({emitFile(){}}));assert.throws(()=>plugin.generateBundle.handler.call({emitFile(){}},{},{}));assert.throws(()=>plugin.load('config'));resolved.define[key]=selected.define[key];
  evidence=Buffer.from('changed');assert.throws(()=>plugin.buildStart.call({emitFile(){}}));evidence=bytes;
  wallet=Buffer.from('changed-wallet');assert.throws(()=>plugin.buildStart.call({emitFile(){}}));
+});
+
+
+test('null source pin projection refuses before loading any product',async()=>{
+ const ts=(await import('typescript')).default,{readFile}=await import('node:fs/promises');
+ const raw=await readFile(new URL('../../../native-swap-product-plugin.ts',import.meta.url),'utf8');const ast=ts.createSourceFile('plugin.ts',raw,ts.ScriptTarget.Latest,true);
+ const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='nativeSwapProductPlugin');assert.ok(fn);
+ const js=ts.transpileModule(fn.getText(ast).replace(/^export /,'')+';return nativeSwapProductPlugin',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ let reads=0;const need=(v:unknown,message:string)=>{if(!v)throw Error(message);};
+ const make=new Function('process','PRIVATE_DESKTOP_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need','currentPrivateDesktopCandidatePin','readNativeProductAdmission',js);
+ const plugin:any=make({env:{SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},'private','client','product',need,()=>null,()=>{reads++;throw Error('unexpected product read');})('desktop');
+ assert.throws(()=>plugin.config({},{command:'build'}),/source selection is closed/);assert.equal(reads,0);
+});
+
+test('live source pin matches the exact independently reviewed candidate selection',()=>{
+ const current=currentPrivateDesktopCandidatePin();assert.ok(current);
+ assert.equal(current.evidenceSha256,'3ffc525d923f5027115c9f701d0b5cdfac40cf7cfb4a90eb56a525a27aa7ed39');
+ assert.equal(current.initial.reviewSha256,'c9fe19e47b43abd2c14aff12da92733183e375ad64b254aec587a7ad254236d0');assert.equal(current.historical.reviewSha256,current.initial.reviewSha256);
+ const value={schema:1,kind:'private-desktop-reverse-requester-candidate',initial:current.initial,historical:current.historical};
+ const data=Buffer.from(JSON.stringify(value,null,2)+'\n');assert.equal(createHash('sha256').update(data).digest('hex'),current.evidenceSha256);
+ const selectedMetadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:current.initial.source.nativeInputsDigest32,wasmSha256:current.initial.source.productWasmDigest32,moduleSha256:current.initial.source.productGlueDigest32};
+ const emitted=JSON.parse(validatePrivateDesktopCandidate(current,data,selectedMetadata,current.initial.source.walletWasmDigest32));assert.deepEqual(emitted,{evidenceSha256:current.evidenceSha256,initial:current.initial,historical:current.historical});
 });
