@@ -2823,15 +2823,15 @@ function App() {
           iconUrl: chrome.runtime.getURL('icons/favicon-16.png'),
         }}
         tabBadges={{ inbox: grinInbox.items.length + inboxTips.filter((t) => !t.confirming).length }}
+        identityControl={
+          session && !session.error ? <HeaderIdentitySwitcher wallet={walletState.wallet} /> : null
+        }
         headerActions={
           session && !session.error ? (
-            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' }}>
-              <HeaderIdentitySwitcher wallet={walletState.wallet} />
-              <RefreshIconButton
-                busy={session.refreshing}
-                onClick={() => void handleRefresh()}
-              />
-            </div>
+            <RefreshIconButton
+              busy={session.refreshing}
+              onClick={() => void handleRefresh()}
+            />
           ) : null
         }
         routes={{
