@@ -27,3 +27,11 @@ test('a stale detached action and a closed suspended resume cannot call the new 
  const next={...view,phase:'awaiting-connect'};act(()=>render(h(NativeReverseMakerPanel,{sourceAvailable:true,view:next,onAction}),root as unknown as Element));await flush();click(stale);assert.deepEqual(calls,[]);
  const suspended={...view,foregroundSuspended:true};act(()=>render(h(NativeReverseMakerPanel,{sourceAvailable:false,view:suspended,onAction}),root as unknown as Element));await flush();const resume=byTestId(root,'reverse-maker-resume')!;assert(isDisabled(resume));click(resume);assert.deepEqual(calls,[]);
 });
+
+test('requester explains each listening state without triggering actions',async()=>{
+ const calls:string[]=[], view:NativeReverseRequesterView={...base,phase:'awaiting-ack',acks:[],accepts:[]};
+ const show=(v:NativeReverseRequesterView)=>act(()=>render(h(NativeReverseRequesterPanel,{sourceAvailable:true,view:v,onAction:(action:string)=>calls.push(action)}),root as unknown as Element));
+ show(view);await flush();assert.match(root.textContent,/Select Listen for maker/);assert.deepEqual(calls,[]);
+ show({...view,listening:true});await flush();assert.match(root.textContent,/Listening for the maker/);assert.deepEqual(calls,[]);
+ show({...view,acks:[{schema:1,kind:'ack',digest32:'12'.repeat(32),validUntil:10000}]});await flush();assert.match(root.textContent,/maker replied/i);assert.deepEqual(calls,[]);
+});

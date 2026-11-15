@@ -1799,8 +1799,9 @@ async function confirmTradeStage(label:string,s:Session,description?:string,scop
   try{await new Promise<void>((resolve,reject)=>{
     const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));promptScope.signal.addEventListener('abort',abort,{once:true});
     const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
-    render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
-      <button data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div>,root);
+    render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
+      <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div></section></div>,root);
   });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
 

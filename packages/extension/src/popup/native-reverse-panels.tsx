@@ -44,10 +44,10 @@ export function NativeReverseRequesterPanel({sourceAvailable,view,onAction}:Nati
   {view.foregroundSuspended&&<Button testid="reverse-requester-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(currentResume())onAction('resume');}}>Resume swap</Button>}
   {view.phase==='local'&&button('prepare-connect','Prepare connection')}
   {view.phase==='connect-prepared'&&button('publish-connect','Send connection')}
-  {view.phase==='awaiting-ack'&&<>{button('publish-connect','Resend cached connection')}{view.acks.map(row=><div key={row.digest32}>{button('accept-ack','Accept maker reply',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {view.phase==='awaiting-ack'&&<><p role="status">{view.acks.length?'The maker replied. Accept the reply to continue.':view.listening?'Listening for the maker’s reply.':'Select Listen for maker, then accept the reply when it appears.'}</p>{button('publish-connect','Resend cached connection')}{view.acks.map(row=><div key={row.digest32}>{button('accept-ack','Accept maker reply',!view.inboxLimited,row.digest32)}</div>)}</>}
   {view.phase==='ack-accepted'&&button('prepare-intent','Prepare swap request')}
   {view.phase==='intent-prepared'&&button('publish-intent','Send swap request')}
-  {view.phase==='awaiting-accept'&&<>{button('publish-intent','Resend cached request')}{view.accepts.map(row=><article key={row.parentId28}><p>{row.state==='conflict'?'Conflicting maker responses':row.state==='incomplete'?'Waiting for the complete maker response':'Maker response ready for verification'}.</p>
+  {view.phase==='awaiting-accept'&&<><p role="status">{view.accepts.length?'Review the maker response below.':view.listening?'Listening for the maker’s response.':'Select Listen for maker and wait for the maker to accept your request.'}</p>{button('publish-intent','Resend cached request')}{view.accepts.map(row=><article key={row.parentId28}><p>{row.state==='conflict'?'Conflicting maker responses':row.state==='incomplete'?'Waiting for the complete maker response':'Maker response ready for verification'}.</p>
    {button('accept-reverse','Verify response and continue',row.state==='complete-unverified'&&!view.inboxLimited,row.parentId28)}</article>)}</>}
   {['awaiting-ack','awaiting-accept'].includes(view.phase)&&<div>{button('listen','Listen for maker',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
   {view.phase==='handoff-ready'&&button('take-handoff','Continue as LTC-paying leader')}
