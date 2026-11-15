@@ -142,6 +142,8 @@ export interface SwapTabProps {
   unavailableReason?: string;
   /** Opens the native wallet-scoped presentation only; never initializes an actor. */
   onOpenPeerToPeer?: () => void | Promise<void>;
+  /** Historical access is a saved view, never a new-swap choice. */
+  peerToPeerMode?: 'authoring' | 'saved';
   /** Only a native caller with an enrolled case supplies this adapter. */
   localSwaps?: LocalSwapHandlers;
   /** Assets the user can swap *from*. Filtered by the consumer to
@@ -340,13 +342,15 @@ export function swapProviderCards(
   localSwaps = false,
   nativeEntry = false,
   trocadorAvailable = false,
+  savedPeerOnly = false,
 ): ShownProviderCard[] {
   return PROVIDERS.flatMap(p => {
     if (p.id === 'trocador') return trocadorAvailable ? [p] : [];
     if (p.id === 'native_atomic') return nativeEntry && localSwaps ? [p] : [];
     if (p.id === 'thorchain') return liveProvider(thor)
       ? [{ ...p, blurb: `Cross-chain pools. Available assets: ${tickerList(thor!)}.` }] : [];
-    return nativeEntry || localSwaps ? [p] : [];
+    return nativeEntry || localSwaps ? [{ ...p, ...(nativeEntry && savedPeerOnly
+      ? { name: 'Saved peer-to-peer swaps', blurb: 'View saved swap status and recovery.' } : {}) }] : [];
   });
 }
 
@@ -446,7 +450,7 @@ export function SwapTab(props: SwapTabProps) {
   const nl = props.nonlogs;
   const [localOpen, setLocalOpen] = useState(false);
   const cards = swapProviderCards(thor, nl, !!props.localSwaps, !!props.onOpenPeerToPeer,
-    props.fromAssets.some(from => props.toAssets.some(to => to !== from)));
+    props.fromAssets.some(from => props.toAssets.some(to => to !== from)), props.peerToPeerMode === 'saved');
   const retainedProviderOpen = nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed
     && !!nonlogsWizard.fields.inFlight && !!nl;
   const [peerEntryFailure, setPeerEntryFailure] = useState(false);

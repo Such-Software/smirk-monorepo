@@ -42,14 +42,14 @@ import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } 
  */
 interface SwapRouterProps {
  wallet: UnlockedWallet; session: WalletSession | null; restoreContext?: RestoreContext | null;
- nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>;
+ nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>; peerToPeerMode?: 'authoring' | 'saved';
 }
 export function SwapRouter(props: SwapRouterProps) {
  const { route } = useRoute();
  if (route.current.startsWith('swap/native') && props.nativeSwap) return <NativeSwapRoute {...props.nativeSwap} />;
  return <ProviderSwapRouter {...props} />;
 }
-function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer }: SwapRouterProps) {
+function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
   const { route } = useRoute();
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertDialogCurrent = () => {
@@ -298,6 +298,7 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
     <SwapTab
       {...(connectionError ? { unavailableReason: connectionError } : {})}
       {...(onOpenPeerToPeer ? { onOpenPeerToPeer } : {})}
+      {...(peerToPeerMode ? { peerToPeerMode } : {})}
       {...(localSwaps ? { localSwaps } : {})}
       fromAssets={trocador
         ? listAssets().filter((a) => a.sendable && available(a.id) && trocador.isKnownAsset(a.id)).map((a) => a.id)

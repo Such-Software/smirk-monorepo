@@ -268,6 +268,7 @@ import { NativeSwapSession } from './native-swap-session';
 import { readNativeSwapSourcePolicy } from './native-swap-policy';
 import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
+import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
@@ -2806,6 +2807,9 @@ function App() {
     );
   }
 
+  const nativeEntry = readNativeSwapEntry({ persistent: !ACTION_POPUP,
+    fullUnlock: walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64,
+    hasRetainedSession: nativeManager !== null });
   return (
     <StateProvider store={store} router={router}>
       <AppShell
@@ -2872,7 +2876,8 @@ function App() {
               }}
             />
           ),
-          swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current} onOpenPeerToPeer={openNativeView}
+          swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
+            {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
             nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapSourcePolicy().historicalRecovery === 'available',
               recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, draftScope: renderedNativeScope, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
               availability: ACTION_POPUP ? { state: 'needs-persistent-window' } : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? { state: 'needs-full-unlock' }
