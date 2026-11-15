@@ -119,7 +119,7 @@ function Harness() {
       {...(handlers ? { localSwaps: handlers } : {})}
       fromAssets={['ltc', 'wow']} toAssets={['ltc', 'wow']} resolveBalance={() => 0n}
       parseAmount={() => null} onTrocadorQuote={unavailableProvider} onTrocadorConfirm={unavailableProvider}
-      onOpenSend={() => false} loadTradePrices={async () => []} />}
+      onOpenSend={() => false} />}
   </StateProvider>;
 }
 void (async () => {

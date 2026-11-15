@@ -1,32 +1,6 @@
 /**
- * SwapTab: top-level Swap surface for the wallet.
- *
- * Two concerns in one tab:
- *
- *   1. **Provider list**: every swap route we surface, each labeled
- *      [CEX] or [DEX] so the user can see the trust model at a glance.
- *      Single scrollable list rather than two sub-tabs because (a) the
- *      list is shorter than a screen on every form factor, (b) mobile
- *      doesn't love nested tab bars, and (c) hiding DEX entries behind
- *      a tab when most of them are "coming soon" makes them feel
- *      forgotten instead of telegraphed.
- *   2. **Active provider wizard**: once the user picks an active
- *      provider, the list collapses and that provider's wizard takes
- *      over the tab. v0.3 wires only the Trocador CEX wizard; every
- *      other entry is `coming_soon` or `paused` with status copy.
- *
- * Why a single list instead of CEX/DEX nav: the user's mental model
- * is "which route to use right now", not "which architecture". The
- * [CEX]/[DEX] badge surfaces the trust model without making the user
- * navigate twice. New providers slot in by extending PROVIDERS.
- *
- * Cross-platform: zero platform-specific imports. State persists via
- * `useWizard('swap-trocador')` which uses the @smirk/core store;
- * the same primitive backs the extension popup, Tauri desktop, and
- * Capacitor mobile.
- *
- * Strictly presentational. The consumer wires the actual Trocador
- * calls + persistence + Send-handoff via the handler props.
+ * Available swap routes and retained trade status. Consumers own provider
+ * readiness, persistence, confirmation, and the wallet's Send handoff.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -36,7 +10,6 @@ import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { LocalSwapControl, type LocalSwapHandlers } from './LocalSwapControl';
 import { formatAmountWithTicker, formatAmount } from '../format';
-import { WhereToTrade, type TradePairPrice } from './WhereToTrade';
 
 // ============================================================================
 // Public types
@@ -165,6 +138,8 @@ export type SwapKindBadge = 'CEX' | 'DEX';
 export type SwapProviderStatus = 'active' | 'unavailable' | 'coming_soon' | 'paused';
 
 export interface SwapTabProps {
+  /** Root cause when no configured swap route is available. */
+  unavailableReason?: string;
   /** Opens the native wallet-scoped presentation only; never initializes an actor. */
   onOpenPeerToPeer?: () => void | Promise<void>;
   /** Only a native caller with an enrolled case supplies this adapter. */
@@ -239,20 +214,13 @@ export interface SwapTabProps {
   onResumeSwap?: (swap: SwapSummary) => Promise<void> | void;
   resolveIcon?: (iconKey: string) => string | undefined;
   /**
-   * THORChain. Omit to hide its card. Pairs are decided
-   * live by the consumer (THORChain's own state plus the wallet server's
-   * policy), so an empty pair list shows `unavailableReason` instead.
+   * THORChain. Pairs are decided live by the consumer using the provider's
+   * state and wallet server policy. Without a usable pair, only an explicit
+   * availability check and its status may be shown.
    */
   thorchain?: ThorchainHandlers;
-  /**
-   * NonLogs (order-book exchange, brokered by the wallet server). Omit to
-   * hide its card. Its quotes carry `bookAnalysis`.
-   */
+  /** Retained provider status only. New trades through this provider are closed. */
   nonlogs?: ProviderHandlers;
-  /** Live DEX prices for the WOW/GRIN "where to trade" panel. Optional;
-   *  the panel renders its venue list without them, and calls this only
-   *  when the user asks for prices. */
-  loadTradePrices?: () => Promise<TradePairPrice[]>;
 }
 
 /** Everything a live-provider wizard needs from the consumer. */
@@ -266,8 +234,8 @@ export interface ThorchainHandlers {
   unavailableReason?: string;
   /**
    * Whether the wallet server offers this provider (its `/capabilities`
-   * switch). `false` hides its card; `true` or absent lists it with the live
-   * providers, as a tap target or as unavailable right now.
+   * switch). `false` hides it; a usable pair is also required before it
+   * becomes a new-swap choice.
    */
   offered?: boolean;
   /**
@@ -275,7 +243,7 @@ export interface ThorchainHandlers {
    * request to contact a third party, so a provider that answers from its
    * own servers is checked only when the user taps its card (or has already
    * chosen it). Present while there is no live answer and no check running;
-   * the card then reads as a tap target showing `unavailableReason`.
+   * this is an availability action, separate from the new-swap choices.
    */
   onCheck?: () => void;
   onQuote: (req: { fromAsset: string; toAsset: string; fromAmountAtomic: string }) => Promise<SwapQuoteSummary>;
@@ -303,8 +271,6 @@ interface ProviderCard {
   status: SwapProviderStatus;
   /** Reason / ETA copy when status !== 'active'. */
   statusNote?: string;
-  /** Not live yet, but a tap asks the provider (see `ThorchainHandlers.onCheck`). */
-  checkable?: boolean;
   /** Provider's support channels, displayed in StatusStep failure
    *  states and via the "Provider support" affordance on active cards.
    *  Stack Wallet feedback: 95% of swap support burden comes from
@@ -319,63 +285,22 @@ interface ProviderCard {
   publicTradeUrl?: string;
 }
 
-/** Single source of truth for what the user sees on the Swap tab.
- *  Adding a provider is one entry here + (if active) wiring a wizard
- *  branch below. The order shown is computed by `orderProviders`: live and
- *  server-offered providers first, then coming-soon, then paused; within a
- *  tier, the order of this list. */
+/** Route metadata is separate from visibility so retained trades keep status access. */
 const PROVIDERS: ReadonlyArray<ProviderCard> = [
   {
-    id: 'trocador',
-    kind: 'CEX',
-    name: 'Trocador',
-    blurb: 'Aggregator routing across 20+ providers. BTC, LTC and XMR.',
-    status: 'active',
-    // Ordered most-responsive first. Telegram bot is real-time, email
-    // is hours-to-a-day, Matrix is a community channel (peer help),
-    // X is slow + public; try in that order when you're stuck.
+    id: 'trocador', kind: 'CEX', name: 'Trocador',
+    blurb: 'Compare exchange quotes for the assets in this wallet.', status: 'active',
     support: [
       { label: '@TrocadorSupportBot on Telegram', href: 'https://t.me/TrocadorSupportBot' },
       { label: 'support@trocador.app', href: 'mailto:support@trocador.app' },
-      {
-        label: '#Trocador.app on Matrix',
-        href: 'https://matrix.to/#/%23Trocador.app:matrix.org',
-      },
+      { label: '#Trocador.app on Matrix', href: 'https://matrix.to/#/%23Trocador.app:matrix.org' },
       { label: '@TrocadorApp on X', href: 'https://x.com/TrocadorApp' },
     ],
     publicTradeUrl: 'https://trocador.app/trade?id={ID}',
   },
   {
-    id: 'native_atomic',
-    kind: 'DEX',
-    name: 'Native atomic swaps',
-    blurb: 'Peer-to-peer settlement under development. Not available in this release.',
-    status: 'coming_soon',
-    statusNote: 'In development.',
-  },
-  {
-    id: 'p2p_nostr',
-    kind: 'DEX',
-    name: 'P2P (Nostr orderbook)',
-    blurb: 'Peer offer discovery under development. Not available in this release.',
-    status: 'coming_soon',
-    statusNote: 'In development, together with native atomic swaps.',
-  },
-  {
-    id: 'serai',
-    kind: 'DEX',
-    name: 'Serai',
-    blurb: 'Cross-chain DEX on a dedicated app-chain. XMR/BTC/ETH liquidity.',
-    status: 'coming_soon',
-    statusNote: 'Watching mainnet stability.',
-  },
-  {
-    id: 'thorchain',
-    kind: 'DEX',
-    name: 'THORChain',
-    blurb: 'Cross-chain pools. BTC and LTC; XMR once this wallet server enables it.',
-    status: 'paused',
-    statusNote: 'Not checked yet.',
+    id: 'thorchain', kind: 'DEX', name: 'THORChain',
+    blurb: 'Swap through cross-chain liquidity pools.', status: 'active',
     support: [
       { label: 'THORChain transaction tracker', href: 'https://thorchain.net' },
       { label: 'THORChain Discord', href: 'https://discord.gg/thorchain' },
@@ -383,88 +308,46 @@ const PROVIDERS: ReadonlyArray<ProviderCard> = [
     publicTradeUrl: 'https://thorchain.net/tx/{ID}',
   },
   {
-    id: 'nonlogs',
-    kind: 'CEX',
-    name: 'NonLogs',
-    blurb: 'Order-book exchange. WOW with BTC and XMR, plus BTC, LTC and XMR. Pays your own addresses.',
-    status: 'paused',
-    statusNote: 'Checking NonLogs…',
-    support: [
-      { label: 'info@nonlogs.io', href: 'mailto:info@nonlogs.io' },
-      { label: 'NonLogs support', href: 'https://nonlogs.io' },
-    ],
+    id: 'p2p_nostr', kind: 'DEX', name: 'Peer-to-peer', status: 'active',
+    blurb: 'Browse peer offers and manage your swaps.',
+  },
+  {
+    id: 'native_atomic', kind: 'DEX', name: 'Local peer-to-peer', status: 'active',
+    blurb: 'Manage swaps using your local wallet engine.',
   },
 ];
 
-/** A provider card as shown: its status after live state, and the label of
- *  the small badge beside its name (none for active cards). */
+const RETAINED_PROVIDER: ProviderCard = {
+  id: 'retained', kind: 'CEX', name: 'Saved swap', status: 'unavailable',
+  blurb: 'Status and recovery for an existing trade.',
+};
+
 export type ShownProviderCard = ProviderCard & { badge?: string };
 
 const liveProvider = (h: ProviderHandlers | undefined): boolean =>
-  !!h && h.fromAssets.length > 0 && h.toAssets.length > 0;
+  !!h && h.offered !== false && h.fromAssets.some(from => h.toAssets.some(to => to !== from));
 
 const tickerList = (h: ProviderHandlers): string =>
   [...new Set([...h.fromAssets, ...h.toAssets])].map((a) => a.toUpperCase()).join(', ');
 
-/** Display tier: live and server-offered providers before coming-soon. */
-const TIER: Record<SwapProviderStatus, number> = { active: 0, unavailable: 0, coming_soon: 1, paused: 2 };
-
-/**
- * The Swap tab's provider cards, in display order. A provider the wallet
- * server offers is never shown as paused: it is live, a tap target ("Tap to
- * check", for one that asks a third party only when tapped), or unavailable
- * right now. A provider the server does not offer (switched off, or not wired
- * by the consumer) is not listed at all; Trocador is always listed. Pure, so
- * the order, labels and visibility are testable.
+/** Only configured routes with usable pairs become new-swap choices.
+ * The legacy provider argument remains for saved-trade consumers, never discovery.
+ * A native entry opens discovery and saved swaps; each operation retains its own admission.
  */
 export function swapProviderCards(
   thor: ThorchainHandlers | undefined,
-  nl: ProviderHandlers | undefined,
+  _legacyProvider: ProviderHandlers | undefined,
   localSwaps = false,
   nativeEntry = false,
+  trocadorAvailable = false,
 ): ShownProviderCard[] {
-  const shaped = (p: ProviderCard, h: ProviderHandlers | undefined, live: (h: ProviderHandlers) => string, offeredNote: string): ShownProviderCard | null => {
-    if (!h || h.offered === false) return null;
-    if (liveProvider(h)) {
-      // The note is pre-check copy ("Not checked yet."); a live card has none.
-      const { statusNote: _preCheck, ...rest } = p;
-      return { ...rest, status: 'active', blurb: live(h) };
-    }
-    if (h.onCheck) return { ...p, status: 'unavailable', checkable: true, statusNote: h.unavailableReason ?? offeredNote, badge: 'Tap to check' };
-    return { ...p, status: 'unavailable', statusNote: h.unavailableReason ?? offeredNote, badge: 'Unavailable now' };
-  };
-  const shapeCard = (p: ProviderCard): ShownProviderCard | null => {
-    if (nativeEntry && p.id === 'p2p_nostr') return { ...p, name: 'Peer-to-peer', status: 'active',
-      blurb: 'My offers, peer browsing and wallet-local saved swaps.', statusNote: 'Open the native swap view. Availability and recovery are checked separately.' };
-    if (nativeEntry && p.id === 'native_atomic') return localSwaps ? { ...p, name: 'Local swap engine', status: 'active',
-      blurb: 'Separate controlled desktop engine adapter.', statusNote: 'This local-engine route does not establish native peer-to-peer swap readiness.' } : null;
-
-    if (localSwaps && p.id === 'native_atomic') return null;
-    if (localSwaps && p.id === 'p2p_nostr') return {
-      ...p, name: 'Peer-to-peer', status: 'active',
-      blurb: 'Controlled desktop swaps through your dedicated local engine.',
-      statusNote: 'Review the enrolled wallet case before any command.',
-    };
-    if (p.id === 'thorchain') {
-      return shaped(p, thor, (h) => `Cross-chain pools. Live now: ${tickerList(h)}.`, 'No live pair right now.');
-    }
-    if (p.id === 'nonlogs') {
-      return shaped(
-        p,
-        nl,
-        (h) => `Order-book exchange. Live now: ${tickerList(h)}. Pays your own addresses.`,
-        'No pair for this wallet right now.',
-      );
-    }
-    if (p.status === 'coming_soon') return { ...p, badge: 'Soon' };
-    if (p.status === 'paused') return { ...p, badge: 'Paused' };
-    return p;
-  };
-  const cards = PROVIDERS.map(shapeCard).filter((c): c is ShownProviderCard => c !== null);
-  return cards
-    .map((c, i) => ({ c, i }))
-    .sort((a, b) => TIER[a.c.status] - TIER[b.c.status] || a.i - b.i)
-    .map(({ c }) => c);
+  return PROVIDERS.flatMap(p => {
+    if (p.id === 'trocador') return trocadorAvailable ? [p] : [];
+    if (p.id === 'native_atomic') return nativeEntry && localSwaps ? [p] : [];
+    if (p.id === 'thorchain') return liveProvider(thor)
+      ? [{ ...p, blurb: `Cross-chain pools. Available assets: ${tickerList(thor!)}.` }] : [];
+    return nativeEntry || localSwaps ? [p] : [];
+  });
 }
 
 /** Stable wizard id for the THORChain flow. */
@@ -562,7 +445,10 @@ export function SwapTab(props: SwapTabProps) {
   const thor = props.thorchain;
   const nl = props.nonlogs;
   const [localOpen, setLocalOpen] = useState(false);
-  const cards = swapProviderCards(thor, nl, !!props.localSwaps, !!props.onOpenPeerToPeer);
+  const cards = swapProviderCards(thor, nl, !!props.localSwaps, !!props.onOpenPeerToPeer,
+    props.fromAssets.some(from => props.toAssets.some(to => to !== from)));
+  const retainedProviderOpen = nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed
+    && !!nonlogsWizard.fields.inFlight && !!nl;
   const [peerEntryFailure, setPeerEntryFailure] = useState(false);
   const peerEntry = useRef({ alive: true, pending: false });
   const peerCallback = useRef(props.onOpenPeerToPeer); peerCallback.current = props.onOpenPeerToPeer;
@@ -593,7 +479,7 @@ export function SwapTab(props: SwapTabProps) {
 
   // Provider list when no active wizard; otherwise the active
   // provider's wizard takes the whole tab.
-  if ((!trocador.active || trocador.fields.viewDismissed) && (!thorchain.active || thorchain.fields.viewDismissed) && (!nonlogsWizard.active || nonlogsWizard.fields.viewDismissed)) {
+  if ((!trocador.active || trocador.fields.viewDismissed) && (!thorchain.active || thorchain.fields.viewDismissed) && !retainedProviderOpen) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SwapHeader />
@@ -627,13 +513,11 @@ export function SwapTab(props: SwapTabProps) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {cards.map((p) => {
             const activate =
-              p.checkable && p.id === 'thorchain' && thor?.onCheck
-                ? thor.onCheck
-                : p.status !== 'active'
+              p.status !== 'active'
                 ? null
                 : p.id === 'p2p_nostr' && props.onOpenPeerToPeer
                   ? openPeerEntry
-                : p.id === 'native_atomic' && props.onOpenPeerToPeer && props.localSwaps
+                : p.id === 'native_atomic' && props.localSwaps
                   ? () => setLocalOpen(true)
                 : p.id === 'p2p_nostr' && props.localSwaps
                   ? () => setLocalOpen(true)
@@ -641,9 +525,7 @@ export function SwapTab(props: SwapTabProps) {
                   ? () => void trocador.start(current => freshSwapView(current))
                   : p.id === 'thorchain'
                     ? () => void thorchain.start(current => freshSwapView(current))
-                    : p.id === 'nonlogs'
-                      ? () => void nonlogsWizard.start(current => freshSwapView(current))
-                      : null;
+                    : null;
             return (
               <ProviderRow
                 key={p.id}
@@ -653,16 +535,24 @@ export function SwapTab(props: SwapTabProps) {
             );
           })}
         </div>
-        <WhereToTrade {...(props.loadTradePrices ? { loadPrices: props.loadTradePrices } : {})} />
+        {thor && thor.offered !== false && !liveProvider(thor) && (
+          <section aria-label="Swap availability">
+            {thor.onCheck && <button type="button" data-testid="swap-check-thorchain" onClick={thor.onCheck}>
+              Check THORChain availability
+            </button>}
+            {thor.unavailableReason && <p role="status">{thor.unavailableReason}</p>}
+          </section>
+        )}
+        {cards.length === 0 && <p>{props.unavailableReason ?? 'No swap routes are available for this wallet right now.'}</p>}
       </div>
     );
   }
 
   const usingThor = thorchain.active && !thorchain.fields.viewDismissed && !!thor;
-  const usingNonlogs = !usingThor && nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed && !!nl;
+  const usingNonlogs = !usingThor && retainedProviderOpen;
   const wizard = usingThor ? thorchain : usingNonlogs ? nonlogsWizard : trocador;
-  const card = cards.find((p) => p.id === (usingThor ? 'thorchain' : usingNonlogs ? 'nonlogs' : 'trocador'))!;
-  const stepFromFields = (wizard.fields.step ?? 0) as 0 | 1 | 2 | 3;
+  const card = usingNonlogs ? RETAINED_PROVIDER : PROVIDERS.find(p => p.id === (usingThor ? 'thorchain' : 'trocador'))!;
+  const stepFromFields = (usingNonlogs ? 3 : wizard.fields.step ?? 0) as 0 | 1 | 2 | 3;
   // Closing a view never cancels a trade or discards its recovery details.
   // In particular, failed may mean an unresolved refund, not absence of funds.
   const cancel = () => void wizard.start(current => ({
@@ -832,10 +722,7 @@ function SwapHeader() {
           lineHeight: 1.5,
         }}
       >
-        CEX routes are non-custodial for Smirk but custodial at the
-        exchange that runs the swap. DEX routes such as THORChain are
-        trust-minimized. Pick the route that fits the trust model you
-        want for this trade.
+        Choose an available swap route. Review the terms and fees before confirming.
       </div>
     </header>
   );
@@ -850,7 +737,7 @@ function ProviderRow({
 }) {
   const badge = provider.badge ?? (provider.status === 'paused' ? 'Paused' : provider.status === 'coming_soon' ? 'Soon' : undefined);
   const alarming = provider.status === 'paused';
-  const interactive = (provider.status === 'active' || !!provider.checkable) && onActivate !== undefined;
+  const interactive = provider.status === 'active' && onActivate !== undefined;
   return (
     <button
       onClick={onActivate}
