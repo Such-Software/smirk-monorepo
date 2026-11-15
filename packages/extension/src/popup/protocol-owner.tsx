@@ -1782,14 +1782,15 @@ function confirmLtcLeaderTemplate(template:LeaderTemplate,amountAtoms:string,fee
     const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;promptScope.signal.removeEventListener('abort',cancel);
       if(yes){try{promptScope.assertCurrent();foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
     const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
-    render(<section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
+    render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
+      <section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}>
       <h2>Prepare local swap graph</h2><p>Reserve these wallet inputs and prepare the public swap graph. No transaction will be signed or sent.</p>
       <dl><dt>Swap amount</dt><dd>{amount(amountAtoms,8)} LTC</dd><dt>Maximum funding fee</dt><dd>{amount(template.maxFee,8)} LTC</dd>
         <dt>Wallet change</dt><dd>{template.change?amount(template.change.value,8):'0'} LTC</dd><dt>Refund and change address</dt><dd>{s.wallet.addresses.ltc}</dd><dt>Funding fee rate</dt><dd>{Number(uint(feeRateAtoms))/1000} sat/vB</dd><dt>Deadline</dt><dd>{new Date(Number(template.deadline)*1000).toISOString()}</dd></dl>
       <details><summary>Selected inputs</summary><ol>{template.inputs.map(input=><li>{input.txid}:{input.vout}, {amount(input.value,8)} LTC</li>)}</ol></details>
-      <button type="button" data-testid="protocol-leader-cancel" onClick={()=>finish(false)}>Cancel</button>
-      <button type="button" data-testid="protocol-leader-confirm" onClick={()=>finish(true)}>Prepare graph</button>
-    </section>,host);
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-leader-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button>
+      <button type="button" data-testid="protocol-leader-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Prepare graph</button></div>
+    </section></div>,host);
   });
 }
 
@@ -1802,7 +1803,7 @@ async function confirmTradeStage(label:string,s:Session,description?:string,scop
     const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
     render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
       <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
-      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div></section></div>,root);
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Approve stage</button></div></section></div>,root);
   });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
 

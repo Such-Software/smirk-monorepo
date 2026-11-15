@@ -26,7 +26,7 @@ async function harness(releaseFails=false){
  return {handle,ac,body,restore,expire:()=>{expired=true;},counts:()=>({releases,reserves,native})};
 }
 test('actual owner graph dialog abort retires lease before a proven pre-entry cancellation',async()=>{
- const x=await harness();try{const work=x.handle.acceptReverseOnce(new Uint8Array([1]),[]);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));assert.ok(byTestId(x.body,'protocol-leader-confirm'));x.ac.abort();let caught:unknown;try{await work;}catch(error){caught=error;}assert.equal(consumeReversePreentryCancel(caught),true);assert.equal(consumeReversePreentryCancel(caught),false);assert.deepEqual(x.counts(),{releases:1,reserves:0,native:0});assert.equal(x.body.childNodes.length,0);}finally{x.restore();}
+ const x=await harness();try{const work=x.handle.acceptReverseOnce(new Uint8Array([1]),[]);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));const button=byTestId(x.body,'protocol-leader-confirm');assert.ok(button);assert.ok(parseInt(button.style.minHeight)>=44);assert.equal(button.style.background,'var(--smirk-accent)');x.ac.abort();let caught:unknown;try{await work;}catch(error){caught=error;}assert.equal(consumeReversePreentryCancel(caught),true);assert.equal(consumeReversePreentryCancel(caught),false);assert.deepEqual(x.counts(),{releases:1,reserves:0,native:0});assert.equal(x.body.childNodes.length,0);}finally{x.restore();}
 });
 test('actual owner lease retirement failure never produces the safe cancellation marker',async()=>{
  const x=await harness(true);try{const work=x.handle.acceptReverseOnce(new Uint8Array([1]),[]);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));x.ac.abort();let caught:unknown;try{await work;}catch(error){caught=error;}assert.ok(caught instanceof AggregateError);assert.equal(consumeReversePreentryCancel(caught),false);assert.equal(x.counts().reserves,0);}finally{x.restore();}
@@ -39,4 +39,20 @@ test('expired owner cannot issue proof after graph dialog abort',async()=>{
 
 test('authorization refusal after graph approval cannot issue pre-entry cancel proof',async()=>{
  const x=await harness();try{const work=x.handle.acceptReverseOnce(new Uint8Array([1]),[]);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));click(byTestId(x.body,'protocol-leader-confirm')!);let caught:unknown;try{await work;}catch(error){caught=error;}assert.equal(consumeReversePreentryCancel(caught),false);assert.equal(x.counts().releases,1);}finally{x.restore();}
+});
+
+
+test('actual trade-stage approval renders theme-aware usable controls and cancels cleanly',async()=>{
+ const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+ const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='confirmTradeStage');assert.ok(fn);
+ const js=ts.transpileModule(`let promptOpen=false;${fn.getText(ast)};return confirmTradeStage;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,jsxImportSource:'preact'}}).outputText;
+ const restore=installMiniDom(),body=miniDocument.createElement('body');(miniDocument as typeof miniDocument & {body:MiniElement}).body=body;
+ class Refusal extends Error{constructor(readonly cause:string){super(cause);}}
+ const ac=new AbortController(),scope={signal:ac.signal,assertCurrent(){}},session={foregroundEpoch:{capture:()=>scope},checkOwner(){}};
+ try{const start=new Function('require','exports','render','foreground','ProtocolOwnerRefusal','fail',js)(require,{},render,()=>{},Refusal,(cause:string)=>{throw new Refusal(cause);});
+  const work=start('Synthetic approval',session);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));
+  const approve=byTestId(body,'protocol-stage-confirm')!,cancel=byTestId(body,'protocol-stage-cancel')!;
+  assert.ok(parseInt(approve.style.minHeight)>=44);assert.ok(parseInt(cancel.style.minHeight)>=44);assert.equal(approve.style.background,'var(--smirk-accent)');
+  click(cancel);await assert.rejects(work);assert.equal(body.childNodes.length,0);
+ }finally{restore();}
 });
