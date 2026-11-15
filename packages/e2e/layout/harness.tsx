@@ -111,23 +111,22 @@ render(
       onPopOut: clicked('popout'),
       onLock: clicked('lock'),
       brand,
-      headerActions: desktop
-        ? h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0, maxWidth: '100%' } },
-            h(IdentityPicker, {
-              identities: [{
-                pubkeyHex: '11'.repeat(32),
-                npub: `npub1${'q'.repeat(58)}`,
-                ...(longIdentity ? { handle: `${'w'.repeat(32)}@example.org` } : {}),
-              }],
-              selectedPubkey: '11'.repeat(32),
-              onSelect: clicked('identity'),
-              onManage: clicked('manage'),
-              label: 'Active identity',
-              compact: true,
-              testid: 'header-identity-switcher',
-            }),
-            h(RefreshIconButton, { onClick: clicked('refresh'), busy: false }))
+      identityControl: desktop
+        ? h(IdentityPicker, {
+            identities: [{
+              pubkeyHex: '11'.repeat(32),
+              npub: `npub1${'q'.repeat(58)}`,
+              ...(longIdentity ? { handle: `${'w'.repeat(32)}@example.org` } : {}),
+            }],
+            selectedPubkey: '11'.repeat(32),
+            onSelect: clicked('identity'),
+            onManage: clicked('manage'),
+            label: 'Active identity',
+            compact: true,
+            testid: 'header-identity-switcher',
+          })
         : identityButton,
+      headerActions: h(RefreshIconButton, { onClick: clicked('refresh'), busy: false }),
     }),
   ),
   document.getElementById('root')!,
