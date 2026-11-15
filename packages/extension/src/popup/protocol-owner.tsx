@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
@@ -3799,13 +3800,14 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
    inspectReverseAcceptFrame:inspectPart,
    async acceptReverseOnce(parentWire:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedReverseLeaderContinuation>{
     current();if(busy||child||pending)return fail('busy');const parts=followerParts(parentWire,splits),views=parts.map(inspectPart),first=views[0]!;
-    if(first.part!==0||views.some((part,index)=>part.part!==index||part.parentId28!==first.parentId28))return fail('peer');busy=true;let entered=false;
+    if(first.part!==0||views.some((part,index)=>part.part!==index||part.parentId28!==first.parentId28))return fail('peer');busy=true;let entered=false,graphCanceled=false;
     try{
      await s.drain();initialCurrent();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
      const lease=await s.acquireLedger();scope.assertCurrent();initialCurrent();lease.assertCurrent();if(lease.mode!=='ledger')return fail('storage');
      const selection=await selectLtcLeaderTemplate(s,p.amount_to,p.fee_to,lease);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      assertOrdinaryReverseRequesterTerms(selected.initial,p,selection.template.maxFee);
-     await confirmLtcLeaderTemplate(selection.template,p.amount_to,p.fee_to,s);scope.assertCurrent();initialCurrent();lease.assertCurrent();
+     try{await confirmLtcLeaderTemplate(selection.template,p.amount_to,p.fee_to,s);}catch(error){if(error instanceof ProtocolOwnerRefusal&&error.cause==='canceled')graphCanceled=true;throw error;}
+     scope.assertCurrent();initialCurrent();lease.assertCurrent();
      await authorizeOperation('send',wallet,'Reserve only these exact Litecoin inputs and prepare the reverse swap graph. No transaction is signed or sent.',scope.signal);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      const commitment=templateCommitment(desc.approvalCommitment32,selection.template),text=JSON.stringify({schema:1,session:identity.session32,generation:String(s.generation),descriptor:JSON.stringify(desc),templateCommitment32:commitment,template:selection.template});
      const stageBinding=bytesToHex(sha256(encoder.encode(text))),inner=Object.freeze({type:'reverse-leader-preparation'});
@@ -3821,8 +3823,9 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
      const retained:OwnedLeaderFundingPreview=Object.freeze({...preview,reservation:Object.freeze({operationId:committed.operationId,planDigest:committed.planDigest,namespace:ltcLedgerNamespace(wallet.fingerprint),walletFingerprint:wallet.fingerprint})});
      await s.releaseLedger();scope.assertCurrent();s.assertStage('create-v3',stageBinding);initialCurrent();childNative.completeInitialLeader(initialReference);s.assertStage('create-v3',stageBinding);
      childManaged=manage(childNative,s);child=reverseLeaderContinuation(childNative,s,p,retained,initialReference,relays,sourceOwner,current,close,childManaged);current();return child;
-    }catch(error){const cleanup:unknown[]=[];if(entered)try{await close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
+    }catch(error){const cleanup:unknown[]=[];if(entered)try{await close();}catch(failure){cleanup.push(failure);}if(!graphCanceled||entered||pending||child||childNative||initialReference)return throwFollowerFailure(error,cleanup);}
     finally{for(const part of parts)part.fill(0);try{await s.releaseLedger();}catch(error){const cleanup:unknown[]=[];try{await close();}catch(failure){cleanup.push(failure);}throw new AggregateError([error,...cleanup],'Reverse leader input lease retirement failed.');}finally{s.endStage();busy=false;}}
+    initialCurrent();if(pending||child||childNative||initialReference)return fail('capability');throw reversePreentryCanceled();
    },close});handle.observe();current();return handle;
  }catch(error){const cleanup:unknown[]=[];try{await close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
  finally{root?.fill(0);}

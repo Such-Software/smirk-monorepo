@@ -1,5 +1,6 @@
 /** Modeled relay and owners exercise coordination, not native or financial authority. */
 import {test} from 'node:test';
+import {reversePreentryCanceled} from '../native-reverse-preentry-cancel';
 import assert from 'node:assert/strict';
 import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
@@ -126,4 +127,28 @@ test('public accepted intent appears only after genuine owner handoff succeeds',
  const f=setup(),c=await makerReady(f),input=f.addIntent();f.deliver(input);assert.equal(c.publicAcceptedIntent(),null);
  await c.acceptIntent(c.view().intents[0]!.digest32);assert.deepEqual(c.publicAcceptedIntent(),{id28:'cd'.repeat(28),frameDigest32:hash(input)});
  const before={...f.calls};c.publicAcceptedIntent();assert.deepEqual(f.calls,before);await c.close();assert.throws(()=>c.publicAcceptedIntent());
+});
+
+
+test('pre-entry graph cancel survives foreground suspension and keeps exact response for explicit retry',async()=>{
+ const f=setup(),c=await requesterReady(f);for(const n of [0,1,2,3,4])f.deliver(f.addPart(n));
+ const before=c.view().accepts[0]!,held=deferred<void>();let attempts=0;
+ f.setRequesterHandoff(async()=>{attempts++;if(attempts===1){await held.promise;throw reversePreentryCanceled();}return f.leader;});
+ const first=c.acceptReverse(before.parentId28);await new Promise<void>(yes=>setImmediate(yes));f.suspend();held.resolve();await assert.rejects(first,/canceled/);
+ await c.resumeForeground();const after=c.view().accepts[0]!;assert.deepEqual(after,before);assert.equal(c.view().phase,'awaiting-accept');assert.equal(f.calls.acceptReverse,1);assert.equal(f.counts().requesterClosed,0);
+ await c.acceptReverse(before.parentId28);assert.equal(f.calls.acceptReverse,2);assert.equal(c.takeHandoff(),f.leader);await c.close();
+});
+
+test('unknown producer and cleanup-like errors still retire the requester',async()=>{
+ for(const error of [new Error('unknown producer outcome'),new Error('Graph review canceled. Resume the swap and review it again.'),{cause:'canceled'},new AggregateError([Error('lease')],'cleanup failed')]){
+  const f=setup(),c=await requesterReady(f);for(const n of [0,1,2,3,4])f.deliver(f.addPart(n));f.setRequesterHandoff(async()=>{throw error;});
+  await assert.rejects(c.acceptReverse('ef'.repeat(28)));await c.close();assert.equal(f.counts().requesterClosed,1);await assert.rejects(c.resumeForeground());
+ }
+});
+
+
+test('a consumed pre-entry marker cannot preserve a second failed transition',async()=>{
+ const marker=reversePreentryCanceled();
+ for(let n=0;n<2;n++){const f=setup(),c=await requesterReady(f);for(const i of [0,1,2,3,4])f.deliver(f.addPart(i));f.setRequesterHandoff(async()=>{throw marker;});
+  await assert.rejects(c.acceptReverse('ef'.repeat(28)));if(n===0){assert.equal(f.counts().requesterClosed,0);await c.close();}else{await c.close();assert.equal(f.counts().requesterClosed,1);await assert.rejects(c.resumeForeground());}}
 });

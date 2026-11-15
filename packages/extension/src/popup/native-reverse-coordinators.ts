@@ -168,6 +168,6 @@ export class NativeReverseRequesterCoordinator extends ReverseCoordinatorBase<Na
    for(let index=0;index<copies.length;index++){const row=part(this.#owner.inspectReverseAcceptFrame(copies[index]!),reverseHash(copies[index]!),this.check());
     if(row.parentId28!==parentId28||row.part!==index||row.digest32!==group.parts.get(index)!.digest32)return reverseRefuse('candidate');}
    await this.retainHandoff(()=>this.#owner.acceptReverseOnce(copies[0]!,Object.freeze(copies.slice(1))),value=>methodsPresent(value,leaderHandoffMethods));
-  }finally{for(const wire of copies)wire.fill(0);}});}
+  }finally{for(const wire of copies)wire.fill(0);}},true,true);}
  protected override clearCandidates():void{for(const row of this.#acks.values())row.wire.fill(0);for(const group of this.#groups.values())for(const row of group.parts.values())row.wire.fill(0);this.#acks.clear();this.#groups.clear();this.#bytes=0;this.#parts=0;}
 }
