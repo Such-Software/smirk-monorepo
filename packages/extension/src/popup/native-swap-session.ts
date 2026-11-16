@@ -311,7 +311,8 @@ export class NativeSwapSession {
   }
   #recordFailure(error: unknown): void {
     if ((error instanceof ProtocolOwnerRefusal||error instanceof NativeFollowerCoordinatorRefusal||error instanceof NativeReverseRefusal) && error.cause === 'retirement') this.#cleanupFailed = true;
-    if (!this.#closing) this.#notice = error instanceof NativeSwapSessionRefusal && error.cause === 'outcome-unknown' ? 'outcome-unknown'
+    if (!this.#closing) this.#notice = error instanceof NativeReverseRefusal && error.cause === 'canceled' ? 'canceled'
+      : error instanceof NativeSwapSessionRefusal && error.cause === 'outcome-unknown' ? 'outcome-unknown'
       : error instanceof NativeSwapSessionRefusal || error instanceof NativeMakerSettlementPolicyRefusal
         || (error instanceof NativeFollowerCoordinatorRefusal||error instanceof NativeReverseRefusal)&&['owner','closed','phase','busy','candidate','bounds','foreground'].includes(error.cause) ? 'unavailable' : 'outcome-unknown';
   }

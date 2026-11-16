@@ -147,7 +147,7 @@ export function LocalSwapControl({ handlers, onClose }: { handlers: LocalSwapHan
   };
   return <section data-testid="local-swap-control" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
     <h2 style={{ margin: 0 }}>Peer-to-peer</h2>
-    <p>Controlled desktop swaps use dedicated wallets in your local BasicSwap engine. Keep the engine running until settlement or recovery is confirmed.</p>
+    <p>Controlled desktop swaps use dedicated wallets in your local swap engine. Keep the engine running until settlement or recovery is confirmed.</p>
     {failed && <p role="alert" data-testid="local-swap-error">The local operation needs checking. Inspect the retained case before attempting another command.</p>}
     {!view && !failed && <p role="status">Opening the enrolled local case…</p>}
     {view && <>

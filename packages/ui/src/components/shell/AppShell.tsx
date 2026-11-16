@@ -74,6 +74,8 @@ export interface AppShellProps {
    * apply.
    */
   headerActions?: ComponentChildren;
+  /** Account selector, kept separate from the compact action buttons. */
+  identityControl?: ComponentChildren;
   /**
    * Optional per-tab badge counts forwarded to the BottomNav (Inbox
    * uses this for pending Grin exchanges; future surfaces could too).
@@ -98,6 +100,7 @@ export function AppShell({
   onLock,
   brand,
   headerActions,
+  identityControl,
   tabBadges,
   class: className,
   layout = 'auto',
@@ -136,6 +139,7 @@ export function AppShell({
           {...(showPopOutButton ? { onPopOut } : {})}
           {...(onOpenInTab ? { onOpenInTab } : {})}
           {...(onLock ? { onLock } : {})}
+          {...(identityControl !== undefined ? { identityControl } : {})}
           {...(headerActions !== undefined ? { extra: headerActions } : {})}
         />
       )}
@@ -147,6 +151,7 @@ export function AppShell({
           {...(tabBadges ? { badges: tabBadges } : {})}
           {...(onOpenInTab ? { onOpenInTab } : {})}
           {...(onLock ? { onLock } : {})}
+          {...(identityControl !== undefined ? { identityControl } : {})}
           {...(headerActions !== undefined ? { extra: headerActions } : {})}
         />
       )}
@@ -200,6 +205,7 @@ interface HeaderProps {
   onOpenInTab?: () => void;
   onLock?: () => void;
   extra?: ComponentChildren;
+  identityControl?: ComponentChildren;
 }
 
 /**
@@ -211,13 +217,14 @@ export const HEADER_WORDMARK_MIN_PX = 460;
 
 const HEADER_STYLES = `
 .smirk-shell-header { container-type: inline-size; container-name: smirk-shell-header; }
+.smirk-shell-actions > button { box-sizing: border-box; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .smirk-brand-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @container smirk-shell-header (max-width: ${HEADER_WORDMARK_MIN_PX - 1}px) {
   .smirk-brand-mark[data-has-icon="true"] .smirk-brand-label { display: none; }
 }
 `;
 
-function Header({ label, iconUrl, onPopOut, onOpenInTab, onLock, extra }: HeaderProps) {
+function Header({ label, iconUrl, onPopOut, onOpenInTab, onLock, extra, identityControl }: HeaderProps) {
   return (
     <header
       class="smirk-shell-header"
@@ -237,19 +244,21 @@ function Header({ label, iconUrl, onPopOut, onOpenInTab, onLock, extra }: Header
         zIndex: 2,
       }}
     >
-      {/* The brand gives way first. Without minWidth 0 a flex item cannot shrink
-          below its content, so a narrow surface pushed the actions past the
-          right edge instead, where nothing could click them. */}
+      {/* Let the wordmark give way while keeping the logo intact. The account
+          label can shrink further when a narrow popup needs the space. */}
       <style>{HEADER_STYLES}</style>
-      <div style={{ minWidth: 0, overflow: 'hidden', flex: '0 1 auto' }}>
+      <div style={{ minWidth: iconUrl ? 16 : 0, overflow: 'hidden', flex: '0 1 auto' }}>
         <BrandMark label={label} {...(iconUrl ? { iconUrl } : {})} size={16} />
       </div>
       <div
         data-testid="app-shell-header-actions"
-        style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
+        role="group"
+        aria-label="Wallet controls"
+        style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}
       >
-        {extra}
+        <div style={{ minWidth: 0 }}>{identityControl}</div>
         <ShellActions
+          extra={extra}
           {...(onOpenInTab ? { onOpenInTab } : {})}
           {...(onPopOut ? { onPopOut } : {})}
           {...(onLock ? { onLock } : {})}
@@ -271,13 +280,21 @@ function ShellActions({
   onOpenInTab,
   onPopOut,
   onLock,
+  extra,
 }: {
+  extra?: ComponentChildren;
   onOpenInTab?: () => void;
   onPopOut?: () => void;
   onLock?: () => void;
 }) {
   return (
-    <>
+    <div
+      class="smirk-shell-actions"
+      role="group"
+      aria-label="Wallet actions"
+      style={{ display: 'inline-flex', alignItems: 'center', flexWrap: 'nowrap', gap: 4, flexShrink: 0 }}
+    >
+      {extra}
       {onOpenInTab && (
         <ShellIconButton onClick={onOpenInTab} label="Open in a browser tab" glyph="⧉" />
       )}
@@ -285,7 +302,7 @@ function ShellActions({
       {onLock && (
         <ShellIconButton onClick={onLock} label="Lock wallet" glyph="🔒" style={{ marginLeft: 4 }} />
       )}
-    </>
+    </div>
   );
 }
 
@@ -362,6 +379,7 @@ function SidebarNav({
   onOpenInTab,
   onLock,
   extra,
+  identityControl,
 }: {
   label: string;
   iconUrl?: string;
@@ -369,11 +387,13 @@ function SidebarNav({
   onOpenInTab?: () => void;
   onLock?: () => void;
   extra?: ComponentChildren;
+  identityControl?: ComponentChildren;
 }) {
   // Reuse BottomNav's logic but render as a column. Single source of
   // truth for the tab list lives in BottomNav.
   return (
     <aside
+      data-testid="app-shell-sidebar"
       style={{
         width: 200,
         borderRight: '1px solid rgba(255,255,255,0.08)',
@@ -388,33 +408,39 @@ function SidebarNav({
       <div
         style={{
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          // The identity chip plus the actions can be wider than 200px; wrap
-          // them under the brand rather than spilling over the main pane.
-          flexWrap: 'wrap',
+          flexDirection: 'column',
+          alignItems: 'stretch',
           gap: 8,
           padding: '12px 16px',
           borderBottom: '1px solid rgba(255,255,255,0.08)',
         }}
       >
+        <style>{HEADER_STYLES}</style>
         <BrandMark label={label} {...(iconUrl ? { iconUrl } : {})} size={20} />
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 4,
-            minWidth: 0,
-            maxWidth: '100%',
-          }}
-        >
-          {extra}
-          <ShellActions
-            {...(onOpenInTab ? { onOpenInTab } : {})}
-            {...(onLock ? { onLock } : {})}
-          />
-        </div>
+        {(identityControl || extra || onOpenInTab || onLock) && (
+          <div
+            data-testid="app-shell-account-controls"
+            role="group"
+            aria-label="Wallet controls"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-start',
+              gap: 4,
+              minWidth: 0,
+              padding: 6,
+              border: '1px solid rgba(255,255,255,0.08)',
+              borderRadius: 8,
+            }}
+          >
+            {identityControl && <div style={{ minWidth: 0, maxWidth: '100%' }}>{identityControl}</div>}
+            <ShellActions
+              extra={extra}
+              {...(onOpenInTab ? { onOpenInTab } : {})}
+              {...(onLock ? { onLock } : {})}
+            />
+          </div>
+        )}
       </div>
       <BottomNav orientation="vertical" {...(badges ? { badges } : {})} />
     </aside>

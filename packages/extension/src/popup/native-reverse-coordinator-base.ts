@@ -1,3 +1,4 @@
+import {consumeReversePreentryCancel} from './native-reverse-preentry-cancel';
 /** Shared lifetime and bounded relay mechanics. No relay callback performs a native transition. */
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
@@ -15,7 +16,7 @@ export interface ReverseRelayIo {
  close():Promise<void>;
 }
 export interface ReverseCloseable {close():Promise<void>}
-export type ReverseCause='owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement';
+export type ReverseCause='owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'canceled'|'operation'|'retirement';
 export class NativeReverseRefusal extends Error {constructor(readonly cause:ReverseCause){super(`Native reverse swap refused: ${cause}.`);}}
 export const reverseRefuse=(cause:ReverseCause):never=>{throw new NativeReverseRefusal(cause);};
 export const reverseHash=(wire:Uint8Array)=>bytesToHex(sha256(wire));
@@ -83,9 +84,9 @@ export abstract class ReverseCoordinatorBase<H extends ReverseCloseable>{
  protected emit():void{if(this.emitting)return;this.emitting=true;try{for(const listener of this.#listeners)try{listener();}catch{/* Observers do not own outcomes. */}}finally{this.emitting=false;}}
  subscribe(listener:()=>void):()=>void{this.check();this.#listeners.add(listener);return()=>this.#listeners.delete(listener);}
  protected track<T>(job:Promise<T>):Promise<T>{const terminal=job.then(()=>{},()=>{});this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal));return job;}
- protected run(work:()=>Promise<void>,producer=true):Promise<void>{
+ protected run(work:()=>Promise<void>,producer=true,allowGraphCancel=false):Promise<void>{
   this.check();if(this.busy||this.receiving||this.emitting||this.#acquiring)return Promise.reject(new NativeReverseRefusal('busy'));this.busy=true;
-  const pending=Promise.resolve().then(()=>{this.check();return work();}).then(()=>{this.check();}).catch(error=>{if(producer)void this.close().catch(()=>{});throw error;}).finally(()=>{this.busy=false;this.emit();this.#drain();}).then(()=>{this.check();});
+  const pending=Promise.resolve().then(()=>{this.check();return work();}).then(()=>{this.check();}).catch(error=>{if(allowGraphCancel&&consumeReversePreentryCancel(error))throw new NativeReverseRefusal('canceled');if(producer)void this.close().catch(()=>{});throw error;}).finally(()=>{this.busy=false;this.emit();this.#drain();}).then(()=>{this.check();});
   this.track(pending);this.emit();return pending;
  }
  protected cache(stage:string,frame:NativeMakerCachedFrame):void{if(this.frames.has(stage))return reverseRefuse('phase');this.frames.set(stage,frame);}

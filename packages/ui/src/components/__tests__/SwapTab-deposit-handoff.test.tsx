@@ -271,7 +271,7 @@ for (const outcome of [{ state: 'failed', reason: 'expired' }, { state: 'failed'
   });
 }
 
-for (const [wizardId, providerId] of [[NONLOGS_WIZARD_ID, 'nonlogs'], [THORCHAIN_WIZARD_ID, 'thorchain']] as const) {
+for (const [wizardId, providerId] of [[THORCHAIN_WIZARD_ID, 'thorchain']] as const) {
   test(`${providerId} late confirmation keeps recovery behind a fresh form`, async () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { setInterval, clearInterval } });
     let resolve!: (trade: SwapInFlight) => void;
@@ -314,8 +314,9 @@ test('dismissed THOR view never checks provider until explicit selection', async
   let checks = 0;
   const m = await mountOnDepositStep(THORCHAIN_WIZARD_ID, THORCHAIN_DEPOSIT, () => false, undefined, () => { checks++; });
   assert.equal(checks, 0, 'opening provider chooser is silent');
-  assert.ok(byTestId(m.root, 'swap-provider-thorchain'));
-  click(byTestId(m.root, 'swap-provider-thorchain')!); await settle();
+  assert.equal(byTestId(m.root, 'swap-provider-thorchain'), null);
+  assert.ok(byTestId(m.root, 'swap-check-thorchain'));
+  click(byTestId(m.root, 'swap-check-thorchain')!); await settle();
   assert.equal(checks, 1, 'explicit provider choice may check');
 });
 
@@ -402,4 +403,26 @@ test('a stale expired-result button cannot dismiss a newer funded trade', async 
   const fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
   assert.deepEqual(fields.inFlight, funded);
   assert.notEqual(fields.viewDismissed, true);
+});
+
+test('retired provider saved quotes cannot confirm or open a deposit handoff', async () => {
+  let confirms = 0;
+  const m = await mountOnDepositStep(NONLOGS_WIZARD_ID, { ...TROCADOR_DEPOSIT, provider: 'nonlogs' }, () => false, async () => { confirms++; return TROCADOR_DEPOSIT; });
+  assert.ok(byTestId(m.root, 'swap-status-state'), 'an existing trade keeps status access');
+  assert.equal(byTestId(m.root, 'swap-deposit-send'), null, 'retired provider cannot request another deposit');
+  const original = (await m.store.load()).wizards[NONLOGS_WIZARD_ID]!.fields.inFlight;
+  assert.doesNotMatch(m.root.textContent, /NonLogs|CEXSwap|BasicSwap/i);
+  click(byTestId(m.root, 'swap-wizard-cancel')!); await settle();
+  click(byTestId(m.root, 'swap-retained-2-0')!); await settle();
+  assert.deepEqual((await m.store.load()).wizards[NONLOGS_WIZARD_ID]!.fields.inFlight, original);
+  assert.ok(byTestId(m.root, 'swap-status-state'));
+
+  await m.store.update(s => { s.wizards[NONLOGS_WIZARD_ID]!.fields = {
+    step: 1, quote: { tradeId: 'retired-quote', provider: 'nonlogs', fromAsset: 'btc', toAsset: 'ltc', fromAmountAtomic: '1', toAmountEstimateAtomic: '1', feeEstimateAtomic: '1', etaSeconds: 60, expiresAtMs: Date.now() + 60000 },
+  }; });
+  await settle();
+  assert.equal(byTestId(m.root, 'swap-quote-confirm'), null);
+  assert.equal(byTestId(m.root, 'swap-provider-nonlogs'), null);
+  assert.equal(confirms, 0);
+  assert.deepEqual(m.handedOff, []);
 });

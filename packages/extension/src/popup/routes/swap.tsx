@@ -2,7 +2,7 @@ import { NativeSwapRoute, type NativeSwapRouteProps } from './native-swap';
 import { desktopLocalSwapHandlers } from '../local-swaps';
 import { nativeFetch } from '../native-fetch';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { TrocadorSwap, type NonlogsQuoteData } from '@smirk/swap';
+import { TrocadorSwap } from '@smirk/swap';
 import { api, assertRestoreAssetReady, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   SwapTab,
@@ -22,7 +22,7 @@ import { resolveIcon } from '../icons';
 import { store } from '../singletons';
 import type { WalletSession } from '../types';
 import { confirmThorchainSwap, thorchainGatewayHost, thorchainOffered, thorchainQuoteSummary, thorchainSwap } from '../thorchain';
-import { nonlogsOffered, nonlogsSwap, ownAddressesOnly } from '../nonlogs';
+import { nonlogsSwap } from '../nonlogs';
 import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
 import { confirmAction, showMessage, useActionDialogScope } from '../action-dialog';
@@ -42,14 +42,14 @@ import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } 
  */
 interface SwapRouterProps {
  wallet: UnlockedWallet; session: WalletSession | null; restoreContext?: RestoreContext | null;
- nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>;
+ nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>; peerToPeerMode?: 'authoring' | 'saved';
 }
 export function SwapRouter(props: SwapRouterProps) {
  const { route } = useRoute();
  if (route.current.startsWith('swap/native') && props.nativeSwap) return <NativeSwapRoute {...props.nativeSwap} />;
  return <ProviderSwapRouter {...props} />;
 }
-function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer }: SwapRouterProps) {
+function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
   const { route } = useRoute();
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertDialogCurrent = () => {
@@ -244,116 +244,20 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
       }
     : undefined;
 
-  // NonLogs: offered only when our wallet server brokers it (it holds the
-  // NonLogs key). Coins are the ones NonLogs lists as swappable now that
-  // this wallet holds; any listed coin swaps to any other.
+  // Retain status access for previously created trades. Discovery, quotes,
+  // confirmation, and new deposits through this provider are closed.
   const nonlogs = useMemo(() => nonlogsSwap(), []);
-  // Hidden until our wallet server says it offers NonLogs, so a server that
-  // does not (the public default) never flashes a NonLogs card.
-  const [nlAssets, setNlAssets] = useState<{ assets: string[]; reason?: string; offered?: boolean }>({
-    assets: [],
-    reason: 'Checking NonLogs…',
-    offered: false,
-  });
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        if (!(await nonlogsOffered())) {
-          if (alive) setNlAssets({ assets: [], reason: 'Not offered by this wallet server.', offered: false });
-          return;
-        }
-        const listed = await nonlogs.availableAssets();
-        const held = listed.filter((a) => available(a) && !!(wallet.addresses as unknown as Record<string, string | undefined>)[a]);
-        if (alive) {
-          setNlAssets(
-            held.length >= 2 ? { assets: held } : { assets: [], reason: 'NonLogs lists no pair for this wallet right now.' },
-          );
-        }
-      } catch (e) {
-        if (alive) setNlAssets({ assets: [], reason: e instanceof Error ? e.message : 'NonLogs is unreachable.' });
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [nonlogs, wallet]);
-
   const ownAddress = (asset: string) => {
     if (restoreContext) assertRestoreAssetReady(restoreContext, api, asset);
     return (wallet.addresses as unknown as Record<string, string | undefined>)[asset];
   };
-
+  const retiredProvider = async (): Promise<never> => {
+    throw new Error('New swaps through this provider are no longer available.');
+  };
   const nonlogsHandlers: ProviderHandlers = {
-    fromAssets: nlAssets.assets.filter(available),
-    toAssets: nlAssets.assets.filter(available),
-    ...(nlAssets.reason ? { unavailableReason: nlAssets.reason } : {}),
-    ...(nlAssets.offered === false ? { offered: false } : {}),
-    onQuote: async (req) => {
-      requirePair(req);
-      const q = await nonlogs.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
-      const data = q.implementationData as NonlogsQuoteData;
-      return {
-        tradeId: '',
-        fromAsset: q.fromAsset,
-        toAsset: q.toAsset,
-        fromAmountAtomic: q.fromAmount,
-        toAmountEstimateAtomic: q.toAmountEstimate,
-        feeEstimateAtomic: q.feeEstimate,
-        provider: 'nonlogs',
-        etaSeconds: q.etaSeconds,
-        expiresAtMs: q.expiresAt.getTime(),
-        providerData: data,
-        ...(data.analysis ? { bookAnalysis: data.analysis } : {}),
-        notices: [
-          'Prices float until NonLogs executes; nothing is reserved by this quote.',
-          'After your deposit confirms, matching can take up to 12 hours.',
-          'If only part fills, NonLogs pays out that part and refunds the rest to your refund address.',
-          ...(data.minimum ? [`NonLogs minimum for this pair: ${data.minimum}.`] : []),
-        ],
-      };
-    },
-    onConfirm: async ({ quote, toAddress, refundAddress }) => {
-      requirePair(quote);
-      const refusal = ownAddressesOnly({
-        toAddress,
-        refundAddress,
-        ownTo: ownAddress(quote.toAsset),
-        ownFrom: ownAddress(quote.fromAsset),
-      });
-      if (refusal) throw new Error(refusal);
-      const data = quote.providerData as NonlogsQuoteData | undefined;
-      if (!data || data.provider !== 'nonlogs') throw new Error('This quote is not a NonLogs quote. Get a new quote.');
-      // The persisted quote carries its request id, so confirming again after
-      // a failure or a closed popup returns the same swap, never a second one.
-      const started = await nonlogs.start({
-        quote: {
-          fromAsset: quote.fromAsset,
-          toAsset: quote.toAsset,
-          fromAmount: quote.fromAmountAtomic,
-          toAmountEstimate: quote.toAmountEstimateAtomic,
-          feeEstimate: quote.feeEstimateAtomic,
-          etaSeconds: quote.etaSeconds,
-          expiresAt: new Date(quote.expiresAtMs),
-          kind: 'aggregator',
-          implementationData: data,
-        },
-        toAddress,
-        refundAddress,
-      });
-      const sw: SwapInFlight = {
-        id: started.id,
-        fromAsset: quote.fromAsset,
-        toAsset: quote.toAsset,
-        fromAmountAtomic: quote.fromAmountAtomic,
-        toAmountEstimateAtomic: quote.toAmountEstimateAtomic,
-        depositAddress: started.depositAddress,
-        provider: 'nonlogs',
-        ...(started.statusUrl ? { statusUrl: started.statusUrl } : {}),
-        state: { state: 'pending', reason: 'awaiting_deposit' },
-      };
-      return sw;
-    },
+    fromAssets: [], toAssets: [], offered: false,
+    onQuote: retiredProvider,
+    onConfirm: retiredProvider,
     onFetchStatus: async (id) => {
       const st = await store.load();
       const cur = (st.wizards[NONLOGS_WIZARD_ID]?.fields as { inFlight?: SwapInFlight } | undefined)?.inFlight;
@@ -390,49 +294,11 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
     },
   };
 
-  // WOW and GRIN: live DEX prices from our Neroswap aggregator for the
-  // link-out panel. Best-effort; the panel lists venues without them, and
-  // asks for prices only when the user taps for them.
-  const loadTradePrices = useMemo(
-    () => async (): Promise<Array<{ pair: string; bestBid: number | null; bestAsk: number | null }>> => {
-      let transport: typeof fetch | undefined;
-      try {
-        transport = nativeFetch();
-      } catch {
-        transport = undefined;
-      }
-      const get = transport ?? ((...a: Parameters<typeof fetch>) => globalThis.fetch(...a));
-      const out: Array<{ pair: string; bestBid: number | null; bestAsk: number | null }> = [];
-      for (const pair of ['WOW-BTC', 'WOW-XMR', 'GRIN-BTC']) {
-        try {
-          const res = await get(`https://neroswap.com/api/v1/best?pair=${pair}`);
-          if (!res.ok) continue;
-          const body = (await res.json()) as { consolidated?: { bestBid?: unknown; bestAsk?: unknown } };
-          const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-          out.push({ pair, bestBid: num(body.consolidated?.bestBid), bestAsk: num(body.consolidated?.bestAsk) });
-        } catch {
-          // One pair failing leaves the others.
-        }
-      }
-      return out;
-    },
-    [],
-  );
-
-  if (!trocador && !thorHandlers && nlAssets.assets.length === 0 && !localSwaps) {
-    return (
-      <div>
-        <h2 style={{ fontSize: 16, marginTop: 0 }}>Swap</h2>
-        <p class="muted" style={{ fontSize: 12 }}>
-          {connectionError ?? 'Swaps are currently unavailable in this app.'}
-        </p>
-      </div>
-    );
-  }
-
   return (
     <SwapTab
+      {...(connectionError ? { unavailableReason: connectionError } : {})}
       {...(onOpenPeerToPeer ? { onOpenPeerToPeer } : {})}
+      {...(peerToPeerMode ? { peerToPeerMode } : {})}
       {...(localSwaps ? { localSwaps } : {})}
       fromAssets={trocador
         ? listAssets().filter((a) => a.sendable && available(a.id) && trocador.isKnownAsset(a.id)).map((a) => a.id)
@@ -442,7 +308,6 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
         : []}
       {...(thorHandlers ? { thorchain: thorHandlers } : {})}
       nonlogs={nonlogsHandlers}
-      loadTradePrices={loadTradePrices}
       resolveBalance={(assetId) => {
         // Pull from the session's last-fetched balance snapshot.
         const b = session?.balances?.[

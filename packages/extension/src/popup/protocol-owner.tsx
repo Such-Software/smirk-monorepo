@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
 import {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '@smirk/core/internal/wallet-authority';
@@ -1781,14 +1782,15 @@ function confirmLtcLeaderTemplate(template:LeaderTemplate,amountAtoms:string,fee
     const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();promptOpen=false;promptScope.signal.removeEventListener('abort',cancel);
       if(yes){try{promptScope.assertCurrent();foreground();s.check();resolve();}catch(error){reject(error);}}else reject(new ProtocolOwnerRefusal('canceled'));};
     const cancel=()=>finish(false);promptScope.signal.addEventListener('abort',cancel,{once:true});
-    render(<section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{position:'fixed',inset:16,zIndex:100001,background:'#18181b',color:'#fff',padding:20,overflow:'auto'}}>
+    render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
+      <section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}>
       <h2>Prepare local swap graph</h2><p>Reserve these wallet inputs and prepare the public swap graph. No transaction will be signed or sent.</p>
       <dl><dt>Swap amount</dt><dd>{amount(amountAtoms,8)} LTC</dd><dt>Maximum funding fee</dt><dd>{amount(template.maxFee,8)} LTC</dd>
         <dt>Wallet change</dt><dd>{template.change?amount(template.change.value,8):'0'} LTC</dd><dt>Refund and change address</dt><dd>{s.wallet.addresses.ltc}</dd><dt>Funding fee rate</dt><dd>{Number(uint(feeRateAtoms))/1000} sat/vB</dd><dt>Deadline</dt><dd>{new Date(Number(template.deadline)*1000).toISOString()}</dd></dl>
       <details><summary>Selected inputs</summary><ol>{template.inputs.map(input=><li>{input.txid}:{input.vout}, {amount(input.value,8)} LTC</li>)}</ol></details>
-      <button type="button" data-testid="protocol-leader-cancel" onClick={()=>finish(false)}>Cancel</button>
-      <button type="button" data-testid="protocol-leader-confirm" onClick={()=>finish(true)}>Prepare graph</button>
-    </section>,host);
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-leader-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button>
+      <button type="button" data-testid="protocol-leader-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Prepare graph</button></div>
+    </section></div>,host);
   });
 }
 
@@ -1799,8 +1801,9 @@ async function confirmTradeStage(label:string,s:Session,description?:string,scop
   try{await new Promise<void>((resolve,reject)=>{
     const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));promptScope.signal.addEventListener('abort',abort,{once:true});
     const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
-    render(<div role="dialog" aria-label="Native trade stage"><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
-      <button data-testid="protocol-stage-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="protocol-stage-confirm" onClick={()=>finish(true)}>Approve stage</button></div>,root);
+    render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
+      <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'This authorizes one local action for at most 30 seconds. Funding remains disabled.'}</p>
+      <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Approve stage</button></div></section></div>,root);
   });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
 
@@ -3798,13 +3801,14 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
    inspectReverseAcceptFrame:inspectPart,
    async acceptReverseOnce(parentWire:Uint8Array,splits:readonly Uint8Array[]):Promise<OwnedReverseLeaderContinuation>{
     current();if(busy||child||pending)return fail('busy');const parts=followerParts(parentWire,splits),views=parts.map(inspectPart),first=views[0]!;
-    if(first.part!==0||views.some((part,index)=>part.part!==index||part.parentId28!==first.parentId28))return fail('peer');busy=true;let entered=false;
+    if(first.part!==0||views.some((part,index)=>part.part!==index||part.parentId28!==first.parentId28))return fail('peer');busy=true;let entered=false,graphCanceled=false;
     try{
      await s.drain();initialCurrent();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
      const lease=await s.acquireLedger();scope.assertCurrent();initialCurrent();lease.assertCurrent();if(lease.mode!=='ledger')return fail('storage');
      const selection=await selectLtcLeaderTemplate(s,p.amount_to,p.fee_to,lease);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      assertOrdinaryReverseRequesterTerms(selected.initial,p,selection.template.maxFee);
-     await confirmLtcLeaderTemplate(selection.template,p.amount_to,p.fee_to,s);scope.assertCurrent();initialCurrent();lease.assertCurrent();
+     try{await confirmLtcLeaderTemplate(selection.template,p.amount_to,p.fee_to,s);}catch(error){if(error instanceof ProtocolOwnerRefusal&&error.cause==='canceled')graphCanceled=true;throw error;}
+     scope.assertCurrent();initialCurrent();lease.assertCurrent();
      await authorizeOperation('send',wallet,'Reserve only these exact Litecoin inputs and prepare the reverse swap graph. No transaction is signed or sent.',scope.signal);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      const commitment=templateCommitment(desc.approvalCommitment32,selection.template),text=JSON.stringify({schema:1,session:identity.session32,generation:String(s.generation),descriptor:JSON.stringify(desc),templateCommitment32:commitment,template:selection.template});
      const stageBinding=bytesToHex(sha256(encoder.encode(text))),inner=Object.freeze({type:'reverse-leader-preparation'});
@@ -3820,8 +3824,9 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
      const retained:OwnedLeaderFundingPreview=Object.freeze({...preview,reservation:Object.freeze({operationId:committed.operationId,planDigest:committed.planDigest,namespace:ltcLedgerNamespace(wallet.fingerprint),walletFingerprint:wallet.fingerprint})});
      await s.releaseLedger();scope.assertCurrent();s.assertStage('create-v3',stageBinding);initialCurrent();childNative.completeInitialLeader(initialReference);s.assertStage('create-v3',stageBinding);
      childManaged=manage(childNative,s);child=reverseLeaderContinuation(childNative,s,p,retained,initialReference,relays,sourceOwner,current,close,childManaged);current();return child;
-    }catch(error){const cleanup:unknown[]=[];if(entered)try{await close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
+    }catch(error){const cleanup:unknown[]=[];if(entered)try{await close();}catch(failure){cleanup.push(failure);}if(!graphCanceled||entered||pending||child||childNative||initialReference)return throwFollowerFailure(error,cleanup);}
     finally{for(const part of parts)part.fill(0);try{await s.releaseLedger();}catch(error){const cleanup:unknown[]=[];try{await close();}catch(failure){cleanup.push(failure);}throw new AggregateError([error,...cleanup],'Reverse leader input lease retirement failed.');}finally{s.endStage();busy=false;}}
+    initialCurrent();if(pending||child||childNative||initialReference)return fail('capability');throw reversePreentryCanceled();
    },close});handle.observe();current();return handle;
  }catch(error){const cleanup:unknown[]=[];try{await close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
  finally{root?.fill(0);}

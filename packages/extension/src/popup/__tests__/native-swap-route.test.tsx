@@ -420,3 +420,14 @@ test('a signed deposit cannot be broadcast when new taker funding is closed',asy
  show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:false});await flush();
  const send=byTestId(root,'native-taker-broadcast-deposit')!;assert.ok(send);assert.equal(isDisabled(send),true);click(send);await flush();assert.ok(!actual.calls.includes('broadcast-deposit'));
 });
+
+test('view and direction choices show their current state and preserve explicit navigation',async()=>{
+ let patches=0;show({...base(),onDraftPatch:()=>{patches++;}});await flush();
+ const my=buttonsByText(root,/^My offers$/)[0]!,browse=buttonsByText(root,/^Browse$/)[0]!;
+ assert.equal(my.getAttribute('aria-current'),'page');assert.equal(browse.getAttribute('aria-current'),null);
+ const forward=buttonsByText(root,/^LTC for WOW$/)[0]!,reverse=buttonsByText(root,/^WOW for LTC$/)[0]!;
+ assert.equal(forward.getAttribute('aria-pressed'),'true');assert.equal(reverse.getAttribute('aria-pressed'),'false');
+ click(reverse);await flush();assert.equal(buttonsByText(root,/^WOW for LTC$/)[0]!.getAttribute('aria-pressed'),'true');assert.equal(patches,0);
+ click(browse);await flush();assert.equal(buttonsByText(root,/^Browse$/)[0]!.getAttribute('aria-current'),'page');
+ const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/WS for loopback/);assert.equal(patches,0);
+});

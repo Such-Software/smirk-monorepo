@@ -31,10 +31,10 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  return <section data-testid="native-follower-panel" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
   <h2>{props.reverseMaker?'Your WOW offer':'Browse peer offers'}</h2>{view?.maker&&<p>A maker session is active. Return to My offers to continue it.</p>}<p>{props.reverseMaker?'Pay WOW and receive LTC. You are the offer maker and protocol follower.':'Receive LTC and pay WOW. Scanning connects only to the relays selected below and runs for at most 30 seconds.'}</p>
   {!taker&&<>
-   <label>Selected relays, one WSS URL per line
+   <label>Selected relays, one URL per line (WSS, or WS for loopback)
     <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
      onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
-     style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0}}/>
+     rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
    </label>
    <div><Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
     onClick={()=>{if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Scan selected relays</Button>

@@ -29,7 +29,7 @@ const outDir = join(here, '..', 'test-results', 'layout-harness');
 const pageFile = join(outDir, 'index.html');
 
 const THEMES = ['default', 'win95', 'winxp', 'amiga', 'ios-classic', 'gameboy', 'n64'];
-const HEADER_CONTROLS = ['Switch identity', 'Open in a browser tab', 'Open in its own window', 'Lock wallet'];
+const HEADER_CONTROLS = ['Switch identity', 'Refresh balances', 'Open in a browser tab', 'Open in its own window', 'Lock wallet'];
 
 test.beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
@@ -206,6 +206,7 @@ for (const theme of THEMES) {
 // The cases above prove hit-testing; this proves each handler actually fires.
 const SHELL_CLICKS: Record<string, string> = {
   'Switch identity': 'identity',
+  'Refresh balances': 'refresh',
   'Open in a browser tab': 'tab',
   'Open in its own window': 'popout',
   'Lock wallet': 'lock',

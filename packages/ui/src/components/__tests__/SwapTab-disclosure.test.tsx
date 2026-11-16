@@ -17,13 +17,12 @@ import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core
 
 import { StateProvider } from '../../state/hooks';
 import { DepositStep, QuoteStep, SwapTab, type SwapQuoteSummary, type ThorchainHandlers } from '../SwapTab';
-import { WhereToTrade } from '../WhereToTrade';
 
 const noop = async () => {
   throw new Error('not in this test');
 };
 
-function swapTab(thorchain: Partial<ThorchainHandlers> | undefined, loadTradePrices?: () => Promise<never>) {
+function swapTab(thorchain: Partial<ThorchainHandlers> | undefined) {
   const store = new SessionStateStore(new InMemoryStorage());
   const router = new RouteController(store);
   const html = render(
@@ -41,7 +40,6 @@ function swapTab(thorchain: Partial<ThorchainHandlers> | undefined, loadTradePri
         ...(thorchain
           ? { thorchain: { fromAssets: [], toAssets: [], onQuote: noop, onConfirm: noop, ...thorchain } }
           : {}),
-        ...(loadTradePrices ? { loadTradePrices } : {}),
       }),
     ),
   );
@@ -49,52 +47,21 @@ function swapTab(thorchain: Partial<ThorchainHandlers> | undefined, loadTradePri
   return html;
 }
 
-/** The provider row for `id`, as rendered. */
-function card(html: string, id: string): string {
-  const start = html.indexOf(`data-testid="swap-provider-${id}"`);
-  assert.ok(start >= 0, `${id} card rendered`);
-  const open = html.lastIndexOf('<button', start);
-  return html.slice(open, html.indexOf('</button>', start));
-}
-
-test('an unchecked THORChain card is a tap target that names what the tap contacts', () => {
+test('unchecked THORChain offers an explicit availability check, not a swap choice', () => {
   let checks = 0;
-  const html = swapTab({
-    unavailableReason: 'Tap to check whether THORChain is live. This asks its public gateway (gateway.example), which sees your IP address.',
-    onCheck: () => {
-      checks += 1;
-    },
-  });
-  const thor = card(html, 'thorchain');
-  assert.doesNotMatch(thor, /disabled/);
-  assert.match(thor, /gateway\.example/);
-  assert.doesNotMatch(thor, />Paused</);
+  const html = swapTab({ unavailableReason: 'Checking the public gateway asks gateway.example, which sees your IP address.', onCheck: () => { checks++; } });
+  assert.match(html, /data-testid="swap-check-thorchain"/);
+  assert.match(html, /gateway\.example/);
+  assert.doesNotMatch(html, /data-testid="swap-provider-thorchain"/);
   assert.equal(checks, 0, 'rendering the tab asks nothing');
 });
 
-test('a THORChain card the wallet server turned off is not listed', () => {
-  const html = swapTab({ offered: false, unavailableReason: 'Turned off by this wallet server.' });
-  assert.doesNotMatch(html, /data-testid="swap-provider-thorchain"/);
-  assert.doesNotMatch(html, />Paused</);
-});
-
-test('an offered THORChain card with no live pair and no check is unavailable, not paused', () => {
-  const thor = card(swapTab({ unavailableReason: 'No live pair right now.' }), 'thorchain');
-  assert.match(thor, /disabled/);
-  assert.match(thor, />Unavailable now</);
-  assert.doesNotMatch(thor, />Paused</);
-});
-
-test('the WOW/GRIN panel offers live prices on a tap that names neroswap.com', () => {
-  let loads = 0;
-  const loadPrices = async () => {
-    loads += 1;
-    return [];
-  };
-  const html = render(h(WhereToTrade, { loadPrices }));
-  assert.match(html, /data-testid="swap-where-to-trade-show-prices"/);
-  assert.match(html, /neroswap\.com/);
-  assert.equal(loads, 0);
+test('a provider switched off or without a live pair is not a swap choice', () => {
+  for (const state of [{ offered: false }, { unavailableReason: 'No live pair right now.' }]) {
+    const html = swapTab(state);
+    assert.doesNotMatch(html, /data-testid="swap-provider-thorchain"/);
+    assert.doesNotMatch(html, /data-testid="swap-check-thorchain"/);
+  }
 });
 
 const thorQuote: SwapQuoteSummary = {

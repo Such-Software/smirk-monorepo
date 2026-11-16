@@ -38,6 +38,15 @@ export interface NativeSwapRouteProps {
  readonly onCancelUnlock: () => void;
  readonly onOpenPersistent: () => Promise<void>;
 }
+const choiceStyle = (selected:boolean) => ({
+ flex: '1 1 100px', minWidth: 0, minHeight: 40, padding: '8px 12px', borderRadius: 10,
+ border: '1px solid var(--smirk-border-strong, var(--smirk-border))',
+ background: selected ? 'var(--smirk-accent)' : 'var(--smirk-bg-elevated, var(--smirk-bg))',
+ color: selected ? 'var(--smirk-accent-fg)' : 'var(--smirk-fg)', font: 'inherit', fontWeight: 600,
+ cursor: 'pointer',
+});
+const relayStyle = {boxSizing:'border-box' as const,display:'block',width:'100%',minWidth:0,padding:10,marginTop:4,
+ border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit',resize:'vertical' as const};
 type PublicOfferDetails = Readonly<{
  manager: NativeSwapSession; scopeKey: string; case32: string; revision: number; epoch: number;
  expiresAt: number; text: string;
@@ -216,10 +225,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   <NativePrechargeIdentityPanel manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-   {[['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']].map(([key, label]) => <Button key={key} variant="secondary" onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</Button>)}
+   {([['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']] as const).map(([key, label]) => <button key={key} type="button" aria-current={section===key?'page':undefined} style={choiceStyle(section===key)} onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</button>)}
   </nav>
-  {section!=='saved'&&<div aria-label="Swap direction"><Button variant="secondary" disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection('ltc-for-wow');}}>LTC for WOW</Button>
-   <Button variant="secondary" disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection('wow-for-ltc');}}>WOW for LTC</Button></div>}
+  {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow','LTC for WOW'],['wow-for-ltc','WOW for LTC']] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
   {message && <p role="alert">{message}</p>}
   {unlocking ? <div data-testid="native-full-unlock"><p>A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.</p>
    <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await props.onFullUnlock(password); if (!alive.current) return; setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
@@ -230,7 +238,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     report(invoke(manager=>manager.requestReverseLeader(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee?.toString())));}} />
     :view?.reverseRequester?<NativeReverseRequesterPanel view={view.reverseRequester} sourceAvailable={view.reverseAvailability.requester} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestReverseRequester(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}} />
     :<div><h2>Browse WOW offers</h2><p>Receive WOW and pay LTC. Scan only the selected relays.</p>
-     <label>Selected relays, one WSS URL per line<textarea data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
      <Button testid="reverse-browse-scan" disabled={!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Scan selected relays</Button>
      <Button variant="secondary" disabled={view?.offerScan!=='scanning'||view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop scan</Button>
      {!props.reverseRequesterAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
@@ -287,7 +295,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
    {!view?.reverseMaker&&<><h2>Draft a WOW for LTC offer</h2><p>Enter the amount of WOW to give and LTC to receive. Drafting does not reserve funds.</p>
     {field('receiveWow','WOW to give')}{field('sendLtc','LTC to receive')}{field('feeWow','WOW fee, WOW per 1000 bytes')}{field('feeLtc','LTC fee rate, sat/vB (up to 3 decimal places)')}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one WSS URL per line<textarea data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+    <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than three hours and ten minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
@@ -333,10 +341,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {!view?.maker && !firstMaker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
     <h2>Draft an LTC for WOW offer</h2><p>Enter amounts and explicit fee rates. Drafting performs no relay or wallet operation. LTC inputs are not reserved until the later exact lock-plan review.</p>
     {field('sendLtc', 'LTC to send')}{field('receiveWow', 'WOW to receive')}{field('feeLtc', 'LTC fee rate, sat/vB (up to 3 decimal places)')}{field('feeWow', 'WOW fee, WOW per 1000 bytes')}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one WSS URL per line (1 to 3)
+    <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to 3)
      <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}
       onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
-      style={{ boxSizing: 'border-box', display: 'block', width: '100%', minWidth: 0 }} />
+      rows={2} style={relayStyle} />
     </label>
     {draftError && <p role="status">{draftError}</p>}
     <p>The local authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the captured wallet unlock. {props.takerAuthoringAvailable?'The recovery profile also requires more than three hours and ten minutes remaining. ':''}It must leave the offer lifetime plus 120 seconds before initialization. Consent delays may make a later action expire.</p>
