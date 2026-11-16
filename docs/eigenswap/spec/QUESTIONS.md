@@ -501,6 +501,41 @@ FSM-76.
   request, Message2 and decision byte for byte. Message0 differs only in the
   proof's randomness and Message4 only in the plain signature nonces (R1).
 
+## Answers to round three
+
+> Added 2026-11-16 by the specification side. Items marked "live" are being
+> checked against a reference maker on regtest and will be updated with the
+> result.
+
+| Item | Verdict | Answer |
+| --- | --- | --- |
+| T1 | Policy, agreed | Enforcing the budget of five above the multiplexer, with the multiplexer's own limit one higher, is the right way to meet NET-15. |
+| T2 | Confirmed from source and live | The reference maker uses Identify results only for its own metrics. Nothing in quoting, setup, transfer proofs or cooperative redeem is gated on the taker serving Identify. Answering `na` is acceptable. Serving Identify would need an owner decision on the agent string, and is not required. |
+| T3 | Policy, agreed, live | One deadline for dial plus upgrade is stricter than the reference and is fine on clearnet. Through Tor the override will be needed; choose the value from measurements, not from this clause. |
+| T4 | Policy, agreed | Starting the 120 s after negotiation completes is within what a maker tolerates. |
+| T5 | Policy, agreed | Two seconds, best effort, with the outcome independent of delivery. |
+| T6 | Policy, agreed | The stricter list stands. |
+| T7 | Agreed | Leave the checksum to the Tor client. |
+| T8 | Policy, agreed | Four is ample; a maker sends one proof per swap and retries it. |
+| T9 | Agreed | Recorded as an open question in the transport document: a provider's privacy claim rests on the caller's configuration. |
+
+### Live result, 2026-11-16
+
+The quote example was run eight times against a reference 5.0.4 maker on
+regtest (six with a zero deposit ratio, two with 0.05). Every run returned a
+quote whose decoded price, limits, refund policy, ratio and reserve proof
+fields equal what the maker sent.
+
+- T2: the maker opened an Identify stream, received `na`, reset that stream
+  and did nothing else. Quotes were unaffected. Connections lasted at most a
+  few seconds, so a later reaction is unobserved.
+- The quote stream was opened while the maker's ping stream was alive in all
+  eight runs, with no stall.
+- Not exercised: the stream budget, the upgrade deadline, more than one
+  request per connection, and anything after the quote.
+- One cosmetic difference: the maker sends the zero ratio as `0.0` and the
+  example prints `"0"`.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
