@@ -112,18 +112,24 @@ observes on the wire.
 3. Taker implemented from the specification by a session that has not read
    upstream source. Done for the offline core (`crates/eigenswap-core`),
    desktop networking (`crates/eigenswap-net`) and a regtest-only harness
-   (`crates/eigenswap-regtest`). Not built: the Monero sweep, discovery,
-   wormholes, Hermes, reserve proof checks, any wallet or application
-   integration.
+   (`crates/eigenswap-regtest`). Not built: discovery, wormholes, Hermes,
+   reserve proof checks, the spend that invalidates an unbroadcast lock, and
+   any wallet or application integration.
 4. Live runs against a reference 5.0.4 maker on regtest. Status:
 
    | Scenario | Result |
    | --- | --- |
    | Quote | Correct in eight of eight runs |
-   | Happy path, to recovery of the maker's key share | Completed; lock and redeem confirmed on chain; the recovered key controls the Monero lock output; the Monero is not swept |
+   | Happy path through the Monero sweep | Completed; lock, redeem and sweep confirmed on chain; a wallet at the destination received the swept amount; the sweep has the same structure as the reference taker's |
    | Cancel and full refund, zero deposit | Completed; 999,700 of 1,000,000 sat returned |
    | Partial refund and reclaim, 5% deposit | Completed; 999,457 of 1,000,000 sat returned |
-   | Punish, cooperative redeem, early refund, withhold, mercy | Not run |
+   | Punish, then cooperative redeem and sweep | Completed; the maker granted the redeem |
+   | Early refund | Completed twice; 999,850 of 1,000,000 sat returned |
+   | Withhold, then mercy | Completed; 999,276 of 1,000,000 sat returned |
+   | Cooperative redeem refused, sweep failure branches, reorganizations, fee bumping | Not run |
+
+   Twice in twenty-one maker starts the reference maker stopped answering
+   quotes and had to be restarted; the taker reported a retryable wait.
 
    These runs used one maker build on one host. They are not yet a CI lane.
 5. Compare: the specification side reviews the implementation against

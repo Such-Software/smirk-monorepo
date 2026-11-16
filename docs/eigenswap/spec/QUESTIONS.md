@@ -773,6 +773,36 @@ default shape, and the locktime should be the current height.
   proof and signature are verified by consensus, not by these tests); that
   the fee is sufficient for relay.
 
+## Live result for round five, 2026-11-16
+
+Every taker path the harness drives was run against a reference 5.0.4 maker
+on regtest and completed: the happy path through the sweep, cancel with full
+refund, partial refund with reclaim, punish followed by cooperative redeem and
+sweep, early refund, and withhold followed by mercy.
+
+- The daemon accepted the sweep on its first submission. A wallet at the
+  destination received the reported amount. The sweep's structure is the same
+  as the reference taker's: one input, ring of 16, two outputs, the same fee
+  at the same rates.
+- The new `resume` and step tables matched for cancel with refund and for
+  partial refund with reclaim.
+- Differences from the runbook, for the implementation side:
+  - the maker sends its Monero lock about five seconds after the Bitcoin
+    block, so Monero blocks mined immediately after `mine-btc 1` come too
+    early; mine them again about half a minute later (sections 5 and 7);
+  - the maker published its withhold only after a Monero block confirmed its
+    own Monero refund (section 7 step 5);
+  - `sweep.confirmations` is 0 while `sweep.status` is `confirmed`, and
+    `status` reports `chain.monero_height` 0;
+  - `status` nests the named fields under `swap`;
+  - one `resume` call repeats the same broadcast about fifteen times;
+  - `effect: SendEncryptedSignature` is logged twice for one request, and
+    `effect: PublishSweep` on every poll for one submission.
+- The maker's cooperative redeem refusal, the sweep's failure branches and a
+  late or missing withhold were not provoked.
+- The maker went silent on a quote once more; the harness reported a
+  retryable wait naming the request, as intended.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
