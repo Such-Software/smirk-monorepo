@@ -403,6 +403,27 @@ impl Record {
         let effects:Vec<_>=self.effects.iter().map(|v|serde_json::json!({"kind":v.kind.name(),"digest32":hex::encode(v.digest),"attempts":v.attempts,"state":v.phase.name()})).collect();
         serde_json::to_string(&super::deadline_observation::metadata(serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects}), self.deadline_observation.as_ref())?).map_err(|_|Failure::Encoding)
     }
+    /// Fixed read-only request; the caller must hold the live settlement owner.
+    #[allow(dead_code)]
+    pub(super) fn sweep_inclusion_request(&self) -> Result<serde_json::Value> {
+        let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        if hash(&effect.bytes) != effect.digest { return Err(Failure::Identity); }
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::retained_sweep_request(&view, &effect.bytes)?)
+    }
+
+    /// Verify inclusion of the retained exact sweep. The live settlement owner must
+    /// separately bind its current checkpoint, fence and selected transport.
+    #[allow(dead_code)]
+    pub(super) fn observe_sweep_inclusion(&self, raw: &[u8]) -> Result<super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion> {
+        let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        if hash(&effect.bytes) != effect.digest { return Err(Failure::Identity); }
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::verify_retained_sweep_inclusion(&view, &effect.bytes, raw)?)
+    }
+
     /// Public identity only, from the authenticated cached transaction. No retry or dispatch.
     pub(super) fn retained_sweep_identity(&self, checkpoint: [u8; 32]) -> Result<String> {
         let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)

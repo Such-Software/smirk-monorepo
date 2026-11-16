@@ -1968,6 +1968,17 @@ mod funded_tests {
                 .unwrap(),
         );
         assert_eq!(wire, retained);
+        let view = super::super::wow_settlement::Capsule::LeaderClaim(&cached.capsule).view();
+        let source = super::super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(
+            &view, cached.exact_wire(sealed::EffectKind::WowSweep, wire).unwrap());
+        let request = cached.sweep_inclusion_request().unwrap();
+        let supplied: serde_json::Value = serde_json::from_slice(&source).unwrap();
+        assert_eq!(request["transaction"], supplied["transaction"]);
+        assert!(request["prior_tip_height"].as_u64().unwrap() > 0);
+        assert!(cached.observe_sweep_inclusion(&source).is_ok());
+        let mut altered: serde_json::Value = serde_json::from_slice(&source).unwrap();
+        altered["transaction_blob"] = serde_json::json!("00");
+        assert!(cached.observe_sweep_inclusion(altered.to_string().as_bytes()).is_err());
         // Scan the actual signed native writer output, not a synthetic commitment vector.
         {
             use monero_wallet::{block::{Block, BlockHeader}, ed25519::{CompressedPoint, Scalar},

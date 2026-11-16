@@ -1362,6 +1362,34 @@ pub(super) fn exercise(
     let signed = backend.borrow().record.clone();
     advance(&backend, recovered.sign_sweep()).unwrap();
     assert!(backend.borrow().record == signed);
+    // Inclusion must bind the live owner and exact retained wire; it is not terminal authority.
+    let protector = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+    let signed_state = durable::State::decode(signed.as_ref().unwrap(), &protector, &locator).unwrap();
+    let sweep_wire = signed_state.wire(durable::EffectKind::WowSweep).unwrap();
+    let view = super::wow_settlement::Capsule::FollowerRefundSpend(recovered.test_capsule()).view();
+    let sweep_source = super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(&view, sweep_wire);
+    let request = recovered.sweep_inclusion_request().unwrap();
+    let supplied: Value = serde_json::from_slice(&sweep_source).unwrap();
+    assert_eq!(request["transaction"], supplied["transaction"]);
+    assert!(request["prior_tip_height"].as_u64().unwrap() > 0);
+    let inclusion = recovered.observe_sweep_inclusion(&sweep_source).unwrap();
+    recovered.check_sweep_owner_binding(&inclusion).unwrap();
+    let mut wrong: Value = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["transaction_blob"] = json!("00");
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["tip_hash"] = json!("ff".repeat(32));
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["transaction"] = json!("11".repeat(32));
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["inclusion_height"] = wrong["tip_height"].clone();
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["blocks"] = json!([]);
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    assert_eq!(backend.borrow().record, signed);
     let mut renewed = spend_chain.clone();
     renewed["prior_anchor"] = json!({"height":spend_chain["tip"]["height"],"hash":spend_chain["tip"]["hash"],"hex":spend_chain["tip"]["headers"].as_array().unwrap().last().unwrap()["hex"]});
     if let Some((changed_refund, changed_spend)) = peer_variants.last() {
@@ -1378,6 +1406,7 @@ pub(super) fn exercise(
     )
     .unwrap();
     assert_ne!(first, [0; 32]);
+    assert!(recovered.check_sweep_owner_binding(&inclusion).is_err());
     let protector = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
     let checkpoint = backend.borrow().record.clone().unwrap();
     let retained = durable::State::decode(&checkpoint, &protector, &locator).unwrap();
