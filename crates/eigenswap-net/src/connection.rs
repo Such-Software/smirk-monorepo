@@ -3,8 +3,9 @@
 //! taker serves (NET-80).
 //!
 //! The budget counts streams opened by either side. An outbound stream that
-//! would be the sixth is refused before the multiplexer is asked. An
-//! inbound stream that would be the sixth is reset, and the connection
+//! would be the sixth is refused before the multiplexer is asked. One of the
+//! five slots is reserved for this side: an inbound stream that would be the
+//! fifth inbound one, or the sixth in all, is reset, and the connection
 //! stays (NET-15, last item). Nothing a peer sends on one stream can end
 //! the driver or disturb another stream (NET-80).
 
@@ -29,7 +30,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     limits::{
-        MAX_STREAMS_PER_CONNECTION, PING_PROTOCOL_ID, REQUEST_TIMEOUT, STREAM_NEGOTIATION_TIMEOUT,
+        CLOSE_TIMEOUT, MAX_INBOUND_STREAMS, MAX_STREAMS_PER_CONNECTION, PING_PROTOCOL_ID,
+        REQUEST_TIMEOUT, STREAM_NEGOTIATION_TIMEOUT,
     },
     protocol::{self, StreamError, SERVED_PROTOCOLS},
 };
@@ -43,7 +45,8 @@ pub struct ConnectionCounters {
 }
 
 impl ConnectionCounters {
-    /// Inbound streams reset because five streams were already open (NET-15).
+    /// Inbound streams reset because the inbound share of the budget, or the
+    /// whole budget, was in use (NET-15).
     #[must_use]
     pub fn inbound_over_cap(&self) -> u64 {
         self.inbound_over_cap.load(Ordering::Relaxed)
@@ -63,31 +66,75 @@ impl ConnectionCounters {
     }
 }
 
-/// The stream budget of one connection (NET-15).
+/// The stream budget of one connection (NET-15): five streams in all, of
+/// which the peer may hold at most four.
+///
+/// Both counts live in one word, so that a slot is taken against both
+/// limits at once: the low half counts all open streams, the high half the
+/// inbound ones.
 #[derive(Debug, Default)]
 struct Budget {
     open: AtomicUsize,
 }
 
+/// The shift of the inbound count inside [`Budget::open`].
+const INBOUND_SHIFT: u32 = usize::BITS / 2;
+const TOTAL_MASK: usize = (1 << INBOUND_SHIFT) - 1;
+
 impl Budget {
-    /// Takes one of the five slots, or reports that none is free.
-    fn try_acquire(self: &Arc<Self>) -> Option<Slot> {
+    /// Takes a slot for a stream in `direction`, or reports that none is
+    /// free for it.
+    fn try_acquire(self: &Arc<Self>, direction: Direction) -> Option<Slot> {
         self.open
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |open| {
-                (open < MAX_STREAMS_PER_CONNECTION).then_some(open + 1)
+                let total = open & TOTAL_MASK;
+                let inbound = open >> INBOUND_SHIFT;
+                let free = total < MAX_STREAMS_PER_CONNECTION
+                    && (direction == Direction::Outbound || inbound < MAX_INBOUND_STREAMS);
+                free.then(|| open + direction.weight())
             })
             .ok()
-            .map(|_| Slot(Arc::clone(self)))
+            .map(|_| Slot {
+                budget: Arc::clone(self),
+                direction,
+            })
+    }
+
+    /// Streams open in both directions.
+    fn total(&self) -> usize {
+        self.open.load(Ordering::Acquire) & TOTAL_MASK
+    }
+}
+
+/// Which side opened a stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    Inbound,
+    Outbound,
+}
+
+impl Direction {
+    /// What a stream adds to [`Budget::open`].
+    const fn weight(self) -> usize {
+        match self {
+            Self::Inbound => 1 + (1 << INBOUND_SHIFT),
+            Self::Outbound => 1,
+        }
     }
 }
 
 /// One slot of the budget; freed when the stream it belongs to is dropped.
 #[derive(Debug)]
-struct Slot(Arc<Budget>);
+struct Slot {
+    budget: Arc<Budget>,
+    direction: Direction,
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.open.fetch_sub(1, Ordering::AcqRel);
+        self.budget
+            .open
+            .fetch_sub(self.direction.weight(), Ordering::AcqRel);
     }
 }
 
@@ -268,7 +315,7 @@ impl Connection {
     /// Streams currently open on this connection, both directions (NET-15).
     #[must_use]
     pub fn open_streams(&self) -> usize {
-        self.shared.budget.open.load(Ordering::Acquire)
+        self.shared.budget.total()
     }
 
     /// Counters for observation.
@@ -303,7 +350,7 @@ impl Connection {
         let slot = self
             .shared
             .budget
-            .try_acquire()
+            .try_acquire(Direction::Outbound)
             .ok_or(StreamError::StreamCapReached(MAX_STREAMS_PER_CONNECTION))?;
         let (reply, opened) = oneshot::channel();
         let gone = || {
@@ -321,9 +368,28 @@ impl Connection {
     }
 
     /// Closes the connection. Open streams fail; the maker sees a GoAway.
+    ///
+    /// Waits at most [`CLOSE_TIMEOUT`] for the close to finish; a peer that
+    /// never answers cannot hold the caller. The driver is stopped either way.
     pub async fn close(mut self) {
         let _ = self.commands.send(Command::Close);
-        let _ = (&mut self.driver).await;
+        if tokio::time::timeout(CLOSE_TIMEOUT, &mut self.driver)
+            .await
+            .is_err()
+        {
+            self.driver.abort();
+            let mut closed = self
+                .shared
+                .closed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            closed.get_or_insert_with(|| {
+                format!(
+                    "closed by this side; the peer did not finish within {} s",
+                    CLOSE_TIMEOUT.as_secs()
+                )
+            });
+        }
     }
 }
 
@@ -425,7 +491,7 @@ async fn drive(
         loop {
             loop {
                 match muxer.poll_inbound_unpin(cx) {
-                    Poll::Ready(Ok(io)) => match shared.budget.try_acquire() {
+                    Poll::Ready(Ok(io)) => match shared.budget.try_acquire(Direction::Inbound) {
                         Some(slot) => {
                             tokio::spawn(serve_inbound(
                                 Substream { io, _slot: slot },
@@ -434,7 +500,8 @@ async fn drive(
                             ));
                         }
                         None => {
-                            // NET-15: the sixth stream is reset, the connection stays.
+                            // NET-15: a stream over the peer's share, or the
+                            // sixth in all, is reset; the connection stays.
                             shared
                                 .counters
                                 .inbound_over_cap
@@ -482,4 +549,87 @@ async fn drive(
         let _ = reply.send(Err(StreamError::ConnectionClosed(reason.clone())));
     }
     // Dropping the multiplexer fails every open stream of this connection.
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use libp2p_core::muxing::{StreamMuxer, StreamMuxerEvent};
+
+    use super::*;
+
+    /// A multiplexer whose peer never answers anything, a close included.
+    struct Silent;
+
+    impl StreamMuxer for Silent {
+        type Substream = futures::io::Cursor<Vec<u8>>;
+        type Error = io::Error;
+
+        fn poll_inbound(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<Self::Substream, Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_outbound(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<Self::Substream, Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll_close(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            Poll::Pending
+        }
+
+        fn poll(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Result<StreamMuxerEvent, Self::Error>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_a_silent_peer_is_bounded() {
+        let connection = Connection::start(PeerId::random(), StreamMuxerBox::new(Silent));
+        let shared = Arc::clone(&connection.shared);
+        let started = tokio::time::Instant::now();
+        connection.close().await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= CLOSE_TIMEOUT && elapsed < CLOSE_TIMEOUT + Duration::from_secs(1),
+            "{elapsed:?}"
+        );
+        let reason = shared.closed_reason().expect("a reason is recorded");
+        assert!(reason.contains("did not finish"), "{reason}");
+    }
+
+    #[test]
+    fn the_peer_cannot_take_the_reserved_slot() {
+        // NET-15: four inbound streams at most, five in all.
+        let budget = Arc::new(Budget::default());
+        let inbound: Vec<_> = (0..MAX_INBOUND_STREAMS)
+            .map(|_| budget.try_acquire(Direction::Inbound).expect("free"))
+            .collect();
+        assert!(budget.try_acquire(Direction::Inbound).is_none());
+        let outbound = budget.try_acquire(Direction::Outbound).expect("reserved");
+        assert_eq!(budget.total(), MAX_STREAMS_PER_CONNECTION);
+        assert!(budget.try_acquire(Direction::Outbound).is_none());
+        drop(outbound);
+        // This side may use every slot; the peer then finds none.
+        drop(inbound);
+        let all: Vec<_> = (0..MAX_STREAMS_PER_CONNECTION)
+            .map(|_| budget.try_acquire(Direction::Outbound).expect("free"))
+            .collect();
+        assert!(budget.try_acquire(Direction::Inbound).is_none());
+        drop(all);
+        assert_eq!(budget.total(), 0);
+        assert_eq!(budget.open.load(Ordering::Acquire), 0);
+    }
 }

@@ -960,6 +960,34 @@ sweep, early refund, and withhold followed by mercy.
   harness logs key material only with `--debug-secrets`, which is
   regtest-only and off by default.
 
+### W8. Networking hardening
+
+- **NET-15, reserved slot.** The maker may hold at most four of the five
+  streams (`limits::MAX_INBOUND_STREAMS`); the fifth inbound one is reset like
+  a sixth. Four is the maker's own worst case in the NET-15 budget guidance,
+  so an honest maker is never refused, and the taker's encrypted signature or
+  cooperative redeem request always finds a slot.
+- **Deadlines.** A served ping stream ends after 60 s without a ping
+  (NET-30's timeout), `Connection::close` gives up after 5 s and stops the
+  driver, and the SOCKS readiness probe counts as unavailable after 10 s.
+- **NET-47, names.** A name whose last label is a number in any form a
+  resolver accepts (`127.1`, `0x7f.1`, `2130706433`) is refused for every
+  source, and the local suffixes now include `.lan`, `.home`, `.home.arpa`,
+  `.localdomain`, `.intranet`, `.corp`, `.private`, `.test`, `.invalid` and
+  the reverse-lookup zones. `SPEC-GAP(NET-47)` already covers this reading.
+- **NET-47, IPv6.** Only global unicast (`2000::/3`) is routable, minus
+  `2001::/23` (Teredo, benchmarking, ORCHID), `2001:db8::/32` and
+  `3fff::/20`. NAT64 and 6to4 are still judged by the IPv4 address inside.
+- **SOCKS isolation.** `Socks5Provider::local_tor` now starts with random
+  credentials, so isolation is the default; `without_isolation` is the
+  explicit opt-out. One provider per swap keeps swaps on separate circuits.
+- **Size caps.** The taker reads at most 64 KiB for an acknowledgment, a
+  cooperative redeem response or a transfer proof request (the maker's codec
+  allows 10 MiB and 1 MiB), and a quote defaults to 1 MiB under the 10 MiB
+  hard cap, leaving room for a large reserve proof (NET-61 item 6).
+- **Question.** Is 1 MiB the right default for a quote, given that our
+  taker does not verify reserve proofs yet?
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

@@ -15,7 +15,7 @@ use std::io;
 use eigenswap_core::{
     params::{
         COOPERATIVE_REDEEM_PROTOCOL_ID, ENCRYPTED_SIGNATURE_PROTOCOL_ID, POST_SETUP_MAX_REQUEST,
-        POST_SETUP_MAX_RESPONSE, QUOTE_PROTOCOL_ID, TRANSFER_PROOF_PROTOCOL_ID,
+        QUOTE_PROTOCOL_ID, TRANSFER_PROOF_PROTOCOL_ID,
     },
     wire::{
         post_setup::{
@@ -32,7 +32,9 @@ use multistream_select::{
     dialer_select_proto, listener_select_proto, Negotiated, NegotiationError, Version,
 };
 
-use crate::limits::PING_PAYLOAD_LEN;
+use crate::limits::{
+    PING_IDLE_TIMEOUT, PING_PAYLOAD_LEN, POST_SETUP_RESPONSE_LIMIT, TRANSFER_PROOF_REQUEST_LIMIT,
+};
 
 /// A failure of one stream. It never says anything about other streams or
 /// about the connection, except [`StreamError::ConnectionClosed`].
@@ -224,7 +226,8 @@ where
         what: "encrypted signature request to be sent",
         source,
     })?;
-    let response = request_response(io, request, POST_SETUP_MAX_RESPONSE, "acknowledgment").await?;
+    let response =
+        request_response(io, request, POST_SETUP_RESPONSE_LIMIT, "acknowledgment").await?;
     decode_acknowledgment(&response).map_err(|source| StreamError::Decode {
         what: "acknowledgment",
         source,
@@ -252,7 +255,7 @@ where
     let response = request_response(
         io,
         request,
-        POST_SETUP_MAX_RESPONSE,
+        POST_SETUP_RESPONSE_LIMIT,
         "cooperative redeem response",
     )
     .await?;
@@ -268,7 +271,7 @@ pub async fn read_transfer_proof<S>(io: &mut S) -> Result<TransferProofRequest, 
 where
     S: AsyncRead + Unpin,
 {
-    let body = read_to_close(io, POST_SETUP_MAX_REQUEST, "transfer proof request").await?;
+    let body = read_to_close(io, TRANSFER_PROOF_REQUEST_LIMIT, "transfer proof request").await?;
     decode_transfer_proof_request(&body).map_err(|source| StreamError::Decode {
         what: "transfer proof request",
         source,
@@ -285,19 +288,33 @@ where
 
 /// Answers pings until the peer closes the stream: 32 bytes in, the same 32
 /// bytes out (NET-30).
+///
+/// Each ping, and each answer, must complete within [`PING_IDLE_TIMEOUT`];
+/// a stream that stays silent longer ends, so that it cannot hold a slot of
+/// the stream budget for ever.
 pub async fn serve_ping<S>(io: &mut S) -> Result<(), StreamError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut payload = [0u8; PING_PAYLOAD_LEN];
+    let idle = || StreamError::TimedOut {
+        what: "the next ping",
+        seconds: PING_IDLE_TIMEOUT.as_secs(),
+        clause: "NET-30",
+    };
     loop {
-        match io.read_exact(&mut payload).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error.into()),
+        match tokio::time::timeout(PING_IDLE_TIMEOUT, io.read_exact(&mut payload)).await {
+            Err(_elapsed) => return Err(idle()),
+            Ok(Ok(())) => {}
+            Ok(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Ok(Err(error)) => return Err(error.into()),
         }
-        io.write_all(&payload).await?;
-        io.flush().await?;
+        tokio::time::timeout(PING_IDLE_TIMEOUT, async {
+            io.write_all(&payload).await?;
+            io.flush().await
+        })
+        .await
+        .map_err(|_elapsed| idle())??;
     }
 }
 
@@ -320,3 +337,35 @@ pub const OUTBOUND_PROTOCOLS: [&str; 4] = [
 /// run. See QUESTIONS.md, round three, T2.
 pub const SERVED_PROTOCOLS: [&str; 2] =
     [crate::limits::PING_PROTOCOL_ID, TRANSFER_PROOF_PROTOCOL_ID];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn post_setup_bodies_are_capped_at_the_taker_limit() {
+        // FSM-58, NET-79: far below the maker's codec limits.
+        let at_limit = vec![0u8; TRANSFER_PROOF_REQUEST_LIMIT];
+        let over_limit = vec![0u8; TRANSFER_PROOF_REQUEST_LIMIT + 1];
+        assert_eq!(
+            read_to_close(&mut at_limit.as_slice(), TRANSFER_PROOF_REQUEST_LIMIT, "t")
+                .await
+                .expect("at the limit")
+                .len(),
+            TRANSFER_PROOF_REQUEST_LIMIT
+        );
+        assert!(matches!(
+            read_transfer_proof(&mut over_limit.as_slice()).await,
+            Err(StreamError::TooLarge {
+                limit: TRANSFER_PROOF_REQUEST_LIMIT,
+                ..
+            })
+        ));
+        // Both taker limits stay below what the maker may send, so they are
+        // the binding ones.
+        const {
+            assert!(TRANSFER_PROOF_REQUEST_LIMIT < POST_SETUP_MAX_REQUEST);
+            assert!(POST_SETUP_RESPONSE_LIMIT < eigenswap_core::params::POST_SETUP_MAX_RESPONSE);
+        }
+    }
+}

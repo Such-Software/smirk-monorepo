@@ -73,6 +73,11 @@ pub enum TargetRefusal {
     /// NET-47: a name from an untrusted source that only ever resolves locally.
     #[error("refused (NET-47): {0:?} names this machine or its local network")]
     LocalName(String),
+    /// NET-47: a name a system resolver would read as an IP address in a
+    /// legacy form (`127.1`, `0x7f.1`, `2130706433`), which would bypass the
+    /// range rule. No real DNS name ends in a numeric label.
+    #[error("refused (NET-47): {0:?} is an IP address in a legacy numeric form, not a DNS name")]
+    NumericName(String),
     /// NET-6: the onion address is not 56 base32 characters.
     #[error("refused (NET-6): not a version 3 onion address")]
     InvalidOnion,
@@ -134,14 +139,18 @@ impl DialTarget {
         if !well_formed {
             return Err(TargetRefusal::InvalidName(name));
         }
+        // For every source: a resolver would turn this into an address the
+        // range rule never saw.
+        if ends_in_number(&name) {
+            return Err(TargetRefusal::NumericName(name));
+        }
         if name == "onion" || name.ends_with(".onion") {
             return Err(TargetRefusal::OnionAsDnsName);
         }
-        let local = name == "localhost"
-            || name.ends_with(".localhost")
-            || name.ends_with(".local")
-            || name.ends_with(".internal")
-            || !name.contains('.');
+        let local = !name.contains('.')
+            || LOCAL_SUFFIXES
+                .iter()
+                .any(|suffix| name == suffix[1..] || name.ends_with(suffix));
         if source == AddressSource::Untrusted && local {
             return Err(TargetRefusal::LocalName(name));
         }
@@ -225,6 +234,37 @@ impl fmt::Display for DialTarget {
     }
 }
 
+/// Names that only ever resolve on this machine or its local network, or
+/// never resolve: special-use names (RFC 6761, RFC 6762, RFC 8375) and the
+/// suffixes home routers and company networks commonly hand out.
+const LOCAL_SUFFIXES: [&str; 14] = [
+    ".localhost",
+    ".local",
+    ".internal",
+    ".lan",
+    ".home",
+    ".home.arpa",
+    ".localdomain",
+    ".intranet",
+    ".corp",
+    ".private",
+    ".test",
+    ".invalid",
+    ".in-addr.arpa",
+    ".ip6.arpa",
+];
+
+/// Whether the last label is a number as the IPv4 parsers of common
+/// resolvers read one: decimal, octal with a leading zero, or hexadecimal
+/// with `0x` (the "ends in a number" rule of the WHATWG URL standard).
+fn ends_in_number(name: &str) -> bool {
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let hex = last
+        .strip_prefix("0x")
+        .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    hex || (!last.is_empty() && last.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// NET-47: whether an IP address is globally routable: not loopback,
 /// private, link-local, unique-local, unspecified, multicast or broadcast.
 /// Carrier-grade NAT space, reserved and documentation ranges are refused
@@ -280,11 +320,16 @@ fn is_routable_v6(ip: Ipv6Addr) -> bool {
     if segments[0] == 0x2002 {
         return is_routable_v4(embedded(segments[1], segments[2]));
     }
-    let refused = ip.is_multicast()
-        || (segments[0] & 0xffc0) == 0xfe80 // link-local
-        || (segments[0] & 0xfe00) == 0xfc00 // unique-local
+    // Only global unicast, 2000::/3, is routed on the internet today. Inside
+    // it, the special-purpose blocks that are not globally reachable.
+    let global_unicast = (segments[0] & 0xe000) == 0x2000;
+    let refused = !global_unicast
+        // 2001::/23, IETF protocol assignments: Teredo (2001::/32, which
+        // hides an IPv4 address), benchmarking, ORCHID. The few globally
+        // reachable anycast services in it are not maker addresses.
+        || (segments[0] == 0x2001 && segments[1] < 0x0200)
         || (segments[0] == 0x2001 && segments[1] == 0x0db8) // documentation
-        || (segments[0] & 0xffc0) == 0xfec0; // deprecated site-local
+        || (segments[0] == 0x3fff && segments[1] < 0x1000); // 3fff::/20, documentation
     !refused
 }
 
@@ -330,6 +375,18 @@ mod tests {
             "64:ff9b::7f00:1",
             "2002:7f00:1::1",
             "2002:0a00:1::1",
+            // Outside global unicast, or special-purpose inside it.
+            "100::1",
+            "4000::1",
+            "5f00::1",
+            "64:ff9b:1::1",
+            "2001::1",
+            "2001:0:4136:e378::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:1ff::1",
+            "3fff::1",
+            "3fff:fff::1",
         ] {
             assert!(!is_globally_routable(v4(text)), "{text} must be refused");
             assert_eq!(
@@ -352,6 +409,11 @@ mod tests {
             "::ffff:1.1.1.1",
             "64:ff9b::101:101",
             "2002:0101:0101::1",
+            "2001:4860:4860::8888",
+            "2001:200::1",
+            "2a00:1450::1",
+            "3ffe::1",
+            "3fff:1000::1",
         ] {
             assert!(is_globally_routable(v4(text)), "{text} must be accepted");
         }
@@ -387,6 +449,14 @@ mod tests {
             "printer.local",
             "nas",
             "a.internal",
+            "router.lan",
+            "lan",
+            "nas.home",
+            "box.home.arpa",
+            "host.localdomain",
+            "wiki.corp",
+            "maker.test",
+            "1.0.0.127.in-addr.arpa",
         ] {
             assert!(
                 matches!(
@@ -399,6 +469,32 @@ mod tests {
                 DialTarget::dns(name, None, 1, AddressSource::User).is_ok(),
                 "{name}"
             );
+        }
+        // NET-47: legacy numeric spellings of an address are refused for
+        // every source; a system resolver would read them as an address.
+        for name in [
+            "127.1",
+            "0x7f.1",
+            "0x7f000001",
+            "2130706433",
+            "017700000001",
+            "10.0.0.010",
+            "192.168.1.0x1",
+            "a.b.c.1",
+        ] {
+            for source in [untrusted, AddressSource::User] {
+                assert!(
+                    matches!(
+                        DialTarget::dns(name, None, 1, source),
+                        Err(TargetRefusal::NumericName(_))
+                    ),
+                    "{name}"
+                );
+            }
+        }
+        // Digits elsewhere in a name are ordinary.
+        for name in ["maker1.example.org", "123.example.org", "a.org0", "x.0xg"] {
+            DialTarget::dns(name, None, 1, untrusted).expect(name);
         }
         // An onion name never goes to a resolver, whoever supplied it.
         for source in [untrusted, AddressSource::User] {

@@ -31,7 +31,9 @@ use eigenswap_net::{
     address::AddressRefusal,
     client::MakerClient,
     identity::NetworkIdentity,
-    limits::{MAX_STREAMS_PER_CONNECTION, PING_PROTOCOL_ID},
+    limits::{
+        MAX_INBOUND_STREAMS, MAX_STREAMS_PER_CONNECTION, PING_IDLE_TIMEOUT, PING_PROTOCOL_ID,
+    },
     protocol::StreamError,
     provider::{DialError, DirectAllowance, DirectTcp, Requirement, StreamProvider},
     setup::{AbortReason, SetupFailure},
@@ -592,15 +594,33 @@ async fn the_sixth_stream_is_refused_in_both_directions() {
     .await;
     let maker_side = stub.next_connection().await;
     let mut pings = Vec::new();
-    for _ in 0..MAX_STREAMS_PER_CONNECTION {
+    for _ in 0..MAX_INBOUND_STREAMS {
         pings.push(maker_side.open(PING_PROTOCOL_ID).await.expect("served"));
     }
+    assert_eq!(client.connection().open_streams(), MAX_INBOUND_STREAMS);
+
+    // NET-15: the maker cannot take the slot reserved for this side. Its
+    // fifth stream is reset, and the connection stays.
+    assert!(maker_side.open(PING_PROTOCOL_ID).await.is_err());
+    assert_eq!(client.connection().counters().inbound_over_cap(), 1);
+    assert!(client.connection().closed_reason().is_none());
+    assert_eq!(client.connection().open_streams(), MAX_INBOUND_STREAMS);
+
+    // The reserved slot carries this side's request.
+    client.quote().await.expect("the reserved slot is free");
+
+    // Held by this side, the fifth stream fills the budget: an outbound
+    // sixth is refused before anything is sent.
+    let held = client
+        .connection()
+        .open(QUOTE_PROTOCOL_ID)
+        .await
+        .expect("the fifth stream");
     assert_eq!(
         client.connection().open_streams(),
         MAX_STREAMS_PER_CONNECTION
     );
-
-    // NET-15: an outbound sixth stream is refused before anything is sent.
+    let quotes_before = stub.log().quote_requests.len();
     let error = client.quote().await.unwrap_err();
     assert!(
         matches!(
@@ -609,21 +629,18 @@ async fn the_sixth_stream_is_refused_in_both_directions() {
         ),
         "{error}"
     );
-    assert!(stub.log().quote_requests.is_empty());
+    assert_eq!(stub.log().quote_requests.len(), quotes_before);
 
-    // NET-15: an inbound sixth stream is reset, and the connection stays.
+    // And an inbound sixth is reset as well.
     assert!(maker_side.open(PING_PROTOCOL_ID).await.is_err());
-    assert_eq!(client.connection().counters().inbound_over_cap(), 1);
+    assert_eq!(client.connection().counters().inbound_over_cap(), 2);
     assert!(client.connection().closed_reason().is_none());
-    assert_eq!(
-        client.connection().open_streams(),
-        MAX_STREAMS_PER_CONNECTION
-    );
 
     // A freed slot is usable again.
+    drop(held);
     drop(pings.pop());
     for _ in 0..50 {
-        if client.connection().open_streams() < MAX_STREAMS_PER_CONNECTION {
+        if client.connection().open_streams() < MAX_INBOUND_STREAMS {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -900,9 +917,22 @@ async fn socks_forwarder() -> (
         while let Ok((mut client, _)) = listener.accept().await {
             let seen = seen.clone();
             tokio::spawn(async move {
+                // As a Tor SOCKS port: user name and password when offered,
+                // which the provider does by default for isolation.
                 let mut greeting = [0u8; 3];
                 client.read_exact(&mut greeting).await.ok()?;
-                client.write_all(&[5, 0]).await.ok()?;
+                client.write_all(&[5, greeting[2]]).await.ok()?;
+                if greeting[2] == 2 {
+                    let mut head = [0u8; 2];
+                    client.read_exact(&mut head).await.ok()?;
+                    let mut user = vec![0u8; usize::from(head[1])];
+                    client.read_exact(&mut user).await.ok()?;
+                    let mut length = [0u8; 1];
+                    client.read_exact(&mut length).await.ok()?;
+                    let mut password = vec![0u8; usize::from(length[0])];
+                    client.read_exact(&mut password).await.ok()?;
+                    client.write_all(&[1, 0]).await.ok()?;
+                }
                 let mut request = [0u8; 10];
                 client.read_exact(&mut request).await.ok()?;
                 let port = u16::from_be_bytes([request[8], request[9]]);
@@ -994,6 +1024,53 @@ async fn the_upgrade_deadline_is_ten_seconds_and_thirty_for_onion() {
         provider.targets()[1],
         "3xl2zfur4tpebogsrgn3l7l2illzkhwi3755jplmycmn4q77nxsrl6qd.onion:9939"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_idle_ping_stream_ends_and_frees_its_slot() {
+    // NET-30: 5.0.4 peers ping every 15 s. A served ping stream that stays
+    // silent for 60 s is closed, so it cannot hold a slot for ever.
+    let (mut stub, client, _) = connected(Behavior::default()).await;
+    let maker_side = stub.next_connection().await;
+    let open_streams = |expected: usize| {
+        let connection = client.connection();
+        async move {
+            for _ in 0..100 {
+                if connection.open_streams() == expected {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+    };
+    // A ping every 15 s keeps the stream for as long as it goes on.
+    let mut active = maker_side.open(PING_PROTOCOL_ID).await.expect("served");
+    assert!(open_streams(1).await);
+    for round in 0u8..8 {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        futures::AsyncWriteExt::write_all(&mut active, &[round; 32])
+            .await
+            .expect("writes");
+        let mut echo = [0u8; 32];
+        futures::AsyncReadExt::read_exact(&mut active, &mut echo)
+            .await
+            .expect("answered");
+    }
+    assert!(
+        open_streams(1).await,
+        "two minutes of pings keep the stream"
+    );
+
+    // A silent one is closed after the idle deadline.
+    let _silent = maker_side.open(PING_PROTOCOL_ID).await.expect("served");
+    assert!(open_streams(2).await);
+    tokio::time::sleep(PING_IDLE_TIMEOUT.saturating_sub(Duration::from_secs(5))).await;
+    assert!(open_streams(2).await, "still inside the deadline");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    drop(active);
+    assert!(open_streams(0).await, "the silent stream was closed");
+    assert!(client.connection().closed_reason().is_none());
 }
 
 #[tokio::test(start_paused = true)]

@@ -11,6 +11,16 @@ use std::time::Duration;
 /// directions together.
 pub const MAX_STREAMS_PER_CONNECTION: usize = 5;
 
+/// One slot of the five that only this side may take. The maker opens at
+/// most four streams on its own initiative (NET-15, budget guidance), so a
+/// maker that holds four long-lived streams still leaves room for the
+/// taker's encrypted signature or cooperative redeem request. A fifth
+/// inbound stream is reset like a sixth.
+pub const RESERVED_OUTBOUND_STREAMS: usize = 1;
+
+/// Inbound streams one connection holds at most (NET-15).
+pub const MAX_INBOUND_STREAMS: usize = MAX_STREAMS_PER_CONNECTION - RESERVED_OUTBOUND_STREAMS;
+
 /// NET-15: the multiplexer's own hard limit. One above the cap, so that a
 /// sixth inbound stream can be reset instead of ending the connection the
 /// way the maker's multiplexer would (NET-14). Outbound streams never get
@@ -44,6 +54,34 @@ pub const DECISION_MARGIN_SECS: u64 = 30;
 
 /// NET-30: a ping payload.
 pub const PING_PAYLOAD_LEN: usize = 32;
+
+/// NET-30: 5.0.4 peers ping every 15 s with a 60 s timeout. A served ping
+/// stream that carries no ping for this long is closed, so an idle stream
+/// cannot hold a slot of the budget for ever.
+pub const PING_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long closing a connection may take before the driver is stopped. A
+/// peer that never answers the GoAway cannot hold the caller.
+pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a provider's readiness probe may take before it counts as
+/// unavailable (absent evidence is not readiness).
+pub const PROVIDER_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// NET-79: the quote limit used unless a caller sets another, below the
+/// 10 MiB hard cap. A quote is a few hundred bytes; a reserve proof grows
+/// with the maker's wallet outputs (NET-61 item 6), and this leaves room
+/// for a large one.
+pub const DEFAULT_QUOTE_LIMIT: usize = 1024 * 1024;
+
+/// FSM-58, NET-79 "per protocol": the largest acknowledgment or cooperative
+/// redeem response the taker reads. The largest legitimate one is a few
+/// hundred bytes; the maker's own codec allows 10 MiB.
+pub const POST_SETUP_RESPONSE_LIMIT: usize = 64 * 1024;
+
+/// FSM-58, NET-79: the largest transfer proof request the taker reads. The
+/// legitimate one is under 200 bytes; the maker's codec allows 1 MiB.
+pub const TRANSFER_PROOF_REQUEST_LIMIT: usize = 64 * 1024;
 
 /// NET-47: an address in binary form.
 pub const MAX_ADDRESS_BYTES: usize = 512;

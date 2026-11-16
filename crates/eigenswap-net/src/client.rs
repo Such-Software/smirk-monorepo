@@ -25,7 +25,7 @@ use rand_core::{CryptoRng, RngCore};
 use crate::{
     connection::{Connection, TransferProofs},
     identity::NetworkIdentity,
-    limits::{REQUEST_TIMEOUT, STREAM_NEGOTIATION_TIMEOUT},
+    limits::{DEFAULT_QUOTE_LIMIT, REQUEST_TIMEOUT, STREAM_NEGOTIATION_TIMEOUT},
     protocol::{self, StreamError},
     setup::{run_setup, Clock, SetupFailure, SetupHooks, SystemClock},
     transport::{establish, ConnectError, DialPlan},
@@ -113,7 +113,7 @@ impl MakerClient {
             address: plan.address.to_string(),
             provider: plan.provider.id(),
             clock: Arc::new(SystemClock),
-            quote_limit: QUOTE_MAX_RESPONSE,
+            quote_limit: DEFAULT_QUOTE_LIMIT,
             request_timeout: REQUEST_TIMEOUT,
         })
     }
@@ -125,8 +125,9 @@ impl MakerClient {
         self
     }
 
-    /// Lowers the largest quote response accepted. Values above the 10 MiB
-    /// of NET-79 are clamped to it.
+    /// Sets the largest quote response accepted. The default is
+    /// [`DEFAULT_QUOTE_LIMIT`]; values above the 10 MiB hard cap of NET-79
+    /// are clamped to it.
     #[must_use]
     pub fn with_quote_limit(mut self, limit: usize) -> Self {
         self.quote_limit = limit.min(QUOTE_MAX_RESPONSE);

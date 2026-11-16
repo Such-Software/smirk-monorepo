@@ -16,6 +16,7 @@ use tokio::{
 };
 
 use crate::{
+    limits::PROVIDER_STATUS_TIMEOUT,
     provider::{
         BoxFuture, ByteStream, DialError, Disclosure, OperatorLearns, PeerLearns, ProviderStatus,
         Requirement, StreamProvider,
@@ -105,6 +106,24 @@ impl core::fmt::Debug for Isolation {
 }
 
 impl Isolation {
+    /// Fresh random credentials: 16 random bytes, hex, as user name and as
+    /// password. A provider uses these unless the caller sets its own.
+    #[must_use]
+    pub fn random() -> Self {
+        let mut bytes = [0u8; 32];
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut bytes);
+        let hex = |part: &[u8]| {
+            part.iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+                .into_bytes()
+        };
+        Self {
+            username: hex(&bytes[..16]),
+            password: hex(&bytes[16..]),
+        }
+    }
+
     /// Isolation credentials. Each part is 1 to 255 bytes (RFC 1929).
     pub fn new(username: &[u8], password: &[u8]) -> Result<Self, SocksError> {
         let valid = |part: &[u8]| (1..=255).contains(&part.len());
@@ -266,21 +285,33 @@ pub struct Socks5Provider {
 impl Socks5Provider {
     /// A provider for a Tor SOCKS port at `proxy`, which must be a loopback
     /// address: the request names the destination in the clear.
+    ///
+    /// Every provider starts with its own random isolation credentials, so
+    /// its streams never share a circuit with other users of the same port,
+    /// including another swap (TRANSPORTS). Use one provider per swap.
     pub fn local_tor(proxy: SocketAddr) -> Result<Self, DialError> {
         if !proxy.ip().is_loopback() {
             return Err(DialError::ProxyNotLoopback(proxy));
         }
         Ok(Self {
             proxy,
-            isolation: None,
+            isolation: Some(Isolation::random()),
         })
     }
 
-    /// Sends these credentials with every dial, so that this provider's
-    /// streams do not share a circuit with other users of the same port.
+    /// Sends these credentials with every dial instead of the random ones,
+    /// for a caller that keys isolation itself, for example per swap.
     #[must_use]
     pub fn with_isolation(mut self, isolation: Isolation) -> Self {
         self.isolation = Some(isolation);
+        self
+    }
+
+    /// Sends no credentials, so streams may share circuits with other users
+    /// of the port. Only for a proxy that refuses user name and password.
+    #[must_use]
+    pub fn without_isolation(mut self) -> Self {
+        self.isolation = None;
         self
     }
 }
@@ -306,13 +337,18 @@ impl StreamProvider for Socks5Provider {
 
     fn status(&self) -> BoxFuture<'_, ProviderStatus> {
         Box::pin(async move {
-            // Evidence, not hope: the port must answer the SOCKS5 greeting.
-            let Ok(mut stream) = TcpStream::connect(self.proxy).await else {
-                return ProviderStatus::Unavailable;
+            // Evidence, not hope: the port must answer the SOCKS5 greeting,
+            // and in bounded time. A port that accepts and stays silent is
+            // unavailable, not ready.
+            let probe = async {
+                let mut stream = TcpStream::connect(self.proxy).await.ok()?;
+                authenticate(&mut stream, self.isolation.as_ref())
+                    .await
+                    .ok()
             };
-            match authenticate(&mut stream, self.isolation.as_ref()).await {
-                Ok(()) => ProviderStatus::Ready,
-                Err(_) => ProviderStatus::Unavailable,
+            match tokio::time::timeout(PROVIDER_STATUS_TIMEOUT, probe).await {
+                Ok(Some(())) => ProviderStatus::Ready,
+                Ok(None) | Err(_) => ProviderStatus::Unavailable,
             }
         })
     }
@@ -352,8 +388,10 @@ mod tests {
         bound_type: u8,
     }
 
+    // A Tor SOCKS port accepts user name and password, which every provider
+    // sends by default.
     const OK: Script = Script {
-        method: METHOD_NONE,
+        method: METHOD_USER_PASS,
         auth_status: 0,
         reply: 0,
         bound_type: ADDRESS_V4,
@@ -467,7 +505,8 @@ mod tests {
             greeting_and_first_bytes(&mut stream).await;
             drop(stream);
             let seen = task.await.expect("proxy task");
-            assert_eq!(seen.greeting, [VERSION, 1, METHOD_NONE]);
+            assert_eq!(seen.greeting, [VERSION, 1, METHOD_USER_PASS]);
+            assert!(seen.credentials.is_some(), "isolation is on by default");
             let mut expected = vec![VERSION, COMMAND_CONNECT, 0, ADDRESS_NAME, 17];
             expected.extend_from_slice(b"maker.example.org");
             expected.extend_from_slice(&9939u16.to_be_bytes());
@@ -531,15 +570,48 @@ mod tests {
             Some((b"swap-7".to_vec(), b"0123456789abcdef".to_vec()))
         );
 
-        // A proxy that answers "no authentication" would drop the isolation.
-        let (proxy, _task) = fake_proxy(OK).await;
+        // A proxy that answers "no authentication" would drop the isolation,
+        // with chosen and with default credentials alike.
+        for provider in [
+            Socks5Provider::local_tor(([127, 0, 0, 1], 9).into())
+                .expect("loopback")
+                .with_isolation(isolation.clone()),
+            Socks5Provider::local_tor(([127, 0, 0, 1], 9).into()).expect("loopback"),
+        ] {
+            let (proxy, _task) = fake_proxy(Script {
+                method: METHOD_NONE,
+                ..OK
+            })
+            .await;
+            let provider = Socks5Provider { proxy, ..provider };
+            assert!(matches!(
+                provider.dial(name_target()).await,
+                Err(DialError::Socks(SocksError::UnofferedMethod(METHOD_NONE)))
+            ));
+        }
+        // Only an explicit opt-out sends none.
+        let (proxy, task) = fake_proxy(Script {
+            method: METHOD_NONE,
+            ..OK
+        })
+        .await;
         let provider = Socks5Provider::local_tor(proxy)
             .expect("loopback")
-            .with_isolation(isolation.clone());
-        assert!(matches!(
-            provider.dial(name_target()).await,
-            Err(DialError::Socks(SocksError::UnofferedMethod(METHOD_NONE)))
-        ));
+            .without_isolation();
+        let stream = provider.dial(name_target()).await.expect("connects");
+        drop(stream);
+        let seen = task.await.expect("proxy task");
+        assert_eq!(seen.greeting, [VERSION, 1, METHOD_NONE]);
+        assert_eq!(seen.credentials, None);
+
+        // Default credentials differ between providers, so two swaps never
+        // share a circuit by accident (TRANSPORTS).
+        let a = Socks5Provider::local_tor(([127, 0, 0, 1], 9).into()).expect("loopback");
+        let b = Socks5Provider::local_tor(([127, 0, 0, 1], 9).into()).expect("loopback");
+        assert!(a.isolation.is_some() && b.isolation.is_some());
+        assert_ne!(a.isolation, b.isolation);
+        let random = Isolation::random();
+        assert_eq!((random.username.len(), random.password.len()), (32, 32));
 
         // Rejected credentials.
         let (proxy, _task) = fake_proxy(Script {
@@ -689,5 +761,23 @@ mod tests {
         // 253 is the longest name a target accepts, so the SOCKS bound of 255
         // cannot be reached through `DialTarget`; the guard stays as a backstop.
         assert!(DialTarget::dns(&name, None, 1, AddressSource::User).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_port_is_unavailable_within_the_probe_deadline() {
+        // A port that accepts and never answers the greeting.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("binds");
+        let proxy = listener.local_addr().expect("bound");
+        let _held = tokio::spawn(async move {
+            let (io, _) = listener.accept().await.expect("accepts");
+            std::future::pending::<()>().await;
+            drop(io);
+        });
+        let provider = Socks5Provider::local_tor(proxy).expect("loopback");
+        let started = tokio::time::Instant::now();
+        assert_eq!(provider.status().await, ProviderStatus::Unavailable);
+        assert!(started.elapsed() >= PROVIDER_STATUS_TIMEOUT);
     }
 }
