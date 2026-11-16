@@ -282,9 +282,15 @@ fn setup_counted_lock_variant(trade: bool, lock_value: Option<&str>, variant: u8
     let maker: MakerApproval = life.binding.approval().unwrap().clone();
     let calls = Rc::new(Cell::new(0));
     let mut rng = Rng::new(calls.clone());
-    rng.counter = u64::from(variant) * 100_000;
     let mut root = Zeroizing::new([0; 32]);
     rng.fill_bytes(root.as_mut());
+    #[cfg(test)]
+    if variant != 0 {
+        let mut expected = Zeroizing::new([0u8; 32]);
+        Rng::new(Rc::new(Cell::new(0))).fill_bytes(expected.as_mut());
+        assert!(hash(&root[..]) == hash(&expected[..]), "synthetic wallet root must remain the same");
+    }
+    rng.counter += u64::from(variant) * 100_000;
     let sibling = life.binding.protocol_sibling(&root);
     let protector = life.binding.protector(&root);
     assert!(*sibling != *protector);
