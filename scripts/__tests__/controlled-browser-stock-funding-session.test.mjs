@@ -56,24 +56,27 @@ async function publicRemote(context, kind) {
   walletFingerprint:context.policy.walletFingerprint,sourceAddress:context.operation.sourceAddress,destination:context.operation.destination,
   amountAtomic:context.operation.amountAtomic,feeAtomic:'80',inputIds:['f'.repeat(64)],signedWire:inertWire,txid:'e'.repeat(64),
   wireSha256:hash(Buffer.from(inertWire,'hex')),admissionContextSha256:context.admission.contextSha256};
+ const feePlan = {asset:context.operation.asset,sourceAddress:context.operation.sourceAddress,destination:context.operation.destination,
+  amountAtomic:context.operation.amountAtomic,maxFeeAtomic:kind==='fee-plan-refused'?'101':context.operation.maxSourceFeeAtomic,inputIds:statement.inputIds,sweep:false};
  const script = `const {createInterface}=require('node:readline');
  const fundingCanonical=${canonical.toString()};const canon=fundingCanonical;
  const send=v=>process.stdout.write(canon(v)+'\\n');
- const final=${JSON.stringify(result)}, prepared=${JSON.stringify(statement)}, admission=${JSON.stringify(context.admission)};
+ const final=${JSON.stringify(result)}, prepared=${JSON.stringify(statement)}, admission=${JSON.stringify(context.admission)}, feePlan=${JSON.stringify(feePlan)};
  let id=0;const input=createInterface({input:process.stdin});
- function request(operation,payload,outcome){send({schema:1,kind:'funding-bridge-request',id:++id,request:canon({schema:1,operation,payload,...(outcome?{outcome}:{})})});}
+ function request(operation,payload,extra={}){send({schema:1,kind:'funding-bridge-request',id:++id,request:canon({schema:1,operation,payload,...extra})});}
  function finish(){process.stdout.write(canon(final)+'\\n',()=>{${lateTail ? "setTimeout(()=>process.stdout.write('extra\\n',()=>process.exit(final.ok?0:1)),100);" : "process.exit(final.ok?0:1);"}});}
  process.on('SIGUSR1',()=>{${noBrowser ? 'finish();' : "request('admit',admission);"}});
  process.stdin.on('end',()=>{${lateTail ? '' : 'process.exit(1);'}});
  input.on('line',raw=>{const value=JSON.parse(raw);if(value.id!==id||value.reply.ok!==true)process.exit(9);
- if(id===1){prepared.admissionId=value.reply.value.admissionId;request('prepare',prepared);}
- else if(id===2)request('outcome',prepared,'submitted');else finish();});send(${JSON.stringify(ready)});`;
+ if(id===1){prepared.admissionId=value.reply.value.admissionId;request('fee-plan',admission,{plan:feePlan});}
+ else if(id===2){if(value.reply.value.status!=='authorized'||value.reply.value.admissionId!==prepared.admissionId)process.exit(9);request('prepare',prepared);}
+ else if(id===3)request('outcome',prepared,{outcome:'submitted'});else finish();});send(${JSON.stringify(ready)});`;
  // Only launch is projected. Actual framing, source checks, group observation,
  // final-result queuing, revocation and retirement remain the owning SSH helper.
  globalThis[token] = value => { child = value;
   const write = value.stdin.write.bind(value.stdin);
   value.stdin.write = (bytes, callback) => write(bytes, error => {
-   if(JSON.parse(bytes).id === 3 && !lateTail) { writeDelayed = true; setTimeout(() => callback(error), 250); }
+   if(JSON.parse(bytes).id === 4 && !lateTail) { writeDelayed = true; setTimeout(() => callback(error), 250); }
    else callback(error);
   });
  };
@@ -89,13 +92,13 @@ async function publicRemote(context, kind) {
 
 async function exercise(t, kind) {
  const root = await mkdtemp(join(fs.realpathSync(tmpdir()),'smirk-composed-session-'));fs.chmodSync(root,0o700);
- const key = randomBytes(32), output = [], state = {borrowed:null,memoryRetired:false,privateRead:false};
+ const key = randomBytes(32), output = [], state = {borrowed:null,memoryRetired:false,privateRead:false,bridgeOperations:[]};
  const now=Date.now(), backend='https://public.invalid/api';
  const operation={review:{caseId:'synthetic-case',reviewId:'1'.repeat(64),operationId:'synthetic-wow-1',walletFingerprint:'2'.repeat(64),backendUrl:backend,validUntil:now+60000},
   asset:'wow',sourceAddress:'PUBLICsourceWOW',destination:'PUBLICtargetWOW',amountAtomic:'1000',maxSourceFeeAtomic:'100'};
  const policy={schema:1,campaign:structuredClone(financial.ORIGINAL_CAMPAIGN),
   walletFingerprint:'2'.repeat(64),backendUrl:backend,saltHex:'4'.repeat(64),operations:[operation]};
- const noSink={admit(){throw Error('unused');},prepare(){throw Error('unused');},recordOutcome(){throw Error('unused');}};
+ const noSink={admit(){throw Error('unused');},authorizeFeePlan(){throw Error('unused');},prepare(){throw Error('unused');},recordOutcome(){throw Error('unused');}};
  const admission=admitControlledSend({mode:'durable-required',sink:noSink,review:operation.review},policy.walletFingerprint,backend,()=>{},
   {asset:'wow',sourceAddress:operation.sourceAddress,destination:operation.destination,requestedAmountAtomic:'1000',sweep:false}).context;
  const review={out:join(root,'out'),budgetDirectory:join(root,'budget'),outboxDirectory:join(root,'outbox'),validUntil:now+60000,maxRunMs:10000,
@@ -135,7 +138,7 @@ async function exercise(t, kind) {
   inputGuard:{assertCurrent(){}},startFundingRemote:args=>remote.start(args),remoteRead:{value:remoteReview},
   publicRead:{value:{policy}},assessed:{value:{walletFingerprint:policy.walletFingerprint,authenticatedPublicKeysSha256:'f'.repeat(64),ltc:{sourceAddress:'PUBLICsourceLTC'},wow:{sourceAddress:'PUBLICsourceWOW'}}},
   producer,walletBytes:new Uint8Array(),MainnetCampaignBudget,FundingOutbox,policyHash:fundingPolicySha256(policy),operationIds:[operation.review.operationId],
-  decodeFundingBridgeRequest,preflightBudget(){const b=MainnetCampaignBudget.open(review.budgetDirectory,policy.campaign);try{financial.assertBudgetCapacity(b.snapshot(),policy);}finally{b.close();}},
+  decodeFundingBridgeRequest(...args){const request=decodeFundingBridgeRequest(...args);state.bridgeOperations.push(request.operation);return request;},preflightBudget(){const b=MainnetCampaignBudget.open(review.budgetDirectory,policy.campaign);try{financial.assertBudgetCapacity(b.snapshot(),policy);}finally{b.close();}},
   join,dirname,async newPublicFile(path,bytes){
    if(kind==='memory-cleanup'&&path.endsWith('/retirement.json'))throw Object.assign(Error('withheld fixture failure'),{code:'ENOSPC'});
    const fd=fs.openSync(path,'wx',0o600);try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
@@ -155,6 +158,7 @@ async function exercise(t, kind) {
 
 test('actual financial session joins durable outcome with immediate RESULT/EOF and delayed final ACK callback',async t=>{
  const f=await exercise(t,'success');assert.equal(f.outcome.ok,true);assert.equal(f.outcome.cause,'none');assert.equal(f.remote.delayed,true);
+ assert.deepEqual(f.state.bridgeOperations,['admit','fee-plan','prepare','outcome']);
  assert.equal(fs.existsSync(join(f.review.budgetDirectory,'writer.lock')),false);assert.equal(fs.existsSync(join(f.review.outboxDirectory,'writer.lock')),false);
  const budget=MainnetCampaignBudget.open(f.review.budgetDirectory,f.policy.campaign);
  try{assert.equal(budget.snapshot().cumulativeReserved.WOW,'1100');assert.equal(budget.snapshot().reservations.length,1);
@@ -190,4 +194,15 @@ for(const kind of ['late-tail','no-browser-tail'])test('actual session retains d
  assert.equal(retirement.ssh.directChildTerminal,true);assert.equal(retirement.ssh.groupAbsent,true);assert.deepEqual(retirement.ssh.signals,[]);
  assert.equal(retirement.durableOwnersClosed,false);
  assert.equal(fs.existsSync(join(f.review.budgetDirectory,'writer.lock')),true);assert.equal(fs.existsSync(join(f.review.outboxDirectory,'writer.lock')),true);
+});
+
+test('actual fee-plan refusal prevents prepare and outcome while retaining charged uncertain owners',async t=>{
+ const f=await exercise(t,'fee-plan-refused');assert.equal(f.outcome.ok,false);
+ assert.deepEqual(f.state.bridgeOperations,['admit','fee-plan']);
+ assert.equal(fs.existsSync(join(f.review.budgetDirectory,'writer.lock')),true);assert.equal(fs.existsSync(join(f.review.outboxDirectory,'writer.lock')),true);
+ const retirement=JSON.parse(fs.readFileSync(join(f.review.out,'retirement.json')));assert.equal(retirement.durableOwnersClosed,false);
+ const budget=JSON.parse(fs.readFileSync(join(f.review.budgetDirectory,'checkpoint.json')));
+ const op=f.policy.operations[0],reservation=budget.reservations.find(row=>row.intent.intentId===op.review.operationId);
+ assert.ok(reservation);assert.equal(reservation.intent.amount,op.amountAtomic);assert.equal(reservation.intent.maxSourceFee,op.maxSourceFeeAtomic);
+ assert.equal(reservation.reportedTransactionId,null);
 });
