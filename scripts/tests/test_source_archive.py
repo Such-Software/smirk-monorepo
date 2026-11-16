@@ -78,7 +78,9 @@ class SourceArchiveTests(unittest.TestCase):
         self.put('scripts/example.ps1', 'Write-Output "fixture"\n')
         self.commit(); self.pack()
         result = owner.verify(self.root, self.archive)
-        self.assertIn('scripts/example.ps1', result['sourceOwnedCrlfProjections'])
+        projection = next(row for row in result['sourceOwnedCrlfProjections'] if row['path'] == 'scripts/example.ps1')
+        self.assertEqual(projection['gitBlobOid'], self.git('rev-parse', 'HEAD:scripts/example.ps1').decode().strip())
+        self.assertEqual(len(projection['archiveSha256']), 64)
         self.rewrite(lambda rows: [(i, b.replace(b'\r\n', b'\n') if i.filename.endswith('.ps1') else b) for i, b in rows])
         self.refuses('powershell-line-endings')
 

@@ -14,6 +14,7 @@ import re
 import stat
 import subprocess
 import zipfile
+import warnings
 
 MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
@@ -156,11 +157,14 @@ def verify(root, archive):
             need(not HOME.search(data) and not any(d in data for d in destinations), 'archive-private-content')
             canonical = data
             if name.endswith('.ps1'):
+                need(b'\0' not in data, 'archive-powershell-binary-refused')
+                data.decode('utf8')
                 canonical = data.replace(b'\r\n', b'\n')
                 need(b'\r' not in canonical and canonical.replace(b'\n', b'\r\n') == data,
                      'archive-powershell-line-endings')
                 if canonical != data:
-                    crlf_projections.append(name)
+                    crlf_projections.append({'path': name, 'gitBlobOid': expected[name][1],
+                                             'archiveSha256': hashlib.sha256(data).hexdigest()})
             need(hashlib.sha1(b'blob ' + str(len(canonical)).encode() + b'\0' + canonical).hexdigest() == expected[name][1],
                  'archive-source-bytes-differ')
             need(bool(mode & 0o111) == (expected[name][0] == '100755'), 'archive-source-mode-differs')
@@ -171,8 +175,9 @@ def verify(root, archive):
     return {'schema': 1, 'kind': 'verified-public-source-archive', 'canonicalCommit': commit,
             'canonicalTree': tree, 'archiveSha256': hashlib.sha256(raw).hexdigest(),
             'retainedFileCount': len(retained), 'excludedPaths': sorted(excluded),
-            'sourceOwnedCrlfProjections': sorted(crlf_projections),
+            'sourceOwnedCrlfProjections': sorted(crlf_projections, key=lambda row: row['path']),
             'retainedInventorySha256': hashlib.sha256(inventory).hexdigest(),
+            'retainedGitBlobInventorySha256': hashlib.sha256(json.dumps(sorted(expected.items()), separators=(',', ':')).encode()).hexdigest(),
             'gitAncestryIncluded': False, 'knownPrivateBindingsAbsent': True,
             'compiledBuildVerified': False, 'projectPatternScanReplaced': False}
 
@@ -184,14 +189,16 @@ def main():
     parser.add_argument('--receipt', required=True)
     args = parser.parse_args()
     try:
-        result = verify(Path(args.root), Path(args.archive))
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', UserWarning)
+            result = verify(Path(args.root), Path(args.archive))
         with open(args.receipt, 'x', encoding='utf8') as output:
             json.dump(result, output, indent=2)
             output.write('\n')
         print('Public source archive verified; canonical bytes retained, known private bindings absent.')
     except Refusal as error:
         parser.exit(1, 'source-archive: ' + str(error) + '\n')
-    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile):
+    except (OSError, ValueError, UnicodeError, zipfile.BadZipFile, NotImplementedError, RuntimeError, UserWarning):
         parser.exit(1, 'source-archive: malformed-or-unreadable-input; values withheld\n')
 
 
