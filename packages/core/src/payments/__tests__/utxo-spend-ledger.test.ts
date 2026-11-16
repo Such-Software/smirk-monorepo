@@ -202,8 +202,9 @@ test('unsupported presence and storage errors refuse; clock rollback is terminal
   }
   const {owner,wallet}=await fixture();
   try {
-    const lease=await owner.beginLtcSpend(wallet), now=Date.now();
-    context.mock.method(Date,'now',()=>now-1);
+    const now=Date.now(); let clock=now;
+    context.mock.method(Date,'now',()=>clock);
+    const lease=await owner.beginLtcSpend(wallet); clock=now-1;
     assert.throws(()=>lease.assertCurrent()); context.mock.restoreAll();
     assert.throws(()=>lease.assertCurrent()); await lease.close();
   } finally { context.mock.restoreAll(); await owner.lock(); }
@@ -290,7 +291,7 @@ test('readonly restart labels cannot enter the ledger verification owner',async(
 async function fundingSessionModel() {
   const ts=(await import('typescript')).default;const {transform}=await import('esbuild');const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   const session=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='Session');assert(session);
-  const helperNames=['copyLedgerState','ledgerStateIdentity','randomID'];const helpers=ast.statements.filter(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&helperNames.includes(item.name.text))).map(node=>node.getText(ast));
+  const helperNames=['copyLedgerState','ledgerStateIdentity','randomID','MAX_OPS','MAX_BYTES'];const helpers=ast.statements.filter(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(item=>ts.isIdentifier(item.name)&&helperNames.includes(item.name.text))).map(node=>node.getText(ast));
   const authorityHelper=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='protocolAuthorityIncludes');assert(authorityHelper);
   const readHelpers=['readOwnedLtcBackupInventory','presence','latch','plain'].map(name=>{const node=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(ast);});
   const compiled=await transform([...helpers,...readHelpers,authorityHelper.getText(ast),session.getText(ast)].join('\n'),{loader:'ts',format:'esm',target:'node22'});
@@ -301,10 +302,10 @@ async function fundingSessionModel() {
 
   const actual=await import('../utxo-spend-ledger');const h=(n:number)=>n.toString(16).padStart(64,'0'),hash=(value:Uint8Array)=>createHash('sha256').update(value).digest('hex'),encode=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
   const retryBindings=new WeakMap<object,unknown>(),proofRegistry=new WeakMap<object,{wallet:unknown}>(),observed:string[]=[];
-  const constructor=new Function('validateLtcLedgerSnapshot','assertNativeBackupReservation','assertNativeBackupUnsignedOperation','validateLtcSpendPlan','validateSignedProtocolLtcPlan','envelopeDigest','digest','encode','fail','consumeNativeFundingBinding','consumeExactFundingRetry','bounded','HEX32','bytesToHex','ltcLedgerLatchKey','snapshotLtcBookForBackup','backupInventories','fundingLeaseProofs','WalletKeystore',compiled.code+';return Session;')(
+  const constructor=new Function('validateLtcLedgerSnapshot','assertNativeBackupReservation','assertNativeBackupUnsignedOperation','validateLtcSpendPlan','validateSignedProtocolLtcPlan','envelopeDigest','digest','encode','fail','consumeNativeFundingBinding','consumeExactFundingRetry','bounded','HEX32','bytesToHex','ltcLedgerLatchKey','snapshotLtcBookForBackup','backupInventories','fundingLeaseProofs','WalletKeystore','allLtcLedgerRows','archiveLtcLedgerRows','assertOrdinaryLedgerBudget',compiled.code+';return Session;')(
     actual.validateLtcLedgerSnapshot,actual.assertNativeBackupReservation,actual.assertNativeBackupUnsignedOperation,actual.validateLtcSpendPlan,actual.validateSignedProtocolLtcPlan,
     (value:Parameters<typeof actual.ltcLedgerAad>[0]&{ciphertext:Uint8Array})=>hash(new Uint8Array([...actual.ltcLedgerAad(value),...value.ciphertext])),hash,encode,(cause:string)=>{throw new actual.LtcLedgerRefusal(cause);},()=>{throw Error('No model Core admission');},(binding:object)=>{const value=retryBindings.get(binding);if(!value)throw new actual.LtcLedgerRefusal('exact_intent_required');retryBindings.delete(binding);return value;},(work:Promise<unknown>)=>work,
-    /^[0-9a-f]{64}$/,bytesToHex,actual.ltcLedgerLatchKey,snapshotLtcBookForBackup,new WeakMap(),proofRegistry,{observeSyntheticLeaderFunding(_wallet:unknown,label:string){observed.push(label);}});
+    /^[0-9a-f]{64}$/,bytesToHex,actual.ltcLedgerLatchKey,snapshotLtcBookForBackup,new WeakMap(),proofRegistry,{observeSyntheticLeaderFunding(_wallet:unknown,label:string){observed.push(label);}},actual.allLtcLedgerRows,actual.archiveLtcLedgerRows,(await import('../spend-ledger-backup')).assertOrdinaryLedgerBudget);
   const f=await fixture(),codec=await f.owner.captureLtcLedgerCodec(f.wallet);const key=secp256k1.utils.randomPrivateKey();
   const payment=p2wpkh(secp256k1.getPublicKey(key,true),network),ownerScript=bytesToHex(payment.script),plan=actual.validateLtcSpendPlan({schema:1,version:2,lockTime:0,
     inputs:[{txid:h(17),vout:0,valueAtoms:'11000',ownerScript,sequence:0xfffffffd}],outputs:[{script:'0020'+h(19),valueAtoms:'10000'}],amountAtoms:'10000',feeAtoms:'1000',feeRate:2});
@@ -323,13 +324,15 @@ async function fundingSessionModel() {
   const route={url:authority.url,dialect:authority.dialect,signal:new AbortController().signal,async broadcast(wire:string){posts++;const saved=codec.open(stored).operations[0]!;assert.ok(['ExactBroadcastIntent','Submitted','Unknown'].includes(saved.state));assert.equal(saved.wire,wire);if(broadcastUnknown)throw undefined;return{data:{txid:unsignedLockTxid}};}};
   const clone=(value:Parameters<typeof actual.validateLtcLedgerSnapshot>[0])=>actual.validateLtcLedgerSnapshot(JSON.parse(JSON.stringify(value)),codec.namespace);
   const stateIdentity=(value:Parameters<typeof clone>[0])=>hash(encode(clone(value)));
-  const acquire=new Function('codec','stored','database','current','Session','url','dialect','signal','fundingMethod','client','copyLedgerState','randomID','ledgerStateIdentity','envelopeDigest','fail',acquisitionCode+';return acquireActual;');
+  const acquire=new Function('codec','stored','database','current','Session','url','dialect','signal','fundingMethod','client','copyLedgerState','randomID','ledgerStateIdentity','envelopeDigest','fail','const observeOrdinary=undefined;'+acquisitionCode+';return acquireActual;');
   const instance=await acquire(codec,before,database,()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},constructor,route.url,route.dialect,route.signal,(_asset:string,wire:string)=>route.broadcast(wire),{},clone,()=>bytesToHex(crypto.getRandomValues(new Uint8Array(32))),stateIdentity,envelopeIdentity,(cause:string)=>{throw new LtcLedgerRefusal(cause);})();
   let instanceClosed=false;const closeInstance=async()=>{if(instanceClosed)return;instanceClosed=true;await instance.close();};
   const proof={type:'ltc-funding-lease-continuity'};proofRegistry.set(proof,{wallet:f.wallet});const claim=()=>instance.claimFundingContinuity(proof,envelopeIdentity(before),descriptor);
   const native={operationId:id,planDigest,authorityHistory:history,association,plan,unsignedLockTxid,capsuleDigest32:h(55),continuity:proof,assertCurrent(){instance.assertFundingContinuity(instance.fundingCursor);},async refreshNative(){nativeChecks++;if(revokeNativeAt===nativeChecks)nativeEpoch=false;if(!nativeEpoch)throw new LtcLedgerRefusal('native_epoch_revoked');}};
   const sign=()=>{signs++;tx.sign(key);tx.finalize();return bytesToHex(tx.extract());};
-  return{instance,claim,native,sign,plan,descriptor,predecessor,proof,observed,storage:f.storage,wallet:f.wallet,codec,revokeNativeBefore(check:number){revokeNativeAt=check;},get nativeChecks(){return nativeChecks;},get signs(){return signs;},get posts(){return posts;},get stored(){return codec.open(stored);},mismatch(){readbackMismatch=true;},readThrow(value:unknown){readThrown=true;readFailure=value;},uncertain(){broadcastUnknown=true;},revoke(){live=false;},async retry(){await closeInstance();const next=new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route);const binding={};retryBindings.set(binding,{...native,continuity:undefined,assertCurrent(){codec.assertCurrent();if(!live)throw new LtcLedgerRefusal('lease_closed');}});try{const operation=next.reserveProtocolFundingRetry(binding,{});assert.equal('signAndSubmit'in operation,false);return await operation.submitExact();}finally{await next.close();}},async close(){key.fill(0);await closeInstance();await f.owner.lock();}};
+  return{instance,claim,native,sign,plan,descriptor,predecessor,proof,observed,
+    codec, route, ordinary(state:Parameters<typeof codec.seal>[0], observer?:unknown){stored=codec.seal(state);return new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route,undefined,observer);},
+    get envelope(){return stored;}, storage:f.storage,wallet:f.wallet,codec,revokeNativeBefore(check:number){revokeNativeAt=check;},get nativeChecks(){return nativeChecks;},get signs(){return signs;},get posts(){return posts;},get stored(){return codec.open(stored);},mismatch(){readbackMismatch=true;},readThrow(value:unknown){readThrown=true;readFailure=value;},uncertain(){broadcastUnknown=true;},revoke(){live=false;},async retry(){await closeInstance();const next=new constructor(codec,database,stored,codec.open(stored),()=>{if(!live)throw new LtcLedgerRefusal('lease_closed');},route);const binding={};retryBindings.set(binding,{...native,continuity:undefined,assertCurrent(){codec.assertCurrent();if(!live)throw new LtcLedgerRefusal('lease_closed');}});try{const operation=next.reserveProtocolFundingRetry(binding,{});assert.equal('signAndSubmit'in operation,false);return await operation.submitExact();}finally{await next.close();}},async close(){key.fill(0);await closeInstance();await f.owner.lock();}};
 }
 test('funding continuity real Session accepts only its fence-only acquisition and a one-use cursor',async()=>{
   const f=await fundingSessionModel();try{const cursor=f.claim();assert.equal(cursor.phase,'acquired');assert.throws(()=>f.claim());f.instance.consumeFundingContinuity(cursor);assert.throws(()=>f.instance.consumeFundingContinuity(cursor));f.revoke();assert.throws(()=>f.instance.assertFundingContinuity(cursor));}finally{await f.close();}
@@ -512,4 +515,80 @@ test('external cancellation revokes the genuine LTC lease without changing walle
     const lease=await owner.beginLtcSpend(wallet,controller.signal);lease.assertCurrent();controller.abort();
     assert.throws(()=>lease.assertCurrent());await lease.close();owner.assertUnlockedWallet(wallet);
   } finally {await owner.lock();}
+});
+
+
+test('ordinary LTC lifetime exceeds the old active count with complete authenticated history and stale-CAS refusal', async()=>{
+  const actual=await import('../utxo-spend-ledger'), backup=await import('../spend-ledger-backup'), f=await fundingSessionModel();
+  let session:ReturnType<typeof f.ordinary>|undefined;
+  try {
+    const original=f.predecessor.operations[0]!, {protocol: _protocol,...ordinary}=original;
+    const rows=Array.from({length:2048},(_,index)=>({...ordinary,id:createHash('sha256').update('released-'+index).digest('hex'),state:'ReleasedBeforeIntent' as const}));
+    const initial=actual.validateLtcLedgerSnapshot({...f.predecessor,operations:rows},f.codec.namespace);
+    const old=f.codec.seal(initial); session=f.ordinary(initial);
+    for(let i=0;i<4;i++){
+      const op=await session.reserve(f.plan,async()=>{throw Error('No broadcast in released lifecycle');},ordinary.authority);
+      await op.releaseBeforeIntent();
+    }
+    const current=f.stored, all=actual.allLtcLedgerRows(current);
+    assert.equal(all.length,2052); assert.ok(current.operations.length<2048); assert.equal(current.schema,2);
+    assert.deepEqual(current.history?.[0]?.operations,initial.operations);
+    assert.equal(session.excluded().size,0);
+    const encoded=backup.encodeSpendLedgerBackup(f.envelope);
+    const restored=backup.decodeSpendLedgerBackup(backup.validateSpendLedgerBackup(encoded,f.codec.namespace,4*1024*1024+40,cause=>{throw Error(cause);}));
+    assert.deepEqual(f.codec.open(restored),current);
+    assert.ok(JSON.stringify(encoded).length<32*1024*1024);
+    assert.throws(()=>f.codec.open({...f.envelope,history:[]}));
+    const tampered=structuredClone(f.envelope);tampered.history![0]!.ciphertext[0]^=1;
+    assert.throws(()=>f.codec.open(tampered));
+    // A pre-migration writer cannot match the current whole-envelope CAS identity.
+    assert.notEqual(createHash('sha256').update(actual.ltcLedgerAad(old)).digest('hex'),createHash('sha256').update(actual.ltcLedgerAad(f.envelope)).digest('hex'));
+    assert.deepEqual(f.codec.open(old),initial);
+  } finally {await session?.close();await f.close();}
+});
+
+test('ordinary LTC history admission never archives unknown intent or acknowledgement without current positive evidence',async()=>{
+  const actual=await import('../utxo-spend-ledger'),f=await fundingSessionModel();
+  try{
+    const {protocol:_protocol,...base}=f.predecessor.operations[0]!,wire=f.sign(),signed=actual.validateSignedLtcPlan(f.plan,wire);
+    const row={...base,state:'Unknown' as const,attempted:true,wire,txid:signed.txid,wireDigest:signed.wireDigest};
+    const state=actual.validateLtcLedgerSnapshot({...f.predecessor,operations:[row]},f.codec.namespace);
+    assert.deepEqual(actual.archiveLtcLedgerRows(state,new Set([row.id])),state);
+    const submitted=actual.validateLtcLedgerSnapshot({...state,operations:[{...row,state:'Submitted'}]},f.codec.namespace);
+    assert.deepEqual(actual.archiveLtcLedgerRows(submitted,new Set([row.id])),submitted);
+    const observed=actual.validateLtcLedgerSnapshot({...submitted,operations:[{...row,state:'Submitted',observation:{transaction32:signed.txid,inclusionHeight:100,tipHeight:105,observedAt:Date.now(),url:base.authority.url,dialect:base.authority.dialect}}]},f.codec.namespace);
+    assert.deepEqual(actual.archiveLtcLedgerRows(observed),observed);
+    const archived=actual.archiveLtcLedgerRows(observed,new Set([row.id]));
+    const session=f.ordinary(archived);
+    try{
+      assert.ok(session.excluded().has(f.plan.inputs[0]!.txid+':'+f.plan.inputs[0]!.vout));
+      await assert.rejects(session.reserve(f.plan,async()=>{throw Error('No broadcast');},base.authority),error=>error instanceof LtcLedgerRefusal&&error.cause==='input_reserved');
+      assert.equal(actual.allLtcLedgerRows(f.stored)[0]!.wire,wire);
+    }finally{await session.close();}
+  }finally{await f.close();}
+});
+
+
+test('actual ordinary LTC evidence owner joins reads, requires stable depth and exact source, and never treats errors as confirmation',async()=>{
+  const ts=await import('typescript'),source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.ts',source,ts.ScriptTarget.Latest,true);
+  let node:import('typescript').VariableDeclaration|undefined;
+  const visit=(item:import('typescript').Node)=>{if(ts.isVariableDeclaration(item)&&item.name.getText(tree)==='observeOrdinary')node=item;ts.forEachChild(item,visit);};visit(tree);assert.ok(node);
+  const js=ts.transpileModule('const '+node.getText(tree)+';return observeOrdinary;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const actual=await import('../utxo-spend-ledger'),btc=await import('@scure/btc-signer'),f=await fundingSessionModel();
+  try{
+    const {protocol:_protocol,...base}=f.predecessor.operations[0]!,wire=f.sign(),signed=actual.validateSignedLtcPlan(f.plan,wire);
+    const row={...base,state:'Submitted',attempted:true,wire,txid:signed.txid,wireDigest:signed.wireDigest};
+    let mode='valid',heightReads=0,historyReads=0,live=true;
+    const provider={async getHeight(read:any){heightReads++;read.assertCurrent();if(mode!=='no-terminal')read.trackTerminal(Promise.resolve());return {data:{height:mode==='reorg'&&heightReads%2===0?106:105}};},
+      async getHistory(address:string,read:any){historyReads++;read.assertCurrent();read.trackTerminal(Promise.resolve());if(mode==='stale')live=false;return mode==='error'?{error:'inert'}:{data:{asset:'ltc',address,transactions:[{txid:row.txid,height:mode==='shallow'?104:100}]}};}};
+    const current=()=>{if(!live)throw new LtcLedgerRefusal('routing_changed');};
+    const observer=new Function('provider','historyMethod','heightMethod','current','url','dialect','signal','validateSignedLtcPlan','integer','Address','OutScript','hexToBytes','LTC','fail','LtcLedgerRefusal',js)(provider,provider.getHistory,provider.getHeight,current,base.authority.url,base.authority.dialect,new AbortController().signal,actual.validateSignedLtcPlan,(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0,btc.Address,btc.OutScript,hexToBytes,network,(cause:string)=>{throw new LtcLedgerRefusal(cause);},LtcLedgerRefusal);
+    const obligations:Promise<void>[]=[];
+    const evidence=await observer(row,(p:Promise<void>)=>obligations.push(p));await Promise.all(obligations);
+    assert.equal(evidence.transaction32,row.txid);assert.equal(evidence.tipHeight-evidence.inclusionHeight+1,6);assert.equal(historyReads,1);
+    for(mode of ['shallow','reorg','error']){heightReads=0;assert.equal(await observer(row,()=>{}),null);}
+    mode='stale';await assert.rejects(observer(row,()=>{}));live=true;
+    mode='no-terminal';await assert.rejects(observer(row,()=>{}),error=>error instanceof LtcLedgerRefusal&&error.cause==='io_terminal_unobserved');
+    const previous=historyReads;assert.equal(await observer({...row,state:'Unknown'},()=>{}),null);assert.equal(historyReads,previous);
+  }finally{await f.close();}
 });

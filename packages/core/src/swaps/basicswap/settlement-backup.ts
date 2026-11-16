@@ -1,3 +1,4 @@
+import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -78,7 +79,7 @@ function prewalk(input: unknown): void {
 }
 export type BackupCipherEnvelope = Readonly<{ schema: 1; kind: string; namespace: string; genesis: string;
   id: string; revision: number; ciphertextHex: string }>;
-export type BackupLedgerEnvelope = Readonly<{ schema: 1; namespace: string; genesis: string; revision: number; fence: string; ciphertextHex: string }>;
+export type BackupLedgerEnvelope = SpendLedgerBackupEnvelope;
 export interface NativeSettlementBackupComponents {
   readonly ltc: Readonly<{ namespace32: string; ledger: BackupLedgerEnvelope;
     latch: Readonly<{ present: true; value: Readonly<{ schema: 1; fingerprint: string; namespace: string; genesis: string; state: 'Enrolled' }>; digest32: string }>;
@@ -149,10 +150,7 @@ export function backupComponents(input: unknown, fingerprint: string): NativeSet
   const all = object(input, ['ltc', 'catalog', 'settlement', 'child']);
   const ltc = object(all.ltc, ['namespace32', 'ledger', 'latch', 'addressBook']), ns = ltcLedgerNamespace(fingerprint);
   if (ltc.namespace32 !== ns) return backupFail('wallet_identity');
-  const rawLedger = object(ltc.ledger, ['schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex']);
-  if (rawLedger.schema !== 1 || rawLedger.namespace !== ns) return backupFail('ledger');
-  const ledger: BackupLedgerEnvelope = Object.freeze({ schema: 1, namespace: ns, genesis: digest(rawLedger.genesis), revision: integer(rawLedger.revision, 0),
-    fence: digest(rawLedger.fence), ciphertextHex: ciphertext(rawLedger.ciphertextHex, 4 * 1024 * 1024 + 40) });
+  const ledger = validateSpendLedgerBackup(ltc.ledger, ns, 4 * 1024 * 1024 + 40, backupFail);
   const marker = object(ltc.latch, ['present', 'value', 'digest32']), latch = object(marker.value, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
   if (marker.present !== true || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== ns
     || latch.genesis !== ledger.genesis || latch.state !== 'Enrolled' || hash(encoder.encode(canonicalJson(latch))) !== marker.digest32) return backupFail('latch');
@@ -232,8 +230,7 @@ function settlementEnvelope(value: BackupCipherEnvelope): SettlementEnvelope {
 export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBundle, ledgerCodec: WalletLtcLedgerCodec,
   catalogCodec: NativeRecoveryCatalogCodec, settlementCodec: SettlementCodec): void {
   const c = bundle.components, descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
-  const ledgerValue = c.ltc.ledger, { ciphertextHex, ...ledgerHeader } = ledgerValue;
-  const ledger: WalletLtcLedgerEnvelope = validateLtcLedgerEnvelope({ ...ledgerHeader, ciphertext: hexToBytes(ciphertextHex) }, c.ltc.namespace32);
+  const ledger: WalletLtcLedgerEnvelope = validateLtcLedgerEnvelope(decodeSpendLedgerBackup(c.ltc.ledger), c.ltc.namespace32);
   const state = ledgerCodec.open(ledger);
   assertNativeBackupReservation(state, descriptor);
   const ca = catalogCodec.open(recoveryEnvelope(c.catalog.anchor)), ci = catalogCodec.open(recoveryEnvelope(c.catalog.index));

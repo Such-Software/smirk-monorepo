@@ -135,6 +135,78 @@ export interface WalletWowLedgerCodec {
   seal(value: WalletWowLedgerSnapshot): WalletWowLedgerEnvelope;
   open(value: WalletWowLedgerEnvelope): WalletWowLedgerSnapshot;
 }
+/** Each encrypted page retains the previous byte bound; the head authenticates their exact order. */
+function sealWowLedgerPages(input: WalletWowLedgerSnapshot, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletWowLedgerEnvelope>): WalletWowLedgerEnvelope {
+  current(); const state = validateWowLedgerSnapshot(input, input.namespace);
+  const history = state.history?.map(page => {
+    current(); const id = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(page))));
+    let encrypted = pages.get(id);
+    if (!encrypted) { encrypted = sealWowLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
+    return encrypted;
+  });
+  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+    revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
+  try { current(); return validateWowLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }, state.namespace); }
+  finally { bytes.fill(0); }
+}
+function openWowLedgerPages(input: WalletWowLedgerEnvelope, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletWowLedgerEnvelope>): WalletWowLedgerSnapshot {
+  current(); const envelope = validateWowLedgerEnvelope(input, input.namespace);
+  const bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope));
+  try {
+    const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (envelope.schema === 2) {
+      if (raw.schema !== 3 || !Array.isArray(raw.history) || raw.history.length !== 0) throw new WowLedgerRefusal('history_header');
+      raw.history = envelope.history!.map(page => {
+        current(); const state = openWowLedgerPages(page, key, current, pages);
+        pages.set(bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(state)))), page);
+        return state;
+      });
+    } else if (raw.schema === 3) throw new WowLedgerRefusal('history_header');
+    const state = validateWowLedgerSnapshot(raw, envelope.namespace);
+    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+      throw new WowLedgerRefusal('ledger_header');
+    current(); return state;
+  } finally { bytes.fill(0); }
+}
+/** Each encrypted page retains the previous byte bound; the head authenticates their exact order. */
+function sealLtcLedgerPages(input: WalletLtcLedgerSnapshot, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletLtcLedgerEnvelope>): WalletLtcLedgerEnvelope {
+  current(); const state = validateLtcLedgerSnapshot(input, input.namespace);
+  const history = state.history?.map(page => {
+    current(); const id = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(page))));
+    let encrypted = pages.get(id);
+    if (!encrypted) { encrypted = sealLtcLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
+    return encrypted;
+  });
+  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+    revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
+  try { current(); return validateLtcLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) }, state.namespace); }
+  finally { bytes.fill(0); }
+}
+function openLtcLedgerPages(input: WalletLtcLedgerEnvelope, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletLtcLedgerEnvelope>): WalletLtcLedgerSnapshot {
+  current(); const envelope = validateLtcLedgerEnvelope(input, input.namespace);
+  const bytes = decryptWithAad(envelope.ciphertext, key, ltcLedgerAad(envelope));
+  try {
+    const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (envelope.schema === 2) {
+      if (raw.schema !== 2 || !Array.isArray(raw.history) || raw.history.length !== 0) throw new LtcLedgerRefusal('history_header');
+      raw.history = envelope.history!.map(page => {
+        current(); const state = openLtcLedgerPages(page, key, current, pages);
+        pages.set(bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(state)))), page);
+        return state;
+      });
+    } else if (raw.schema === 2) throw new LtcLedgerRefusal('history_header');
+    const state = validateLtcLedgerSnapshot(raw, envelope.namespace);
+    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+      throw new LtcLedgerRefusal('ledger_header');
+    current(); return state;
+  } finally { bytes.fill(0); }
+}
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
 interface ForwardCampaignEnrollment {readonly owner:WalletKeystore;readonly storage:PlatformStorage;readonly wallet:UnlockedWallet;readonly current:()=>void;readonly signal:AbortSignal;readonly used:Set<'ltc'|'wow'>}
@@ -229,16 +301,8 @@ async function authenticatePortableFollowerArchive(password: string, archive: Ui
       seal() { return followerBackupFail('restore_read_only'); },
       open: input => use('\0Smirk/internal/wallet-ledger/v1', 'WOW/mainnet', hexToBytes(namespace),
         'Smirk/wallet/WOW/mainnet/spend-ledger-key/v1\0', key => {
-          const envelope = validateWowLedgerEnvelope(input, namespace);
-          let bytes: Uint8Array;
-          try { bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope)); }
+          try { return openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, () => {}, new Map()); }
           catch { return followerBackupFail('ledger_authentication'); }
-          try {
-            const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-            if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
-              return followerBackupFail('ledger_header');
-            return state;
-          } finally { bytes.fill(0); }
         }),
     });
     accepted = true;
@@ -1239,24 +1303,10 @@ export class WalletKeystore {
         const result = operation(key); check(); return result;
       } finally { key?.fill(0); app.privateKey.fill(0); }
     };
+    const pages = new Map<string, WalletWowLedgerEnvelope>();
     const codec: WalletWowLedgerCodec = Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletWowLedgerSnapshot) => use(key => {
-        const state = validateWowLedgerSnapshot(input, namespace);
-        const header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
-        const bytes = new TextEncoder().encode(JSON.stringify(state));
-        try { return { ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }; }
-        finally { bytes.fill(0); }
-      }),
-      open: (input: WalletWowLedgerEnvelope) => use(key => {
-        const envelope = validateWowLedgerEnvelope(input, namespace);
-        const bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope));
-        try {
-          const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-          if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
-            throw new WowLedgerRefusal('ledger_header');
-          return state;
-        } finally { bytes.fill(0); }
-      }),
+      seal: (input: WalletWowLedgerSnapshot) => use(key => sealWowLedgerPages(validateWowLedgerSnapshot(input, namespace), key, check, pages)),
+      open: (input: WalletWowLedgerEnvelope) => use(key => openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, check, pages)),
     });
     wowLedgerCodecs.set(codec, wallet);
     return codec;
@@ -1329,30 +1379,10 @@ export class WalletKeystore {
         app.privateKey.fill(0);
       }
     };
+    const pages = new Map<string, WalletLtcLedgerEnvelope>();
     return Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletLtcLedgerSnapshot) => use(key => {
-        const state = validateLtcLedgerSnapshot(input, namespace), header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
-        const bytes = new TextEncoder().encode(JSON.stringify(state));
-        try {
-          return { ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) };
-        }
-        finally {
-          bytes.fill(0);
-        }
-      }),
-      open: (input: WalletLtcLedgerEnvelope) => use(key => {
-        const value = validateLtcLedgerEnvelope(input, namespace);
-        const bytes = decryptWithAad(value.ciphertext, key, ltcLedgerAad(value));
-        try {
-          const state = validateLtcLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-          if (state.genesis !== value.genesis || state.revision !== value.revision || state.fence !== value.fence)
-            throw new LtcLedgerRefusal('ledger_header');
-          return state;
-        }
-        finally {
-          bytes.fill(0);
-        }
-      }),
+      seal: (input: WalletLtcLedgerSnapshot) => use(key => sealLtcLedgerPages(validateLtcLedgerSnapshot(input, namespace), key, check, pages)),
+      open: (input: WalletLtcLedgerEnvelope) => use(key => openLtcLedgerPages(validateLtcLedgerEnvelope(input, namespace), key, check, pages)),
     });
   }
 

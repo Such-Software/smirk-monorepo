@@ -18,7 +18,8 @@ import { SETTLEMENT_DB } from '../settlement-record';
 import { LTC_LEDGER_DB, WALLET_SPEND_PROFILE_LOCK, ltcLedgerLatchKey } from '../../../payments/utxo-spend-ledger';
 import { ChromeLocalStorage, type PlatformStorage, InMemoryStorage } from '../../../state/platform';
 import { canonicalJson } from '../../../state/session-state';
-import { validateLtcSpendPlan } from '../../../payments/utxo-spend-ledger';
+import { validateLtcSpendPlan, archiveLtcLedgerRows } from '../../../payments/utxo-spend-ledger';
+import { encodeSpendLedgerBackup } from '../../../payments/spend-ledger-backup';
 import { NativeRecoveryRefusal, nativeRecoveryLocatorId, nativeRecoveryEnvelopeDigest } from '../protocol-recovery';
 import { settlementCaseId, settlementEnvelopeDigest } from '../settlement-record';
 import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, assertBackupComponentsUnchanged, decodeBackupBody, decodeNativeBackup, encodeBackupBody,
@@ -78,9 +79,11 @@ async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const record = sc.seal({ ...sh, kind: 'case', id: caseId, revision: 2, descriptor: sd, phase: 'Ready', capsule: { ciphertextHex: bytesToHex(inner), digest32: digest(inner) } });
   const sa = sc.seal({ ...sh, kind: 'anchor', id: 'anchor', fingerprint: wallet.fingerprint });
   const si = sc.seal({ ...sh, kind: 'index', id: 'index', entries: [{ id: caseId, envelopeDigest32: settlementEnvelopeDigest(record), byteLength: record.ciphertext.length }] });
-  const state = { schema: 1 as const, namespace: lc.namespace, genesis: h(40), revision: 1, fence: h(41), operations: [{ authority, protocol,
+  const baseState = { schema: 1 as const, namespace: lc.namespace, genesis: h(40), revision: 1, fence: h(41), operations: [{ authority, protocol,
     id: op, state: 'ReservedUnsigned' as const, plan, planDigest, attempted: false, wire: null, txid: null, wireDigest: null }] };
-  const { ciphertext, ...lh } = lc.seal(state);
+  const {protocol:_protocol,...released}=baseState.operations[0]!;
+  const state=archiveLtcLedgerRows({...baseState,operations:[...baseState.operations,{...released,id:h(701),state:'ReleasedBeforeIntent'}]});
+  const ledger=encodeSpendLedgerBackup(lc.seal(state));
   const latch = { schema: 1, fingerprint: wallet.fingerprint, namespace: lc.namespace, genesis: state.genesis, state: 'Enrolled' };
   const book = { version: 1, usedReceiveHigh: -1, receiveHigh: 0, changeNext: 0, changeUsedHigh: -1 }, child = crypto.getRandomValues(new Uint8Array(80));
   const bundle = validateNativeSettlementBackupBundle({ schema: 1, kind: 'ready-maker-backup', fingerprint: wallet.fingerprint,
@@ -90,7 +93,7 @@ async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
       checkpointDigest32: digest(inner), checkpointRevision: '1', unsignedLockTxid: unsignedTxid, fundingReady: false, fundingObserved: false, watchAcknowledged: false,
       messageExpiresAt: { msg4: '2000000000', msg5: '2000000000' }, fundingValidUntil: '2000000000', wowWatchAddress: 'W'.repeat(97), wowRestoreOrigin: '10',
       effects: ['msg4', 'msg5', 'refund', 'refund-spend'].map((kind, n) => ({ kind, digest32: h(50 + n), attempts: 0, state: 'prepared' })) },
-    components: { ltc: { namespace32: lc.namespace, ledger: { ...lh, ciphertextHex: bytesToHex(ciphertext) },
+    components: { ltc: { namespace32: lc.namespace, ledger,
       latch: { present: true, value: latch, digest32: cd(latch) }, addressBook: { present: true, value: book, digest32: cd(book) } },
       catalog: { namespace32: cc.namespace, anchor: serializeBackupEnvelope(ca), index: serializeBackupEnvelope(ci), locators: [serializeBackupEnvelope(locator)] },
       settlement: { namespace32: sc.namespace, anchor: serializeBackupEnvelope(sa), index: serializeBackupEnvelope(si), cases: [serializeBackupEnvelope(record)] },

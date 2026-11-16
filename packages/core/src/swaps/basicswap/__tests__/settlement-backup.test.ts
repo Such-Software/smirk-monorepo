@@ -402,3 +402,22 @@ test('backup codec retirement failure remains a refusal at the private identity 
     assert.throws(() => WalletKeystore.assertNativeSettlementBackupCodec(codec, wallet), refused);
   } finally { storage.failRetirement = false; owner.lock(); }
 });
+
+
+test('complete native backup authenticates ordinary history pages alongside the unchanged protocol reservation',async()=>{
+ const f=await fixture();
+ try{
+  const {archiveLtcLedgerRows,validateLtcLedgerSnapshot,allLtcLedgerRows}=await import('../../../payments/utxo-spend-ledger');
+  const {encodeSpendLedgerBackup,decodeSpendLedgerBackup}=await import('../../../payments/spend-ledger-backup');
+  const {protocol:_protocol,...ordinary}=f.state.operations[0]!;
+  const released={...ordinary,id:h(700),state:'ReleasedBeforeIntent' as const,attempted:false,wire:null,txid:null,wireDigest:null};
+  const state=archiveLtcLedgerRows(validateLtcLedgerSnapshot({...f.state,operations:[...f.state.operations,released]},f.lc.namespace));
+  const ledger=encodeSpendLedgerBackup(f.lc.seal(state));
+  const bundle={...f.bundle,components:{...f.bundle.components,ltc:{...f.bundle.components.ltc,ledger}}};
+  const encoded=f.codec.seal(bundle),restored=f.codec.open(encoded);
+  assert.deepEqual(restored.components.ltc.ledger,ledger);
+  assert.equal(allLtcLedgerRows(f.lc.open(decodeSpendLedgerBackup(restored.components.ltc.ledger))).length,f.state.operations.length+1);
+  const omitted={...bundle,components:{...bundle.components,ltc:{...bundle.components.ltc,ledger:{...ledger,history:[]}}}};
+  assert.throws(()=>f.codec.seal(omitted));
+ }finally{f.close();}
+});

@@ -1,3 +1,4 @@
+import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import {walletWasmArtifactDigest} from '@smirk/wasm';
 import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
@@ -1466,11 +1467,10 @@ async function collectLeaderBackupPass(host:NativeSettlementHost,state:Settlemen
       if (!sameBytes(sha256(child.record.ciphertext), originalV6)) return backupFail('original_child_digest');
       const allRows = [ltc.ledger, catalogRows.anchor, catalogRows.index, ...catalogRows.locators,
         settlementRows.anchor, settlementRows.index, ...settlementRows.cases];
-      const bytes = allRows.reduce((n, row) => n + row.ciphertext.length, child.record.ciphertext.length);
+      const bytes = allRows.reduce((n, row) => n + row.ciphertext.length, child.record.ciphertext.length) + spendLedgerEnvelopeBytes(ltc.ledger) - ltc.ledger.ciphertext.length;
       if (!Number.isSafeInteger(bytes) || bytes * 2 > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
       const digestObject = (value: unknown) => bytesToHex(sha256(new TextEncoder().encode(canonicalJson(value))));
-      const { ciphertext, ...ledgerHeader } = ltc.ledger;
-      return backupComponents({ ltc: { namespace32: ltc.namespace32, ledger: { ...ledgerHeader, ciphertextHex: bytesToHex(ciphertext) },
+      return backupComponents({ ltc: { namespace32: ltc.namespace32, ledger: encodeSpendLedgerBackup(ltc.ledger),
           latch: { ...ltc.latch, digest32: digestObject(ltc.latch.value) }, addressBook: { ...ltc.addressBook, digest32: digestObject(ltc.addressBook.value) } },
         catalog: { namespace32: catalogRows.anchor.namespace, anchor: serializeBackupEnvelope(catalogRows.anchor),
           index: serializeBackupEnvelope(catalogRows.index), locators: catalogRows.locators.map(serializeBackupEnvelope) },
@@ -1572,8 +1572,8 @@ interface VerifiedBackupFacts {
 }
 const leaderBackupVerified = new WeakMap<LeaderReadyBackupVerifiedData,VerifiedBackupFacts>();
 function backupComponentFacts(components:NativeSettlementBackupComponents) {
-  const envelope=<T extends {ciphertextHex:string}>(value:T)=>{
-    const {ciphertextHex,...header}=value;return Object.freeze({...header,bytes:ciphertextHex.length/2,ciphertextDigest32:bytesToHex(sha256(hexToBytes(ciphertextHex)))});
+  const envelope=<T extends {ciphertextHex:string;history?:readonly {ciphertextHex:string}[]}>(value:T)=>{
+    const {ciphertextHex,history,...header}=value;return Object.freeze({...header,...(history?{history:history.map(page=>{const {ciphertextHex,...head}=page;return {...head,bytes:ciphertextHex.length/2,ciphertextDigest32:bytesToHex(sha256(hexToBytes(ciphertextHex)))}})}:{}),bytes:ciphertextHex.length/2,ciphertextDigest32:bytesToHex(sha256(hexToBytes(ciphertextHex)))});
   };
   return Object.freeze({ltc:Object.freeze({...components.ltc,ledger:envelope(components.ltc.ledger)}),
     catalog:Object.freeze({namespace32:components.catalog.namespace32,anchor:envelope(components.catalog.anchor),index:envelope(components.catalog.index),locators:Object.freeze(components.catalog.locators.map(envelope))}),
@@ -1581,7 +1581,7 @@ function backupComponentFacts(components:NativeSettlementBackupComponents) {
     child:Object.freeze({...components.child,record:Object.freeze({present:true as const,digest32:components.child.record.digest32,bytes:components.child.record.ciphertextHex.length/2})})});
 }
 function backupLtcEnvelopeDigest(ledger:NativeSettlementBackupComponents['ltc']['ledger']):string {
-  const {ciphertextHex,...header}=ledger;return bytesToHex(sha256(concatBytes(ltcLedgerAad(header),hexToBytes(ciphertextHex))));
+  const value=decodeSpendLedgerBackup(ledger);return bytesToHex(sha256(concatBytes(ltcLedgerAad(value),value.ciphertext)));
 }
 const backupDataDigest = (value: unknown): string => bytesToHex(sha256(new TextEncoder().encode(canonicalJson(value))));
 function readyBackupSource(input: BackupSource): BackupSource {

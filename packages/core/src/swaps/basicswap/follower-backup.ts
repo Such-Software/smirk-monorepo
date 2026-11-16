@@ -1,3 +1,4 @@
+import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Follower archive data only. Native recovery must authenticate the inner custody. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -137,7 +138,7 @@ export function nativeFollowerBackupSourceFacts(input: unknown): Readonly<{ sour
 export interface NativeFollowerBackupBundle {
   readonly schema: 1 | 2; readonly kind: 'native-follower-backup'; readonly fingerprint: string; readonly source: NativeFollowerBackupSource;
   readonly native: Readonly<{ schema: 1; locatorJson: string; checkpointHex: string; metadataJson: string }>;
-  readonly wow: Readonly<{ ledger: Readonly<{ schema: 1; namespace: string; genesis: string; revision: number; fence: string; ciphertextHex: string }>;
+  readonly wow: Readonly<{ ledger: SpendLedgerBackupEnvelope;
     latch: Readonly<{ schema: 1; fingerprint: string; namespace: string; genesis: string; state: 'Enrolled' }> }>;
   readonly protocol?: readonly NativeFollowerBackupProtocolEntry[];
   readonly backend?: Readonly<{ url: string; apiStyle: 'flat' | 'namespaced' }>;
@@ -163,10 +164,10 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   if (meta.wallet32 !== wallet32 || locator.wallet32 !== wallet32 || locator.session32 !== meta.session32
     || locator.capsule32 !== meta.baseCapsuleDigest32 || meta.source32 !== identity.source32 || meta.artifact32 !== identity.artifact32
     || hash(hexToBytes(checkpointHex)) !== meta.checkpointDigest32) return followerBackupFail('association');
-  const wow = object(v.wow, ['ledger', 'latch']), l = object(wow.ledger, ['schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex']);
+  const wow = object(v.wow, ['ledger', 'latch']), l = validateSpendLedgerBackup(wow.ledger, wowLedgerNamespace(fingerprint), MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, followerBackupFail);
   const namespace = wowLedgerNamespace(fingerprint), genesis = digest(l.genesis);
   const latch = object(wow.latch, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
-  if (l.schema !== 1 || l.namespace !== namespace || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== namespace
+  if (l.namespace !== namespace || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== namespace
     || latch.genesis !== genesis || latch.state !== 'Enrolled') return followerBackupFail('wallet_identity');
   let protocol: readonly NativeFollowerBackupProtocolEntry[] | undefined;
   let backend: NativeFollowerBackupBundle['backend'];
@@ -196,14 +197,14 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   }
   return Object.freeze({ schema: variant.schema, kind: 'native-follower-backup', fingerprint, source: facts,
     native: Object.freeze({ schema: 1, locatorJson: n.locatorJson as string, checkpointHex, metadataJson: n.metadataJson as string }),
-    wow: Object.freeze({ ledger: Object.freeze({ schema: 1, namespace, genesis, revision: integer(l.revision, 1), fence: digest(l.fence), ciphertextHex: ciphertext(l.ciphertextHex, MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, 29) }),
+    wow: Object.freeze({ ledger: Object.freeze(l),
       latch: Object.freeze({ schema: 1, fingerprint, namespace, genesis, state: 'Enrolled' }) }), ...(protocol && backend ? { protocol, backend } : {}) });
 }
 /** Authenticate the complete wallet ledger; native opening separately checks inner custody. */
 export function authenticateNativeFollowerBackupBundle(input: unknown, codec: WalletWowLedgerCodec): NativeFollowerBackupBundle {
   const bundle = validateNativeFollowerBackupBundle(input), l = bundle.wow.ledger;
   if (codec.fingerprint !== bundle.fingerprint || codec.namespace !== l.namespace) return followerBackupFail('wallet_identity');
-  const state = codec.open({ schema: 1, namespace: l.namespace, genesis: l.genesis, revision: l.revision, fence: l.fence, ciphertext: hexToBytes(l.ciphertextHex) });
+  const state = codec.open(decodeSpendLedgerBackup(l));
   const meta = nativeFollowerRecoveryMetadata(JSON.parse(bundle.native.metadataJson));
   if (meta.c1) {
     const row = state.operations.find(value => value.id32 === meta.c1!.operation32) as unknown as Record<string, unknown> | undefined;

@@ -7,12 +7,12 @@ type RecoverySummary = ReturnType<ReturnType<typeof WalletKeystore.wowSpendGateF
 export type WowRecoveryRow = RecoverySummary;
 export type WowRecoveryAction = 'release' | 'prepare-sign' | 'broadcast' | 'retry' | 'check';
 
-export async function readWowRecovery(wallet: UnlockedWallet, signal: AbortSignal): Promise<readonly WowRecoveryRow[]> {
+export async function readWowRecovery(wallet: UnlockedWallet, signal: AbortSignal, page = 0): Promise<readonly WowRecoveryRow[]> {
   if(signal.aborted)throw Error('Payment recovery was canceled.');
   assertOperationSession(wallet); await ensureWasmInit(); assertOperationSession(wallet);
   const gate=WalletKeystore.wowSpendGateFor(wallet), admission=await gate.enter(wallet,signal);
   let rows:readonly WowRecoveryRow[];
-  try { assertOperationSession(wallet); rows=admission.mode==='ledger' ? gate.listOrdinaryRecovery(admission) : Object.freeze([]); }
+  try { assertOperationSession(wallet); rows=admission.mode==='ledger' ? gate.listOrdinaryRecovery(admission, page) : Object.freeze([]); }
   finally { await admission.close(); }
   assertOperationSession(wallet);if(signal.aborted)throw Error('Payment recovery was canceled.');return rows;
 }
@@ -25,7 +25,7 @@ export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowReco
   const allowed=action==='release'&&['Reserved','PreparingStarted'].includes(expected.phase)
     || action==='prepare-sign'&&['Reserved','Prepared','SigningStarted'].includes(expected.phase)
     || action==='broadcast'&&expected.phase==='Signed'&&expected.attempt==='none'
-    || action==='check'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt)
+    || action==='check'&&expected.phase==='Signed'&&['intent','unknown','submitted'].includes(expected.attempt)
     || action==='retry'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt);
   if(!allowed)throw Error('This payment is not ready for that action.');
   const description=action==='release'?'Release this unsigned WOW payment reservation.'
@@ -37,7 +37,7 @@ export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowReco
   const gate=WalletKeystore.wowSpendGateFor(wallet),admission=await gate.enter(wallet,signal);
   let result:'confirmed'|'conflicted'|'submitted'|'unknown'|null=null;
   try {
-    assertOperationSession(wallet);const row=gate.listOrdinaryRecovery(admission).find(value=>value.operation32===expected.operation32);
+    assertOperationSession(wallet);const row=gate.listOrdinaryRecovery(admission, 0, expected.operation32).find(value=>value.operation32===expected.operation32);
     if(!row||JSON.stringify(row)!==JSON.stringify(expected))throw Error('This payment changed. Review it again.');
     const reference=await gate.resumeOrdinary(admission,row.operation32);assertOperationSession(wallet);
     if(action==='release'){
