@@ -902,17 +902,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The project-specific known-bad literals (infra IPs, funded test-wallet
-      # address) live in a git-ignored file; CI reconstitutes it from a secret so
-      # the full scan runs. Without the secret the scanner runs generic-only.
-      - name: Reconstitute project-literal patterns (if provided)
+      # Keep private patterns outside the checkout. Missing or empty configuration
+      # refuses instead of claiming a complete scan after generic checks alone.
+      - name: Scan generic and required project patterns
         env:
           SECRET_SCAN_PATTERNS: ${{ secrets.SECRET_SCAN_PATTERNS }}
         run: |
-          if [ -n "$SECRET_SCAN_PATTERNS" ]; then
-            printf '%s\n' "$SECRET_SCAN_PATTERNS" > scripts/secret-scan.local.txt
-          fi
-      - run: bash scripts/secret-scan.sh
+          set -eu
+          umask 077
+          patterns_file=$(mktemp "${RUNNER_TEMP:?}/smirk-secret-patterns.XXXXXX")
+          trap 'rm -f "$patterns_file"' EXIT
+          printf '%s\n' "$SECRET_SCAN_PATTERNS" > "$patterns_file"
+          unset SECRET_SCAN_PATTERNS
+          SECRET_SCAN_PATTERNS_FILE="$patterns_file" bash scripts/secret-scan.sh --require-project-patterns
 
   supply-chain:
     # Isolated toolchain homes, one per job. These runners execute several jobs
