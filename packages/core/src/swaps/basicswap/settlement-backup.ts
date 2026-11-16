@@ -1,3 +1,4 @@
+import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from './deadline-observation';
 import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
 import { sha256 } from '@noble/hashes/sha256';
@@ -91,6 +92,7 @@ export interface NativeSettlementBackupComponents {
     record: Readonly<{ present: true; ciphertextHex: string; digest32: string }> }>;
 }
 export interface NativeSettlementBackupMetadata {
+  readonly deadlines?: NativeSwapDeadlineObservation | null;
   readonly schema: 1; readonly tag: 'leader-settlement'; readonly session32: string; readonly graphDigest32: string;
   readonly preparationDigest32: string; readonly capsuleDigest32: string; readonly checkpointDigest32: string;
   readonly checkpointRevision: string; readonly unsignedLockTxid: string; readonly fundingReady: false;
@@ -108,9 +110,12 @@ export interface NativeSettlementBackupBundle {
   readonly components: NativeSettlementBackupComponents;
 }
 export function backupMetadata(input: unknown): NativeSettlementBackupMetadata {
+  const hasDeadlines=Boolean(input&&typeof input==='object'&&Object.hasOwn(input,'deadlines'));
   const value = object(input, ['schema', 'tag', 'session32', 'graphDigest32', 'preparationDigest32', 'capsuleDigest32',
     'checkpointDigest32', 'checkpointRevision', 'unsignedLockTxid', 'fundingReady', 'fundingObserved', 'watchAcknowledged',
-    'messageExpiresAt', 'fundingValidUntil', 'wowWatchAddress', 'wowRestoreOrigin', 'effects']);
+    'messageExpiresAt', 'fundingValidUntil', 'wowWatchAddress', 'wowRestoreOrigin', 'effects',...(hasDeadlines?['deadlines']:[])]);
+  let deadlines:NativeSwapDeadlineObservation|null=null;
+  if(hasDeadlines){try{if(value.deadlines===undefined)return backupFail('metadata');deadlines=nativeSwapDeadlineObservation(value.deadlines);}catch{return backupFail('metadata');}}
   if (value.schema !== 1 || value.tag !== 'leader-settlement' || value.fundingReady !== false
     || typeof value.fundingObserved !== 'boolean' || typeof value.watchAcknowledged !== 'boolean') return backupFail('metadata');
   const expiry = object(value.messageExpiresAt, ['msg4', 'msg5']);
@@ -124,7 +129,7 @@ export function backupMetadata(input: unknown): NativeSettlementBackupMetadata {
   });
   if (['msg4', 'msg5', 'refund', 'refund-spend'].some(kind => !seen.has(kind))) return backupFail('effects');
   const address = text(value.wowWatchAddress, 256); if (!/^[A-Za-z0-9]+$/.test(address)) return backupFail('metadata');
-  return Object.freeze({ schema: 1, tag: 'leader-settlement', session32: digest(value.session32), graphDigest32: digest(value.graphDigest32),
+  return Object.freeze({ schema: 1, tag: 'leader-settlement', ...(hasDeadlines?{deadlines}:{}), session32: digest(value.session32), graphDigest32: digest(value.graphDigest32),
     preparationDigest32: digest(value.preparationDigest32), capsuleDigest32: digest(value.capsuleDigest32), checkpointDigest32: digest(value.checkpointDigest32),
     checkpointRevision: u64(value.checkpointRevision), unsignedLockTxid: digest(value.unsignedLockTxid), fundingReady: false,
     fundingObserved: value.fundingObserved, watchAcknowledged: value.watchAcknowledged,
