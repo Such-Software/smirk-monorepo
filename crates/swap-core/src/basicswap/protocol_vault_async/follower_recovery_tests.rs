@@ -1065,12 +1065,31 @@ pub(super) fn exercise(
         let mut again = claim_chain.clone(); again["prior_anchor"] = anchor(&claim_chain);
         if mode == 74 {
             let key = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
-            let legacy_raw=backend.borrow().record.clone().unwrap();
-            let legacy=durable::State::decode(&legacy_raw,&key,&locator).unwrap();
-            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&legacy_raw,&key,&locator).is_ok());
-            let legacy_json=serde_json::to_value(&legacy).unwrap();
+            let current_raw=backend.borrow().record.clone().unwrap();
+            let current=durable::State::decode(&current_raw,&key,&locator).unwrap();
+            // A current V1-version write can include the newer optional deadline;
+            // the preserved old decoder must refuse that unknown field.
+            let mut legacy_json=serde_json::to_value(&current).unwrap();
+            assert!(legacy_json.as_object_mut().unwrap().remove("deadline_observation").is_some());
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&current_raw,&key,&locator).is_err());
             assert_eq!(legacy_json["version"],1);
             assert!(legacy_json["effects"].as_array().unwrap().iter().all(|row|row.get("attempts").is_none()));
+            // Construct actual old-format ciphertext with the retained V1 encoder.
+            let mut legacy:crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State=serde_json::from_value(legacy_json.clone()).unwrap();
+            let mut legacy_rng=Rng::new(Rc::new(Cell::new(0)));legacy_rng.counter=97000;
+            let legacy_raw=legacy.encode(&key,&mut legacy_rng).unwrap();
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&legacy_raw,&key,&locator).is_ok());
+            assert_eq!(durable::State::decode(&legacy_raw,&key,&locator).unwrap().wire(durable::EffectKind::Claim).unwrap(),first);
+            // Install the old wire only in the released synthetic store, then
+            // restore the real owner so its expected digest binds those bytes.
+            drive_all(&backends,recovered.close()).unwrap();
+            backends=backends.each_ref().map(|b|Rc::new(RefCell::new(b.borrow_mut().restart_after_known_release().unwrap())));
+            backend=Rc::clone(&backends[2]);backend.borrow_mut().record=Some(legacy_raw.clone());
+            recovery_ctx=lease(locator.clone(),200000);recovery_draws=Rc::new(Cell::new(0));
+            let mut restore_rng=Rng::new(Rc::clone(&recovery_draws));restore_rng.counter=98000;
+            recovered=drive_all(&backends,owner::Owner::restore(backends.each_ref().map(|b|FakeStore(Rc::clone(b))),
+                Rc::clone(&recovery_ctx),setup.root.clone(),locator.clone(),restore_rng)).unwrap();
+            assert_eq!(backend.borrow().record.as_ref().unwrap(),&legacy_raw);
             backend.borrow_mut().fault=Fault::UnknownAfterCommit;
             assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,again.to_string().as_bytes(),&wow)).is_err());
             assert!(recovered.take_effect(durable::EffectKind::Claim,claim_intent).is_err());
