@@ -23,9 +23,11 @@ class SourceArchiveTests(unittest.TestCase):
         self.archive = Path(self.temp.name) / 'source.zip'
         self.git('init', '-q')
         self.put('.gitattributes', '\n'.join(p + ' export-ignore' for p in sorted(owner.BASE_EXCLUSIONS))
-                 + '\n*.ps1 text eol=crlf\n' + owner.BEGIN + '\nscripts/private-operator.py export-ignore\n' + owner.END + '\n')
+                 + '\n*.ps1 text eol=crlf\n' + owner.BEGIN + '\n'
+                 + ''.join(p + ' export-ignore\n' for p in owner.SSH_SOURCE_OWNERS) + owner.END + '\n')
         self.destination = 'fixture-user' + '@' + 'private-fixture.invalid'
-        self.put('scripts/private-operator.py', 'target = ' + repr(self.destination) + '\n')
+        for name in owner.SSH_SOURCE_OWNERS:
+            self.put(name, 'target = ' + repr(self.destination) + '\n')
         self.put('packages/core/src/ledger.ts', 'export const state = "retained";\n')
         self.put('crates/swap-core/src/lib.rs', 'pub fn unchanged() {}\n')
         self.put('package.json', '{"private":true}\n')
@@ -64,14 +66,14 @@ class SourceArchiveTests(unittest.TestCase):
     def test_canonical_blobs_complete_without_private_source_or_git_ancestry(self):
         result = owner.verify(self.root, self.archive)
         self.assertEqual(result['canonicalCommit'], self.git('rev-parse', 'HEAD').decode().strip())
-        self.assertIn('scripts/private-operator.py', result['excludedPaths'])
+        self.assertIn(owner.SSH_SOURCE_OWNERS[0], result['excludedPaths'])
         self.assertFalse(result['gitAncestryIncluded'])
         self.assertFalse(result['compiledBuildVerified'])
         self.assertNotIn(self.destination, json.dumps(result))
         with zipfile.ZipFile(self.archive) as z:
             self.assertEqual(z.read('crates/swap-core/src/lib.rs'), (self.root / 'crates/swap-core/src/lib.rs').read_bytes())
             self.assertEqual(z.read('packages/core/src/ledger.ts'), (self.root / 'packages/core/src/ledger.ts').read_bytes())
-            self.assertNotIn('scripts/private-operator.py', z.namelist())
+            self.assertNotIn(owner.SSH_SOURCE_OWNERS[0], z.namelist())
             self.assertTrue(all('.git' not in Path(n).parts for n in z.namelist()))
 
     def test_only_source_owned_powershell_crlf_projection_is_admitted(self):
@@ -97,6 +99,11 @@ class SourceArchiveTests(unittest.TestCase):
         self.commit(); self.pack()
         self.refuses('private-content')
 
+    def test_unrelated_public_fixture_email_is_not_private_ssh_authority(self):
+        self.put('scripts/public.py', 'email = "fixture@example.invalid"\n')
+        self.commit(); self.pack()
+        owner.verify(self.root, self.archive)
+
     def test_private_ssh_token_relocated_to_canonical_public_file_refuses(self):
         self.put('scripts/public.py', repr(self.destination))
         self.commit(); self.pack()
@@ -109,7 +116,7 @@ class SourceArchiveTests(unittest.TestCase):
 
     def test_private_file_reintroduced_refuses(self):
         def add(rows):
-            i = zipfile.ZipInfo('scripts/private-operator.py'); i.external_attr = 0o100644 << 16
+            i = zipfile.ZipInfo(owner.SSH_SOURCE_OWNERS[0]); i.external_attr = 0o100644 << 16
             return rows + [(i, b'not even its original bytes')]
         self.rewrite(add)
         self.refuses('membership')

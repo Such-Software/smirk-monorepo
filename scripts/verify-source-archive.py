@@ -21,6 +21,8 @@ MAX_TOTAL = 128 * 1024 * 1024
 MAX_ENTRIES = 10000
 BASE_EXCLUSIONS = frozenset(('.github', '.gitea', 'packages/extension/releases',
                              'packages/smoke-tests', 'scripts/secret-scan.sh'))
+SSH_SOURCE_OWNERS = ('scripts/controlled-browser-stock-funding-controller.py',
+                     'scripts/controlled-browser-stock-funding-ssh.mjs')
 BEGIN = '# BEGIN PRIVATE SOURCE ARCHIVE EXCLUSIONS'
 END = '# END PRIVATE SOURCE ARCHIVE EXCLUSIONS'
 HOME = re.compile(rb'(?<![A-Za-z0-9_/])/(?:Users|home)/[A-Za-z0-9_.-]+')
@@ -109,8 +111,11 @@ def source(root):
     # Derive known private destination bytes only from the excluded, canonical
     # operational closure. No local pattern, environment, profile, or key file is read.
     destinations = set()
-    for name in sorted(private):
-        destinations.update(SSH_DESTINATION.findall(git(root, 'show', commit + ':' + name)))
+    for name in SSH_SOURCE_OWNERS:
+        need(name in private, 'private-ssh-owner-not-excluded')
+        found = SSH_DESTINATION.findall(git(root, 'show', commit + ':' + name))
+        need(found, 'private-ssh-owner-destination-missing')
+        destinations.update(found)
     need(destinations, 'private-destination-inventory-empty')
     return commit, tree, entries, excluded, destinations
 
