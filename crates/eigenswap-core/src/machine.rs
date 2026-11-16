@@ -1026,7 +1026,9 @@ pub enum State {
         /// The Monero lock transaction, when known, for a rebuild (RVW-9).
         lock_tx: Option<MoneroLockRef>,
     },
-    /// The sweep has one confirmation. Terminal.
+    /// The sweep is final: `TakerPolicy::sweep_final_confirmations`, ten by
+    /// default (RVW-8), or an earlier sweep of the output is that deep
+    /// (XMR-87). Terminal.
     Redeemed,
     /// The swap cannot succeed; waiting for the cancel timelock.
     WaitCancel,
@@ -1040,11 +1042,11 @@ pub enum State {
     FullRefundPublished,
     /// The partial refund was broadcast.
     PartialRefundPublished,
-    /// The full refund is final. Terminal.
+    /// The full refund has the outcome depth of RVW-6. Terminal.
     Refunded,
     /// The maker's early refund is seen, not final.
     EarlyRefundSeen,
-    /// The early refund is final. Terminal.
+    /// The early refund has the outcome depth of RVW-6. Terminal.
     EarlyRefunded,
     /// The partial refund is final.
     PartiallyRefunded,
@@ -1054,7 +1056,7 @@ pub enum State {
     ReclaimDue,
     /// The reclaim was broadcast.
     ReclaimPublished,
-    /// The reclaim is final. Terminal.
+    /// The reclaim has the outcome depth of RVW-6. Terminal.
     ReclaimDone,
     /// The maker's withhold is confirmed.
     WithholdSeen,
@@ -1062,7 +1064,7 @@ pub enum State {
     Withheld,
     /// The maker's mercy is seen.
     MercySeen,
-    /// The mercy is final. Terminal.
+    /// The mercy has the outcome depth of RVW-6. Terminal.
     MercyDone,
     /// The punish transaction is final.
     Punished,

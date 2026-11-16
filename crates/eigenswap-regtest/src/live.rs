@@ -62,6 +62,16 @@ const REDEEM_PASS: Duration = Duration::from_secs(60);
 const SWEEP_RESUBMIT: Duration = Duration::from_secs(60);
 /// NET-33, NET-34: the shortest time between two dials.
 const REDIAL: Duration = Duration::from_secs(5);
+/// Section 07 item 7: a quote at most this often keeps the connection the
+/// transfer proof arrives on alive; the maker closes one idle for 120 s.
+const KEEPALIVE: Duration = Duration::from_secs(45);
+/// How often the same kind of effect is named in the log.
+const EFFECT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a keep-alive quote may hold up a poll.
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The file in the swap directory with every Monero output key verified
+/// for the lock address, by transaction (XMR-75).
+const OUTPUT_KEYS_FILE: &str = "monero-output-keys.json";
 
 /// What the chains looked like at the last poll, for output.
 #[derive(Clone, Debug, Default)]
@@ -104,7 +114,8 @@ impl Snapshot {
             "transactions": self.transactions.iter().map(|(name, (txid, status))| {
                 ((*name).to_owned(), json!({"txid": txid.to_string(), "status": status_text(*status)}))
             }).collect::<serde_json::Map<_, _>>(),
-            "monero_height": self.monero_height,
+            // Zero means the daemon was not asked in this observation.
+            "monero_height": (self.monero_height > 0).then_some(self.monero_height),
             "monero_lock_confirmations": self.monero_lock_confirmations,
             "sweep_confirmations": self.sweep_confirmations,
             "monero_error": self.monero_error,
@@ -197,6 +208,11 @@ pub struct Live {
     /// first found absent from the daemon, in this run. Keyed by the sweep,
     /// so that a rebuilt one starts counting afresh.
     sweep_absent_since: Option<([u8; 32], u64)>,
+    /// Section 07 item 7: when the maker last had a request from this side.
+    last_keepalive: Option<Instant>,
+    keepalive: Duration,
+    /// When each kind of effect was last logged.
+    effects_logged: HashMap<String, Instant>,
 }
 
 /// Seconds per block assumed when a block height is turned into a time:
@@ -299,6 +315,93 @@ impl Live {
             observed_this_run: false,
             observation_error: None,
             sweep_absent_since: None,
+            last_keepalive: None,
+            keepalive: KEEPALIVE,
+            effects_logged: HashMap::new(),
+        }
+    }
+
+    /// Changes how often an idle connection to the maker is kept alive.
+    /// For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_keepalive(mut self, interval: Duration) -> Self {
+        self.keepalive = interval;
+        self
+    }
+
+    /// Section 07 item 7, NET-32: from the lock until the signature's
+    /// delivery has ended, a quote at most every 45 s keeps the connection
+    /// the maker sends the transfer proof on alive. A slow answer is cut off
+    /// after 10 s so that it never holds up the timelocks.
+    async fn keep_alive(&mut self, state: &State) {
+        let delivering = needs_maker(state) && !matches!(state, State::Punished);
+        if self.offline || !delivering {
+            return;
+        }
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        if self
+            .last_keepalive
+            .is_some_and(|at| at.elapsed() < self.keepalive)
+        {
+            return;
+        }
+        self.last_keepalive = Some(Instant::now());
+        match tokio::time::timeout(KEEPALIVE_TIMEOUT, client.quote()).await {
+            Ok(Ok(_)) => self.log.info("keep-alive quote answered"),
+            Ok(Err(error)) => self.log.warn(format!(
+                "keep-alive quote failed, the connection may be redialed: {error}"
+            )),
+            Err(_elapsed) => self.log.warn(format!(
+                "keep-alive quote not answered within {} s",
+                KEEPALIVE_TIMEOUT.as_secs()
+            )),
+        }
+    }
+
+    /// XMR-75: output keys verified for the lock address in transactions
+    /// other than `except`.
+    fn earlier_output_keys(&self, except: &[u8; 32]) -> Vec<[u8; 32]> {
+        read_json(&self.dir.path(OUTPUT_KEYS_FILE))
+            .ok()
+            .and_then(|stored| stored.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| {
+                entry["txid"]
+                    .as_str()
+                    .and_then(hex::decode_array::<32>)
+                    .as_ref()
+                    != Some(except)
+            })
+            .filter_map(|entry| {
+                entry["output_key"]
+                    .as_str()
+                    .and_then(hex::decode_array::<32>)
+            })
+            .collect()
+    }
+
+    /// XMR-75: keeps the key of a verified lock output for later checks.
+    fn remember_output_key(&self, lock: &VerifiedLock) {
+        let path = self.dir.path(OUTPUT_KEYS_FILE);
+        let mut stored = read_json(&path)
+            .ok()
+            .and_then(|stored| stored.as_array().cloned())
+            .unwrap_or_default();
+        let entry = json!({
+            "txid": hex::encode(&lock.txid),
+            "output_key": hex::encode(&lock.output_key),
+        });
+        if !stored.contains(&entry) {
+            stored.push(entry);
+            if let Err(error) = write_json(&path, &Value::Array(stored)) {
+                self.log.warn(format!(
+                    "the verified output key could not be stored: {error}"
+                ));
+            }
         }
     }
 
@@ -522,6 +625,8 @@ impl Live {
                     None => client,
                 };
                 self.connections += 1;
+                // A new connection is activity in itself.
+                self.last_keepalive = Some(Instant::now());
                 self.log.info(format!(
                     "connected to the maker as {}",
                     self.identity.peer_id()
@@ -595,13 +700,19 @@ impl Live {
         hash: [u8; 32],
     ) -> Option<Result<VerifiedLock, eigenswap_core::monero::MoneroLockRefusal>> {
         let (raw, height, version, untrusted) = self.fetch_monero(&hash).await?;
+        // XMR-75, section 07 item 17: output keys verified before, in other
+        // transactions, are passed to the check.
+        let earlier = self.earlier_output_keys(&hash);
         let verdict = self.record.verify_monero_lock(&LockEvidence {
             candidate_txid: hash,
             transaction: LockTransactionBytes::Full(&raw),
             source_flagged_untrusted: untrusted,
             block_hardfork_version: version,
-            earlier_output_keys: &[],
+            earlier_output_keys: &earlier,
         });
+        if let Ok(lock) = &verdict {
+            self.remember_output_key(lock);
+        }
         self.log.info(format!(
             "Monero lock {} at block {height:?} (hard fork {version:?}): {}",
             hex::encode(&hash),
@@ -722,6 +833,18 @@ impl Live {
                 Ok::<_, crate::monerod::MonerodError>((info, found))
             };
             match read.await {
+                // XMR-114: an answer the daemon flags as untrusted (relayed
+                // from a bootstrap daemon) is no evidence.
+                Ok((info, found))
+                    if info.untrusted || found.as_ref().is_some_and(|found| found.untrusted) =>
+                {
+                    monero_height = info.height;
+                    self.log.warn(
+                        "the Monero daemon flagged its answer as untrusted; no Monero evidence is taken from it (XMR-114)",
+                    );
+                    monero_error =
+                        Some("the daemon flagged its answer as untrusted (XMR-114)".into());
+                }
                 Ok((info, found)) => {
                     monero_height = info.height;
                     if let Some(found) = found {
@@ -1102,6 +1225,7 @@ impl Live {
             .await?;
         }
         self.connect(&position.state).await;
+        Box::pin(self.keep_alive(&position.state)).await;
         if let Some(event) = Box::pin(self.talk(position)).await {
             Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
         }
@@ -1233,7 +1357,17 @@ impl Actions for Live {
             .chars()
             .take_while(char::is_ascii_alphanumeric)
             .collect();
-        self.log.info(format!("effect: {name}"));
+        // The machine asks again on every observation for what is still
+        // outstanding; the log names each kind of request once a minute,
+        // and the actions themselves log what was actually done.
+        let repeat = self
+            .effects_logged
+            .get(&name)
+            .is_some_and(|at| at.elapsed() < EFFECT_LOG_INTERVAL);
+        if !repeat {
+            self.log.info(format!("effect: {name}"));
+            self.effects_logged.insert(name, Instant::now());
+        }
         match effect {
             Effect::BroadcastLock(transaction) => {
                 if self.broadcast("lock", transaction).await {
@@ -1400,7 +1534,7 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
             "the Bitcoin lock to confirm: mine-btc 1".into()
         }
         _ if offline && needs_maker(&position.state) && !matches!(position.state, State::Punished) => cancel_path(),
-        State::BtcLocked => "the maker's Monero lock and its transfer proof: mine-xmr 1, and keep this command running or resume".into(),
+        State::BtcLocked => "the maker's Monero lock and its transfer proof: about 30 s after the Bitcoin block, mine-xmr 1, and keep this command running or resume".into(),
         State::XmrCandidate { .. } | State::XmrSeen { .. } => format!(
             "the Monero lock to reach {MONERO_RELEASE_CONFIRMATIONS} confirmations, now {}: mine-xmr {}",
             chain.monero_lock_confirmations,

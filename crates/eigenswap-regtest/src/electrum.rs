@@ -349,6 +349,37 @@ impl Electrum {
         Ok(btc_to_sat(&answer).filter(|rate| *rate > 0))
     }
 
+    /// An estimate from the depth of the mempool (section 07 item 3): the
+    /// fee rate at which the transactions paying more fill one block of
+    /// 1,000,000 virtual bytes, in satoshi per 1000 virtual bytes. `None`
+    /// when the mempool is lighter than a block.
+    pub async fn mempool_depth_fee_per_kvb(&mut self) -> Result<Option<u64>, ElectrumError> {
+        let answer = self.call("mempool.get_fee_histogram", json!([])).await?;
+        // Pairs of (sat/vB, vsize), highest rate first.
+        let Some(pairs) = answer.as_array() else {
+            return Ok(None);
+        };
+        let mut filled = 0u64;
+        for pair in pairs {
+            let (Some(rate), Some(size)) = (
+                pair.get(0).and_then(Value::as_f64),
+                pair.get(1).and_then(Value::as_u64),
+            ) else {
+                continue;
+            };
+            filled = filled.saturating_add(size);
+            if filled >= 1_000_000 {
+                // A rate from the server, bounded before conversion.
+                if !(0.0..=1_000_000.0).contains(&rate) {
+                    return Ok(None);
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                return Ok(Some((rate * 1000.0).ceil() as u64));
+            }
+        }
+        Ok(None)
+    }
+
     /// The server's minimum relay fee in satoshi per 1000 virtual bytes.
     pub async fn relay_fee_per_kvb(&mut self) -> Result<Option<u64>, ElectrumError> {
         let answer = self.call("blockchain.relayfee", json!([])).await?;

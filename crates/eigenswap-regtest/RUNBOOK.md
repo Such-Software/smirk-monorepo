@@ -122,7 +122,7 @@ sweep pays.
 | 6 | `ctl.sh producer on 2` | blocks on both chains every 2 s |
 | 7 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --wait-secs 900` | exit 0, `outcome` `completed`, `state` `Redeemed` |
 | 8 | `ctl.sh producer off` | |
-| 9 | `ER status --data-dir D` | `terminal` true, `sweep.status` `confirmed` |
+| 9 | `ER status --data-dir D` | `terminal` true, `sweep.status` `confirmed`. `status` nests the swap's fields under `swap` and the wallet's under `wallet` |
 
 A successful run ends with
 
@@ -186,9 +186,10 @@ A fresh start and a new data directory. The block producer stays off.
 | 3 | `ctl.sh mine-btc 1`, then `R` | exit 5, `waiting_for` "the cancel timelock: 105 more Bitcoin blocks on the lock (mine-btc 105)" |
 | 4 | `ctl.sh mine-btc 105`, then `R` | exit 5, `CancelPublished`, stderr `broadcast cancel <txid>: accepted`, `waiting_for` names the cancel and `mine-btc 1` |
 | 5 | `ctl.sh mine-btc 1`, then `R` | exit 5, `FullRefundPublished`, stderr `broadcast refund <txid>: accepted` |
-| 6 | `ctl.sh mine-btc 1`, then `R` | exit 0, `completed`, `Refunded`, `refund.returned_to_wallet_sat` 999700 |
+| 6 | `ctl.sh mine-btc 1`, then `R` | exit 5, `FullRefundPublished`: the refund has 1 of the 3 confirmations that make it the outcome (RVW-6) |
+| 7 | `ctl.sh mine-btc 2`, then `R` | exit 0, `completed`, `Refunded`, `refund.returned_to_wallet_sat` 999700 |
 
-Three `R` calls after the timelock and 108 blocks after the lock went out.
+Four `R` calls after the timelock and 110 blocks after the lock went out.
 `--cancel-refund` means: never talk to the maker, only watch the chain and act
 on the timelocks. Cancel is never broadcast before the lock has 106
 confirmations.
@@ -206,7 +207,7 @@ Deposit profile: the same after `ctl.sh start deposit`, with two more steps.
 | 5 | `ctl.sh mine-btc 1`, then `R` | exit 5, `PartialRefundPublished` |
 | 6 | `ctl.sh mine-btc 1`, then `R` | exit 5, `waiting_for` "the reclaim timelock: 4 more Bitcoin blocks on the partial refund (mine-btc 4)" |
 | 7 | `ctl.sh mine-btc 4`, then `R` | exit 2, `ReclaimPublished`, stderr `broadcast reclaim <txid>: accepted` |
-| 8 | `ctl.sh mine-btc 1`, then `R` | exit 0, `ReclaimDone`, `refund.by_transaction` with `partial_refund` and `reclaim` |
+| 8 | `ctl.sh mine-btc 3`, then `R` | exit 0, `ReclaimDone` (the reclaim needs 3 confirmations, RVW-6), `refund.by_transaction` with `partial_refund` and `reclaim` |
 
 ## 5. Punished, then cooperative redeem and sweep
 
@@ -221,7 +222,7 @@ nothing in this scenario.
 | --- | --- | --- |
 | 1 | `ctl.sh start zero`, init, fund | funded wallet |
 | 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked` | `BtcLocked` |
-| 3 | `ctl.sh mine-btc 1`, `ctl.sh mine-xmr 12` | the maker reports its Monero locked (`ctl.sh logs`) |
+| 3 | `ctl.sh mine-btc 1`, wait about 30 s, then `ctl.sh mine-xmr 12` | the maker reports its Monero locked (`ctl.sh logs`). The maker sends its lock about 5 s after the Bitcoin block; Monero blocks mined before that come too early |
 | 4 | `ctl.sh mine-btc 106`, wait about 10 s | the maker's log shows the cancel timelock expired and its cancel transaction published |
 | 5 | `ctl.sh mine-btc 51`, wait about 10 s | the maker's log shows its punish transaction published |
 | 6 | `ctl.sh mine-btc 1` | the maker's log shows the swap punished |
@@ -238,6 +239,9 @@ Step 7, if the maker refuses: exit 6, `outcome` `needs-maker`, `state`
 `Punished`, and `notices` holds `CooperativeRedeemRejected(<reason>)`.
 `SwapInvalidState` means the maker does not yet consider the swap punished:
 mine a few more Bitcoin blocks and run step 7 again. Each `resume` asks once.
+While the punish transaction has fewer than 3 confirmations the outcome is
+`waiting`, not `needs-maker` (RVW-6): a reorganization could still put the
+refund back in reach, so the harness keeps watching.
 
 Please report what the reference maker actually does in steps 4 to 6: whether
 it publishes cancel and punish without being asked, and after how many blocks.
@@ -262,7 +266,7 @@ neither is possible, say so; the path is then covered by stub tests only.
 | 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked`, `ctl.sh mine-btc 1` | `BtcLocked` |
 | 3 | make the maker's Monero lock fail as above | the maker's log shows an early refund published |
 | 4 | `ER resume --data-dir D --wait-secs 0` | exit 5, `EarlyRefundSeen`, `waiting_for` "the maker's early refund to confirm: mine-btc 1" |
-| 5 | `ctl.sh mine-btc 1`, then step 4 again | exit 0, `completed`, `EarlyRefunded`, `refund.by_transaction.early_refund` close to 1000000 |
+| 5 | `ctl.sh mine-btc 3`, then step 4 again | exit 0, `completed`, `EarlyRefunded` (at 3 confirmations, RVW-6), `refund.by_transaction.early_refund` close to 1000000 |
 
 Note for step 3: if the Monero daemon is paused, the harness's own guard
 cannot reach it and every command exits 3 until it is back. Run step 4 after
@@ -282,12 +286,13 @@ which; if not, mercy stays covered by stub tests only.
 | Step | Command | Expect |
 | --- | --- | --- |
 | 1 | `ctl.sh start deposit-withhold`, init, fund | funded wallet |
-| 2 | `ER swap ... --stop-after btc-locked`, `ctl.sh mine-btc 1`, `ctl.sh mine-xmr 12` | `BtcLocked`, maker has locked |
+| 2 | `ER swap ... --stop-after btc-locked`, `ctl.sh mine-btc 1`, wait about 30 s, `ctl.sh mine-xmr 12` | `BtcLocked`, maker has locked (see section 5, step 3, for the wait) |
 | 3 | `ctl.sh mine-btc 105`, then `R` | `CancelPublished` |
 | 4 | `ctl.sh mine-btc 1`, then `R` | `PartialRefundPublished` |
-| 5 | `ctl.sh mine-btc 1`, wait about 10 s for the maker | the maker's log shows a withhold transaction published |
-| 6 | `ctl.sh mine-btc 1`, then `R` | exit 6, `needs-maker`, `Withheld`; `refund.by_transaction.partial_refund` about 949638, `not_returned_sat` about 50000 |
-| 7 | if the maker grants mercy: `ctl.sh mine-btc 1`, then `R` | exit 0, `MercyDone`, `refund.by_transaction.mercy` |
+| 5 | `ctl.sh mine-btc 1`, `ctl.sh mine-xmr 1`, wait about 10 s for the maker | the maker's log shows a withhold transaction published. The maker publishes it only after a Monero block has confirmed its own Monero refund |
+| 6 | `ctl.sh mine-btc 1`, then `R` | exit 6, `Withheld`, `outcome` `waiting`: the withhold is provisional until it has 3 confirmations (RVW-6); `refund.by_transaction.partial_refund` about 949638, `not_returned_sat` about 50000 |
+| 7 | `ctl.sh mine-btc 2`, then `R` | exit 6, `needs-maker`, `Withheld` |
+| 8 | if the maker grants mercy: `ctl.sh mine-btc 3`, then `R` | exit 0, `MercyDone` (at 3 confirmations), `refund.by_transaction.mercy` |
 
 If the maker's withhold is not published within the 5 blocks of the reclaim
 timelock, the harness reclaims the deposit as in section 4; that is the

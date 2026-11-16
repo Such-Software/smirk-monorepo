@@ -696,6 +696,78 @@ async fn a_fee_disagreement_is_refused_and_the_window_is_not_widened() {
 }
 
 #[tokio::test]
+async fn the_lock_fee_meets_the_makers_floor_at_its_own_rate() {
+    // Section 07 item 1, SET-50: the stub proposes 8000 sat/kvB, more than
+    // twice the taker's own estimate of 3000. With twelve inputs a lock fee
+    // from the taker's estimate alone would be below the maker's floor, a
+    // refusal that comes after Message2 disclosed the inputs.
+    let rig = Rig::new("lock-fee", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.chain.lock().expect("not poisoned").fee_btc_per_kvb = 0.00003;
+    rig.init_and_fund(100_000).await;
+    let wallet = load_wallet(&rig.data_dir).expect("created");
+    for _ in 0..11 {
+        rig.chain
+            .lock()
+            .expect("not poisoned")
+            .fund(wallet.script(), 100_000);
+    }
+    rig.mine(1);
+    let (code, out) = rig
+        .cli(
+            "swap",
+            &[
+                "--amount-sat",
+                "1000000",
+                "--xmr-address",
+                XMR_ADDRESS,
+                "--stop-after",
+                "btc-locked",
+            ],
+        )
+        .await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (0, Some("BtcLocked")),
+        "{out}"
+    );
+    let meta: Value = serde_json::from_slice(
+        &std::fs::read(rig.data_dir.join("swap").join("meta.json")).expect("written"),
+    )
+    .expect("json");
+    let lock_fee = meta["lock_fee_sat"].as_u64().expect("a fee");
+    let record = SwapDir::in_data_dir(&rig.data_dir)
+        .read_record()
+        .expect("a record");
+    let lock = record.signed_lock();
+    let inputs = lock.inputs.len();
+    assert!(inputs >= 10, "{inputs} inputs");
+    let scripts: Vec<usize> = lock
+        .outputs
+        .iter()
+        .map(|output| output.script_pubkey.len())
+        .collect();
+    let floor =
+        eigenswap_core::bitcoin::fees::maker_lock_fee_estimate(8, inputs, &scripts, 1_000_000)
+            .map(eigenswap_core::bitcoin::fees::lock_fee_floor)
+            .expect("an estimate");
+    assert!(
+        lock_fee >= floor,
+        "lock fee {lock_fee} below the maker's floor {floor}"
+    );
+    // What the taker's own estimate alone would have paid: below the floor.
+    let own = eigenswap_regtest::wallet::lock_fee(
+        3_000,
+        u64::try_from(inputs).expect("small"),
+        scripts.len() > 1,
+        1_000_000,
+    );
+    assert!(
+        own < floor,
+        "the test needs a case the old rule failed: {own} vs {floor}"
+    );
+}
+
+#[tokio::test]
 async fn a_swap_needs_confirmed_coins() {
     let rig = Rig::new("unfunded", Behavior::default(), REGTEST_GENESIS_HEADER).await;
     rig.init_and_fund(500_000).await;
@@ -1976,6 +2048,50 @@ async fn a_dead_monero_daemon_never_stops_the_cancel_and_the_refund() {
         asked.iter().all(|hash| *hash == shared || *hash == wallet),
         "no script the maker chose: {asked:?}"
     );
+}
+
+#[tokio::test]
+async fn delivery_keeps_the_connection_alive_and_trusts_no_untrusted_daemon() {
+    let mut captured = captured("keepalive", |_| {}).await;
+    let (live, mut position, _record) = captured.start().await;
+    // Section 07 item 7: a quote at the keep-alive interval while the lock
+    // waits for the maker. Shortened here from 45 s.
+    let mut live = live.with_keepalive(Duration::from_millis(100));
+    run_for(&mut live, &mut position, 300).await;
+    captured.rig.mine(1);
+    let before = captured.rig.stub.log().quote_requests.len();
+    run_for(&mut live, &mut position, 1_000).await;
+    assert_eq!(state_name(&position.state), "BtcLocked");
+    assert!(
+        captured.rig.stub.log().quote_requests.len() >= before + 2,
+        "keep-alive quotes were sent"
+    );
+
+    captured.maker_locks_monero(138);
+    until_xmr_seen(&mut captured, &mut live, &mut position).await;
+    // XMR-75: the verified output key is kept for later checks.
+    let keys = std::fs::read_to_string(
+        captured
+            .rig
+            .data_dir
+            .join("swap")
+            .join("monero-output-keys.json"),
+    )
+    .expect("stored");
+    assert!(keys.contains(&captured.monero_txid), "{keys}");
+
+    // XMR-114: ten confirmations reported by a daemon that flags its answer
+    // as untrusted release nothing.
+    {
+        let mut monero = captured.rig.monero.lock().expect("not poisoned");
+        monero.untrusted = true;
+        monero.height = 147;
+    }
+    run_for(&mut live, &mut position, 1_000).await;
+    assert_eq!(state_name(&position.state), "XmrSeen");
+    assert!(!position.progress.signature_released);
+    captured.rig.monero.lock().expect("not poisoned").untrusted = false;
+    run_until(&mut live, &mut position, "SigSent", 30).await;
 }
 
 #[tokio::test]

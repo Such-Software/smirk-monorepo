@@ -5,6 +5,7 @@
 use std::{sync::Arc, time::Duration};
 
 use eigenswap_core::{
+    bitcoin::fees::{lock_fee_floor, maker_lock_fee_estimate},
     bitcoin::{fees::LocalFeeLimits, lock::OwnershipProof, tx::Transaction},
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SwapId},
     machine::{self, SwapRecord, WriteAcknowledged},
@@ -108,13 +109,28 @@ pub async fn fee_estimate(
         ));
         return Ok(rate);
     }
-    let estimate = env.electrum.estimate_fee_per_kvb(2).await?;
+    // Section 07 item 3, SET-34: the largest of a next-block estimate, an
+    // estimate from the depth of the mempool and the minimum relay fee, the
+    // way the maker forms its own. One source with a slower target would sit
+    // below the maker in a rising mempool.
+    let next_block = env.electrum.estimate_fee_per_kvb(1).await?;
     let relay = env.electrum.relay_fee_per_kvb().await?;
-    let rate = estimate
-        .or(relay)
+    let depth = match env.electrum.mempool_depth_fee_per_kvb().await {
+        Ok(depth) => depth,
+        Err(error) => {
+            log.warn(format!(
+                "no mempool depth estimate ({error}); the other sources decide"
+            ));
+            None
+        }
+    };
+    let rate = [next_block, depth, relay]
+        .into_iter()
+        .flatten()
+        .max()
         .unwrap_or(eigenswap_core::params::FEE_RATE_FLOOR);
     log.info(format!(
-        "fee estimate {rate} sat/kvB (Electrum estimatefee {estimate:?}, relayfee {relay:?})"
+        "fee estimate {rate} sat/kvB (next block {next_block:?}, mempool depth {depth:?}, relay {relay:?})"
     ));
     Ok(rate)
 }
@@ -148,16 +164,47 @@ impl SetupHooks for WalletHooks<'_> {
             .tip_height()
             .await
             .map_err(|error| HookRefusal(error.to_string()))?;
+        // Section 07 item 1, BTC-14, SET-50: the lock fee is set only now,
+        // after Message1, to at least the maker's own floor estimate at the
+        // rate it proposed, and at least the taker's own. The maker's rate
+        // is its estimate times a factor of 1 to 3, so a fee from it always
+        // meets the floor, and a refusal cannot come after Message2 has
+        // disclosed the inputs.
+        let maker_rate_per_kvb = verified.fee_proposal().0.div_ceil(1000) * 1000;
+        let rate = self.rate_per_kvb.max(maker_rate_per_kvb);
         let draft = self
             .wallet
             .draft_lock(
                 &unspent,
                 verified.shared_script().script_pubkey(),
                 terms.btc(),
-                self.rate_per_kvb,
+                rate,
                 tip,
             )
             .map_err(|refusal| HookRefusal(refusal.to_string()))?;
+        let output_script_lens: Vec<usize> = draft
+            .unsigned
+            .outputs
+            .iter()
+            .map(|output| output.script_pubkey.len())
+            .collect();
+        let floor = maker_lock_fee_estimate(
+            maker_rate_per_kvb / 1000,
+            draft.unsigned.inputs.len(),
+            &output_script_lens,
+            terms.btc(),
+        )
+        .map(lock_fee_floor)
+        .ok_or_else(|| {
+            HookRefusal("the maker's lock fee floor cannot be computed (SET-50)".into())
+        })?;
+        if draft.fee < floor {
+            return Err(HookRefusal(format!(
+                "the lock fee of {} sat is below the maker's floor of {floor} sat at its rate of {} sat/kvB (SET-50); nothing was disclosed",
+                draft.fee,
+                verified.fee_proposal().0
+            )));
+        }
         self.log.info(format!(
             "lock transaction drafted: {} inputs, {} outputs, fee {} sat, txid {}",
             draft.unsigned.inputs.len(),

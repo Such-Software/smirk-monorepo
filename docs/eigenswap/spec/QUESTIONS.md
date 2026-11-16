@@ -1059,6 +1059,35 @@ sweep, early refund, and withhold followed by mercy.
   `SPEC-GAP(RVW-9)`: one daemon stands for "every queried pool", and a
   restart starts the count again. Both err toward waiting.
 
+### W11. Harness: comparison items 1, 3 and 7, and driver checks 16 and 17
+
+- **Item 1 (lock fee).** The lock fee is set in `fund_lock`, after Message1,
+  at the larger of the taker's estimate and the maker's proposed `fee_rate`
+  rounded up to whole sat per vB, and the result is checked against
+  `floor(est / 2)` of SET-50 before Message2 discloses the inputs. An
+  end-to-end test with twelve inputs and a maker rate of 8000 against an own
+  estimate of 3000 shows the old rule paying below the floor and the new one
+  above it.
+- **Item 3 (estimate).** The taker's estimate is the largest of the
+  next-block estimate, a mempool-depth estimate (the rate at which the
+  Electrum fee histogram fills one block) and the relay minimum. A server
+  without the histogram leaves the other two to decide.
+- **Item 7 (keep-alive).** From the lock until delivery has ended, a quote at
+  most every 45 s keeps the maker's connection alive; a slow answer is cut
+  off after 10 s so it never holds up a timelock action. Redial stays at the
+  5 s floor of NET-33.
+- **XMR-75, item 17.** Verified lock output keys are kept per transaction in
+  the swap directory and passed as `earlier_output_keys` when another
+  transaction is verified.
+- **XMR-114.** An observation whose Monero answer is flagged untrusted takes
+  no Monero evidence from it; ten such confirmations release nothing.
+- **Item 16** (identifier registry) was settled by RVW-17 (W5).
+- **Live-run leftovers.** A finished swap's report reads the sweep's depth
+  from the stored sweep; `monero_height` is `null` when the daemon was not
+  asked; each kind of effect is logged at most once a minute, since the
+  machine asks again on every observation for what is outstanding; the
+  runbook has the two maker timing notes and the new confirmation depths.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
