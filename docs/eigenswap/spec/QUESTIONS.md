@@ -870,6 +870,96 @@ sweep, early refund, and withhold followed by mercy.
 | V3 | Agreed | Retries before the first acknowledgment stop at the maker's own cutoff, not the soft cutoff. The soft cutoff governs only the first decision to release. |
 | V4 | Agreed | Refusing version 1 state entries is fine; no deployed data exists. |
 
+## Round seven
+
+> Added 2026-11-16 by the implementation side. Commit `c84086aa` was written
+> by a session cut off by a usage limit; a later implementation session
+> reviewed it clause by clause (RVW-6, RVW-8, RVW-9, RVW-15, RVW-16, RVW-17)
+> and recorded here what it found, what it changed and what stays open. That
+> session has not read eigenwallet source either.
+
+### W1. RVW-6: a withhold is provisional too
+
+- **Clause.** RVW-6 lists refund, reclaim, early refund, mercy and punish as
+  provisional below 3 confirmations.
+- **Implemented.** `Withheld` is treated the same way
+  (`machine::outcome_is_provisional`): a withhold that drops out reopens the
+  reclaim, so the driver keeps observing until it is 3 deep.
+  `SPEC-GAP(RVW-6)` in `machine.rs`.
+- **Question.** Should the clause name the withhold?
+
+### W2. RVW-9: how many blocks a sweep must be absent before a rebuild
+
+- **Clause.** RVW-9 asks for "a stated number of blocks" and names none.
+- **Implemented.** 30 Monero blocks (`params::SWEEP_REBUILD_AFTER_BLOCKS`,
+  about an hour), with the key image reported unspent by every queried source.
+  A key image spent by another transaction is never a reason to rebuild: at
+  `C_S` depth it means redeemed (XMR-87), below it the taker notifies and waits
+  (`Notice::LockOutputSpentElsewhere`). The driver side of RVW-9 (gathering
+  `SweepEvidence`) is in the harness only as far as section 07's harness items
+  reach.
+- **Question.** Is 30 blocks the intended bound?
+
+### W3. RVW-8 against XMR-88: when the sweep is final
+
+- **Problem.** XMR-88 completes the swap at 1 confirmation of the sweep, and
+  `Redeemed` holds nothing. RVW-8 keeps the maker's key share "until the
+  sweep is final". On the cooperative redeem path the share exists nowhere
+  else, so a reorganization that drops a 1-confirmation sweep after the swap
+  closed would lose the Monero.
+- **Implemented.** `TakerPolicy::sweep_final_confirmations`, default 10
+  (`params::SWEEP_FINAL_CONFIRMATIONS`, the depth Monero treats as
+  spendable). Between 1 and 9 confirmations the state stays
+  `SweepPublished`: observed, not submitted again, the share kept. At 0 the
+  stored bytes are submitted again.
+- **Question.** Is 10 the intended meaning of "final", and should XMR-88 be
+  amended to match?
+
+### W4. RVW-6: a lock seen on chain without a broadcast record
+
+- **Implemented.** In `LockSigned { broadcast_started: false }` the chain is
+  asked before the publish deadline is applied: a lock that is public moves to
+  `BtcLocked` with `Notice::LockSeenWithoutBroadcastRecord`, never to
+  `Aborted`. The code cites RVW-6; the closer clauses are FSM-20 and SET-75.
+  This can happen after a restored backup or a crash between the broadcast and
+  the write of the flag.
+
+### W5. RVW-15, RVW-16, RVW-17: reviewed, one change
+
+- RVW-15: `SetupTerms` carries a `PriceLimit` (worst price or least Monero),
+  checked before the stream opens and again against the maker's offer, with
+  zero refused. `FinalTerms` is handed to the caller before `Commit` with
+  the cooperative redeem risk flag (section 07 item 15). The quote age is
+  checked before the stream opens and at `Commit` (item 14). Matches the
+  clause.
+- RVW-16: the record stores `MakerEndpoint` (peer identity, address dialed,
+  provider) and the machine checks the peer on every post-setup message
+  (`SwapRecord::accepts_message_from`). Matches the clause.
+- RVW-17: a `ReservedSwapId` can only come from a `SwapIdRegistry` that
+  recorded the identifier as new, and it fails closed. **Changed:**
+  `SetupTerms` was `Clone`, which let one reservation start two attempts; it
+  no longer is. **Open:** the harness registry is one file per data
+  directory. A wallet that derives `b` and `s_b` from a seed needs an answer
+  that holds across every device and restore of that seed (XMR-16), which no
+  local file gives. That belongs to the wallet integration.
+
+### W6. Section 07 items 4, 5 and 13
+
+- Item 4: `MoneroLockRefusal::UnsupportedHardFork` is a source fault: notify,
+  verify again, never a verdict.
+- Item 5: `monero::check_network_supported` refuses a network whose tip is
+  not at hard fork version 16, or whose answer is flagged untrusted. The
+  harness calls it before the maker is dialed.
+- Item 13: outputs whose one-time key is the identity are dropped after the
+  vendored scanner returns, as defense in depth.
+
+### W7. RVW-24
+
+- `EncryptedSignature` and the encoded signature request
+  (`machine::SignatureRequest`) print as redacted. Key types already did. The
+  harness logs key material only with `--debug-secrets`, which is
+  regtest-only and off by default.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

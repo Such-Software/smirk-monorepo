@@ -439,7 +439,10 @@ impl PriceLimit {
 }
 
 /// What the taker decided before opening the setup stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Not `Clone`: the terms hold the reservation of their swap identifier
+/// (RVW-17), and a copy would let one reservation start two attempts.
+#[derive(Debug, PartialEq, Eq)]
 pub struct SetupTerms {
     profile: NetworkProfile,
     swap_id: SwapId,
@@ -1555,7 +1558,7 @@ pub(crate) mod tests {
         let mut rng = ChaCha20Rng::from_seed([0xa2; 32]);
         let limits = LocalFeeLimits::from_estimate_per_kvb(2_000, BTC).expect("fits");
         let swap_id = SwapId::random(&mut ChaCha20Rng::from_seed([1; 32]));
-        let new = |_fresh: bool, btc, refund: &str| {
+        let new = |btc, refund: &str| {
             SetupTerms::new(
                 SwapNetwork::Mainnet.profile(),
                 reserved(swap_id),
@@ -1592,19 +1595,19 @@ pub(crate) mod tests {
         registry.broken = false;
         ReservedSwapId::reserve(&mut registry, other).expect("recorded only now");
         assert_eq!(
-            new(false, 5, &address(AddressKind::P2wpkh, 1)).unwrap_err(),
+            new(5, &address(AddressKind::P2wpkh, 1)).unwrap_err(),
             SetupRefusal::AmountOutsideQuote
         );
         // BTC-92: a testnet refund address on a mainnet swap.
         let testnet = oracle_addresses(SwapNetwork::Testnet, 1)[0].1.clone();
         assert_eq!(
-            new(false, BTC, &testnet).unwrap_err(),
+            new(BTC, &testnet).unwrap_err(),
             SetupRefusal::Address {
                 role: AddressRole::Refund,
                 source: ScriptError::WrongNetwork
             }
         );
-        let terms = new(false, BTC, &address(AddressKind::P2tr, 1)).expect("valid");
+        let terms = new(BTC, &address(AddressKind::P2tr, 1)).expect("valid");
         // SET-17: the request states the amount and the profile's network names.
         let request = terms.spot_price_request();
         assert_eq!(request.btc, BTC);
@@ -1803,8 +1806,7 @@ pub(crate) mod tests {
         // limit still refuses a zero offer and one below it.
         let loose = new(BTC, quote("0"), PriceLimit::MinXmrPiconero(1), 100).expect("valid");
         assert!(matches!(
-            check_spot_price_response(&loose, Envelope::Ok(SpotPriceResponse::Xmr(0)))
-                .unwrap_err(),
+            check_spot_price_response(&loose, Envelope::Ok(SpotPriceResponse::Xmr(0))).unwrap_err(),
             SetupRefusal::OfferBeyondLimit { .. }
         ));
 
@@ -1829,9 +1831,8 @@ pub(crate) mod tests {
                 &taker.spend_share.public_secp(),
                 verified.deposit(),
             );
-            let signatures =
-                check_message3(&plan, &taker.secrets(), verified.deposit(), &message3)
-                    .expect("honest maker");
+            let signatures = check_message3(&plan, &taker.secrets(), verified.deposit(), &message3)
+                .expect("honest maker");
             let shown = FinalTerms::new(&taker.terms, &plan, &verified, &signatures);
             let fees = verified.fees();
             assert_eq!(shown.btc, BTC);

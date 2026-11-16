@@ -52,7 +52,9 @@ pub enum RegistryError {
         line: usize,
     },
     /// An identifier was appended and is not there when the file is read again.
-    #[error("swap identifier registry {path}: the identifier did not read back after it was written")]
+    #[error(
+        "swap identifier registry {path}: the identifier did not read back after it was written"
+    )]
     NotReadBack {
         /// The registry file.
         path: PathBuf,
@@ -161,12 +163,24 @@ mod tests {
         let dir = data_dir("once");
         let (first, second) = (SwapId::from_bytes([1; 16]), SwapId::from_bytes([2; 16]));
         let mut registry = FileRegistry::in_data_dir(&dir);
-        assert_eq!(registry.record(&first).expect("stored"), RegistryAnswer::RecordedNew);
-        assert_eq!(registry.record(&first).expect("read"), RegistryAnswer::SeenBefore);
-        assert_eq!(registry.record(&second).expect("stored"), RegistryAnswer::RecordedNew);
+        assert_eq!(
+            registry.record(&first).expect("stored"),
+            RegistryAnswer::RecordedNew
+        );
+        assert_eq!(
+            registry.record(&first).expect("read"),
+            RegistryAnswer::SeenBefore
+        );
+        assert_eq!(
+            registry.record(&second).expect("stored"),
+            RegistryAnswer::RecordedNew
+        );
         // Another process, later: the answer comes from the file.
         let mut reopened = FileRegistry::in_data_dir(&dir);
-        assert_eq!(reopened.record(&first).expect("read"), RegistryAnswer::SeenBefore);
+        assert_eq!(
+            reopened.record(&first).expect("read"),
+            RegistryAnswer::SeenBefore
+        );
         assert_eq!(reopened.identifiers().expect("read"), vec![first, second]);
         // The core turns "seen before" into a refusal; a reservation whose
         // attempt never happened stays recorded all the same.
@@ -181,7 +195,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(registry.path()).expect("exists").permissions().mode();
+            let mode = fs::metadata(registry.path())
+                .expect("exists")
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o077, 0, "RVW-25: owner only, got {mode:o}");
         }
         let _ = fs::remove_dir_all(&dir);

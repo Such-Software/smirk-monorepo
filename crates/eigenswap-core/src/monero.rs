@@ -32,6 +32,55 @@ const MAX_TRANSACTION_BYTES: usize = 1_000_000;
 
 /// Latest hard fork version the flow understands (XMR-116).
 const MAX_HARDFORK_VERSION: u8 = 16;
+/// Earliest network hard fork version a swap may start on: the lock must be
+/// a CLSAG and Bulletproofs+ transaction with view tags (XMR-116).
+const MIN_NETWORK_HARDFORK_VERSION: u8 = 16;
+
+/// Why the Monero network is not one a swap may start on (section 07
+/// item 5, XMR-116).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MoneroNetworkRefusal {
+    /// The daemon flagged its answer as untrusted (XMR-114).
+    #[error("refused (XMR-114): the Monero daemon flagged its answer as untrusted; its hard fork version is no evidence")]
+    SourceUntrusted,
+    /// The network's current hard fork version is not one the taker
+    /// verifies and sweeps. The Bitcoin must not be locked.
+    #[error("refused (XMR-116, section 07 item 5): the Monero network is at hard fork version {found}; this taker supports {MIN_NETWORK_HARDFORK_VERSION} to {MAX_HARDFORK_VERSION}. Update before starting a swap")]
+    UnsupportedHardFork {
+        /// The version the daemon reported for its tip.
+        found: u8,
+    },
+}
+
+/// Checks, before `Commit`, that the Monero network's current hard fork
+/// version and with it the transaction format are ones this taker can
+/// verify and sweep (section 07 item 5). An unsupported network must be
+/// found before the Bitcoin is locked, not after.
+///
+/// `tip_hardfork_version` is the major version of the daemon's newest block.
+pub const fn check_network_supported(
+    tip_hardfork_version: u8,
+    source_flagged_untrusted: bool,
+) -> Result<(), MoneroNetworkRefusal> {
+    if source_flagged_untrusted {
+        return Err(MoneroNetworkRefusal::SourceUntrusted);
+    }
+    if tip_hardfork_version < MIN_NETWORK_HARDFORK_VERSION
+        || tip_hardfork_version > MAX_HARDFORK_VERSION
+    {
+        return Err(MoneroNetworkRefusal::UnsupportedHardFork {
+            found: tip_hardfork_version,
+        });
+    }
+    Ok(())
+}
+
+/// The compressed form of the Ed25519 identity point.
+const IDENTITY_POINT: [u8; 32] = {
+    let mut bytes = [0; 32];
+    bytes[0] = 1;
+    bytes
+};
 
 /// A refusal of a candidate lock transaction. Each variant names the clause
 /// it enforces. A refused candidate ends the happy path (XMR-69).
@@ -52,8 +101,13 @@ pub enum MoneroLockRefusal {
     /// XMR-116: the transaction is not CLSAG with Bulletproofs+.
     #[error("refused (XMR-116): the lock transaction is not a CLSAG and Bulletproofs+ RingCT transaction")]
     UnsupportedRingCtType,
-    /// XMR-116: the containing block is from a hard fork the flow does not know.
-    #[error("refused (XMR-116): block hard fork version {0} is not supported")]
+    /// XMR-116: the source reports the containing block at a hard fork the
+    /// flow does not know. The version is the daemon's claim and is not
+    /// covered by the transaction identifier, so this is a fault of the
+    /// source, never a verdict on the candidate (section 07 item 4).
+    #[error(
+        "refused (XMR-116): the source reports block hard fork version {0}, which is not supported"
+    )]
     UnsupportedHardFork(u8),
     /// XMR-67: the unlock time field is not zero.
     #[error("refused (XMR-67): the lock transaction has a non-zero unlock time")]
@@ -85,8 +139,9 @@ pub enum MoneroLockRefusal {
 
 impl MoneroLockRefusal {
     /// Whether the refusal is about the data a source served, not about the
-    /// candidate transaction itself: an untrusted flag, undecodable bytes or
-    /// bytes that hash to another identifier (XMR-63, XMR-114).
+    /// candidate transaction itself: an untrusted flag, undecodable bytes,
+    /// bytes that hash to another identifier (XMR-63, XMR-114), or a block
+    /// hard fork version the taker does not support (section 07 item 4).
     ///
     /// Such an answer is a faulty source. The check is repeated with another
     /// one; it does not end the happy path (XMR-69, XMR-78).
@@ -94,7 +149,10 @@ impl MoneroLockRefusal {
     pub const fn is_source_fault(&self) -> bool {
         matches!(
             self,
-            Self::SourceUntrusted | Self::Undecodable | Self::IdentifierMismatch
+            Self::SourceUntrusted
+                | Self::Undecodable
+                | Self::IdentifierMismatch
+                | Self::UnsupportedHardFork(_)
         )
     }
 }
@@ -260,7 +318,20 @@ fn scan(
             }
             ScanError::InvalidScannableBlock(reason) => MoneroLockRefusal::Malformed(reason),
         })?;
-    Ok(found.not_additionally_locked())
+    // XMR-64, section 07 item 13: an output whose one-time key is the
+    // identity is skipped. The vendored scanner has no such skip. Such an
+    // output cannot be aimed at the joint key without `s_b`, so this is
+    // defense in depth, not a reachable path.
+    Ok(found
+        .not_additionally_locked()
+        .into_iter()
+        .filter(|output| !is_identity(&output.key().compress().to_bytes()))
+        .collect())
+}
+
+/// Whether a compressed Ed25519 point is the identity (XMR-64).
+fn is_identity(compressed: &[u8; 32]) -> bool {
+    *compressed == IDENTITY_POINT
 }
 
 /// Why control of a lock output could not be shown.
@@ -873,6 +944,9 @@ pub(crate) mod tests {
             verify(&lock, &future).unwrap_err(),
             MoneroLockRefusal::UnsupportedHardFork(17)
         );
+        // Section 07 item 4: the version is the daemon's claim, so this
+        // sends the check to another source and is no verdict.
+        assert!(MoneroLockRefusal::UnsupportedHardFork(17).is_source_fault());
         // XMR-64: a version 1 transaction.
         let v1 = Transaction::<NotPruned>::V1 {
             prefix: TransactionPrefix {
@@ -958,5 +1032,34 @@ pub(crate) mod tests {
         assert_eq!(confirmations(109, Some(100)), 10);
         assert_eq!(confirmations(99, Some(100)), 1);
         assert_eq!(confirmations(u64::MAX, Some(0)), u64::MAX);
+    }
+
+    #[test]
+    fn a_swap_starts_only_on_a_supported_network() {
+        // Section 07 item 5, XMR-116: checked before `Commit`.
+        check_network_supported(16, false).expect("the current network");
+        for found in [0, 15, 17, u8::MAX] {
+            assert_eq!(
+                check_network_supported(found, false).unwrap_err(),
+                MoneroNetworkRefusal::UnsupportedHardFork { found }
+            );
+        }
+        // XMR-114: an untrusted answer is no evidence, whatever it says.
+        assert_eq!(
+            check_network_supported(16, true).unwrap_err(),
+            MoneroNetworkRefusal::SourceUntrusted
+        );
+    }
+
+    #[test]
+    fn the_identity_is_recognized_in_compressed_form() {
+        // XMR-64, section 07 item 13.
+        let identity = sigma_fun::ed25519::curve25519_dalek::edwards::EdwardsPoint::default()
+            .compress()
+            .to_bytes();
+        assert!(is_identity(&identity));
+        let base = ED25519_BASEPOINT_TABLE.basepoint().compress().to_bytes();
+        assert!(!is_identity(&base));
+        assert!(!is_identity(&[0; 32]));
     }
 }

@@ -8,6 +8,7 @@ use eigenswap_core::{
     bitcoin::{fees::LocalFeeLimits, lock::OwnershipProof, tx::Transaction},
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SwapId},
     machine::{self, SwapRecord, WriteAcknowledged},
+    monero::check_network_supported,
     setup::{
         FinalTerms, LockPlan, PriceLimit, ReservedSwapId, SetupTerms, TakerSecrets,
         VerifiedMessage1, VerifiedMessage3,
@@ -252,6 +253,16 @@ pub async fn start(
     // anything is asked of the maker.
     crate::sweep::parse_destination(&request.xmr_address)
         .map_err(|error| HarnessError::Refused(format!("--xmr-address: {error}")))?;
+    // Section 07 item 5, XMR-116: a Monero network this taker cannot verify
+    // or sweep on is found before the maker is dialed, and so long before
+    // anything is locked.
+    let info = env.monerod.info().await?;
+    let tip_version = env
+        .monerod
+        .hardfork_version(info.height.saturating_sub(1))
+        .await?;
+    check_network_supported(tip_version, info.untrusted)
+        .map_err(|refusal| HarnessError::Refused(refusal.to_string()))?;
     dir.create()?;
     // NET-21: one identity per swap, stored with it, never derived.
     let identity = NetworkIdentity::generate();

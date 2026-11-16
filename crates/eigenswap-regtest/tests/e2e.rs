@@ -663,7 +663,11 @@ async fn a_fee_disagreement_is_refused_and_the_window_is_not_widened() {
     // RVW-17: but its identifier is on record, although the attempt failed.
     let registry = eigenswap_regtest::registry::FileRegistry::in_data_dir(&rig.data_dir);
     let failed = registry.identifiers().expect("a readable registry");
-    assert_eq!(failed.len(), 1, "the refused attempt recorded its identifier");
+    assert_eq!(
+        failed.len(),
+        1,
+        "the refused attempt recorded its identifier"
+    );
 
     // With the taker's own estimate from another source, the same maker is accepted.
     let mut with_estimate = swap.to_vec();
@@ -1450,6 +1454,37 @@ async fn a_destination_the_sweep_could_not_pay_is_refused_before_the_maker_is_as
     );
 }
 
+#[tokio::test]
+async fn an_unsupported_monero_network_is_refused_before_the_maker_is_asked() {
+    // Section 07 item 5, XMR-116: found before anything is locked.
+    let rig = Rig::new("hardfork", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    for (version, untrusted) in [(17, false), (15, false), (16, true)] {
+        {
+            let mut monero = rig.monero.lock().expect("not poisoned");
+            monero.hardfork_version = version;
+            monero.untrusted = untrusted;
+        }
+        let (code, out) = rig
+            .cli(
+                "swap",
+                &["--amount-sat", "1000000", "--xmr-address", XMR_ADDRESS],
+            )
+            .await;
+        assert_eq!(code, 1, "version {version}: {out}");
+        let error = out["error"].as_str().expect("text");
+        assert!(error.contains("XMR-11"), "version {version}: {out}");
+    }
+    assert!(
+        rig.stub.log().taker_peers.is_empty(),
+        "the maker was never dialed"
+    );
+    assert!(
+        !rig.data_dir.join("swap-ids.log").exists(),
+        "no identifier was reserved"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // The happy path and the punish path with the keys of the captured swap
 // ---------------------------------------------------------------------------
@@ -2069,8 +2104,33 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
     }
     assert_eq!(state_name(&position.state), "SweepPublished");
 
-    // One Monero block: the sweep confirms and the swap is complete.
+    // One Monero block: the sweep is in a block but not final (RVW-8). It
+    // is observed, not submitted again, and the maker's share stays stored.
     captured.rig.monero.lock().expect("not poisoned").height += 1;
+    for _ in 0..3 {
+        assert_eq!(
+            run_for(&mut live, &mut position, 100).await,
+            Outcome::Waiting
+        );
+    }
+    assert_eq!(state_name(&position.state), "SweepPublished");
+    assert_eq!(
+        captured
+            .rig
+            .monero
+            .lock()
+            .expect("not poisoned")
+            .submissions
+            .len(),
+        3
+    );
+    assert!(matches!(
+        dir.last_state(&record).expect("decodes"),
+        Some((State::SweepPublished { .. }, _))
+    ));
+
+    // Ten confirmations: the sweep is final and the swap is complete.
+    captured.rig.monero.lock().expect("not poisoned").height += 9;
     let mut outcome = Outcome::Waiting;
     for _ in 0..20 {
         outcome = run_for(&mut live, &mut position, 100).await;
@@ -2199,7 +2259,7 @@ async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
         out["waiting_for"]
             .as_str()
             .expect("text")
-            .contains("mine-xmr 1"),
+            .contains("mine-xmr 10"),
         "{out}"
     );
     assert_eq!(out["control_proof"]["controls_lock_output"], true, "{out}");
@@ -2214,7 +2274,26 @@ async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
     assert_eq!(submissions.len(), 1);
     check_sweep(&submissions[0], &captured.destination, &out["sweep"]);
 
+    // RVW-8: one block is not final; the share stays with the swap.
     captured.rig.monero.lock().expect("not poisoned").height += 1;
+    let (code, out) = captured.rig.cli("resume", &resume).await;
+    assert_eq!(
+        (
+            code,
+            out["state"].as_str(),
+            out["sweep"]["confirmations"].as_u64()
+        ),
+        (2, Some("SweepPublished"), Some(1)),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("mine-xmr 9"),
+        "{out}"
+    );
+    captured.rig.monero.lock().expect("not poisoned").height += 9;
     let (code, out) = captured.rig.cli("resume", &resume).await;
     assert_eq!(
         (code, out["state"].as_str(), out["outcome"].as_str()),

@@ -225,6 +225,13 @@ pub const OUTCOME_CONFIRMATIONS: u32 = 3;
 /// queried pool, with the lock output's key image unspent, before it may be
 /// rebuilt (RVW-9). The clause asks for a stated number and names none.
 pub const SWEEP_REBUILD_AFTER_BLOCKS: u64 = 30;
+/// Confirmations after which the sweep is final and the maker's key share
+/// may leave the swap state (RVW-8). XMR-88 completes the swap at one
+/// confirmation; RVW-8 governs, because on the cooperative redeem path the
+/// share exists nowhere else and a reorganization that drops the sweep
+/// would need it for a rebuild (RVW-9). Ten is the depth at which Monero
+/// itself treats an output as spendable (XMR-81).
+pub const SWEEP_FINAL_CONFIRMATIONS: u64 = 10;
 /// A refund held back for an unevaluated redeem sighting (RVW-7) goes out
 /// once this many or fewer blocks remain before the punish timelock expires
 /// (QUESTIONS.md, answers to round six, V1).

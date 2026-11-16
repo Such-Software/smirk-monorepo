@@ -326,6 +326,10 @@ pub struct Monero {
     pub requested_outs: Vec<Vec<u64>>,
     /// What `is_key_image_spent` answers.
     pub key_image_status: u64,
+    /// The major version of every block header.
+    pub hardfork_version: u8,
+    /// Whether `get_info` flags its answer as untrusted.
+    pub untrusted: bool,
 }
 
 impl Monero {
@@ -362,6 +366,8 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
         submissions: Vec::new(),
         requested_outs: Vec::new(),
         key_image_status: 0,
+        hardfork_version: 16,
+        untrusted: false,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -406,12 +412,12 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                         ("/json_rpc", Some("get_info")) => {
                             json!({"jsonrpc": "2.0", "id": "0", "result": {
                                 "height": state.height, "nettype": state.nettype, "mainnet": state.mainnet,
-                                "testnet": false, "stagenet": false, "status": "OK", "untrusted": false,
+                                "testnet": false, "stagenet": false, "status": "OK", "untrusted": state.untrusted,
                             }})
                         }
                         ("/json_rpc", Some("get_block_header_by_height")) => {
                             json!({"jsonrpc": "2.0", "id": "0", "result": {
-                                "block_header": {"major_version": 16, "height": body["params"]["height"]}, "status": "OK",
+                                "block_header": {"major_version": state.hardfork_version, "height": body["params"]["height"]}, "status": "OK",
                             }})
                         }
                         ("/json_rpc", Some("get_output_distribution")) => {

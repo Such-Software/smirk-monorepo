@@ -16,9 +16,7 @@ use std::{
     time::Duration,
 };
 
-use common::{
-    quote_body, Behavior, Deciding, MakerStub, TestTaker, TestWallet, TokioClock, BTC,
-};
+use common::{quote_body, Behavior, Deciding, MakerStub, TestTaker, TestWallet, TokioClock, BTC};
 use eigenswap_core::{
     params::{QUOTE_LIFETIME_SECS, SETUP_PROTOCOL_ID},
     setup::{RefundVariant, SetupRefusal},
@@ -66,7 +64,10 @@ async fn a_stale_quote_opens_no_setup_stream() {
     // NET-60 item 6: the check runs before the stream is opened.
     let (stub, mut client, _) = connected(Behavior::default()).await;
     let mut wallet = TestWallet::new(Deciding::Commit);
-    for (age, fresh) in [(QUOTE_LIFETIME_SECS, false), (QUOTE_LIFETIME_SECS - 1, true)] {
+    for (age, fresh) in [
+        (QUOTE_LIFETIME_SECS, false),
+        (QUOTE_LIFETIME_SECS - 1, true),
+    ] {
         let taker = TestTaker::new(0x41, &quote_body("0.0"), NOW - age);
         let outcome = client
             .setup(&taker.terms, &taker.secrets(), &mut wallet, &mut rng())
@@ -76,10 +77,7 @@ async fn a_stale_quote_opens_no_setup_stream() {
         } else {
             let failure = outcome.unwrap_err();
             assert!(
-                matches!(
-                    failure,
-                    SetupFailure::Refused(SetupRefusal::QuoteExpired)
-                ),
+                matches!(failure, SetupFailure::Refused(SetupRefusal::QuoteExpired)),
                 "{failure}"
             );
             assert!(!failure.commit_was_sent());
@@ -147,7 +145,10 @@ async fn the_decision_hook_is_shown_the_final_terms() {
         assert_eq!(shown.btc, BTC);
         assert_eq!(shown.deposit, deposit);
         assert_eq!(shown.refund_variant, variant);
-        assert_eq!(shown.xmr_piconero, setup.message1().offered_xmr().piconero());
+        assert_eq!(
+            shown.xmr_piconero,
+            setup.message1().offered_xmr().piconero()
+        );
         assert_eq!(shown.least_xmr_piconero, taker.terms.least_xmr());
         assert!(shown.xmr_piconero >= shown.least_xmr_piconero);
         assert_eq!(shown.lock_fee, setup.plan().lock().fee());

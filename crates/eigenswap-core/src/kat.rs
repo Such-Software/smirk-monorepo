@@ -34,11 +34,11 @@ use crate::{
     machine::{step, tests::endpoint, Event, Progress, State, SwapRecord, TakerPolicy},
     monero::{LockEvidence, LockTransactionBytes},
     params::{MoneroNetwork, NetworkProfile, SwapNetwork},
-    setup::{tests::reserved, PriceLimit},
     setup::{
         build_message4, check_message1, check_message3, check_spot_price_response, AcceptedQuote,
         CommittedSetup, LockPlan, RefundSignatures, SetupTerms, TakerSecrets,
     },
+    setup::{tests::reserved, PriceLimit},
     wire::{
         cbor::WireNumber,
         frame::{encode_frame, FrameReader},

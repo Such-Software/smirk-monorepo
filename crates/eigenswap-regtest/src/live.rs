@@ -29,6 +29,7 @@ use eigenswap_core::{
     monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
     params::{
         MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS, OUTCOME_CONFIRMATIONS,
+        SWEEP_FINAL_CONFIRMATIONS,
     },
     persist::encode_state,
     wire::post_setup::encode_encrypted_signature_request,
@@ -1021,7 +1022,9 @@ impl Actions for Live {
             // Verification, delivery and the sweep run in `tick`, once per
             // round, so a repeated request cannot spin.
             Effect::VerifyMoneroLock { tx_hash } => self.pending_verify = Some(tx_hash),
-            Effect::SendEncryptedSignature(request) => self.pending_encsig = Some(request),
+            Effect::SendEncryptedSignature(request) => {
+                self.pending_encsig = Some(request.into_bytes());
+            }
             Effect::RequestCooperativeRedeem(request) => {
                 if self.pending_redeem.is_none() {
                     self.pending_redeem = Some((request, Instant::now()));
@@ -1171,7 +1174,15 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
             None => format!("the sweep to be built and signed: {again}"),
         },
         State::SweepBuilt { .. } => format!("the Monero daemon to take the sweep: {again}"),
-        State::SweepPublished { .. } => "the sweep to confirm: mine-xmr 1".into(),
+        // RVW-8: the swap closes when the sweep is final, not at its first block.
+        State::SweepPublished { .. } => {
+            let have = chain.sweep_confirmations;
+            let need = SWEEP_FINAL_CONFIRMATIONS;
+            format!(
+                "the sweep to reach {need} confirmations (it has {have}): mine-xmr {}",
+                need.saturating_sub(have).max(1)
+            )
+        }
         State::WaitCancel | State::CancelDue | State::CancelPublished | State::Canceled | State::FullRefundPublished | State::PartialRefundPublished => {
             cancel_path()
         }

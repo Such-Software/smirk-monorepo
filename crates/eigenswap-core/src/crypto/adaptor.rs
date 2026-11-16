@@ -122,13 +122,13 @@ impl EncryptedSignature {
     }
 }
 
+/// RVW-24: an adaptor signature acts as a secret. The taker's redeem
+/// signature lets whoever also holds the maker's key take the Bitcoin, and
+/// the maker's refund signatures complete with the taker's share. Debug
+/// output never shows the bytes.
 impl fmt::Debug for EncryptedSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("EncryptedSignature(")?;
-        for byte in self.bytes {
-            write!(f, "{byte:02x}")?;
-        }
-        f.write_str(")")
+        f.write_str("EncryptedSignature(<redacted>)")
     }
 }
 

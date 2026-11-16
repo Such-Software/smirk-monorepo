@@ -49,7 +49,7 @@ use crate::{
         MAKER_REDEEM_MARGIN_BLOCKS, MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS,
         OUTCOME_CONFIRMATIONS, REDEEM_HOLD_END_BLOCKS, REFUND_CANCEL_DEPTH_AFTER_RELEASE,
         REFUND_CANCEL_DEPTH_DEFAULT, REFUND_EMERGENCY_BLOCKS, REFUND_SEQUENCE,
-        SWEEP_REBUILD_AFTER_BLOCKS, WAKE_MARGIN_BLOCKS,
+        SWEEP_FINAL_CONFIRMATIONS, SWEEP_REBUILD_AFTER_BLOCKS, WAKE_MARGIN_BLOCKS,
     },
     setup::{CommittedSetup, RefundSignatures, SetupTerms, TakerSecrets},
     wire::post_setup::{
@@ -585,6 +585,10 @@ pub struct TakerPolicy {
     /// Monero blocks a signed sweep must be absent from the chain and from
     /// every queried pool before it may be rebuilt (RVW-9).
     pub sweep_rebuild_after_blocks: u64,
+    /// Monero confirmations after which the sweep is final and the swap is
+    /// `Redeemed` (RVW-8). Until then the maker's key share stays in the
+    /// state. Values below one are raised to one.
+    pub sweep_final_confirmations: u64,
 }
 
 impl Default for TakerPolicy {
@@ -594,6 +598,7 @@ impl Default for TakerPolicy {
             soft_delivery_cutoff: true,
             outcome_confirmations: OUTCOME_CONFIRMATIONS,
             sweep_rebuild_after_blocks: SWEEP_REBUILD_AFTER_BLOCKS,
+            sweep_final_confirmations: SWEEP_FINAL_CONFIRMATIONS,
         }
     }
 }
@@ -881,6 +886,33 @@ pub fn view_fault(profile: &NetworkProfile, chain: &BitcoinView) -> Option<ViewF
     None
 }
 
+/// The encoded encrypted signature request (FSM-68). It carries the redeem
+/// adaptor signature, which acts as a secret: whoever holds it and the
+/// maker's key can take the Bitcoin (RVW-24). Debug output shows its length
+/// only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignatureRequest(Vec<u8>);
+
+impl SignatureRequest {
+    /// The bytes to write to the stream.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The bytes, by value.
+    #[must_use]
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl core::fmt::Debug for SignatureRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "SignatureRequest(<redacted, {} bytes>)", self.0.len())
+    }
+}
+
 /// Something to do. Every effect is safe to repeat (FSM-54).
 #[derive(Clone, Debug)]
 pub enum Effect {
@@ -897,7 +929,7 @@ pub enum Effect {
     },
     /// Send the encrypted signature request (FSM-68). The same bytes on
     /// every retry (FSM-72).
-    SendEncryptedSignature(Vec<u8>),
+    SendEncryptedSignature(SignatureRequest),
     /// Fetch the redeem transaction with its witness, from more than one
     /// source if the first yields nothing (BTC-76, BTC-79).
     FetchRedeem(Txid),
@@ -1420,8 +1452,7 @@ fn dispatch(
             _ => Transition::stay(state, Vec::new()),
         },
         // RVW-16: only the maker of this swap can acknowledge or answer.
-        Event::EncryptedSignatureAcknowledged { peer }
-        | Event::CooperativeRedeem { peer, .. }
+        Event::EncryptedSignatureAcknowledged { peer } | Event::CooperativeRedeem { peer, .. }
             if peer != record.maker().peer() =>
         {
             Transition::stay(
@@ -1813,9 +1844,13 @@ fn on_observed(
             return stay(vec![Effect::PublishSweep(sweep.clone())]);
         }
         State::SweepPublished { sweep, .. } => {
-            // FSM-41, XMR-88.
-            return if observation.sweep_confirmations >= 1 {
+            // FSM-41, XMR-88, RVW-8: the swap is redeemed when the sweep is
+            // final. In a block but not yet final, it is observed and not
+            // sent again; if it drops out, it is published again.
+            return if observation.sweep_confirmations >= policy.sweep_final_confirmations.max(1) {
                 Transition::to(State::Redeemed, Vec::new())
+            } else if observation.sweep_confirmations >= 1 {
+                stay(Vec::new())
             } else {
                 stay(vec![Effect::PublishSweep(sweep.clone())])
             };
@@ -1968,7 +2003,10 @@ fn on_observed(
                                     tx_hash: *tx_hash,
                                     released,
                                 },
-                                with(effects, Effect::SendEncryptedSignature(request)),
+                                with(
+                                    effects,
+                                    Effect::SendEncryptedSignature(SignatureRequest(request)),
+                                ),
                             )
                             .with_progress(Progress {
                                 signature_released: true,
@@ -1993,7 +2031,10 @@ fn on_observed(
                             >= MONERO_RELEASE_CONFIRMATIONS =>
                 {
                     let request = encode_encrypted_signature_request(record.swap_id(), released);
-                    stay(with(effects, Effect::SendEncryptedSignature(request)))
+                    stay(with(
+                        effects,
+                        Effect::SendEncryptedSignature(SignatureRequest(request)),
+                    ))
                 }
                 // FSM-73, FSM-80: after the acknowledgment, at a low rate,
                 // until the maker's cutoff has passed.
@@ -2003,7 +2044,10 @@ fn on_observed(
                         && lock_confirmations <= delivery_cutoff(profile, false) =>
                 {
                     let request = encode_encrypted_signature_request(record.swap_id(), released);
-                    stay(with(effects, Effect::SendEncryptedSignature(request)))
+                    stay(with(
+                        effects,
+                        Effect::SendEncryptedSignature(SignatureRequest(request)),
+                    ))
                 }
                 _ => stay(effects),
             }
@@ -2420,6 +2464,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn debug_output_never_shows_signatures_or_key_shares() {
+        // RVW-24: secrets, and values that act as secrets, stay out of
+        // debug output, in every form a byte string can take there.
+        let (taker, record) = record("0.02");
+        let released = record.redeem_encsig().expect("signs");
+        let request = encode_encrypted_signature_request(record.swap_id(), &released);
+        let share = revealed_share(&record);
+        let printed = [
+            format!("{record:?}"),
+            format!("{:?}", taker.secrets()),
+            format!(
+                "{:?}",
+                Effect::SendEncryptedSignature(SignatureRequest(request.clone()))
+            ),
+            format!(
+                "{:?}",
+                State::SigReady {
+                    tx_hash: TX_HASH,
+                    released: released.clone(),
+                }
+            ),
+            format!(
+                "{:?}",
+                State::SweepPublished {
+                    sweep: vec![1, 2, 3],
+                    maker_share: share.clone(),
+                    lock_tx: None,
+                }
+            ),
+        ]
+        .join("\n");
+        let encodings = |bytes: &[u8]| {
+            let window = &bytes[..12];
+            [
+                window
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>(),
+                window
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<String>(),
+                format!("{window:?}").trim_matches(['[', ']']).to_owned(),
+            ]
+        };
+        let secrets: [(&str, Vec<u8>); 5] = [
+            (
+                "redeem adaptor signature",
+                released.to_bytes()[1..].to_vec(),
+            ),
+            ("signature request", request[4..].to_vec()),
+            ("maker share", share.to_le_bytes().to_vec()),
+            ("s_b", taker.spend_share.to_le_bytes().to_vec()),
+            ("b", taker.bitcoin.to_be_bytes().to_vec()),
+        ];
+        for (name, bytes) in secrets {
+            for encoded in encodings(&bytes) {
+                assert!(
+                    !printed.contains(&encoded),
+                    "{name} appears in debug output as {encoded}"
+                );
+            }
+        }
+        assert!(printed.contains("redacted"));
+    }
+
+    #[test]
     fn record_requires_the_lock_sent_in_setup() {
         // BTC-17, BTC-97: a rebuilt or re-funded lock transaction is refused.
         let (taker, setup, wallet_keys) = committed("0");
@@ -2428,8 +2539,16 @@ pub(crate) mod tests {
         let mut rebuilt = signed.clone();
         rebuilt.outputs[1].value -= 1;
         assert_eq!(
-            SwapRecord::new(&setup, &taker.terms, &taker.secrets(), endpoint(), rebuilt, LOCK_FEE, 1)
-                .unwrap_err(),
+            SwapRecord::new(
+                &setup,
+                &taker.terms,
+                &taker.secrets(),
+                endpoint(),
+                rebuilt,
+                LOCK_FEE,
+                1
+            )
+            .unwrap_err(),
             RecordRefusal::Lock(LockRefusal::SignedTxidMismatch)
         );
         assert_eq!(
@@ -2484,8 +2603,16 @@ pub(crate) mod tests {
             .unwrap_err(),
             RecordRefusal::Unusable(GraphError::Adaptor(_))
         ));
-        let record = SwapRecord::new(&setup, &taker.terms, &taker.secrets(), endpoint(), signed, LOCK_FEE, 42)
-            .expect("valid");
+        let record = SwapRecord::new(
+            &setup,
+            &taker.terms,
+            &taker.secrets(),
+            endpoint(),
+            signed,
+            LOCK_FEE,
+            42,
+        )
+        .expect("valid");
         // SET-74: half of the maker's ten minutes after the confirmation at t = 2010.
         assert_eq!(record.publish_deadline_secs(), 2_310);
         assert_eq!(record.monero_scan_start_height(), 42);
@@ -2576,7 +2703,8 @@ pub(crate) mod tests {
         let [Effect::SendEncryptedSignature(request)] = effects.as_slice() else {
             panic!("expected exactly the send effect");
         };
-        let (swap_id, sent) = decode_encrypted_signature_request(request).expect("decodes");
+        let (swap_id, sent) =
+            decode_encrypted_signature_request(request.as_bytes()).expect("decodes");
         assert_eq!(&swap_id, record.swap_id());
         assert_eq!(sent, released);
         // The maker's own verification of what was sent passes (BTC-39).
@@ -2649,7 +2777,15 @@ pub(crate) mod tests {
             matches!(effects.as_slice(), [Effect::PublishSweep(_)])
                 && matches!(state, State::SweepPublished { .. })
         );
-        let (state, _) = observe(&record, &state, |o| o.sweep_confirmations = 1);
+        // RVW-8: one confirmation is not final; the share stays in the state.
+        let (state, effects) = observe(&record, &state, |o| o.sweep_confirmations = 1);
+        assert!(effects.is_empty() && matches!(state, State::SweepPublished { .. }));
+        let (state, effects) = observe(&record, &state, |o| o.sweep_confirmations = 9);
+        assert!(effects.is_empty() && matches!(state, State::SweepPublished { .. }));
+        // A reorganization drops it: published again.
+        let (state, effects) = observe(&record, &state, |o| o.sweep_confirmations = 0);
+        assert!(matches!(effects.as_slice(), [Effect::PublishSweep(_)]));
+        let (state, _) = observe(&record, &state, |o| o.sweep_confirmations = 10);
         assert!(matches!(state, State::Redeemed) && state.is_terminal());
     }
 
@@ -3746,10 +3882,9 @@ pub(crate) mod tests {
         });
         assert!(matches!(state, State::Punished) && effects.is_empty());
 
-        let answer = |swap_id: SwapId, s_a: [u8; 32]| {
-            Event::CooperativeRedeem {
-                peer: maker_peer(),
-                response: CooperativeRedeemResponse::Fullfilled {
+        let answer = |swap_id: SwapId, s_a: [u8; 32]| Event::CooperativeRedeem {
+            peer: maker_peer(),
+            response: CooperativeRedeemResponse::Fullfilled {
                 swap_id,
                 s_a,
                 lock_transfer_proof: TransferProof {
@@ -3757,7 +3892,6 @@ pub(crate) mod tests {
                     tx_key: [0; 32],
                 },
             },
-            }
         };
         let good = *maker().spend_share.to_le_bytes();
         // Valid: persisted at once, and the hash the taker verified itself is kept.
@@ -3796,12 +3930,12 @@ pub(crate) mod tests {
         }
         // A rejection leaves the swap resumable (XMR-112).
         let rejected = Event::CooperativeRedeem {
-                peer: maker_peer(),
-                response: CooperativeRedeemResponse::Rejected {
-            swap_id: *record.swap_id(),
-            reason: RejectReason::SwapInvalidState,
-        },
-            };
+            peer: maker_peer(),
+            response: CooperativeRedeemResponse::Rejected {
+                swap_id: *record.swap_id(),
+                reason: RejectReason::SwapInvalidState,
+            },
+        };
         let (state, effects) = apply(&record, &punished, rejected.clone());
         assert!(matches!(state, State::Punished));
         assert!(has(&effects, |e| matches!(
@@ -3830,11 +3964,7 @@ pub(crate) mod tests {
             sweep_built(&record, vec![1]),
             sweep_published(&record, vec![1]),
         ] {
-            let (next, _) = apply(
-                &record,
-                &state,
-                spent(Some(MONERO_SPENDABLE_CONFIRMATIONS)),
-            );
+            let (next, _) = apply(&record, &state, spent(Some(MONERO_SPENDABLE_CONFIRMATIONS)));
             assert!(matches!(next, State::Redeemed));
             // RVW-9, XMR-87: a spend that is not ten deep, or whose
             // transaction was not found, closes nothing, is reported, and
@@ -4043,9 +4173,9 @@ pub(crate) mod tests {
             Event::CooperativeRedeem {
                 peer: maker_peer(),
                 response: CooperativeRedeemResponse::Rejected {
-                swap_id: *record.swap_id(),
-                reason: RejectReason::UnknownSwap,
-            },
+                    swap_id: *record.swap_id(),
+                    reason: RejectReason::UnknownSwap,
+                },
             },
         ];
         for index in 0..200u64 {
@@ -4161,10 +4291,12 @@ pub(crate) mod tests {
         assert_eq!(progress, fresh);
 
         // XMR-63, XMR-114: a faulty source does not end the happy path; verify again.
+        // Section 07 item 4: neither does a block version the taker does not know.
         for refusal in [
             MoneroLockRefusal::SourceUntrusted,
             MoneroLockRefusal::Undecodable,
             MoneroLockRefusal::IdentifierMismatch,
+            MoneroLockRefusal::UnsupportedHardFork(17),
         ] {
             assert!(refusal.is_source_fault());
             let (state, progress, effects) = run(
@@ -4328,17 +4460,17 @@ pub(crate) mod tests {
         assert!(!progress.signature_released);
 
         let answer = Event::CooperativeRedeem {
-                peer: maker_peer(),
-                response: CooperativeRedeemResponse::Fullfilled {
-            swap_id: *record.swap_id(),
-            s_a: *maker().spend_share.to_le_bytes(),
-            // The maker names another transaction; the taker's own verified lock wins.
-            lock_transfer_proof: TransferProof {
-                tx_hash: [0x99; 32],
-                tx_key: [0; 32],
+            peer: maker_peer(),
+            response: CooperativeRedeemResponse::Fullfilled {
+                swap_id: *record.swap_id(),
+                s_a: *maker().spend_share.to_le_bytes(),
+                // The maker names another transaction; the taker's own verified lock wins.
+                lock_transfer_proof: TransferProof {
+                    tx_hash: [0x99; 32],
+                    tx_key: [0; 32],
+                },
             },
-        },
-            };
+        };
         let (state, progress, _) = run(&record, &policy, &progress, &state, &answer);
         assert!(matches!(
             &state,
@@ -4374,7 +4506,11 @@ pub(crate) mod tests {
             ..BitcoinView::default()
         };
         let policy = TakerPolicy::default();
-        assert!(outcome_is_provisional(&policy, &punished, &view(confirmed(1))));
+        assert!(outcome_is_provisional(
+            &policy,
+            &punished,
+            &view(confirmed(1))
+        ));
         assert!(outcome_is_provisional(
             &policy,
             &punished,
@@ -4606,11 +4742,8 @@ pub(crate) mod tests {
         for state in [&built, &published] {
             // Absent long enough and the key image unspent: back to the
             // state that builds, with the same share and lock reference.
-            let (next, effects) = apply(
-                &record,
-                state,
-                evidence(needed, KeyImageEvidence::Unspent),
-            );
+            let (next, effects) =
+                apply(&record, state, evidence(needed, KeyImageEvidence::Unspent));
             let State::BtcRedeemed {
                 maker_share,
                 lock_tx: kept,
