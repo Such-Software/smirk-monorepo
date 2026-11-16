@@ -170,11 +170,13 @@ export function fixedRemoteDispatcher(outbox, policyHash, operationIds, assertCu
   async dispatch(raw){
    try{
     fundingNeed(!retired&&!pending,'funding_remote_bridge_state');const request=decodeRequest(raw);
+    fundingNeed(['admit','fee-plan','prepare','outcome'].includes(request?.operation),'funding_remote_operation_unknown');
     fundingNeed(operationIds.includes(request.payload?.review?.operationId)&&outbox.inspect().policySha256===policyHash,'funding_remote_operation_scope');
     if(request.operation!=='outcome'){fundingNeed(!revoked,'funding_remote_bridge_revoked');assertCurrent();}
     pending=true;
     try{
      const value=request.operation==='admit'?await outbox.admit(request.payload)
+      :request.operation==='fee-plan'?await outbox.authorizeFeePlan(request.payload,request.plan)
       :request.operation==='prepare'?await outbox.prepare(request.payload):await outbox.recordOutcome(request.payload,request.outcome);
      fundingNeed(!retired&&outbox.inspect().policySha256===policyHash,'funding_remote_bridge_state');
      if(request.operation!=='outcome'){fundingNeed(!revoked,'funding_remote_bridge_revoked');assertCurrent();}
