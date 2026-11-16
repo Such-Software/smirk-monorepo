@@ -6,7 +6,10 @@ Owner: desktop native storage
 
 The compiled application's AppData directory and `smirk-storage.json` remain the storage identity. The JSON map and encrypted wallet/ledger formats are unchanged. The renderer can request a batch read, set, or removal; it cannot select a filename, owner generation, or alternate store. Only the bundled main webview has the two fixed commands. The generic store plugin and its command capability are absent.
 
-The native plugin opens the store before window creation. A missing file is fresh; an existing unreadable, malformed, duplicate-key, non-map, oversized, linked, or untrusted file refuses startup. Failed reads never become an empty map. The current bound is 256 MiB; refusal preserves the original file. An OS-held, private `.smirk-storage.lock` has one stable name and is never unlinked. A second cooperating process cannot open the snapshot until the owner exits.
+The native plugin opens the store before window creation. A missing file is fresh; an existing unreadable, malformed, duplicate-key, non-map, oversized, linked, or untrusted file refuses startup. Failed reads never become an empty map. The current bound is 256 MiB; refusal preserves the original file. An OS-held, private `.smirk-storage.lock` has one stable name and is never unlinked. A second cooperating process cannot open the snapshot until the owner retires.
+On Unix the owner explicitly unlocks before closing its descriptor: a concurrent
+fork must not keep a retired owner locked until exec. An inherited child cannot
+use the parent's storage owner or unlock its live parent.
 
 Each batch starts from the current owner snapshot. A private exclusive temporary file receives the complete next map, followed by a file flush, atomic same-directory replacement, directory durability barrier on Unix, and exact readback. macOS additionally uses `F_FULLFSYNC`. Windows uses same-volume `MoveFileExW` with replacement and write-through, without copy fallback. Events and the successful promise follow readback. A failure after replacement is reported as an unknown outcome and poisons the in-process owner. It does not rewrite the old map or retry a possibly completed commit. Interrupted temporary files are preserved; startup never promotes one over the fixed snapshot.
 

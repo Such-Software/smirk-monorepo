@@ -218,7 +218,13 @@ fn lock_child() {
         return;
     };
     let expected = std::env::var_os("SMIRK_SYNTHETIC_LOCK_EXPECT_OPEN").is_some();
-    assert_eq!(WalletStore::open(Path::new(&path), false).is_ok(), expected);
+    let result = WalletStore::open(Path::new(&path), false);
+    assert_eq!(
+        result.is_ok(),
+        expected,
+        "finite lock refusal: {:?}",
+        result.err()
+    );
 }
 #[test]
 fn a_second_process_cannot_load_until_first_retires_and_lock_is_not_unlinked() {
@@ -235,7 +241,11 @@ fn a_second_process_cannot_load_until_first_retires_and_lock_is_not_unlinked() {
             c.env_remove("SMIRK_SYNTHETIC_LOCK_EXPECT_OPEN");
         }
         let out = c.output().unwrap();
-        assert!(out.status.success(), "synthetic lock child failed");
+        assert!(
+            out.status.success(),
+            "synthetic lock child failed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     };
     child(false);
     assert!(p.join(".smirk-storage.lock").exists());
@@ -405,4 +415,69 @@ fn fresh_owned_ancestors_are_private_and_caller_origins_stay_fixed() {
         &url::Url::parse("tauri://localhost/").unwrap()
     )
     .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn retired_owner_releases_lock_while_a_fork_child_still_holds_its_descriptor() {
+    use std::os::fd::FromRawFd;
+    let (_t, p) = fixture();
+    let owner = WalletStore::open(&p, false).unwrap();
+    let mut pipe = [-1; 2];
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    let reader = unsafe { fs::File::from_raw_fd(pipe[0]) };
+    let writer = unsafe { fs::File::from_raw_fd(pipe[1]) };
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        // No allocator, Rust destructor, store access, or other non-async-safe
+        // operation after fork in this multithreaded synthetic test process.
+        unsafe {
+            libc::close(pipe[1]);
+            let mut item = libc::pollfd {
+                fd: pipe[0],
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            libc::poll(&mut item, 1, 5000);
+            libc::close(pipe[0]);
+            libc::_exit(0);
+        }
+    }
+    drop(reader);
+    // The child's inherited descriptor remains open until the pipe is closed.
+    drop(owner);
+    let successor = WalletStore::open(&p, false);
+    let cause = successor.as_ref().err().cloned();
+    let mut status = 0;
+    // Closing the writer also releases the child on parent-side test panic.
+    drop(writer);
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    assert!(successor.is_ok(), "retired owner lock retained: {cause:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_child_cannot_use_or_unlock_its_live_parent_owner() {
+    let (_t, p) = fixture();
+    let owner = WalletStore::open(&p, false).unwrap();
+    let state = owner.locked().unwrap();
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        // Both paths return on the process-ID guard before allocation or I/O.
+        // This is the same release function invoked by Disk's destructor.
+        let refused = state.disk.read().is_err();
+        state.disk.release_owner_lock();
+        unsafe { libc::_exit(if refused { 0 } else { 1 }) }
+    }
+    drop(state);
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+    assert!(WalletStore::open(&p, false).is_err());
+    owner.mutate(set("parent-still-owns", true.into())).unwrap();
+    drop(owner);
+    assert!(WalletStore::open(&p, false).is_ok());
 }

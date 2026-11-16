@@ -14,8 +14,14 @@ pub(super) struct Disk {
     directory: File,
     lock: File,
     strict: bool,
+    process_id: libc::pid_t,
     #[cfg(test)]
     pub fault: std::sync::atomic::AtomicU8,
+}
+impl Drop for Disk {
+    fn drop(&mut self) {
+        self.release_owner_lock();
+    }
 }
 fn name(v: &std::ffi::OsStr) -> Result<CString> {
     CString::new(v.as_bytes()).map_err(|_| fail("wallet-store-path-nul"))
@@ -133,6 +139,17 @@ fn private_file(f: &File, strict: bool) -> Result<std::fs::Metadata> {
     Ok(m)
 }
 impl Disk {
+    pub(super) fn release_owner_lock(&self) {
+        // flock follows the open-file description across fork. Closing our
+        // descriptor alone may leave a retired owner's lock held until an
+        // unrelated child execs. Release explicitly, but never from a child
+        // that inherited this owner: it must not unlock its live parent.
+        if self.process_id == unsafe { libc::getpid() } {
+            unsafe {
+                libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
     pub(super) fn open(path: &Path, strict: bool) -> Result<Self> {
         let directory = directory(path, true, strict)?;
         let n = fixed(".smirk-storage.lock");
@@ -167,6 +184,7 @@ impl Disk {
             directory,
             lock,
             strict,
+            process_id: unsafe { libc::getpid() },
             #[cfg(test)]
             fault: std::sync::atomic::AtomicU8::new(0),
         };
@@ -174,6 +192,9 @@ impl Disk {
         Ok(d)
     }
     fn current(&self) -> Result<()> {
+        if self.process_id != unsafe { libc::getpid() } {
+            return Err(fail("wallet-profile-owner-process-changed"));
+        }
         let current = directory(&self.path, false, self.strict)?;
         let a = current
             .metadata()
