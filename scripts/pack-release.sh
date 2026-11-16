@@ -65,12 +65,21 @@ build_variant() {           # build_variant <chrome|firefox>
   pack "$OUT/smirk-wallet-$variant-v$VERSION.zip"
 }
 
+# Validate the public source ZIP before either expensive extension build. The
+# verifier joins every retained byte to HEAD and emits separate truthful archive
+# provenance. It never supplies Git identity to an extracted native producer.
+SOURCE_STAGE="$(mktemp -d)"
+trap 'rm -rf "$SOURCE_STAGE"' EXIT
+git archive --format=zip --output="$SOURCE_STAGE/source.zip" HEAD
+python3 -B scripts/verify-source-archive.py --root "$ROOT" \
+  --archive "$SOURCE_STAGE/source.zip" --receipt "$SOURCE_STAGE/provenance.json"
+
 if [ "$VERIFY" -eq 1 ]; then
-  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp" "$SOURCE_STAGE"' EXIT
   echo "rebuilding into $tmp to compare against the recorded sums"
   build_variant chrome; cp "$OUT/smirk-wallet-chrome-v$VERSION.zip" "$tmp/"
   build_variant firefox; cp "$OUT/smirk-wallet-firefox-v$VERSION.zip" "$tmp/"
-  git archive --format=zip --output="$tmp/smirk-wallet-source-v$VERSION.zip" HEAD
+  cp "$SOURCE_STAGE/source.zip" "$tmp/smirk-wallet-source-v$VERSION.zip"
   ( cd "$tmp" && sha256sum -c <(grep -F -f <(ls) "$OUT/SHA256SUMS-v$VERSION.txt") )
   exit $?
 fi
@@ -78,7 +87,8 @@ fi
 build_variant chrome
 build_variant firefox
 # Deterministic already: git archive derives mtimes from the commit.
-git archive --format=zip --output="$OUT/smirk-wallet-source-v$VERSION.zip" HEAD
+cp "$SOURCE_STAGE/source.zip" "$OUT/smirk-wallet-source-v$VERSION.zip"
+cp "$SOURCE_STAGE/provenance.json" "$OUT/SOURCE-ARCHIVE-PROVENANCE-v$VERSION.json"
 
 # The source archive is deliberately NOT in the committed sums file.
 #
