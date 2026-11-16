@@ -585,6 +585,13 @@ jobs:
       - name: Grin wallet WASM ceremonies (fundless)
         run: node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
 
+      # The actual Web Locks regression uses worker_threads.locks (Node24.5+).
+      # Keep the build/typecheck and later browser lanes on their Node22 runtime.
+      - name: Use Node.js 24 for required real Web Locks unit tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+
       - name: Test workspace (unit)
         run: |
           for pkg in @smirk/assets @smirk/core @such-software/smirk-dapp-api \
@@ -594,6 +601,11 @@ jobs:
             npm test -w "$pkg"
           done
           node --import tsx --test --test-timeout=120000 scripts/__tests__/*.test.mjs
+
+      - name: Restore Node.js 22 for subsequent checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Native swap recovery and budget unit tests
         timeout-minutes: 5

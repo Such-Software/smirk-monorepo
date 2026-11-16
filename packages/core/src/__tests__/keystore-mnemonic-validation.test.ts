@@ -13,17 +13,17 @@ async function predicateModel() {
   const tree = ts.createSourceFile('keystore.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const names = new Set(['walletMnemonicValid', 'hasCompleteSigningMaterial', 'clearUnlockedWallet']);
   const statements = tree.statements.filter(node => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? '')
-    || ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(tree) === 'validatedWalletMnemonics'));
+    || ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => ['validatedWalletMnemonics', 'retainedLegacyCiphertexts'].includes(declaration.name.getText(tree))));
   const code = ts.transpileModule(statements.map(node => node.getText(tree).replace(/^export /, '')).join('\n'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   let validations = 0, derivedChecks = 0, sessionChecks = 0, clearedBeforeWipe = false;
   let api: any;
   const factory = new Function('isValidMnemonic', 'derivedKeysUsable', 'sessionSecretsUsable', 'zeroKeysIfPossible', code
-    + ';return {complete:hasCompleteSigningMaterial,clear:clearUnlockedWallet,cached:wallet=>validatedWalletMnemonics.has(wallet)}');
+    + ';return {complete:hasCompleteSigningMaterial,clear:clearUnlockedWallet,cached:wallet=>validatedWalletMnemonics.has(wallet),retained:wallet=>retainedLegacyCiphertexts.has(wallet),retain:wallet=>retainedLegacyCiphertexts.set(wallet,"")}');
   api = factory((words: string) => { validations++; return isValidMnemonic(words); },
     (keys: any) => { derivedChecks++; return derivedKeysUsable(keys); },
     (secrets: any, fingerprint: string) => { sessionChecks++; return sessionSecretsUsable(secrets, fingerprint); },
-    () => { clearedBeforeWipe = !api.cached(lastWallet); });
+    () => { clearedBeforeWipe = !api.cached(lastWallet) && !api.retained(lastWallet); });
   let lastWallet: any;
   return { ...api, validations: () => validations, derivedChecks: () => derivedChecks, sessionChecks: () => sessionChecks,
     clear(wallet: any) { lastWallet = wallet; api.clear(wallet); }, clearedBeforeWipe: () => clearedBeforeWipe };
@@ -53,8 +53,8 @@ test('changed words, new wallets and cleared wallets revalidate through the actu
   wallet.mnemonic += ' invalidword'; assert.equal(model.complete(wallet), isValidMnemonic(wallet.mnemonic));
   assert.equal(model.cached(wallet), false); assert.equal(model.validations(), 3);
   wallet.mnemonic = generateMnemonicPhrase(); assert.equal(model.complete(wallet), true); assert.equal(model.validations(), 4);
-  const words = wallet.mnemonic; model.clear(wallet);
-  assert.equal(model.cached(wallet), false); assert.equal(model.clearedBeforeWipe(), true); assert.equal(model.complete(wallet), false);
+  const words = wallet.mnemonic; model.retain(wallet); assert.equal(model.retained(wallet), true); model.clear(wallet);
+  assert.equal(model.cached(wallet), false); assert.equal(model.retained(wallet), false); assert.equal(model.clearedBeforeWipe(), true); assert.equal(model.complete(wallet), false);
   wallet.mnemonic = words; wallet.seed = crypto.getRandomValues(new Uint8Array(64));
   assert.equal(model.complete(wallet), true); assert.equal(model.validations(), 5);
 });

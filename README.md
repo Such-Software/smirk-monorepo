@@ -72,7 +72,8 @@ smirk-monorepo/
 Requires:
 - A recent stable Rust toolchain with the `wasm32-unknown-unknown` target
 - A `wasm-bindgen-cli` version matching `Cargo.lock`
-- Node.js 22+ (the package test scripts pass globs to `node --test`, which only expands them from 22)
+- Node.js 22+ and npm for builds and typechecks.
+- Node.js 24.5+ for the full unit suite, including the actual `worker_threads.locks` regression. CI uses 24.19.0 for that required step and restores Node22 afterward.
 
 ```bash
 # Cargo workspace

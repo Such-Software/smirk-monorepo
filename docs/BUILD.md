@@ -1,6 +1,6 @@
 # Building Smirk
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client builds and release candidates
+> Status: stable · Updated 2026-11-15 · Applies to: Smirk client builds and release candidates
 
 How to build the Smirk clients from this monorepo: the **browser extension**
 (Chrome + Firefox) and the **desktop app** (Tauri). The backend lives in the
@@ -8,9 +8,12 @@ separate `smirk-backend-core` repo and is not built here.
 
 ## Prerequisites
 
-- **Node.js 22+** and npm. Node 20 is not enough: the package test scripts pass
-  a glob to `node --test`, and `node --test` only expands globs from 22. This is
-  why CI pins 22.
+- **Node.js 22+** and npm for builds and typechecks.
+- **Node.js 24.5+** for the full unit suite. The keystore concurrency tests use
+  the actual `worker_threads.locks` API added in 24.5. CI builds and typechecks
+  with Node22, selects 24.19.0 for the required workspace unit step, then restores
+  Node22 for subsequent checks. The unit-test tool requirement does not change
+  the package's product/build engine contract.
 - **Rust** (stable), required for **both** clients. The browser extension does
   not just need Rust for the desktop app: the wallet's cryptography ships as a
   WebAssembly bundle built from the `crates/` Rust workspace, and the extension
@@ -132,8 +135,8 @@ npm run tauri:dev -w @smirk/desktop
 ```bash
 npm run typecheck        # all workspaces
 
-# The unit gate, as CI runs it. npm has no workspace exclusion, so the packages
-# are listed: add new ones here.
+# The unit gate, as CI runs it, requires Node.js 24.5+ for real Web Locks.
+# npm has no workspace exclusion, so the packages are listed: add new ones here.
 for pkg in @smirk/assets @smirk/core @such-software/smirk-dapp-api \
            @smirk/dapp-browser @smirk/extension @smirk/keymap \
            @smirk/swap @smirk/ui @smirk/desktop; do
