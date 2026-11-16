@@ -25,7 +25,7 @@ def synthetic_root(root):
     write(root / "Cargo.lock", 'version=4\n[[package]]\nname="crypto-bigint"\nversion="0.5.5"\n[[package]]\nname="modular-frost"\nversion="0.11.1"\n')
     for path, name, features in (
         ("crates/smirk-wasm", "smirk-wasm", ["wallet-wow-spend-preparation"]),
-        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader", "basicswap-owned-follower", "browser-owned-follower", "basicswap-owned-follower-recovery", "browser-owned-follower-recovery"]),
+        ("crates/swap-core", "swap-core", ["basicswap-native-lock-spend", "browser-owned-leader-continuation", "browser-owned-leader-recovery", "basicswap-funded-leader", "browser-funded-leader", "basicswap-owned-follower", "browser-owned-follower", "basicswap-owned-follower-recovery", "browser-owned-follower-recovery", "browser-owned-reverse", "basicswap-owned-reverse"]),
         ("packages/desktop/src-tauri", "smirk-desktop", ["local-swap-operator", "native-ready-backup-file"]),
     ):
         write(root / path / "Cargo.toml", '[package]\nname="' + name + '"\nversion="0.1.0"\n[features]\n' + ''.join('"' + value + '"=[]\n' for value in features))
@@ -90,6 +90,17 @@ class ShippingClosureTests(unittest.TestCase):
             self.assertEqual(set(case.features), {funded, follower})
             self.assertTrue((guard.CURVES | {"wownero-wallet"}).issubset(case.required))
             self.assertTrue(all(not feature.endswith("-fixtures") for feature in case.features))
+
+    def test_reverse_release_union_covers_native_and_wasm_with_its_complete_dependencies(self):
+        targets = {case.target for case in self.cases if case.name.endswith("-funded")}
+        for target in targets:
+            case = next(case for case in self.cases if case.name == "swap-" + target + "-reverse-product")
+            prefix = "browser-" if target == guard.WASM else "basicswap-"
+            self.assertEqual(set(case.features), {prefix + "funded-leader", prefix + "owned-follower-recovery", prefix + "owned-reverse"})
+            self.assertTrue((guard.CURVES | {"wownero-wallet"}).issubset(case.required))
+            guard.inspect_graph(graph(case, self.root), case, self.root)
+            with self.assertRaises(guard.Refusal):
+                guard.inspect_graph(graph(case, self.root).replace((prefix + "owned-reverse").encode(), b"unreviewed"), case, self.root)
 
     def test_funded_graphs_cover_native_and_wasm_without_fixture_or_frost_waivers(self):
         native = {case.target for case in self.cases if case.name.endswith("-native-union")}
