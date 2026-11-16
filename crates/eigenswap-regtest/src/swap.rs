@@ -54,6 +54,9 @@ pub struct SwapRequest {
     /// The taker's own fee estimate in sat per 1000 vB from another source
     /// than the Electrum server (VEC-19), when the operator supplies one.
     pub fee_estimate_per_kvb: Option<u64>,
+    /// A shorter deadline for requests to the maker than the 60 s of the
+    /// specification, when the operator asks for one.
+    pub request_timeout: Option<Duration>,
     #[doc(hidden)]
     pub test_keys: Option<TestKeys>,
 }
@@ -128,6 +131,13 @@ impl SetupHooks for WalletHooks<'_> {
             .unspent(self.wallet.script())
             .await
             .map_err(|error| HookRefusal(error.to_string()))?;
+        // VEC-11: the lock's locktime is the current height.
+        let tip = self
+            .env
+            .electrum
+            .tip_height()
+            .await
+            .map_err(|error| HookRefusal(error.to_string()))?;
         let draft = self
             .wallet
             .draft_lock(
@@ -135,6 +145,7 @@ impl SetupHooks for WalletHooks<'_> {
                 verified.shared_script().script_pubkey(),
                 terms.btc(),
                 self.rate_per_kvb,
+                tip,
             )
             .map_err(|refusal| HookRefusal(refusal.to_string()))?;
         self.log.info(format!(
@@ -219,6 +230,10 @@ pub async fn start(
     log: &Log,
     request: &SwapRequest,
 ) -> Result<(SwapRecord, NetworkIdentity, Position), HarnessError> {
+    // XMR-84: a destination the sweep could not pay is refused before
+    // anything is asked of the maker.
+    crate::sweep::parse_destination(&request.xmr_address)
+        .map_err(|error| HarnessError::Refused(format!("--xmr-address: {error}")))?;
     dir.create()?;
     // NET-21: one identity per swap, stored with it, never derived.
     let identity = NetworkIdentity::generate();
@@ -227,8 +242,18 @@ pub async fn start(
         hex::encode(&*identity.to_secret_bytes()).as_bytes(),
     )?;
 
-    let mut client = dial(env, &identity).await?;
-    let received = client.quote().await?;
+    let client = dial(env, &identity).await?;
+    let mut client = match request.request_timeout {
+        Some(timeout) => client.with_request_timeout(timeout),
+        None => client,
+    };
+    let received = match client.quote().await {
+        Ok(received) => received,
+        Err(error) => {
+            client.close().await;
+            return Err(silent_maker("quote", error));
+        }
+    };
     let quote = received.accept().map_err(|refusal| {
         HarnessError::Refused(format!("the maker's quote cannot be used: {refusal}"))
     })?;
@@ -285,7 +310,7 @@ pub async fn start(
             draft: None,
             signed: None,
         };
-        match client.setup(&terms, &secrets, &mut hooks, &mut OsRng).await {
+        match Box::pin(client.setup(&terms, &secrets, &mut hooks, &mut OsRng)).await {
             Ok(setup) => {
                 let (signed_lock, lock_fee, monero_height) =
                     hooks.signed.take().ok_or_else(|| {
@@ -353,6 +378,9 @@ pub async fn start(
             }
         }
     }
+    let retryable = last_failure
+        .as_ref()
+        .is_some_and(|failure| failure.is_transient() && !failure.commit_was_sent());
     let failure = last_failure.map_or_else(
         || "no attempt was made".to_owned(),
         |failure| {
@@ -362,7 +390,25 @@ pub async fn start(
             format!("setup failed: {failure}.{hint}")
         },
     );
+    client.close().await;
+    if retryable {
+        return Err(HarnessError::Waiting(format!(
+            "{failure} Nothing was committed and nothing was broadcast; run the command again."
+        )));
+    }
     Err(HarnessError::Refused(failure))
+}
+
+/// A request the maker did not answer usefully: an ordinary condition,
+/// reported with the request's name, never a failure of the swap.
+pub fn silent_maker(request: &str, error: eigenswap_net::protocol::StreamError) -> HarnessError {
+    if error.is_retryable() {
+        HarnessError::Waiting(format!(
+            "the maker did not answer the {request} request: {error}. Nothing changed; run the command again. A maker that stays silent may need a restart."
+        ))
+    } else {
+        error.into()
+    }
 }
 
 /// A summary of a quote for output.

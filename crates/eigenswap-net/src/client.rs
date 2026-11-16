@@ -60,6 +60,7 @@ pub struct MakerClient {
     connection: Connection,
     clock: Arc<dyn Clock>,
     quote_limit: usize,
+    request_timeout: std::time::Duration,
 }
 
 impl core::fmt::Debug for MakerClient {
@@ -71,10 +72,10 @@ impl core::fmt::Debug for MakerClient {
     }
 }
 
-const fn request_timed_out(what: &'static str, clause: &'static str) -> StreamError {
+const fn request_timed_out(what: &'static str, clause: &'static str, seconds: u64) -> StreamError {
     StreamError::TimedOut {
         what,
-        seconds: REQUEST_TIMEOUT.as_secs(),
+        seconds,
         clause,
     }
 }
@@ -95,6 +96,7 @@ impl MakerClient {
             connection: Connection::start(plan.expected_peer, muxer),
             clock: Arc::new(SystemClock),
             quote_limit: QUOTE_MAX_RESPONSE,
+            request_timeout: REQUEST_TIMEOUT,
         })
     }
 
@@ -110,6 +112,15 @@ impl MakerClient {
     #[must_use]
     pub fn with_quote_limit(mut self, limit: usize) -> Self {
         self.quote_limit = limit.min(QUOTE_MAX_RESPONSE);
+        self
+    }
+
+    /// Shortens the deadline of each quote, encrypted signature and
+    /// cooperative redeem exchange. Values above the 60 s of NET-56 and
+    /// FSM-59 are clamped to it: a taker may give up sooner, never later.
+    #[must_use]
+    pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.request_timeout = timeout.min(REQUEST_TIMEOUT);
         self
     }
 
@@ -137,12 +148,15 @@ impl MakerClient {
     /// closed without data is a retryable failure (NET-57).
     pub async fn quote(&mut self) -> Result<ReceivedQuote, StreamError> {
         let limit = self.quote_limit;
-        let quote = tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let seconds = self.request_timeout.as_secs();
+        let quote = tokio::time::timeout(self.request_timeout, async {
             let mut io = self.connection.open(QUOTE_PROTOCOL_ID).await?;
             protocol::fetch_quote(&mut io, limit).await
         })
         .await
-        .unwrap_or_else(|_elapsed| Err(request_timed_out("the quote request", "NET-56")))?;
+        .unwrap_or_else(|_elapsed| {
+            Err(request_timed_out("the quote request", "NET-56", seconds))
+        })?;
         Ok(ReceivedQuote {
             quote,
             received_at_secs: self.clock.now_secs(),
@@ -189,7 +203,8 @@ impl MakerClient {
     /// drops the request answers nothing: the result is then
     /// [`StreamError::EmptyResponse`] or a timeout (FSM-69 rule 3).
     pub async fn send_encrypted_signature(&mut self, request: &[u8]) -> Result<(), StreamError> {
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let seconds = self.request_timeout.as_secs();
+        tokio::time::timeout(self.request_timeout, async {
             let mut io = self
                 .connection
                 .open(ENCRYPTED_SIGNATURE_PROTOCOL_ID)
@@ -201,6 +216,7 @@ impl MakerClient {
             Err(request_timed_out(
                 "the encrypted signature request",
                 "FSM-59",
+                seconds,
             ))
         })
     }
@@ -215,7 +231,8 @@ impl MakerClient {
         &mut self,
         request: &[u8],
     ) -> Result<CooperativeRedeemResponse, StreamError> {
-        tokio::time::timeout(REQUEST_TIMEOUT, async {
+        let seconds = self.request_timeout.as_secs();
+        tokio::time::timeout(self.request_timeout, async {
             let mut io = self.connection.open(COOPERATIVE_REDEEM_PROTOCOL_ID).await?;
             protocol::request_cooperative_redeem(&mut io, request).await
         })
@@ -224,6 +241,7 @@ impl MakerClient {
             Err(request_timed_out(
                 "the cooperative redeem request",
                 "FSM-59",
+                seconds,
             ))
         })
     }

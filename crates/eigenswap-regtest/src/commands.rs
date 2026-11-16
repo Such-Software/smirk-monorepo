@@ -47,6 +47,10 @@ options for every command:
   --wait-secs N      how long swap and resume keep polling (default 600)
   --poll-secs N      seconds between polls (default 2)
   --debug-secrets    also log secret keys (never do this outside regtest)
+  --expect-height N  first wait until the Electrum server's tip is at least N
+                     (--tip-wait-secs, default 30), then go on; exit 2 if not
+  --request-timeout-secs N  give up on a request to the maker after N seconds
+                     instead of 60 (never more than 60)
   the four endpoint options of init override the stored ones
 
 Every endpoint must be a loopback IP address, and the Electrum server must
@@ -76,7 +80,12 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--fee-estimate-sat-per-kvb",
     "--wait-secs",
 ];
-const MORE_VALUE_OPTIONS: [&str; 1] = ["--poll-secs"];
+const MORE_VALUE_OPTIONS: [&str; 4] = [
+    "--poll-secs",
+    "--expect-height",
+    "--tip-wait-secs",
+    "--request-timeout-secs",
+];
 const FLAG_OPTIONS: [&str; 2] = ["--debug-secrets", "--cancel-refund"];
 
 impl Arguments {
@@ -191,6 +200,36 @@ async fn wallet_json(env: &mut Environment, wallet: &Wallet) -> Result<Value, Ha
     }))
 }
 
+/// Waits, for a bounded time, until the Electrum server's tip has reached
+/// the height the operator expects. The server learns of a new block a few
+/// seconds after the node mines it; a balance or a confirmation count read
+/// in between is stale, not wrong, and this is how to rule that out.
+async fn await_tip(
+    env: &mut Environment,
+    arguments: &Arguments,
+    log: &Log,
+) -> Result<(), HarnessError> {
+    let Some(expected) = arguments.number("--expect-height")? else {
+        return Ok(());
+    };
+    let wait = Duration::from_secs(arguments.number("--tip-wait-secs")?.unwrap_or(30));
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let tip = u64::from(env.electrum.tip_height().await?);
+        if tip >= expected {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(HarnessError::Waiting(format!(
+                "the Electrum server's tip is at height {tip}, not yet at the expected height {expected}, after waiting {} s; run the command again",
+                wait.as_secs()
+            )));
+        }
+        log.info(format!("Electrum tip {tip}, waiting for height {expected}"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 async fn init(
     arguments: &Arguments,
     data_dir: &Path,
@@ -252,6 +291,7 @@ fn returned(live: &Live, wallet: &Wallet) -> Value {
         ("partial_refund", TxKind::PartialRefund),
         ("reclaim", TxKind::Reclaim),
         ("early_refund", TxKind::EarlyRefund),
+        ("mercy", TxKind::Mercy),
     ] {
         let confirmed = live
             .snapshot()
@@ -269,6 +309,10 @@ fn returned(live: &Live, wallet: &Wallet) -> Value {
             total += amount;
             parts.insert(name.to_owned(), json!(amount));
         }
+    }
+    if parts.is_empty() {
+        // Not on a refund path: there is nothing to report here.
+        return Value::Null;
     }
     let locked = live
         .record()
@@ -294,6 +338,10 @@ async fn drive(
     let endpoints = endpoints(arguments, data_dir)?;
     let mut env = Environment::open(endpoints).await?;
     let wallet = load_wallet(data_dir)?;
+    await_tip(&mut env, arguments, &log).await?;
+    let request_timeout = arguments
+        .number("--request-timeout-secs")?
+        .map(Duration::from_secs);
     let dir = SwapDir::in_data_dir(data_dir);
     let offline = arguments.flag("--cancel-refund");
     let options = RunOptions {
@@ -317,26 +365,33 @@ async fn drive(
                 .ok_or_else(|| HarnessError::Usage("swap needs --xmr-address".into()))?
                 .to_owned(),
             fee_estimate_per_kvb: arguments.number("--fee-estimate-sat-per-kvb")?,
+            request_timeout,
             test_keys: None,
         };
-        begin(&mut env, &wallet, data_dir, &dir, &log, &request).await?
+        Box::pin(begin(&mut env, &wallet, data_dir, &dir, &log, &request)).await?
     } else {
         load(&dir)?
     };
 
-    let mut live = Live::new(env, record, dir, Arc::clone(&log), identity, offline);
-    let outcome = run(&mut live, &TakerPolicy::default(), &mut position, &options).await?;
+    let mut live = Live::new(env, record, dir, Arc::clone(&log), identity, offline)
+        .with_request_timeout(request_timeout);
+    let outcome = Box::pin(run(
+        &mut live,
+        &TakerPolicy::default(),
+        &mut position,
+        &options,
+    ))
+    .await?;
     let (code, text) = match outcome {
         Outcome::Completed => (0, "completed"),
         Outcome::Stopped => (0, "stopped"),
-        Outcome::ShareRecovered if live.control_proven() => (0, "share-recovered"),
-        Outcome::ShareRecovered => (1, "share-recovered-without-control"),
         Outcome::Waiting => (2, "waiting"),
+        Outcome::NeedsMaker => (2, "needs-maker"),
     };
     let mut report = live.report(&position);
     report["outcome"] = json!(text);
     report["refund"] = returned(&live, &wallet);
-    if outcome == Outcome::Waiting {
+    if matches!(outcome, Outcome::Waiting | Outcome::NeedsMaker) {
         report["waiting_for"] = json!(waiting_for(&live, &position, offline));
         report["next"] = json!("do what waiting_for says, then run resume with the same options");
     }
@@ -392,7 +447,7 @@ pub async fn begin(
             }
         }
     }
-    match swap::start(env, wallet, dir, log, request).await {
+    match Box::pin(swap::start(env, wallet, dir, log, request)).await {
         Ok(started) => Ok(started),
         Err(error) => {
             if dir.exists() && dir.read_record().is_err() {
@@ -441,6 +496,7 @@ async fn status(
 ) -> Result<(u8, Value), HarnessError> {
     let endpoints = endpoints(arguments, data_dir)?;
     let mut env = Environment::open(endpoints).await?;
+    await_tip(&mut env, arguments, &log).await?;
     let wallet = load_wallet(data_dir)?;
     let wallet_view = wallet_json(&mut env, &wallet).await?;
     let dir = SwapDir::in_data_dir(data_dir);
@@ -485,24 +541,31 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
         parsed.command,
         env!("CARGO_PKG_VERSION")
     ));
-    let outcome = async {
+    let outcome = Box::pin(async {
         let data_dir = parsed.data_dir()?;
         match parsed.command.as_str() {
             "init" => init(&parsed, &data_dir, &log).await,
             "balance" => {
                 let mut env = Environment::open(endpoints(&parsed, &data_dir)?).await?;
+                await_tip(&mut env, &parsed, &log).await?;
                 Ok((0, wallet_json(&mut env, &load_wallet(&data_dir)?).await?))
             }
             "quote" => {
                 let env = Environment::open(endpoints(&parsed, &data_dir)?).await?;
-                let mut client = swap::dial(&env, &NetworkIdentity::generate()).await?;
-                let received = client.quote().await?;
+                let client = swap::dial(&env, &NetworkIdentity::generate()).await?;
+                let mut client = match parsed.number("--request-timeout-secs")? {
+                    Some(seconds) => client.with_request_timeout(Duration::from_secs(seconds)),
+                    None => client,
+                };
+                let received = client.quote().await;
+                // The stream and the connection are closed either way.
                 client.close().await;
+                let received = received.map_err(|error| swap::silent_maker("quote", error))?;
                 Ok((0, swap::quote_json(&received)))
             }
-            "swap" => drive(&parsed, &data_dir, Arc::clone(&log), true).await,
-            "resume" => drive(&parsed, &data_dir, Arc::clone(&log), false).await,
-            "status" => status(&parsed, &data_dir, Arc::clone(&log)).await,
+            "swap" => Box::pin(drive(&parsed, &data_dir, Arc::clone(&log), true)).await,
+            "resume" => Box::pin(drive(&parsed, &data_dir, Arc::clone(&log), false)).await,
+            "status" => Box::pin(status(&parsed, &data_dir, Arc::clone(&log))).await,
             "archive" => {
                 // The guard first, as for every command.
                 Environment::open(endpoints(&parsed, &data_dir)?).await?;
@@ -534,7 +597,7 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                 "unknown command {other}\n\n{USAGE}"
             ))),
         }
-    }
+    })
     .await;
     match outcome {
         Ok((code, mut value)) => {
@@ -551,6 +614,7 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                     "command": parsed.command, "ok": false, "exit_code": error.exit_code(),
                     "error": error.to_string(),
                     "regtest_guard_refusal": matches!(error, HarnessError::Guard(_)),
+                    "outcome": if matches!(error, HarnessError::Waiting(_)) { "waiting" } else { "failed" },
                 }),
             )
         }

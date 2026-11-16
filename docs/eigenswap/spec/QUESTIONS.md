@@ -676,6 +676,103 @@ The lock transaction difference seen live is resolved in VEC-11: the
 reference's third output is its optional backup output, so two outputs is the
 default shape, and the locktime should be the current height.
 
+## Round five
+
+> Added 2026-11-16 by the implementation side: the Monero sweep and the
+> remaining taker paths in `crates/eigenswap-regtest`. Each item is marked
+> `SPEC-GAP(<clause>)` there. None of it has run against a real daemon or
+> maker yet.
+
+### S1. XMR-83: the second, zero-amount output
+
+- **Specification.** A zero-amount output "to a throwaway standard address".
+- **Assumed.** A standard address made of two points with no known discrete
+  logarithm (hash-to-point of fresh random bytes), new for every sweep. The
+  wallet library also writes the dummy encrypted payment identifier that
+  two-output transactions carry.
+- **Question.** Does the reference use a random key pair, a fixed address,
+  or the taker's own? It decides whether our sweeps look like its sweeps.
+
+### S2. XMR-83: where the ring comes from
+
+- **Assumed.** `get_output_distribution` (JSON-RPC, cumulative, `binary`
+  false) for blocks 0 to the tip, and `/get_outs` for candidate outputs,
+  with the daemon's own `unlocked` flag. The selection itself, the gamma
+  distribution and the checks on the daemon's answers are the vendored
+  wallet library's. It gives up after ten rounds without sixteen spendable
+  members, which on a very young chain is possible; building is then tried
+  again at the next poll.
+- **Open.** Both endpoint forms are written from documentation. Only a live
+  run shows whether the daemon answers them as expected.
+
+### S3. XMR-85: the fee
+
+- **Assumed.** `get_fee_estimate` with a grace of ten blocks; the second of
+  its four `fees` is "priority 2"; a daemon that reports one `fee` gets that
+  one. The fee is the library's necessary fee for the final shape, settled
+  by rebuilding until the amount paid out plus that fee equals the input;
+  the signed transaction's fee field is checked against it.
+- **Observation.** With the regtest daemon's reported rates (4,700,000 per
+  weight unit at priority 2) the fee of a sweep is about 0.007 XMR.
+
+### S4. XMR-82: one transaction instead of one block
+
+- **Specification.** Fetch the block that contains the lock transaction and
+  scan it.
+- **Assumed.** The lock transaction alone is fetched and scanned, with the
+  global output indices the daemon reports for it. The daemon's index for
+  the lock output is required to match its position.
+
+### S5. XMR-86 to XMR-88: submission
+
+- **Done.** Before submitting, the daemon is asked whether it knows the
+  transaction. A refusal or a failure keeps the stored bytes and submits
+  them again on the next poll. A published sweep with no confirmation that
+  the daemon no longer knows is resubmitted, at most once a minute.
+- **Not done.** XMR-87: when a submission is refused and the key image is
+  spent on chain, the harness reports it and keeps the swap open. It does
+  not search for the other transaction and does not declare the swap
+  redeemed.
+
+### S6. FSM-48: the request on entering `Punished`
+
+- **Assumed.** The machine issues the cooperative redeem request on a
+  resume, once per pass. A run that discovers the punish itself feeds the
+  machine one resume event at that point, then keeps trying transport
+  failures for 60 s (FSM-76). An answer, good or bad, ends the pass.
+
+### S7. XMR-84: destinations
+
+- **Assumed.** One destination with ratio 1: a standard address or a
+  subaddress in the format of the swap's Monero network. An integrated
+  address is refused. The destination is checked before the maker is
+  contacted.
+
+### S8. The operator's side of the harness
+
+- `--expect-height N` waits, bounded, for the Electrum server's tip. The
+  expected height comes from whoever mined the block; the harness has no
+  second source for it.
+- A request to the maker may be given a shorter deadline than 60 s, never a
+  longer one.
+- The lock transaction's locktime is the Electrum server's tip when the
+  transaction is drafted (VEC-11).
+
+### What is and is not shown offline for the sweep
+
+- Shown, against a fake daemon and the captured lock transaction: the
+  output is located with its global index; a ring of sixteen is selected
+  and contains the real output; the fee settles; the transaction is signed
+  by the vendored library with the joint key; it has one input, two outputs,
+  no unlock time and pays exactly the reported fee; a wallet holding the
+  destination's keys finds one output of the input less the fee; the signed
+  bytes are stored before submission, survive a restart, and are the bytes
+  sent on every retry.
+- Not shown: that a real daemon answers the two ring endpoints in the form
+  expected; that a real node accepts the transaction (ring members, range
+  proof and signature are verified by consensus, not by these tests); that
+  the fee is sufficient for relay.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

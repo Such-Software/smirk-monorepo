@@ -241,9 +241,11 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/unit-tmp")
-            .join(format!("store-{name}-{}", std::process::id()));
+        // The system's temporary directory: nothing is left in the source tree.
+        let path = std::env::temp_dir().join(format!(
+            "eigenswap-regtest-store-{name}-{}",
+            std::process::id()
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("creates");
         path

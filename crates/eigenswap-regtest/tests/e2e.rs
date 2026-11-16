@@ -27,8 +27,14 @@ use eigenswap_core::{
     crypto::{adaptor, dleq},
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SwapId},
     machine::{Effect, Event, Observation, Progress, State, TakerPolicy},
-    wire::post_setup::{decode_encrypted_signature_request, TransferProof, TransferProofRequest},
+    wire::{
+        post_setup::{
+            decode_encrypted_signature_request, RejectReason, TransferProof, TransferProofRequest,
+        },
+        setup::{decode_message4, Envelope},
+    },
 };
+use eigenswap_regtest::sweep::{fee_rate, parse_destination, scan_transaction, SweepError};
 use eigenswap_regtest::{
     commands::{begin, execute, load_wallet},
     driver::{advance, run, state_name, Actions, Journal, Live, Outcome, Position, RunOptions},
@@ -40,6 +46,12 @@ use eigenswap_regtest::{
 };
 use fakes::{
     Chain, Monero, MAINNET_GENESIS_HEADER, REGTEST_GENESIS_HEADER, TESTNET_GENESIS_HEADER,
+};
+use monero_wallet::{
+    address::{AddressType, MoneroAddress, Network},
+    ed25519::Point,
+    ringct::RctType,
+    transaction::{Input, NotPruned, Timelock, Transaction as MoneroTransaction},
 };
 use rand_chacha::ChaCha20Rng;
 use rand_core::SeedableRng;
@@ -390,13 +402,62 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         "{out}"
     );
 
-    let (states, out) = rig.resume_to_completion(&["--cancel-refund"], 12).await;
+    // The timelock passes. One `resume` broadcasts cancel, and what it
+    // waits for is the transaction that is actually in the mempool.
+    rig.mine(1);
+    let resume = ["--cancel-refund", "--wait-secs", "0"];
+    let (code, out) = rig.cli("resume", &resume).await;
     assert_eq!(
-        states.last().map(String::as_str),
-        Some("Refunded"),
-        "{states:?}"
+        (
+            code,
+            rig.chain.lock().expect("not poisoned").broadcasts.len()
+        ),
+        (2, 2),
+        "one resume must go from the expired timelock to a broadcast cancel: {out}"
+    );
+    assert_eq!(out["state"], "CancelPublished", "{out}");
+    let waiting = out["waiting_for"].as_str().expect("text");
+    assert!(
+        waiting.contains("cancel")
+            && waiting.contains("in the mempool")
+            && waiting.contains("mine-btc 1"),
+        "{waiting}"
+    );
+    // Nothing new without a block: the same answer, no second broadcast.
+    let (_, again) = rig.cli("resume", &resume).await;
+    assert_eq!(again["waiting_for"], out["waiting_for"]);
+    assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 2);
+
+    // Cancel confirms. One `resume` broadcasts the refund.
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (
+            code,
+            rig.chain.lock().expect("not poisoned").broadcasts.len()
+        ),
+        (2, 3),
+        "one resume must go from a confirmed cancel to a broadcast refund: {out}"
+    );
+    assert_eq!(out["state"], "FullRefundPublished", "{out}");
+    let waiting = out["waiting_for"].as_str().expect("text");
+    assert!(
+        waiting.contains("refund")
+            && waiting.contains("in the mempool")
+            && waiting.contains("mine-btc 1"),
+        "{waiting}"
+    );
+
+    // The refund confirms: done, 108 blocks after the lock went out.
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (0, Some("Refunded")),
+        "{out}"
     );
     assert_eq!(out["outcome"], "completed", "{out}");
+    assert_eq!(out["terminal"], true, "{out}");
     // Lock, cancel, refund: three broadcasts, each once.
     assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 3);
     // Two transactions at the base fee of the stub's rate came off the amount.
@@ -650,6 +711,7 @@ async fn a_state_is_written_and_read_back_before_its_effects() {
         amount_sat: 1_000_000,
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
+        request_timeout: None,
         test_keys: None,
     };
     let (record, _identity, mut position) =
@@ -729,7 +791,514 @@ async fn a_state_is_written_and_read_back_before_its_effects() {
 }
 
 // ---------------------------------------------------------------------------
-// The happy path with the keys of the captured swap
+// Maker-side transactions, built the way a maker would
+// ---------------------------------------------------------------------------
+
+/// A transaction only the maker can publish: its own signature plus the
+/// taker's, which the taker handed over in Message4 (SET-56).
+fn maker_transaction(
+    rig: &Rig,
+    kind: TxKind,
+    maker: &MakerKeys,
+) -> eigenswap_core::bitcoin::tx::Transaction {
+    let record = SwapDir::in_data_dir(&rig.data_dir)
+        .read_record()
+        .expect("a stored swap");
+    let frames = rig.stub.log().setup_frames;
+    let Envelope::Ok(message4) = decode_message4(&frames[3]).expect("Message4 decodes") else {
+        panic!("the stub logged an error in place of Message4");
+    };
+    let taker_signature = match kind {
+        TxKind::Cancel => message4.tx_cancel_sig,
+        TxKind::Punish => message4.tx_punish_sig,
+        TxKind::EarlyRefund => message4.tx_early_refund_sig,
+        TxKind::Withhold => message4.tx_withhold_sig.expect("sent with a deposit"),
+        TxKind::Mercy => message4.tx_mercy_sig.expect("sent with a deposit"),
+        other => panic!("{other:?} is not a maker transaction with a presigned taker signature"),
+    };
+    let graph = record.graph();
+    graph
+        .complete(
+            kind,
+            &taker_signature,
+            &graph.sign(kind, &maker.bitcoin).expect("signs"),
+        )
+        .expect("a valid maker transaction")
+}
+
+fn publish(rig: &Rig, transaction: eigenswap_core::bitcoin::tx::Transaction) {
+    rig.chain
+        .lock()
+        .expect("not poisoned")
+        .accept(transaction)
+        .expect("the fake chain accepts it");
+}
+
+const STOPPED_AT_LOCK: [&str; 10] = [
+    "--amount-sat",
+    "1000000",
+    "--xmr-address",
+    XMR_ADDRESS,
+    "--stop-after",
+    "btc-locked",
+    "--wait-secs",
+    "20",
+    "--poll-secs",
+    "1",
+];
+const ONCE: [&str; 4] = ["--wait-secs", "0", "--request-timeout-secs", "2"];
+
+// ---------------------------------------------------------------------------
+// Early refund, withhold and mercy: the maker's own transactions
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_early_refund_by_the_maker_ends_the_swap_with_the_coins_back() {
+    // FSM-51 to FSM-53.
+    let rig = Rig::new("early-refund", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (0, Some("BtcLocked")),
+        "{out}"
+    );
+    rig.mine(1);
+    publish(
+        &rig,
+        maker_transaction(&rig, TxKind::EarlyRefund, common::maker_keys()),
+    );
+
+    // Seen in the mempool: a hint, not an end (FSM-110).
+    let (code, out) = rig.cli("resume", &ONCE).await;
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("mine-btc 1"),
+        "{out}"
+    );
+    assert_ne!(out["terminal"], true, "{out}");
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &ONCE).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["terminal"].as_bool()),
+        (0, Some("EarlyRefunded"), Some(true)),
+        "{out}"
+    );
+    // Only the lock was ever broadcast by the taker; the maker paid the refund's fee from the amount.
+    let returned = out["refund"]["by_transaction"]["early_refund"]
+        .as_u64()
+        .expect("an amount");
+    assert!(returned > 990_000 && returned < 1_000_000, "{out}");
+    assert_eq!(out["refund"]["returned_to_wallet_sat"], returned, "{out}");
+    assert!(out["broadcast_this_run"]["cancel"].is_null(), "{out}");
+}
+
+#[tokio::test]
+async fn withhold_then_mercy_with_the_deposit_profile() {
+    // FSM-47, FSM-49, FSM-50.
+    let behavior = Behavior {
+        deposit: 50_000,
+        quote: common::QuoteBehavior::Body(quote_body("0.05")),
+        ..Behavior::default()
+    };
+    let rig = Rig::new("withhold", behavior, REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (0, Some("BtcLocked")),
+        "{out}"
+    );
+    let resume = ["--cancel-refund", "--wait-secs", "0"];
+    rig.mine(106);
+    let (_, out) = rig.cli("resume", &resume).await;
+    assert_eq!(out["state"], "CancelPublished", "{out}");
+    rig.mine(1);
+    let (_, out) = rig.cli("resume", &resume).await;
+    assert_eq!(out["state"], "PartialRefundPublished", "{out}");
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(code, 2, "{out}");
+    // One confirmation on the partial refund: four more blocks, not five.
+    let waiting = out["waiting_for"].as_str().expect("text");
+    assert!(
+        waiting.contains("reclaim timelock") && waiting.contains("mine-btc 4"),
+        "{waiting}"
+    );
+
+    // The maker withholds the deposit before the reclaim timelock expires.
+    publish(
+        &rig,
+        maker_transaction(&rig, TxKind::Withhold, common::maker_keys()),
+    );
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["outcome"].as_str()),
+        (2, Some("Withheld"), Some("needs-maker")),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"].as_str().expect("text").contains("mercy"),
+        "{out}"
+    );
+    // The reclaim was never broadcast: its input is gone.
+    assert_eq!(
+        rig.chain.lock().expect("not poisoned").broadcasts.len(),
+        4,
+        "lock, cancel, partial refund, withhold"
+    );
+    let partial = out["refund"]["by_transaction"]["partial_refund"]
+        .as_u64()
+        .expect("an amount");
+    assert_eq!(out["refund"]["returned_to_wallet_sat"], partial, "{out}");
+    assert!(
+        out["refund"]["not_returned_sat"]
+            .as_u64()
+            .expect("an amount")
+            > 49_000,
+        "{out}"
+    );
+
+    // Later the maker shows mercy.
+    publish(
+        &rig,
+        maker_transaction(&rig, TxKind::Mercy, common::maker_keys()),
+    );
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (2, Some("MercySeen")),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("mine-btc 1"),
+        "{out}"
+    );
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["terminal"].as_bool()),
+        (0, Some("MercyDone"), Some(true)),
+        "{out}"
+    );
+    let mercy = out["refund"]["by_transaction"]["mercy"]
+        .as_u64()
+        .expect("an amount");
+    assert!(mercy > 40_000, "{out}");
+    assert_eq!(
+        out["refund"]["returned_to_wallet_sat"],
+        partial + mercy,
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn the_reclaim_goes_out_as_soon_as_its_timelock_allows() {
+    // The live run sent the reclaim at eleven confirmations and asked for
+    // five blocks twice. With six confirmations on the partial refund one
+    // resume must broadcast it.
+    let behavior = Behavior {
+        deposit: 50_000,
+        quote: common::QuoteBehavior::Body(quote_body("0.05")),
+        ..Behavior::default()
+    };
+    let rig = Rig::new("reclaim-timing", behavior, REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    rig.cli("swap", &STOPPED_AT_LOCK).await;
+    let resume = ["--cancel-refund", "--wait-secs", "0"];
+    rig.mine(106);
+    rig.cli("resume", &resume).await;
+    rig.mine(1);
+    let (_, out) = rig.cli("resume", &resume).await;
+    assert_eq!(out["state"], "PartialRefundPublished", "{out}");
+    rig.mine(6);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (2, Some("ReclaimPublished")),
+        "{out}"
+    );
+    assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 4);
+    let waiting = out["waiting_for"].as_str().expect("text");
+    assert!(
+        waiting.contains("reclaim")
+            && waiting.contains("in the mempool")
+            && waiting.contains("mine-btc 1"),
+        "{waiting}"
+    );
+    rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (0, Some("ReclaimDone")),
+        "{out}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Punished: cooperative redeem refusals (no Monero involved)
+// ---------------------------------------------------------------------------
+
+/// Runs a swap to the point where the maker has punished an absent taker.
+fn punished(rig: &Rig, maker: &MakerKeys) {
+    rig.mine(106);
+    publish(rig, maker_transaction(rig, TxKind::Cancel, maker));
+    // The punish timelock of 50 blocks on the cancel transaction.
+    rig.mine(50);
+    publish(rig, maker_transaction(rig, TxKind::Punish, maker));
+    rig.mine(1);
+}
+
+#[tokio::test]
+async fn a_punished_swap_asks_once_per_resume_and_reports_the_makers_refusal() {
+    for (behavior, expected) in [
+        (
+            Behavior {
+                cooperative_redeem: Some(RejectReason::SwapInvalidState),
+                ..Behavior::default()
+            },
+            "CooperativeRedeemRejected(SwapInvalidState)",
+        ),
+        (
+            // FSM-77: a share that does not open the maker's public share.
+            Behavior {
+                wrong_share: Some([7; 32]),
+                ..Behavior::default()
+            },
+            "CooperativeRedeemInvalid",
+        ),
+    ] {
+        let rig = Rig::new("punished-refusal", behavior, REGTEST_GENESIS_HEADER).await;
+        rig.init_and_fund(5_000_000).await;
+        rig.cli("swap", &STOPPED_AT_LOCK).await;
+        punished(&rig, common::maker_keys());
+
+        // Without the maker nothing can be done, and nothing is asked.
+        let (code, out) = rig
+            .cli("resume", &["--cancel-refund", "--wait-secs", "0"])
+            .await;
+        assert_eq!(
+            (code, out["state"].as_str(), out["outcome"].as_str()),
+            (2, Some("Punished"), Some("needs-maker")),
+            "{out}"
+        );
+        assert!(rig.stub.log().redeem_requests.is_empty());
+
+        // One request per resume; the refusal is a notice, not a state change.
+        for round in 1..=2 {
+            let (code, out) = rig
+                .cli(
+                    "resume",
+                    &[
+                        "--wait-secs",
+                        "30",
+                        "--poll-secs",
+                        "1",
+                        "--request-timeout-secs",
+                        "2",
+                    ],
+                )
+                .await;
+            assert_eq!(
+                (code, out["state"].as_str(), out["outcome"].as_str()),
+                (2, Some("Punished"), Some("needs-maker")),
+                "{out}"
+            );
+            let notices = out["notices"].to_string();
+            assert!(notices.contains(expected), "{notices}");
+            assert!(
+                out["waiting_for"]
+                    .as_str()
+                    .expect("text")
+                    .contains("cooperative redeem"),
+                "{out}"
+            );
+            assert_eq!(
+                rig.stub.log().redeem_requests.len(),
+                round,
+                "one request per resume (FSM-14)"
+            );
+        }
+        // The taker never broadcast cancel or refund here, and lost the coins: reported as such.
+        assert_eq!(
+            rig.chain.lock().expect("not poisoned").broadcasts.len(),
+            3,
+            "lock by the taker, cancel and punish by the maker"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A maker that goes silent, and an Electrum server that lags
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_silent_maker_is_a_wait_and_leaves_nothing_behind() {
+    let behavior = Behavior {
+        quote: common::QuoteBehavior::Hang,
+        ..Behavior::default()
+    };
+    let mut rig = Rig::new("silent", behavior, REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+
+    let started = std::time::Instant::now();
+    let (code, out) = rig.cli("quote", &["--request-timeout-secs", "1"]).await;
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (2, Some("waiting")),
+        "{out}"
+    );
+    let error = out["error"].as_str().expect("text");
+    // The message names the request and the deadline, and says nothing changed.
+    assert!(
+        error.contains("the quote request")
+            && error.contains("within 1 s")
+            && error.contains("Nothing changed"),
+        "{error}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // The stream and the connection were closed from the taker's side.
+    let connection = rig.stub.next_connection().await;
+    for _ in 0..50 {
+        if connection.closed_reason().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        connection.closed_reason().is_some(),
+        "the taker left the connection open"
+    );
+
+    // The same silence at the start of a swap: a wait, no swap stored,
+    // nothing broadcast, and the next attempt starts clean.
+    let mut swap = STOPPED_AT_LOCK.to_vec();
+    swap.extend_from_slice(&["--request-timeout-secs", "1"]);
+    let (code, out) = rig.cli("swap", &swap).await;
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (2, Some("waiting")),
+        "{out}"
+    );
+    assert!(
+        out["error"]
+            .as_str()
+            .expect("text")
+            .contains("the quote request"),
+        "{out}"
+    );
+    let (_, status) = rig.cli("status", &[]).await;
+    assert_eq!(status["swap"], Value::Null, "{status}");
+    assert!(rig
+        .chain
+        .lock()
+        .expect("not poisoned")
+        .broadcasts
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_lagging_electrum_server_is_waited_for_with_a_bound() {
+    let rig = Rig::new("lag", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let tip = rig.chain.lock().expect("not poisoned").tip;
+    // The server has not indexed the funding block yet: for the next few
+    // calls it reports the old tip and no coins, as the live server did.
+    rig.chain.lock().expect("not poisoned").stale_answers = 6;
+    let (code, stale) = rig.cli("balance", &[]).await;
+    assert_eq!(
+        (
+            code,
+            stale["confirmed_sat"].as_u64(),
+            stale["bitcoin_tip_height"].as_u64()
+        ),
+        (0, Some(0), Some(u64::from(tip - 1))),
+        "{stale}"
+    );
+
+    // Told the height the block was mined at, the command waits for it.
+    rig.chain.lock().expect("not poisoned").stale_answers = 4;
+    let height = tip.to_string();
+    let (code, out) = rig
+        .cli(
+            "balance",
+            &["--expect-height", &height, "--tip-wait-secs", "10"],
+        )
+        .await;
+    assert_eq!(
+        (
+            code,
+            out["confirmed_sat"].as_u64(),
+            out["bitcoin_tip_height"].as_u64()
+        ),
+        (0, Some(5_000_000), Some(u64::from(tip))),
+        "{out}"
+    );
+
+    // A height that never comes: a bounded wait, then "waiting", not a wrong balance.
+    let never = (tip + 3).to_string();
+    let started = std::time::Instant::now();
+    let (code, out) = rig
+        .cli(
+            "balance",
+            &["--expect-height", &never, "--tip-wait-secs", "1"],
+        )
+        .await;
+    assert_eq!(
+        (code, out["outcome"].as_str()),
+        (2, Some("waiting")),
+        "{out}"
+    );
+    assert!(
+        out["error"].as_str().expect("text").contains(&never),
+        "{out}"
+    );
+    assert!(
+        out["confirmed_sat"].is_null(),
+        "no balance is reported from a stale view"
+    );
+    assert!(started.elapsed() < Duration::from_secs(8));
+}
+
+#[tokio::test]
+async fn a_destination_the_sweep_could_not_pay_is_refused_before_the_maker_is_asked() {
+    let rig = Rig::new("destination", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    for address in [
+        "nonsense",
+        "bcrt1qmv8f3d3r5z8tzjjwas6njsqyqy653tk98w998x",
+        &XMR_ADDRESS[..94],
+    ] {
+        let (code, out) = rig
+            .cli(
+                "swap",
+                &["--amount-sat", "1000000", "--xmr-address", address],
+            )
+            .await;
+        assert_eq!(code, 1, "{address}: {out}");
+        assert!(
+            out["error"]
+                .as_str()
+                .expect("text")
+                .contains("--xmr-address"),
+            "{out}"
+        );
+    }
+    assert!(
+        rig.stub.log().taker_peers.is_empty(),
+        "the maker was never dialed"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The happy path and the punish path with the keys of the captured swap
 // ---------------------------------------------------------------------------
 
 fn vectors(path: &str) -> Value {
@@ -770,6 +1339,163 @@ fn captured_maker_keys() -> &'static MakerKeys {
     })
 }
 
+/// A destination wallet the test holds the keys of, so that it can look
+/// for the sweep's output the way the recipient would.
+struct Destination {
+    address: String,
+    spend_public: [u8; 32],
+    view_private: [u8; 32],
+}
+
+fn destination() -> Destination {
+    use curve25519_dalek::{edwards::EdwardsPoint, scalar::Scalar};
+    let spend = Scalar::from_bytes_mod_order([0x51; 32]);
+    let view = Scalar::from_bytes_mod_order([0x52; 32]);
+    let (spend_point, view_point) = (
+        EdwardsPoint::mul_base(&spend),
+        EdwardsPoint::mul_base(&view),
+    );
+    let address = MoneroAddress::new(
+        Network::Mainnet,
+        AddressType::Legacy,
+        Point::from(spend_point),
+        Point::from(view_point),
+    );
+    Destination {
+        address: address.to_string(),
+        spend_public: spend_point.compress().to_bytes(),
+        view_private: view.to_bytes(),
+    }
+}
+
+/// A rig whose maker and taker hold the keys of the captured swap.
+struct Captured {
+    rig: Rig,
+    swap_id: SwapId,
+    request: SwapRequest,
+    monero_txid: String,
+    destination: Destination,
+}
+
+async fn captured(name: &str, change: impl FnOnce(&mut Behavior)) -> Captured {
+    let lock = &vectors("monero/transactions.json")["lock"][0];
+    let monero_txid = lock["txid"].as_str().expect("text").to_owned();
+    let mut behavior = Behavior {
+        keys: captured_maker_keys,
+        lock_txid: hex::decode_array(&monero_txid).expect("a hash"),
+        ..Behavior::default()
+    };
+    change(&mut behavior);
+    let rig = Rig::new(name, behavior, REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let taker = secrets("taker_secrets");
+    let swap_id = SwapId::from_bytes(
+        hex::decode_array(&taker["swap_id"].as_str().expect("text").replace('-', ""))
+            .expect("a uuid"),
+    );
+    let destination = destination();
+    let request = SwapRequest {
+        amount_sat: 1_000_000,
+        xmr_address: destination.address.clone(),
+        fee_estimate_per_kvb: None,
+        request_timeout: Some(Duration::from_secs(2)),
+        test_keys: Some(TestKeys {
+            swap_id,
+            bitcoin: BitcoinSecretKey::from_be_bytes(secret(&taker, "b")).expect("valid"),
+            spend_share: CrossCurveSecret::from_le_bytes(secret(&taker, "s_b_le")).expect("valid"),
+            view_share: MoneroViewKey::from_canonical_bytes(secret(&taker, "v_b")).expect("valid"),
+        }),
+    };
+    Captured {
+        rig,
+        swap_id,
+        request,
+        monero_txid,
+        destination,
+    }
+}
+
+impl Captured {
+    /// The maker locks its Monero: the real transaction of the capture
+    /// appears in block 137 of the fake daemon, with the global output
+    /// indices the capture recorded.
+    fn maker_locks_monero(&self, height: u64) {
+        let lock = &vectors("monero/transactions.json")["lock"][0];
+        let raw = lock["node_view"]["as_hex"]
+            .as_str()
+            .expect("text")
+            .to_owned();
+        let indices: Vec<u64> =
+            serde_json::from_value(lock["node_view"]["output_indices"].clone()).expect("a list");
+        let mut reader = hex::decode(&raw).expect("hex");
+        let transaction =
+            MoneroTransaction::<NotPruned>::read(&mut reader.as_slice()).expect("decodes");
+        reader.clear();
+        let MoneroTransaction::V2 {
+            prefix,
+            proofs: Some(proofs),
+        } = &transaction
+        else {
+            panic!("the captured lock is a RingCT transaction");
+        };
+        let mut monero = self.rig.monero.lock().expect("not poisoned");
+        for (position, index) in indices.iter().enumerate() {
+            monero.outs.insert(
+                *index,
+                (
+                    hex::encode(&prefix.outputs[position].key.to_bytes()),
+                    hex::encode(&proofs.base.commitments[position].to_bytes()),
+                ),
+            );
+        }
+        monero
+            .output_indices
+            .insert(self.monero_txid.clone(), indices);
+        monero
+            .transactions
+            .insert(self.monero_txid.clone(), (raw, 137));
+        monero.height = height;
+    }
+
+    async fn start(&self) -> (Live, Position, eigenswap_core::machine::SwapRecord) {
+        let mut env = Environment::open(self.rig.endpoints)
+            .await
+            .expect("regtest");
+        let wallet = load_wallet(&self.rig.data_dir).expect("created");
+        let dir = SwapDir::in_data_dir(&self.rig.data_dir);
+        let log = Arc::new(Log::new(Some(&self.rig.data_dir), false));
+        let (record, identity, position) = begin(
+            &mut env,
+            &wallet,
+            &self.rig.data_dir,
+            &dir,
+            &log,
+            &self.request,
+        )
+        .await
+        .expect("setup against the stub");
+        let live = Live::new(env, record.clone(), dir, log, identity, false)
+            .with_request_timeout(Some(Duration::from_secs(2)));
+        (live, position, record)
+    }
+
+    /// A new `Live` for the stored swap, as after a restart.
+    async fn restart(&self) -> (Live, Position) {
+        let env = Environment::open(self.rig.endpoints)
+            .await
+            .expect("regtest");
+        let dir = SwapDir::in_data_dir(&self.rig.data_dir);
+        let (record, identity, position) =
+            eigenswap_regtest::commands::load(&dir).expect("a stored swap");
+        let log = Arc::new(Log::new(Some(&self.rig.data_dir), false));
+        (
+            Live::new(env, record, dir, log, identity, false)
+                .with_request_timeout(Some(Duration::from_secs(2))),
+            position,
+        )
+    }
+}
+
 async fn run_for(live: &mut Live, position: &mut Position, millis: u64) -> Outcome {
     let options = RunOptions {
         stop_after: None,
@@ -781,96 +1507,117 @@ async fn run_for(live: &mut Live, position: &mut Position, millis: u64) -> Outco
         .expect("the journal works")
 }
 
-#[tokio::test]
-async fn the_happy_path_recovers_the_makers_share_and_proves_control_of_the_captured_lock() {
-    let behavior = Behavior {
-        keys: captured_maker_keys,
-        ..Behavior::default()
-    };
-    let mut rig = Rig::new("happy", behavior, REGTEST_GENESIS_HEADER).await;
-    rig.init_and_fund(5_000_000).await;
-    let taker = secrets("taker_secrets");
-    let swap_id = SwapId::from_bytes(
-        hex::decode_array(&taker["swap_id"].as_str().expect("text").replace('-', ""))
-            .expect("a uuid"),
-    );
-    let request = SwapRequest {
-        amount_sat: 1_000_000,
-        xmr_address: XMR_ADDRESS.into(),
-        fee_estimate_per_kvb: None,
-        test_keys: Some(TestKeys {
-            swap_id,
-            bitcoin: BitcoinSecretKey::from_be_bytes(secret(&taker, "b")).expect("valid"),
-            spend_share: CrossCurveSecret::from_le_bytes(secret(&taker, "s_b_le")).expect("valid"),
-            view_share: MoneroViewKey::from_canonical_bytes(secret(&taker, "v_b")).expect("valid"),
-        }),
-    };
-    let mut env = Environment::open(rig.endpoints).await.expect("regtest");
-    let wallet = load_wallet(&rig.data_dir).expect("created");
-    let dir = SwapDir::in_data_dir(&rig.data_dir);
-    let log = Arc::new(Log::new(Some(&rig.data_dir), false));
-    let (record, identity, mut position) =
-        begin(&mut env, &wallet, &rig.data_dir, &dir, &log, &request)
-            .await
-            .expect("setup against the stub");
-    let mut live = Live::new(
-        env,
-        record.clone(),
-        dir.clone(),
-        Arc::clone(&log),
-        identity,
-        false,
-    );
-
-    // (a) Lock broadcast, then one confirmation.
-    assert_eq!(
-        run_for(&mut live, &mut position, 300).await,
-        Outcome::Waiting
-    );
-    assert_eq!(state_name(&position.state), "BtcLocked");
-    let lock_txid = record.signed_lock().txid();
-    assert_eq!(
-        rig.chain
-            .lock()
-            .expect("not poisoned")
-            .confirmations(&lock_txid),
-        Some(0)
-    );
-    rig.mine(1);
-
-    // (b) The maker locks Monero: the real transaction of the capture, in
-    // block 137 of the fake daemon, and sends its transfer proof.
-    let lock = &vectors("monero/transactions.json")["lock"][0];
-    let monero_txid = lock["txid"].as_str().expect("text").to_owned();
-    {
-        let mut monero = rig.monero.lock().expect("not poisoned");
-        monero.transactions.insert(
-            monero_txid.clone(),
-            (
-                lock["node_view"]["as_hex"]
-                    .as_str()
-                    .expect("text")
-                    .to_owned(),
-                137,
-            ),
-        );
-        monero.height = 138;
+async fn run_until(live: &mut Live, position: &mut Position, state: &str, rounds: usize) {
+    for _ in 0..rounds {
+        if state_name(&position.state) == state {
+            return;
+        }
+        run_for(live, position, 100).await;
     }
+    assert_eq!(state_name(&position.state), state);
+}
+
+/// Checks a submitted sweep the way a recipient and an auditor would.
+fn check_sweep(raw_hex: &str, destination: &Destination, summary: &Value) {
+    let raw = hex::decode(raw_hex).expect("hex");
+    let transaction =
+        MoneroTransaction::<NotPruned>::read(&mut raw.as_slice()).expect("the sweep decodes");
+    let MoneroTransaction::V2 {
+        prefix,
+        proofs: Some(proofs),
+    } = &transaction
+    else {
+        panic!("the sweep is a RingCT transaction");
+    };
+    // XMR-83: one input with a ring of 16, two outputs, no unlock time.
+    assert_eq!(proofs.rct_type(), RctType::ClsagBulletproofPlus);
+    let [Input::ToKey {
+        key_offsets,
+        key_image,
+        ..
+    }] = prefix.inputs.as_slice()
+    else {
+        panic!("exactly one input");
+    };
+    assert_eq!(key_offsets.len(), 16);
+    assert_eq!(prefix.outputs.len(), 2);
+    assert_eq!(prefix.additional_timelock, Timelock::None);
+    // The ring holds the real output, global index 158, among 15 others,
+    // all distinct and all older than the unlock window.
+    let mut index = 0u64;
+    let ring: Vec<u64> = key_offsets
+        .iter()
+        .map(|offset| {
+            index += offset;
+            index
+        })
+        .collect();
+    assert!(ring.contains(&158), "{ring:?}");
+    assert!(ring.windows(2).all(|pair| pair[0] < pair[1]), "{ring:?}");
+    // XMR-83: no extra data beyond the transaction keys and the dummy
+    // payment identifier the wallet format expects.
+    assert!(
+        prefix.extra.len() < 100,
+        "extra is {} bytes",
+        prefix.extra.len()
+    );
+    // XMR-85: the fee in the transaction is the fee reported, and the
+    // destination receives the input less that fee.
+    assert_eq!(
+        proofs.base.fee,
+        summary["fee_piconero"].as_u64().expect("a fee")
+    );
+    assert_eq!(
+        hex::encode(&key_image.to_bytes()),
+        summary["key_image"].as_str().expect("text")
+    );
+    assert_eq!(
+        hex::encode(&transaction.hash()),
+        summary["txid"].as_str().expect("text")
+    );
+    let amount = summary["amount_piconero"].as_u64().expect("an amount");
+    assert_eq!(amount + proofs.base.fee, 1_000_000_000_000);
+    assert!(
+        proofs.base.fee > 0 && proofs.base.fee < 100_000_000_000,
+        "an implausible fee: {}",
+        proofs.base.fee
+    );
+    // The recipient, scanning with its own view key, finds exactly that amount.
+    let found = scan_transaction(
+        &destination.spend_public,
+        &destination.view_private,
+        &raw,
+        0,
+        16,
+    )
+    .expect("scans");
+    assert_eq!(found.len(), 1, "one output for the destination");
+    assert_eq!(found[0].commitment().amount, amount);
+}
+
+/// Runs the swap until the maker's Monero lock is verified, while the stub
+/// pushes its transfer proof on every connection the taker opens. Returns
+/// the stub's side of those connections.
+async fn until_xmr_seen(
+    captured: &mut Captured,
+    live: &mut Live,
+    position: &mut Position,
+) -> Vec<common::StubConnection> {
     let proof = TransferProofRequest {
-        swap_id,
+        swap_id: captured.swap_id,
         tx_lock_proof: TransferProof {
-            tx_hash: hex::decode_array(&monero_txid).expect("a hash"),
+            tx_hash: hex::decode_array(&captured.monero_txid).expect("a hash"),
             tx_key: [0x0a; 32],
         },
     };
-    // The harness reconnects with the identity of the setup; the stub pushes
-    // the proof on whichever connection is alive.
     let pushed = Arc::new(Mutex::new(Vec::new()));
-    let mut acknowledged = false;
-    for _ in 0..40 {
-        while let Ok(connection) =
-            tokio::time::timeout(Duration::from_millis(5), rig.stub.next_connection()).await
-        {
+    let mut connections = Vec::new();
+    // One run until the proof is verified; meanwhile the stub pushes the
+    // proof on every connection the taker opens.
+    let pusher = async {
+        loop {
+            let connection = captured.rig.stub.next_connection().await;
+            connections.push(connection.clone());
             let (proof, pushed) = (proof.clone(), Arc::clone(&pushed));
             tokio::spawn(async move {
                 if let Ok(answer) = connection.push_transfer_proof(&proof).await {
@@ -878,45 +1625,178 @@ async fn the_happy_path_recovers_the_makers_share_and_proves_control_of_the_capt
                 }
             });
         }
-        run_for(&mut live, &mut position, 100).await;
-        acknowledged = pushed
-            .lock()
-            .expect("not poisoned")
-            .iter()
-            .any(|answer| answer == &[0x80]);
-        if acknowledged && state_name(&position.state) == "XmrSeen" {
+    };
+    let to_xmr_seen = RunOptions {
+        stop_after: Some("xmr-seen".into()),
+        wait: Duration::from_secs(10),
+        poll: Duration::from_millis(40),
+    };
+    let policy = TakerPolicy::default();
+    tokio::select! {
+        outcome = run(live, &policy, position, &to_xmr_seen) => {
+            assert_eq!(outcome.expect("the journal works"), Outcome::Stopped);
+        }
+        () = pusher => unreachable!(),
+    }
+    assert_eq!(state_name(&position.state), "XmrSeen");
+    // FSM-65, FSM-66: acknowledged, and only after the state was stored.
+    for _ in 0..50 {
+        if !pushed.lock().expect("not poisoned").is_empty() {
             break;
         }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(pushed
+        .lock()
+        .expect("not poisoned")
+        .iter()
+        .any(|answer| answer == &[0x80]));
+
+    connections
+}
+
+#[tokio::test]
+async fn a_maker_that_never_acknowledges_the_signature_changes_nothing() {
+    // FSM-69 rule 3, FSM-71: the request is repeated; the state does not move.
+    let mut captured = captured("silent-encsig", |behavior| {
+        behavior.encsig = common::EncsigBehavior::Hang;
+    })
+    .await;
+    let (mut live, mut position, _record) = captured.start().await;
+    run_for(&mut live, &mut position, 300).await;
+    captured.rig.mine(1);
+    captured.maker_locks_monero(138);
+    until_xmr_seen(&mut captured, &mut live, &mut position).await;
+    captured.rig.monero.lock().expect("not poisoned").height = 150;
+    let outcome = run_for(&mut live, &mut position, 5_000).await;
+    assert_eq!(
+        (outcome, state_name(&position.state).as_str()),
+        (Outcome::Waiting, "SigReady")
+    );
+    // The signature left the device: a later refund waits for three confirmations (FSM-83).
+    assert!(position.progress.signature_released);
+    let requests = captured.rig.stub.log().encsig_requests;
+    assert!(
+        requests.len() >= 2,
+        "the request was repeated: {}",
+        requests.len()
+    );
+    assert!(
+        requests.iter().all(|request| request == &requests[0]),
+        "the same bytes on every attempt (FSM-72)"
+    );
+    let text = std::fs::read_to_string(captured.rig.data_dir.join("harness.log")).expect("a log");
+    assert!(
+        text.contains("the encrypted signature request was not acknowledged, will retry")
+            && text.contains("did not finish within 2 s"),
+        "the log names the request and its deadline"
+    );
+    // What the operator is told names the maker, not a block.
+    drop(live);
+    let (code, out) = captured
+        .rig
+        .cli(
+            "resume",
+            &["--wait-secs", "0", "--request-timeout-secs", "1"],
+        )
+        .await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (2, Some("SigReady")),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("acknowledge the encrypted signature"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn the_happy_path_ends_with_the_sweep_confirmed() {
+    let mut captured = captured("happy", |_| {}).await;
+    let (mut live, mut position, record) = captured.start().await;
+
+    // (a) Lock broadcast, then one confirmation.
+    assert_eq!(
+        run_for(&mut live, &mut position, 300).await,
+        Outcome::Waiting
+    );
+    assert_eq!(state_name(&position.state), "BtcLocked");
+    // VEC-11: the lock's locktime is the height it was built at.
+    assert_eq!(
+        record.signed_lock().lock_time,
+        captured.rig.chain.lock().expect("not poisoned").tip
+    );
+    captured.rig.mine(1);
+
+    // (b) The maker locks Monero and sends its transfer proof on whichever
+    // connection is alive.
+    captured.maker_locks_monero(138);
+    let mut connections = until_xmr_seen(&mut captured, &mut live, &mut position).await;
+
+    // NET-32: the maker closes the connection after two idle minutes (here:
+    // at once). That changes nothing; the driver dials again with the
+    // identity of the setup.
+    let before = live.connections();
+    let closer = tokio::spawn({
+        let mut stub_connections = Vec::new();
+        std::mem::swap(&mut stub_connections, &mut connections);
+        async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            stub_connections
+        }
+    });
+    // One long run: it connects, the stub drops the connection under it,
+    // and the same run dials again after the redial interval.
+    let reconnect = async {
+        let dropped = closer.await.expect("joins");
+        loop {
+            while let Ok(connection) = tokio::time::timeout(
+                Duration::from_millis(5),
+                captured.rig.stub.next_connection(),
+            )
+            .await
+            {
+                connection.close();
+            }
+            for connection in &dropped {
+                connection.close();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        outcome = run_for(&mut live, &mut position, 6_500) => assert_eq!(outcome, Outcome::Waiting),
+        () = reconnect => unreachable!(),
     }
     assert!(
-        acknowledged,
-        "the transfer proof was acknowledged after it was stored"
+        live.connections() >= before + 2,
+        "the driver did not reconnect within the run: {} connections before, {} after",
+        before,
+        live.connections()
     );
-    assert_eq!(state_name(&position.state), "XmrSeen");
-    let verified = position
-        .progress
-        .verified_lock
-        .expect("verified by the taker's own keys");
-    assert_eq!(hex::encode(&verified.txid), monero_txid);
-    assert_eq!(verified.amount, 1_000_000_000_000);
+    assert_eq!(
+        state_name(&position.state),
+        "XmrSeen",
+        "a closed connection is not a state change"
+    );
+    let peers = captured.rig.stub.log().taker_peers;
+    assert!(
+        peers.len() >= 3 && peers.iter().all(|peer| *peer == peers[0]),
+        "one identity for the whole swap: {peers:?}"
+    );
 
-    // Ten confirmations, then the encrypted signature goes out and is acknowledged.
-    rig.monero.lock().expect("not poisoned").height = 147;
-    for _ in 0..20 {
-        run_for(&mut live, &mut position, 100).await;
-        if state_name(&position.state) == "SigSent" {
-            break;
-        }
-    }
-    assert_eq!(state_name(&position.state), "SigSent");
-    assert!(position.progress.signature_released);
-    let requests = rig.stub.log().encsig_requests;
-    assert!(!requests.is_empty());
+    // Ten confirmations: the encrypted signature goes out and is acknowledged.
+    captured.rig.monero.lock().expect("not poisoned").height = 147;
+    run_until(&mut live, &mut position, "SigSent", 30).await;
+    let requests = captured.rig.stub.log().encsig_requests;
     let (sent_for, released) = decode_encrypted_signature_request(&requests[0]).expect("decodes");
-    assert_eq!(sent_for, swap_id);
+    assert_eq!(sent_for, captured.swap_id);
 
-    // The maker redeems: it decrypts the taker's signature with its share
-    // and publishes the redeem transaction.
+    // The maker redeems with the decrypted signature.
     let maker = captured_maker_keys();
     let graph = record.graph();
     let redeem = graph
@@ -926,97 +1806,275 @@ async fn the_happy_path_recovers_the_makers_share_and_proves_control_of_the_capt
             &graph.sign(TxKind::Redeem, &maker.bitcoin).expect("signs"),
         )
         .expect("a valid redeem");
-    rig.chain
+    publish(&captured.rig, redeem);
+    captured.rig.mine(1);
+
+    // The taker extracts the maker's share, checks control of the output,
+    // signs the sweep and stores it. The daemon refuses the first
+    // submission; nothing is signed again.
+    captured
+        .rig
+        .monero
         .lock()
         .expect("not poisoned")
-        .accept(redeem)
-        .expect("spends the lock");
-    rig.mine(1);
+        .refuse_submissions = 1;
+    run_until(&mut live, &mut position, "SweepBuilt", 30).await;
+    let State::SweepBuilt { sweep: stored } = position.state.clone() else {
+        panic!("the signed sweep is in the stored state");
+    };
+    let dir = SwapDir::in_data_dir(&captured.rig.data_dir);
+    assert_eq!(
+        dir.last_state(&record)
+            .expect("decodes")
+            .map(|(state, _)| state_name(&state)),
+        Some("SweepBuilt".into())
+    );
+    let control: Value =
+        serde_json::from_slice(&std::fs::read(dir.path("control-proof.json")).expect("written"))
+            .expect("json");
+    assert_eq!(control["controls_lock_output"], true);
+    assert_eq!(
+        captured
+            .rig
+            .monero
+            .lock()
+            .expect("not poisoned")
+            .submissions,
+        vec![hex::encode(&stored)]
+    );
 
-    // The taker sees it, extracts the maker's share and shows that the
-    // joint key controls the Monero output.
-    let mut outcome = Outcome::Waiting;
+    // A restart in between: the new process submits the stored bytes.
+    drop(live);
+    let (mut live, mut position) = captured.restart().await;
+    run_until(&mut live, &mut position, "SweepPublished", 30).await;
+    {
+        let monero = captured.rig.monero.lock().expect("not poisoned");
+        assert_eq!(monero.submissions.len(), 2);
+        assert_eq!(
+            monero.submissions[0], monero.submissions[1],
+            "the same signed bytes, never a second signature"
+        );
+    }
+
+    // XMR-88: the daemon forgets the transaction; it is submitted again.
+    let txid = hex::encode(&eigenswap_regtest::sweep::transaction_hash(&stored).expect("decodes"));
+    captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .transactions
+        .remove(&txid);
+    let mut live = live.with_sweep_resubmit(Duration::ZERO);
     for _ in 0..20 {
-        outcome = run_for(&mut live, &mut position, 100).await;
-        if outcome != Outcome::Waiting {
+        run_for(&mut live, &mut position, 100).await;
+        if captured
+            .rig
+            .monero
+            .lock()
+            .expect("not poisoned")
+            .submissions
+            .len()
+            == 3
+        {
             break;
         }
     }
-    assert_eq!(outcome, Outcome::ShareRecovered);
-    assert_eq!(state_name(&position.state), "BtcRedeemed");
-    assert!(live.control_proven());
-    let report = live.report(&position);
-    assert_eq!(
-        report["control_proof"]["controls_lock_output"], true,
-        "{report}"
-    );
-    assert_eq!(
-        report["control_proof"]["monero_lock_txid"],
-        monero_txid.as_str(),
-        "{report}"
-    );
-    assert_eq!(
-        report["control_proof"]["amount_piconero"], 1_000_000_000_000u64,
-        "{report}"
-    );
-    let stored: Value =
-        serde_json::from_slice(&std::fs::read(dir.path("control-proof.json")).expect("written"))
-            .expect("json");
-    assert_eq!(stored["controls_lock_output"], true);
+    {
+        let monero = captured.rig.monero.lock().expect("not poisoned");
+        assert_eq!(monero.submissions.len(), 3);
+        assert_eq!(monero.submissions[2], monero.submissions[0]);
+        assert!(monero.transactions.contains_key(&txid));
+    }
+    assert_eq!(state_name(&position.state), "SweepPublished");
 
-    // No secret reached the log without --debug-secrets.
-    let text = std::fs::read_to_string(rig.data_dir.join("harness.log")).expect("a log");
+    // One Monero block: the sweep confirms and the swap is complete.
+    captured.rig.monero.lock().expect("not poisoned").height += 1;
+    let mut outcome = Outcome::Waiting;
+    for _ in 0..20 {
+        outcome = run_for(&mut live, &mut position, 100).await;
+        if outcome == Outcome::Completed {
+            break;
+        }
+    }
+    assert_eq!(
+        (outcome, state_name(&position.state).as_str()),
+        (Outcome::Completed, "Redeemed")
+    );
+    let report = live.report(&position);
+    assert_eq!(report["terminal"], true, "{report}");
+    assert_eq!(report["sweep"]["status"], "confirmed", "{report}");
+    assert_eq!(report["sweep"]["txid"], txid.as_str(), "{report}");
+    assert_eq!(
+        report["sweep"]["destination"],
+        captured.destination.address.as_str(),
+        "{report}"
+    );
+    check_sweep(
+        &hex::encode(&stored),
+        &captured.destination,
+        &report["sweep"],
+    );
+    // The ring members were asked of the daemon together with the real one.
+    assert!(captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .requested_outs
+        .iter()
+        .any(|indexes| indexes.contains(&158)));
+
+    // What the operator sees afterwards: finished, with the stored results,
+    // and no refund section on a swap that was never refunded.
+    drop(live);
+    let (code, out) = captured.rig.cli("status", &[]).await;
+    assert_eq!(
+        (
+            code,
+            out["swap"]["state"].as_str(),
+            out["swap"]["terminal"].as_bool()
+        ),
+        (0, Some("Redeemed"), Some(true)),
+        "{out}"
+    );
+    assert_eq!(
+        out["swap"]["control_proof"]["controls_lock_output"], true,
+        "{out}"
+    );
+    assert_eq!(out["swap"]["sweep"]["txid"], txid.as_str(), "{out}");
+    assert_eq!(out["swap"]["refund"], Value::Null, "{out}");
+    let (code, out) = captured.rig.cli("resume", &["--wait-secs", "0"]).await;
+    assert_eq!(
+        (code, out["outcome"].as_str(), out["refund"].is_null()),
+        (0, Some("completed"), true),
+        "{out}"
+    );
+
+    // No secret reached the log, and the transcript names every step.
+    let text = std::fs::read_to_string(captured.rig.data_dir.join("harness.log")).expect("a log");
+    let taker = secrets("taker_secrets");
     for name in ["b", "s_b_le", "v_b"] {
         assert!(
             !text.contains(taker[name].as_str().expect("text")),
             "{name} leaked into the log"
         );
     }
-    assert!(!text.contains(&hex::encode(&*wallet.secret_bytes())));
-    // A later run starts from the stored state and ends the same way.
-    drop(live);
-    let (code, out) = rig
-        .cli("resume", &["--wait-secs", "5", "--poll-secs", "1"])
-        .await;
-    assert_eq!(
-        (code, out["outcome"].as_str(), out["state"].as_str()),
-        (0, Some("share-recovered"), Some("BtcRedeemed")),
-        "{out}"
-    );
-
-    // The transcript names what the machine saw and did.
-    let text = std::fs::read_to_string(rig.data_dir.join("harness.log")).expect("a log");
     for expected in [
         "effect: BroadcastLock",
         "effect: VerifyMoneroLock",
         "effect: SendEncryptedSignature",
         "effect: FetchRedeem",
         "effect: BuildSweep",
+        "effect: PublishSweep",
+        "the connection to the maker ended",
+        "the Monero daemon did not take sweep",
+        "sweep signed:",
         "chain: {",
     ] {
         assert!(text.contains(expected), "the log lacks {expected:?}");
     }
-    // A swap resting in BtcRedeemed blocks a new one until it is archived.
-    let swap = [
-        "--amount-sat",
-        "100000",
-        "--xmr-address",
-        XMR_ADDRESS,
-        "--stop-after",
-        "btc-locked",
-        "--wait-secs",
-        "5",
-        "--poll-secs",
-        "1",
-    ];
-    let (code, out) = rig.cli("swap", &swap).await;
-    assert_eq!(code, 1, "{out}");
-    let (code, out) = rig.cli("archive", &[]).await;
+    // A finished swap makes room for the next one.
+    let (code, out) = captured.rig.cli("archive", &[]).await;
     assert_eq!(
-        (code, out["state"].as_str(), out["was_finished"].as_bool()),
-        (0, Some("BtcRedeemed"), Some(false)),
+        (code, out["was_finished"].as_bool()),
+        (0, Some(true)),
         "{out}"
     );
-    let (code, out) = rig.cli("status", &[]).await;
-    assert_eq!((code, &out["swap"]), (0, &Value::Null), "{out}");
+}
+
+#[tokio::test]
+async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
+    // FSM-48, FSM-74 to FSM-77, XMR-108.
+    let mut captured = captured("punished-redeem", |_| {}).await;
+    let (mut live, mut position, _record) = captured.start().await;
+    run_for(&mut live, &mut position, 300).await;
+    assert_eq!(state_name(&position.state), "BtcLocked");
+    drop(live);
+    captured.rig.mine(1);
+    // The maker locked its Monero long ago; the taker never came back.
+    captured.maker_locks_monero(160);
+    punished(&captured.rig, captured_maker_keys());
+    let _ = &mut captured;
+
+    // One resume: punished is seen, the maker is asked and answers with its
+    // share, the transaction it names is verified with the taker's own keys,
+    // the sweep is signed, stored and submitted.
+    let resume = [
+        "--wait-secs",
+        "4",
+        "--poll-secs",
+        "1",
+        "--request-timeout-secs",
+        "2",
+    ];
+    let (code, out) = captured.rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str()),
+        (2, Some("SweepPublished")),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("mine-xmr 1"),
+        "{out}"
+    );
+    assert_eq!(out["control_proof"]["controls_lock_output"], true, "{out}");
+    assert_eq!(captured.rig.stub.log().redeem_requests.len(), 1);
+    let submissions = captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .submissions
+        .clone();
+    assert_eq!(submissions.len(), 1);
+    check_sweep(&submissions[0], &captured.destination, &out["sweep"]);
+
+    captured.rig.monero.lock().expect("not poisoned").height += 1;
+    let (code, out) = captured.rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["outcome"].as_str()),
+        (0, Some("Redeemed"), Some("completed")),
+        "{out}"
+    );
+    assert_eq!(out["sweep"]["status"], "confirmed", "{out}");
+    // The Bitcoin is gone to the maker; the Monero arrived: no refund section.
+    assert_eq!(out["refund"], Value::Null, "{out}");
+    let text = std::fs::read_to_string(captured.rig.data_dir.join("harness.log")).expect("a log");
+    assert!(
+        text.contains("cooperative redeem answer") && text.contains("verified, output"),
+        "the maker's claim was verified before the sweep"
+    );
+}
+
+#[tokio::test]
+async fn the_sweep_fee_rate_and_destination_rules() {
+    // XMR-85: priority 2 of four, or the single rate of an older daemon.
+    assert!(fee_rate(&[1_200_000, 4_700_000, 19_000_000, 240_000_000], 10_000).is_ok());
+    assert!(fee_rate(&[20_000], 10_000).is_ok());
+    // Above ten million per weight unit: refused, not retried.
+    assert!(matches!(
+        fee_rate(&[1, 10_000_001], 10_000),
+        Err(SweepError::Refused(_))
+    ));
+    assert!(matches!(
+        fee_rate(&[10_000_001], 1),
+        Err(SweepError::Refused(_))
+    ));
+    // A daemon without a fee: tried again later.
+    assert!(matches!(fee_rate(&[], 1), Err(SweepError::Retry(_))));
+    assert!(matches!(fee_rate(&[0, 0], 1), Err(SweepError::Retry(_))));
+
+    // XMR-84: standard addresses and subaddresses in mainnet format.
+    assert!(parse_destination(XMR_ADDRESS).is_ok());
+    assert!(parse_destination(&destination().address).is_ok());
+    for bad in ["", "4AX9", "bcrt1qmv8f3d3r5z8tzjjwas6njsqyqy653tk98w998x"] {
+        assert!(
+            matches!(parse_destination(bad), Err(SweepError::Refused(_))),
+            "{bad}"
+        );
+    }
 }

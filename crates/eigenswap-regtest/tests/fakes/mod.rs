@@ -38,6 +38,9 @@ pub struct Chain {
     transactions: Vec<(Transaction, Option<u32>)>,
     funded: u32,
     pub broadcasts: Vec<Txid>,
+    /// For this many calls the server answers as if the newest block did
+    /// not exist yet, the way a real server lags behind its node.
+    pub stale_answers: u32,
 }
 
 impl Chain {
@@ -158,6 +161,31 @@ impl Chain {
     }
 
     fn answer(&mut self, method: &str, params: &Value) -> Result<Value, String> {
+        // A lagging index: the newest block and everything in it is unseen.
+        if self.stale_answers > 0
+            && method != "server.version"
+            && method != "blockchain.block.header"
+        {
+            self.stale_answers -= 1;
+            let newest = self.tip;
+            let hidden: Vec<(Transaction, Option<u32>)> = self
+                .transactions
+                .iter()
+                .filter(|(_, height)| *height == Some(newest))
+                .cloned()
+                .collect();
+            self.transactions
+                .retain(|(_, height)| *height != Some(newest));
+            self.tip -= 1;
+            let answer = self.answer_now(method, params);
+            self.tip += 1;
+            self.transactions.extend(hidden);
+            return answer;
+        }
+        self.answer_now(method, params)
+    }
+
+    fn answer_now(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         let text = |index: usize| {
             params
                 .get(index)
@@ -224,6 +252,7 @@ pub async fn electrum(genesis_header: &'static str) -> (SocketAddr, Arc<Mutex<Ch
         transactions: Vec::new(),
         funded: 0,
         broadcasts: Vec::new(),
+        stale_answers: 0,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -271,6 +300,42 @@ pub struct Monero {
     pub mainnet: bool,
     /// Transactions by hash hex: serialized hex and containing block.
     pub transactions: HashMap<String, (String, u64)>,
+    /// Global output indices of a transaction, by hash hex.
+    pub output_indices: HashMap<String, Vec<u64>>,
+    /// Real outputs by global index: key and commitment, hex. Every other
+    /// index is answered with a made-up, valid output.
+    pub outs: HashMap<u64, (String, String)>,
+    /// The block whose three extra outputs are the lock transaction's.
+    pub lock_block: u64,
+    /// Fee estimate: per-weight rates for priorities 1 to 4, and the mask.
+    pub fees: Vec<u64>,
+    pub quantization_mask: u64,
+    /// How many submissions to refuse before accepting.
+    pub refuse_submissions: u32,
+    /// Every raw transaction that was submitted, in order, hex.
+    pub submissions: Vec<String>,
+    /// Every set of output indices that was asked for.
+    pub requested_outs: Vec<Vec<u64>>,
+    /// What `is_key_image_spent` answers.
+    pub key_image_status: u64,
+}
+
+impl Monero {
+    /// RingCT outputs up to and including `block`: one per block plus 20
+    /// at the start, and three more from the lock transaction's block on.
+    fn cumulative(&self, block: u64) -> u64 {
+        block + 21 + if block >= self.lock_block { 3 } else { 0 }
+    }
+}
+
+fn made_up_point(label: &str, index: u64) -> String {
+    use sha2::{Digest, Sha256};
+    let seed: [u8; 32] = Sha256::digest(format!("{label}{index}").as_bytes()).into();
+    hex::encode(
+        &monero_wallet::ed25519::Point::biased_hash(seed)
+            .compress()
+            .to_bytes(),
+    )
 }
 
 /// A fake Monero daemon RPC on a loopback port.
@@ -280,6 +345,15 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
         nettype: "fakechain",
         mainnet: false,
         transactions: HashMap::new(),
+        output_indices: HashMap::new(),
+        outs: HashMap::new(),
+        lock_block: 137,
+        fees: vec![1_200_000, 4_700_000, 19_000_000, 240_000_000],
+        quantization_mask: 10_000,
+        refuse_submissions: 0,
+        submissions: Vec::new(),
+        requested_outs: Vec::new(),
+        key_image_status: 0,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -319,7 +393,7 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                 let body: Value =
                     serde_json::from_slice(&request[head_end..head_end + length]).ok()?;
                 let answer = {
-                    let state = state.lock().expect("not poisoned");
+                    let mut state = state.lock().expect("not poisoned");
                     match (path.as_str(), body["method"].as_str()) {
                         ("/json_rpc", Some("get_info")) => {
                             json!({"jsonrpc": "2.0", "id": "0", "result": {
@@ -332,14 +406,84 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                                 "block_header": {"major_version": 16, "height": body["params"]["height"]}, "status": "OK",
                             }})
                         }
+                        ("/json_rpc", Some("get_output_distribution")) => {
+                            let from = body["params"]["from_height"].as_u64().unwrap_or(0);
+                            let to = match body["params"]["to_height"].as_u64().unwrap_or(0) {
+                                0 => state.height - 1,
+                                to => to.min(state.height - 1),
+                            };
+                            let distribution: Vec<u64> =
+                                (from..=to).map(|block| state.cumulative(block)).collect();
+                            json!({"jsonrpc": "2.0", "id": "0", "result": {"status": "OK", "distributions": [{
+                                "amount": 0, "base": 0, "start_height": from, "distribution": distribution,
+                            }]}})
+                        }
+                        ("/json_rpc", Some("get_fee_estimate")) => {
+                            json!({"jsonrpc": "2.0", "id": "0", "result": {
+                                "status": "OK", "fee": state.fees[0], "fees": state.fees,
+                                "quantization_mask": state.quantization_mask,
+                            }})
+                        }
+                        ("/get_outs", _) => {
+                            let indexes: Vec<u64> = body["outputs"]
+                                .as_array()
+                                .map(|outputs| {
+                                    outputs
+                                        .iter()
+                                        .filter_map(|output| output["index"].as_u64())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let outs: Vec<Value> = indexes
+                                .iter()
+                                .map(|index| {
+                                    let (key, mask) = state.outs.get(index).cloned().unwrap_or_else(|| {
+                                        (made_up_point("key", *index), made_up_point("mask", *index))
+                                    });
+                                    json!({"height": 1, "key": key, "mask": mask, "txid": "", "unlocked": true})
+                                })
+                                .collect();
+                            state.requested_outs.push(indexes);
+                            json!({"status": "OK", "untrusted": false, "outs": outs})
+                        }
+                        ("/send_raw_transaction", _) => {
+                            let raw = body["tx_as_hex"].as_str().unwrap_or_default().to_owned();
+                            state.submissions.push(raw.clone());
+                            let hash = hex::decode(&raw).and_then(|bytes| {
+                                eigenswap_regtest::sweep::transaction_hash(&bytes)
+                            });
+                            match hash {
+                                Some(_) if state.refuse_submissions > 0 => {
+                                    state.refuse_submissions -= 1;
+                                    json!({"status": "Failed", "reason": "fee too low", "fee_too_low": true, "double_spend": false})
+                                }
+                                Some(hash) => {
+                                    // In the pool until the next block: it is mined when the height moves.
+                                    let block = state.height;
+                                    state.transactions.insert(hex::encode(&hash), (raw, block));
+                                    json!({"status": "OK", "not_relayed": false})
+                                }
+                                None => {
+                                    json!({"status": "Failed", "reason": "invalid transaction"})
+                                }
+                            }
+                        }
+                        ("/is_key_image_spent", _) => {
+                            json!({"status": "OK", "spent_status": [state.key_image_status]})
+                        }
                         ("/get_transactions", _) => {
                             let hash = body["txs_hashes"][0].as_str().unwrap_or_default();
                             match state.transactions.get(hash) {
-                                Some((raw, block)) if *block < state.height => json!({
+                                Some((raw, block)) => json!({
                                     "status": "OK", "untrusted": false,
-                                    "txs": [{"tx_hash": hash, "as_hex": raw, "in_pool": false, "block_height": block}],
+                                    "txs": [{
+                                        "tx_hash": hash, "as_hex": raw,
+                                        "in_pool": *block >= state.height,
+                                        "block_height": if *block >= state.height { u64::MAX } else { *block },
+                                        "output_indices": state.output_indices.get(hash).cloned().unwrap_or_default(),
+                                    }],
                                 }),
-                                _ => {
+                                None => {
                                     json!({"status": "OK", "untrusted": false, "missed_tx": [hash]})
                                 }
                             }

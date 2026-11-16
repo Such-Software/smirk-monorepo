@@ -59,6 +59,29 @@ pub struct DaemonTransaction {
     pub block_height: Option<u64>,
     /// Whether the daemon flagged its answer as untrusted (XMR-114).
     pub untrusted: bool,
+    /// The global index of each output, for a mined transaction.
+    pub output_indices: Vec<u64>,
+}
+
+/// One output as the daemon serves it for ring selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DaemonOutput {
+    /// The output's one-time key.
+    pub key: [u8; 32],
+    /// The output's amount commitment.
+    pub mask: [u8; 32],
+    /// Whether the daemon considers it spendable now.
+    pub unlocked: bool,
+}
+
+/// The daemon's fee estimate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeeEstimate {
+    /// Piconero per weight unit for priorities 1 to 4, when the daemon
+    /// reports them; otherwise only the base rate.
+    pub fees: Vec<u64>,
+    /// The rounding mask.
+    pub quantization_mask: u64,
 }
 
 /// A client for the daemon at a loopback address.
@@ -245,6 +268,11 @@ impl Monerod {
                 .get("untrusted")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            output_indices: entry
+                .get("output_indices")
+                .and_then(Value::as_array)
+                .map(|indices| indices.iter().filter_map(Value::as_u64).collect())
+                .unwrap_or_default(),
         }))
     }
 
@@ -263,6 +291,151 @@ impl Monerod {
             .ok_or(MonerodError::Malformed {
                 path: method,
                 reason: "no major_version".into(),
+            })
+    }
+
+    /// The cumulative number of RingCT outputs after each block from
+    /// `from` to `to`, and the block the list starts at.
+    pub async fn output_distribution(
+        &self,
+        from: u64,
+        to: u64,
+    ) -> Result<(u64, Vec<u64>), MonerodError> {
+        let method = "get_output_distribution";
+        let malformed = |reason: &str| MonerodError::Malformed {
+            path: method,
+            reason: reason.to_owned(),
+        };
+        let result = self
+            .json_rpc(
+                method,
+                json!({"amounts": [0], "cumulative": true, "from_height": from, "to_height": to, "binary": false, "compress": false}),
+            )
+            .await?;
+        let entry = result
+            .get("distributions")
+            .and_then(Value::as_array)
+            .and_then(|list| list.first())
+            .ok_or_else(|| malformed("no distribution"))?;
+        let start = entry
+            .get("start_height")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| malformed("no start_height"))?;
+        let distribution = entry
+            .get("distribution")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("the distribution is not a list of numbers; the daemon may have ignored binary=false"))?
+            .iter()
+            .map(|value| value.as_u64().ok_or_else(|| malformed("a count is not a number")))
+            .collect::<Result<Vec<u64>, _>>()?;
+        Ok((start, distribution))
+    }
+
+    /// RingCT outputs by global index, in the order asked.
+    pub async fn outputs(&self, indexes: &[u64]) -> Result<Vec<DaemonOutput>, MonerodError> {
+        let path = "/get_outs";
+        let malformed = |reason: &str| MonerodError::Malformed {
+            path,
+            reason: reason.to_owned(),
+        };
+        let answer = self
+            .post(
+                path,
+                &json!({"outputs": indexes.iter().map(|index| json!({"amount": 0, "index": index})).collect::<Vec<_>>(), "get_txid": false}),
+            )
+            .await?;
+        if answer.get("status").and_then(Value::as_str) != Some("OK") {
+            return Err(malformed("status is not OK"));
+        }
+        let outs = answer
+            .get("outs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("no outs"))?;
+        if outs.len() != indexes.len() {
+            return Err(malformed(
+                "the daemon returned another number of outputs than asked",
+            ));
+        }
+        outs.iter()
+            .map(|out| {
+                let point = |name: &str| {
+                    out.get(name)
+                        .and_then(Value::as_str)
+                        .and_then(hex::decode_array::<32>)
+                };
+                Ok(DaemonOutput {
+                    key: point("key").ok_or_else(|| malformed("no key"))?,
+                    mask: point("mask").ok_or_else(|| malformed("no mask"))?,
+                    unlocked: out
+                        .get("unlocked")
+                        .and_then(Value::as_bool)
+                        .ok_or_else(|| malformed("no unlocked flag"))?,
+                })
+            })
+            .collect()
+    }
+
+    /// The daemon's fee estimate (XMR-85).
+    pub async fn fee_estimate(&self) -> Result<FeeEstimate, MonerodError> {
+        let method = "get_fee_estimate";
+        let result = self.json_rpc(method, json!({"grace_blocks": 10})).await?;
+        let base = result.get("fee").and_then(Value::as_u64);
+        let fees: Vec<u64> = result
+            .get("fees")
+            .and_then(Value::as_array)
+            .map(|fees| fees.iter().filter_map(Value::as_u64).collect())
+            .filter(|fees: &Vec<u64>| !fees.is_empty())
+            .or_else(|| base.map(|fee| vec![fee]))
+            .ok_or(MonerodError::Malformed {
+                path: method,
+                reason: "no fee".into(),
+            })?;
+        Ok(FeeEstimate {
+            fees,
+            quantization_mask: result
+                .get("quantization_mask")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1),
+        })
+    }
+
+    /// Submits a raw transaction. `Ok(None)` when the daemon took it,
+    /// `Ok(Some(reason))` when it answered and refused.
+    pub async fn submit(&self, raw: &[u8]) -> Result<Option<String>, MonerodError> {
+        let answer = self
+            .post(
+                "/send_raw_transaction",
+                &json!({"tx_as_hex": hex::encode(raw), "do_not_relay": false}),
+            )
+            .await?;
+        if answer.get("status").and_then(Value::as_str) == Some("OK") {
+            return Ok(None);
+        }
+        // The flags the daemon sets say why; pass them on as they are.
+        let mut refused = answer;
+        if let Some(object) = refused.as_object_mut() {
+            object.retain(|_, value| {
+                *value != Value::Bool(false) && *value != json!("") && *value != json!(0)
+            });
+        }
+        Ok(Some(refused.to_string()))
+    }
+
+    /// Whether a key image is spent: 0 no, 1 in the chain, 2 in the pool.
+    pub async fn key_image_status(&self, key_image: &[u8; 32]) -> Result<u64, MonerodError> {
+        let path = "/is_key_image_spent";
+        let answer = self
+            .post(path, &json!({"key_images": [hex::encode(key_image)]}))
+            .await?;
+        answer
+            .get("spent_status")
+            .and_then(Value::as_array)
+            .and_then(|list| list.first())
+            .and_then(Value::as_u64)
+            .ok_or(MonerodError::Malformed {
+                path,
+                reason: "no spent_status".into(),
             })
     }
 }

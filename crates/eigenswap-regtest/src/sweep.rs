@@ -1,0 +1,509 @@
+//! The Monero sweep of the joint lock output (XMR-80 to XMR-90).
+//!
+//! The transaction is built and signed by the vendored wallet library; this
+//! module supplies what it needs (the output with its position on the
+//! chain, the ring members, the fee rate) and checks what comes out.
+//!
+//! One input, ring size 16, no change, no extra data; one output to the
+//! destination and one of zero amount to a throwaway address (XMR-83). The
+//! fee is the minimum for that shape at the daemon's "normal" rate, and the
+//! destination receives the input less the fee (XMR-85).
+//!
+//! Nothing here can lose funds by being repeated (XMR-89): a sweep that is
+//! not signed leaves the output where it is, and once one is signed the
+//! same bytes are stored and submitted again, never a second signature.
+
+use std::{
+    future::Future,
+    ops::{Bound, RangeBounds},
+};
+
+use eigenswap_core::{
+    keys::MakerSpendShare,
+    machine::SwapRecord,
+    monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
+    params::MONERO_SPENDABLE_CONFIRMATIONS,
+};
+use monero_wallet::{
+    address::{AddressType, MoneroAddress, Network},
+    block::{Block, BlockHeader},
+    ed25519::{CompressedPoint, Point, Scalar},
+    interface::{
+        EvaluateUnlocked, FeeRate, InterfaceError, ProvidesBlockchainMeta,
+        ProvidesUnvalidatedDecoys, ScannableBlock, TransactionsError,
+    },
+    ringct::RctType,
+    send::{Change, SignableTransaction},
+    transaction::{Input, NotPruned, Pruned, Timelock, Transaction, TransactionPrefix},
+    OutputWithDecoys, Scanner, ViewPair, WalletOutput,
+};
+use rand_core::{OsRng, RngCore};
+use zeroize::Zeroizing;
+
+use crate::monerod::Monerod;
+
+/// XMR-83: the ring size.
+pub const RING_SIZE: u8 = 16;
+/// XMR-85: the largest fee rate accepted, in piconero per weight unit.
+pub const MAX_FEE_PER_WEIGHT: u64 = 10_000_000;
+
+/// Why no sweep was produced.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SweepError {
+    /// Nothing is wrong with the swap; the daemon or the chain is not ready.
+    /// Building is tried again (XMR-89).
+    #[error("the sweep cannot be built yet: {0}")]
+    Retry(String),
+    /// The sweep must not be built as asked. Trying again will not help.
+    #[error("refused: {0}")]
+    Refused(String),
+}
+
+/// A signed sweep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltSweep {
+    /// The serialized transaction, as submitted and as stored.
+    pub bytes: Vec<u8>,
+    /// Its hash.
+    pub txid: [u8; 32],
+    /// The fee it pays, in piconero.
+    pub fee: u64,
+    /// What the destination receives, in piconero.
+    pub amount: u64,
+    /// The key image of its one input.
+    pub key_image: [u8; 32],
+}
+
+fn retry(error: impl core::fmt::Display) -> SweepError {
+    SweepError::Retry(error.to_string())
+}
+
+fn refused(error: impl core::fmt::Display) -> SweepError {
+    SweepError::Refused(error.to_string())
+}
+
+fn interface(error: impl core::fmt::Display) -> InterfaceError {
+    InterfaceError::InterfaceError(error.to_string())
+}
+
+impl ProvidesBlockchainMeta for Monerod {
+    fn latest_block_number(&self) -> impl Send + Future<Output = Result<usize, InterfaceError>> {
+        async move {
+            let info = self.info().await.map_err(interface)?;
+            usize::try_from(info.height.saturating_sub(1)).map_err(interface)
+        }
+    }
+}
+
+/// The data ring selection needs, from the daemon's JSON endpoints. The
+/// wallet library validates what is returned (monotonic distribution, the
+/// real output among the answers).
+///
+/// SPEC-GAP(XMR-83): the clause says "decoys selected from the daemon's
+/// output distribution" and names no endpoint. These are the JSON forms of
+/// `get_output_distribution` and `get_outs`, written from the public
+/// daemon RPC documentation and never run against a real daemon. See
+/// QUESTIONS.md, round five, S2.
+impl ProvidesUnvalidatedDecoys for Monerod {
+    fn ringct_output_distribution(
+        &self,
+        range: impl Send + RangeBounds<usize>,
+    ) -> impl Send + Future<Output = Result<Vec<u64>, InterfaceError>> {
+        let from = match range.start_bound() {
+            Bound::Included(from) => Some(*from),
+            Bound::Excluded(from) => from.checked_add(1),
+            Bound::Unbounded => Some(0),
+        };
+        let to = match range.end_bound() {
+            Bound::Included(to) => Some(Some(*to)),
+            Bound::Excluded(to) => to.checked_sub(1).map(Some),
+            Bound::Unbounded => Some(None),
+        };
+        async move {
+            let internal = |reason: &str| InterfaceError::InternalError(reason.to_owned());
+            let from = from.ok_or_else(|| internal("the range's start is not representable"))?;
+            let to = match to.ok_or_else(|| internal("the range's end is not representable"))? {
+                Some(to) => to,
+                None => self.latest_block_number().await?,
+            };
+            if from > to {
+                return Err(internal("the range is empty"));
+            }
+            let (from_height, to_height) = (
+                u64::try_from(from).map_err(interface)?,
+                u64::try_from(to).map_err(interface)?,
+            );
+            // The daemon reads a `to_height` of zero as "up to the tip".
+            let zero_zero = from == 0 && to == 0;
+            let (start, mut distribution) = self
+                .output_distribution(from_height, if zero_zero { 1 } else { to_height })
+                .await
+                .map_err(interface)?;
+            if start < from_height || start > to_height.max(1) {
+                return Err(InterfaceError::InvalidInterface(format!(
+                    "asked for the distribution of blocks {from} to {to}, got one starting at {start}"
+                )));
+            }
+            if zero_zero {
+                distribution.truncate(1);
+                return Ok(distribution);
+            }
+            let expected = usize::try_from(to_height - start).map_err(interface)? + 1;
+            if distribution.len() != expected {
+                return Err(InterfaceError::InvalidInterface(format!(
+                    "the distribution has {} entries for {expected} blocks",
+                    distribution.len()
+                )));
+            }
+            Ok(distribution)
+        }
+    }
+
+    fn unlocked_ringct_outputs(
+        &self,
+        indexes: &[u64],
+        evaluate_unlocked: EvaluateUnlocked,
+    ) -> impl Send + Future<Output = Result<Vec<Option<[Point; 2]>>, TransactionsError>> {
+        async move {
+            if !matches!(evaluate_unlocked, EvaluateUnlocked::Normal) {
+                return Err(TransactionsError::InterfaceError(
+                    InterfaceError::InternalError(
+                        "only the daemon's own view of what is unlocked is supported".into(),
+                    ),
+                ));
+            }
+            let outputs = self.outputs(indexes).await.map_err(interface)?;
+            outputs
+                .into_iter()
+                .map(|output| {
+                    if !output.unlocked {
+                        return Ok(None);
+                    }
+                    // An undecodable key cannot be a ring member; the output is skipped.
+                    let Some(key) = CompressedPoint::from(output.key).decompress() else {
+                        return Ok(None);
+                    };
+                    let commitment =
+                        CompressedPoint::from(output.mask)
+                            .decompress()
+                            .ok_or_else(|| {
+                                TransactionsError::InterfaceError(InterfaceError::InvalidInterface(
+                                    "the daemon returned an output whose commitment is not a point"
+                                        .into(),
+                                ))
+                            })?;
+                    Ok(Some([key, commitment]))
+                })
+                .collect()
+        }
+    }
+}
+
+/// Scans one transaction for outputs to `(spend, view)`, with the
+/// transaction's real position among the chain's RingCT outputs, which
+/// ring selection needs (XMR-82: one transaction, one block, nothing else).
+pub fn scan_transaction(
+    spend_public: &[u8; 32],
+    view_private: &[u8; 32],
+    raw: &[u8],
+    first_output_index: u64,
+    hardfork_version: u8,
+) -> Result<Vec<WalletOutput>, SweepError> {
+    let mut reader = raw;
+    let transaction = Transaction::<NotPruned>::read(&mut reader).map_err(refused)?;
+    if !reader.is_empty() {
+        return Err(refused("trailing bytes after the transaction"));
+    }
+    let txid = transaction.hash();
+    let pruned: Transaction<Pruned> = transaction.into();
+    let spend = CompressedPoint::from(*spend_public)
+        .decompress()
+        .ok_or_else(|| refused("the spend key is not a point"))?;
+    let view = Scalar::read(&mut view_private.as_slice()).map_err(refused)?;
+    let pair = ViewPair::new(spend, Zeroizing::new(view)).map_err(refused)?;
+    // The scanner works on blocks: wrap the transaction in one that holds
+    // nothing else, so that its first output has the given global index.
+    let miner_transaction = Transaction::V2 {
+        prefix: TransactionPrefix {
+            additional_timelock: Timelock::None,
+            inputs: vec![Input::Gen(0)],
+            outputs: Vec::new(),
+            extra: Vec::new(),
+        },
+        proofs: None,
+    };
+    let header = BlockHeader {
+        hardfork_version,
+        hardfork_signal: 0,
+        timestamp: 0,
+        previous: [0; 32],
+        nonce: 0,
+    };
+    let block = Block::new(header, miner_transaction, vec![txid])
+        .ok_or_else(|| refused("could not wrap the transaction for scanning"))?;
+    let found = Scanner::new(pair)
+        .scan(ScannableBlock {
+            block,
+            transactions: vec![pruned],
+            output_index_for_first_ringct_output: Some(first_output_index),
+        })
+        .map_err(|error| refused(format!("{error:?}")))?;
+    Ok(found.not_additionally_locked())
+}
+
+/// The hash of a serialized transaction, when it decodes.
+#[must_use]
+pub fn transaction_hash(raw: &[u8]) -> Option<[u8; 32]> {
+    let mut reader = raw;
+    let transaction = Transaction::<NotPruned>::read(&mut reader).ok()?;
+    reader.is_empty().then(|| transaction.hash())
+}
+
+/// Parses the destination: a standard address or a subaddress in the
+/// format of the swap's Monero network, which on regtest is mainnet's
+/// (XMR-84). An integrated address is refused: the sweep carries no
+/// payment identifier.
+pub fn parse_destination(text: &str) -> Result<MoneroAddress, SweepError> {
+    let address = MoneroAddress::from_str(Network::Mainnet, text).map_err(|error| {
+        refused(format!(
+            "the destination is not a Monero address in mainnet format: {error:?}"
+        ))
+    })?;
+    if address.payment_id().is_some() || address.is_guaranteed() {
+        return Err(refused(
+            "the destination must be a standard address or a subaddress",
+        ));
+    }
+    Ok(address)
+}
+
+/// What a sweep is built from, already fetched and checked.
+pub struct SweepPlan {
+    /// The lock output with its ring.
+    pub input: OutputWithDecoys,
+    /// The amount of the lock output in piconero.
+    pub input_amount: u64,
+    /// The fee rate.
+    pub fee_rate: FeeRate,
+    /// Where the Monero goes.
+    pub destination: MoneroAddress,
+}
+
+/// Constructs and signs the sweep from a plan (XMR-83, XMR-85). Pure: no
+/// daemon is asked anything here.
+pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSweep, SweepError> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(&mut *seed);
+    // XMR-83: Monero wants two outputs; the second is zero to an address
+    // nobody holds a key for.
+    // SPEC-GAP(XMR-83): "a throwaway standard address" is read as two
+    // points with no known discrete logarithm. See QUESTIONS.md, round
+    // five, S1.
+    let mut bytes = [0u8; 64];
+    OsRng.fill_bytes(&mut bytes);
+    let (spend, view) = bytes.split_at(32);
+    let point = |half: &[u8]| Point::biased_hash(<[u8; 32]>::try_from(half).unwrap_or([0; 32]));
+    let throwaway = MoneroAddress::new(
+        Network::Mainnet,
+        AddressType::Legacy,
+        point(spend),
+        point(view),
+    );
+
+    let signable = |amount: u64| {
+        SignableTransaction::new(
+            RctType::ClsagBulletproofPlus,
+            seed.clone(),
+            vec![plan.input.clone()],
+            vec![(plan.destination, amount), (throwaway, 0)],
+            // No change output: what is not paid out is the fee.
+            Change::fingerprintable(None),
+            Vec::new(),
+            plan.fee_rate,
+        )
+        .map_err(|error| refused(format!("the sweep could not be constructed: {error}")))
+    };
+    // The fee depends on the transaction's size and the size on the fee's
+    // encoding. Start from the shape that pays everything as fee, then
+    // settle on the amount whose own necessary fee is what is left over.
+    let mut fee = signable(0)?.necessary_fee();
+    let mut settled = None;
+    for _ in 0..4 {
+        let amount = plan
+            .input_amount
+            .checked_sub(fee)
+            .filter(|amount| *amount > 0)
+            .ok_or_else(|| {
+                refused(format!(
+                    "XMR-85: the fee of {fee} piconero is not below the input of {}",
+                    plan.input_amount
+                ))
+            })?;
+        let candidate = signable(amount)?;
+        let necessary = candidate.necessary_fee();
+        if necessary == fee {
+            settled = Some((candidate, amount));
+            break;
+        }
+        fee = necessary;
+    }
+    let (signable, amount) = settled.ok_or_else(|| retry("the fee did not settle"))?;
+
+    let spend = Scalar::read(&mut spend_key.as_slice()).map_err(refused)?;
+    let transaction = signable
+        .sign(&mut OsRng, &Zeroizing::new(spend))
+        .map_err(|error| refused(format!("the sweep could not be signed: {error}")))?;
+
+    // XMR-83, XMR-85: check the shape and the fee of what was signed.
+    let Transaction::V2 {
+        prefix,
+        proofs: Some(proofs),
+    } = &transaction
+    else {
+        return Err(refused("the signed sweep is not a RingCT transaction"));
+    };
+    let [Input::ToKey {
+        key_offsets,
+        key_image,
+        ..
+    }] = prefix.inputs.as_slice()
+    else {
+        return Err(refused("the signed sweep does not have exactly one input"));
+    };
+    if key_offsets.len() != usize::from(RING_SIZE) || prefix.outputs.len() != 2 {
+        return Err(refused(
+            "the signed sweep has another ring size or output count than XMR-83 asks for",
+        ));
+    }
+    if proofs.base.fee != fee || prefix.additional_timelock != Timelock::None {
+        return Err(refused(format!(
+            "XMR-85: the signed sweep pays a fee of {} piconero, the computed fee is {fee}",
+            proofs.base.fee
+        )));
+    }
+    Ok(BuiltSweep {
+        bytes: transaction.serialize(),
+        txid: transaction.hash(),
+        fee,
+        amount,
+        key_image: key_image.to_bytes(),
+    })
+}
+
+/// The fee rate for the sweep: the daemon's estimate at priority 2,
+/// "normal" (XMR-85). A rate above ten million piconero per weight unit is
+/// refused.
+pub fn fee_rate(fees: &[u64], quantization_mask: u64) -> Result<FeeRate, SweepError> {
+    // Four values are priorities 1 to 4; an older daemon reports one.
+    // SPEC-GAP(XMR-85): "priority 2" is read as the second of the four
+    // rates of `get_fee_estimate`. See QUESTIONS.md, round five, S3.
+    let per_weight = *fees
+        .get(1)
+        .or_else(|| fees.first())
+        .ok_or_else(|| retry("the daemon reported no fee"))?;
+    if per_weight > MAX_FEE_PER_WEIGHT {
+        return Err(refused(format!(
+            "XMR-85: the daemon's fee estimate of {per_weight} piconero per weight unit is above {MAX_FEE_PER_WEIGHT}"
+        )));
+    }
+    FeeRate::new(per_weight, quantization_mask)
+        .ok_or_else(|| retry("the daemon reported a fee rate of zero"))
+}
+
+/// Builds and signs the sweep of the verified lock output (XMR-80 to
+/// XMR-85). The control of the output by the joint key is checked before
+/// anything is signed.
+pub async fn build(
+    monerod: &Monerod,
+    record: &SwapRecord,
+    maker_share: &MakerSpendShare,
+    verified: &VerifiedLock,
+    destination: &str,
+) -> Result<BuiltSweep, SweepError> {
+    let destination = parse_destination(destination)?;
+    // XMR-80: `s = s_a + s_b`, checked against `S` by the core.
+    let spend_key = record.spend_key(maker_share).map_err(refused)?;
+
+    // XMR-82: the lock transaction must be mined; one transaction, one block.
+    let found = monerod
+        .transaction(&verified.txid)
+        .await
+        .map_err(retry)?
+        .ok_or_else(|| retry("the daemon does not know the lock transaction"))?;
+    let block = found
+        .block_height
+        .ok_or_else(|| retry("the lock transaction is not in a block"))?;
+    let info = monerod.info().await.map_err(retry)?;
+    let top = info.height.saturating_sub(1);
+    // XMR-81: the output cannot be spent earlier.
+    let depth = confirmations(top, Some(block));
+    if depth < MONERO_SPENDABLE_CONFIRMATIONS {
+        return Err(retry(format!(
+            "the lock has {depth} of {MONERO_SPENDABLE_CONFIRMATIONS} confirmations"
+        )));
+    }
+    let version = monerod.hardfork_version(block).await.map_err(retry)?;
+    let evidence = LockEvidence {
+        candidate_txid: verified.txid,
+        transaction: LockTransactionBytes::Full(&found.raw),
+        source_flagged_untrusted: found.untrusted || info.untrusted,
+        block_hardfork_version: Some(version),
+        earlier_output_keys: &[],
+    };
+    if evidence.source_flagged_untrusted {
+        return Err(retry(
+            "the daemon flagged its answer as untrusted (XMR-114)",
+        ));
+    }
+    // The check a sweep rests on, before any signature exists.
+    record
+        .check_lock_output_control(maker_share, verified, &evidence)
+        .map_err(refused)?;
+
+    // SPEC-GAP(XMR-82): the clause fetches the block; the output's global
+    // index is taken from the daemon's answer for the transaction instead.
+    // See QUESTIONS.md, round five, S4.
+    let first_index = *found
+        .output_indices
+        .first()
+        .ok_or_else(|| retry("the daemon did not report the lock transaction's output indices"))?;
+    let outputs = scan_transaction(
+        record.joint_keys().spend_public(),
+        &record.joint_keys().view_private().to_bytes(),
+        &found.raw,
+        first_index,
+        version,
+    )?;
+    let output = outputs
+        .into_iter()
+        .find(|output| {
+            output.index_in_transaction() == verified.output_index
+                && output.key().compress().to_bytes() == verified.output_key
+                && output.commitment().amount == verified.amount
+        })
+        .ok_or_else(|| refused("XMR-75: the lock transaction does not hold the verified output"))?;
+    // The daemon's own index for that output must agree with its position.
+    let expected_index = usize::try_from(verified.output_index)
+        .ok()
+        .and_then(|index| found.output_indices.get(index))
+        .copied();
+    if expected_index != Some(output.index_on_blockchain()) {
+        return Err(retry(
+            "the daemon's output indices do not match the transaction's outputs",
+        ));
+    }
+
+    // XMR-83: ring members from the daemon's output distribution.
+    let top_block = usize::try_from(top).map_err(retry)?;
+    let input = OutputWithDecoys::new(&mut OsRng, monerod, RING_SIZE, top_block, output)
+        .await
+        .map_err(|error| retry(format!("ring selection failed: {error:?}")))?;
+    let estimate = monerod.fee_estimate().await.map_err(retry)?;
+    let plan = SweepPlan {
+        input,
+        input_amount: verified.amount,
+        fee_rate: fee_rate(&estimate.fees, estimate.quantization_mask)?,
+        destination,
+    };
+    sign(&plan, &spend_key.to_le_bytes())
+}

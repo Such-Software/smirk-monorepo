@@ -1,0 +1,1196 @@
+//! Effects and observations against the regtest environment, and the loop
+//! that drives a stored swap.
+//!
+//! [`Live`] performs the machine's effects (broadcasts, verification,
+//! delivery, the Monero sweep) and feeds the machine what it sees: the
+//! chains, the maker's transfer proof, the results of its own requests.
+//! Every event goes through [`advance`], so every state is durable before
+//! its effects are performed.
+//!
+//! A silent or absent maker is never a state change. A request that times
+//! out is logged with its name and tried again later; the swap's safety
+//! rests on the chain, which is watched whether or not the maker answers.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
+
+use eigenswap_core::{
+    bitcoin::{
+        graph::TxKind,
+        tx::{Transaction, Txid},
+    },
+    machine::{
+        BitcoinView, Effect, Event, MoneroLockRef, Observation, State, SwapRecord, TakerPolicy,
+        TxStatus,
+    },
+    monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
+    params::{MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS},
+    persist::encode_state,
+    wire::post_setup::encode_encrypted_signature_request,
+};
+use eigenswap_net::{
+    client::MakerClient,
+    connection::{PendingTransferProof, TransferProofs},
+    identity::NetworkIdentity,
+};
+use serde_json::{json, Value};
+use tokio::time::Instant;
+
+use crate::{
+    driver::{advance, kebab, state_name, Actions, Position},
+    guard::Environment,
+    hex,
+    log::{now_secs, Log},
+    store::{read_json, write_json, StoreError, SwapDir},
+    swap::dial,
+    sweep::{self, SweepError},
+};
+
+/// FSM-73: how often the encrypted signature is sent again while the
+/// maker's redeem is not seen.
+const ENCSIG_REPEAT: Duration = Duration::from_secs(60);
+/// FSM-76: how long one cooperative redeem pass keeps trying.
+const REDEEM_PASS: Duration = Duration::from_secs(60);
+/// XMR-88: how often a published sweep the daemon forgot is submitted again.
+const SWEEP_RESUBMIT: Duration = Duration::from_secs(60);
+/// NET-33, NET-34: the shortest time between two dials.
+const REDIAL: Duration = Duration::from_secs(5);
+
+/// What the chains looked like at the last poll, for output.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// Bitcoin tip height.
+    pub bitcoin_tip: u32,
+    /// Status of each transaction of the graph that has been seen.
+    pub transactions: BTreeMap<&'static str, (Txid, TxStatus)>,
+    /// Number of Monero blocks.
+    pub monero_height: u64,
+    /// Confirmations of the Monero lock.
+    pub monero_lock_confirmations: u64,
+    /// Confirmations of the Monero sweep.
+    pub sweep_confirmations: u64,
+}
+
+fn status_text(status: TxStatus) -> String {
+    match status {
+        TxStatus::Unseen => "unseen".into(),
+        TxStatus::InMempool => "in mempool".into(),
+        TxStatus::Confirmed(count) => format!("{count} confirmations"),
+    }
+}
+
+impl Snapshot {
+    /// The status of a transaction of the graph by its name.
+    #[must_use]
+    pub fn status(&self, name: &str) -> TxStatus {
+        self.transactions
+            .get(name)
+            .map_or(TxStatus::Unseen, |(_, status)| *status)
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "bitcoin_tip_height": self.bitcoin_tip,
+            "transactions": self.transactions.iter().map(|(name, (txid, status))| {
+                ((*name).to_owned(), json!({"txid": txid.to_string(), "status": status_text(*status)}))
+            }).collect::<serde_json::Map<_, _>>(),
+            "monero_height": self.monero_height,
+            "monero_lock_confirmations": self.monero_lock_confirmations,
+            "sweep_confirmations": self.sweep_confirmations,
+        })
+    }
+}
+
+const GRAPH: [(&str, TxKind); 9] = [
+    ("redeem", TxKind::Redeem),
+    ("cancel", TxKind::Cancel),
+    ("early_refund", TxKind::EarlyRefund),
+    ("punish", TxKind::Punish),
+    ("full_refund", TxKind::FullRefund),
+    ("partial_refund", TxKind::PartialRefund),
+    ("reclaim", TxKind::Reclaim),
+    ("withhold", TxKind::Withhold),
+    ("mercy", TxKind::Mercy),
+];
+
+/// The Monero lock whose confirmations the machine needs: the candidate
+/// while it is being verified and delivered against, and the lock to sweep
+/// once the maker's share is known (XMR-73, XMR-81).
+fn candidate(position: &Position) -> Option<[u8; 32]> {
+    match &position.state {
+        State::XmrCandidate { tx_hash }
+        | State::XmrSeen { tx_hash }
+        | State::XmrConfirmed { tx_hash }
+        | State::SigReady { tx_hash, .. }
+        | State::SigSent { tx_hash, .. } => Some(*tx_hash),
+        State::BtcRedeemed { lock_tx, .. } => match lock_tx {
+            Some(MoneroLockRef::VerifiedByTaker(lock)) => Some(lock.txid),
+            Some(MoneroLockRef::ClaimedByMaker(hash)) => Some(*hash),
+            None => position.progress.verified_lock.map(|lock| lock.txid),
+        },
+        _ => None,
+    }
+}
+
+const fn needs_maker(state: &State) -> bool {
+    matches!(
+        state,
+        State::BtcLocked
+            | State::XmrCandidate { .. }
+            | State::XmrSeen { .. }
+            | State::XmrConfirmed { .. }
+            | State::SigReady { .. }
+            | State::SigSent { .. }
+            | State::Punished
+    )
+}
+
+/// Effects and observations against the regtest environment.
+pub struct Live {
+    env: Environment,
+    record: SwapRecord,
+    dir: SwapDir,
+    log: Arc<Log>,
+    identity: NetworkIdentity,
+    offline: bool,
+    destination: String,
+    request_timeout: Option<Duration>,
+    client: Option<MakerClient>,
+    proofs: Option<TransferProofs>,
+    pending_proof: Option<PendingTransferProof>,
+    last_dial: Option<Instant>,
+    connections: u32,
+    pending_verify: Option<[u8; 32]>,
+    pending_encsig: Option<Vec<u8>>,
+    encsig_sent_at: Option<Instant>,
+    pending_redeem: Option<(Vec<u8>, Instant)>,
+    redeem_pass_over: bool,
+    sweep_requested: Option<Option<MoneroLockRef>>,
+    sweep_refused: Option<String>,
+    pending_publish: Option<Vec<u8>>,
+    last_submit: Option<Instant>,
+    sweep_resubmit: Duration,
+    notices: Vec<String>,
+    broadcasts: BTreeMap<&'static str, Transaction>,
+    broadcast_count: u32,
+    snapshot: Snapshot,
+    last_chain_log: String,
+}
+
+impl Live {
+    /// A live backend for the swap stored in `dir`. `offline` means the
+    /// maker is never dialed: only the chains are watched.
+    #[must_use]
+    pub fn new(
+        env: Environment,
+        record: SwapRecord,
+        dir: SwapDir,
+        log: Arc<Log>,
+        identity: NetworkIdentity,
+        offline: bool,
+    ) -> Self {
+        let destination = read_json(&dir.path("meta.json"))
+            .ok()
+            .and_then(|meta| meta["xmr_address"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        Self {
+            env,
+            record,
+            dir,
+            log,
+            identity,
+            offline,
+            destination,
+            request_timeout: None,
+            client: None,
+            proofs: None,
+            pending_proof: None,
+            last_dial: None,
+            connections: 0,
+            pending_verify: None,
+            pending_encsig: None,
+            encsig_sent_at: None,
+            pending_redeem: None,
+            redeem_pass_over: false,
+            sweep_requested: None,
+            sweep_refused: None,
+            pending_publish: None,
+            last_submit: None,
+            sweep_resubmit: SWEEP_RESUBMIT,
+            notices: Vec::new(),
+            broadcasts: BTreeMap::new(),
+            broadcast_count: 0,
+            snapshot: Snapshot::default(),
+            last_chain_log: String::new(),
+        }
+    }
+
+    /// Shortens the deadline of requests to the maker (never above 60 s).
+    #[must_use]
+    pub const fn with_request_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.request_timeout = timeout;
+        self
+    }
+
+    /// Changes how often a published sweep the daemon forgot is submitted
+    /// again. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_sweep_resubmit(mut self, interval: Duration) -> Self {
+        self.sweep_resubmit = interval;
+        self
+    }
+
+    /// The swap record.
+    #[must_use]
+    pub const fn record(&self) -> &SwapRecord {
+        &self.record
+    }
+
+    /// The last chain snapshot.
+    #[must_use]
+    pub const fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    /// How many connections to the maker this run opened.
+    #[must_use]
+    pub const fn connections(&self) -> u32 {
+        self.connections
+    }
+
+    /// Closes the connection to the maker, if one is open.
+    pub async fn disconnect(&mut self) {
+        self.proofs = None;
+        self.pending_proof = None;
+        // Closing on purpose is not a failed dial: the next run may dial at once.
+        self.last_dial = None;
+        if let Some(client) = self.client.take() {
+            client.close().await;
+        }
+    }
+
+    /// Hands the transaction to the network; a transaction the server
+    /// already knows counts as handed over.
+    async fn broadcast(&mut self, name: &'static str, transaction: Transaction) -> bool {
+        let txid = transaction.txid();
+        self.broadcasts.insert(name, transaction.clone());
+        match self.env.electrum.broadcast(&transaction).await {
+            Ok(()) => {
+                self.broadcast_count += 1;
+                self.log.info(format!("broadcast {name} {txid}: accepted"));
+                true
+            }
+            Err(error) => {
+                // A refusal is normal when the transaction is already in a
+                // block or in the mempool; ask the server whether it has it.
+                let known = self.env.electrum.transaction(&txid).await.is_ok();
+                self.log.warn(format!(
+                    "broadcast {name} {txid}: refused ({error}); the server {} this transaction",
+                    if known {
+                        "already has"
+                    } else {
+                        "does not have"
+                    }
+                ));
+                known
+            }
+        }
+    }
+
+    async fn connect(&mut self, state: &State) {
+        if self.offline || !needs_maker(state) {
+            return;
+        }
+        if let Some(client) = &self.client {
+            match client.connection().closed_reason() {
+                None => return,
+                Some(reason) => {
+                    // NET-32: the maker closes an idle connection; that is
+                    // ordinary, and the swap goes on with a new one.
+                    self.log.info(format!(
+                        "the connection to the maker ended ({reason}); it will be reopened"
+                    ));
+                    self.client = None;
+                    self.proofs = None;
+                    self.pending_proof = None;
+                }
+            }
+        }
+        if self.last_dial.is_some_and(|at| at.elapsed() < REDIAL) {
+            return;
+        }
+        self.last_dial = Some(Instant::now());
+        // NET-21, FSM-60: the identity of the setup, on every connection.
+        match dial(&self.env, &self.identity).await {
+            Ok(client) => {
+                let mut client = match self.request_timeout {
+                    Some(timeout) => client.with_request_timeout(timeout),
+                    None => client,
+                };
+                self.connections += 1;
+                self.log.info(format!(
+                    "connected to the maker as {}",
+                    self.identity.peer_id()
+                ));
+                self.proofs = client.take_transfer_proofs();
+                self.client = Some(client);
+            }
+            Err(error) => self.log.warn(format!(
+                "could not connect to the maker, will retry: {error}"
+            )),
+        }
+    }
+
+    /// A transfer proof from the maker, if one is waiting (FSM-61, FSM-63).
+    async fn intake(&mut self) -> Option<Event> {
+        let proofs = self.proofs.as_mut()?;
+        let pending = tokio::time::timeout(Duration::from_millis(20), proofs.next())
+            .await
+            .ok()??;
+        let ours = pending.request().swap_id == *self.record.swap_id()
+            && *pending.peer() == self.env.endpoints.maker_peer;
+        self.log.info(format!(
+            "transfer proof received: swap {:?}, Monero transaction {}, for this swap: {ours}",
+            pending.request().swap_id,
+            hex::encode(&pending.request().tx_lock_proof.tx_hash)
+        ));
+        let proof = pending.request().tx_lock_proof.clone();
+        if ours {
+            // Held until the machine has taken and stored it (FSM-65, FSM-66).
+            self.pending_proof = Some(pending);
+        }
+        Some(Event::TransferProof {
+            proof,
+            from_maker_of_this_swap: ours,
+        })
+    }
+
+    async fn fetch_monero(
+        &self,
+        hash: &[u8; 32],
+    ) -> Option<(Vec<u8>, Option<u64>, Option<u8>, bool)> {
+        match self.env.monerod.transaction(hash).await {
+            Ok(Some(found)) => {
+                let version = match found.block_height {
+                    Some(height) => self.env.monerod.hardfork_version(height).await.ok(),
+                    None => None,
+                };
+                Some((found.raw, found.block_height, version, found.untrusted))
+            }
+            Ok(None) => {
+                self.log.info(format!(
+                    "Monero transaction {} is not known to the daemon yet",
+                    hex::encode(hash)
+                ));
+                None
+            }
+            Err(error) => {
+                self.log.warn(format!("Monero daemon: {error}"));
+                None
+            }
+        }
+    }
+
+    /// Verifies a Monero transaction with this swap's own keys (FSM-30,
+    /// FSM-64, XMR-108).
+    async fn verify_lock(
+        &self,
+        hash: [u8; 32],
+    ) -> Option<Result<VerifiedLock, eigenswap_core::monero::MoneroLockRefusal>> {
+        let (raw, height, version, untrusted) = self.fetch_monero(&hash).await?;
+        let verdict = self.record.verify_monero_lock(&LockEvidence {
+            candidate_txid: hash,
+            transaction: LockTransactionBytes::Full(&raw),
+            source_flagged_untrusted: untrusted,
+            block_hardfork_version: version,
+            earlier_output_keys: &[],
+        });
+        self.log.info(format!(
+            "Monero lock {} at block {height:?} (hard fork {version:?}): {}",
+            hex::encode(&hash),
+            match &verdict {
+                Ok(lock) => format!(
+                    "verified, output {} holds {} piconero, Hermes funding {:?}",
+                    lock.output_index, lock.amount, lock.hermes_funding
+                ),
+                Err(refusal) => format!("refused: {refusal}"),
+            }
+        ));
+        Some(verdict)
+    }
+
+    async fn verify(&mut self) -> Option<Event> {
+        let hash = self.pending_verify?;
+        let verdict = self.verify_lock(hash).await?;
+        if verdict
+            .as_ref()
+            .map_or_else(|refusal| !refusal.is_source_fault(), |_| true)
+        {
+            self.pending_verify = None;
+        }
+        Some(Event::LockVerified(verdict))
+    }
+
+    /// One poll of clock and chains (FSM-2, FSM-109).
+    ///
+    /// SPEC-GAP(FSM-110): one Electrum server and one Monero daemon are the
+    /// only sources, which a real wallet must not rely on; and the chain
+    /// scan of FSM-26 is not done, so the maker's transfer proof is the only
+    /// way the Monero lock is found. See QUESTIONS.md, round four, H3.
+    async fn observe(&mut self, position: &Position) -> Result<Observation, String> {
+        // Every script of the graph that holds a shared output: the lock
+        // output, the cancel output and the deposit output.
+        let graph = self.record.graph();
+        let mut scripts: Vec<Vec<u8>> = vec![graph.shared().script_pubkey().to_vec()];
+        for template in graph.templates() {
+            for output in &template.unsigned().outputs {
+                let shared_form = output.script_pubkey.len() == 34
+                    && output.script_pubkey.starts_with(&[0x00, 0x20]);
+                if shared_form && !scripts.contains(&output.script_pubkey) {
+                    scripts.push(output.script_pubkey.clone());
+                }
+            }
+        }
+        let mut seen: HashMap<Txid, Option<u32>> = HashMap::new();
+        for script in &scripts {
+            for entry in self
+                .env
+                .electrum
+                .history(script)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                seen.insert(entry.txid, entry.height);
+            }
+        }
+        // The tip is read after the histories, so that it is never older
+        // than a block a history entry names.
+        let tip = self
+            .env
+            .electrum
+            .tip_height()
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = |txid: &Txid| match seen.get(txid) {
+            None => TxStatus::Unseen,
+            Some(None) => TxStatus::InMempool,
+            Some(Some(height)) => {
+                TxStatus::Confirmed(tip.saturating_sub(*height).saturating_add(1))
+            }
+        };
+        let mut transactions = BTreeMap::new();
+        let lock_txid = self.record.signed_lock().txid();
+        if status(&lock_txid).is_seen() {
+            transactions.insert("lock", (lock_txid, status(&lock_txid)));
+        }
+        let mut of = |name: &'static str, kind: TxKind| {
+            graph.template(kind).map_or(TxStatus::Unseen, |template| {
+                let txid = template.txid();
+                let found = status(&txid);
+                if found.is_seen() {
+                    transactions.insert(name, (txid, found));
+                }
+                found
+            })
+        };
+        let bitcoin = BitcoinView {
+            lock: status(&lock_txid),
+            redeem: of(GRAPH[0].0, GRAPH[0].1),
+            cancel: of(GRAPH[1].0, GRAPH[1].1),
+            early_refund: of(GRAPH[2].0, GRAPH[2].1),
+            punish: of(GRAPH[3].0, GRAPH[3].1),
+            full_refund: of(GRAPH[4].0, GRAPH[4].1),
+            partial_refund: of(GRAPH[5].0, GRAPH[5].1),
+            reclaim: of(GRAPH[6].0, GRAPH[6].1),
+            withhold: of(GRAPH[7].0, GRAPH[7].1),
+            mercy: of(GRAPH[8].0, GRAPH[8].1),
+        };
+
+        // XMR-71, XMR-73: re-read for every observation.
+        let mut monero_height = self.snapshot.monero_height;
+        let mut monero_lock_confirmations = 0;
+        let mut sweep_confirmations = 0;
+        let sweep_txid = match &position.state {
+            State::SweepBuilt { sweep } | State::SweepPublished { sweep } => {
+                sweep::transaction_hash(sweep)
+            }
+            _ => None,
+        };
+        if let Some(hash) = candidate(position).or(sweep_txid) {
+            let info = self
+                .env
+                .monerod
+                .info()
+                .await
+                .map_err(|error| error.to_string())?;
+            monero_height = info.height;
+            if let Ok(Some(found)) = self.env.monerod.transaction(&hash).await {
+                let depth = confirmations(info.height.saturating_sub(1), found.block_height);
+                if sweep_txid.is_some() {
+                    sweep_confirmations = depth;
+                } else {
+                    monero_lock_confirmations = depth;
+                }
+            }
+        }
+        let snapshot = Snapshot {
+            bitcoin_tip: tip,
+            transactions,
+            monero_height,
+            monero_lock_confirmations,
+            sweep_confirmations,
+        };
+        // Logged when it changes, so a transcript shows what the machine saw.
+        let text = snapshot.json().to_string();
+        if text != self.last_chain_log {
+            self.log.info(format!("chain: {text}"));
+            self.last_chain_log = text;
+        }
+        self.snapshot = snapshot;
+        Ok(Observation {
+            now_secs: now_secs(),
+            bitcoin,
+            monero_lock_confirmations,
+            sweep_confirmations,
+        })
+    }
+
+    /// Builds and signs the sweep once (FSM-39, XMR-80 to XMR-85). The
+    /// control of the output is checked before signing and stored. The
+    /// signed bytes reach the network only after the machine has stored
+    /// them (XMR-89).
+    async fn build_sweep(&mut self, position: &Position) -> Option<Event> {
+        let (Some(requested), State::BtcRedeemed { maker_share, .. }) =
+            (self.sweep_requested, &position.state)
+        else {
+            return None;
+        };
+        if self.sweep_refused.is_some() {
+            return None;
+        }
+        let reference = requested.or(position
+            .progress
+            .verified_lock
+            .map(MoneroLockRef::VerifiedByTaker));
+        let verified = match reference {
+            Some(MoneroLockRef::VerifiedByTaker(lock)) => lock,
+            // XMR-108: a transaction only the maker named is verified with
+            // the taker's own keys before it is swept.
+            Some(MoneroLockRef::ClaimedByMaker(hash)) => match self.verify_lock(hash).await? {
+                Ok(lock) => lock,
+                Err(refusal) => {
+                    if !refusal.is_source_fault() {
+                        self.refuse_sweep(format!("the Monero transaction the maker named is not this swap's lock: {refusal}"));
+                    }
+                    return None;
+                }
+            },
+            None => {
+                // SPEC-GAP(XMR-62): without a lock transaction the chain
+                // would have to be scanned from the restore height.
+                self.refuse_sweep("the maker's key share is known but no Monero lock transaction is; a chain scan from the restore height would be needed (XMR-62), which this harness does not do".into());
+                return None;
+            }
+        };
+        match Box::pin(sweep::build(
+            &self.env.monerod,
+            &self.record,
+            maker_share,
+            &verified,
+            &self.destination,
+        ))
+        .await
+        {
+            Ok(built) => {
+                if let Ok(spend_key) = self.record.spend_key(maker_share) {
+                    self.log
+                        .secret("joint Monero spend key (little-endian hex)", || {
+                            hex::encode(&*spend_key.to_le_bytes())
+                        });
+                }
+                let proof = json!({
+                    "controls_lock_output": true,
+                    "monero_lock_txid": hex::encode(&verified.txid),
+                    "output_index": verified.output_index,
+                    "output_key": hex::encode(&verified.output_key),
+                    "amount_piconero": verified.amount,
+                    "joint_spend_public": hex::encode(self.record.joint_keys().spend_public()),
+                    "joint_view_public": hex::encode(self.record.joint_keys().view_public()),
+                });
+                let summary = json!({
+                    "txid": hex::encode(&built.txid),
+                    "fee_piconero": built.fee,
+                    "amount_piconero": built.amount,
+                    "input_piconero": verified.amount,
+                    "destination": self.destination,
+                    "key_image": hex::encode(&built.key_image),
+                    "bytes": built.bytes.len(),
+                });
+                self.log
+                    .info(format!("control of the Monero lock output: {proof}"));
+                self.log.info(format!("sweep signed: {summary}"));
+                for (name, value) in [("control-proof.json", &proof), ("sweep.json", &summary)] {
+                    if let Err(error) = write_json(&self.dir.path(name), value) {
+                        self.log.warn(error.to_string());
+                    }
+                }
+                self.sweep_requested = None;
+                Some(Event::SweepSigned(built.bytes))
+            }
+            Err(SweepError::Retry(reason)) => {
+                self.log.info(format!(
+                    "the sweep cannot be built yet, will retry: {reason}"
+                ));
+                None
+            }
+            Err(SweepError::Refused(reason)) => {
+                self.refuse_sweep(reason);
+                None
+            }
+        }
+    }
+
+    fn refuse_sweep(&mut self, reason: String) {
+        self.log.warn(format!("the sweep was not built: {reason}"));
+        self.notices.push(format!("sweep not built: {reason}"));
+        self.sweep_refused = Some(reason);
+        self.sweep_requested = None;
+    }
+
+    /// Submits the stored sweep unless the daemon knows it (FSM-40, XMR-86).
+    /// A daemon that refuses or forgets it is asked again with the same
+    /// bytes; nothing is ever signed a second time (XMR-88, XMR-89).
+    async fn publish_sweep(&mut self, position: &Position) -> Option<Event> {
+        let bytes = match (&position.state, self.pending_publish.as_ref()) {
+            (State::SweepBuilt { sweep }, Some(_)) => sweep.clone(),
+            // XMR-88: published, and the daemon no longer knows it.
+            (State::SweepPublished { sweep }, _)
+                if self.snapshot.sweep_confirmations == 0
+                    && self
+                        .last_submit
+                        .is_none_or(|at| at.elapsed() >= self.sweep_resubmit) =>
+            {
+                sweep.clone()
+            }
+            _ => return None,
+        };
+        let txid = sweep::transaction_hash(&bytes)?;
+        let known = matches!(self.env.monerod.transaction(&txid).await, Ok(Some(_)));
+        let submitted = matches!(position.state, State::SweepBuilt { .. });
+        if known {
+            self.pending_publish = None;
+            self.last_submit = Some(Instant::now());
+            return submitted.then_some(Event::SweepSubmitted);
+        }
+        self.last_submit = Some(Instant::now());
+        match self.env.monerod.submit(&bytes).await {
+            Ok(None) => {
+                self.log.info(format!(
+                    "sweep {} submitted to the Monero daemon",
+                    hex::encode(&txid)
+                ));
+                self.pending_publish = None;
+                submitted.then_some(Event::SweepSubmitted)
+            }
+            Ok(Some(reason)) => {
+                self.log.warn(format!(
+                    "the Monero daemon did not take sweep {}: {reason}; the same bytes will be submitted again",
+                    hex::encode(&txid)
+                ));
+                // XMR-87: say whether the output looks spent by another
+                // transaction. SPEC-GAP(XMR-87): the search for that other
+                // transaction, ten blocks deep, is not done; the swap is
+                // not declared redeemed on this flag alone.
+                let key_image = read_json(&self.dir.path("sweep.json"))
+                    .ok()
+                    .and_then(|summary| {
+                        summary["key_image"]
+                            .as_str()
+                            .and_then(hex::decode_array::<32>)
+                    });
+                if let Some(key_image) = key_image {
+                    if let Ok(1) = self.env.monerod.key_image_status(&key_image).await {
+                        let text = "the lock output's key image is already spent on chain by another transaction (XMR-87)";
+                        self.log.warn(text);
+                        if !self.notices.iter().any(|notice| notice == text) {
+                            self.notices.push(text.into());
+                        }
+                    }
+                }
+                None
+            }
+            Err(error) => {
+                self.log.warn(format!(
+                    "the Monero daemon could not be asked to take the sweep, will retry: {error}"
+                ));
+                None
+            }
+        }
+    }
+
+    /// Requests to the maker. A request that fails or times out is logged
+    /// with its name and tried again; it never changes the state.
+    async fn talk(&mut self, position: &Position) -> Option<Event> {
+        // FSM-68, FSM-71: the same bytes on every attempt, until acknowledged.
+        if !matches!(position.state, State::SigReady { .. }) {
+            self.pending_encsig = None;
+        }
+        // FSM-73: after the acknowledgment, again at a low rate while the
+        // redeem is not seen. The acknowledgment means "taken", not "valid".
+        if let State::SigSent { released, .. } = &position.state {
+            let due = self
+                .encsig_sent_at
+                .is_none_or(|at| at.elapsed() >= ENCSIG_REPEAT);
+            if due && !self.snapshot.status("redeem").is_seen() {
+                if let Some(client) = self.client.as_mut() {
+                    let request =
+                        encode_encrypted_signature_request(self.record.swap_id(), released);
+                    self.encsig_sent_at = Some(Instant::now());
+                    match client.send_encrypted_signature(&request).await {
+                        Ok(()) => self
+                            .log
+                            .info("encrypted signature sent again and acknowledged (FSM-73)"),
+                        Err(error) => self.log.info(format!(
+                            "repeat of the encrypted signature was not acknowledged: {error}"
+                        )),
+                    }
+                }
+            }
+            return None;
+        }
+        if let (Some(request), Some(client)) = (self.pending_encsig.clone(), self.client.as_mut()) {
+            return match client.send_encrypted_signature(&request).await {
+                Ok(()) => {
+                    self.log
+                        .info("encrypted signature acknowledged by the maker");
+                    self.pending_encsig = None;
+                    self.encsig_sent_at = Some(Instant::now());
+                    Some(Event::EncryptedSignatureAcknowledged)
+                }
+                Err(error) => {
+                    self.log.warn(format!(
+                        "the encrypted signature request was not acknowledged, will retry: {error}"
+                    ));
+                    None
+                }
+            };
+        }
+        // FSM-74, FSM-76: transport failures are retried for a minute,
+        // then the pass is over until the next resume.
+        if let Some((request, since)) = self.pending_redeem.clone() {
+            if !matches!(position.state, State::Punished) {
+                self.pending_redeem = None;
+                return None;
+            }
+            if since.elapsed() > REDEEM_PASS {
+                self.log.warn("the cooperative redeem request got no answer within 60 s; this pass is over (FSM-76)");
+                self.pending_redeem = None;
+                self.redeem_pass_over = true;
+                return None;
+            }
+            let client = self.client.as_mut()?;
+            return match client.request_cooperative_redeem(&request).await {
+                Ok(response) => {
+                    self.log
+                        .info(format!("cooperative redeem answer: {response:?}"));
+                    self.pending_redeem = None;
+                    self.redeem_pass_over = true;
+                    Some(Event::CooperativeRedeem(response))
+                }
+                Err(error) => {
+                    self.log.warn(format!(
+                        "the cooperative redeem request failed, will retry: {error}"
+                    ));
+                    None
+                }
+            };
+        }
+        None
+    }
+
+    /// One round: connect, take what the maker sent, verify, observe until
+    /// the chain view changes nothing more, then talk to the maker and
+    /// work on the sweep. Each event goes through [`advance`].
+    pub async fn tick(
+        &mut self,
+        policy: &TakerPolicy,
+        position: &mut Position,
+    ) -> Result<(), StoreError> {
+        let record = self.record.clone();
+        let mut dir = self.dir.clone();
+        self.connect(&position.state).await;
+        if let Some(event) = Box::pin(self.intake()).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
+        if let Some(event) = Box::pin(self.verify()).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
+        // Observe again for as long as an observation moved the state or
+        // caused a broadcast: one run goes as far as the chain allows.
+        for _ in 0..16 {
+            let before = (
+                encode_state(&position.state, &position.progress),
+                self.broadcast_count,
+            );
+            match Box::pin(self.observe(position)).await {
+                Ok(observation) => {
+                    advance(
+                        &record,
+                        policy,
+                        &mut dir,
+                        self,
+                        position,
+                        Event::Observed(observation),
+                    )
+                    .await?;
+                }
+                Err(error) => {
+                    self.log
+                        .warn(format!("chain observation failed, will retry: {error}"));
+                    break;
+                }
+            }
+            let after = (
+                encode_state(&position.state, &position.progress),
+                self.broadcast_count,
+            );
+            if *before.0 == *after.0 && before.1 == after.1 {
+                break;
+            }
+        }
+        // FSM-48: the cooperative redeem request belongs to entering
+        // `Punished`; the machine issues it on a resume, once per pass.
+        // SPEC-GAP(FSM-48): a run that discovers the punish feeds the
+        // machine one resume event, so the request does not wait for the
+        // next run. See QUESTIONS.md, round five, S6.
+        if matches!(position.state, State::Punished)
+            && self.pending_redeem.is_none()
+            && !self.redeem_pass_over
+            && !self.offline
+        {
+            Box::pin(advance(
+                &record,
+                policy,
+                &mut dir,
+                self,
+                position,
+                Event::Resumed,
+            ))
+            .await?;
+        }
+        self.connect(&position.state).await;
+        if let Some(event) = Box::pin(self.talk(position)).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
+        if let Some(event) = Box::pin(self.build_sweep(position)).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
+        if let Some(event) = Box::pin(self.publish_sweep(position)).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
+        Ok(())
+    }
+
+    /// Observes the chains for `status` without stepping the machine.
+    pub async fn observe_only(&mut self, position: &Position) -> Result<(), String> {
+        Box::pin(self.observe(position)).await.map(|_| ())
+    }
+
+    /// What a command reports about the swap.
+    #[must_use]
+    pub fn report(&self, position: &Position) -> Value {
+        let sent = |name: &str| {
+            self.broadcasts.get(name).map(|transaction| {
+                json!({
+                    "txid": transaction.txid().to_string(),
+                    "outputs_sat": transaction.outputs.iter().map(|output| output.value).collect::<Vec<_>>(),
+                })
+            })
+        };
+        // Stored results are reported whether or not this run produced them.
+        let stored = |name: &str| read_json(&self.dir.path(name)).ok();
+        let sweep = stored("sweep.json").map(|mut sweep| {
+            sweep["confirmations"] = json!(self.snapshot.sweep_confirmations);
+            sweep["status"] = json!(match &position.state {
+                State::Redeemed => "confirmed",
+                State::SweepPublished { .. } => "submitted",
+                State::SweepBuilt { .. } => "signed and stored, not yet submitted",
+                _ => "signed",
+            });
+            sweep
+        });
+        json!({
+            "swap_id": format!("{:?}", self.record.swap_id()),
+            "state": state_name(&position.state),
+            "terminal": position.state.is_terminal(),
+            "signature_released": position.progress.signature_released,
+            "monero_lock_verified": position.progress.verified_lock.map(|lock| hex::encode(&lock.txid)),
+            "chain": self.snapshot.json(),
+            "control_proof": stored("control-proof.json"),
+            "sweep": sweep,
+            "sweep_not_built": self.sweep_refused,
+            "broadcast_this_run": {
+                "lock": sent("lock"), "cancel": sent("cancel"),
+                "refund": sent("refund"), "reclaim": sent("reclaim"),
+            },
+            "maker_connections_this_run": self.connections,
+            "notices": self.notices,
+        })
+    }
+}
+
+impl Actions for Live {
+    async fn perform(&mut self, effect: Effect) -> Vec<Event> {
+        // The variant name only: effects can carry transactions and requests.
+        let name: String = format!("{effect:?}")
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect();
+        self.log.info(format!("effect: {name}"));
+        match effect {
+            Effect::BroadcastLock(transaction) => {
+                if self.broadcast("lock", transaction).await {
+                    return vec![Event::LockBroadcastAccepted];
+                }
+            }
+            Effect::BroadcastCancel(transaction) => {
+                self.broadcast("cancel", transaction).await;
+            }
+            Effect::BroadcastRefund(transaction) => {
+                self.broadcast("refund", transaction).await;
+            }
+            Effect::BroadcastReclaim(transaction) => {
+                self.broadcast("reclaim", transaction).await;
+            }
+            // SPEC-GAP(FSM-23): the invalidating spend is not built here. See
+            // QUESTIONS.md, round four, H2.
+            Effect::InvalidateLock => {
+                self.log.warn("the machine asked to invalidate the unbroadcast lock transaction (FSM-23); this harness does not build that spend. Do not reuse the wallet's coins for another swap until this one is archived.");
+            }
+            Effect::AcknowledgeTransferProof => {
+                if let Some(pending) = self.pending_proof.take() {
+                    let sent = pending.acknowledge();
+                    self.log
+                        .info(format!("transfer proof acknowledged: {sent}"));
+                }
+            }
+            // Verification, delivery and the sweep run in `tick`, once per
+            // round, so a repeated request cannot spin.
+            Effect::VerifyMoneroLock { tx_hash } => self.pending_verify = Some(tx_hash),
+            Effect::SendEncryptedSignature(request) => self.pending_encsig = Some(request),
+            Effect::RequestCooperativeRedeem(request) => {
+                if self.pending_redeem.is_none() {
+                    self.pending_redeem = Some((request, Instant::now()));
+                }
+            }
+            Effect::BuildSweep { lock_tx } => self.sweep_requested = Some(lock_tx),
+            Effect::PublishSweep(bytes) => self.pending_publish = Some(bytes),
+            Effect::FetchRedeem(txid) => match self.env.electrum.transaction(&txid).await {
+                Ok(transaction) => {
+                    self.log.info(format!("fetched the maker's redeem {txid}"));
+                    return vec![Event::RedeemCandidate(transaction)];
+                }
+                Err(error) => self
+                    .log
+                    .warn(format!("could not fetch redeem {txid}: {error}")),
+            },
+            Effect::Notify(notice) => {
+                let text = format!("{notice:?}");
+                self.log.warn(format!("notice: {text}"));
+                if !self.notices.contains(&text) {
+                    self.notices.push(text);
+                }
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The swap reached a terminal state.
+    Completed,
+    /// The state named by `--stop-after` was reached.
+    Stopped,
+    /// The wait budget ran out; `resume` continues.
+    Waiting,
+    /// Nothing more can be done without the maker: the swap is punished or
+    /// the deposit is withheld, and this pass is over (FSM-14).
+    NeedsMaker,
+}
+
+/// Options of a run.
+#[derive(Clone, Debug)]
+pub struct RunOptions {
+    /// Stop when this state (in kebab case) is reached.
+    pub stop_after: Option<String>,
+    /// How long to keep polling.
+    pub wait: Duration,
+    /// Time between polls.
+    pub poll: Duration,
+}
+
+/// What the swap is waiting for, in the operator's terms, computed from the
+/// chain as last observed: a block is asked for only when a transaction is
+/// actually waiting for one.
+#[must_use]
+pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
+    let profile = live.record().profile();
+    let chain = live.snapshot();
+    let again = "run resume again";
+    // "N more blocks" for a relative timelock of `need` on a parent with `have` confirmations.
+    let blocks = |have: u32, need: u32| need.saturating_sub(have);
+    // A transaction this run handed to the network that the Electrum
+    // server does not list yet: it was sent, and it needs a block.
+    let sent = |what: &str| {
+        format!("the {what}, broadcast in this run and not yet listed by the Electrum server, to confirm: mine-btc 1")
+    };
+    let lock = chain.status("lock");
+    let to_cancel = blocks(lock.confirmations(), profile.cancel_timelock);
+    let cancel_path = || match chain.status("cancel") {
+        TxStatus::Unseen if !lock.is_seen() => {
+            format!("the lock transaction to be seen by the Electrum server: {again}")
+        }
+        TxStatus::Unseen if to_cancel > 0 => {
+            format!("the cancel timelock: {to_cancel} more Bitcoin blocks on the lock (mine-btc {to_cancel})")
+        }
+        TxStatus::Unseen if live.broadcasts.contains_key("cancel") => sent("cancel transaction"),
+        TxStatus::Unseen => format!("the cancel transaction, which may be broadcast now: {again}"),
+        TxStatus::InMempool => {
+            "the cancel transaction, in the mempool, to confirm: mine-btc 1".into()
+        }
+        TxStatus::Confirmed(_) => {
+            let refund = [chain.status("full_refund"), chain.status("partial_refund")]
+                .into_iter()
+                .find(|status| status.is_seen());
+            match refund {
+                None if live.broadcasts.contains_key("refund") => sent("refund"),
+                None => format!("the refund, which may be broadcast now: {again}"),
+                Some(TxStatus::InMempool) => {
+                    "the refund, in the mempool, to confirm: mine-btc 1".into()
+                }
+                Some(_) => format!("the refund is confirmed: {again}"),
+            }
+        }
+    };
+    match &position.state {
+        State::LockSigned { .. } => format!("the lock transaction to be accepted by the network: {again}"),
+        State::BtcLocked
+        | State::XmrCandidate { .. }
+        | State::XmrSeen { .. }
+        | State::XmrConfirmed { .. }
+        | State::SigReady { .. }
+        | State::SigSent { .. }
+            if lock.confirmations() == 0 =>
+        {
+            "the Bitcoin lock to confirm: mine-btc 1".into()
+        }
+        _ if offline && needs_maker(&position.state) && !matches!(position.state, State::Punished) => cancel_path(),
+        State::BtcLocked => "the maker's Monero lock and its transfer proof: mine-xmr 1, and keep this command running or resume".into(),
+        State::XmrCandidate { .. } | State::XmrSeen { .. } => format!(
+            "the Monero lock to reach {MONERO_RELEASE_CONFIRMATIONS} confirmations, now {}: mine-xmr {}",
+            chain.monero_lock_confirmations,
+            MONERO_RELEASE_CONFIRMATIONS.saturating_sub(chain.monero_lock_confirmations)
+        ),
+        State::XmrConfirmed { .. } | State::SigReady { .. } => {
+            format!("the maker to acknowledge the encrypted signature: {again}")
+        }
+        State::SigSent { .. } => match chain.status("redeem") {
+            TxStatus::Unseen => format!("the maker's redeem transaction, not yet seen: {again}"),
+            _ => "the maker's redeem transaction to confirm: mine-btc 1".into(),
+        },
+        State::BtcRedeemed { .. } => match &live.sweep_refused {
+            Some(reason) => format!("nothing: the sweep was not built ({reason})"),
+            None if chain.monero_lock_confirmations < MONERO_SPENDABLE_CONFIRMATIONS => format!(
+                "the Monero lock to reach {MONERO_SPENDABLE_CONFIRMATIONS} confirmations before it can be swept, now {}: mine-xmr {}",
+                chain.monero_lock_confirmations,
+                MONERO_SPENDABLE_CONFIRMATIONS.saturating_sub(chain.monero_lock_confirmations)
+            ),
+            None => format!("the sweep to be built and signed: {again}"),
+        },
+        State::SweepBuilt { .. } => format!("the Monero daemon to take the sweep: {again}"),
+        State::SweepPublished { .. } => "the sweep to confirm: mine-xmr 1".into(),
+        State::WaitCancel | State::CancelDue | State::CancelPublished | State::Canceled | State::FullRefundPublished | State::PartialRefundPublished => {
+            cancel_path()
+        }
+        State::PartiallyRefunded | State::WaitReclaim | State::ReclaimDue | State::ReclaimPublished => {
+            let left = blocks(chain.status("partial_refund").confirmations(), profile.reclaim_timelock);
+            match chain.status("reclaim") {
+                TxStatus::Unseen if left > 0 => format!(
+                    "the reclaim timelock: {left} more Bitcoin blocks on the partial refund (mine-btc {left})"
+                ),
+                TxStatus::Unseen if live.broadcasts.contains_key("reclaim") => sent("reclaim"),
+                TxStatus::Unseen => format!("the reclaim, which may be broadcast now: {again}"),
+                TxStatus::InMempool => "the reclaim, in the mempool, to confirm: mine-btc 1".into(),
+                TxStatus::Confirmed(_) => format!("the reclaim is confirmed: {again}"),
+            }
+        }
+        State::EarlyRefundSeen => "the maker's early refund to confirm: mine-btc 1".into(),
+        State::WithholdSeen => "the maker's withhold transaction to confirm: mine-btc 1".into(),
+        State::MercySeen => "the maker's mercy transaction to confirm: mine-btc 1".into(),
+        State::Punished => "the maker: the swap was punished, and only the maker's answer to a cooperative redeem request can still release the Monero. Run resume to ask again.".into(),
+        State::Withheld => "the maker: it withheld the deposit and may or may not return it with a mercy transaction. Run resume to look again.".into(),
+        other => format!("nothing this harness can do in state {}", state_name(other)),
+    }
+}
+
+/// Polls until the swap is finished, stopped, out of wait budget, or in
+/// need of the maker.
+pub async fn run(
+    live: &mut Live,
+    policy: &TakerPolicy,
+    position: &mut Position,
+    options: &RunOptions,
+) -> Result<Outcome, StoreError> {
+    let record = live.record.clone();
+    let mut dir = live.dir.clone();
+    // FSM-55: every run starts by resuming.
+    Box::pin(advance(
+        &record,
+        policy,
+        &mut dir,
+        live,
+        position,
+        Event::Resumed,
+    ))
+    .await?;
+    let deadline = Instant::now() + options.wait;
+    let mut last_state = String::new();
+    let outcome = loop {
+        Box::pin(live.tick(policy, position)).await?;
+        let name = state_name(&position.state);
+        if name != last_state {
+            live.log.info(format!("state: {name}"));
+            last_state.clone_from(&name);
+        }
+        if position.state.is_terminal() {
+            break Outcome::Completed;
+        }
+        if options.stop_after.as_deref() == Some(kebab(&name).as_str()) {
+            break Outcome::Stopped;
+        }
+        // FSM-14: one pass per run in the states that depend on the maker.
+        let pass_over = match position.state {
+            State::Punished => {
+                live.offline || (live.redeem_pass_over && live.pending_redeem.is_none())
+            }
+            State::Withheld => true,
+            _ => false,
+        };
+        if pass_over {
+            break Outcome::NeedsMaker;
+        }
+        if Instant::now() >= deadline {
+            break Outcome::Waiting;
+        }
+        tokio::time::sleep(options.poll).await;
+    };
+    // Nothing is left open when the command returns.
+    live.disconnect().await;
+    Ok(outcome)
+}

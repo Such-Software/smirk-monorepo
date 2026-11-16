@@ -294,6 +294,10 @@ pub struct Behavior {
     pub wrong_proof: bool,
     /// The stub's keys. Replaced by tests that replay captured data.
     pub keys: fn() -> &'static MakerKeys,
+    /// The Monero lock transaction named in a cooperative redeem answer.
+    pub lock_txid: [u8; 32],
+    /// Answer a cooperative redeem with this share in place of the real one.
+    pub wrong_share: Option<[u8; 32]>,
 }
 
 impl Default for Behavior {
@@ -308,6 +312,8 @@ impl Default for Behavior {
             stall_upgrade: false,
             wrong_proof: false,
             keys: maker_keys,
+            lock_txid: [0x47; 32],
+            wrong_share: None,
         }
     }
 }
@@ -393,6 +399,7 @@ pub struct StubConnection {
     pub taker: PeerId,
     open: mpsc::UnboundedSender<OpenReply>,
     closed: Arc<Mutex<Option<String>>>,
+    close: mpsc::UnboundedSender<()>,
 }
 
 impl StubConnection {
@@ -443,6 +450,12 @@ impl StubConnection {
         // A reset stream reads as an error: the taker did not acknowledge.
         let _ = io.read_to_end(&mut response).await;
         Ok(response)
+    }
+
+    /// Drops the connection from the stub's side, the way a maker closes
+    /// one that has been idle (NET-32).
+    pub fn close(&self) {
+        let _ = self.close.send(());
     }
 
     /// Why the stub's side of the connection ended, if it did.
@@ -581,14 +594,19 @@ async fn serve_connection(
 
     let (open, mut open_requests) = mpsc::unbounded_channel::<OpenReply>();
     let closed = Arc::new(Mutex::new(None));
+    let (close, mut close_requests) = mpsc::unbounded_channel::<()>();
     let _ = connections.send(StubConnection {
         taker,
         open,
         closed: Arc::clone(&closed),
+        close,
     });
 
     let mut pending: VecDeque<OpenReply> = VecDeque::new();
     let reason = poll_fn(|cx| {
+        if let Poll::Ready(Some(())) = close_requests.poll_recv(cx) {
+            return Poll::Ready("closed by the stub".to_owned());
+        }
         while let Poll::Ready(Some(reply)) = open_requests.poll_recv(cx) {
             pending.push_back(reply);
         }
@@ -704,9 +722,11 @@ async fn serve_stream(stream: SubstreamBox, behavior: Behavior, log: Arc<Mutex<S
             Some(reason) => CooperativeRedeemResponse::Rejected { swap_id, reason },
             None => CooperativeRedeemResponse::Fullfilled {
                 swap_id,
-                s_a: *(behavior.keys)().spend_share.to_le_bytes(),
+                s_a: behavior
+                    .wrong_share
+                    .unwrap_or_else(|| *(behavior.keys)().spend_share.to_le_bytes()),
                 lock_transfer_proof: TransferProof {
-                    tx_hash: [0x47; 32],
+                    tx_hash: behavior.lock_txid,
                     tx_key: [0x09; 32],
                 },
             },

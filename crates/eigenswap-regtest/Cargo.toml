@@ -36,6 +36,8 @@ secp256kfun = { version = "=0.10.0", default-features = false, features = ["std"
 rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
 thiserror = "2"
 zeroize = { version = "1", default-features = false }
+# The Monero sweep is built and signed by the vendored wallet library.
+monero-wallet = { package = "wownero-wallet", path = "../monero-oxide/monero-oxide/wallet", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "test-util"] }
@@ -50,6 +52,8 @@ libp2p-core = "=0.42.0"
 libp2p-noise = "=0.45.0"
 libp2p-yamux = "=0.46.0"
 multistream-select = "=0.13.0"
+# Keys for a destination wallet in the sweep tests.
+curve25519-dalek = { version = "4", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"

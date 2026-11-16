@@ -167,13 +167,15 @@ impl Wallet {
 
     /// Builds the unsigned lock transaction: confirmed coins, largest
     /// first, the shared output first, change back to the wallet unless it
-    /// would be dust (SET-40 to SET-44, VEC-11, BTC-14).
+    /// would be dust, the locktime at the current height (SET-40 to SET-44,
+    /// VEC-11, BTC-14).
     pub fn draft_lock(
         &self,
         unspent: &[Unspent],
         shared_script: &[u8],
         btc: u64,
         rate_per_kvb: u64,
+        tip_height: u32,
     ) -> Result<LockDraft, WalletRefusal> {
         // Unconfirmed inputs are not settled by the specification (SET).
         let mut coins: Vec<&Unspent> = unspent
@@ -223,7 +225,8 @@ impl Wallet {
             }
             let unsigned = Transaction {
                 version: 2,
-                lock_time: 0,
+                // VEC-11: the current height, as the reference taker sets it.
+                lock_time: tip_height,
                 inputs: selected
                     .iter()
                     .map(|coin| TxIn {
@@ -367,7 +370,7 @@ mod tests {
             coin(4, 1_000, Some(90)),
         ];
         let draft = wallet
-            .draft_lock(&coins, shared.script_pubkey(), 1_000_000, 8_000)
+            .draft_lock(&coins, shared.script_pubkey(), 1_000_000, 8_000, 191)
             .expect("funded");
         assert_eq!(draft.unsigned.inputs.len(), 2);
         assert_eq!(draft.unsigned.inputs[0].previous_output, coins[2].outpoint);
@@ -437,6 +440,7 @@ mod tests {
                 shared.script_pubkey(),
                 1_000_000,
                 8_000,
+                191,
             )
             .expect("funded");
         assert_eq!(draft.unsigned.outputs.len(), 1);
@@ -449,7 +453,8 @@ mod tests {
                 &[coin(1, 999_000, Some(5)), coin(2, 5_000_000, None)],
                 shared.script_pubkey(),
                 1_000_000,
-                8_000
+                8_000,
+                191,
             ),
             Err(WalletRefusal::InsufficientFunds {
                 available: 999_000,
@@ -460,7 +465,7 @@ mod tests {
         let many: Vec<Unspent> = (0..40).map(|index| coin(index, 30_000, Some(5))).collect();
         assert_eq!(
             wallet
-                .draft_lock(&many, shared.script_pubkey(), 1_000_000, 1_000)
+                .draft_lock(&many, shared.script_pubkey(), 1_000_000, 1_000, 191)
                 .map(|_| ()),
             Err(WalletRefusal::TooManyInputs)
         );
@@ -510,10 +515,15 @@ mod tests {
                 shared.script_pubkey(),
                 reference.outputs[position].value,
                 8_000,
+                191,
             )
             .expect("funded")
             .unsigned;
         assert_eq!(ours.version, reference.version);
+        // VEC-11: a recent block height as locktime, like the reference's
+        // (188 in the capture), never zero.
+        assert_eq!(ours.lock_time, 191);
+        assert!(reference.lock_time > 0);
         assert_eq!(ours.inputs[0].sequence, reference.inputs[0].sequence);
         assert_eq!(ours.outputs[0], reference.outputs[position]);
         // BTC-97: the reference's own lock passes the same check ours does.

@@ -14,10 +14,12 @@ pub mod driver;
 pub mod electrum;
 pub mod guard;
 pub mod hex;
+pub mod live;
 pub mod log;
 pub mod monerod;
 pub mod store;
 pub mod swap;
+pub mod sweep;
 pub mod wallet;
 
 /// Why a command failed. The exit code is 3 for the regtest guard and 1
@@ -51,6 +53,10 @@ pub enum HarnessError {
     /// The swap could not be started.
     #[error("{0}")]
     Refused(String),
+    /// Nothing is wrong that waiting or asking again would not cure: the
+    /// maker did not answer, or the server has not caught up. Exit code 2.
+    #[error("{0}")]
+    Waiting(String),
 }
 
 impl From<eigenswap_net::transport::ConnectError> for HarnessError {
@@ -71,6 +77,7 @@ impl HarnessError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Guard(_) => 3,
+            Self::Waiting(_) => 2,
             _ => 1,
         }
     }
