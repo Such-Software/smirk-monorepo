@@ -455,7 +455,22 @@ fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
             #[cfg(feature="basicswap-owned-follower-recovery")]
             if (60..=70).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
-                recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode);return;}
+                let graph = setup.owner.test_ltc_graph();
+                let variants = if _claim_mode == 60 { [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff].into_iter().map(|flag| {
+                    let resign = |raw: &[u8], parent: &bitcoin::Transaction| {
+                        let mut tx: bitcoin::Transaction = bitcoin::consensus::deserialize(raw).unwrap();
+                        let id = tx.compute_txid(); let witness_id = tx.compute_wtxid();
+                        let mut witness = tx.input[0].witness.to_vec();
+                        let script = bitcoin::ScriptBuf::from_bytes(witness.last().unwrap().clone());
+                        witness[1] = v.state.previous.own.test_observed_signature(&tx, &script,
+                            &parent.output[tx.input[0].previous_output.vout as usize], flag);
+                        tx.input[0].witness = bitcoin::Witness::from_slice(&witness);
+                        assert_eq!(tx.compute_txid(), id); assert_ne!(tx.compute_wtxid(), witness_id);
+                        bitcoin::consensus::serialize(&tx)
+                    };
+                    (resign(&recovery.refund, &graph.lock), resign(&recovery.refund_spend, &graph.refund))
+                }).collect::<Vec<_>>() } else { Vec::new() };
+                recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode,&variants);return;}
             if _claim_mode>=40 {ltc_funding_tests::exercise(&setup,&release,_claim_mode);return;}
             let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
             assert_eq!(claim["fundingReady"],false);

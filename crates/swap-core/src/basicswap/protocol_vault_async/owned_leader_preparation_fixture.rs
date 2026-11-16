@@ -1232,6 +1232,25 @@ mod continuation {
             drop(borrowed);peer.claim=Some((hash(msg4),hash(msg5),Zeroizing::new(claim.clone())));Ok(claim)
         })
     }
+    #[cfg(all(test, feature="basicswap-funded-leader"))]
+    pub(super) fn resign_observed_peer(raw: &[u8], parent: &[u8], member: usize, flag: u8) -> Vec<u8> {
+        use bitcoin::consensus::{deserialize, serialize};
+        let mut tx: bitcoin::Transaction = deserialize(raw).unwrap();
+        let parent: bitcoin::Transaction = deserialize(parent).unwrap();
+        let id = tx.compute_txid(); let witness_id = tx.compute_wtxid();
+        let mut witness = tx.input[0].witness.to_vec();
+        let script = bitcoin::ScriptBuf::from_bytes(witness.last().unwrap().clone());
+        let prevout = &parent.output[tx.input[0].previous_output.vout as usize];
+        witness[member] = PEER.with(|slot| {
+            let peer = slot.borrow(); let peer = peer.as_ref().unwrap();
+            let engine = peer.vault.0.engine.borrow();
+            let StateEngine::FollowerRefundV4(v) = &engine.as_ref().unwrap().flavor else { panic!("V4") };
+            v.state.own.test_observed_signature(&tx, &script, prevout, flag)
+        });
+        tx.input[0].witness = bitcoin::Witness::from_slice(&witness);
+        assert_eq!(tx.compute_txid(), id); assert_ne!(tx.compute_wtxid(), witness_id);
+        serialize(&tx)
+    }
     #[cfg(all(target_arch = "wasm32", feature = "browser-owned-leader-continuation-fixtures"))]
     mod browser {
         use super::*;
@@ -1572,7 +1591,30 @@ mod funded_tests {
             100,
         )
         .unwrap();
-        capsule.claim(&claim).unwrap();
+        let original_share = capsule.claim(&claim).unwrap();
+        let mut changed_claims = Vec::new();
+        for flag in [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff] {
+            let changed = continuation::resign_observed_peer(&claim, capsule.unsigned_lock(), 2, flag);
+            let verified = capsule.claim(&changed).expect("valid peer witness must not obstruct adaptor extraction");
+            assert_eq!(verified.claim_txid, original_share.claim_txid);
+            assert_eq!(verified.peer_spend.as_slice(), original_share.peer_spend.as_slice());
+            changed_claims.push(changed);
+        }
+        // A valid replacement ECDSA signature on the adaptor side is NOT a
+        // valid extraction witness: it must retain the committed nonce/share.
+        let mut replaced: bitcoin::Transaction = bitcoin::consensus::deserialize(&claim).unwrap();
+        let lock: bitcoin::Transaction = bitcoin::consensus::deserialize(capsule.unsigned_lock()).unwrap();
+        let mut witness = replaced.input[0].witness.to_vec();
+        let script = bitcoin::ScriptBuf::from_bytes(witness[3].clone());
+        {
+            let engine = actor.0.engine.borrow();
+            let StateEngine::LeaderLockSpendV6(v) = &engine.as_ref().unwrap().flavor else { panic!("V6") };
+            witness[1] = v.state.previous.own.test_observed_signature(&replaced, &script,
+                &lock.output[replaced.input[0].previous_output.vout as usize], 1);
+        }
+        replaced.input[0].witness = bitcoin::Witness::from_slice(&witness);
+        assert!(capsule.claim(&bitcoin::consensus::serialize(&replaced)).is_err(),
+            "unrelated valid ALL signature must not substitute for the adaptor witness");
         let mut bad = claim.clone();
         let last = bad.len() - 1;
         bad[last] ^= 1;
@@ -1725,6 +1767,16 @@ mod funded_tests {
             source_case.authorize_frame(true, &near, None, 1500),
             Err(Failure::Clock)
         ));
+        let (mut claim_case, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let first_claim = claim_case.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        claim_case.retain_claim(&first_claim).unwrap();
+        let retained_claim = serde_json::to_value(&claim_case).unwrap()["observed_claim"].clone();
+        for changed in &changed_claims {
+            let fresh = claim_case.fixture_ltc_source(155, false, Some(changed)).unwrap();
+            claim_case.retain_claim(&fresh).unwrap();
+            assert_eq!(serde_json::to_value(&claim_case).unwrap()["observed_claim"], retained_claim,
+                "semantic re-observation must preserve original checkpoint bytes");
+        }
         let (mut refund_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         let early = refund_case.fixture_ltc_source(1252, false, None).unwrap();
@@ -1782,6 +1834,20 @@ mod funded_tests {
             .authorize_refund(true, &mature)
             .expect("confirmed refund plus one-block CSV");
 
+        for flag in [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff] {
+            let (mut observed, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+            let original = observed.capsule.refund(false).to_vec();
+            let changed = continuation::resign_observed_peer(&original, observed.capsule.unsigned_lock(), 2, flag);
+            let mut evidence: serde_json::Value = serde_json::from_slice(&observed.fixture_ltc_source(1259, true, None).unwrap()).unwrap();
+            evidence["refund"]["raw"] = hex::encode(&changed).into();
+            observed.authorize_refund(true, &serde_json::to_vec(&evidence).unwrap())
+                .expect("valid same-txid refund re-sign must preserve the leader exit");
+            assert_eq!(observed.capsule.refund(false), original);
+            let mut invalid: bitcoin::Transaction = bitcoin::consensus::deserialize(&changed).unwrap();
+            let mut witness = invalid.input[0].witness.to_vec(); witness[2][5] ^= 1;
+            invalid.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            assert!(observed.capsule.verify_observed_refund(&invalid).is_err());
+        }
         store.unknown.set(true);
         reopened.next_revision().unwrap();
         assert!(matches!(

@@ -607,12 +607,7 @@ impl Record {
                 return Err(Failure::Reserved);
             }
             let tx = source_transaction(parent)?;
-            let expected: bitcoin::Transaction =
-                bitcoin::consensus::deserialize(self.capsule.refund(false))
-                    .map_err(|_| Failure::Identity)?;
-            if bitcoin::consensus::serialize(&tx) != bitcoin::consensus::serialize(&expected) {
-                return Err(Failure::Identity);
-            }
+            self.capsule.verify_observed_refund(&tx)?;
             let (height, _) = confirmed(parent, &o.tip, 6)?;
             let spendtx: bitcoin::Transaction =
                 bitcoin::consensus::deserialize(self.capsule.refund(true))
@@ -647,13 +642,16 @@ impl Record {
         confirmed(claim, &o.tip, 6)?;
         let tx = source_transaction(claim)?;
         let raw = bitcoin::consensus::serialize(&tx);
-        self.capsule.claim(&raw)?;
-        if self
-            .observed_claim
-            .as_ref()
-            .is_some_and(|prior| prior.as_slice() != raw)
-        {
-            return Err(Failure::Identity);
+        let fresh = self.capsule.claim(&raw)?;
+        if let Some(prior) = &self.observed_claim {
+            let retained = self.capsule.claim(prior)?;
+            if retained.capsule != fresh.capsule || retained.claim_txid != fresh.claim_txid
+                || retained.peer_spend.as_slice() != fresh.peer_spend.as_slice() {
+                return Err(Failure::Identity);
+            }
+            // The checkpoint and sweep preparation bind the original evidence
+            // bytes. A fresh valid witness must not rewrite that history.
+            return Ok(());
         }
         self.observed_claim = Some(Zeroizing::new(raw));
         Ok(())

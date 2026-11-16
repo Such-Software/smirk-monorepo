@@ -697,22 +697,21 @@ impl RecoveryCapsule {
             return Err(Failure::Reserved);
         }
         let (a, state) = self.open_original()?;
-        let (_, terms, graph) = follower_claim::canonical_graph(&state, &a)?;
+        let (expected_lock, terms, graph) = follower_claim::canonical_graph(&state, &a)?;
         let raw = chain.source.refund.as_ref().ok_or(Failure::Reserved)?;
         let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, true)?;
         let tx = ltc_evidence::source_transaction(&checked)?;
         source_shape(&chain.source, &tx, raw)?;
         let w = tx.input.first().ok_or(Failure::Identity)?.witness.to_vec();
         if strip(&tx)? != serialize(&graph.refund)
-            || w != vec![
-                vec![],
-                state.bound.leader_signature.clone(),
-                state.plain.to_vec(),
-                terms.lock_script().into_bytes(),
-            ]
+            || w.len() != 4 || !w[0].is_empty() || w[3] != terms.lock_script().as_bytes()
         {
             return Err(Failure::Identity);
         }
+        let prevout = expected_lock.transaction().output.get(usize::try_from(tx.input[0].previous_output.vout).map_err(|_| Failure::Identity)?)
+            .ok_or(Failure::Identity)?;
+        super::observed_witness::verify_peer(&tx, &terms.lock_script(), prevout, &state.bound.kal, &w[1])?;
+        super::observed_witness::verify_peer(&tx, &terms.lock_script(), prevout, &state.own.public, &w[2])?;
         let tip = ltc_evidence::LtcTip {
             height: chain.anchor.height.to_string(),
             median_time: chain.mtp.to_string(),
@@ -721,7 +720,6 @@ impl RecoveryCapsule {
         let lock_raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
         let lock_checked = ltc_evidence::raw_transaction(lock_raw, chain.anchor.height, true)?;
         let lock_tx = ltc_evidence::source_transaction(&lock_checked)?;
-        let (expected_lock, _, _) = follower_claim::canonical_graph(&state, &a)?;
         if strip(&lock_tx)? != serialize(expected_lock.transaction()) {
             return Err(Failure::Identity);
         }
@@ -772,8 +770,10 @@ impl RecoveryCapsule {
         if m != state.bound.adaptor_sighash {
             return Err(Failure::Identity);
         }
-        plain_refund::verify(&state.bound.kal, &m, &w[1])?;
-        plain_refund::verify(&state.own.public, &m, &w[2])?;
+        let prevout = graph.refund.output.get(usize::try_from(tx.input[0].previous_output.vout).map_err(|_| Failure::Identity)?).ok_or(Failure::Identity)?;
+        super::observed_witness::verify_peer(&tx, &terms.refund_script(), prevout, &state.bound.kal, &w[1])?;
+        // The following extraction verifies the adaptor-derived witness against
+        // its exact ALL message, nonce commitment, signer and original share.
         let token = RefundSpendExtraction {
             capsule: self.digest(),
             transaction: tx.compute_txid().to_byte_array(),
@@ -969,8 +969,10 @@ impl RecoveryCapsule {
         if m != s.bound.adaptor_sighash {
             return Err(Failure::Identity);
         }
-        plain_refund::verify(&s.bound.kal, &m, &w[1])?;
-        plain_refund::verify(&s.own.public, &m, &w[2])?;
+        let prevout = g.refund.output.get(usize::try_from(tx.input[0].previous_output.vout).map_err(|_| Failure::Identity)?).ok_or(Failure::Identity)?;
+        super::observed_witness::verify_peer(&tx, &terms.refund_script(), prevout, &s.bound.kal, &w[1])?;
+        // The following extraction verifies the adaptor-derived witness against
+        // its exact ALL message, nonce commitment, signer and original share.
         let token = RefundSpendExtraction {
             capsule: self.digest(),
             transaction: tx.compute_txid().to_byte_array(),

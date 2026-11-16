@@ -736,3 +736,11 @@ mod tests {
 #[cfg(feature = "basicswap-funded-leader")]
 #[path = "leader_settlement.rs"]
 pub(in crate::basicswap) mod leader_settlement;
+
+#[cfg(all(test, any(feature="basicswap-owned-follower-recovery", feature="basicswap-funded-leader")))]
+impl State {
+    pub(super) fn test_observed_signature(&self, tx: &bitcoin::Transaction, script: &bitcoin::Script,
+        prevout: &bitcoin::TxOut, flag: u8) -> Vec<u8> {
+        super::observed_witness::test_signature(tx, script, prevout, &self.signing, flag)
+    }
+}

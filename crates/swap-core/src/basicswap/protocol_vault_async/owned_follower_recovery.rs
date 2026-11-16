@@ -444,9 +444,14 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
                 }
             }
             state::EffectKind::WowSweep => {
-                if self.state.capsule.refund_spend_body(&chain)? != self.state.refund_spend {
+                let fresh = self.state.capsule.refund_spend(&chain)?;
+                let retained = self.state.capsule.refund_spend_wire(&self.state.refund_spend)?;
+                if fresh.capsule != retained.capsule || fresh.claim_txid != retained.claim_txid
+                    || fresh.peer_spend.as_slice() != retained.peer_spend.as_slice() {
                     return Err(Failure::Identity);
                 }
+                // Keep the original witness digest used by the durable sweep
+                // preparation; re-observation validates without replacing it.
             }
         }
         self.current()?;

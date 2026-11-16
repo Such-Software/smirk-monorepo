@@ -168,6 +168,7 @@ pub(super) fn exercise(
     refund: &[u8],
     refund_spend: &[u8],
     mode: u8,
+    peer_variants: &[(Vec<u8>, Vec<u8>)],
 ) {
     let graph = setup.owner.test_ltc_graph();
     let initial = chain(&graph, None, None, 105, None, false);
@@ -1010,6 +1011,19 @@ pub(super) fn exercise(
         source: hash(b"synthetic-selected-Fulcrum-source"),
     };
     let native = recovered.test_capsule();
+    let canonical = native.refund_spend_wire(refund_spend).unwrap();
+    for (changed_refund, changed_spend) in peer_variants {
+        let changed = chain(&graph, Some(changed_refund), Some(changed_spend), 250, Some(&swipe_chain), false);
+        let parsed = native.chain(changed.to_string().as_bytes(), &prior).unwrap();
+        let fresh = native.refund_spend(&parsed).expect("valid same-txid peer witnesses preserve recovery");
+        let restored = native.refund_spend_wire(changed_spend).expect("stored history uses the same observed-signature rules");
+        assert_eq!(fresh.claim_txid, canonical.claim_txid);
+        assert_eq!(fresh.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+        assert_eq!(restored.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+        let changed = chain(&graph, Some(changed_refund), None, 250, Some(&swipe_chain), true);
+        let parsed = native.chain(changed.to_string().as_bytes(), &prior).unwrap();
+        native.swipe_recipe(&parsed).expect("valid re-signed refund preserves the timeout branch");
+    }
     let mut contradiction = spend_chain.clone();
     contradiction["claim"] = contradiction["refund"].clone();
     let actual = native
@@ -1049,6 +1063,7 @@ pub(super) fn exercise(
             native.refund_spend(&parsed).is_err(),
             "foreign canonical refund-spend/witness accepted"
         );
+        assert!(native.refund_spend_wire(&serialize(&tx)).is_err(), "stored validator must reject the same invalid witness/body");
     }
     let saved = backend.borrow().record.clone();
     let writes = backend.borrow().writes.len();
@@ -1142,6 +1157,10 @@ pub(super) fn exercise(
     assert!(backend.borrow().record == signed);
     let mut renewed = spend_chain.clone();
     renewed["prior_anchor"] = json!({"height":spend_chain["tip"]["height"],"hash":spend_chain["tip"]["hash"],"hex":spend_chain["tip"]["headers"].as_array().unwrap().last().unwrap()["hex"]});
+    if let Some((changed_refund, changed_spend)) = peer_variants.last() {
+        renewed["refund"]["raw"] = hex::encode(changed_refund).into();
+        renewed["refund_spend"]["raw"] = hex::encode(changed_spend).into();
+    }
     let first = advance(
         &backend,
         recovered.begin_effect(
@@ -1152,6 +1171,10 @@ pub(super) fn exercise(
     )
     .unwrap();
     assert_ne!(first, [0; 32]);
+    let protector = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+    let checkpoint = backend.borrow().record.clone().unwrap();
+    let retained = durable::State::decode(&checkpoint, &protector, &locator).unwrap();
+    assert_eq!(retained.refund_spend, refund_spend, "fresh peer witness must not rewrite the signed sweep's original proof");
     let dispatched = recovered
         .take_effect(durable::EffectKind::WowSweep, first)
         .unwrap();
