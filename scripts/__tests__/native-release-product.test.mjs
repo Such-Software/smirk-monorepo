@@ -8,21 +8,22 @@ import {readFileSync,existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
 import yaml from 'js-yaml';
+import {publicNativeEnvironment} from '../check-public-native-product.mjs';
 import {nativeBundleInventory,validatePortableNativeBundle,assertBrowserReleaseTuple,localNativeProductEnvelope,parseNativeReleaseArguments,canonicalNativeReleasePath,nativeReleaseRefusalCause} from '../native-release-product.mjs';
 const root=resolve(fileURLToPath(new URL('../../',import.meta.url))),hash=bytes=>createHash('sha256').update(bytes).digest('hex'),commit='a'.repeat(40);
 const policy=await import(new URL('../../packages/extension/native-swap-product-plugin.ts',import.meta.url).href);
 const recoverySelector='browser-funded-leader,browser-owned-follower-recovery';
 const reverseSelector=recoverySelector+',browser-owned-reverse';
-async function fixture(selector=recoverySelector){
+async function fixture(selector=recoverySelector,sourceCommit=commit){
  const directory=await realpath(await mkdtemp(join(tmpdir(),'native-release-public-')));await chmod(directory,0o700);for(const name of ['original','product','wallet'])await mkdir(join(directory,name),{mode:0o700});
  const source=Buffer.from('[]\n'),names=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_core_bg.wasm.d.ts'];
  const product=names.map(name=>({name,bytes:Buffer.from('public inert '+name)}));
  const walletNames=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'];
  const wallet=walletNames.map(name=>({name,bytes:Buffer.from('public inert '+name)}));
- const qualification=Buffer.from(JSON.stringify({walletFeature:'wallet-wow-spend-preparation',schema:1,status:'passed-build-and-export-closure',sourceCommit:commit,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,releaseSourceClean:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:'/linux/producer/product/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))},{mode:'wallet',files:wallet.map(row=>({path:'/linux/producer/wallet/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))}]}));
- const original={schema:1,selector,bindingsVersion:'0.2.121',buildSourceCommit:commit,directory:'/linux/producer/product',moduleSha256:hash(product[0].bytes),wasmSha256:hash(product[1].bytes),sourceManifest:{path:'/linux/producer/source-before.json',sha256:hash(source)},qualification:{path:'/linux/producer/build-qualification.json',sha256:hash(qualification)}};
+ const qualification=Buffer.from(JSON.stringify({walletFeature:'wallet-wow-spend-preparation',schema:1,status:'passed-build-and-export-closure',sourceCommit:sourceCommit,nativeInputsMatchGitCommit:true,sourceBeforeAfterIdentical:true,releaseSourceClean:true,financialActivation:false,artifacts:[{mode:'product',files:product.map(row=>({path:'/linux/producer/product/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))},{mode:'wallet',files:wallet.map(row=>({path:'/linux/producer/wallet/'+row.name,bytes:row.bytes.length,sha256:hash(row.bytes)}))}]}));
+ const original={schema:1,selector,bindingsVersion:'0.2.121',buildSourceCommit:sourceCommit,directory:'/linux/producer/product',moduleSha256:hash(product[0].bytes),wasmSha256:hash(product[1].bytes),sourceManifest:{path:'/linux/producer/source-before.json',sha256:hash(source)},qualification:{path:'/linux/producer/build-qualification.json',sha256:hash(qualification)}};
  const raw=Buffer.from(JSON.stringify(original));await writeFile(join(directory,'original/admission.json'),raw,{mode:0o600});await writeFile(join(directory,'original/source-manifest.json'),source,{mode:0o600});await writeFile(join(directory,'original/qualification.json'),qualification,{mode:0o600});for(const row of product)await writeFile(join(directory,'product',row.name),row.bytes,{mode:0o600});for(const row of wallet)await writeFile(join(directory,'wallet',row.name),row.bytes,{mode:0o600});
- const inventory=await nativeBundleInventory(directory),manifest={schema:1,kind:'native-release-product-bundle',buildCommit40:commit,selector:original.selector,originalAdmissionSha256:hash(raw),files:inventory.rows};
+ const inventory=await nativeBundleInventory(directory),manifest={schema:1,kind:'native-release-product-bundle',buildCommit40:sourceCommit,selector:original.selector,originalAdmissionSha256:hash(raw),files:inventory.rows};
  return {directory,inventory,manifest,original,raw,close:()=>rm(directory,{recursive:true,force:true})};
 }
 test('portable bundle preserves original bytes and relocates only local path references',async()=>{
@@ -159,4 +160,22 @@ test('actual consumer copies immutable receipts then re-admits the new envelope 
 
 test('native admission diagnostics retain the actual refusal without trusting copied messages',()=>{
  let caught;try{policy.readNativeProductAdmission('/unavailable/public-admission.json','wrong');}catch(error){caught=error;}const cause=policy.nativeProductAdmissionRefusalCause(caught);assert.ok(cause);assert.equal(policy.nativeProductAdmissionRefusalCause(new Error(cause)),undefined);let invoked=false;assert.equal(policy.nativeProductAdmissionRefusalCause(Object.create(null,{message:{get(){invoked=true;throw Error('private');}}})),undefined);assert.equal(invoked,false);
+});
+
+test('public prebuild admission uses the selected sealed wallet before generated package installation',async()=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),'public-pack-source-')));
+ const git=(...args)=>execFileSync('git',['-C',directory,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ let f;
+ try{
+  git('init','-q');git('config','user.name','Public fixture');git('config','user.email','test@example.invalid');
+  await writeFile(join(directory,'source'),'base');git('add','.');git('commit','-qm','test: base');const base=git('rev-parse','HEAD');
+  await writeFile(join(directory,'source'),'reviewed');git('add','.');git('commit','-qm','test: source');const selected=git('rev-parse','HEAD'),tree=git('rev-parse','HEAD^{tree}');
+  const wrapper=git('commit-tree',tree,'-p',base,'-p',selected,'-m','test: wrapper');git('update-ref','refs/heads/main',wrapper);git('symbolic-ref','HEAD','refs/heads/main');
+  f=await fixture(reverseSelector,wrapper);await writeFile(join(f.directory,'manifest.json'),JSON.stringify(f.manifest));
+  const env={SMIRK_PUBLIC_RELEASE:'1',SMIRK_NATIVE_SWAP_ADMISSION:join(f.directory,'original/admission.json'),SMIRK_NATIVE_SWAP_ADMISSION_SHA256:hash(f.raw),SMIRK_SEALED_WALLET_BUNDLE:f.directory};
+  assert.equal(existsSync(join(directory,'crates/smirk-wasm/pkg')),false);
+  const expected=publicNativeEnvironment(directory,env);assert.equal(expected.buildCommit,wrapper);assert.equal(expected.nativeTuple.walletWasmSha256,hash(await readFile(join(f.directory,'wallet/smirk_wasm_bg.wasm'))));
+  const changed={...f.original,moduleSha256:'f'.repeat(64)},raw=Buffer.from(JSON.stringify(changed)),path=join(directory,'foreign-admission.json');await writeFile(path,raw);
+  assert.throws(()=>publicNativeEnvironment(directory,{...env,SMIRK_NATIVE_SWAP_ADMISSION:path,SMIRK_NATIVE_SWAP_ADMISSION_SHA256:hash(raw)}),/differs from selected sealed transport/);
+ }finally{if(f)await f.close();await rm(directory,{recursive:true,force:true});}
 });

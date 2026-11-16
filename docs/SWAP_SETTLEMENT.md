@@ -1674,7 +1674,19 @@ The release workflow explicitly selects public mode and clears inherited
 private selection in public mode before expensive build work. The staged frontend
 must have public provenance, no initial authoring roles or private candidate
 fields, and matching JavaScript/WASM digests. The artifact receipt hashes that
-public provenance; collected-candidate staging checks it again.
+public provenance; collected-candidate staging checks it again. The public packer
+requires explicit public mode and refuses ambient private selection before builds.
+Provenance must name the actual selected Builds wrapper, not merely its canonical
+source parent or a prior public build, and must match the selected sealed native
+product and wallet tuple. Chrome and Firefox each carry their own internal public
+provenance, checked against a separate variant sidecar and the archive's actual
+JavaScript/WASM bytes. A last-built sibling does not attest the other archive.
+
+These checks bind build inputs and artifact bytes. They are not independent role
+activation, native binary consensus verification or a completed swap. When a
+standalone artifact verification has no selected native bundle, it checks source
+identity and cross-platform tuple consistency; collected-candidate qualification
+requires and validates the selected native transport before staging.
 
 The full reverse-settlement ABI includes leader, follower and recovery code.
 Its dependency closure is checked independently of role authority. Historical

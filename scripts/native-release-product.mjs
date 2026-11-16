@@ -15,6 +15,7 @@ const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_co
 const walletNames=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'];
 const historicalFiles=['original/admission.json','original/source-manifest.json','original/qualification.json',...productNames.map(name=>'product/'+name)].sort();
 const fixedFiles=[...historicalFiles,...walletNames.map(name=>'wallet/'+name)].sort();
+export const nativeReleaseBundleFiles=Object.freeze([...fixedFiles,'manifest.json']);
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hex=(value,length=64)=>typeof value==='string'&&new RegExp('^[0-9a-f]{'+length+'}$').test(value);
 const refusals=new WeakMap();let nativeAdmissionCause;

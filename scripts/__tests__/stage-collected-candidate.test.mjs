@@ -8,6 +8,8 @@ import {crc32,gzipSync,gunzipSync} from 'node:zlib';
 import {collectionPolicy,strictStageJson,readDeclaredBytes,zipMembers,tarMembers,stageOptions,stageCollectedCandidate,StageRefusal,STAGE_LIMITS} from '../stage-collected-candidate.mjs';
 import {spawnSync} from 'node:child_process';
 import {recordArtifacts,verifyArtifacts} from '../release-artifacts.mjs';
+import {publicNativeTuple} from '../check-public-native-product.mjs';
+import {publicProvenance,writePublicNativeArchive} from './public-native-fixture.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),source='a'.repeat(40),wrapper='b'.repeat(40),tree='c'.repeat(40),ingressBase='d'.repeat(40),version='0.3.2';
 const workflow=hash(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml',import.meta.url)));
 const jobs=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
@@ -36,7 +38,19 @@ function fixture(t){
  t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(parent,{recursive:true,force:true});});
  const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-0.3.2.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};
  const members={native:native()};
- for(const role of roles.filter(role=>role!=='native')){const folder=join(raw,role);mkdirSync(folder);for(const name of names[role])writeFileSync(join(folder,name),'public inert '+name);if(role==='extension'){writeFileSync(join(folder,'TOOLCHAIN-v'+version+'.txt'),'# commit: '+wrapper+'\n');for(const name of ['TOOLCHAIN-v0.3.0.txt','SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+version+'.txt'])writeFileSync(join(folder,name),'public source-owned metadata');}writeFileSync(join(folder,'PUBLIC-NATIVE-PROVENANCE.json'),JSON.stringify({publicRelease:true,publicRoles:{initial:[],historical:[]},bundledJavaScript:[{fileName:'native-swap/swap_core.js',sha256:'a'.repeat(64)}],bundledModuleSha256:'a'.repeat(64),wasmSha256:'b'.repeat(64)}));recordArtifacts(folder,role,version,wrapper,tree,{approvedSourceCommit:source,ingressBaseCommit:ingressBase});members[role]=new Map(readdirSync(folder).map(name=>[name,readFileSync(join(folder,name))]));}
+ const original=JSON.parse(members.native.get('original/admission.json'));
+ const nativeTuple=publicNativeTuple(original,hash(members.native.get('wallet/smirk_wasm_bg.wasm')));
+ for(const role of roles.filter(role=>role!=='native')){
+  const folder=join(raw,role);mkdirSync(folder);
+  for(const name of names[role])writeFileSync(join(folder,name),'public inert '+name);
+  if(role==='extension'){
+   writeFileSync(join(folder,'TOOLCHAIN-v'+version+'.txt'),'# commit: '+wrapper+'\n');
+   for(const name of ['TOOLCHAIN-v0.3.0.txt','SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+version+'.txt'])writeFileSync(join(folder,name),'public source-owned metadata');
+   for(const variant of ['chrome','firefox'])writePublicNativeArchive(folder,variant,version,wrapper,{...nativeTuple,fixtureWasm:members.native.get('product/swap_core_bg.wasm')});
+  }else writeFileSync(join(folder,'PUBLIC-NATIVE-PROVENANCE.json'),JSON.stringify(publicProvenance(wrapper,nativeTuple)));
+  recordArtifacts(folder,role,version,wrapper,tree,{approvedSourceCommit:source,ingressBaseCommit:ingressBase},nativeTuple);
+  members[role]=new Map(readdirSync(folder).map(name=>[name,readFileSync(join(folder,name))]));
+ }
  const receipt={schema_version:2,state:'complete-candidate-archives-collected',run_id:run,source_commit:source,build_commit:wrapper,source_tree:tree,whole_run_success:true,macos_available:true,signatures_verified:false,release_qualified:false,published:false,credential_values_included:false,review_sha256:'e'.repeat(64),workflow_sha256:workflow,completed_outcome:'success',job_outcomes:Object.fromEntries(jobs.map(name=>[name,'success'])),collected_roles:roles,observed_job_ids:Object.fromEntries(jobs.map((name,i)=>[name,i+1])),platform_verification_required:{macos:['artifact-provenance','code-signature','notarization','update-payload-signature'],windows:['artifact-provenance','authenticode','update-payload-signature'],linux:['artifact-provenance','update-payload-signature'],extension:['artifact-provenance','deterministic-packaging']},dispatch_selection:{result_sha256:'f'.repeat(64),plan_sha256:'e'.repeat(64)},receipt_origin_authenticated:false,files:{}};
  const options={collection:join(collection,'collection.json'),run,source,wrapper,ingressBase,dest:join(parent,'staged')};
  function save(){for(const role of roles){const contents=role==='native'||role==='extension'?zip(memberRows(members[role])):zip([{name:'smirk-desktop-'+role+'-v'+version+'-'+wrapper+'.tar.gz',data:tar(memberRows(members[role]))}]);writeFileSync(join(collection,role+'.zip'),contents,{mode:0o600});receipt.files[role]={archive:role+'.zip',artifact_id:100+roles.indexOf(role),archive_sha256:hash(contents),archive_bytes:contents.length};}const bytes=Buffer.from(JSON.stringify(receipt));writeFileSync(options.collection,bytes,{mode:0o600});options.collectionSha256=hash(bytes);}
@@ -124,4 +138,21 @@ test('every required CLI selector, including collection, refuses while still in 
  const complete=['--activate','stage-collected-v032-v1','--collection','/public/collection.json','--collection-sha256','a'.repeat(64),'--run','42','--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest','/public/staged'];
  assert.equal(stageOptions(complete).collection,'/public/collection.json');
  for(let at=0;at<complete.length;at+=2)assert.throws(()=>stageOptions(complete.slice(0,at).concat(complete.slice(at+2))),StageRefusal);
+});
+
+test('collector rejects foreign public provenance even when outer archive digests are refreshed',t=>{
+ for(const field of ['clientSourceCommit40','buildSourceCommit','moduleSha256','walletWasmSha256']){
+  const f=fixture(t),sidecar='PUBLIC-NATIVE-PROVENANCE.json',value=JSON.parse(f.members.linux.get(sidecar));
+  value[field]=field.endsWith('Commit40')||field==='buildSourceCommit'?'f'.repeat(40):'f'.repeat(64);
+  const raw=Buffer.from(JSON.stringify(value));f.members.linux.set(sidecar,raw);
+  const key='RELEASE-PROVENANCE-linux-v'+version+'.json',receipt=JSON.parse(f.members.linux.get(key));
+  receipt.artifacts.find(row=>row.name===sidecar).sha256=hash(raw);f.members.linux.set(key,Buffer.from(JSON.stringify(receipt)));f.save();
+  assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);assert.equal(existsSync(f.options.dest),false);
+ }
+});
+test('collector checks Chrome internal provenance independently from the Firefox sibling',t=>{
+ const f=fixture(t),key='PUBLIC-NATIVE-PROVENANCE-chrome.json',raw=f.members.extension.get('PUBLIC-NATIVE-PROVENANCE-firefox.json');
+ f.members.extension.set(key,raw);const receiptName='RELEASE-PROVENANCE-extension-v'+version+'.json',receipt=JSON.parse(f.members.extension.get(receiptName));
+ receipt.artifacts.find(row=>row.name===key).sha256=hash(raw);f.members.extension.set(receiptName,Buffer.from(JSON.stringify(receipt)));f.save();
+ assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);assert.equal(existsSync(f.options.dest),false);
 });

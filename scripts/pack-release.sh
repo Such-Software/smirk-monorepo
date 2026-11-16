@@ -22,6 +22,10 @@
 #   scripts/pack-release.sh 0.3.0 --verify   # rebuild into a temp dir and
 #                                            # compare against the recorded sums
 set -euo pipefail
+# This command creates public extension/source archives. Private normal-app
+# qualification uses its separate Tauri recipe, never this release packer.
+[ "${SMIRK_PUBLIC_RELEASE:-}" = 1 ] || { echo 'pack-release: explicit public release mode is required.' >&2; exit 1; }
+[ -z "${SMIRK_PRIVATE_DESKTOP_CANDIDATE:-}" ] || { echo 'pack-release: public packing refuses a private desktop selector.' >&2; exit 1; }
 
 VERSION="${1:-}"
 [ -n "$VERSION" ] || { echo "usage: $0 <version> [--verify]" >&2; exit 2; }
@@ -30,6 +34,7 @@ VERIFY=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+node --input-type=module -e 'import {publicNativeEnvironment} from "./scripts/check-public-native-product.mjs";publicNativeEnvironment(process.cwd());'
 OUT="$ROOT/packages/extension/releases"
 DIST="$ROOT/packages/extension/dist"
 mkdir -p "$OUT"
@@ -55,10 +60,8 @@ pack() {                    # pack <output.zip>
 build_variant() {           # build_variant <chrome|firefox>
   local variant="$1"
   make "ext-$variant" >/dev/null
-  if [ "${SMIRK_PUBLIC_RELEASE:-}" = 1 ]; then
-    node scripts/check-public-native-product.mjs "$DIST"
-    cp "$DIST/native-swap/provenance.json" "$OUT/PUBLIC-NATIVE-PROVENANCE.json"
-  fi
+  node scripts/check-public-native-product.mjs "$DIST"
+  cp "$DIST/native-swap/provenance.json" "$OUT/PUBLIC-NATIVE-PROVENANCE-$variant.json"
   pack "$OUT/smirk-wallet-$variant-v$VERSION.zip"
 }
 

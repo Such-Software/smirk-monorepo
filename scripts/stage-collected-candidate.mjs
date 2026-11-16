@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {assertPublicNativeProvenance} from './check-public-native-product.mjs';
+import {assertPublicNativeProvenance,checkPublicNativeReader,publicNativeTuple} from './check-public-native-product.mjs';
 /** Stage one reviewed schema 2 collection. No network, signing or publication. */
 import {createHash} from 'node:crypto';
 import {constants,closeSync,fstatSync,lstatSync,mkdirSync,openSync,readFileSync,readSync,readdirSync,realpathSync,statfsSync,writeFileSync} from 'node:fs';
@@ -144,17 +144,30 @@ function unpackRole(role,archive,receipt){
  if(role==='extension'){need([...outer.keys()].every(name=>!name.includes('/')),'unexpected extension archive directory');return outer;}
  const wanted='smirk-desktop-'+role+'-v'+VERSION+'-'+receipt.build_commit+'.tar.gz';need(outer.size===1&&outer.has(wanted),'desktop wrapper archive differs');return tarMembers(outer.get(wanted));
 }
-function platformMembers(role,members,receipt,ingressBase){
+function platformMembers(role,members,receipt,ingressBase,nativeTuple){
  const name='RELEASE-PROVENANCE-'+role+'-v'+VERSION+'.json';need(members.has(name),'platform provenance absent');
  const evidence=strictStageJson(members.get(name));
  need(exact(evidence,['schema','version','platform','source_commit','source_tree','approved_source_commit','ingress_base_commit','artifacts'])&&evidence.schema==='smirk-release-artifacts-v2'&&evidence.version===VERSION&&evidence.platform===role&&evidence.source_commit===receipt.build_commit&&evidence.source_tree===receipt.source_tree&&evidence.approved_source_commit===receipt.source_commit&&evidence.ingress_base_commit===ingressBase&&Array.isArray(evidence.artifacts),'platform provenance differs from selected ingress');
- need(members.has('PUBLIC-NATIVE-PROVENANCE.json'),'public product provenance absent');
- try{assertPublicNativeProvenance(strictStageJson(members.get('PUBLIC-NATIVE-PROVENANCE.json')));}catch{throw new StageRefusal('Candidate staging refused: public product authority differs.');}
+ const variants=role==='extension'?['chrome','firefox']:[null];
+ for(const variant of variants){
+  const sidecar='PUBLIC-NATIVE-PROVENANCE'+(variant?'-'+variant:'')+'.json';need(members.has(sidecar),'public product provenance absent');
+  const expected={buildCommit:receipt.build_commit,nativeTuple};
+  try{
+   assertPublicNativeProvenance(strictStageJson(members.get(sidecar)),expected);
+   if(variant){
+    const archiveName='smirk-wallet-'+variant+'-v'+VERSION+'.zip';need(members.has(archiveName),'extension variant absent');
+    const inner=zipMembers(members.get(archiveName),{maxBytes:128*1024**2,maxEntries:2048});
+    need(inner.has('native-swap/provenance.json')&&inner.get('native-swap/provenance.json').equals(members.get(sidecar)),'variant provenance differs');
+    strictStageJson(inner.get('native-swap/provenance.json'));
+    checkPublicNativeReader((file,maximum)=>{const raw=inner.get(file);need(raw&&raw.length<=maximum,'inner public product file absent or oversized');return raw;},expected);
+   }
+  }catch{throw new StageRefusal('Candidate staging refused: public product source/transport/variant differs.');}
+ }
  const allowed=new Set([name]);
  for(const row of evidence.artifacts){
   need(exact(row,['name','sha256'])&&typeof row.name==='string'&&row.name===memberName(row.name,{flat:true})&&!allowed.has(row.name)&&hex(row.sha256,64)&&members.has(row.name)&&hash(members.get(row.name))===row.sha256,'platform artifact identity/hash differs');
   const allowedType={macos:/(?:\.dmg|\.app\.tar\.gz)(?:\.sig)?$/,linux:/(?:\.AppImage|\.deb|\.rpm)(?:\.sig)?$/,windows:/(?:-(?:setup|portable)(?:-unsigned)?\.exe|\.msi)(?:\.sig)?$/,extension:/^(?:smirk-wallet-(?:chrome|firefox|source)-v0\.3\.2\.zip|TOOLCHAIN-v0\.3\.(?:0|2)\.txt)$/};
-  need((row.name==='PUBLIC-NATIVE-PROVENANCE.json'||allowedType[role].test(row.name)),'unexpected artifact type for this platform');allowed.add(row.name);
+  need((/^PUBLIC-NATIVE-PROVENANCE(?:-(?:chrome|firefox))?\.json$/.test(row.name)||allowedType[role].test(row.name)),'unexpected artifact type for this platform');allowed.add(row.name);
  }
  if(role==='extension')for(const metadata of ['SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+VERSION+'.txt'])if(members.has(metadata))allowed.add(metadata);
  need(sameNames([...members.keys()],[...allowed]),'unrecorded platform archive member');return members;
@@ -170,13 +183,13 @@ export function stageCollectedCandidate(options){
  publicPath(dirname(options.dest));const parent=lstatSync(dirname(options.dest));need((parent.mode&0o777)===0o700&&parent.uid===process.getuid(),'private staging parent required');
  try{lstatSync(options.dest);need(false,'staged destination already exists');}catch(error){if(error.code!=='ENOENT')throw error;}
  const initialSpace=statfsSync(dirname(options.dest));need(Number(initialSpace.bavail)*Number(initialSpace.bsize)>=STAGE_LIMITS.total+512*1024**2,'staging free-space floor');
- const {raw,receipt}=loadCollection(options);let total=0;const admitted={};
- for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(archive.length===row.archive_bytes&&hash(archive)===row.archive_sha256,'archive bytes differ from collection');const members=unpackRole(role,archive,receipt);if(role!=='native')platformMembers(role,members,receipt,options.ingressBase);total+=[...members.values()].reduce((n,data)=>n+data.length,0);need(total<=STAGE_LIMITS.total,'total staged byte bound');admitted[role]=[...members].map(([name,data])=>[name,data.length,hash(data)]);}
+ const {raw,receipt}=loadCollection(options);let total=0;const admitted={};let nativeTuple;
+ for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(archive.length===row.archive_bytes&&hash(archive)===row.archive_sha256,'archive bytes differ from collection');const members=unpackRole(role,archive,receipt);if(role==='native'){const validated=nativeInventory(members,receipt.build_commit);nativeTuple=publicNativeTuple(validated.original,hash(members.get('wallet/smirk_wasm_bg.wasm')));}else platformMembers(role,members,receipt,options.ingressBase,nativeTuple);total+=[...members.values()].reduce((n,data)=>n+data.length,0);need(total<=STAGE_LIMITS.total,'total staged byte bound');admitted[role]=[...members].map(([name,data])=>[name,data.length,hash(data)]);}
  const free=statfsSync(dirname(options.dest));need(Number(free.bavail)*Number(free.bsize)>=total+512*1024**2,'staging free-space floor');mkdirSync(options.dest,{mode:0o700});
  for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(hash(archive)===row.archive_sha256,'archive changed before staging');const members=unpackRole(role,archive,receipt);need(JSON.stringify([...members].map(([name,data])=>[name,data.length,hash(data)]))===JSON.stringify(admitted[role]),'archive inventory changed');const directory=role==='extension'?options.dest:join(options.dest,role==='native'?'native-bundle':role);if(role!=='extension')mkdirSync(directory,{mode:0o700});
   for(const [name,data]of members){const target=join(directory,name),parent=dirname(target);if(parent!==directory){try{mkdirSync(parent,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}writeFileSync(target,data,{mode:role==='linux'&&name.endsWith('.AppImage')?0o700:0o600,flag:'wx'});need(hash(readOwned(target,STAGE_LIMITS.role))===hash(data),'staged copy readback differs');}
  }
- const binding=verifyArtifacts(options.dest,VERSION,options.wrapper,{approvedSourceCommit:options.source,sourceTree:receipt.source_tree,ingressBaseCommit:options.ingressBase});
+ const binding=verifyArtifacts(options.dest,VERSION,options.wrapper,{approvedSourceCommit:options.source,sourceTree:receipt.source_tree,ingressBaseCommit:options.ingressBase},nativeTuple);
  need(hash(readOwned(options.collection,1024*1024))===hash(raw),'collection changed before completion');
  const result={schema:1,kind:'staged-smirk-schema2-candidate',version:VERSION,run:options.run,collectionSha256:hash(raw),source:options.source,wrapper:options.wrapper,sourceTree:binding.sourceTree,ingressBaseCommit:binding.ingressBaseCommit,archiveSha256:Object.fromEntries(ROLES.map(role=>[role,receipt.files[role].archive_sha256])),state:'staged-and-provenance-verified',signaturesVerified:false,releaseQualified:false,published:false,receiptOriginAuthenticated:false};
  writeFileSync(join(options.dest,'STAGING-RECEIPT.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});return result;
