@@ -2295,7 +2295,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         await ensureSessionSecrets(original.wallet);action.assertCurrent();
         const refreshedPrior=await readLeaderPriorBackupCases(host);action.assertCurrent();
         if(canonicalJson(refreshedPrior)!==canonicalJson(prior))return fail('capability');
-        if(mode==='multi'){priorHolder=await capturePriorSettledProofs(refreshedPrior,action.assertContext,scope.signal);action.assertCurrent();}
+        if(mode==='multi'){priorHolder=await capturePriorSettledProofs(refreshedPrior,()=>original.settlementRelays??fail('capability'),action.assertContext,scope.signal);action.assertCurrent();}
         await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
         const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
         if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
@@ -2316,7 +2316,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       if(denial)return denied(denial);if(primaryCaught)throw qualification?primary:refusal(primary);return result;
   };
   const withPriorProofs=async<T,>(ids:readonly string[],check:()=>void,signal:AbortSignal,work:(holder:Awaited<ReturnType<typeof capturePriorSettledProofs>>)=>Promise<T>):Promise<T>=>{
-    const holder=await capturePriorSettledProofs(ids,check,signal);let value:T|undefined,primary:unknown,failed=false;
+    const holder=await capturePriorSettledProofs(ids,()=>original.settlementRelays??fail('capability'),check,signal);let value:T|undefined,primary:unknown,failed=false;
     try{value=await work(holder);}catch(error){failed=true;primary=error;}
     try{await holder.close();}catch(cleanup){throw new AggregateError([...(failed?[primary]:[]),cleanup],'Prior settlement retirement refused');}
     if(failed)throw primary;return value as T;
@@ -2609,8 +2609,10 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
 // A timed-out retirement remains owned and blocks further prior-case observations.
 const unknownPriorRetirements=new Set<Promise<unknown>>();let priorRetirementUnknown=false;
 /** Private to an already approved backup or funding stage; no actor opens on page load. */
-async function capturePriorSettledProofs(ids:readonly string[],check:()=>void,signal:AbortSignal):Promise<{proofs:readonly NativeSettledSourceProof[];transfer():readonly NativeSettledSourceProof[];close():Promise<void>}> {
+async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>readonly string[],check:()=>void,signal:AbortSignal):Promise<{proofs:readonly NativeSettledSourceProof[];transfer():readonly NativeSettledSourceProof[];close():Promise<void>}> {
  if(priorRetirementUnknown)return fail('retirement');
+ check();if(signal.aborted)return fail('canceled');const relays=settlementRelaySelection(relaySource());
+ const current=()=>{check();if(signal.aborted)return fail('canceled');const live=settlementRelaySelection(relaySource());if(live.length!==relays.length||live.some((url,index)=>url!==relays[index]))return fail('capability');check();if(signal.aborted)return fail('canceled');};current();
  const handles:OwnedSettlementHandle[]=[],proofs:NativeSettledSourceProof[]=[];let transferred=false,closed=false;
  const close=async()=>{if(closed)return;closed=true;const errors:unknown[]=[];
   if(!transferred)for(const proof of proofs)try{closeNativeSettledSourceProof(proof);}catch(error){errors.push(error);}
@@ -2622,10 +2624,10 @@ async function capturePriorSettledProofs(ids:readonly string[],check:()=>void,si
   }catch(error){priorRetirementUnknown=true;errors.push(error);}finally{if(timer!==undefined)clearTimeout(timer);}
   if(errors.length){priorRetirementUnknown=true;throw new AggregateError(errors,'Prior settlement retirement refused');}};
  try{
-  for(const id of ids){check();const handle=await openNativeSettlementOwned(id,Object.freeze([]),signal,true,check);handles.push(handle);check();
+  for(const id of ids){current();const handle=await openNativeSettlementOwned(id,relays,signal,true,current);handles.push(handle);current();
    const saved=historicalProofHandles.get(handle);if(!saved)return fail('capability');
-   const proof=await observeHistoricalSettledSources(saved.recipient,saved.host,saved.native,{signal,assertCurrent:check});proofs.push(proof);check();}
-  return Object.freeze({proofs:Object.freeze(proofs),transfer(){if(transferred||closed)return fail('capability');transferred=true;return proofs;},close});
+   const proof=await observeHistoricalSettledSources(saved.recipient,saved.host,saved.native,{signal,assertCurrent:current});proofs.push(proof);current();}
+  return Object.freeze({proofs:Object.freeze(proofs),transfer(){if(transferred||closed)return fail('capability');current();transferred=true;return proofs;},close});
  }catch(error){try{await close();}catch(cleanup){throw new AggregateError([error,cleanup],'Prior settlement observation or retirement failed.');}throw error;}
 }
 
