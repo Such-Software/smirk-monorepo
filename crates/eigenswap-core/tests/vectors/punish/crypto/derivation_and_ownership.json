@@ -1,0 +1,60 @@
+[
+ {
+  "seq": 2,
+  "t_us": 1794797699975318,
+  "kind": "taker_seed_scope",
+  "root_seed": "e970e9411cef0cdf415e4681a2cca5e9266e142020b923f22ed03c2139e0cb71",
+  "scope_ascii": "BOB_SWAP_SECRET_KEYS_V1",
+  "scoped_seed_sha256_root_scope": "fa6433594d2e27e6e66fd08b142da6abb5c4cd94735b7973173402a9f90c13a1"
+ },
+ {
+  "seq": 3,
+  "t_us": 1794797699979894,
+  "kind": "taker_key_derivation",
+  "hkdf": "HKDF-SHA256",
+  "salt_ascii": "eigenwallet/bob-swap-keys/v1",
+  "ikm": "fa6433594d2e27e6e66fd08b142da6abb5c4cd94735b7973173402a9f90c13a1",
+  "swap_id": "49e8a0a2-fec4-4b89-aa01-52dadac649a2",
+  "swap_id_bytes": "49e8a0a2fec44b89aa0152dadac649a2",
+  "info_bitcoin": "49e8a0a2fec44b89aa0152dadac649a2424954434f494e",
+  "info_monero": "49e8a0a2fec44b89aa0152dadac649a24d4f4e45524f",
+  "okm_bitcoin_32": "ec79576320e44eed727cf0a62a529b4777807e6d6a72018800fa1b5442c86264",
+  "okm_monero_64": "9f74ead99e2e5537bf963eaa93bc63f5d0b7035420840d7c1916c1c92b37609b8997d87e3d09cda6e5a6b5da260131c26c73f865e4d11a0c5caf927a4567e21c",
+  "b": "ec79576320e44eed727cf0a62a529b4777807e6d6a72018800fa1b5442c86264",
+  "s_b_le": "12c4a64485987640d01ac505749f20ccf061dc929bd8a02fff5044d78da0fa0b"
+ },
+ {
+  "seq": -1,
+  "t_us": 0,
+  "kind": "ownership_sign",
+  "secret_key": "48c528d5a5b609cbd833817e9dad99283e40ecd380865c6d3b92cede3b756b40",
+  "challenge": "7842477cd640111b8bcd41012f312f417bfef4753d21684038b7a8ec9a89125c",
+  "public_key": "034644f5ee95178fda68cefc7b207d7582916177cb97c46c54a1863ec44419c357",
+  "signature_der": "304502210098ba466e9f500cc53a97cbb5e139128d914ebe15cd5e64cd5a3a3b427786882b02201c541fe96c2891821ca819ffb3fbd5d6fb0d179cfb97c585969fe140e6ef0dd7",
+  "signature_compact": "98ba466e9f500cc53a97cbb5e139128d914ebe15cd5e64cd5a3a3b427786882b1c541fe96c2891821ca819ffb3fbd5d6fb0d179cfb97c585969fe140e6ef0dd7"
+ },
+ {
+  "seq": 434,
+  "t_us": 1794797745130855,
+  "kind": "taker_seed_scope",
+  "root_seed": "e970e9411cef0cdf415e4681a2cca5e9266e142020b923f22ed03c2139e0cb71",
+  "scope_ascii": "BOB_SWAP_SECRET_KEYS_V1",
+  "scoped_seed_sha256_root_scope": "fa6433594d2e27e6e66fd08b142da6abb5c4cd94735b7973173402a9f90c13a1"
+ },
+ {
+  "seq": 435,
+  "t_us": 1794797745131700,
+  "kind": "taker_key_derivation",
+  "hkdf": "HKDF-SHA256",
+  "salt_ascii": "eigenwallet/bob-swap-keys/v1",
+  "ikm": "fa6433594d2e27e6e66fd08b142da6abb5c4cd94735b7973173402a9f90c13a1",
+  "swap_id": "49e8a0a2-fec4-4b89-aa01-52dadac649a2",
+  "swap_id_bytes": "49e8a0a2fec44b89aa0152dadac649a2",
+  "info_bitcoin": "49e8a0a2fec44b89aa0152dadac649a2424954434f494e",
+  "info_monero": "49e8a0a2fec44b89aa0152dadac649a24d4f4e45524f",
+  "okm_bitcoin_32": "ec79576320e44eed727cf0a62a529b4777807e6d6a72018800fa1b5442c86264",
+  "okm_monero_64": "9f74ead99e2e5537bf963eaa93bc63f5d0b7035420840d7c1916c1c92b37609b8997d87e3d09cda6e5a6b5da260131c26c73f865e4d11a0c5caf927a4567e21c",
+  "b": "ec79576320e44eed727cf0a62a529b4777807e6d6a72018800fa1b5442c86264",
+  "s_b_le": "12c4a64485987640d01ac505749f20ccf061dc929bd8a02fff5044d78da0fa0b"
+ }
+]

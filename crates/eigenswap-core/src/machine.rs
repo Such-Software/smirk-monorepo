@@ -1,0 +1,3301 @@
+//! The taker state machine after setup (FSM), as a pure transition function.
+//!
+//! [`step`] takes the durable [`SwapRecord`], the current [`State`] and one
+//! [`Event`], and returns a [`Transition`]: the next state and the effects to
+//! perform. It performs nothing itself, reads no clock and no chain: times,
+//! confirmation counts and peer messages arrive inside events.
+//!
+//! Persistence is expressed in types. The effects of a transition can only
+//! be taken out with a [`WriteAcknowledged`] token, whose single constructor
+//! states the obligation: the next state was appended to the log and read
+//! back (FSM-9, FSM-10, FSM-15). The three "persist first" cases of FSM-54
+//! follow from that rule, because the thing to persist is part of the state
+//! the effect is attached to: the broadcast flag (FSM-20), the released
+//! adaptor signature (FSM-72) and the signed sweep (FSM-39).
+//!
+//! Facts that outlive a state, the verified Monero lock and whether the
+//! adaptor signature was released, travel in [`Progress`], which is stored
+//! with every state.
+//!
+//! The machine is chain-first (FSM-57): every observation is evaluated
+//! against the whole set of transactions possible in the current state, so
+//! a restart needs no special path beyond [`Event::Resumed`].
+//!
+//! Not implemented here, both optional for interoperability: Hermes delivery
+//! (FSM-86 to FSM-95) and the Apollo backup (FSM-96 to FSM-101). Delivery of
+//! the adaptor signature is over the peer protocol only.
+
+use crate::{
+    bitcoin::{
+        extract::{extract_maker_share, ExtractError},
+        fees::FeeSchedule,
+        graph::{GraphError, GraphParams, TransactionGraph, TxKind},
+        lock::LockRefusal,
+        script::{ScriptError, ScriptPubkey},
+        timelock::{blocks_left, is_expired},
+        tx::{OutPoint, Transaction, Txid},
+    },
+    crypto::{adaptor::EncryptedSignature, ecdsa::Signature},
+    keys::{
+        BitcoinSecretKey, CrossCurveSecret, JointMoneroKeys, KeyError, MakerSpendShare,
+        MoneroPublicShare, MoneroSpendKey, MoneroViewKey, SecpPublicKey, SwapId,
+    },
+    monero::{verify_lock, LockEvidence, MoneroLockRefusal, VerifiedLock},
+    params::{
+        NetworkProfile, BITCOIN_FINALITY_CONFIRMATIONS, DELIVERY_SOFT_MARGIN_EXTRA_BLOCKS,
+        MAKER_REDEEM_MARGIN_BLOCKS, MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS,
+        REFUND_CANCEL_DEPTH_AFTER_RELEASE, REFUND_CANCEL_DEPTH_DEFAULT, REFUND_EMERGENCY_BLOCKS,
+        WAKE_MARGIN_BLOCKS,
+    },
+    setup::{CommittedSetup, RefundSignatures, SetupTerms, TakerSecrets},
+    wire::post_setup::{
+        encode_cooperative_redeem_request, encode_encrypted_signature_request,
+        CooperativeRedeemResponse, RejectReason, TransferProof,
+    },
+};
+
+// ---------------------------------------------------------------------------
+// The durable swap record (FSM-8, SET-73, BTC-34, XMR-18)
+// ---------------------------------------------------------------------------
+
+/// A refusal to form the swap record, at setup or when it is loaded again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RecordRefusal {
+    /// BTC-17, BTC-97: the signed lock transaction is not the one sent in setup.
+    #[error(transparent)]
+    Lock(#[from] LockRefusal),
+    /// BTC-92, SET-73: a stored address is not usable on the swap's network.
+    #[error(transparent)]
+    Address(#[from] ScriptError),
+    /// XMR-24, SET-73: the stored view key and key shares do not form a lock address.
+    #[error(transparent)]
+    Keys(#[from] KeyError),
+    /// BTC-18, BTC-34, XMR-50: the record cannot produce a transaction the
+    /// taker needs to cancel, refund, reclaim or redeem, for example because
+    /// the secrets are not the ones the setup was run with.
+    #[error("refused (BTC-18, BTC-34): the swap record cannot complete its own transactions: {0}")]
+    Unusable(GraphError),
+}
+
+/// The stored fields of a swap record: exactly what SET-73, BTC-34 and
+/// XMR-18 list. Everything else in a [`SwapRecord`] is derived from these.
+#[derive(Clone, Debug)]
+pub(crate) struct RecordParts {
+    pub(crate) swap_id: SwapId,
+    pub(crate) profile: NetworkProfile,
+    pub(crate) bitcoin_key: BitcoinSecretKey,
+    pub(crate) spend_share: CrossCurveSecret,
+    pub(crate) maker_key: SecpPublicKey,
+    pub(crate) maker_share_secp: SecpPublicKey,
+    pub(crate) maker_share_ed25519: MoneroPublicShare,
+    pub(crate) view_key: MoneroViewKey,
+    pub(crate) lock_outpoint: OutPoint,
+    pub(crate) lock_amount: u64,
+    pub(crate) deposit: u64,
+    pub(crate) fees: FeeSchedule,
+    pub(crate) redeem_address: String,
+    pub(crate) punish_address: String,
+    pub(crate) refund_address: String,
+    pub(crate) signed_lock: Transaction,
+    pub(crate) cancel_sig: Signature,
+    pub(crate) refund: RefundSignatures,
+    pub(crate) xmr_amount: u64,
+    pub(crate) monero_scan_start_height: u64,
+    pub(crate) publish_deadline_secs: u64,
+}
+
+/// Everything needed to cancel, refund, reclaim, redeem and identify the
+/// swap without the maker's help (FSM-8, SET-73, BTC-34, XMR-18).
+///
+/// It can only be formed from a [`CommittedSetup`], or loaded from bytes a
+/// record wrote (`crate::persist`), so it exists only for a swap whose every
+/// setup check passed and whose persistence the maker confirmed (SET-72
+/// rules 1 and 2). It must be written and read back before the first
+/// transition's effects are taken (FSM-9).
+#[derive(Clone, Debug)]
+pub struct SwapRecord {
+    parts: RecordParts,
+    joint: JointMoneroKeys,
+    graph: TransactionGraph,
+}
+
+impl SwapRecord {
+    /// Forms the record after the persistence confirmation was read.
+    ///
+    /// `signed_lock` is checked once more against the transaction sent in
+    /// setup (BTC-17, BTC-97). `monero_scan_start_height` is the Monero chain
+    /// tip recorded before any broadcast (XMR-26, FSM-22). The publish
+    /// deadline is half the maker's lock-mempool timeout after the
+    /// confirmation (SET-74).
+    pub fn new(
+        setup: &CommittedSetup,
+        terms: &SetupTerms,
+        secrets: &TakerSecrets<'_>,
+        signed_lock: Transaction,
+        intended_lock_fee: u64,
+        monero_scan_start_height: u64,
+    ) -> Result<Self, RecordRefusal> {
+        setup
+            .plan()
+            .lock()
+            .check_signed(&signed_lock, intended_lock_fee)?;
+        let message1 = setup.message1();
+        let (redeem_address, punish_address) = message1.maker_addresses();
+        Self::from_parts(RecordParts {
+            swap_id: *terms.swap_id(),
+            profile: *terms.profile(),
+            bitcoin_key: secrets.bitcoin.clone(),
+            spend_share: secrets.spend_share.clone(),
+            maker_key: *message1.maker_key(),
+            maker_share_secp: *message1.maker_share_secp(),
+            maker_share_ed25519: *message1.maker_share_ed25519(),
+            view_key: message1.joint_keys().view_private().clone(),
+            lock_outpoint: setup.plan().lock().outpoint(),
+            lock_amount: terms.btc(),
+            deposit: message1.deposit(),
+            fees: *message1.fees(),
+            redeem_address: redeem_address.to_owned(),
+            punish_address: punish_address.to_owned(),
+            refund_address: terms.refund_address().to_owned(),
+            signed_lock,
+            cancel_sig: setup.message3().cancel_sig().clone(),
+            refund: setup.message3().refund().clone(),
+            xmr_amount: message1.offered_xmr().piconero(),
+            monero_scan_start_height,
+            publish_deadline_secs: setup.publish_deadline_secs(terms.profile()),
+        })
+    }
+
+    /// Derives the graph and the joint keys from the stored fields and
+    /// proves the record usable: every transaction the taker may later need
+    /// is completed once, from the record alone (BTC-18, XMR-50, FSM-9).
+    ///
+    /// This is the one way a record comes into being, at setup and on load,
+    /// so a record that was damaged in storage is refused instead of
+    /// failing at the moment the refund is due.
+    pub(crate) fn from_parts(parts: RecordParts) -> Result<Self, RecordRefusal> {
+        let joint = JointMoneroKeys::from_view_key(
+            &parts.maker_share_ed25519,
+            &parts.spend_share.public_ed25519(),
+            &parts.view_key,
+        )?;
+        let script = |address: &str| ScriptPubkey::from_address(address, &parts.profile);
+        let graph = TransactionGraph::build(&GraphParams {
+            profile: parts.profile,
+            maker_key: parts.maker_key,
+            taker_key: parts.bitcoin_key.public_key(),
+            lock_outpoint: parts.lock_outpoint,
+            lock_amount: parts.lock_amount,
+            deposit: parts.deposit,
+            fees: parts.fees,
+            redeem_script: script(&parts.redeem_address)?,
+            punish_script: script(&parts.punish_address)?,
+            refund_script: script(&parts.refund_address)?,
+        })
+        .map_err(RecordRefusal::Unusable)?;
+
+        // BTC-17: the stored lock transaction is the one the graph is built on,
+        // and its shared output is where and what the graph expects (BTC-97).
+        if parts.signed_lock.txid() != parts.lock_outpoint.txid {
+            return Err(LockRefusal::SignedTxidMismatch.into());
+        }
+        let shared_output = usize::try_from(parts.lock_outpoint.vout)
+            .ok()
+            .and_then(|index| parts.signed_lock.outputs.get(index));
+        match shared_output {
+            Some(output) if output.script_pubkey != graph.shared().script_pubkey() => {
+                // Also what a key other than the swap's `b` leads to.
+                return Err(LockRefusal::SharedOutputCount(0).into());
+            }
+            Some(output) if output.value == parts.lock_amount => {}
+            _ => return Err(LockRefusal::SharedOutputValue.into()),
+        }
+
+        let record = Self {
+            parts,
+            joint,
+            graph,
+        };
+        record.signed_cancel().map_err(RecordRefusal::Unusable)?;
+        record.signed_refund().map_err(RecordRefusal::Unusable)?;
+        if !record.has_full_refund() {
+            record.signed_reclaim().map_err(RecordRefusal::Unusable)?;
+        }
+        record.redeem_encsig().map_err(RecordRefusal::Unusable)?;
+        Ok(record)
+    }
+
+    /// The stored fields, for the persistence codec.
+    pub(crate) const fn parts(&self) -> &RecordParts {
+        &self.parts
+    }
+
+    /// The swap identifier.
+    #[must_use]
+    pub const fn swap_id(&self) -> &SwapId {
+        &self.parts.swap_id
+    }
+
+    /// The network profile with the three timelocks (BTC-49).
+    #[must_use]
+    pub const fn profile(&self) -> &NetworkProfile {
+        &self.parts.profile
+    }
+
+    /// The transaction graph; its identifiers are what to watch (BTC-32).
+    #[must_use]
+    pub const fn graph(&self) -> &TransactionGraph {
+        &self.graph
+    }
+
+    /// The joint Monero keys, for scanning and verifying the lock (XMR-64).
+    #[must_use]
+    pub const fn joint_keys(&self) -> &JointMoneroKeys {
+        &self.joint
+    }
+
+    /// The exact XMR amount the lock output must carry, in piconero (XMR-66).
+    #[must_use]
+    pub const fn xmr_amount(&self) -> u64 {
+        self.parts.xmr_amount
+    }
+
+    /// The anti-spam deposit in sat (BTC-61).
+    #[must_use]
+    pub const fn deposit(&self) -> u64 {
+        self.parts.deposit
+    }
+
+    /// The Monero height to scan from (XMR-26, XMR-62).
+    #[must_use]
+    pub const fn monero_scan_start_height(&self) -> u64 {
+        self.parts.monero_scan_start_height
+    }
+
+    /// No first lock broadcast after this time, in seconds (SET-74).
+    #[must_use]
+    pub const fn publish_deadline_secs(&self) -> u64 {
+        self.parts.publish_deadline_secs
+    }
+
+    /// The signed lock transaction, the same bytes on every broadcast (FSM-21).
+    #[must_use]
+    pub const fn signed_lock(&self) -> &Transaction {
+        &self.parts.signed_lock
+    }
+
+    /// The maker's Monero key share `S_a^Q` (XMR-18).
+    #[must_use]
+    pub const fn maker_share_ed25519(&self) -> &MoneroPublicShare {
+        &self.parts.maker_share_ed25519
+    }
+
+    /// Whether the maker signed the full refund (FSM-82).
+    #[must_use]
+    pub const fn has_full_refund(&self) -> bool {
+        matches!(self.parts.refund, RefundSignatures::Full { .. })
+    }
+
+    /// The cancel transaction, completed with the stored maker signature (FSM-42).
+    pub fn signed_cancel(&self) -> Result<Transaction, GraphError> {
+        let own = self.graph.sign(TxKind::Cancel, &self.parts.bitcoin_key)?;
+        self.graph
+            .complete(TxKind::Cancel, &own, &self.parts.cancel_sig)
+    }
+
+    /// The best refund the record allows, completed: the full refund when
+    /// the maker signed it, otherwise the partial refund (FSM-82, BTC-81).
+    ///
+    /// Handing the result to anyone reveals `s_b` (XMR-57, BTC-82).
+    pub fn signed_refund(&self) -> Result<(TxKind, Transaction), GraphError> {
+        let (kind, encsig) = match &self.parts.refund {
+            RefundSignatures::Full { encsig } => (TxKind::FullRefund, encsig),
+            RefundSignatures::Partial { encsig, .. } => (TxKind::PartialRefund, encsig),
+        };
+        let tx = self.graph.complete_refund(
+            kind,
+            &self.parts.bitcoin_key,
+            &self.parts.spend_share,
+            encsig,
+        )?;
+        Ok((kind, tx))
+    }
+
+    /// The reclaim transaction, completed with the stored maker signature.
+    /// Exists only for the partial refund variant (FSM-46, BTC-28).
+    pub fn signed_reclaim(&self) -> Result<Transaction, GraphError> {
+        let RefundSignatures::Partial { reclaim_sig, .. } = &self.parts.refund else {
+            return Err(GraphError::NoSuchTemplate(TxKind::Reclaim));
+        };
+        let own = self.graph.sign(TxKind::Reclaim, &self.parts.bitcoin_key)?;
+        self.graph.complete(TxKind::Reclaim, &own, reclaim_sig)
+    }
+
+    /// The taker's adaptor signature on redeem, verified against its own key
+    /// before it is returned (FSM-72). Deterministic: every call returns the
+    /// same bytes (XMR-55).
+    pub fn redeem_encsig(&self) -> Result<EncryptedSignature, GraphError> {
+        self.graph
+            .encrypted_sign_redeem(&self.parts.bitcoin_key, &self.parts.maker_share_secp)
+    }
+
+    /// Extracts `s_a` from a candidate redeem transaction (BTC-76, XMR-79).
+    pub fn extract_maker_share(
+        &self,
+        candidate: &Transaction,
+        released: &EncryptedSignature,
+    ) -> Result<MakerSpendShare, ExtractError> {
+        extract_maker_share(
+            candidate,
+            &self.graph,
+            released,
+            &self.parts.maker_share_secp,
+            &self.parts.maker_share_ed25519,
+        )
+    }
+
+    /// Verifies a candidate Monero lock transaction with this swap's own
+    /// keys and agreed amount (XMR-63 to XMR-68, XMR-75, FSM-30, FSM-64). The
+    /// result is what [`Event::LockVerified`] carries.
+    pub fn verify_monero_lock(
+        &self,
+        evidence: &LockEvidence<'_>,
+    ) -> Result<VerifiedLock, MoneroLockRefusal> {
+        verify_lock(
+            &self.joint,
+            &self.parts.spend_share.public_ed25519(),
+            self.parts.xmr_amount,
+            evidence,
+        )
+    }
+
+    /// The full Monero spend key once `s_a` is known (XMR-80).
+    pub fn spend_key(&self, maker_share: &MakerSpendShare) -> Result<MoneroSpendKey, KeyError> {
+        MoneroSpendKey::combine(maker_share, &self.parts.spend_share, &self.joint)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Observations, events, effects
+// ---------------------------------------------------------------------------
+
+/// What the chain data sources report about one transaction (FSM-2, BTC-84).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TxStatus {
+    /// Not seen anywhere.
+    #[default]
+    Unseen,
+    /// Seen in a mempool only. A hint: it never suppresses the taker's own
+    /// broadcast (FSM-110).
+    InMempool,
+    /// Included in the best chain with this many confirmations, at least one.
+    Confirmed(u32),
+}
+
+impl TxStatus {
+    /// `conf(tx)` (FSM-2).
+    #[must_use]
+    pub const fn confirmations(self) -> u32 {
+        match self {
+            Self::Confirmed(count) => count,
+            Self::Unseen | Self::InMempool => 0,
+        }
+    }
+
+    /// In a mempool or in a block (FSM-2).
+    #[must_use]
+    pub const fn is_seen(self) -> bool {
+        !matches!(self, Self::Unseen)
+    }
+
+    /// `conf(tx) >= F_B` (FSM-2, BTC-87).
+    #[must_use]
+    pub const fn is_final(self) -> bool {
+        self.confirmations() >= BITCOIN_FINALITY_CONFIRMATIONS
+    }
+}
+
+/// Status of every transaction of the graph, looked up by identifier
+/// (BTC-32, BTC-86, FSM-109).
+///
+/// The driver assembles this from sources a single dishonest server cannot
+/// forge in the direction that hurts the taker (FSM-110, BTC-90). The
+/// machine in turn never lets an unconfirmed sighting stop a cancel, refund
+/// or reclaim broadcast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BitcoinView {
+    /// The lock transaction.
+    pub lock: TxStatus,
+    /// The maker's redeem.
+    pub redeem: TxStatus,
+    /// The cancel transaction.
+    pub cancel: TxStatus,
+    /// The maker's early refund.
+    pub early_refund: TxStatus,
+    /// The maker's punish.
+    pub punish: TxStatus,
+    /// The taker's full refund.
+    pub full_refund: TxStatus,
+    /// The taker's partial refund.
+    pub partial_refund: TxStatus,
+    /// The reclaim of the deposit.
+    pub reclaim: TxStatus,
+    /// The maker's withhold.
+    pub withhold: TxStatus,
+    /// The maker's mercy.
+    pub mercy: TxStatus,
+}
+
+/// One poll of clock and chains.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Observation {
+    /// Wall clock in seconds. Used only for the publish deadline (SET-74);
+    /// every other deadline is in block heights (FSM-112).
+    pub now_secs: u64,
+    /// The Bitcoin side.
+    pub bitcoin: BitcoinView,
+    /// Confirmations of the Monero lock candidate as counted by XMR-71,
+    /// re-read for this observation (XMR-73); zero when unknown.
+    pub monero_lock_confirmations: u64,
+    /// Confirmations of the Monero sweep; zero when unknown.
+    pub sweep_confirmations: u64,
+}
+
+/// Capabilities and choices of the environment the taker runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TakerPolicy {
+    /// Whether the taker can stay awake, or be woken, from broadcasting
+    /// cancel until the refund is broadcast. When false the taker never
+    /// broadcasts cancel itself (FSM-113).
+    pub can_follow_cancel_with_refund: bool,
+    /// Apply the earlier of the two delivery cutoffs of FSM-80.
+    pub soft_delivery_cutoff: bool,
+}
+
+impl Default for TakerPolicy {
+    fn default() -> Self {
+        Self {
+            can_follow_cancel_with_refund: true,
+            soft_delivery_cutoff: true,
+        }
+    }
+}
+
+/// Which Monero transaction holds the lock output, and how far it is trusted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoneroLockRef {
+    /// The taker verified this transaction itself (XMR-63 to XMR-68). The
+    /// output to sweep is named by transaction and index (XMR-75).
+    VerifiedByTaker(VerifiedLock),
+    /// Only the maker named this transaction, in a cooperative redeem
+    /// answer. It MUST pass XMR-63 to XMR-67 before it is swept (XMR-108).
+    ClaimedByMaker([u8; 32]),
+}
+
+/// Facts about a swap that outlive individual states. They are persisted
+/// with every state entry (FSM-10) and only ever grow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The Monero lock the taker verified itself, once it has one. Kept
+    /// through the cancel path so that a later redeem or cooperative redeem
+    /// sweeps the verified output (XMR-75, XMR-108, FSM-77).
+    pub verified_lock: Option<VerifiedLock>,
+    /// Whether the redeem adaptor signature ever left the device. Decides
+    /// how deep cancel must be before a refund is revealed (FSM-83).
+    pub signature_released: bool,
+}
+
+/// Something that happened.
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// The process restarted or the swap was resumed (FSM-55).
+    Resumed,
+    /// A poll of clock and chains.
+    Observed(Observation),
+    /// A broadcast call for the lock transaction was accepted (FSM-21).
+    LockBroadcastAccepted,
+    /// The spend that makes an unbroadcast lock transaction permanently
+    /// invalid is final (FSM-23).
+    LockInvalidated,
+    /// A transfer proof request arrived (FSM-61).
+    TransferProof {
+        /// The proof.
+        proof: TransferProof,
+        /// Whether the connection is authenticated as the maker of this swap
+        /// and the swap identifier in the request is this swap's (FSM-63).
+        from_maker_of_this_swap: bool,
+    },
+    /// The chain scan found a candidate lock output (FSM-26, XMR-62).
+    LockFoundByScan {
+        /// The containing transaction.
+        tx_hash: [u8; 32],
+    },
+    /// Verification of the candidate finished (FSM-30).
+    LockVerified(Result<VerifiedLock, MoneroLockRefusal>),
+    /// The maker acknowledged the encrypted signature request (FSM-33).
+    EncryptedSignatureAcknowledged,
+    /// A transaction claimed to be the maker's redeem, with witness data,
+    /// from any source (BTC-76, BTC-78).
+    RedeemCandidate(Transaction),
+    /// The Monero sweep was built and signed (FSM-39).
+    SweepSigned(Vec<u8>),
+    /// The daemon accepted or already knew the sweep (FSM-40).
+    SweepSubmitted,
+    /// A different transaction spending the lock output is confirmed at
+    /// least `C_S` deep (FSM-40, XMR-87).
+    LockOutputAlreadySwept,
+    /// The maker answered a cooperative redeem request (FSM-74).
+    CooperativeRedeem(CooperativeRedeemResponse),
+}
+
+/// A condition the user or operator should see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// FSM-23: the lock must not be broadcast any more and should be made invalid.
+    LockMustNotBeBroadcast,
+    /// FSM-113: cancel is due but the taker cannot follow it with a refund.
+    CancelWithheldCannotStayAwake,
+    /// BTC-57: the refund is unconfirmed with few blocks left before punish.
+    RefundEmergency {
+        /// Blocks left before the punish timelock expires.
+        blocks_left: u32,
+    },
+    /// XMR-69: the transaction the maker pointed to is not a valid lock.
+    MoneroLockInvalid(MoneroLockRefusal),
+    /// XMR-63, XMR-114: a source served unusable data for the candidate; the
+    /// verification is repeated with another source.
+    MoneroSourceFaulty(MoneroLockRefusal),
+    /// FSM-80: the delivery cutoff passed before delivery could start.
+    DeliveryCutoffPassed,
+    /// BTC-79: a redeem candidate did not yield the maker's key share.
+    RedeemExtractionFailed(ExtractError),
+    /// FSM-76: the maker refused the cooperative redeem.
+    CooperativeRedeemRejected(RejectReason),
+    /// FSM-77: the cooperative redeem answer failed validation.
+    CooperativeRedeemInvalid,
+    /// The record could not produce a transaction it should hold.
+    RecordInconsistent(GraphError),
+}
+
+/// Something to do. Every effect is safe to repeat (FSM-54).
+#[derive(Clone, Debug)]
+pub enum Effect {
+    /// Broadcast the signed lock transaction unless it is already seen (FSM-21).
+    BroadcastLock(Transaction),
+    /// Spend one input of the lock transaction back to the wallet (FSM-23).
+    InvalidateLock,
+    /// Answer the transfer proof request with the empty acknowledgment (FSM-65).
+    AcknowledgeTransferProof,
+    /// Verify the candidate with the taker's own keys (FSM-30, FSM-64).
+    VerifyMoneroLock {
+        /// The transaction to examine.
+        tx_hash: [u8; 32],
+    },
+    /// Send the encrypted signature request (FSM-68). The same bytes on
+    /// every retry (FSM-72).
+    SendEncryptedSignature(Vec<u8>),
+    /// Fetch the redeem transaction with its witness, from more than one
+    /// source if the first yields nothing (BTC-76, BTC-79).
+    FetchRedeem(Txid),
+    /// Broadcast the cancel transaction unless confirmed (FSM-42, BTC-89).
+    BroadcastCancel(Transaction),
+    /// Broadcast the refund transaction. Reveals `s_b` (FSM-44, BTC-82).
+    BroadcastRefund(Transaction),
+    /// Broadcast the reclaim transaction (FSM-46).
+    BroadcastReclaim(Transaction),
+    /// Build and sign the Monero sweep once (FSM-39, XMR-83).
+    BuildSweep {
+        /// The lock transaction to spend from. `None` after a restored
+        /// state: scan from the restore height (XMR-62), or take the verified
+        /// hash from an earlier entry of the swap's log (XMR-75).
+        lock_tx: Option<MoneroLockRef>,
+    },
+    /// Submit the stored sweep unless the daemon knows it (FSM-40).
+    PublishSweep(Vec<u8>),
+    /// Ask the maker for `s_a` after a punish (FSM-74).
+    RequestCooperativeRedeem(Vec<u8>),
+    /// Show a condition to the user.
+    Notify(Notice),
+}
+
+// ---------------------------------------------------------------------------
+// States (FSM-12)
+// ---------------------------------------------------------------------------
+
+/// The state of a swap. Names are local; none appears on the wire (FSM-12).
+#[derive(Clone, Debug)]
+pub enum State {
+    /// Signatures exchanged, the setup session still open, nothing broadcast.
+    SetupDone,
+    /// Lock transaction signed and the maker confirmed it stored the swap.
+    LockSigned {
+        /// The durable "broadcast attempted" marker (FSM-20, SET-75).
+        broadcast_started: bool,
+    },
+    /// Lock transaction handed to the network.
+    BtcLocked,
+    /// A Monero transaction is claimed or suspected to be the lock.
+    XmrCandidate {
+        /// The candidate.
+        tx_hash: [u8; 32],
+    },
+    /// The candidate is verified, not yet deep enough.
+    XmrSeen {
+        /// The verified lock transaction.
+        tx_hash: [u8; 32],
+    },
+    /// The candidate has `C_X` confirmations.
+    XmrConfirmed {
+        /// The verified lock transaction.
+        tx_hash: [u8; 32],
+    },
+    /// The encrypted signature is being delivered.
+    SigReady {
+        /// The verified lock transaction.
+        tx_hash: [u8; 32],
+        /// The exact adaptor signature released, stored before it first
+        /// leaves the device (FSM-72, BTC-41).
+        released: EncryptedSignature,
+    },
+    /// Delivery finished.
+    SigSent {
+        /// The verified lock transaction.
+        tx_hash: [u8; 32],
+        /// The adaptor signature that was released.
+        released: EncryptedSignature,
+    },
+    /// The maker's key share is known; no deadline any more (FSM-111 F).
+    BtcRedeemed {
+        /// `s_a`, validated against `S_a^Q`.
+        maker_share: MakerSpendShare,
+        /// The Monero lock transaction, when known.
+        lock_tx: Option<MoneroLockRef>,
+    },
+    /// The sweep is signed and stored, not yet known to be published.
+    SweepBuilt {
+        /// The signed sweep transaction.
+        sweep: Vec<u8>,
+    },
+    /// The sweep is published, unconfirmed.
+    SweepPublished {
+        /// The signed sweep transaction.
+        sweep: Vec<u8>,
+    },
+    /// The sweep has one confirmation. Terminal.
+    Redeemed,
+    /// The swap cannot succeed; waiting for the cancel timelock.
+    WaitCancel,
+    /// The cancel timelock expired.
+    CancelDue,
+    /// The cancel transaction is seen, not final.
+    CancelPublished,
+    /// The cancel transaction is final; the punish clock is running.
+    Canceled,
+    /// The full refund was broadcast.
+    FullRefundPublished,
+    /// The partial refund was broadcast.
+    PartialRefundPublished,
+    /// The full refund is final. Terminal.
+    Refunded,
+    /// The maker's early refund is seen, not final.
+    EarlyRefundSeen,
+    /// The early refund is final. Terminal.
+    EarlyRefunded,
+    /// The partial refund is final.
+    PartiallyRefunded,
+    /// Waiting `T_reclaim` blocks on the partial refund.
+    WaitReclaim,
+    /// The reclaim timelock expired.
+    ReclaimDue,
+    /// The reclaim was broadcast.
+    ReclaimPublished,
+    /// The reclaim is final. Terminal.
+    ReclaimDone,
+    /// The maker's withhold is confirmed.
+    WithholdSeen,
+    /// The withhold is final; the deposit is out of reach.
+    Withheld,
+    /// The maker's mercy is seen.
+    MercySeen,
+    /// The mercy is final. Terminal.
+    MercyDone,
+    /// The punish transaction is final.
+    Punished,
+    /// Nothing was broadcast. Terminal.
+    Aborted,
+}
+
+impl State {
+    /// Whether the swap will never change again (FSM-13).
+    #[must_use]
+    pub const fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Redeemed
+                | Self::Refunded
+                | Self::EarlyRefunded
+                | Self::ReclaimDone
+                | Self::MercyDone
+                | Self::Aborted
+        )
+    }
+
+    /// Whether the outcome depends on the maker's goodwill and each resume
+    /// performs exactly one pass (FSM-14).
+    #[must_use]
+    pub const fn is_one_pass(&self) -> bool {
+        matches!(self, Self::Punished | Self::Withheld)
+    }
+
+    /// The adaptor signature released for this swap, if the state holds it.
+    const fn released(&self) -> Option<&EncryptedSignature> {
+        match self {
+            Self::SigReady { released, .. } | Self::SigSent { released, .. } => Some(released),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transitions and the persistence token
+// ---------------------------------------------------------------------------
+
+/// Proof that the next state of a transition is durable.
+#[derive(Debug)]
+pub struct WriteAcknowledged(());
+
+impl WriteAcknowledged {
+    /// Call only after the state returned by [`Transition::next_state`] and
+    /// the progress returned by [`Transition::next_progress`] were appended
+    /// to the swap's log and read back, and, for the first
+    /// transition, after the [`SwapRecord`] was written and read back too
+    /// (FSM-9, FSM-10). A failed write is retried until it succeeds before
+    /// any further step for the swap.
+    #[must_use]
+    pub const fn state_was_written_and_read_back() -> Self {
+        Self(())
+    }
+}
+
+/// The result of one step: the state to persist and, behind the
+/// persistence token, the effects to perform (FSM-15).
+#[derive(Debug)]
+pub struct Transition {
+    next: State,
+    /// `None` until [`step`] fills in the unchanged progress.
+    progress: Option<Progress>,
+    effects: Vec<Effect>,
+}
+
+impl Transition {
+    fn to(next: State, effects: Vec<Effect>) -> Self {
+        Self {
+            next,
+            progress: None,
+            effects,
+        }
+    }
+
+    fn stay(state: &State, effects: Vec<Effect>) -> Self {
+        Self::to(state.clone(), effects)
+    }
+
+    /// Attaches progress that this transition changes.
+    fn with_progress(mut self, progress: Progress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// The progress to store with the next state (FSM-10).
+    #[must_use]
+    pub fn next_progress(&self) -> Progress {
+        self.progress.unwrap_or_default()
+    }
+
+    /// The state to append to the log before anything else happens (FSM-10).
+    #[must_use]
+    pub const fn next_state(&self) -> &State {
+        &self.next
+    }
+
+    /// Releases the next state, its progress and its effects once the write
+    /// is acknowledged.
+    #[must_use]
+    pub fn commit(self, _acknowledged: WriteAcknowledged) -> (State, Progress, Vec<Effect>) {
+        let progress = self.next_progress();
+        (self.next, progress, self.effects)
+    }
+}
+
+/// The first state of a swap whose setup was committed: lock signed, flag
+/// clear, nothing broadcast (FSM-19).
+#[must_use]
+pub fn start() -> Transition {
+    Transition::to(
+        State::LockSigned {
+            broadcast_started: false,
+        },
+        Vec::new(),
+    )
+    .with_progress(Progress::default())
+}
+
+// ---------------------------------------------------------------------------
+// Decision helpers
+// ---------------------------------------------------------------------------
+
+/// The last lock confirmation count at which delivery of the adaptor
+/// signature may start (FSM-80).
+///
+/// An honest maker redeems only while `T_C - conf(lock) >= M_R`. Delivery
+/// must not start at `conf(lock) >= T_C - M_R` (18 on mainnet) and, under
+/// the soft cutoff, should not start at two blocks less (16 on mainnet).
+#[must_use]
+pub const fn delivery_cutoff(profile: &NetworkProfile, soft: bool) -> u32 {
+    let hard = profile
+        .cancel_timelock
+        .saturating_sub(MAKER_REDEEM_MARGIN_BLOCKS);
+    if soft {
+        hard.saturating_sub(DELIVERY_SOFT_MARGIN_EXTRA_BLOCKS)
+    } else {
+        hard
+    }
+}
+
+/// Cancel confirmations required before the refund is revealed: three when
+/// the adaptor signature was ever released, one otherwise, and never more
+/// than the punish deadline leaves room for (FSM-83, BTC-82, FSM-112).
+#[must_use]
+pub const fn refund_cancel_depth(
+    profile: &NetworkProfile,
+    released: bool,
+    cancel_confirmations: u32,
+) -> u32 {
+    let wanted = if released {
+        REFUND_CANCEL_DEPTH_AFTER_RELEASE
+    } else {
+        REFUND_CANCEL_DEPTH_DEFAULT
+    };
+    // Inside the wake margin of the punish deadline the refund goes out at the first confirmation.
+    if blocks_left(profile.punish_timelock, cancel_confirmations) <= WAKE_MARGIN_BLOCKS {
+        REFUND_CANCEL_DEPTH_DEFAULT
+    } else {
+        wanted
+    }
+}
+
+/// When a sleeping taker must be awake and acting again (FSM-112).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WakeDeadline {
+    /// Nothing can be lost by sleeping.
+    None,
+    /// Before this wall clock time in seconds (the publish deadline).
+    BeforeSecs(u64),
+    /// The taker must stay awake to complete the swap, and in any case be
+    /// acting by `latest_safe`.
+    Continuous {
+        /// Latest safe tip height.
+        latest_safe: u32,
+        /// Last block before the earliest punish.
+        hard_limit: u32,
+    },
+    /// At or before a tip height.
+    Height {
+        /// Latest safe tip height.
+        latest_safe: u32,
+        /// The hard limit; beyond it funds are at the maker's discretion.
+        hard_limit: u32,
+    },
+    /// The height is not known yet (the parent transaction is unconfirmed);
+    /// stay awake.
+    Unknown,
+}
+
+/// Heights at which the parents of the timelocks were mined, when known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MinedHeights {
+    /// `H(lock)`.
+    pub lock: Option<u32>,
+    /// `H(cancel)`.
+    pub cancel: Option<u32>,
+    /// `H(partial refund)`.
+    pub partial_refund: Option<u32>,
+}
+
+/// The latest safe wake-up for a state, in block heights, with the margin
+/// of FSM-112 (24 blocks).
+#[must_use]
+pub fn wake_deadline(record: &SwapRecord, state: &State, heights: &MinedHeights) -> WakeDeadline {
+    let profile = record.profile();
+    let from_lock = |continuous: bool| match heights.lock {
+        None => WakeDeadline::Unknown,
+        Some(lock) => {
+            let punish = lock
+                .saturating_add(profile.cancel_timelock)
+                .saturating_add(profile.punish_timelock);
+            let (latest_safe, hard_limit) = (
+                punish.saturating_sub(WAKE_MARGIN_BLOCKS),
+                punish.saturating_sub(1),
+            );
+            if continuous {
+                WakeDeadline::Continuous {
+                    latest_safe,
+                    hard_limit,
+                }
+            } else {
+                WakeDeadline::Height {
+                    latest_safe,
+                    hard_limit,
+                }
+            }
+        }
+    };
+    match state {
+        State::SetupDone | State::LockSigned { .. } => {
+            WakeDeadline::BeforeSecs(record.publish_deadline_secs())
+        }
+        State::BtcLocked
+        | State::XmrCandidate { .. }
+        | State::XmrSeen { .. }
+        | State::XmrConfirmed { .. } => from_lock(true),
+        State::SigReady { .. }
+        | State::SigSent { .. }
+        | State::WaitCancel
+        | State::CancelDue
+        | State::EarlyRefundSeen => from_lock(false),
+        State::CancelPublished
+        | State::Canceled
+        | State::FullRefundPublished
+        | State::PartialRefundPublished => match heights.cancel {
+            None => from_lock(false),
+            Some(cancel) => {
+                let punish = cancel.saturating_add(profile.punish_timelock);
+                WakeDeadline::Height {
+                    latest_safe: punish.saturating_sub(WAKE_MARGIN_BLOCKS),
+                    hard_limit: punish.saturating_sub(1),
+                }
+            }
+        },
+        State::PartiallyRefunded | State::WaitReclaim | State::ReclaimDue => {
+            match heights.partial_refund {
+                None => WakeDeadline::Unknown,
+                Some(partial) => {
+                    let due = partial.saturating_add(profile.reclaim_timelock);
+                    WakeDeadline::Height {
+                        latest_safe: due,
+                        hard_limit: due,
+                    }
+                }
+            }
+        }
+        State::BtcRedeemed { .. }
+        | State::SweepBuilt { .. }
+        | State::SweepPublished { .. }
+        | State::ReclaimPublished
+        | State::WithholdSeen
+        | State::Withheld
+        | State::MercySeen
+        | State::Punished
+        | State::Redeemed
+        | State::Refunded
+        | State::EarlyRefunded
+        | State::ReclaimDone
+        | State::MercyDone
+        | State::Aborted => WakeDeadline::None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The transition function
+// ---------------------------------------------------------------------------
+
+/// One step of the taker state machine (FSM-15 to FSM-53).
+///
+/// Total: every state and event pair yields a transition; pairs the tables
+/// do not define leave the state unchanged with no effects.
+#[must_use]
+pub fn step(
+    record: &SwapRecord,
+    policy: &TakerPolicy,
+    progress: &Progress,
+    state: &State,
+    event: &Event,
+) -> Transition {
+    let mut transition = dispatch(record, policy, progress, state, event);
+    // Progress only changes where a transition says so.
+    transition.progress.get_or_insert(*progress);
+    transition
+}
+
+fn dispatch(
+    record: &SwapRecord,
+    policy: &TakerPolicy,
+    progress: &Progress,
+    state: &State,
+    event: &Event,
+) -> Transition {
+    // FSM-13: a terminal state never changes again.
+    if state.is_terminal() {
+        return Transition::stay(state, Vec::new());
+    }
+    match event {
+        Event::Resumed => on_resumed(record, state),
+        Event::Observed(observation) => on_observed(record, policy, progress, state, observation),
+        Event::LockBroadcastAccepted => match state {
+            State::LockSigned {
+                broadcast_started: true,
+            } => Transition::to(State::BtcLocked, Vec::new()),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::LockInvalidated => match state {
+            // FSM-23: only now is it certain that nothing can reach the chain.
+            State::LockSigned {
+                broadcast_started: true,
+            } => Transition::to(State::Aborted, Vec::new()),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::TransferProof {
+            proof,
+            from_maker_of_this_swap,
+        } => on_transfer_proof(state, proof, *from_maker_of_this_swap),
+        Event::LockFoundByScan { tx_hash } => match state {
+            // FSM-26.
+            State::BtcLocked => Transition::to(
+                State::XmrCandidate { tx_hash: *tx_hash },
+                vec![Effect::VerifyMoneroLock { tx_hash: *tx_hash }],
+            ),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::LockVerified(verification) => match (state, verification) {
+            // FSM-30: the verified lock is recorded for the rest of the swap.
+            (State::XmrCandidate { tx_hash }, Ok(lock)) if lock.txid == *tx_hash => {
+                Transition::to(State::XmrSeen { tx_hash: *tx_hash }, Vec::new()).with_progress(
+                    Progress {
+                        verified_lock: Some(*lock),
+                        ..*progress
+                    },
+                )
+            }
+            // XMR-63, XMR-114: bad data from a source says nothing about the
+            // candidate. Verify again; a lying daemon cannot end the happy path.
+            //
+            // SPEC-GAP(XMR-69): the clause does not sort refusals into source
+            // faults and verdicts. See QUESTIONS.md, round two, R7.
+            (State::XmrCandidate { tx_hash }, Err(refusal)) if refusal.is_source_fault() => {
+                Transition::stay(
+                    state,
+                    vec![
+                        Effect::Notify(Notice::MoneroSourceFaulty(*refusal)),
+                        Effect::VerifyMoneroLock { tx_hash: *tx_hash },
+                    ],
+                )
+            }
+            // XMR-69: an invalid candidate ends the happy path; no second proof is accepted.
+            (State::XmrCandidate { .. }, Err(refusal)) => Transition::to(
+                State::WaitCancel,
+                vec![Effect::Notify(Notice::MoneroLockInvalid(*refusal))],
+            ),
+            // A verdict about another transaction, or in another state, is ignored.
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::EncryptedSignatureAcknowledged => match state {
+            // FSM-33, FSM-35: without Hermes, the peer acknowledgment completes delivery.
+            State::SigReady { tx_hash, released } => Transition::to(
+                State::SigSent {
+                    tx_hash: *tx_hash,
+                    released: released.clone(),
+                },
+                Vec::new(),
+            ),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::RedeemCandidate(candidate) => {
+            on_redeem_candidate(record, progress, state, candidate)
+        }
+        Event::SweepSigned(sweep) => match state {
+            // FSM-39: the signed sweep is part of the state the publish effect hangs on.
+            State::BtcRedeemed { .. } => Transition::to(
+                State::SweepBuilt {
+                    sweep: sweep.clone(),
+                },
+                vec![Effect::PublishSweep(sweep.clone())],
+            ),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::SweepSubmitted => match state {
+            State::SweepBuilt { sweep } => Transition::to(
+                State::SweepPublished {
+                    sweep: sweep.clone(),
+                },
+                Vec::new(),
+            ),
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::LockOutputAlreadySwept => match state {
+            // FSM-40, XMR-87: an earlier sweep already redeemed the output.
+            State::SweepBuilt { .. } | State::SweepPublished { .. } => {
+                Transition::to(State::Redeemed, Vec::new())
+            }
+            _ => Transition::stay(state, Vec::new()),
+        },
+        Event::CooperativeRedeem(response) => {
+            on_cooperative_redeem(record, progress, state, response)
+        }
+    }
+}
+
+fn on_resumed(record: &SwapRecord, state: &State) -> Transition {
+    match state {
+        // FSM-16, SET-76: the setup session is gone; nothing was broadcast.
+        State::SetupDone => Transition::to(State::Aborted, Vec::new()),
+        // FSM-48, FSM-76: one cooperative redeem pass per resume.
+        State::Punished => Transition::stay(
+            state,
+            vec![Effect::RequestCooperativeRedeem(
+                encode_cooperative_redeem_request(record.swap_id()),
+            )],
+        ),
+        // FSM-55: a verification that was in flight is run again.
+        State::XmrCandidate { tx_hash } => {
+            Transition::stay(state, vec![Effect::VerifyMoneroLock { tx_hash: *tx_hash }])
+        }
+        // FSM-55: the stored sweep is published only if unknown.
+        State::SweepBuilt { sweep } => {
+            Transition::stay(state, vec![Effect::PublishSweep(sweep.clone())])
+        }
+        // Everything else re-evaluates from the next observation (FSM-57).
+        _ => Transition::stay(state, Vec::new()),
+    }
+}
+
+fn on_transfer_proof(
+    state: &State,
+    proof: &TransferProof,
+    from_maker_of_this_swap: bool,
+) -> Transition {
+    // FSM-63: otherwise drop the request without acknowledging.
+    if !from_maker_of_this_swap {
+        return Transition::stay(state, Vec::new());
+    }
+    match state {
+        // FSM-25, FSM-66: the proof is part of the next state, so the
+        // acknowledgment is released only after that state is durable.
+        State::BtcLocked => Transition::to(
+            State::XmrCandidate {
+                tx_hash: proof.tx_hash,
+            },
+            vec![
+                Effect::AcknowledgeTransferProof,
+                Effect::VerifyMoneroLock {
+                    tx_hash: proof.tx_hash,
+                },
+            ],
+        ),
+        // FSM-65 rule 1, XMR-74: a repeated proof for a swap that has
+        // processed one is acknowledged at once and discarded.
+        //
+        // SPEC-GAP(FSM-65): rule 1 does not list `XmrCandidate`. The proof
+        // was persisted on entry (FSM-66), so a repeat is acknowledged here
+        // too. See QUESTIONS.md.
+        State::XmrCandidate { .. }
+        | State::XmrSeen { .. }
+        | State::XmrConfirmed { .. }
+        | State::SigReady { .. }
+        | State::SigSent { .. }
+        | State::BtcRedeemed { .. }
+        | State::SweepBuilt { .. }
+        | State::SweepPublished { .. } => {
+            Transition::stay(state, vec![Effect::AcknowledgeTransferProof])
+        }
+        // FSM-65 rules 3 and 4: any other state never acknowledges.
+        _ => Transition::stay(state, Vec::new()),
+    }
+}
+
+fn on_redeem_candidate(
+    record: &SwapRecord,
+    progress: &Progress,
+    state: &State,
+    candidate: &Transaction,
+) -> Transition {
+    // The success path already holds the share; before the lock nothing can be redeemed.
+    if matches!(
+        state,
+        State::SetupDone
+            | State::LockSigned { .. }
+            | State::BtcRedeemed { .. }
+            | State::SweepBuilt { .. }
+            | State::SweepPublished { .. }
+    ) {
+        return Transition::stay(state, Vec::new());
+    }
+    // XMR-55: recovery needs the exact adaptor signature that was released.
+    // The signer is deterministic, so the record regenerates it bit for bit
+    // when the state does not hold it (after a lost and restored state).
+    let released = match state.released() {
+        Some(released) => Ok(released.clone()),
+        None => record.redeem_encsig(),
+    };
+    let released = match released {
+        Ok(released) => released,
+        Err(error) => {
+            return Transition::stay(
+                state,
+                vec![Effect::Notify(Notice::RecordInconsistent(error))],
+            );
+        }
+    };
+    match record.extract_maker_share(candidate, &released) {
+        // FSM-36, FSM-84: a redeem only in the mempool is sufficient, and the
+        // taker must not then also refund. `s_a` is persisted with the state (FSM-56).
+        Ok(maker_share) => Transition::to(
+            State::BtcRedeemed {
+                maker_share,
+                lock_tx: progress.verified_lock.map(MoneroLockRef::VerifiedByTaker),
+            },
+            Vec::new(),
+        ),
+        // BTC-79: a failed extraction never blocks or delays cancel and refund.
+        Err(error) => Transition::stay(
+            state,
+            vec![Effect::Notify(Notice::RedeemExtractionFailed(error))],
+        ),
+    }
+}
+
+fn on_cooperative_redeem(
+    record: &SwapRecord,
+    progress: &Progress,
+    state: &State,
+    response: &CooperativeRedeemResponse,
+) -> Transition {
+    if !matches!(state, State::Punished) {
+        return Transition::stay(state, Vec::new());
+    }
+    match response {
+        CooperativeRedeemResponse::Rejected { reason, .. } => {
+            // FSM-48: stop, stay in Punished.
+            Transition::stay(
+                state,
+                vec![Effect::Notify(Notice::CooperativeRedeemRejected(*reason))],
+            )
+        }
+        CooperativeRedeemResponse::Fullfilled {
+            swap_id,
+            s_a,
+            lock_transfer_proof,
+        } => {
+            // FSM-77: the identifier must match and the scalar must open S_a^Q (XMR-107).
+            let share = (swap_id == record.swap_id())
+                .then(|| {
+                    MakerSpendShare::from_revealed_ed25519(s_a, record.maker_share_ed25519()).ok()
+                })
+                .flatten();
+            match share {
+                // FSM-56: persisted immediately; the maker may not answer twice.
+                // FSM-77, XMR-108: the lock the taker verified itself is preferred;
+                // the maker's claim is used only when there is none, marked as unverified.
+                Some(maker_share) => Transition::to(
+                    State::BtcRedeemed {
+                        maker_share,
+                        lock_tx: Some(progress.verified_lock.map_or(
+                            MoneroLockRef::ClaimedByMaker(lock_transfer_proof.tx_hash),
+                            MoneroLockRef::VerifiedByTaker,
+                        )),
+                    },
+                    Vec::new(),
+                ),
+                None => Transition::stay(
+                    state,
+                    vec![Effect::Notify(Notice::CooperativeRedeemInvalid)],
+                ),
+            }
+        }
+    }
+}
+
+/// Builds a broadcast effect from the record, or a notice when the record
+/// cannot produce the transaction.
+fn broadcast<T>(built: Result<T, GraphError>, effect: impl FnOnce(T) -> Effect) -> Effect {
+    match built {
+        Ok(value) => effect(value),
+        Err(error) => Effect::Notify(Notice::RecordInconsistent(error)),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn on_observed(
+    record: &SwapRecord,
+    policy: &TakerPolicy,
+    progress: &Progress,
+    state: &State,
+    observation: &Observation,
+) -> Transition {
+    let profile = record.profile();
+    let chain = &observation.bitcoin;
+    let stay = |effects: Vec<Effect>| Transition::stay(state, effects);
+    let redeem_txid = record
+        .graph()
+        .template(TxKind::Redeem)
+        .map(crate::bitcoin::graph::Template::txid);
+
+    // Before the lock is public (FSM-20, FSM-21, FSM-23).
+    match state {
+        State::SetupDone => return stay(Vec::new()),
+        State::LockSigned {
+            broadcast_started: false,
+        } => {
+            return if observation.now_secs > record.publish_deadline_secs() {
+                // FSM-20: the lock transaction never left the device.
+                Transition::to(State::Aborted, Vec::new())
+            } else {
+                // FSM-20, SET-75: the flag is persisted before the first broadcast call.
+                Transition::to(
+                    State::LockSigned {
+                        broadcast_started: true,
+                    },
+                    vec![Effect::BroadcastLock(record.signed_lock().clone())],
+                )
+            };
+        }
+        // SPEC-GAP(FSM-21): the table moves to `BtcLocked` after the
+        // broadcast without saying what proves it. Here: the lock is seen, or
+        // a broadcast call was accepted (`Event::LockBroadcastAccepted`).
+        State::LockSigned {
+            broadcast_started: true,
+        } => {
+            return if chain.lock.is_seen() {
+                Transition::to(State::BtcLocked, Vec::new())
+            } else if observation.now_secs > record.publish_deadline_secs() {
+                // FSM-23: the maker has abandoned the swap; never broadcast now.
+                stay(vec![
+                    Effect::InvalidateLock,
+                    Effect::Notify(Notice::LockMustNotBeBroadcast),
+                ])
+            } else {
+                stay(vec![Effect::BroadcastLock(record.signed_lock().clone())])
+            };
+        }
+        _ => {}
+    }
+
+    // The success path has no Bitcoin deadline (FSM-111 F).
+    match state {
+        State::BtcRedeemed { lock_tx, .. } => {
+            // FSM-39, XMR-81: the output is spendable at C_S confirmations.
+            return if observation.monero_lock_confirmations >= MONERO_SPENDABLE_CONFIRMATIONS {
+                stay(vec![Effect::BuildSweep { lock_tx: *lock_tx }])
+            } else {
+                stay(Vec::new())
+            };
+        }
+        State::SweepBuilt { sweep } => return stay(vec![Effect::PublishSweep(sweep.clone())]),
+        State::SweepPublished { sweep } => {
+            // FSM-41, XMR-88.
+            return if observation.sweep_confirmations >= 1 {
+                Transition::to(State::Redeemed, Vec::new())
+            } else {
+                stay(vec![Effect::PublishSweep(sweep.clone())])
+            };
+        }
+        _ => {}
+    }
+
+    // From here on the lock is public. A redeem that is seen anywhere is
+    // fetched for extraction in every state (XMR-79, FSM-83, BTC-48).
+    let mut effects = Vec::new();
+    if chain.redeem.is_seen() {
+        if let Ok(txid) = redeem_txid {
+            effects.push(Effect::FetchRedeem(txid));
+        }
+    }
+    // BTC-79: the lock outpoint is spent by redeem on chain. Nothing on the
+    // cancel path can ever confirm; wait for the extraction.
+    if matches!(chain.redeem, TxStatus::Confirmed(_)) && !matches!(state, State::Punished) {
+        return stay(effects);
+    }
+    // FSM-51, FSM-52: only a final punish transaction is punishment.
+    //
+    // SPEC-GAP(FSM-44): FSM-44 (a) moves to `Punished` when the punish
+    // transaction is "found", FSM-51 when it is final. The stricter FSM-51
+    // and FSM-52 are followed. See QUESTIONS.md.
+    let punished = chain.punish.is_final();
+    let cancel_due = is_expired(profile.cancel_timelock, chain.lock.confirmations());
+    let cancel_tx = || broadcast(record.signed_cancel(), Effect::BroadcastCancel);
+    let refund_tx = || {
+        broadcast(record.signed_refund(), |(_, tx)| {
+            Effect::BroadcastRefund(tx)
+        })
+    };
+    let reclaim_tx = || broadcast(record.signed_reclaim(), Effect::BroadcastReclaim);
+    let with = |mut effects: Vec<Effect>, more: Effect| {
+        effects.push(more);
+        effects
+    };
+
+    match state {
+        // ----- Lock, verification and delivery (FSM-24 to FSM-38) -----
+        State::BtcLocked
+        | State::XmrCandidate { .. }
+        | State::XmrSeen { .. }
+        | State::XmrConfirmed { .. }
+        | State::SigReady { .. }
+        | State::SigSent { .. }
+        | State::WaitCancel
+        | State::EarlyRefundSeen => {
+            // FSM-28, FSM-47, BTC-62.
+            if chain.early_refund.is_final() {
+                return Transition::to(State::EarlyRefunded, effects);
+            }
+            // FSM-29, FSM-37, FSM-47, FSM-81.
+            if cancel_due {
+                return Transition::to(State::CancelDue, effects);
+            }
+            if chain.early_refund.is_seen() && !matches!(state, State::EarlyRefundSeen) {
+                return Transition::to(State::EarlyRefundSeen, effects);
+            }
+            let lock_confirmations = chain.lock.confirmations();
+            match state {
+                // FSM-80: the cutoff passed before delivery could start.
+                State::BtcLocked
+                | State::XmrCandidate { .. }
+                | State::XmrSeen { .. }
+                | State::XmrConfirmed { .. }
+                    if lock_confirmations
+                        >= delivery_cutoff(profile, policy.soft_delivery_cutoff) =>
+                {
+                    Transition::to(
+                        State::WaitCancel,
+                        with(effects, Effect::Notify(Notice::DeliveryCutoffPassed)),
+                    )
+                }
+                // FSM-31, XMR-70.
+                State::XmrSeen { tx_hash }
+                    if observation.monero_lock_confirmations >= MONERO_RELEASE_CONFIRMATIONS =>
+                {
+                    Transition::to(State::XmrConfirmed { tx_hash: *tx_hash }, effects)
+                }
+                // FSM-32, FSM-79, XMR-73: every release condition is read
+                // again from this observation before the signature leaves.
+                State::XmrConfirmed { tx_hash } => {
+                    if observation.monero_lock_confirmations < MONERO_RELEASE_CONFIRMATIONS {
+                        // A reorganization dropped the lock below the threshold: wait again.
+                        return Transition::to(State::XmrSeen { tx_hash: *tx_hash }, effects);
+                    }
+                    match record.redeem_encsig() {
+                        Ok(released) => {
+                            let request =
+                                encode_encrypted_signature_request(record.swap_id(), &released);
+                            // FSM-83: from here on the signature counts as released.
+                            Transition::to(
+                                State::SigReady {
+                                    tx_hash: *tx_hash,
+                                    released,
+                                },
+                                with(effects, Effect::SendEncryptedSignature(request)),
+                            )
+                            .with_progress(Progress {
+                                signature_released: true,
+                                ..*progress
+                            })
+                        }
+                        Err(error) => stay(with(
+                            effects,
+                            Effect::Notify(Notice::RecordInconsistent(error)),
+                        )),
+                    }
+                }
+                // FSM-71, FSM-73, FSM-80: retry until acknowledged, then at a
+                // low rate, and stop once the maker's cutoff has passed.
+                State::SigReady { released, .. } | State::SigSent { released, .. }
+                    if !chain.redeem.is_seen()
+                        && lock_confirmations <= delivery_cutoff(profile, false) =>
+                {
+                    let request = encode_encrypted_signature_request(record.swap_id(), released);
+                    stay(with(effects, Effect::SendEncryptedSignature(request)))
+                }
+                _ => stay(effects),
+            }
+        }
+
+        // ----- Cancel (FSM-42, FSM-43, FSM-53) -----
+        State::CancelDue => {
+            if chain.early_refund.is_final() {
+                return Transition::to(State::EarlyRefunded, effects);
+            }
+            if chain.cancel.is_final() {
+                return Transition::to(State::CancelPublished, effects);
+            }
+            // FSM-113: never start the punish clock without being able to follow through.
+            if !policy.can_follow_cancel_with_refund {
+                let effects = with(
+                    effects,
+                    Effect::Notify(Notice::CancelWithheldCannotStayAwake),
+                );
+                return if chain.cancel.is_seen() {
+                    Transition::to(State::CancelPublished, effects)
+                } else {
+                    stay(effects)
+                };
+            }
+            let effects = with(effects, cancel_tx());
+            // FSM-53, FSM-110: an early refund seen only in a mempool is a
+            // hint. Cancel is still attempted on every pass; a conflict means wait.
+            if chain.early_refund.is_seen() && !chain.cancel.is_seen() {
+                stay(effects)
+            } else {
+                Transition::to(State::CancelPublished, effects)
+            }
+        }
+        State::CancelPublished => {
+            if punished {
+                return Transition::to(State::Punished, effects);
+            }
+            if chain.early_refund.is_final() {
+                return Transition::to(State::EarlyRefunded, effects);
+            }
+            if chain.cancel.is_final() {
+                return Transition::to(State::Canceled, effects);
+            }
+            // BTC-89: cancel is broadcast again until it is confirmed.
+            if policy.can_follow_cancel_with_refund {
+                stay(with(effects, cancel_tx()))
+            } else {
+                stay(effects)
+            }
+        }
+
+        // ----- Refund (FSM-44, FSM-45, FSM-51, FSM-52, FSM-83) -----
+        State::Canceled | State::FullRefundPublished | State::PartialRefundPublished => {
+            if punished {
+                return Transition::to(State::Punished, effects);
+            }
+            if chain.full_refund.is_final() {
+                return Transition::to(State::Refunded, effects);
+            }
+            if chain.partial_refund.is_final() {
+                return Transition::to(State::PartiallyRefunded, effects);
+            }
+            if chain.early_refund.is_final() {
+                return Transition::to(State::EarlyRefunded, effects);
+            }
+            let cancel_confirmations = chain.cancel.confirmations();
+            if cancel_confirmations == 0 {
+                // BTC-89: a reorganization unconfirmed cancel. Nothing is
+                // revealed until it is confirmed again (BTC-82).
+                return if policy.can_follow_cancel_with_refund {
+                    stay(with(effects, cancel_tx()))
+                } else {
+                    stay(effects)
+                };
+            }
+            let left = blocks_left(profile.punish_timelock, cancel_confirmations);
+            let mut effects = effects;
+            if left < REFUND_EMERGENCY_BLOCKS {
+                // BTC-57.
+                effects.push(Effect::Notify(Notice::RefundEmergency {
+                    blocks_left: left,
+                }));
+            }
+            let already_revealed = !matches!(state, State::Canceled);
+            // FSM-83: three confirmations of cancel when the adaptor signature
+            // was ever released, one when it never left the device.
+            let depth =
+                refund_cancel_depth(profile, progress.signature_released, cancel_confirmations);
+            if already_revealed || cancel_confirmations >= depth {
+                let next = if already_revealed {
+                    state.clone()
+                } else if record.has_full_refund() {
+                    State::FullRefundPublished
+                } else {
+                    State::PartialRefundPublished
+                };
+                Transition::to(next, with(effects, refund_tx()))
+            } else {
+                stay(effects)
+            }
+        }
+
+        // ----- Deposit (FSM-46, FSM-51) -----
+        State::PartiallyRefunded => Transition::to(State::WaitReclaim, effects),
+        State::WaitReclaim | State::ReclaimDue | State::ReclaimPublished => {
+            if chain.reclaim.is_final() {
+                return Transition::to(State::ReclaimDone, effects);
+            }
+            // FSM-51: only a final withhold ends the reclaim.
+            //
+            // SPEC-GAP(FSM-46): FSM-46 moves to `WithholdSeen` when the
+            // withhold is seen, FSM-51 when it is final. FSM-51 is followed,
+            // so an unconfirmed sighting never stops the reclaim (FSM-110).
+            // See QUESTIONS.md.
+            if chain.withhold.is_final() {
+                return Transition::to(State::WithholdSeen, effects);
+            }
+            let partial_confirmations = chain.partial_refund.confirmations();
+            if partial_confirmations == 0 {
+                // BTC-88, BTC-89: the partial refund dropped out; broadcast it
+                // again first, and cancel before it if that dropped out too (BTC-82).
+                return if chain.cancel.confirmations() >= 1 {
+                    stay(with(effects, refund_tx()))
+                } else if policy.can_follow_cancel_with_refund {
+                    stay(with(effects, cancel_tx()))
+                } else {
+                    stay(effects)
+                };
+            }
+            if is_expired(profile.reclaim_timelock, partial_confirmations) {
+                // FSM-110: a withhold seen only in a mempool does not stop the reclaim.
+                Transition::to(State::ReclaimPublished, with(effects, reclaim_tx()))
+            } else {
+                Transition::to(State::WaitReclaim, effects)
+            }
+        }
+        State::WithholdSeen => {
+            if chain.withhold.is_final() {
+                Transition::to(State::Withheld, effects)
+            } else {
+                // The withhold dropped out of the chain: the deposit is in play again.
+                Transition::to(State::WaitReclaim, effects)
+            }
+        }
+        State::Withheld => {
+            // FSM-14, FSM-46: one pass; mercy seen or not.
+            if chain.mercy.is_seen() {
+                Transition::to(State::MercySeen, effects)
+            } else {
+                stay(effects)
+            }
+        }
+        State::MercySeen => {
+            if chain.mercy.is_final() {
+                Transition::to(State::MercyDone, effects)
+            } else {
+                stay(effects)
+            }
+        }
+
+        // `Punished` has nothing to watch on Bitcoin; its request is sent on
+        // resume (FSM-14, FSM-112). The rest was handled above or is terminal.
+        State::Punished
+        | State::SetupDone
+        | State::LockSigned { .. }
+        | State::BtcRedeemed { .. }
+        | State::SweepBuilt { .. }
+        | State::SweepPublished { .. }
+        | State::Redeemed
+        | State::Refunded
+        | State::EarlyRefunded
+        | State::ReclaimDone
+        | State::MercyDone
+        | State::Aborted => stay(effects),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::{RngCore, SeedableRng};
+
+    use super::*;
+    use crate::{
+        bitcoin::lock::tests::sign_lock,
+        crypto::adaptor,
+        params::SwapNetwork,
+        setup::tests::{committed, maker, Taker},
+        wire::post_setup::decode_encrypted_signature_request,
+    };
+
+    const LOCK_FEE: u64 = 1_500;
+    const TX_HASH: [u8; 32] = [0x77; 32];
+
+    pub(crate) fn record(ratio: &str) -> (Taker, SwapRecord) {
+        let (taker, setup, wallet_keys) = committed(ratio);
+        let lock = setup.plan().lock();
+        let signed = sign_lock(lock.unsigned(), lock.prevouts(), &wallet_keys);
+        let record = SwapRecord::new(
+            &setup,
+            &taker.terms,
+            &taker.secrets(),
+            signed,
+            LOCK_FEE,
+            3_000_000,
+        )
+        .expect("the signed lock is the one sent in setup");
+        (taker, record)
+    }
+
+    fn ack() -> WriteAcknowledged {
+        WriteAcknowledged::state_was_written_and_read_back()
+    }
+
+    /// The lock a taker verified for the candidate `TX_HASH`.
+    fn verified_lock() -> VerifiedLock {
+        VerifiedLock {
+            txid: TX_HASH,
+            output_index: 1,
+            output_key: [0x55; 32],
+            amount: 2_000_000_000_000,
+            hermes_funding: None,
+        }
+    }
+
+    /// Progress of a swap that verified its lock and released its signature:
+    /// the case with the most to lose, used wherever a test does not say otherwise.
+    fn advanced() -> Progress {
+        Progress {
+            verified_lock: Some(verified_lock()),
+            signature_released: true,
+        }
+    }
+
+    /// One step with explicit progress, committed as a correct driver would.
+    fn run(
+        record: &SwapRecord,
+        policy: &TakerPolicy,
+        progress: &Progress,
+        state: &State,
+        event: &Event,
+    ) -> (State, Progress, Vec<Effect>) {
+        step(record, policy, progress, state, event).commit(ack())
+    }
+
+    /// Applies one event with the default policy and advanced progress.
+    #[allow(clippy::needless_pass_by_value)]
+    fn apply(record: &SwapRecord, state: &State, event: Event) -> (State, Vec<Effect>) {
+        let (state, _, effects) = run(record, &TakerPolicy::default(), &advanced(), state, &event);
+        (state, effects)
+    }
+
+    fn observe(
+        record: &SwapRecord,
+        state: &State,
+        edit: impl FnOnce(&mut Observation),
+    ) -> (State, Vec<Effect>) {
+        let mut observation = Observation {
+            now_secs: 2_100,
+            ..Observation::default()
+        };
+        edit(&mut observation);
+        apply(record, state, Event::Observed(observation))
+    }
+
+    fn confirmed(count: u32) -> TxStatus {
+        TxStatus::Confirmed(count)
+    }
+
+    fn has<F: Fn(&Effect) -> bool>(effects: &[Effect], predicate: F) -> bool {
+        effects.iter().any(predicate)
+    }
+
+    fn proof_event(from_maker: bool) -> Event {
+        Event::TransferProof {
+            proof: TransferProof {
+                tx_hash: TX_HASH,
+                tx_key: [9; 32],
+            },
+            from_maker_of_this_swap: from_maker,
+        }
+    }
+
+    /// The maker's completed redeem transaction for a released adaptor signature.
+    fn maker_redeem(record: &SwapRecord, released: &EncryptedSignature) -> Transaction {
+        let taker_signature = adaptor::decrypt(&maker().spend_share, released);
+        let maker_signature = record
+            .graph()
+            .sign(TxKind::Redeem, &maker().bitcoin)
+            .expect("exists");
+        record
+            .graph()
+            .complete(TxKind::Redeem, &taker_signature, &maker_signature)
+            .expect("valid")
+    }
+
+    /// Drives a swap to `SigSent` and returns the state.
+    fn to_sig_sent(record: &SwapRecord) -> State {
+        let (state, _, _) = start().commit(ack());
+        let (state, _) = observe(record, &state, |_| {});
+        let (state, _) = apply(record, &state, Event::LockBroadcastAccepted);
+        let (state, _) = apply(record, &state, proof_event(true));
+        let (state, _) = apply(record, &state, Event::LockVerified(Ok(verified_lock())));
+        let (state, _) = observe(record, &state, |o| {
+            o.bitcoin.lock = confirmed(3);
+            o.monero_lock_confirmations = 10;
+        });
+        let (state, _) = observe(record, &state, |o| {
+            o.bitcoin.lock = confirmed(3);
+            o.monero_lock_confirmations = 10;
+        });
+        let (state, _) = apply(record, &state, Event::EncryptedSignatureAcknowledged);
+        assert!(matches!(state, State::SigSent { .. }));
+        state
+    }
+
+    #[test]
+    fn record_requires_the_lock_sent_in_setup() {
+        // BTC-17, BTC-97: a rebuilt or re-funded lock transaction is refused.
+        let (taker, setup, wallet_keys) = committed("0");
+        let lock = setup.plan().lock();
+        let signed = sign_lock(lock.unsigned(), lock.prevouts(), &wallet_keys);
+        let mut rebuilt = signed.clone();
+        rebuilt.outputs[1].value -= 1;
+        assert_eq!(
+            SwapRecord::new(&setup, &taker.terms, &taker.secrets(), rebuilt, LOCK_FEE, 1)
+                .unwrap_err(),
+            RecordRefusal::Lock(LockRefusal::SignedTxidMismatch)
+        );
+        assert_eq!(
+            SwapRecord::new(
+                &setup,
+                &taker.terms,
+                &taker.secrets(),
+                signed.clone(),
+                LOCK_FEE + 1,
+                1
+            )
+            .unwrap_err(),
+            RecordRefusal::Lock(LockRefusal::FeeMismatch)
+        );
+        // BTC-18, XMR-50: secrets that cannot complete cancel or refund are
+        // refused before a record exists, so nothing can be broadcast with them.
+        let mut rng = ChaCha20Rng::from_seed([0xee; 32]);
+        let foreign_key = BitcoinSecretKey::random(&mut rng);
+        let foreign_share = CrossCurveSecret::random(&mut rng);
+        let wrong_key = TakerSecrets {
+            bitcoin: &foreign_key,
+            ..taker.secrets()
+        };
+        assert_eq!(
+            SwapRecord::new(
+                &setup,
+                &taker.terms,
+                &wrong_key,
+                signed.clone(),
+                LOCK_FEE,
+                1
+            )
+            .unwrap_err(),
+            RecordRefusal::Lock(LockRefusal::SharedOutputCount(0))
+        );
+        let wrong_share = TakerSecrets {
+            spend_share: &foreign_share,
+            ..taker.secrets()
+        };
+        assert!(matches!(
+            SwapRecord::new(
+                &setup,
+                &taker.terms,
+                &wrong_share,
+                signed.clone(),
+                LOCK_FEE,
+                1
+            )
+            .unwrap_err(),
+            RecordRefusal::Unusable(GraphError::Adaptor(_))
+        ));
+        let record = SwapRecord::new(&setup, &taker.terms, &taker.secrets(), signed, LOCK_FEE, 42)
+            .expect("valid");
+        // SET-74: half of the maker's ten minutes after the confirmation at t = 2010.
+        assert_eq!(record.publish_deadline_secs(), 2_310);
+        assert_eq!(record.monero_scan_start_height(), 42);
+        assert_eq!(record.xmr_amount(), 2_000_000_000_000);
+    }
+
+    #[test]
+    fn happy_path_reaches_redeemed_with_effects_in_order() {
+        let (_, record) = record("0");
+        let (state, _, effects) = start().commit(ack());
+        assert!(
+            matches!(
+                state,
+                State::LockSigned {
+                    broadcast_started: false
+                }
+            ) && effects.is_empty()
+        );
+
+        // FSM-20: the flag is the state the broadcast effect is attached to.
+        let transition = step(
+            &record,
+            &TakerPolicy::default(),
+            &advanced(),
+            &state,
+            &Event::Observed(Observation {
+                now_secs: 2_100,
+                ..Observation::default()
+            }),
+        );
+        assert!(matches!(
+            transition.next_state(),
+            State::LockSigned {
+                broadcast_started: true
+            }
+        ));
+        let (state, _, effects) = transition.commit(ack());
+        assert!(
+            matches!(effects.as_slice(), [Effect::BroadcastLock(tx)] if tx.txid() == record.graph().template(TxKind::Cancel).expect("exists").spends().txid)
+        );
+
+        // FSM-21.
+        let (state, _) = observe(&record, &state, |o| o.bitcoin.lock = TxStatus::InMempool);
+        assert!(matches!(state, State::BtcLocked));
+
+        // FSM-25, FSM-66: acknowledgment and verification are released with the persisted candidate.
+        let (state, effects) = apply(&record, &state, proof_event(true));
+        assert!(matches!(state, State::XmrCandidate { tx_hash } if tx_hash == TX_HASH));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::AcknowledgeTransferProof, Effect::VerifyMoneroLock { tx_hash }] if *tx_hash == TX_HASH
+        ));
+
+        // FSM-30, FSM-31.
+        let (state, _) = apply(&record, &state, Event::LockVerified(Ok(verified_lock())));
+        assert!(matches!(state, State::XmrSeen { .. }));
+        let (state, _) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(2);
+            o.monero_lock_confirmations = 9;
+        });
+        assert!(matches!(state, State::XmrSeen { .. }));
+        let (state, _) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(2);
+            o.monero_lock_confirmations = 10;
+        });
+        assert!(matches!(state, State::XmrConfirmed { .. }));
+
+        // FSM-32, FSM-72: the released signature is in the state before it is sent.
+        let transition = step(
+            &record,
+            &TakerPolicy::default(),
+            &advanced(),
+            &state,
+            &Event::Observed(Observation {
+                now_secs: 2_100,
+                bitcoin: BitcoinView {
+                    lock: confirmed(2),
+                    ..BitcoinView::default()
+                },
+                monero_lock_confirmations: 10,
+                sweep_confirmations: 0,
+            }),
+        );
+        let State::SigReady { released, .. } = transition.next_state().clone() else {
+            panic!("expected SigReady");
+        };
+        let (state, _, effects) = transition.commit(ack());
+        let [Effect::SendEncryptedSignature(request)] = effects.as_slice() else {
+            panic!("expected exactly the send effect");
+        };
+        let (swap_id, sent) = decode_encrypted_signature_request(request).expect("decodes");
+        assert_eq!(&swap_id, record.swap_id());
+        assert_eq!(sent, released);
+        // The maker's own verification of what was sent passes (BTC-39).
+        adaptor::verify_encrypted(
+            record.graph().shared().taker_key(),
+            &maker().spend_share.public_secp(),
+            record
+                .graph()
+                .template(TxKind::Redeem)
+                .expect("exists")
+                .digest(),
+            &sent,
+        )
+        .expect("valid for the maker");
+
+        // FSM-33, FSM-35.
+        let (state, _) = apply(&record, &state, Event::EncryptedSignatureAcknowledged);
+        assert!(matches!(state, State::SigSent { .. }));
+
+        // FSM-36: the redeem is seen, fetched, and yields s_a.
+        let (state, effects) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(4);
+            o.bitcoin.redeem = TxStatus::InMempool;
+        });
+        assert!(has(&effects, |e| matches!(e, Effect::FetchRedeem(_))));
+        let redeem = maker_redeem(&record, &released);
+        let (state, _) = apply(&record, &state, Event::RedeemCandidate(redeem));
+        let State::BtcRedeemed {
+            maker_share,
+            lock_tx,
+        } = &state
+        else {
+            panic!("expected BtcRedeemed");
+        };
+        assert_eq!(
+            *maker_share.to_le_bytes(),
+            *maker().spend_share.to_le_bytes()
+        );
+        assert_eq!(
+            *lock_tx,
+            Some(MoneroLockRef::VerifiedByTaker(verified_lock()))
+        );
+        // XMR-80: the combined key opens the lock address.
+        record.spend_key(maker_share).expect("opens the address");
+
+        // FSM-39 to FSM-41.
+        let (state, effects) = observe(&record, &state, |o| o.monero_lock_confirmations = 9);
+        assert!(effects.is_empty() && matches!(state, State::BtcRedeemed { .. }));
+        let (state, effects) = observe(&record, &state, |o| o.monero_lock_confirmations = 10);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::BuildSweep { lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock)) }] if lock.txid == TX_HASH
+        ));
+        let transition = step(
+            &record,
+            &TakerPolicy::default(),
+            &advanced(),
+            &state,
+            &Event::SweepSigned(vec![1, 2, 3]),
+        );
+        assert!(
+            matches!(transition.next_state(), State::SweepBuilt { sweep } if sweep == &[1, 2, 3])
+        );
+        let (state, _, effects) = transition.commit(ack());
+        assert!(matches!(effects.as_slice(), [Effect::PublishSweep(bytes)] if bytes == &[1, 2, 3]));
+        let (state, _) = apply(&record, &state, Event::SweepSubmitted);
+        assert!(matches!(state, State::SweepPublished { .. }));
+        let (state, effects) = observe(&record, &state, |_| {});
+        assert!(
+            matches!(effects.as_slice(), [Effect::PublishSweep(_)])
+                && matches!(state, State::SweepPublished { .. })
+        );
+        let (state, _) = observe(&record, &state, |o| o.sweep_confirmations = 1);
+        assert!(matches!(state, State::Redeemed) && state.is_terminal());
+    }
+
+    #[test]
+    fn publish_deadline_before_the_flag_aborts() {
+        // FSM-20: past the deadline with the flag clear, nothing left the device.
+        let (_, record) = record("0");
+        let (state, _, _) = start().commit(ack());
+        let (state, effects) = observe(&record, &state, |o| o.now_secs = 2_311);
+        assert!(matches!(state, State::Aborted) && effects.is_empty());
+        // At the deadline itself the broadcast may still start.
+        let (state, _, _) = start().commit(ack());
+        let (state, effects) = observe(&record, &state, |o| o.now_secs = 2_310);
+        assert!(matches!(
+            state,
+            State::LockSigned {
+                broadcast_started: true
+            }
+        ));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastLock(_))));
+    }
+
+    #[test]
+    fn publish_deadline_after_the_flag_never_broadcasts() {
+        // FSM-23: flag set, deadline passed, lock unseen.
+        let (_, record) = record("0");
+        let state = State::LockSigned {
+            broadcast_started: true,
+        };
+        let (next, effects) = observe(&record, &state, |o| o.now_secs = 5_000);
+        assert!(matches!(
+            next,
+            State::LockSigned {
+                broadcast_started: true
+            }
+        ));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastLock(_))));
+        assert!(has(&effects, |e| matches!(e, Effect::InvalidateLock)));
+        // Only a final invalidating spend makes the swap abortable again (SET-75).
+        let (aborted, _) = apply(&record, &next, Event::LockInvalidated);
+        assert!(matches!(aborted, State::Aborted));
+        // If the lock is seen after all, the swap continues.
+        let (locked, _) = observe(&record, &state, |o| {
+            o.now_secs = 5_000;
+            o.bitcoin.lock = TxStatus::InMempool;
+        });
+        assert!(matches!(locked, State::BtcLocked));
+        // Before the deadline a repeat broadcasts the same transaction.
+        let (_, effects) = observe(&record, &state, |_| {});
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastLock(_))));
+        // The flag cannot be cleared by an invalidation event that arrives without it.
+        let (unchanged, _) = apply(
+            &record,
+            &State::LockSigned {
+                broadcast_started: false,
+            },
+            Event::LockInvalidated,
+        );
+        assert!(matches!(
+            unchanged,
+            State::LockSigned {
+                broadcast_started: false
+            }
+        ));
+    }
+
+    #[test]
+    fn setup_done_aborts_on_resume() {
+        // FSM-16, SET-76.
+        let (_, record) = record("0");
+        let (state, effects) = apply(&record, &State::SetupDone, Event::Resumed);
+        assert!(matches!(state, State::Aborted) && effects.is_empty());
+    }
+
+    #[test]
+    fn transfer_proof_rules() {
+        let (_, record) = record("0");
+        // FSM-63: a proof from another peer is dropped without acknowledgment.
+        let (state, effects) = apply(&record, &State::BtcLocked, proof_event(false));
+        assert!(matches!(state, State::BtcLocked) && effects.is_empty());
+        // FSM-65 rule 1: a repeat after processing is acknowledged and discarded.
+        for state in [
+            State::XmrSeen { tx_hash: TX_HASH },
+            State::XmrConfirmed { tx_hash: TX_HASH },
+            State::SweepBuilt { sweep: vec![] },
+        ] {
+            let (next, effects) = apply(&record, &state, proof_event(true));
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::AcknowledgeTransferProof]
+            ));
+            assert_eq!(format!("{next:?}"), format!("{state:?}"));
+        }
+        // FSM-65 rules 3 and 4: other states never acknowledge.
+        for state in [
+            State::WaitCancel,
+            State::CancelDue,
+            State::Canceled,
+            State::Punished,
+            State::LockSigned {
+                broadcast_started: true,
+            },
+        ] {
+            let (_, effects) = apply(&record, &state, proof_event(true));
+            assert!(effects.is_empty());
+        }
+        // XMR-69: only the first proof is examined; a second hash does not replace it.
+        let (state, _) = apply(&record, &State::BtcLocked, proof_event(true));
+        let other = Event::TransferProof {
+            proof: TransferProof {
+                tx_hash: [0x88; 32],
+                tx_key: [0; 32],
+            },
+            from_maker_of_this_swap: true,
+        };
+        let (state, _) = apply(&record, &state, other);
+        assert!(matches!(state, State::XmrCandidate { tx_hash } if tx_hash == TX_HASH));
+        // FSM-26: the scan is an alternative source of the candidate.
+        let (state, effects) = apply(
+            &record,
+            &State::BtcLocked,
+            Event::LockFoundByScan { tx_hash: TX_HASH },
+        );
+        assert!(matches!(state, State::XmrCandidate { .. }));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::VerifyMoneroLock { .. }]
+        ));
+    }
+
+    #[test]
+    fn invalid_candidate_ends_the_happy_path() {
+        // XMR-69, FSM-30.
+        let (_, record) = record("0");
+        let (state, effects) = apply(
+            &record,
+            &State::XmrCandidate { tx_hash: TX_HASH },
+            Event::LockVerified(Err(MoneroLockRefusal::NoOutputToLockAddress)),
+        );
+        assert!(matches!(state, State::WaitCancel));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::MoneroLockInvalid(
+                MoneroLockRefusal::NoOutputToLockAddress
+            ))
+        )));
+        // No second proof is accepted.
+        let (state, effects) = apply(&record, &state, proof_event(true));
+        assert!(matches!(state, State::WaitCancel) && effects.is_empty());
+    }
+
+    #[test]
+    fn release_conditions() {
+        // FSM-79, FSM-80, XMR-70, XMR-73.
+        let (_, record) = record("0");
+        let ready = State::XmrConfirmed { tx_hash: TX_HASH };
+        let sends =
+            |effects: &[Effect]| has(effects, |e| matches!(e, Effect::SendEncryptedSignature(_)));
+
+        // Released at 15 lock confirmations; refused at 16 under the soft cutoff.
+        let (state, effects) = observe(&record, &ready, |o| {
+            o.bitcoin.lock = confirmed(15);
+            o.monero_lock_confirmations = 10;
+        });
+        assert!(matches!(state, State::SigReady { .. }) && sends(&effects));
+        let (state, effects) = observe(&record, &ready, |o| {
+            o.bitcoin.lock = confirmed(16);
+            o.monero_lock_confirmations = 10;
+        });
+        assert!(matches!(state, State::WaitCancel) && !sends(&effects));
+        // Without the soft cutoff: released at 17, never at 18.
+        let hard = TakerPolicy {
+            soft_delivery_cutoff: false,
+            ..TakerPolicy::default()
+        };
+        let at = |lock: u32| {
+            let observation = Observation {
+                now_secs: 2_100,
+                bitcoin: BitcoinView {
+                    lock: confirmed(lock),
+                    ..BitcoinView::default()
+                },
+                monero_lock_confirmations: 10,
+                sweep_confirmations: 0,
+            };
+            {
+                let (state, _, effects) = step(
+                    &record,
+                    &hard,
+                    &advanced(),
+                    &ready,
+                    &Event::Observed(observation),
+                )
+                .commit(ack());
+                (state, effects)
+            }
+        };
+        assert!(matches!(at(17).0, State::SigReady { .. }));
+        let (state, effects) = at(18);
+        assert!(matches!(state, State::WaitCancel) && !sends(&effects));
+        assert_eq!(delivery_cutoff(&SwapNetwork::Mainnet.profile(), false), 18);
+        assert_eq!(delivery_cutoff(&SwapNetwork::Mainnet.profile(), true), 16);
+
+        // XMR-73: the count is read again; a reorganized lock is not released.
+        let (state, effects) = observe(&record, &ready, |o| {
+            o.bitcoin.lock = confirmed(5);
+            o.monero_lock_confirmations = 9;
+        });
+        assert!(matches!(state, State::XmrSeen { .. }) && !sends(&effects));
+        // FSM-79: not when an early refund is seen, not after the cancel timelock.
+        let (state, effects) = observe(&record, &ready, |o| {
+            o.bitcoin.lock = confirmed(5);
+            o.bitcoin.early_refund = TxStatus::InMempool;
+            o.monero_lock_confirmations = 10;
+        });
+        assert!(matches!(state, State::EarlyRefundSeen) && !sends(&effects));
+        let (state, effects) = observe(&record, &ready, |o| {
+            o.bitcoin.lock = confirmed(30);
+            o.monero_lock_confirmations = 10;
+        });
+        assert!(matches!(state, State::CancelDue) && !sends(&effects));
+        // FSM-80: the cutoff also ends the wait for a candidate.
+        for state in [
+            State::BtcLocked,
+            State::XmrCandidate { tx_hash: TX_HASH },
+            State::XmrSeen { tx_hash: TX_HASH },
+        ] {
+            let (next, _) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(16));
+            assert!(matches!(next, State::WaitCancel));
+        }
+    }
+
+    #[test]
+    fn delivery_retries_stop_at_the_makers_cutoff() {
+        // FSM-71, FSM-73, FSM-80.
+        let (_, record) = record("0");
+        let state = to_sig_sent(&record);
+        let sends =
+            |effects: &[Effect]| has(effects, |e| matches!(e, Effect::SendEncryptedSignature(_)));
+        let (_, effects) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(18));
+        assert!(sends(&effects));
+        let (next, effects) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(19));
+        assert!(!sends(&effects) && matches!(next, State::SigSent { .. }));
+        // Never while the redeem is seen.
+        let (_, effects) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(5);
+            o.bitcoin.redeem = TxStatus::InMempool;
+        });
+        assert!(!sends(&effects));
+        // The same bytes on every retry (FSM-72).
+        let (_, first) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(5));
+        let (_, second) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(6));
+        let bytes = |effects: &[Effect]| match effects {
+            [Effect::SendEncryptedSignature(bytes)] => bytes.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(bytes(&first), bytes(&second));
+    }
+
+    #[test]
+    fn cancel_and_full_refund_path() {
+        let (_, record) = record("0");
+        let cancel_txid = record
+            .graph()
+            .template(TxKind::Cancel)
+            .expect("exists")
+            .txid();
+        let refund_txid = record
+            .graph()
+            .template(TxKind::FullRefund)
+            .expect("exists")
+            .txid();
+
+        // FSM-29, FSM-81.
+        let (state, _) = observe(&record, &State::BtcLocked, |o| {
+            o.bitcoin.lock = confirmed(30)
+        });
+        assert!(matches!(state, State::CancelDue));
+        // FSM-42 branch 4.
+        let (state, effects) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(30));
+        assert!(matches!(state, State::CancelPublished));
+        assert!(
+            matches!(effects.as_slice(), [Effect::BroadcastCancel(tx)] if tx.txid() == cancel_txid)
+        );
+        // BTC-89: broadcast again while unconfirmed.
+        let (state, effects) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(31);
+            o.bitcoin.cancel = TxStatus::InMempool;
+        });
+        assert!(
+            matches!(state, State::CancelPublished)
+                && has(&effects, |e| matches!(e, Effect::BroadcastCancel(_)))
+        );
+        // FSM-43.
+        let (state, effects) = observe(&record, &state, |o| o.bitcoin.cancel = confirmed(1));
+        assert!(matches!(state, State::Canceled) && effects.is_empty());
+
+        // FSM-83, BTC-82: no refund is revealed before cancel is three deep.
+        for depth in [1, 2] {
+            let (next, effects) = observe(&record, &state, |o| o.bitcoin.cancel = confirmed(depth));
+            assert!(matches!(next, State::Canceled));
+            assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        }
+        let (state, effects) = observe(&record, &state, |o| o.bitcoin.cancel = confirmed(3));
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(
+            matches!(effects.as_slice(), [Effect::BroadcastRefund(tx)] if tx.txid() == refund_txid)
+        );
+        // FSM-45: re-broadcast while not final.
+        let (state, effects) = observe(&record, &state, |o| o.bitcoin.cancel = confirmed(4));
+        assert!(
+            matches!(state, State::FullRefundPublished)
+                && has(&effects, |e| matches!(e, Effect::BroadcastRefund(_)))
+        );
+        let (state, _) = observe(&record, &state, |o| {
+            o.bitcoin.cancel = confirmed(5);
+            o.bitcoin.full_refund = confirmed(1);
+        });
+        assert!(matches!(state, State::Refunded) && state.is_terminal());
+    }
+
+    #[test]
+    fn refund_is_never_broadcast_while_cancel_is_unconfirmed() {
+        // BTC-44, BTC-82, BTC-89: a reorganization that unconfirms cancel.
+        let (_, record) = record("0");
+        for state in [State::Canceled, State::FullRefundPublished] {
+            for cancel in [TxStatus::Unseen, TxStatus::InMempool] {
+                let (next, effects) = observe(&record, &state, |o| o.bitcoin.cancel = cancel);
+                assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+                assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+                assert_eq!(format!("{next:?}"), format!("{state:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn refund_depth_yields_to_the_punish_deadline() {
+        // FSM-83 with FSM-112: inside the 24-block margin the refund goes out at once.
+        let profile = SwapNetwork::Mainnet.profile();
+        assert_eq!(refund_cancel_depth(&profile, true, 1), 3);
+        assert_eq!(refund_cancel_depth(&profile, false, 1), 1);
+        assert_eq!(refund_cancel_depth(&profile, true, 119), 3);
+        assert_eq!(refund_cancel_depth(&profile, true, 120), 1);
+        // BTC-57: an emergency notice when fewer than 36 blocks are left.
+        let (_, record) = record("0");
+        let (state, effects) = observe(&record, &State::FullRefundPublished, |o| {
+            o.bitcoin.cancel = confirmed(109)
+        });
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::RefundEmergency { blocks_left: 35 })
+        )));
+        let (_, effects) = observe(&record, &State::FullRefundPublished, |o| {
+            o.bitcoin.cancel = confirmed(108)
+        });
+        assert!(!has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::RefundEmergency { .. })
+        )));
+    }
+
+    #[test]
+    fn timelock_expiry_alone_is_not_punishment() {
+        // FSM-52, BTC-58: past T_punish the refund is still attempted until punish is final.
+        let (_, record) = record("0");
+        let (state, effects) = observe(&record, &State::Canceled, |o| {
+            o.bitcoin.cancel = confirmed(200)
+        });
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        // A punish seen only in a mempool does not stop it either (FSM-51, FSM-110).
+        let (state, effects) = observe(&record, &State::FullRefundPublished, |o| {
+            o.bitcoin.cancel = confirmed(200);
+            o.bitcoin.punish = TxStatus::InMempool;
+        });
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        // A final punish is punishment, from every post-cancel state.
+        for state in [
+            State::CancelPublished,
+            State::Canceled,
+            State::FullRefundPublished,
+            State::PartialRefundPublished,
+        ] {
+            let (next, effects) = observe(&record, &state, |o| {
+                o.bitcoin.cancel = confirmed(150);
+                o.bitcoin.punish = confirmed(1);
+            });
+            assert!(matches!(next, State::Punished));
+            assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        }
+    }
+
+    #[test]
+    fn partial_refund_and_deposit_paths() {
+        let (_, record) = record("0.02");
+        assert!(!record.has_full_refund());
+        let partial_txid = record
+            .graph()
+            .template(TxKind::PartialRefund)
+            .expect("exists")
+            .txid();
+        let reclaim_txid = record
+            .graph()
+            .template(TxKind::Reclaim)
+            .expect("exists")
+            .txid();
+
+        let (state, effects) = observe(&record, &State::Canceled, |o| {
+            o.bitcoin.cancel = confirmed(3)
+        });
+        assert!(matches!(state, State::PartialRefundPublished));
+        assert!(
+            matches!(effects.as_slice(), [Effect::BroadcastRefund(tx)] if tx.txid() == partial_txid)
+        );
+        let (state, _) = observe(&record, &state, |o| {
+            o.bitcoin.cancel = confirmed(4);
+            o.bitcoin.partial_refund = confirmed(1);
+        });
+        assert!(matches!(state, State::PartiallyRefunded));
+        // FSM-46.
+        let (state, _) = observe(&record, &state, |o| o.bitcoin.partial_refund = confirmed(1));
+        assert!(matches!(state, State::WaitReclaim));
+        let (state, effects) =
+            observe(&record, &state, |o| o.bitcoin.partial_refund = confirmed(1));
+        assert!(matches!(state, State::WaitReclaim) && effects.is_empty());
+        let (state, effects) =
+            observe(&record, &state, |o| o.bitcoin.partial_refund = confirmed(2));
+        assert!(matches!(state, State::ReclaimPublished));
+        assert!(
+            matches!(effects.as_slice(), [Effect::BroadcastReclaim(tx)] if tx.txid() == reclaim_txid)
+        );
+        let (done, _) = observe(&record, &state, |o| {
+            o.bitcoin.partial_refund = confirmed(3);
+            o.bitcoin.reclaim = confirmed(1);
+        });
+        assert!(matches!(done, State::ReclaimDone) && done.is_terminal());
+
+        // FSM-110: a withhold seen only in a mempool does not stop the reclaim.
+        let (next, effects) = observe(&record, &State::WaitReclaim, |o| {
+            o.bitcoin.partial_refund = confirmed(2);
+            o.bitcoin.withhold = TxStatus::InMempool;
+        });
+        assert!(
+            matches!(next, State::ReclaimPublished)
+                && has(&effects, |e| matches!(e, Effect::BroadcastReclaim(_)))
+        );
+        // FSM-51: a final withhold ends it, from each deposit state.
+        for state in [
+            State::WaitReclaim,
+            State::ReclaimDue,
+            State::ReclaimPublished,
+        ] {
+            let (next, effects) = observe(&record, &state, |o| {
+                o.bitcoin.partial_refund = confirmed(3);
+                o.bitcoin.withhold = confirmed(1);
+            });
+            assert!(matches!(next, State::WithholdSeen));
+            assert!(!has(&effects, |e| matches!(e, Effect::BroadcastReclaim(_))));
+        }
+        let (withheld, _) = observe(&record, &State::WithholdSeen, |o| {
+            o.bitcoin.withhold = confirmed(1)
+        });
+        assert!(
+            matches!(withheld, State::Withheld)
+                && withheld.is_one_pass()
+                && !withheld.is_terminal()
+        );
+        // FSM-14: one pass, no loop.
+        let (still, effects) = observe(&record, &withheld, |o| o.bitcoin.withhold = confirmed(9));
+        assert!(matches!(still, State::Withheld) && effects.is_empty());
+        let (mercy, _) = observe(&record, &withheld, |o| {
+            o.bitcoin.mercy = TxStatus::InMempool
+        });
+        assert!(matches!(mercy, State::MercySeen));
+        let (done, _) = observe(&record, &mercy, |o| o.bitcoin.mercy = confirmed(1));
+        assert!(matches!(done, State::MercyDone) && done.is_terminal());
+
+        // BTC-88: a partial refund that dropped out is broadcast again before any reclaim.
+        let (next, effects) = observe(&record, &State::ReclaimDue, |o| {
+            o.bitcoin.cancel = confirmed(10);
+            o.bitcoin.partial_refund = TxStatus::Unseen;
+        });
+        assert!(matches!(next, State::ReclaimDue));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastReclaim(_))));
+        // And cancel first when that dropped out as well (BTC-82).
+        let (_, effects) = observe(&record, &State::ReclaimDue, |_| {});
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+    }
+
+    #[test]
+    fn early_refund_paths() {
+        let (_, record) = record("0");
+        // FSM-28.
+        for state in [
+            State::BtcLocked,
+            State::XmrCandidate { tx_hash: TX_HASH },
+            State::XmrSeen { tx_hash: TX_HASH },
+            State::WaitCancel,
+            to_sig_sent(&record),
+        ] {
+            let (next, _) = observe(&record, &state, |o| {
+                o.bitcoin.lock = confirmed(2);
+                o.bitcoin.early_refund = TxStatus::InMempool;
+            });
+            assert!(matches!(next, State::EarlyRefundSeen));
+            let (done, _) = observe(&record, &state, |o| {
+                o.bitcoin.lock = confirmed(2);
+                o.bitcoin.early_refund = confirmed(1);
+            });
+            assert!(matches!(done, State::EarlyRefunded) && done.is_terminal());
+        }
+        // FSM-47: not guaranteed to confirm before T_C.
+        let (state, _) = observe(&record, &State::EarlyRefundSeen, |o| {
+            o.bitcoin.lock = confirmed(30);
+            o.bitcoin.early_refund = TxStatus::InMempool;
+        });
+        assert!(matches!(state, State::CancelDue));
+        // FSM-53: still seen in a mempool after T_C: cancel is attempted on
+        // every pass and the state does not flap.
+        for _ in 0..3 {
+            let (next, effects) = observe(&record, &state, |o| {
+                o.bitcoin.lock = confirmed(31);
+                o.bitcoin.early_refund = TxStatus::InMempool;
+            });
+            assert!(matches!(next, State::CancelDue));
+            assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        }
+        // BTC-63: it proceeds once the early refund disappears, or completes when it confirms.
+        let (next, _) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(32));
+        assert!(matches!(next, State::CancelPublished));
+        let (next, _) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(32);
+            o.bitcoin.early_refund = confirmed(1);
+        });
+        assert!(matches!(next, State::EarlyRefunded));
+    }
+
+    #[test]
+    fn redeem_wins_in_every_state() {
+        // XMR-79, FSM-38, FSM-83, FSM-84, BTC-48.
+        let (_, record) = record("0");
+        let sent = to_sig_sent(&record);
+        let State::SigSent { released, .. } = &sent else {
+            panic!("expected SigSent")
+        };
+        let redeem = maker_redeem(&record, released);
+        let states = vec![
+            sent.clone(),
+            State::WaitCancel,
+            State::CancelDue,
+            State::CancelPublished,
+            State::Canceled,
+            State::FullRefundPublished,
+            State::EarlyRefundSeen,
+            State::BtcLocked,
+            State::Punished,
+        ];
+        for state in &states {
+            // A confirmed redeem suppresses every cancel and refund broadcast (BTC-79).
+            let (next, effects) = observe(&record, state, |o| {
+                o.bitcoin.lock = confirmed(40);
+                o.bitcoin.cancel = confirmed(5);
+                o.bitcoin.redeem = confirmed(1);
+            });
+            assert!(
+                has(&effects, |e| matches!(e, Effect::FetchRedeem(_))),
+                "{state:?}"
+            );
+            assert!(
+                !has(&effects, |e| matches!(
+                    e,
+                    Effect::BroadcastCancel(_) | Effect::BroadcastRefund(_)
+                )),
+                "{state:?}"
+            );
+            assert_eq!(format!("{next:?}"), format!("{state:?}"));
+            // The deterministic signer regenerates the released signature when the state lost it.
+            let (next, _) = apply(&record, state, Event::RedeemCandidate(redeem.clone()));
+            assert!(matches!(next, State::BtcRedeemed { .. }), "{state:?}");
+        }
+        // FSM-84: once redeemed, no refund is ever produced.
+        let (redeemed, _) = apply(&record, &sent, Event::RedeemCandidate(redeem));
+        let (next, effects) = observe(&record, &redeemed, |o| {
+            o.bitcoin.lock = confirmed(60);
+            o.bitcoin.cancel = confirmed(10);
+        });
+        assert!(matches!(next, State::BtcRedeemed { .. }) && effects.is_empty());
+    }
+
+    #[test]
+    fn failed_extraction_never_blocks_the_cancel_path() {
+        // BTC-79: a served transaction with the right id and a stripped witness.
+        let (_, record) = record("0");
+        let sent = to_sig_sent(&record);
+        let State::SigSent { released, .. } = &sent else {
+            panic!("expected SigSent")
+        };
+        let mut stripped = maker_redeem(&record, released);
+        stripped.inputs[0].witness.clear();
+        let (state, effects) = apply(&record, &State::CancelDue, Event::RedeemCandidate(stripped));
+        assert!(matches!(state, State::CancelDue));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::RedeemExtractionFailed(
+                ExtractError::NoTakerSignature
+            ))
+        )));
+        // With the redeem claimed in a mempool only, cancel still goes out.
+        let (state, effects) = observe(&record, &state, |o| {
+            o.bitcoin.lock = confirmed(30);
+            o.bitcoin.redeem = TxStatus::InMempool;
+        });
+        assert!(matches!(state, State::CancelPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        assert!(has(&effects, |e| matches!(e, Effect::FetchRedeem(_))));
+    }
+
+    #[test]
+    fn cannot_stay_awake_means_no_cancel_broadcast() {
+        // FSM-113.
+        let (_, record) = record("0");
+        let policy = TakerPolicy {
+            can_follow_cancel_with_refund: false,
+            ..TakerPolicy::default()
+        };
+        let observation = |edit: &dyn Fn(&mut Observation)| {
+            let mut observation = Observation {
+                now_secs: 2_100,
+                ..Observation::default()
+            };
+            edit(&mut observation);
+            Event::Observed(observation)
+        };
+        let (state, _, effects) = step(
+            &record,
+            &policy,
+            &advanced(),
+            &State::CancelDue,
+            &observation(&|o| o.bitcoin.lock = confirmed(30)),
+        )
+        .commit(ack());
+        assert!(matches!(state, State::CancelDue));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::CancelWithheldCannotStayAwake)
+        )));
+        // The maker cancels by itself (FSM-105); the taker then follows.
+        let (state, _, effects) = step(
+            &record,
+            &policy,
+            &advanced(),
+            &state,
+            &observation(&|o| {
+                o.bitcoin.lock = confirmed(31);
+                o.bitcoin.cancel = confirmed(1);
+            }),
+        )
+        .commit(ack());
+        assert!(matches!(state, State::CancelPublished));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+    }
+
+    #[test]
+    fn cooperative_redeem() {
+        // FSM-48, FSM-56, FSM-74 to FSM-77, XMR-105 to XMR-108.
+        let (_, record) = record("0");
+        let punished = State::Punished;
+        // One pass per resume.
+        let (state, effects) = apply(&record, &punished, Event::Resumed);
+        assert!(matches!(state, State::Punished));
+        assert!(
+            matches!(effects.as_slice(), [Effect::RequestCooperativeRedeem(body)] if *body == encode_cooperative_redeem_request(record.swap_id()))
+        );
+        let (_, effects) = observe(&record, &punished, |o| o.bitcoin.cancel = confirmed(300));
+        assert!(effects.is_empty());
+
+        let answer = |swap_id: SwapId, s_a: [u8; 32]| {
+            Event::CooperativeRedeem(CooperativeRedeemResponse::Fullfilled {
+                swap_id,
+                s_a,
+                lock_transfer_proof: TransferProof {
+                    tx_hash: [0x99; 32],
+                    tx_key: [0; 32],
+                },
+            })
+        };
+        let good = *maker().spend_share.to_le_bytes();
+        // Valid: persisted at once, and the hash the taker verified itself is kept.
+        let (state, _) = apply(&record, &punished, answer(*record.swap_id(), good));
+        assert!(matches!(
+            &state,
+            State::BtcRedeemed { lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock)), .. } if lock.txid == TX_HASH
+        ));
+        // Without a verified hash the answer's hash is used, marked as unverified (XMR-108).
+        let (state, _, _) = run(
+            &record,
+            &TakerPolicy::default(),
+            &Progress::default(),
+            &State::Punished,
+            &answer(*record.swap_id(), good),
+        );
+        assert!(matches!(
+            &state,
+            State::BtcRedeemed { lock_tx: Some(MoneroLockRef::ClaimedByMaker(hash)), .. } if *hash == [0x99; 32]
+        ));
+
+        // FSM-77: another swap's identifier, a wrong scalar, a non-canonical scalar.
+        let mut wrong = good;
+        wrong[0] ^= 1;
+        for event in [
+            answer(SwapId::from_bytes([0; 16]), good),
+            answer(*record.swap_id(), wrong),
+            answer(*record.swap_id(), [0xff; 32]),
+        ] {
+            let (state, effects) = apply(&record, &punished, event);
+            assert!(matches!(state, State::Punished));
+            assert!(has(&effects, |e| matches!(
+                e,
+                Effect::Notify(Notice::CooperativeRedeemInvalid)
+            )));
+        }
+        // A rejection leaves the swap resumable (XMR-112).
+        let rejected = Event::CooperativeRedeem(CooperativeRedeemResponse::Rejected {
+            swap_id: *record.swap_id(),
+            reason: RejectReason::SwapInvalidState,
+        });
+        let (state, effects) = apply(&record, &punished, rejected.clone());
+        assert!(matches!(state, State::Punished));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::Notify(Notice::CooperativeRedeemRejected(
+                RejectReason::SwapInvalidState
+            ))
+        )));
+        // An answer in any other state is ignored.
+        let (state, effects) = apply(&record, &State::Canceled, answer(*record.swap_id(), good));
+        assert!(matches!(state, State::Canceled) && effects.is_empty());
+        let _ = rejected;
+    }
+
+    #[test]
+    fn already_swept_output_completes_the_swap() {
+        // FSM-40, XMR-87.
+        let (_, record) = record("0");
+        for state in [
+            State::SweepBuilt { sweep: vec![1] },
+            State::SweepPublished { sweep: vec![1] },
+        ] {
+            let (next, _) = apply(&record, &state, Event::LockOutputAlreadySwept);
+            assert!(matches!(next, State::Redeemed));
+        }
+        // FSM-55: a restart publishes the stored sweep again, never a new one.
+        let (state, effects) = apply(
+            &record,
+            &State::SweepBuilt { sweep: vec![7, 7] },
+            Event::Resumed,
+        );
+        assert!(matches!(state, State::SweepBuilt { .. }));
+        assert!(matches!(effects.as_slice(), [Effect::PublishSweep(bytes)] if bytes == &[7, 7]));
+    }
+
+    #[test]
+    fn wake_deadlines() {
+        // FSM-112 on mainnet with m = 24.
+        let (_, record) = record("0.02");
+        let heights = MinedHeights {
+            lock: Some(800_000),
+            cancel: Some(800_040),
+            partial_refund: Some(800_050),
+        };
+        assert_eq!(
+            wake_deadline(
+                &record,
+                &State::LockSigned {
+                    broadcast_started: false
+                },
+                &heights
+            ),
+            WakeDeadline::BeforeSecs(2_310)
+        );
+        assert_eq!(
+            wake_deadline(&record, &State::BtcLocked, &heights),
+            WakeDeadline::Continuous {
+                latest_safe: 800_150,
+                hard_limit: 800_173
+            }
+        );
+        for state in [
+            State::WaitCancel,
+            State::CancelDue,
+            State::EarlyRefundSeen,
+            to_sig_sent(&record),
+        ] {
+            assert_eq!(
+                wake_deadline(&record, &state, &heights),
+                WakeDeadline::Height {
+                    latest_safe: 800_150,
+                    hard_limit: 800_173
+                }
+            );
+        }
+        for state in [
+            State::CancelPublished,
+            State::Canceled,
+            State::FullRefundPublished,
+            State::PartialRefundPublished,
+        ] {
+            assert_eq!(
+                wake_deadline(&record, &state, &heights),
+                WakeDeadline::Height {
+                    latest_safe: 800_160,
+                    hard_limit: 800_183
+                }
+            );
+        }
+        for state in [
+            State::PartiallyRefunded,
+            State::WaitReclaim,
+            State::ReclaimDue,
+        ] {
+            assert_eq!(
+                wake_deadline(&record, &state, &heights),
+                WakeDeadline::Height {
+                    latest_safe: 800_052,
+                    hard_limit: 800_052
+                }
+            );
+        }
+        for state in [
+            State::ReclaimPublished,
+            State::Withheld,
+            State::Punished,
+            State::Redeemed,
+            State::SweepBuilt { sweep: vec![] },
+        ] {
+            assert_eq!(wake_deadline(&record, &state, &heights), WakeDeadline::None);
+        }
+        // Unknown parents mean "stay awake"; a cancel not yet mined falls back to the lock bound.
+        assert_eq!(
+            wake_deadline(&record, &State::BtcLocked, &MinedHeights::default()),
+            WakeDeadline::Unknown
+        );
+        assert_eq!(
+            wake_deadline(
+                &record,
+                &State::CancelPublished,
+                &MinedHeights {
+                    lock: Some(800_000),
+                    ..MinedHeights::default()
+                }
+            ),
+            WakeDeadline::Height {
+                latest_safe: 800_150,
+                hard_limit: 800_173
+            }
+        );
+    }
+
+    #[test]
+    fn terminal_states_never_change_and_every_pair_is_total() {
+        // FSM-13, and totality over a broad sample of states and events.
+        let (_, record) = record("0.02");
+        let sent = to_sig_sent(&record);
+        let State::SigSent { released, .. } = &sent else {
+            panic!("expected SigSent")
+        };
+        let redeem = maker_redeem(&record, released);
+        let share = record
+            .extract_maker_share(&redeem, released)
+            .expect("extracts");
+        let states = vec![
+            State::SetupDone,
+            State::LockSigned {
+                broadcast_started: false,
+            },
+            State::LockSigned {
+                broadcast_started: true,
+            },
+            State::BtcLocked,
+            State::XmrCandidate { tx_hash: TX_HASH },
+            State::XmrSeen { tx_hash: TX_HASH },
+            State::XmrConfirmed { tx_hash: TX_HASH },
+            State::SigReady {
+                tx_hash: TX_HASH,
+                released: released.clone(),
+            },
+            sent.clone(),
+            State::BtcRedeemed {
+                maker_share: share,
+                lock_tx: None,
+            },
+            State::SweepBuilt { sweep: vec![1] },
+            State::SweepPublished { sweep: vec![1] },
+            State::Redeemed,
+            State::WaitCancel,
+            State::CancelDue,
+            State::CancelPublished,
+            State::Canceled,
+            State::FullRefundPublished,
+            State::PartialRefundPublished,
+            State::Refunded,
+            State::EarlyRefundSeen,
+            State::EarlyRefunded,
+            State::PartiallyRefunded,
+            State::WaitReclaim,
+            State::ReclaimDue,
+            State::ReclaimPublished,
+            State::ReclaimDone,
+            State::WithholdSeen,
+            State::Withheld,
+            State::MercySeen,
+            State::MercyDone,
+            State::Punished,
+            State::Aborted,
+        ];
+        let mut rng = ChaCha20Rng::from_seed([0x5e; 32]);
+        let mut status = move || match rng.next_u32() % 4 {
+            0 => TxStatus::Unseen,
+            1 => TxStatus::InMempool,
+            2 => confirmed(1),
+            _ => confirmed(1 + rng.next_u32() % 300),
+        };
+        let mut events = vec![
+            Event::Resumed,
+            Event::LockBroadcastAccepted,
+            Event::LockInvalidated,
+            proof_event(true),
+            proof_event(false),
+            Event::LockFoundByScan { tx_hash: TX_HASH },
+            Event::LockVerified(Ok(verified_lock())),
+            Event::LockVerified(Err(MoneroLockRefusal::NoOutputToLockAddress)),
+            Event::EncryptedSignatureAcknowledged,
+            Event::RedeemCandidate(redeem.clone()),
+            Event::RedeemCandidate(record.signed_cancel().expect("exists")),
+            Event::SweepSigned(vec![1]),
+            Event::SweepSubmitted,
+            Event::LockOutputAlreadySwept,
+            Event::CooperativeRedeem(CooperativeRedeemResponse::Rejected {
+                swap_id: *record.swap_id(),
+                reason: RejectReason::UnknownSwap,
+            }),
+        ];
+        for index in 0..200u64 {
+            events.push(Event::Observed(Observation {
+                now_secs: 2_000 + index * 7,
+                bitcoin: BitcoinView {
+                    lock: status(),
+                    redeem: status(),
+                    cancel: status(),
+                    early_refund: status(),
+                    punish: status(),
+                    full_refund: status(),
+                    partial_refund: status(),
+                    reclaim: status(),
+                    withhold: status(),
+                    mercy: status(),
+                },
+                monero_lock_confirmations: index % 13,
+                sweep_confirmations: index % 2,
+            }));
+        }
+        for state in &states {
+            for event in &events {
+                let (next, progress, effects) =
+                    step(&record, &TakerPolicy::default(), &advanced(), state, event).commit(ack());
+                // Progress never shrinks.
+                assert_eq!(progress, advanced());
+                if state.is_terminal() {
+                    assert_eq!(format!("{next:?}"), format!("{state:?}"));
+                    assert!(effects.is_empty());
+                }
+                // A refund is only ever broadcast while cancel is confirmed, and never
+                // once the redeem is confirmed.
+                if let Event::Observed(observation) = event {
+                    if has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))) {
+                        assert!(
+                            matches!(observation.bitcoin.cancel, TxStatus::Confirmed(_)),
+                            "{state:?}"
+                        );
+                        assert!(
+                            !matches!(observation.bitcoin.redeem, TxStatus::Confirmed(_)),
+                            "{state:?}"
+                        );
+                    }
+                    // The lock is only ever broadcast from LockSigned before the deadline.
+                    if has(&effects, |e| matches!(e, Effect::BroadcastLock(_))) {
+                        assert!(matches!(state, State::LockSigned { .. }));
+                        assert!(observation.now_secs <= record.publish_deadline_secs());
+                    }
+                    // The adaptor signature is only ever sent from the release states.
+                    if has(&effects, |e| matches!(e, Effect::SendEncryptedSignature(_))) {
+                        assert!(matches!(
+                            state,
+                            State::XmrConfirmed { .. }
+                                | State::SigReady { .. }
+                                | State::SigSent { .. }
+                        ));
+                        assert!(
+                            observation.bitcoin.lock.confirmations()
+                                < record.profile().cancel_timelock
+                        );
+                        assert!(!observation.bitcoin.early_refund.is_seen());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lock_verification_verdicts() {
+        // FSM-30, XMR-69, and the typed verdict of `monero::verify_lock`.
+        let (_, record) = record("0");
+        let candidate = State::XmrCandidate { tx_hash: TX_HASH };
+        let fresh = Progress::default();
+        let policy = TakerPolicy::default();
+
+        // Valid: the verified lock is recorded in the progress stored with XmrSeen.
+        let transition = step(
+            &record,
+            &policy,
+            &fresh,
+            &candidate,
+            &Event::LockVerified(Ok(verified_lock())),
+        );
+        assert!(
+            matches!(transition.next_state(), State::XmrSeen { tx_hash } if *tx_hash == TX_HASH)
+        );
+        assert_eq!(
+            transition.next_progress().verified_lock,
+            Some(verified_lock())
+        );
+        assert!(!transition.next_progress().signature_released);
+
+        // A verdict about another transaction is not about this candidate.
+        let other = VerifiedLock {
+            txid: [0x12; 32],
+            ..verified_lock()
+        };
+        let (state, progress, effects) = run(
+            &record,
+            &policy,
+            &fresh,
+            &candidate,
+            &Event::LockVerified(Ok(other)),
+        );
+        assert!(matches!(state, State::XmrCandidate { .. }) && effects.is_empty());
+        assert_eq!(progress, fresh);
+
+        // XMR-63, XMR-114: a faulty source does not end the happy path; verify again.
+        for refusal in [
+            MoneroLockRefusal::SourceUntrusted,
+            MoneroLockRefusal::Undecodable,
+            MoneroLockRefusal::IdentifierMismatch,
+        ] {
+            assert!(refusal.is_source_fault());
+            let (state, progress, effects) = run(
+                &record,
+                &policy,
+                &fresh,
+                &candidate,
+                &Event::LockVerified(Err(refusal)),
+            );
+            assert!(matches!(state, State::XmrCandidate { tx_hash } if tx_hash == TX_HASH));
+            assert_eq!(progress.verified_lock, None);
+            assert!(has(
+                &effects,
+                |e| matches!(e, Effect::VerifyMoneroLock { tx_hash } if *tx_hash == TX_HASH)
+            ));
+            assert!(has(&effects, |e| matches!(
+                e,
+                Effect::Notify(Notice::MoneroSourceFaulty(_))
+            )));
+        }
+        // XMR-69: a verdict about the transaction itself ends the happy path.
+        for refusal in [
+            MoneroLockRefusal::NotVersion2,
+            MoneroLockRefusal::UnsupportedRingCtType,
+            MoneroLockRefusal::UnlockTime,
+            MoneroLockRefusal::NoOutputToLockAddress,
+            MoneroLockRefusal::AmountMismatch {
+                expected: 2,
+                largest_found: 1,
+            },
+            MoneroLockRefusal::DuplicateOutputKey,
+        ] {
+            assert!(!refusal.is_source_fault());
+            let (state, progress, effects) = run(
+                &record,
+                &policy,
+                &fresh,
+                &candidate,
+                &Event::LockVerified(Err(refusal)),
+            );
+            assert!(matches!(state, State::WaitCancel));
+            assert_eq!(progress.verified_lock, None);
+            assert!(has(
+                &effects,
+                |e| matches!(e, Effect::Notify(Notice::MoneroLockInvalid(r)) if *r == refusal)
+            ));
+        }
+    }
+
+    #[test]
+    fn release_is_recorded_and_sets_the_refund_depth() {
+        // FSM-83: three confirmations of cancel once the signature was released, one otherwise.
+        let (_, record) = record("0");
+        let policy = TakerPolicy::default();
+        let verified = Progress {
+            verified_lock: Some(verified_lock()),
+            signature_released: false,
+        };
+        let observation = |edit: &dyn Fn(&mut Observation)| {
+            let mut observation = Observation {
+                now_secs: 2_100,
+                ..Observation::default()
+            };
+            edit(&mut observation);
+            Event::Observed(observation)
+        };
+
+        // Entering SigReady is what marks the release, in the same durable write (FSM-72).
+        let transition = step(
+            &record,
+            &policy,
+            &verified,
+            &State::XmrConfirmed { tx_hash: TX_HASH },
+            &observation(&|o| {
+                o.bitcoin.lock = confirmed(3);
+                o.monero_lock_confirmations = 10;
+            }),
+        );
+        assert!(matches!(transition.next_state(), State::SigReady { .. }));
+        let released = transition.next_progress();
+        assert!(released.signature_released);
+        assert_eq!(released.verified_lock, Some(verified_lock()));
+
+        // Never released: the refund goes out at the first confirmation of cancel.
+        let at_one = observation(&|o| o.bitcoin.cancel = confirmed(1));
+        let (state, _, effects) = run(&record, &policy, &verified, &State::Canceled, &at_one);
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        // Released: not before three.
+        for depth in [1, 2] {
+            let event = observation(&|o| o.bitcoin.cancel = confirmed(depth));
+            let (state, _, effects) = run(&record, &policy, &released, &State::Canceled, &event);
+            assert!(matches!(state, State::Canceled));
+            assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        }
+        let at_three = observation(&|o| o.bitcoin.cancel = confirmed(3));
+        let (state, _, _) = run(&record, &policy, &released, &State::Canceled, &at_three);
+        assert!(matches!(state, State::FullRefundPublished));
+    }
+
+    #[test]
+    fn verified_lock_survives_the_cancel_path() {
+        // XMR-75, XMR-108, FSM-77: a swap that verified its lock, was then
+        // canceled and punished, sweeps the output it verified itself.
+        let (_, record) = record("0");
+        let policy = TakerPolicy::default();
+        let observation = |edit: &dyn Fn(&mut Observation)| {
+            let mut observation = Observation {
+                now_secs: 2_100,
+                ..Observation::default()
+            };
+            edit(&mut observation);
+            Event::Observed(observation)
+        };
+        let mut state = State::XmrCandidate { tx_hash: TX_HASH };
+        let mut progress = Progress::default();
+        let mut visited = Vec::new();
+        for event in [
+            Event::LockVerified(Ok(verified_lock())),
+            // The delivery cutoff passes before the lock is deep enough.
+            observation(&|o| o.bitcoin.lock = confirmed(20)),
+            observation(&|o| o.bitcoin.lock = confirmed(30)),
+            observation(&|o| o.bitcoin.lock = confirmed(30)),
+            observation(&|o| {
+                o.bitcoin.lock = confirmed(31);
+                o.bitcoin.cancel = confirmed(1);
+            }),
+            // The taker was away: the maker's punish is final.
+            observation(&|o| {
+                o.bitcoin.cancel = confirmed(150);
+                o.bitcoin.punish = confirmed(1);
+            }),
+        ] {
+            let (next, next_progress, _) = run(&record, &policy, &progress, &state, &event);
+            // The verified lock is never dropped once recorded.
+            assert!(next_progress.verified_lock.is_some());
+            let debug = format!("{next:?}");
+            visited.push(
+                debug
+                    .split([' ', '{'])
+                    .next()
+                    .expect("non-empty")
+                    .to_owned(),
+            );
+            state = next;
+            progress = next_progress;
+        }
+        assert_eq!(
+            visited,
+            [
+                "XmrSeen",
+                "WaitCancel",
+                "CancelDue",
+                "CancelPublished",
+                "Canceled",
+                "Punished"
+            ]
+        );
+        assert!(!progress.signature_released);
+
+        let answer = Event::CooperativeRedeem(CooperativeRedeemResponse::Fullfilled {
+            swap_id: *record.swap_id(),
+            s_a: *maker().spend_share.to_le_bytes(),
+            // The maker names another transaction; the taker's own verified lock wins.
+            lock_transfer_proof: TransferProof {
+                tx_hash: [0x99; 32],
+                tx_key: [0; 32],
+            },
+        });
+        let (state, progress, _) = run(&record, &policy, &progress, &state, &answer);
+        assert!(matches!(
+            &state,
+            State::BtcRedeemed { lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock)), .. } if *lock == verified_lock()
+        ));
+        let spendable = observation(&|o| o.monero_lock_confirmations = 10);
+        let (_, _, effects) = run(&record, &policy, &progress, &state, &spendable);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::BuildSweep { lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock)) }]
+                if lock.txid == TX_HASH && lock.output_index == 1
+        ));
+    }
+}
