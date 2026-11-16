@@ -81,6 +81,7 @@ def policy(attributes):
             need(len(fields) == 2 and fields[1] == 'export-ignore', 'archive-policy-unsupported')
             exports.add(fields[0])
     need(exports == BASE_EXCLUSIONS, 'base-archive-policy-changed')
+    need(lines.count('*.ps1 text eol=crlf') == 1, 'powershell-line-ending-policy-changed')
     return private, exports | private
 
 
@@ -131,6 +132,7 @@ def verify(root, archive):
     finally:
         os.close(fd)
     retained = {}
+    crlf_projections = []
     with zipfile.ZipFile(io.BytesIO(raw)) as archive_zip:
         infos = archive_zip.infolist()
         need(0 < len(infos) <= MAX_ENTRIES and sum(i.file_size for i in infos) <= MAX_TOTAL,
@@ -152,7 +154,14 @@ def verify(root, archive):
             need(name in expected and 0 <= info.file_size <= MAX_FILE, 'archive-membership-or-file-bound')
             data = archive_zip.read(info)
             need(not HOME.search(data) and not any(d in data for d in destinations), 'archive-private-content')
-            need(hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() == expected[name][1],
+            canonical = data
+            if name.endswith('.ps1'):
+                canonical = data.replace(b'\r\n', b'\n')
+                need(b'\r' not in canonical and canonical.replace(b'\n', b'\r\n') == data,
+                     'archive-powershell-line-endings')
+                if canonical != data:
+                    crlf_projections.append(name)
+            need(hashlib.sha1(b'blob ' + str(len(canonical)).encode() + b'\0' + canonical).hexdigest() == expected[name][1],
                  'archive-source-bytes-differ')
             need(bool(mode & 0o111) == (expected[name][0] == '100755'), 'archive-source-mode-differs')
             retained[name] = hashlib.sha256(data).hexdigest()
@@ -162,6 +171,7 @@ def verify(root, archive):
     return {'schema': 1, 'kind': 'verified-public-source-archive', 'canonicalCommit': commit,
             'canonicalTree': tree, 'archiveSha256': hashlib.sha256(raw).hexdigest(),
             'retainedFileCount': len(retained), 'excludedPaths': sorted(excluded),
+            'sourceOwnedCrlfProjections': sorted(crlf_projections),
             'retainedInventorySha256': hashlib.sha256(inventory).hexdigest(),
             'gitAncestryIncluded': False, 'knownPrivateBindingsAbsent': True,
             'compiledBuildVerified': False, 'projectPatternScanReplaced': False}

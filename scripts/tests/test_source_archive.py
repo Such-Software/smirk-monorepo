@@ -23,7 +23,7 @@ class SourceArchiveTests(unittest.TestCase):
         self.archive = Path(self.temp.name) / 'source.zip'
         self.git('init', '-q')
         self.put('.gitattributes', '\n'.join(p + ' export-ignore' for p in sorted(owner.BASE_EXCLUSIONS))
-                 + '\n' + owner.BEGIN + '\nscripts/private-operator.py export-ignore\n' + owner.END + '\n')
+                 + '\n*.ps1 text eol=crlf\n' + owner.BEGIN + '\nscripts/private-operator.py export-ignore\n' + owner.END + '\n')
         self.destination = 'fixture-user' + '@' + 'private-fixture.invalid'
         self.put('scripts/private-operator.py', 'target = ' + repr(self.destination) + '\n')
         self.put('packages/core/src/ledger.ts', 'export const state = "retained";\n')
@@ -73,6 +73,14 @@ class SourceArchiveTests(unittest.TestCase):
             self.assertEqual(z.read('packages/core/src/ledger.ts'), (self.root / 'packages/core/src/ledger.ts').read_bytes())
             self.assertNotIn('scripts/private-operator.py', z.namelist())
             self.assertTrue(all('.git' not in Path(n).parts for n in z.namelist()))
+
+    def test_only_source_owned_powershell_crlf_projection_is_admitted(self):
+        self.put('scripts/example.ps1', 'Write-Output "fixture"\n')
+        self.commit(); self.pack()
+        result = owner.verify(self.root, self.archive)
+        self.assertIn('scripts/example.ps1', result['sourceOwnedCrlfProjections'])
+        self.rewrite(lambda rows: [(i, b.replace(b'\r\n', b'\n') if i.filename.endswith('.ps1') else b) for i, b in rows])
+        self.refuses('powershell-line-endings')
 
     def test_omitted_runtime_input_refuses(self):
         self.rewrite(lambda rows: [(i, b) for i, b in rows if i.filename != 'packages/core/src/ledger.ts'])
