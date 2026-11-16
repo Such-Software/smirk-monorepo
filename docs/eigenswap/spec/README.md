@@ -16,6 +16,7 @@ the plan and the decisions; this directory owns the protocol facts.
 | [04-monero-and-cryptography.md](04-monero-and-cryptography.md) | XMR | 119 | Key material, cross-curve proof, adaptor signatures, Monero lock and sweep |
 | [05-taker-state-machine.md](05-taker-state-machine.md) | FSM | 119 | States, transitions, persistence, post-setup messages, timing, recovery |
 | [06-captured-vectors.md](06-captured-vectors.md) | VEC | 19 | What a regtest capture confirms, corrects and leaves open; governs on conflict |
+| [07-review-amendments.md](07-review-amendments.md) | RVW | 25 | Safety clauses and corrections from the independent review; governs on conflict |
 | [QUESTIONS.md](QUESTIONS.md) | | | Implementation questions and the specification side's answers |
 
 Each clause carries a role tag: `[taker]` for what the taker does,
