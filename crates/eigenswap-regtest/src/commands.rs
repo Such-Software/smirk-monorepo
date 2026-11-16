@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use eigenswap_core::{bitcoin::graph::TxKind, machine::TakerPolicy};
+use eigenswap_core::{bitcoin::graph::TxKind, machine::TakerPolicy, setup::PriceLimit};
 use eigenswap_net::identity::NetworkIdentity;
 use rand_core::OsRng;
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ use crate::{
     driver::{kebab, run, state_name, waiting_for, Live, Outcome, Position, RunOptions},
     guard::{Endpoints, Environment, Loopback},
     hex,
+    registry::FileRegistry,
     log::Log,
     store::{read_json, write_atomic, write_json, StoreError, SwapDir},
     swap::{self, SwapRequest},
@@ -80,11 +81,13 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--fee-estimate-sat-per-kvb",
     "--wait-secs",
 ];
-const MORE_VALUE_OPTIONS: [&str; 4] = [
+const MORE_VALUE_OPTIONS: [&str; 6] = [
     "--poll-secs",
     "--expect-height",
     "--tip-wait-secs",
     "--request-timeout-secs",
+    "--max-price-sat-per-xmr",
+    "--min-xmr-piconero",
 ];
 const FLAG_OPTIONS: [&str; 2] = ["--debug-secrets", "--cancel-refund"];
 
@@ -362,6 +365,19 @@ async fn drive(
                 .ok_or_else(|| HarnessError::Usage("swap needs --xmr-address".into()))?
                 .to_owned(),
             fee_estimate_per_kvb: arguments.number("--fee-estimate-sat-per-kvb")?,
+            price_limit: match (
+                arguments.number("--max-price-sat-per-xmr")?,
+                arguments.number("--min-xmr-piconero")?,
+            ) {
+                (Some(_), Some(_)) => {
+                    return Err(HarnessError::Usage(
+                        "give --max-price-sat-per-xmr or --min-xmr-piconero, not both".into(),
+                    ));
+                }
+                (Some(price), None) => Some(PriceLimit::MaxPriceSatPerXmr(price)),
+                (None, Some(amount)) => Some(PriceLimit::MinXmrPiconero(amount)),
+                (None, None) => None,
+            },
             request_timeout,
             test_keys: None,
         };
@@ -444,7 +460,8 @@ pub async fn begin(
             }
         }
     }
-    match Box::pin(swap::start(env, wallet, dir, log, request)).await {
+    let mut registry = FileRegistry::in_data_dir(data_dir);
+    match Box::pin(swap::start(env, wallet, dir, &mut registry, log, request)).await {
         Ok(started) => Ok(started),
         Err(error) => {
             if dir.exists() && dir.read_record().is_err() {

@@ -38,7 +38,7 @@ use crate::{
     crypto::{adaptor::EncryptedSignature, ecdsa::Signature},
     keys::{
         BitcoinSecretKey, CrossCurveSecret, JointMoneroKeys, KeyError, MakerSpendShare,
-        MoneroPublicShare, MoneroSpendKey, MoneroViewKey, SecpPublicKey, SwapId,
+        MoneroPublicShare, MoneroSpendKey, MoneroViewKey, PeerIdentity, SecpPublicKey, SwapId,
     },
     monero::{
         check_output_control, verify_lock, ControlRefusal, LockEvidence, MoneroLockRefusal,
@@ -47,8 +47,9 @@ use crate::{
     params::{
         NetworkProfile, BITCOIN_FINALITY_CONFIRMATIONS, DELIVERY_SOFT_MARGIN_EXTRA_BLOCKS,
         MAKER_REDEEM_MARGIN_BLOCKS, MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS,
-        REFUND_CANCEL_DEPTH_AFTER_RELEASE, REFUND_CANCEL_DEPTH_DEFAULT, REFUND_EMERGENCY_BLOCKS,
-        REFUND_SEQUENCE, WAKE_MARGIN_BLOCKS,
+        OUTCOME_CONFIRMATIONS, REDEEM_HOLD_END_BLOCKS, REFUND_CANCEL_DEPTH_AFTER_RELEASE,
+        REFUND_CANCEL_DEPTH_DEFAULT, REFUND_EMERGENCY_BLOCKS, REFUND_SEQUENCE,
+        SWEEP_REBUILD_AFTER_BLOCKS, WAKE_MARGIN_BLOCKS,
     },
     setup::{CommittedSetup, RefundSignatures, SetupTerms, TakerSecrets},
     wire::post_setup::{
@@ -78,6 +79,72 @@ pub enum RecordRefusal {
     /// the secrets are not the ones the setup was run with.
     #[error("refused (BTC-18, BTC-34): the swap record cannot complete its own transactions: {0}")]
     Unusable(GraphError),
+    /// RVW-16, FSM-8: the maker's address or the provider identifier is
+    /// empty, too long or holds control characters.
+    #[error("refused (RVW-16): the maker endpoint cannot be stored: {0}")]
+    Endpoint(&'static str),
+}
+
+/// Who the maker is and how it was reached at setup (RVW-16, FSM-8): the
+/// peer identity the connection authenticated as, the address dialed and
+/// the identifier of the stream provider that carried it.
+///
+/// The peer identity is what every post-setup message is checked against
+/// (FSM-63). The address and the provider are what a later connection for
+/// this swap uses: a swap is not moved to another provider behind the
+/// user's back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MakerEndpoint {
+    peer: PeerIdentity,
+    address: String,
+    provider: String,
+}
+
+impl MakerEndpoint {
+    /// Longest address text stored. A multiaddr with an onion host is far below this.
+    pub const MAX_ADDRESS_LEN: usize = 512;
+    /// Longest provider identifier stored.
+    pub const MAX_PROVIDER_LEN: usize = 64;
+
+    /// Forms the endpoint from what the connection of the setup was made
+    /// with. Refuses empty, oversized or unprintable text, so the stored
+    /// record stays bounded and can be shown.
+    pub fn new(peer: PeerIdentity, address: &str, provider: &str) -> Result<Self, RecordRefusal> {
+        let printable = |text: &str| !text.chars().any(char::is_control);
+        if address.is_empty() || address.len() > Self::MAX_ADDRESS_LEN || !printable(address) {
+            return Err(RecordRefusal::Endpoint(
+                "the address dialed is empty, longer than 512 bytes or not printable",
+            ));
+        }
+        if provider.is_empty() || provider.len() > Self::MAX_PROVIDER_LEN || !printable(provider) {
+            return Err(RecordRefusal::Endpoint(
+                "the provider identifier is empty, longer than 64 bytes or not printable",
+            ));
+        }
+        Ok(Self {
+            peer,
+            address: address.to_owned(),
+            provider: provider.to_owned(),
+        })
+    }
+
+    /// The peer identity the maker authenticated as (NET-22).
+    #[must_use]
+    pub const fn peer(&self) -> &PeerIdentity {
+        &self.peer
+    }
+
+    /// The address that was dialed, as text.
+    #[must_use]
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// The identifier of the stream provider that carried the connection.
+    #[must_use]
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
 }
 
 /// The stored fields of a swap record: exactly what SET-73, BTC-34 and
@@ -85,6 +152,7 @@ pub enum RecordRefusal {
 #[derive(Clone, Debug)]
 pub(crate) struct RecordParts {
     pub(crate) swap_id: SwapId,
+    pub(crate) maker: MakerEndpoint,
     pub(crate) profile: NetworkProfile,
     pub(crate) bitcoin_key: BitcoinSecretKey,
     pub(crate) spend_share: CrossCurveSecret,
@@ -130,10 +198,14 @@ impl SwapRecord {
     /// tip recorded before any broadcast (XMR-26, FSM-22). The publish
     /// deadline is half the maker's lock-mempool timeout after the
     /// confirmation (SET-74).
+    ///
+    /// `maker` is the endpoint of the connection the setup ran on (RVW-16):
+    /// the networking layer hands it out from an authenticated connection.
     pub fn new(
         setup: &CommittedSetup,
         terms: &SetupTerms,
         secrets: &TakerSecrets<'_>,
+        maker: MakerEndpoint,
         signed_lock: Transaction,
         intended_lock_fee: u64,
         monero_scan_start_height: u64,
@@ -146,6 +218,7 @@ impl SwapRecord {
         let (redeem_address, punish_address) = message1.maker_addresses();
         Self::from_parts(RecordParts {
             swap_id: *terms.swap_id(),
+            maker,
             profile: *terms.profile(),
             bitcoin_key: secrets.bitcoin.clone(),
             spend_share: secrets.spend_share.clone(),
@@ -237,6 +310,23 @@ impl SwapRecord {
     #[must_use]
     pub const fn swap_id(&self) -> &SwapId {
         &self.parts.swap_id
+    }
+
+    /// The maker's peer identity, the address dialed and the stream
+    /// provider used at setup (RVW-16, FSM-8).
+    #[must_use]
+    pub const fn maker(&self) -> &MakerEndpoint {
+        &self.parts.maker
+    }
+
+    /// Whether a post-setup message belongs to this swap: it arrived on a
+    /// connection authenticated as the maker stored at setup, and it names
+    /// this swap (FSM-63, RVW-16). The state machine applies this to every
+    /// message from a peer; a driver uses it only to decide what to keep
+    /// for the acknowledgment.
+    #[must_use]
+    pub fn accepts_message_from(&self, peer: &PeerIdentity, swap_id: &SwapId) -> bool {
+        peer == self.parts.maker.peer() && swap_id == &self.parts.swap_id
     }
 
     /// The network profile with the three timelocks (BTC-49).
@@ -488,6 +578,13 @@ pub struct TakerPolicy {
     pub can_follow_cancel_with_refund: bool,
     /// Apply the earlier of the two delivery cutoffs of FSM-80.
     pub soft_delivery_cutoff: bool,
+    /// Confirmations a refund, reclaim, early refund, mercy or punish needs
+    /// before it is the outcome of the swap (RVW-6, section 07 item 12).
+    /// Values below the Bitcoin finality count are raised to it.
+    pub outcome_confirmations: u32,
+    /// Monero blocks a signed sweep must be absent from the chain and from
+    /// every queried pool before it may be rebuilt (RVW-9).
+    pub sweep_rebuild_after_blocks: u64,
 }
 
 impl Default for TakerPolicy {
@@ -495,7 +592,47 @@ impl Default for TakerPolicy {
         Self {
             can_follow_cancel_with_refund: true,
             soft_delivery_cutoff: true,
+            outcome_confirmations: OUTCOME_CONFIRMATIONS,
+            sweep_rebuild_after_blocks: SWEEP_REBUILD_AFTER_BLOCKS,
         }
+    }
+}
+
+impl TakerPolicy {
+    /// RVW-6: whether a transaction is deep enough to be the outcome.
+    const fn is_settled(&self, status: TxStatus) -> bool {
+        let needed = if self.outcome_confirmations < BITCOIN_FINALITY_CONFIRMATIONS {
+            BITCOIN_FINALITY_CONFIRMATIONS
+        } else {
+            self.outcome_confirmations
+        };
+        status.confirmations() >= needed
+    }
+}
+
+/// Whether the state rests on a maker transaction that is confirmed but not
+/// yet deep enough to be the outcome (RVW-6, section 07 item 12).
+///
+/// `Punished` and `Withheld` perform one pass per resume (FSM-14). While
+/// this returns true a driver MUST NOT treat that pass as the end: it keeps
+/// observing, because a reorganization that removes the transaction puts
+/// the refund or the reclaim back in reach and the machine then leaves the
+/// state. Terminal states need no such check: they are entered only at the
+/// policy depth.
+///
+/// SPEC-GAP(RVW-6): the clause lists refund, reclaim, early refund, mercy
+/// and punish. A withhold is treated the same way here, because a withhold
+/// that drops out reopens the reclaim. See QUESTIONS.md, round seven.
+#[must_use]
+pub const fn outcome_is_provisional(
+    policy: &TakerPolicy,
+    state: &State,
+    chain: &BitcoinView,
+) -> bool {
+    match state {
+        State::Punished => !policy.is_settled(chain.punish),
+        State::Withheld => !policy.is_settled(chain.withhold),
+        _ => false,
     }
 }
 
@@ -540,13 +677,15 @@ pub enum Event {
     /// The spend that makes an unbroadcast lock transaction permanently
     /// invalid is final (FSM-23).
     LockInvalidated,
-    /// A transfer proof request arrived (FSM-61).
+    /// A transfer proof request arrived (FSM-61). The machine compares its
+    /// origin with the swap record (FSM-63, RVW-16).
     TransferProof {
         /// The proof.
         proof: TransferProof,
-        /// Whether the connection is authenticated as the maker of this swap
-        /// and the swap identifier in the request is this swap's (FSM-63).
-        from_maker_of_this_swap: bool,
+        /// The swap identifier in the request.
+        swap_id: SwapId,
+        /// The peer the connection it arrived on is authenticated as.
+        peer: PeerIdentity,
     },
     /// The chain scan found a candidate lock output (FSM-26, XMR-62).
     LockFoundByScan {
@@ -555,8 +694,12 @@ pub enum Event {
     },
     /// Verification of the candidate finished (FSM-30).
     LockVerified(Result<VerifiedLock, MoneroLockRefusal>),
-    /// The maker acknowledged the encrypted signature request (FSM-33).
-    EncryptedSignatureAcknowledged,
+    /// The encrypted signature request was acknowledged (FSM-33).
+    EncryptedSignatureAcknowledged {
+        /// The peer the connection the acknowledgment arrived on is
+        /// authenticated as (RVW-16).
+        peer: PeerIdentity,
+    },
     /// A transaction claimed to be the maker's redeem, with witness data,
     /// from any source (BTC-76, BTC-78).
     RedeemCandidate(Transaction),
@@ -567,11 +710,49 @@ pub enum Event {
     SweepSigned(Vec<u8>),
     /// The daemon accepted or already knew the sweep (FSM-40).
     SweepSubmitted,
-    /// A different transaction spending the lock output is confirmed at
-    /// least `C_S` deep (FSM-40, XMR-87).
-    LockOutputAlreadySwept,
-    /// The maker answered a cooperative redeem request (FSM-74).
-    CooperativeRedeem(CooperativeRedeemResponse),
+    /// What the Monero sources report about a stored sweep that is not
+    /// confirmed (RVW-9, FSM-40, XMR-87). The machine decides from it
+    /// whether the swap is redeemed by an earlier sweep, whether the sweep
+    /// may be rebuilt, or neither.
+    SweepEvidence(SweepEvidence),
+    /// A cooperative redeem request was answered (FSM-74).
+    CooperativeRedeem {
+        /// The peer the connection the answer arrived on is authenticated
+        /// as (RVW-16).
+        peer: PeerIdentity,
+        /// The answer.
+        response: CooperativeRedeemResponse,
+    },
+}
+
+/// What the sources say about the key image of the lock output (RVW-9, XMR-87).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyImageEvidence {
+    /// No source answered, or the answers disagree. This is no evidence:
+    /// nothing is decided from it.
+    Unknown,
+    /// Every queried source reports the key image unspent, in the chain
+    /// and in its pool.
+    Unspent,
+    /// A source reports the key image spent in the chain by a transaction
+    /// other than the stored sweep. A spend seen only in a pool is not
+    /// this (XMR-87).
+    SpentByAnother {
+        /// Confirmations of that other transaction, when it was found by
+        /// searching from the restore height; `None` when it was not found.
+        confirmations: Option<u64>,
+    },
+}
+
+/// Evidence about a stored, unconfirmed sweep, gathered by the driver from
+/// its Monero sources (RVW-9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweepEvidence {
+    /// Monero blocks mined since the stored sweep was last in a block or
+    /// in the pool of any queried source. Zero while any source knows it.
+    pub absent_for_blocks: u64,
+    /// The key image of the lock output.
+    pub key_image: KeyImageEvidence,
 }
 
 /// A condition the user or operator should see.
@@ -608,6 +789,31 @@ pub enum Notice {
     /// RVW-5: the observation shows something that cannot occur on one
     /// chain. Nothing was decided from it.
     ObservationFaulty(ViewFault),
+    /// RVW-6: the punish transaction is no longer confirmed. The swap left
+    /// `Punished` and the refund path goes on.
+    PunishNoLongerConfirmed,
+    /// RVW-6: the lock transaction is on chain although this device has no
+    /// record of having broadcast it. The swap continues as locked.
+    LockSeenWithoutBroadcastRecord,
+    /// RVW-16: an acknowledgment or an answer arrived on a connection that
+    /// is not authenticated as the maker stored with the swap. It was
+    /// dropped; nothing was decided from it.
+    MessageFromUnexpectedPeer,
+    /// RVW-9: the stored sweep was absent from the chain and from every
+    /// queried pool for this many blocks with the key image unspent. It is
+    /// given up and a new one is built from the stored key share.
+    SweepReplaced {
+        /// Blocks the sweep was absent for.
+        absent_for_blocks: u64,
+    },
+    /// RVW-9, XMR-87: the lock output's key image is spent in the chain by
+    /// a transaction that is not the stored sweep, and that transaction is
+    /// not yet known to be `C_S` deep. Nothing is rebuilt and the swap is
+    /// not closed; the driver keeps looking for that transaction.
+    LockOutputSpentElsewhere {
+        /// Confirmations of the other transaction, when it was found.
+        confirmations: Option<u64>,
+    },
 }
 
 /// Why an observation cannot be a view of one chain (RVW-5).
@@ -773,11 +979,20 @@ pub enum State {
     SweepBuilt {
         /// The signed sweep transaction.
         sweep: Vec<u8>,
+        /// `s_a`, kept until the sweep is final: on the cooperative redeem
+        /// path it exists nowhere else (RVW-8).
+        maker_share: MakerSpendShare,
+        /// The Monero lock transaction, when known, for a rebuild (RVW-9).
+        lock_tx: Option<MoneroLockRef>,
     },
     /// The sweep is published, unconfirmed.
     SweepPublished {
         /// The signed sweep transaction.
         sweep: Vec<u8>,
+        /// `s_a`, kept until the sweep is final (RVW-8).
+        maker_share: MakerSpendShare,
+        /// The Monero lock transaction, when known, for a rebuild (RVW-9).
+        lock_tx: Option<MoneroLockRef>,
     },
     /// The sweep has one confirmation. Terminal.
     Redeemed,
@@ -1161,8 +1376,9 @@ fn dispatch(
         },
         Event::TransferProof {
             proof,
-            from_maker_of_this_swap,
-        } => on_transfer_proof(state, proof, *from_maker_of_this_swap),
+            swap_id,
+            peer,
+        } => on_transfer_proof(record, state, proof, swap_id, peer),
         Event::LockFoundByScan { tx_hash } => match state {
             // FSM-26.
             State::BtcLocked => Transition::to(
@@ -1203,7 +1419,17 @@ fn dispatch(
             // A verdict about another transaction, or in another state, is ignored.
             _ => Transition::stay(state, Vec::new()),
         },
-        Event::EncryptedSignatureAcknowledged => match state {
+        // RVW-16: only the maker of this swap can acknowledge or answer.
+        Event::EncryptedSignatureAcknowledged { peer }
+        | Event::CooperativeRedeem { peer, .. }
+            if peer != record.maker().peer() =>
+        {
+            Transition::stay(
+                state,
+                vec![Effect::Notify(Notice::MessageFromUnexpectedPeer)],
+            )
+        }
+        Event::EncryptedSignatureAcknowledged { .. } => match state {
             // FSM-33, FSM-35: without Hermes, the peer acknowledgment completes delivery.
             State::SigReady { tx_hash, released } => Transition::to(
                 State::SigSent {
@@ -1224,32 +1450,92 @@ fn dispatch(
         }),
         Event::SweepSigned(sweep) => match state {
             // FSM-39: the signed sweep is part of the state the publish effect hangs on.
-            State::BtcRedeemed { .. } => Transition::to(
+            // RVW-8: the maker's share and the lock reference stay with it.
+            State::BtcRedeemed {
+                maker_share,
+                lock_tx,
+            } => Transition::to(
                 State::SweepBuilt {
                     sweep: sweep.clone(),
+                    maker_share: maker_share.clone(),
+                    lock_tx: *lock_tx,
                 },
                 vec![Effect::PublishSweep(sweep.clone())],
             ),
             _ => Transition::stay(state, Vec::new()),
         },
         Event::SweepSubmitted => match state {
-            State::SweepBuilt { sweep } => Transition::to(
+            State::SweepBuilt {
+                sweep,
+                maker_share,
+                lock_tx,
+            } => Transition::to(
                 State::SweepPublished {
                     sweep: sweep.clone(),
+                    maker_share: maker_share.clone(),
+                    lock_tx: *lock_tx,
                 },
                 Vec::new(),
             ),
             _ => Transition::stay(state, Vec::new()),
         },
-        Event::LockOutputAlreadySwept => match state {
-            // FSM-40, XMR-87: an earlier sweep already redeemed the output.
-            State::SweepBuilt { .. } | State::SweepPublished { .. } => {
+        Event::SweepEvidence(evidence) => on_sweep_evidence(policy, state, evidence),
+        Event::CooperativeRedeem { response, .. } => {
+            on_cooperative_redeem(record, progress, state, response)
+        }
+    }
+}
+
+/// RVW-9, FSM-40, XMR-87: what follows from evidence about a stored sweep.
+fn on_sweep_evidence(policy: &TakerPolicy, state: &State, evidence: &SweepEvidence) -> Transition {
+    let (State::SweepBuilt {
+        maker_share,
+        lock_tx,
+        ..
+    }
+    | State::SweepPublished {
+        maker_share,
+        lock_tx,
+        ..
+    }) = state
+    else {
+        return Transition::stay(state, Vec::new());
+    };
+    match evidence.key_image {
+        KeyImageEvidence::SpentByAnother { confirmations } => match confirmations {
+            // FSM-40, XMR-87: an earlier sweep redeemed the output and is
+            // as deep as a spendable output must be.
+            Some(depth) if depth >= MONERO_SPENDABLE_CONFIRMATIONS => {
                 Transition::to(State::Redeemed, Vec::new())
             }
-            _ => Transition::stay(state, Vec::new()),
+            // RVW-9: never ignored and never a reason to sign again; a
+            // second sweep of a spent output could not be mined.
+            _ => Transition::stay(
+                state,
+                vec![Effect::Notify(Notice::LockOutputSpentElsewhere {
+                    confirmations,
+                })],
+            ),
         },
-        Event::CooperativeRedeem(response) => {
-            on_cooperative_redeem(record, progress, state, response)
+        // RVW-9: the rebuild rule. The share and the lock reference were
+        // kept for this (RVW-8); the next observation asks for the build.
+        KeyImageEvidence::Unspent
+            if evidence.absent_for_blocks >= policy.sweep_rebuild_after_blocks.max(1) =>
+        {
+            Transition::to(
+                State::BtcRedeemed {
+                    maker_share: maker_share.clone(),
+                    lock_tx: *lock_tx,
+                },
+                vec![Effect::Notify(Notice::SweepReplaced {
+                    absent_for_blocks: evidence.absent_for_blocks,
+                })],
+            )
+        }
+        // Absent evidence decides nothing, and neither does an absence
+        // that is still short.
+        KeyImageEvidence::Unknown | KeyImageEvidence::Unspent => {
+            Transition::stay(state, Vec::new())
         }
     }
 }
@@ -1270,7 +1556,7 @@ fn on_resumed(record: &SwapRecord, state: &State) -> Transition {
             Transition::stay(state, vec![Effect::VerifyMoneroLock { tx_hash: *tx_hash }])
         }
         // FSM-55: the stored sweep is published only if unknown.
-        State::SweepBuilt { sweep } => {
+        State::SweepBuilt { sweep, .. } => {
             Transition::stay(state, vec![Effect::PublishSweep(sweep.clone())])
         }
         // Everything else re-evaluates from the next observation (FSM-57).
@@ -1279,12 +1565,15 @@ fn on_resumed(record: &SwapRecord, state: &State) -> Transition {
 }
 
 fn on_transfer_proof(
+    record: &SwapRecord,
     state: &State,
     proof: &TransferProof,
-    from_maker_of_this_swap: bool,
+    swap_id: &SwapId,
+    peer: &PeerIdentity,
 ) -> Transition {
-    // FSM-63: otherwise drop the request without acknowledging.
-    if !from_maker_of_this_swap {
+    // FSM-63, RVW-16: a request from another peer or for another swap is
+    // dropped without acknowledging.
+    if !record.accepts_message_from(peer, swap_id) {
         return Transition::stay(state, Vec::new());
     }
     match state {
@@ -1468,7 +1757,15 @@ fn on_observed(
         State::LockSigned {
             broadcast_started: false,
         } => {
-            return if observation.now_secs > record.publish_deadline_secs() {
+            return if chain.lock.is_seen() {
+                // RVW-6: the chain is asked before the deadline is applied.
+                // A lock that is public binds the taker whatever the flag
+                // says; aborting here would walk away from locked funds.
+                Transition::to(
+                    State::BtcLocked,
+                    vec![Effect::Notify(Notice::LockSeenWithoutBroadcastRecord)],
+                )
+            } else if observation.now_secs > record.publish_deadline_secs() {
                 // FSM-20: the lock transaction never left the device.
                 Transition::to(State::Aborted, Vec::new())
             } else {
@@ -1512,8 +1809,10 @@ fn on_observed(
                 stay(Vec::new())
             };
         }
-        State::SweepBuilt { sweep } => return stay(vec![Effect::PublishSweep(sweep.clone())]),
-        State::SweepPublished { sweep } => {
+        State::SweepBuilt { sweep, .. } => {
+            return stay(vec![Effect::PublishSweep(sweep.clone())]);
+        }
+        State::SweepPublished { sweep, .. } => {
             // FSM-41, XMR-88.
             return if observation.sweep_confirmations >= 1 {
                 Transition::to(State::Redeemed, Vec::new())
@@ -1555,7 +1854,14 @@ fn on_observed(
     // RVW-7: a redeem seen in a mempool is fetched and evaluated before
     // anything is revealed. The refund waits for that verdict; cancel,
     // which reveals nothing, does not (FSM-110).
-    let hold_refund = redeem.is_seen() && !progress.redeem_claim_rejected;
+    //
+    // QUESTIONS.md, answers to round six, V1: the hold also ends when few
+    // blocks remain before the punish point, whatever the fetch returned.
+    // Missing the refund window is the larger loss.
+    let hold_refund = redeem.is_seen()
+        && !progress.redeem_claim_rejected
+        && blocks_left(profile.punish_timelock, chain.cancel.confirmations())
+            > REDEEM_HOLD_END_BLOCKS;
     // FSM-51, FSM-52: only a final punish transaction is punishment.
     //
     // SPEC-GAP(FSM-44): FSM-44 (a) moves to `Punished` when the punish
@@ -1575,6 +1881,31 @@ fn on_observed(
         effects
     };
 
+    // RVW-6: `Punished` is left again when the punish transaction is no
+    // longer confirmed. `Canceled` re-evaluates everything from the chain:
+    // it broadcasts cancel again if that dropped out too, and the refund.
+    if matches!(state, State::Punished) {
+        return if punished {
+            stay(effects)
+        } else {
+            Transition::to(
+                State::Canceled,
+                with(effects, Effect::Notify(Notice::PunishNoLongerConfirmed)),
+            )
+        };
+    }
+    // RVW-6, FSM-47: a confirmed early refund spends the lock output, so
+    // nothing else of the graph can confirm while it stands. It is the
+    // outcome once it has the policy depth; until then the taker waits and
+    // keeps observing, and goes on from `EarlyRefundSeen` if it drops out.
+    if matches!(chain.early_refund, TxStatus::Confirmed(_)) {
+        return if policy.is_settled(chain.early_refund) {
+            Transition::to(State::EarlyRefunded, effects)
+        } else {
+            Transition::to(State::EarlyRefundSeen, effects)
+        };
+    }
+
     match state {
         // ----- Lock, verification and delivery (FSM-24 to FSM-38) -----
         State::BtcLocked
@@ -1585,10 +1916,7 @@ fn on_observed(
         | State::SigSent { .. }
         | State::WaitCancel
         | State::EarlyRefundSeen => {
-            // FSM-28, FSM-47, BTC-62.
-            if chain.early_refund.is_final() {
-                return Transition::to(State::EarlyRefunded, effects);
-            }
+            // FSM-28, FSM-47, BTC-62: a confirmed early refund was handled above.
             // FSM-29, FSM-37, FSM-47, FSM-81.
             if cancel_due {
                 return Transition::to(State::CancelDue, effects);
@@ -1683,9 +2011,6 @@ fn on_observed(
 
         // ----- Cancel (FSM-42, FSM-43, FSM-53) -----
         State::CancelDue => {
-            if chain.early_refund.is_final() {
-                return Transition::to(State::EarlyRefunded, effects);
-            }
             if chain.cancel.is_final() {
                 return Transition::to(State::CancelPublished, effects);
             }
@@ -1714,9 +2039,6 @@ fn on_observed(
             if punished {
                 return Transition::to(State::Punished, effects);
             }
-            if chain.early_refund.is_final() {
-                return Transition::to(State::EarlyRefunded, effects);
-            }
             if chain.cancel.is_final() {
                 return Transition::to(State::Canceled, effects);
             }
@@ -1733,14 +2055,19 @@ fn on_observed(
             if punished {
                 return Transition::to(State::Punished, effects);
             }
-            if chain.full_refund.is_final() {
+            // RVW-6: the full refund is the outcome at the policy depth.
+            // Confirmed below it, it is observed and not sent again; if it
+            // drops out, the broadcast below is issued again.
+            if policy.is_settled(chain.full_refund) {
                 return Transition::to(State::Refunded, effects);
             }
+            if matches!(chain.full_refund, TxStatus::Confirmed(_)) {
+                return Transition::to(State::FullRefundPublished, effects);
+            }
+            // The deposit states watch the partial refund from its first
+            // confirmation and broadcast it again if it drops out.
             if chain.partial_refund.is_final() {
                 return Transition::to(State::PartiallyRefunded, effects);
-            }
-            if chain.early_refund.is_final() {
-                return Transition::to(State::EarlyRefunded, effects);
             }
             let cancel_confirmations = chain.cancel.confirmations();
             if cancel_confirmations == 0 {
@@ -1785,7 +2112,13 @@ fn on_observed(
         // ----- Deposit (FSM-46, FSM-51) -----
         State::PartiallyRefunded => Transition::to(State::WaitReclaim, effects),
         State::WaitReclaim | State::ReclaimDue | State::ReclaimPublished => {
-            if chain.reclaim.is_final() {
+            // FSM-51, RVW-6: a reorganization can remove the partial refund
+            // and let the maker's punish confirm in its place.
+            if punished {
+                return Transition::to(State::Punished, effects);
+            }
+            // RVW-6: the reclaim is the outcome at the policy depth.
+            if policy.is_settled(chain.reclaim) {
                 return Transition::to(State::ReclaimDone, effects);
             }
             // FSM-51: only a final withhold ends the reclaim.
@@ -1811,39 +2144,37 @@ fn on_observed(
                     stay(effects)
                 };
             }
-            if is_expired(profile.reclaim_timelock, partial_confirmations) {
+            if matches!(chain.reclaim, TxStatus::Confirmed(_)) {
+                // RVW-6: confirmed below the policy depth; observed, not sent again.
+                Transition::to(State::ReclaimPublished, effects)
+            } else if is_expired(profile.reclaim_timelock, partial_confirmations) {
                 // FSM-110: a withhold seen only in a mempool does not stop the reclaim.
+                // RVW-6: issued again for as long as the reclaim is not in a block.
                 Transition::to(State::ReclaimPublished, with(effects, reclaim_tx()))
             } else {
                 Transition::to(State::WaitReclaim, effects)
             }
         }
-        State::WithholdSeen => {
-            if chain.withhold.is_final() {
-                Transition::to(State::Withheld, effects)
-            } else {
+        State::WithholdSeen | State::Withheld | State::MercySeen => {
+            // FSM-51, RVW-6: as in the reclaim states.
+            if punished {
+                Transition::to(State::Punished, effects)
+            } else if !chain.withhold.is_final() {
                 // The withhold dropped out of the chain: the deposit is in play again.
                 Transition::to(State::WaitReclaim, effects)
-            }
-        }
-        State::Withheld => {
-            // FSM-14, FSM-46: one pass; mercy seen or not.
-            if chain.mercy.is_seen() {
+            } else if policy.is_settled(chain.mercy) {
+                // RVW-6: the mercy is the outcome at the policy depth.
+                Transition::to(State::MercyDone, effects)
+            } else if chain.mercy.is_seen() {
                 Transition::to(State::MercySeen, effects)
             } else {
-                stay(effects)
-            }
-        }
-        State::MercySeen => {
-            if chain.mercy.is_final() {
-                Transition::to(State::MercyDone, effects)
-            } else {
-                stay(effects)
+                // FSM-14, FSM-46: one pass; no mercy, or it dropped out again.
+                Transition::to(State::Withheld, effects)
             }
         }
 
-        // `Punished` has nothing to watch on Bitcoin; its request is sent on
-        // resume (FSM-14, FSM-112). The rest was handled above or is terminal.
+        // `Punished` was handled above; its request is sent on resume
+        // (FSM-14, FSM-112). The rest was handled above or is terminal.
         State::Punished
         | State::SetupDone
         | State::LockSigned { .. }
@@ -1884,12 +2215,58 @@ pub(crate) mod tests {
             &setup,
             &taker.terms,
             &taker.secrets(),
+            endpoint(),
             signed,
             LOCK_FEE,
             3_000_000,
         )
         .expect("the signed lock is the one sent in setup");
         (taker, record)
+    }
+
+    /// The identity the test maker's connection authenticated as.
+    pub(crate) fn maker_peer() -> PeerIdentity {
+        PeerIdentity::from_bytes(&[0x4d; 38]).expect("a peer identity")
+    }
+
+    /// Another peer, authenticated just as well, that is not the maker.
+    fn other_peer() -> PeerIdentity {
+        PeerIdentity::from_bytes(&[0x4e; 38]).expect("a peer identity")
+    }
+
+    /// How the test maker was reached at setup.
+    pub(crate) fn endpoint() -> MakerEndpoint {
+        MakerEndpoint::new(maker_peer(), "/ip4/203.0.113.7/tcp/9939", "direct-tcp")
+            .expect("a storable endpoint")
+    }
+
+    fn acknowledged() -> Event {
+        Event::EncryptedSignatureAcknowledged { peer: maker_peer() }
+    }
+
+    /// The maker's share as the taker holds it once revealed.
+    pub(crate) fn revealed_share(record: &SwapRecord) -> MakerSpendShare {
+        MakerSpendShare::from_revealed_ed25519(
+            &maker().spend_share.to_le_bytes(),
+            record.maker_share_ed25519(),
+        )
+        .expect("the maker's share opens its public share")
+    }
+
+    fn sweep_built(record: &SwapRecord, sweep: Vec<u8>) -> State {
+        State::SweepBuilt {
+            sweep,
+            maker_share: revealed_share(record),
+            lock_tx: Some(MoneroLockRef::VerifiedByTaker(verified_lock())),
+        }
+    }
+
+    fn sweep_published(record: &SwapRecord, sweep: Vec<u8>) -> State {
+        State::SweepPublished {
+            sweep,
+            maker_share: revealed_share(record),
+            lock_tx: Some(MoneroLockRef::VerifiedByTaker(verified_lock())),
+        }
     }
 
     fn ack() -> WriteAcknowledged {
@@ -1988,13 +2365,24 @@ pub(crate) mod tests {
         effects.iter().any(predicate)
     }
 
+    /// The identifier of every test record: the first draw of the test taker.
+    fn test_swap_id() -> SwapId {
+        SwapId::random(&mut ChaCha20Rng::from_seed([0xa0; 32]))
+    }
+
+    /// A transfer proof for the test swap, from the maker or from another peer.
     fn proof_event(from_maker: bool) -> Event {
         Event::TransferProof {
             proof: TransferProof {
                 tx_hash: TX_HASH,
                 tx_key: [9; 32],
             },
-            from_maker_of_this_swap: from_maker,
+            swap_id: test_swap_id(),
+            peer: if from_maker {
+                maker_peer()
+            } else {
+                other_peer()
+            },
         }
     }
 
@@ -2026,7 +2414,7 @@ pub(crate) mod tests {
             o.bitcoin.lock = confirmed(3);
             o.monero_lock_confirmations = 10;
         });
-        let (state, _) = apply(record, &state, Event::EncryptedSignatureAcknowledged);
+        let (state, _) = apply(record, &state, acknowledged());
         assert!(matches!(state, State::SigSent { .. }));
         state
     }
@@ -2040,7 +2428,7 @@ pub(crate) mod tests {
         let mut rebuilt = signed.clone();
         rebuilt.outputs[1].value -= 1;
         assert_eq!(
-            SwapRecord::new(&setup, &taker.terms, &taker.secrets(), rebuilt, LOCK_FEE, 1)
+            SwapRecord::new(&setup, &taker.terms, &taker.secrets(), endpoint(), rebuilt, LOCK_FEE, 1)
                 .unwrap_err(),
             RecordRefusal::Lock(LockRefusal::SignedTxidMismatch)
         );
@@ -2049,6 +2437,7 @@ pub(crate) mod tests {
                 &setup,
                 &taker.terms,
                 &taker.secrets(),
+                endpoint(),
                 signed.clone(),
                 LOCK_FEE + 1,
                 1
@@ -2070,6 +2459,7 @@ pub(crate) mod tests {
                 &setup,
                 &taker.terms,
                 &wrong_key,
+                endpoint(),
                 signed.clone(),
                 LOCK_FEE,
                 1
@@ -2086,6 +2476,7 @@ pub(crate) mod tests {
                 &setup,
                 &taker.terms,
                 &wrong_share,
+                endpoint(),
                 signed.clone(),
                 LOCK_FEE,
                 1
@@ -2093,7 +2484,7 @@ pub(crate) mod tests {
             .unwrap_err(),
             RecordRefusal::Unusable(GraphError::Adaptor(_))
         ));
-        let record = SwapRecord::new(&setup, &taker.terms, &taker.secrets(), signed, LOCK_FEE, 42)
+        let record = SwapRecord::new(&setup, &taker.terms, &taker.secrets(), endpoint(), signed, LOCK_FEE, 42)
             .expect("valid");
         // SET-74: half of the maker's ten minutes after the confirmation at t = 2010.
         assert_eq!(record.publish_deadline_secs(), 2_310);
@@ -2202,7 +2593,7 @@ pub(crate) mod tests {
         .expect("valid for the maker");
 
         // FSM-33, FSM-35.
-        let (state, _) = apply(&record, &state, Event::EncryptedSignatureAcknowledged);
+        let (state, _) = apply(&record, &state, acknowledged());
         assert!(matches!(state, State::SigSent { .. }));
 
         // FSM-36: the redeem is seen, fetched, and yields s_a.
@@ -2247,7 +2638,7 @@ pub(crate) mod tests {
             &Event::SweepSigned(vec![1, 2, 3]),
         );
         assert!(
-            matches!(transition.next_state(), State::SweepBuilt { sweep } if sweep == &[1, 2, 3])
+            matches!(transition.next_state(), State::SweepBuilt { sweep, .. } if sweep == &[1, 2, 3])
         );
         let (state, _, effects) = transition.commit(ack());
         assert!(matches!(effects.as_slice(), [Effect::PublishSweep(bytes)] if bytes == &[1, 2, 3]));
@@ -2343,7 +2734,7 @@ pub(crate) mod tests {
         for state in [
             State::XmrSeen { tx_hash: TX_HASH },
             State::XmrConfirmed { tx_hash: TX_HASH },
-            State::SweepBuilt { sweep: vec![] },
+            sweep_built(&record, vec![]),
         ] {
             let (next, effects) = apply(&record, &state, proof_event(true));
             assert!(matches!(
@@ -2372,7 +2763,8 @@ pub(crate) mod tests {
                 tx_hash: [0x88; 32],
                 tx_key: [0; 32],
             },
-            from_maker_of_this_swap: true,
+            swap_id: test_swap_id(),
+            peer: maker_peer(),
         };
         let (state, _) = apply(&record, &state, other);
         assert!(matches!(state, State::XmrCandidate { tx_hash } if tx_hash == TX_HASH));
@@ -2573,9 +2965,15 @@ pub(crate) mod tests {
             matches!(state, State::FullRefundPublished)
                 && has(&effects, |e| matches!(e, Effect::BroadcastRefund(_)))
         );
-        let (state, _) = observe(&record, &state, |o| {
+        // RVW-6: one confirmation is not the outcome yet; nothing is sent again.
+        let (state, effects) = observe(&record, &state, |o| {
             o.bitcoin.cancel = confirmed(5);
             o.bitcoin.full_refund = confirmed(1);
+        });
+        assert!(matches!(state, State::FullRefundPublished) && effects.is_empty());
+        let (state, _) = observe(&record, &state, |o| {
+            o.bitcoin.cancel = confirmed(7);
+            o.bitcoin.full_refund = confirmed(OUTCOME_CONFIRMATIONS);
         });
         assert!(matches!(state, State::Refunded) && state.is_terminal());
     }
@@ -2692,9 +3090,15 @@ pub(crate) mod tests {
         assert!(
             matches!(effects.as_slice(), [Effect::BroadcastReclaim(tx)] if tx.txid() == reclaim_txid)
         );
-        let (done, _) = observe(&record, &state, |o| {
+        // RVW-6: one confirmation is not the outcome yet; nothing is sent again.
+        let (state, effects) = observe(&record, &state, |o| {
             o.bitcoin.partial_refund = confirmed(3);
             o.bitcoin.reclaim = confirmed(1);
+        });
+        assert!(matches!(state, State::ReclaimPublished) && effects.is_empty());
+        let (done, _) = observe(&record, &state, |o| {
+            o.bitcoin.partial_refund = confirmed(5);
+            o.bitcoin.reclaim = confirmed(OUTCOME_CONFIRMATIONS);
         });
         assert!(matches!(done, State::ReclaimDone) && done.is_terminal());
 
@@ -2732,10 +3136,16 @@ pub(crate) mod tests {
         let (still, effects) = observe(&record, &withheld, |o| o.bitcoin.withhold = confirmed(9));
         assert!(matches!(still, State::Withheld) && effects.is_empty());
         let (mercy, _) = observe(&record, &withheld, |o| {
-            o.bitcoin.mercy = TxStatus::InMempool
+            o.bitcoin.withhold = confirmed(9);
+            o.bitcoin.mercy = TxStatus::InMempool;
         });
         assert!(matches!(mercy, State::MercySeen));
-        let (done, _) = observe(&record, &mercy, |o| o.bitcoin.mercy = confirmed(1));
+        // RVW-6: provisional below the policy depth.
+        let (mercy, _) = observe(&record, &mercy, |o| o.bitcoin.mercy = confirmed(1));
+        assert!(matches!(mercy, State::MercySeen));
+        let (done, _) = observe(&record, &mercy, |o| {
+            o.bitcoin.mercy = confirmed(OUTCOME_CONFIRMATIONS);
+        });
         assert!(matches!(done, State::MercyDone) && done.is_terminal());
 
         // BTC-88: a partial refund that dropped out is broadcast again before any reclaim.
@@ -2768,9 +3178,15 @@ pub(crate) mod tests {
                 o.bitcoin.early_refund = TxStatus::InMempool;
             });
             assert!(matches!(next, State::EarlyRefundSeen));
-            let (done, _) = observe(&record, &state, |o| {
+            // RVW-6: provisional below the policy depth.
+            let (seen, _) = observe(&record, &state, |o| {
                 o.bitcoin.lock = confirmed(2);
                 o.bitcoin.early_refund = confirmed(1);
+            });
+            assert!(matches!(seen, State::EarlyRefundSeen));
+            let (done, _) = observe(&record, &seen, |o| {
+                o.bitcoin.lock = confirmed(4);
+                o.bitcoin.early_refund = confirmed(OUTCOME_CONFIRMATIONS);
             });
             assert!(matches!(done, State::EarlyRefunded) && done.is_terminal());
         }
@@ -2794,8 +3210,8 @@ pub(crate) mod tests {
         let (next, _) = observe(&record, &state, |o| o.bitcoin.lock = confirmed(32));
         assert!(matches!(next, State::CancelPublished));
         let (next, _) = observe(&record, &state, |o| {
-            o.bitcoin.lock = confirmed(32);
-            o.bitcoin.early_refund = confirmed(1);
+            o.bitcoin.lock = confirmed(34);
+            o.bitcoin.early_refund = confirmed(OUTCOME_CONFIRMATIONS);
         });
         assert!(matches!(next, State::EarlyRefunded));
     }
@@ -3324,18 +3740,24 @@ pub(crate) mod tests {
         assert!(
             matches!(effects.as_slice(), [Effect::RequestCooperativeRedeem(body)] if *body == encode_cooperative_redeem_request(record.swap_id()))
         );
-        let (_, effects) = observe(&record, &punished, |o| o.bitcoin.cancel = confirmed(300));
-        assert!(effects.is_empty());
+        let (state, effects) = observe(&record, &punished, |o| {
+            o.bitcoin.cancel = confirmed(300);
+            o.bitcoin.punish = confirmed(OUTCOME_CONFIRMATIONS);
+        });
+        assert!(matches!(state, State::Punished) && effects.is_empty());
 
         let answer = |swap_id: SwapId, s_a: [u8; 32]| {
-            Event::CooperativeRedeem(CooperativeRedeemResponse::Fullfilled {
+            Event::CooperativeRedeem {
+                peer: maker_peer(),
+                response: CooperativeRedeemResponse::Fullfilled {
                 swap_id,
                 s_a,
                 lock_transfer_proof: TransferProof {
                     tx_hash: [0x99; 32],
                     tx_key: [0; 32],
                 },
-            })
+            },
+            }
         };
         let good = *maker().spend_share.to_le_bytes();
         // Valid: persisted at once, and the hash the taker verified itself is kept.
@@ -3373,10 +3795,13 @@ pub(crate) mod tests {
             )));
         }
         // A rejection leaves the swap resumable (XMR-112).
-        let rejected = Event::CooperativeRedeem(CooperativeRedeemResponse::Rejected {
+        let rejected = Event::CooperativeRedeem {
+                peer: maker_peer(),
+                response: CooperativeRedeemResponse::Rejected {
             swap_id: *record.swap_id(),
             reason: RejectReason::SwapInvalidState,
-        });
+        },
+            };
         let (state, effects) = apply(&record, &punished, rejected.clone());
         assert!(matches!(state, State::Punished));
         assert!(has(&effects, |e| matches!(
@@ -3395,19 +3820,37 @@ pub(crate) mod tests {
     fn already_swept_output_completes_the_swap() {
         // FSM-40, XMR-87.
         let (_, record) = record("0");
+        let spent = |confirmations| {
+            Event::SweepEvidence(SweepEvidence {
+                absent_for_blocks: 0,
+                key_image: KeyImageEvidence::SpentByAnother { confirmations },
+            })
+        };
         for state in [
-            State::SweepBuilt { sweep: vec![1] },
-            State::SweepPublished { sweep: vec![1] },
+            sweep_built(&record, vec![1]),
+            sweep_published(&record, vec![1]),
         ] {
-            let (next, _) = apply(&record, &state, Event::LockOutputAlreadySwept);
+            let (next, _) = apply(
+                &record,
+                &state,
+                spent(Some(MONERO_SPENDABLE_CONFIRMATIONS)),
+            );
             assert!(matches!(next, State::Redeemed));
+            // RVW-9, XMR-87: a spend that is not ten deep, or whose
+            // transaction was not found, closes nothing, is reported, and
+            // is never answered with a second sweep.
+            for shallow in [None, Some(0), Some(MONERO_SPENDABLE_CONFIRMATIONS - 1)] {
+                let (next, effects) = apply(&record, &state, spent(shallow));
+                assert_eq!(state_tag(&next), state_tag(&state));
+                assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::Notify(Notice::LockOutputSpentElsewhere { confirmations })]
+                        if *confirmations == shallow
+                ));
+            }
         }
         // FSM-55: a restart publishes the stored sweep again, never a new one.
-        let (state, effects) = apply(
-            &record,
-            &State::SweepBuilt { sweep: vec![7, 7] },
-            Event::Resumed,
-        );
+        let (state, effects) = apply(&record, &sweep_built(&record, vec![7, 7]), Event::Resumed);
         assert!(matches!(state, State::SweepBuilt { .. }));
         assert!(matches!(effects.as_slice(), [Effect::PublishSweep(bytes)] if bytes == &[7, 7]));
     }
@@ -3484,7 +3927,7 @@ pub(crate) mod tests {
             State::Withheld,
             State::Punished,
             State::Redeemed,
-            State::SweepBuilt { sweep: vec![] },
+            sweep_built(&record, vec![]),
         ] {
             assert_eq!(wake_deadline(&record, &state, &heights), WakeDeadline::None);
         }
@@ -3542,8 +3985,8 @@ pub(crate) mod tests {
                 maker_share: share,
                 lock_tx: None,
             },
-            State::SweepBuilt { sweep: vec![1] },
-            State::SweepPublished { sweep: vec![1] },
+            sweep_built(&record, vec![1]),
+            sweep_published(&record, vec![1]),
             State::Redeemed,
             State::WaitCancel,
             State::CancelDue,
@@ -3582,16 +4025,28 @@ pub(crate) mod tests {
             Event::LockFoundByScan { tx_hash: TX_HASH },
             Event::LockVerified(Ok(verified_lock())),
             Event::LockVerified(Err(MoneroLockRefusal::NoOutputToLockAddress)),
-            Event::EncryptedSignatureAcknowledged,
+            acknowledged(),
             Event::RedeemCandidate(redeem.clone()),
             Event::RedeemCandidate(record.signed_cancel().expect("exists")),
             Event::SweepSigned(vec![1]),
             Event::SweepSubmitted,
-            Event::LockOutputAlreadySwept,
-            Event::CooperativeRedeem(CooperativeRedeemResponse::Rejected {
+            Event::SweepEvidence(SweepEvidence {
+                absent_for_blocks: u64::MAX,
+                key_image: KeyImageEvidence::Unspent,
+            }),
+            Event::SweepEvidence(SweepEvidence {
+                absent_for_blocks: 0,
+                key_image: KeyImageEvidence::SpentByAnother {
+                    confirmations: Some(u64::MAX),
+                },
+            }),
+            Event::CooperativeRedeem {
+                peer: maker_peer(),
+                response: CooperativeRedeemResponse::Rejected {
                 swap_id: *record.swap_id(),
                 reason: RejectReason::UnknownSwap,
-            }),
+            },
+            },
         ];
         for index in 0..200u64 {
             events.push(Event::Observed(Observation {
@@ -3872,7 +4327,9 @@ pub(crate) mod tests {
         );
         assert!(!progress.signature_released);
 
-        let answer = Event::CooperativeRedeem(CooperativeRedeemResponse::Fullfilled {
+        let answer = Event::CooperativeRedeem {
+                peer: maker_peer(),
+                response: CooperativeRedeemResponse::Fullfilled {
             swap_id: *record.swap_id(),
             s_a: *maker().spend_share.to_le_bytes(),
             // The maker names another transaction; the taker's own verified lock wins.
@@ -3880,7 +4337,8 @@ pub(crate) mod tests {
                 tx_hash: [0x99; 32],
                 tx_key: [0; 32],
             },
-        });
+        },
+            };
         let (state, progress, _) = run(&record, &policy, &progress, &state, &answer);
         assert!(matches!(
             &state,
@@ -3893,5 +4351,423 @@ pub(crate) mod tests {
             [Effect::BuildSweep { lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock)) }]
                 if lock.txid == TX_HASH && lock.output_index == 1
         ));
+    }
+
+    #[test]
+    fn a_punish_that_is_not_final_is_left_again() {
+        // RVW-6, FSM-52.
+        let (_, record) = record("0");
+        let refund_txid = record
+            .graph()
+            .template(TxKind::FullRefund)
+            .expect("full refund template")
+            .txid();
+        // One confirmation of the punish is punishment, and provisional.
+        let (punished, effects) = observe(&record, &State::FullRefundPublished, |o| {
+            o.bitcoin.punish = confirmed(1);
+        });
+        assert!(matches!(punished, State::Punished));
+        // The refund conflicts with a confirmed punish; revealing it again gains nothing.
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        let view = |punish: TxStatus| BitcoinView {
+            punish,
+            ..BitcoinView::default()
+        };
+        let policy = TakerPolicy::default();
+        assert!(outcome_is_provisional(&policy, &punished, &view(confirmed(1))));
+        assert!(outcome_is_provisional(
+            &policy,
+            &punished,
+            &view(TxStatus::InMempool)
+        ));
+        assert!(!outcome_is_provisional(
+            &policy,
+            &punished,
+            &view(confirmed(OUTCOME_CONFIRMATIONS))
+        ));
+        // While the punish stands, the state stands.
+        let (still, effects) = observe(&record, &punished, |o| o.bitcoin.punish = confirmed(2));
+        assert!(matches!(still, State::Punished) && effects.is_empty());
+
+        // A reorganization removes the punish: the refund path resumes, and
+        // the taker's own refund is issued again in the next step.
+        for gone in [TxStatus::Unseen, TxStatus::InMempool] {
+            let (resumed, effects) = observe(&record, &punished, |o| {
+                o.bitcoin.cancel = confirmed(150);
+                o.bitcoin.punish = gone;
+            });
+            assert!(matches!(resumed, State::Canceled) && !resumed.is_one_pass());
+            assert!(has(&effects, |e| matches!(
+                e,
+                Effect::Notify(Notice::PunishNoLongerConfirmed)
+            )));
+            let (state, effects) = observe(&record, &resumed, |o| {
+                o.bitcoin.cancel = confirmed(150);
+                o.bitcoin.punish = gone;
+            });
+            assert!(matches!(state, State::FullRefundPublished));
+            assert!(has(
+                &effects,
+                |e| matches!(e, Effect::BroadcastRefund(tx) if tx.txid() == refund_txid)
+            ));
+        }
+        // Cancel itself dropped out with the punish: cancel first, nothing revealed.
+        let (resumed, _) = observe(&record, &punished, |_| {});
+        assert!(matches!(resumed, State::Canceled));
+        let (_, effects) = observe(&record, &resumed, |o| o.bitcoin.lock = confirmed(200));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+    }
+
+    #[test]
+    fn outcomes_are_provisional_below_the_policy_depth() {
+        // RVW-6, section 07 item 12.
+        let (_, record) = record("0");
+        // The taker's own refund dropped out after one confirmation: it is
+        // issued again, from the state that was kept.
+        let (state, _) = observe(&record, &State::FullRefundPublished, |o| {
+            o.bitcoin.cancel = confirmed(6);
+            o.bitcoin.full_refund = confirmed(2);
+        });
+        assert!(matches!(state, State::FullRefundPublished) && !state.is_terminal());
+        let (state, effects) = observe(&record, &state, |o| o.bitcoin.cancel = confirmed(5));
+        assert!(matches!(state, State::FullRefundPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        // An early refund that drops out after one confirmation leaves the
+        // swap on the cancel path, not closed.
+        let (seen, _) = observe(&record, &State::BtcLocked, |o| {
+            o.bitcoin.lock = confirmed(3);
+            o.bitcoin.early_refund = confirmed(1);
+        });
+        assert!(matches!(seen, State::EarlyRefundSeen) && !seen.is_terminal());
+        let (next, _) = observe(&record, &seen, |o| o.bitcoin.lock = confirmed(30));
+        assert!(matches!(next, State::CancelDue));
+        // The policy number is a parameter; it never drops below finality.
+        for (depth, closes_at) in [(0, 1), (1, 1), (6, 6)] {
+            let policy = TakerPolicy {
+                outcome_confirmations: depth,
+                ..TakerPolicy::default()
+            };
+            let at = |count: u32| {
+                let mut observation = Observation::default();
+                observation.bitcoin.full_refund = confirmed(count);
+                plausible(&record, &mut observation.bitcoin);
+                run(
+                    &record,
+                    &policy,
+                    &advanced(),
+                    &State::FullRefundPublished,
+                    &Event::Observed(observation),
+                )
+                .0
+            };
+            assert!(matches!(at(closes_at), State::Refunded));
+            if closes_at > 1 {
+                assert!(matches!(at(closes_at - 1), State::FullRefundPublished));
+            }
+        }
+    }
+
+    #[test]
+    fn a_punish_after_a_partial_refund_is_seen_from_the_deposit_states() {
+        // FSM-51, RVW-6: the partial refund was reorganized out and the
+        // maker's punish confirmed in its place.
+        let (_, record) = record("0.05");
+        for state in [
+            State::WaitReclaim,
+            State::ReclaimDue,
+            State::ReclaimPublished,
+            State::WithholdSeen,
+            State::Withheld,
+            State::MercySeen,
+        ] {
+            let (next, effects) = observe(&record, &state, |o| o.bitcoin.punish = confirmed(1));
+            assert!(matches!(next, State::Punished), "{}", state_tag(&state));
+            assert!(!has(&effects, |e| matches!(
+                e,
+                Effect::BroadcastRefund(_) | Effect::BroadcastReclaim(_)
+            )));
+        }
+        // A reclaim that drops out is issued again; a mercy that drops out
+        // returns to the one-pass state; a withhold that drops out reopens
+        // the reclaim.
+        let (state, effects) = observe(&record, &State::ReclaimPublished, |o| {
+            o.bitcoin.partial_refund = confirmed(4);
+        });
+        assert!(matches!(state, State::ReclaimPublished));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastReclaim(_))));
+        let (state, _) = observe(&record, &State::MercySeen, |o| {
+            o.bitcoin.withhold = confirmed(2);
+        });
+        assert!(matches!(state, State::Withheld));
+        let (state, _) = observe(&record, &State::MercySeen, |o| {
+            o.bitcoin.partial_refund = confirmed(2);
+        });
+        assert!(matches!(state, State::WaitReclaim));
+        let policy = TakerPolicy::default();
+        let view = BitcoinView {
+            withhold: confirmed(1),
+            ..BitcoinView::default()
+        };
+        assert!(outcome_is_provisional(&policy, &State::Withheld, &view));
+        assert!(!outcome_is_provisional(&policy, &State::WaitReclaim, &view));
+    }
+
+    #[test]
+    fn a_lock_on_chain_is_never_aborted_at_the_deadline() {
+        // RVW-6, FSM-20: the chain is asked before the deadline is applied.
+        let (_, record) = record("0");
+        let unflagged = State::LockSigned {
+            broadcast_started: false,
+        };
+        let late = record.publish_deadline_secs() + 1;
+        for lock in [TxStatus::InMempool, confirmed(1)] {
+            let (state, effects) = observe(&record, &unflagged, |o| {
+                o.now_secs = late;
+                o.bitcoin.lock = lock;
+            });
+            assert!(matches!(state, State::BtcLocked));
+            assert!(!has(&effects, |e| matches!(e, Effect::BroadcastLock(_))));
+            assert!(has(&effects, |e| matches!(
+                e,
+                Effect::Notify(Notice::LockSeenWithoutBroadcastRecord)
+            )));
+        }
+        // Unseen and late is still the safe abort.
+        let (state, _) = observe(&record, &unflagged, |o| o.now_secs = late);
+        assert!(matches!(state, State::Aborted));
+    }
+
+    #[test]
+    fn a_redeem_sighting_stops_holding_the_refund_near_the_punish_point() {
+        // RVW-7 with the bound of QUESTIONS.md, answers to round six, V1.
+        let (_, record) = record("0");
+        let punish_timelock = record.profile().punish_timelock;
+        let at = |cancel: u32| {
+            observe(&record, &State::Canceled, |o| {
+                o.bitcoin.cancel = confirmed(cancel);
+                o.bitcoin.redeem = TxStatus::InMempool;
+            })
+        };
+        // More than 36 blocks left and no verdict: held.
+        let (state, effects) = at(punish_timelock - REDEEM_HOLD_END_BLOCKS - 1);
+        assert!(matches!(state, State::Canceled));
+        assert!(!has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+        assert!(has(&effects, |e| matches!(e, Effect::FetchRedeem(_))));
+        // 36 or fewer left: the refund goes out although the claim was never evaluated.
+        for left in [REDEEM_HOLD_END_BLOCKS, 1] {
+            let (state, effects) = at(punish_timelock - left);
+            assert!(matches!(state, State::FullRefundPublished), "{left}");
+            assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+            // The claim is still fetched and evaluated.
+            assert!(has(&effects, |e| matches!(e, Effect::FetchRedeem(_))));
+        }
+    }
+
+    #[test]
+    fn the_makers_share_stays_with_the_sweep_and_allows_a_rebuild() {
+        // RVW-8, RVW-9.
+        let (_, record) = record("0");
+        let share = revealed_share(&record);
+        let lock_tx = Some(MoneroLockRef::ClaimedByMaker([0x42; 32]));
+        // The cooperative redeem path: the share exists nowhere else.
+        let redeemed = State::BtcRedeemed {
+            maker_share: share.clone(),
+            lock_tx,
+        };
+        let (built, _) = apply(&record, &redeemed, Event::SweepSigned(vec![1, 2, 3]));
+        let (published, _) = apply(&record, &built, Event::SweepSubmitted);
+        for state in [&built, &published] {
+            let (State::SweepBuilt {
+                maker_share,
+                lock_tx: kept,
+                ..
+            }
+            | State::SweepPublished {
+                maker_share,
+                lock_tx: kept,
+                ..
+            }) = state
+            else {
+                panic!("expected a sweep state, got {}", state_tag(state));
+            };
+            assert_eq!(*maker_share.to_le_bytes(), *share.to_le_bytes());
+            assert_eq!(*kept, lock_tx);
+        }
+
+        let policy = TakerPolicy::default();
+        let evidence = |absent_for_blocks, key_image| {
+            Event::SweepEvidence(SweepEvidence {
+                absent_for_blocks,
+                key_image,
+            })
+        };
+        let needed = policy.sweep_rebuild_after_blocks;
+        for state in [&built, &published] {
+            // Absent long enough and the key image unspent: back to the
+            // state that builds, with the same share and lock reference.
+            let (next, effects) = apply(
+                &record,
+                state,
+                evidence(needed, KeyImageEvidence::Unspent),
+            );
+            let State::BtcRedeemed {
+                maker_share,
+                lock_tx: kept,
+            } = &next
+            else {
+                panic!("expected BtcRedeemed, got {}", state_tag(&next));
+            };
+            assert_eq!(*maker_share.to_le_bytes(), *share.to_le_bytes());
+            assert_eq!(*kept, lock_tx);
+            assert!(has(&effects, |e| matches!(
+                e,
+                Effect::Notify(Notice::SweepReplaced { .. })
+            )));
+            // The build is asked for by the next observation, as on the first pass.
+            let (_, effects) = observe(&record, &next, |o| {
+                o.monero_lock_confirmations = MONERO_SPENDABLE_CONFIRMATIONS;
+            });
+            assert!(
+                matches!(effects.as_slice(), [Effect::BuildSweep { lock_tx: kept }] if *kept == lock_tx)
+            );
+            // Not long enough, or no evidence about the key image: nothing.
+            for event in [
+                evidence(needed - 1, KeyImageEvidence::Unspent),
+                evidence(u64::MAX, KeyImageEvidence::Unknown),
+            ] {
+                let (next, effects) = apply(&record, state, event);
+                assert_eq!(state_tag(&next), state_tag(state));
+                assert!(effects.is_empty());
+            }
+            // A spent key image is never a reason to rebuild, however long the absence.
+            let (next, _) = apply(
+                &record,
+                state,
+                evidence(
+                    u64::MAX,
+                    KeyImageEvidence::SpentByAnother {
+                        confirmations: None,
+                    },
+                ),
+            );
+            assert_eq!(state_tag(&next), state_tag(state));
+        }
+        // A policy of zero blocks does not turn every poll into a rebuild.
+        let eager = TakerPolicy {
+            sweep_rebuild_after_blocks: 0,
+            ..policy
+        };
+        let (next, _, _) = run(
+            &record,
+            &eager,
+            &advanced(),
+            &published,
+            &evidence(0, KeyImageEvidence::Unspent),
+        );
+        assert!(matches!(next, State::SweepPublished { .. }));
+        // Evidence about a sweep means nothing in a state without one.
+        let (next, effects) = apply(
+            &record,
+            &State::Canceled,
+            evidence(u64::MAX, KeyImageEvidence::Unspent),
+        );
+        assert!(matches!(next, State::Canceled) && effects.is_empty());
+    }
+
+    #[test]
+    fn post_setup_messages_are_checked_against_the_stored_maker() {
+        // RVW-16, FSM-63: the origin is compared in the machine, with the
+        // peer identity and swap identifier of the record.
+        let (_, record) = record("0");
+        assert_eq!(record.swap_id(), &test_swap_id());
+        assert_eq!(record.maker(), &endpoint());
+        let proof = |swap_id: SwapId, peer: PeerIdentity| Event::TransferProof {
+            proof: TransferProof {
+                tx_hash: TX_HASH,
+                tx_key: [9; 32],
+            },
+            swap_id,
+            peer,
+        };
+        let another_swap = SwapId::from_bytes([0x11; 16]);
+        // The right peer naming another swap, and another peer naming this
+        // one, are both dropped without an acknowledgment.
+        for event in [
+            proof(another_swap, maker_peer()),
+            proof(test_swap_id(), other_peer()),
+            proof(another_swap, other_peer()),
+        ] {
+            for state in [State::BtcLocked, State::XmrSeen { tx_hash: TX_HASH }] {
+                let (next, effects) = apply(&record, &state, event.clone());
+                assert_eq!(state_tag(&next), state_tag(&state));
+                assert!(effects.is_empty());
+            }
+        }
+        let (next, effects) = apply(
+            &record,
+            &State::BtcLocked,
+            proof(test_swap_id(), maker_peer()),
+        );
+        assert!(matches!(next, State::XmrCandidate { .. }));
+        assert!(has(&effects, |e| matches!(
+            e,
+            Effect::AcknowledgeTransferProof
+        )));
+
+        // An acknowledgment from another peer does not end the delivery.
+        let ready = State::SigReady {
+            tx_hash: TX_HASH,
+            released: record.redeem_encsig().expect("signs"),
+        };
+        let (next, effects) = apply(
+            &record,
+            &ready,
+            Event::EncryptedSignatureAcknowledged { peer: other_peer() },
+        );
+        assert!(matches!(next, State::SigReady { .. }));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Notify(Notice::MessageFromUnexpectedPeer)]
+        ));
+        let (next, _) = apply(&record, &ready, acknowledged());
+        assert!(matches!(next, State::SigSent { .. }));
+
+        // A valid key share from another peer is not taken either.
+        let answer = |peer: PeerIdentity| Event::CooperativeRedeem {
+            peer,
+            response: CooperativeRedeemResponse::Fullfilled {
+                swap_id: *record.swap_id(),
+                s_a: *maker().spend_share.to_le_bytes(),
+                lock_transfer_proof: TransferProof {
+                    tx_hash: [0x99; 32],
+                    tx_key: [0; 32],
+                },
+            },
+        };
+        let (next, effects) = apply(&record, &State::Punished, answer(other_peer()));
+        assert!(matches!(next, State::Punished));
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Notify(Notice::MessageFromUnexpectedPeer)]
+        ));
+        let (next, _) = apply(&record, &State::Punished, answer(maker_peer()));
+        assert!(matches!(next, State::BtcRedeemed { .. }));
+
+        // What cannot be stored is refused when the endpoint is formed.
+        for (address, provider) in [
+            ("", "direct-tcp"),
+            ("/ip4/203.0.113.7/tcp/9939", ""),
+            ("/dns4/maker\n.example/tcp/9939", "direct-tcp"),
+        ] {
+            assert!(matches!(
+                MakerEndpoint::new(maker_peer(), address, provider).unwrap_err(),
+                RecordRefusal::Endpoint(_)
+            ));
+        }
+        let long = "a".repeat(MakerEndpoint::MAX_ADDRESS_LEN + 1);
+        assert!(MakerEndpoint::new(maker_peer(), &long, "direct-tcp").is_err());
+        assert!(PeerIdentity::from_bytes(&[]).is_err());
+        assert!(PeerIdentity::from_bytes(&[1; PeerIdentity::MAX_LEN + 1]).is_err());
     }
 }

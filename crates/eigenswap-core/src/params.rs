@@ -217,6 +217,18 @@ pub const REFUND_CANCEL_DEPTH_DEFAULT: u32 = 1;
 pub const WAKE_MARGIN_BLOCKS: u32 = 24;
 /// Unconfirmed refund with fewer blocks than this left is an emergency (BTC-57).
 pub const REFUND_EMERGENCY_BLOCKS: u32 = 36;
+/// Confirmations after which a refund, reclaim, early refund, mercy or
+/// punish is treated as the outcome of the swap (RVW-6, section 07 item 12).
+/// Below this depth the outcome is provisional and the taker keeps observing.
+pub const OUTCOME_CONFIRMATIONS: u32 = 3;
+/// Monero blocks a signed sweep must be absent from the chain and from every
+/// queried pool, with the lock output's key image unspent, before it may be
+/// rebuilt (RVW-9). The clause asks for a stated number and names none.
+pub const SWEEP_REBUILD_AFTER_BLOCKS: u64 = 30;
+/// A refund held back for an unevaluated redeem sighting (RVW-7) goes out
+/// once this many or fewer blocks remain before the punish timelock expires
+/// (QUESTIONS.md, answers to round six, V1).
+pub const REDEEM_HOLD_END_BLOCKS: u32 = 36;
 
 /// The three network profiles a 5.0.4 maker compiles in (SET-88, BTC-49).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -10,6 +10,8 @@
 use std::sync::Arc;
 
 use eigenswap_core::{
+    keys::PeerIdentity,
+    machine::{MakerEndpoint, RecordRefusal},
     params::{
         COOPERATIVE_REDEEM_PROTOCOL_ID, ENCRYPTED_SIGNATURE_PROTOCOL_ID, QUOTE_MAX_RESPONSE,
         QUOTE_PROTOCOL_ID, SETUP_PROTOCOL_ID,
@@ -50,6 +52,18 @@ impl ReceivedQuote {
     }
 }
 
+/// The peer identity in the form the swap record and the state machine
+/// take it: the bytes of the peer ID (RVW-16, FSM-63).
+///
+/// Use it for the peer of a received transfer proof and for the peer of
+/// the connection an acknowledgment or an answer arrived on.
+#[must_use]
+pub fn peer_identity(peer: &PeerId) -> PeerIdentity {
+    // A peer ID is a multihash of 34 to 42 bytes: always within the bounds.
+    PeerIdentity::from_bytes(&peer.to_bytes())
+        .expect("a libp2p peer ID is between 2 and 64 bytes long")
+}
+
 /// A connection to one maker and the operations a taker runs on it.
 ///
 /// Hold one per maker: a taker must not keep more than one connection to a
@@ -58,6 +72,8 @@ impl ReceivedQuote {
 /// keeping the connection from idling out (NET-32) are the caller's.
 pub struct MakerClient {
     connection: Connection,
+    address: String,
+    provider: &'static str,
     clock: Arc<dyn Clock>,
     quote_limit: usize,
     request_timeout: std::time::Duration,
@@ -94,6 +110,8 @@ impl MakerClient {
         let muxer = establish(plan, identity).await?;
         Ok(Self {
             connection: Connection::start(plan.expected_peer, muxer),
+            address: plan.address.to_string(),
+            provider: plan.provider.id(),
             clock: Arc::new(SystemClock),
             quote_limit: QUOTE_MAX_RESPONSE,
             request_timeout: REQUEST_TIMEOUT,
@@ -128,6 +146,19 @@ impl MakerClient {
     #[must_use]
     pub fn peer(&self) -> &PeerId {
         self.connection.peer()
+    }
+
+    /// Who the maker is and how this connection reached it, for the swap
+    /// record (RVW-16, FSM-8): the peer identity the connection
+    /// authenticated as, the address that was dialed and the identifier of
+    /// the stream provider. Later connections for the same swap use the
+    /// stored values (NET-21, FSM-60).
+    pub fn endpoint(&self) -> Result<MakerEndpoint, RecordRefusal> {
+        MakerEndpoint::new(
+            peer_identity(self.connection.peer()),
+            &self.address,
+            self.provider,
+        )
     }
 
     /// The underlying connection, for its counters and state.
@@ -168,6 +199,9 @@ impl MakerClient {
     /// for what the result does and does not allow.
     ///
     /// A maker that answers `na` runs another setup version (NET-75).
+    ///
+    /// The accepted quote must be younger than 180 s (NET-60 item 6): an
+    /// older one is refused here, before the stream is opened.
     pub async fn setup<H, R>(
         &mut self,
         terms: &SetupTerms,
@@ -179,6 +213,7 @@ impl MakerClient {
         H: SetupHooks,
         R: RngCore + CryptoRng + Send,
     {
+        terms.check_quote_fresh(self.clock.now_secs())?;
         let io = tokio::time::timeout(
             STREAM_NEGOTIATION_TIMEOUT,
             self.connection.open(SETUP_PROTOCOL_ID),

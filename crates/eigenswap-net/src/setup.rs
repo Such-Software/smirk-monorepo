@@ -22,8 +22,8 @@ use eigenswap_core::{
     },
     setup::{
         build_message0, build_message4, check_decision_window, check_message1, check_message3,
-        check_negotiation_time, check_spot_price_response, CommittedSetup, LockPlan, SetupRefusal,
-        SetupTerms, TakerSecrets, VerifiedMessage1, VerifiedMessage3,
+        check_negotiation_time, check_spot_price_response, CommittedSetup, FinalTerms, LockPlan,
+        SetupRefusal, SetupTerms, TakerSecrets, VerifiedMessage1, VerifiedMessage3,
     },
     wire::{
         frame::{encode_frame, FrameReader},
@@ -40,6 +40,12 @@ use rand_core::{CryptoRng, RngCore};
 use tokio::time::Instant;
 
 use crate::{limits::DECISION_MARGIN_SECS, protocol::StreamError};
+
+/// How long the write of `Commit` may take. The frame is a few bytes; a
+/// stream that cannot take them in this time is stalled, and waiting on it
+/// would hold the taker in a state where it does not know whether the
+/// maker stored the swap (SET-69).
+pub const COMMIT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Seconds since the Unix epoch, for the times `eigenswap-core` records
 /// (quote age, publish deadline). Deadlines on the stream itself run on
@@ -101,6 +107,11 @@ pub trait SetupHooks: Send {
     /// Monero restore height, store what must be stored. Return
     /// [`Decision::Commit`] only when the taker is ready to lock.
     ///
+    /// `final_terms` is what the user approves and what a caller can bound
+    /// (RVW-15): the amounts, the deposit, the fee of each path, the refund
+    /// variant and the cooperative redeem risk flag (FSM-78). A caller MUST
+    /// warn or refuse when that flag is set (section 07 item 15).
+    ///
     /// Has the decision window of SET-66 less the margin; when it runs out
     /// the future is dropped and `Abort` is sent.
     fn decide(
@@ -108,6 +119,7 @@ pub trait SetupHooks: Send {
         plan: &LockPlan,
         verified: &VerifiedMessage1,
         signatures: &VerifiedMessage3,
+        final_terms: &FinalTerms,
     ) -> impl Future<Output = Decision> + Send;
 }
 
@@ -118,6 +130,9 @@ pub enum AbortReason {
     Declined,
     /// The decision window closed before the caller decided.
     DecisionWindowClosed,
+    /// The caller decided to commit, but the accepted quote had reached
+    /// 180 s by then (NET-60 item 6, section 07 item 14).
+    QuoteExpired,
 }
 
 /// How a setup attempt ended without a committed swap.
@@ -288,6 +303,11 @@ where
 /// each gets two seconds here and is abandoned after that. See
 /// QUESTIONS.md, round three, T4 and T5.
 ///
+/// The accepted quote must be younger than 180 s when this function is
+/// called, before any frame is written, and again at the moment of `Commit`
+/// (NET-60 item 6, section 07 item 14). A quote that aged out during the
+/// handshake ends the attempt with `Abort`.
+///
 /// The result does not yet allow a broadcast: the swap record, the publish
 /// deadline and the broadcast marker belong to the state machine (SET-72
 /// rules 3 to 5).
@@ -309,6 +329,8 @@ where
         reader: FrameReader::new(),
     };
     let opened_at_secs = clock.now_secs();
+    // NET-60 item 6: a stale quote starts nothing. The cheapest guard runs first.
+    terms.check_quote_fresh(opened_at_secs)?;
     let negotiation_deadline = Instant::now() + Duration::from_secs(SETUP_NEGOTIATION_TIMEOUT_SECS);
 
     let negotiated = tokio::time::timeout_at(
@@ -348,22 +370,28 @@ where
 
     // SET-64, SET-66: the caller decides within the window, with margin.
     let window = Duration::from_secs(SETUP_DECISION_TIMEOUT_SECS - DECISION_MARGIN_SECS);
+    let final_terms = FinalTerms::new(terms, &plan, &verified, &signatures);
     let decision = match on_time {
         Err(_) => Err(AbortReason::DecisionWindowClosed),
         Ok(()) => match tokio::time::timeout_at(
             message4_sent + window,
-            hooks.decide(&plan, &verified, &signatures),
+            hooks.decide(&plan, &verified, &signatures, &final_terms),
         )
         .await
         {
             Err(_elapsed) => Err(AbortReason::DecisionWindowClosed),
             Ok(Decision::Abort) => Err(AbortReason::Declined),
-            Ok(Decision::Commit) => check_decision_window(
-                message4_sent_at_secs,
-                clock.now_secs(),
-                DECISION_MARGIN_SECS,
-            )
-            .map_err(|_| AbortReason::DecisionWindowClosed),
+            Ok(Decision::Commit) => {
+                let now_secs = clock.now_secs();
+                check_decision_window(message4_sent_at_secs, now_secs, DECISION_MARGIN_SECS)
+                    .map_err(|_| AbortReason::DecisionWindowClosed)
+                    // NET-60 item 6, section 07 item 14: at the moment of `Commit`.
+                    .and_then(|()| {
+                        terms
+                            .check_quote_fresh(now_secs)
+                            .map_err(|_| AbortReason::QuoteExpired)
+                    })
+            }
         },
     };
     if let Err(reason) = decision {
@@ -379,7 +407,20 @@ where
 
     // From here on a failure is SET-69: the maker may have stored the swap.
     let commit_sent_at_secs = clock.now_secs();
-    if let Err(error) = frames.send(&encode_decision(Decision::Commit)).await {
+    // A stalled stream must not hold the taker here without a bound.
+    let commit_written = tokio::time::timeout(
+        COMMIT_WRITE_TIMEOUT,
+        frames.send(&encode_decision(Decision::Commit)),
+    )
+    .await
+    .unwrap_or_else(|_elapsed| {
+        Err(timed_out(
+            "writing Commit to the setup stream",
+            COMMIT_WRITE_TIMEOUT.as_secs(),
+            "SET-69",
+        ))
+    });
+    if let Err(error) = commit_written {
         // Part of the frame may have left; treat it as sent.
         return Err(SetupFailure::CommitUnconfirmed(error.to_string()));
     }

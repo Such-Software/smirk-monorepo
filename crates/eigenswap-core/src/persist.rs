@@ -27,9 +27,11 @@ use crate::{
     crypto::{adaptor::EncryptedSignature, ecdsa::Signature},
     keys::{
         BitcoinSecretKey, CrossCurveSecret, MakerSpendShare, MoneroPublicShare, MoneroViewKey,
-        SecpPublicKey, SwapId,
+        PeerIdentity, SecpPublicKey, SwapId,
     },
-    machine::{MoneroLockRef, Progress, RecordParts, RecordRefusal, State, SwapRecord},
+    machine::{
+        MakerEndpoint, MoneroLockRef, Progress, RecordParts, RecordRefusal, State, SwapRecord,
+    },
     monero::VerifiedLock,
     params::{NetworkProfile, SwapNetwork},
     setup::RefundSignatures,
@@ -37,9 +39,9 @@ use crate::{
 };
 
 /// Version of the record encoding this crate writes and reads.
-pub const RECORD_VERSION: u64 = 1;
+pub const RECORD_VERSION: u64 = 2;
 /// Version of the state entry encoding this crate writes and reads.
-pub const STATE_VERSION: u64 = 2;
+pub const STATE_VERSION: u64 = 3;
 
 const RECORD_KIND: &str = "smirk-eigenswap-record";
 const STATE_KIND: &str = "smirk-eigenswap-state";
@@ -166,8 +168,12 @@ fn narrow(value: u64) -> Result<u32, PersistError> {
 pub fn encode_record(record: &SwapRecord) -> Zeroizing<Vec<u8>> {
     let parts = record.parts();
     let mut e = Encoder::new();
-    e.array(3).text(RECORD_KIND).uint(RECORD_VERSION).map(27);
+    e.array(3).text(RECORD_KIND).uint(RECORD_VERSION).map(30);
     e.text("swap_id").bytes(parts.swap_id.as_bytes());
+    // RVW-16: who the maker is and how it was reached.
+    e.text("maker_peer").bytes(parts.maker.peer().as_bytes());
+    e.text("maker_address").text(parts.maker.address());
+    e.text("provider").text(parts.maker.provider());
     e.text("network").text(network_name(parts.profile.network));
     e.text("cancel_timelock")
         .uint(u64::from(parts.profile.cancel_timelock));
@@ -267,6 +273,7 @@ pub fn decode_record(bytes: &[u8]) -> Result<SwapRecord, PersistError> {
     let (mut redeem, mut punish_address, mut refund_address) = (None, None, None);
     let (mut signed_lock, mut cancel_sig, mut refund) = (None, None, None);
     let (mut xmr, mut height, mut deadline) = (None, None, None);
+    let (mut maker_peer, mut maker_address, mut provider) = (None, None, None);
     decoder
         .record(|key, d| {
             let mut fail = |error: PersistError| {
@@ -279,6 +286,11 @@ pub fn decode_record(bytes: &[u8]) -> Result<SwapRecord, PersistError> {
                     d.fixed_bytes::<16>("swap identifier")?,
                     "swap_id",
                 ),
+                "maker_peer" => set_once(&mut maker_peer, d.bytes()?.to_vec(), "maker_peer"),
+                "maker_address" => {
+                    set_once(&mut maker_address, d.text()?.to_owned(), "maker_address")
+                }
+                "provider" => set_once(&mut provider, d.text()?.to_owned(), "provider"),
                 "network" => set_once(&mut network, d.text()?.to_owned(), "network"),
                 "cancel_timelock" => set_once(&mut cancel, d.uint()?, "cancel_timelock"),
                 "punish_timelock" => set_once(&mut punish, d.uint()?, "punish_timelock"),
@@ -339,8 +351,15 @@ pub fn decode_record(bytes: &[u8]) -> Result<SwapRecord, PersistError> {
         reclaim_timelock: narrow(required(reclaim, "reclaim_timelock")?)?,
         ..network.profile()
     };
+    // RVW-16: a record without the maker's identity is not a record.
+    let maker = MakerEndpoint::new(
+        PeerIdentity::from_bytes(&required(maker_peer, "maker_peer")?)?,
+        &required(maker_address, "maker_address")?,
+        &required(provider, "provider")?,
+    )?;
     let parts = RecordParts {
         swap_id: SwapId::from_bytes(required(swap_id, "swap_id")?),
+        maker,
         profile,
         bitcoin_key: BitcoinSecretKey::from_be_bytes(*required(b, "b")?)?,
         spend_share: CrossCurveSecret::from_le_bytes(*required(s_b, "s_b")?)?,
@@ -401,6 +420,45 @@ fn decode_verified_lock(d: &mut Decoder<'_>) -> Result<VerifiedLock, WireError> 
         } else {
             Some(d.uint()?)
         },
+    })
+}
+
+fn encode_lock_ref(e: &mut Encoder, lock_tx: Option<&MoneroLockRef>) {
+    match lock_tx {
+        None => {
+            e.null();
+        }
+        Some(MoneroLockRef::VerifiedByTaker(lock)) => {
+            e.array(2).text("verified");
+            encode_verified_lock(e, lock);
+        }
+        Some(MoneroLockRef::ClaimedByMaker(hash)) => {
+            e.array(2).text("claimed").bytes(hash);
+        }
+    }
+}
+
+fn decode_lock_ref(d: &mut Decoder<'_>) -> Result<Option<MoneroLockRef>, PersistError> {
+    if d.peek_null() {
+        d.null()?;
+        return Ok(None);
+    }
+    d.array_exact(2, "lock reference")?;
+    Ok(Some(match d.text()? {
+        "verified" => MoneroLockRef::VerifiedByTaker(d.nested(decode_verified_lock)?),
+        "claimed" => MoneroLockRef::ClaimedByMaker(d.fixed_bytes::<32>("transaction hash")?),
+        _ => return Err(WireError::UnknownVariant("lock reference").into()),
+    }))
+}
+
+/// XMR-54, XMR-107: a stored maker share must still open the record's `S_a^Q`.
+fn decode_maker_share(
+    d: &mut Decoder<'_>,
+    record: &SwapRecord,
+) -> Result<MakerSpendShare, PersistError> {
+    let share = Zeroizing::new(d.fixed_bytes::<32>("maker spend share")?);
+    MakerSpendShare::from_revealed_ed25519(&share, record.maker_share_ed25519()).map_err(|_| {
+        PersistError::Inconsistent("the stored maker key share is not this swap's (XMR-54)")
     })
 }
 
@@ -467,21 +525,25 @@ fn encode_state_value(e: &mut Encoder, state: &State) {
             e.array(3)
                 .text(name)
                 .bytes(maker_share.to_le_bytes().as_slice());
-            match lock_tx {
-                None => {
-                    e.null();
-                }
-                Some(MoneroLockRef::VerifiedByTaker(lock)) => {
-                    e.array(2).text("verified");
-                    encode_verified_lock(e, lock);
-                }
-                Some(MoneroLockRef::ClaimedByMaker(hash)) => {
-                    e.array(2).text("claimed").bytes(hash);
-                }
-            }
+            encode_lock_ref(e, lock_tx.as_ref());
         }
-        State::SweepBuilt { sweep } | State::SweepPublished { sweep } => {
-            e.array(2).text(name).bytes(sweep);
+        // RVW-8: the maker's share and the lock reference stay in the entry
+        // until the sweep is final.
+        State::SweepBuilt {
+            sweep,
+            maker_share,
+            lock_tx,
+        }
+        | State::SweepPublished {
+            sweep,
+            maker_share,
+            lock_tx,
+        } => {
+            e.array(4)
+                .text(name)
+                .bytes(sweep)
+                .bytes(maker_share.to_le_bytes().as_slice());
+            encode_lock_ref(e, lock_tx.as_ref());
         }
         _ => {
             e.array(1).text(name);
@@ -572,41 +634,25 @@ fn decode_state_value(d: &mut Decoder<'_>, record: &SwapRecord) -> Result<State,
         }
         "BtcRedeemed" => {
             arity(3)?;
-            let share = Zeroizing::new(d.fixed_bytes::<32>("maker spend share")?);
-            // XMR-54, XMR-107: the stored share must still open S_a^Q.
-            let maker_share =
-                MakerSpendShare::from_revealed_ed25519(&share, record.maker_share_ed25519())
-                    .map_err(|_| {
-                        PersistError::Inconsistent(
-                            "the stored maker key share is not this swap's (XMR-54)",
-                        )
-                    })?;
-            let lock_tx = if d.peek_null() {
-                d.null()?;
-                None
-            } else {
-                d.array_exact(2, "lock reference")?;
-                Some(match d.text()? {
-                    "verified" => MoneroLockRef::VerifiedByTaker(d.nested(decode_verified_lock)?),
-                    "claimed" => MoneroLockRef::ClaimedByMaker(hash(d)?),
-                    _ => return Err(WireError::UnknownVariant("lock reference").into()),
-                })
-            };
             State::BtcRedeemed {
-                maker_share,
-                lock_tx,
+                maker_share: decode_maker_share(d, record)?,
+                lock_tx: decode_lock_ref(d)?,
             }
         }
         "SweepBuilt" => {
-            arity(2)?;
+            arity(4)?;
             State::SweepBuilt {
                 sweep: d.bytes()?.to_vec(),
+                maker_share: decode_maker_share(d, record)?,
+                lock_tx: decode_lock_ref(d)?,
             }
         }
         "SweepPublished" => {
-            arity(2)?;
+            arity(4)?;
             State::SweepPublished {
                 sweep: d.bytes()?.to_vec(),
+                maker_share: decode_maker_share(d, record)?,
+                lock_tx: decode_lock_ref(d)?,
             }
         }
         other => {
@@ -734,9 +780,18 @@ mod tests {
             },
             State::SweepBuilt {
                 sweep: vec![1, 2, 3, 4],
+                maker_share: share(),
+                lock_tx: None,
             },
             State::SweepPublished {
                 sweep: vec![0xab; 3000],
+                maker_share: share(),
+                lock_tx: Some(MoneroLockRef::VerifiedByTaker(lock())),
+            },
+            State::SweepPublished {
+                sweep: vec![0xcd; 16],
+                maker_share: share(),
+                lock_tx: Some(MoneroLockRef::ClaimedByMaker([9; 32])),
             },
             State::Redeemed,
             State::WaitCancel,
@@ -783,6 +838,8 @@ mod tests {
                 original.redeem_encsig().expect("signs").to_bytes()
             );
             assert_eq!(loaded.swap_id(), original.swap_id());
+            // RVW-16: the maker's identity, address and provider come back.
+            assert_eq!(loaded.maker(), original.maker());
             assert_eq!(loaded.profile(), original.profile());
             assert_eq!(loaded.xmr_amount(), original.xmr_amount());
             assert_eq!(loaded.deposit(), original.deposit());
@@ -826,14 +883,16 @@ mod tests {
         // The version sits right after the kind text: one byte of array
         // head, one byte of text head, the text, then the integer.
         let version_at = 1 + 1 + RECORD_KIND.len();
-        assert_eq!(bytes[version_at], 0x01);
-        for future in [0u8, 2, 23] {
+        assert_eq!(u64::from(bytes[version_at]), RECORD_VERSION);
+        // Every other version is refused, the previous one included: no
+        // deployed data exists, so nothing is migrated (RVW-16).
+        for other in (0u8..24).filter(|other| u64::from(*other) != RECORD_VERSION) {
             let mut edited = bytes.clone();
-            edited[version_at] = future;
+            edited[version_at] = other;
             assert_eq!(
                 decode_record(&edited).unwrap_err(),
                 PersistError::UnsupportedVersion {
-                    found: u64::from(future),
+                    found: u64::from(other),
                     supported: RECORD_VERSION
                 }
             );
@@ -852,18 +911,20 @@ mod tests {
                 expected: STATE_KIND
             }
         );
-        // A future state version.
-        let mut future_state = state.to_vec();
+        // Any other state version, earlier or later (RVW-8 changed the layout).
         let version_at = 1 + 1 + STATE_KIND.len();
-        assert_eq!(u64::from(future_state[version_at]), STATE_VERSION);
-        future_state[version_at] = 0x03;
-        assert_eq!(
-            decode_state(&future_state, &original).unwrap_err(),
-            PersistError::UnsupportedVersion {
-                found: 3,
-                supported: STATE_VERSION
-            }
-        );
+        assert_eq!(u64::from(state[version_at]), STATE_VERSION);
+        for other in (0u8..24).filter(|other| u64::from(*other) != STATE_VERSION) {
+            let mut edited = state.to_vec();
+            edited[version_at] = other;
+            assert_eq!(
+                decode_state(&edited, &original).unwrap_err(),
+                PersistError::UnsupportedVersion {
+                    found: u64::from(other),
+                    supported: STATE_VERSION
+                }
+            );
+        }
     }
 
     /// Re-encodes a record with one field replaced by a raw CBOR value.
@@ -913,6 +974,34 @@ mod tests {
 
         // Sanity: the rewriter itself is neutral.
         assert_eq!(with_field(&bytes, "no such field", &|_| {}), bytes);
+
+        // RVW-16: the maker's identity is checked on load and changes with
+        // the bytes; an endpoint that could not have been stored is refused.
+        let moved = edit("maker_peer", &|e| {
+            e.bytes(&[0x4e; 38]);
+        })
+        .expect("another well-formed identity loads");
+        assert_ne!(moved.maker().peer(), original.maker().peer());
+        assert!(!moved.accepts_message_from(original.maker().peer(), original.swap_id()));
+        assert!(matches!(
+            edit("maker_peer", &|e| {
+                e.bytes(&[]);
+            })
+            .unwrap_err(),
+            PersistError::Decode(WireError::Key(_))
+        ));
+        for field in ["maker_address", "provider"] {
+            assert!(
+                matches!(
+                    edit(field, &|e| {
+                        e.text("");
+                    })
+                    .unwrap_err(),
+                    PersistError::Record(RecordRefusal::Endpoint(_))
+                ),
+                "{field}"
+            );
+        }
 
         // Another Bitcoin key: the stored lock no longer pays the shared script.
         assert!(matches!(
@@ -1119,6 +1208,36 @@ mod tests {
             decode_state(&e.finish(), &record_a).unwrap_err(),
             PersistError::Inconsistent(_)
         ));
+
+        // RVW-8: the sweep states carry the maker's share through the log,
+        // and it is checked like the one in `BtcRedeemed`.
+        let share = *maker().spend_share.to_le_bytes();
+        for name in ["SweepBuilt", "SweepPublished"] {
+            let entry = |share: &[u8; 32]| {
+                let mut e = Encoder::new();
+                e.array(4).text(STATE_KIND).uint(STATE_VERSION);
+                e.array(4).text(name).bytes(&[5, 6, 7]).bytes(share).null();
+                e.array(3).null().bool(false).bool(false);
+                decode_state(&e.finish(), &record_a)
+            };
+            let (state, _) = entry(&share).expect("a sweep entry with this swap's share");
+            let (State::SweepBuilt { maker_share, .. } | State::SweepPublished { maker_share, .. }) =
+                &state
+            else {
+                panic!("expected a sweep state");
+            };
+            assert_eq!(*maker_share.to_le_bytes(), share);
+            assert!(matches!(
+                entry(&wrong).unwrap_err(),
+                PersistError::Inconsistent(_)
+            ));
+            // The previous layout, a sweep without the share, is not accepted.
+            let mut e = Encoder::new();
+            e.array(4).text(STATE_KIND).uint(STATE_VERSION);
+            e.array(2).text(name).bytes(&[5, 6, 7]);
+            e.array(3).null().bool(false).bool(false);
+            assert!(decode_state(&e.finish(), &record_a).is_err());
+        }
     }
 
     #[test]

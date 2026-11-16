@@ -31,9 +31,10 @@ use crate::{
         JointMoneroKeys, MakerSpendShare, MoneroPublicShare, MoneroSpendKey, MoneroViewKey,
         SecpPublicKey, SwapId,
     },
-    machine::{step, Event, Progress, State, SwapRecord, TakerPolicy},
+    machine::{step, tests::endpoint, Event, Progress, State, SwapRecord, TakerPolicy},
     monero::{LockEvidence, LockTransactionBytes},
     params::{MoneroNetwork, NetworkProfile, SwapNetwork},
+    setup::{tests::reserved, PriceLimit},
     setup::{
         build_message4, check_message1, check_message3, check_spot_price_response, AcceptedQuote,
         CommittedSetup, LockPlan, RefundSignatures, SetupTerms, TakerSecrets,
@@ -1164,11 +1165,12 @@ fn replay_setup(name: &'static str) {
     );
     let terms = SetupTerms::new(
         scenario.profile,
-        scenario.swap_id,
-        false,
+        reserved(scenario.swap_id),
         scenario.btc,
         &scenario.refund_address,
         quote,
+        // The captured swaps ran at the maker's quote; the limit is one piconero.
+        PriceLimit::MinXmrPiconero(1),
         5,
         limits,
     )
@@ -1349,6 +1351,7 @@ fn replay_setup(name: &'static str) {
         &setup,
         &terms,
         &scenario.secrets(),
+        endpoint(),
         signed_lock,
         scenario.lock_fee,
         1,

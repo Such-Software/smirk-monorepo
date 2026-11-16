@@ -17,6 +17,7 @@ pub mod hex;
 pub mod live;
 pub mod log;
 pub mod monerod;
+pub mod registry;
 pub mod store;
 pub mod swap;
 pub mod sweep;

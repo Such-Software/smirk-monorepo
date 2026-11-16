@@ -47,7 +47,8 @@ use eigenswap_core::{
         ENCRYPTED_SIGNATURE_PROTOCOL_ID, QUOTE_PROTOCOL_ID, SETUP_PROTOCOL_ID,
     },
     setup::{
-        AcceptedQuote, LockPlan, SetupTerms, TakerSecrets, VerifiedMessage1, VerifiedMessage3,
+        AcceptedQuote, FinalTerms, LockPlan, PriceLimit, RegistryAnswer, ReservedSwapId,
+        SetupTerms, SwapIdRegistry, TakerSecrets, VerifiedMessage1, VerifiedMessage3,
     },
     wire::{
         frame::{encode_frame, FrameReader},
@@ -1016,6 +1017,28 @@ fn p2wpkh(key: &SecpPublicKey) -> Vec<u8> {
     script
 }
 
+/// A swap identifier registry that lives as long as the value. For tests
+/// only: nothing here is durable (RVW-17).
+#[derive(Default)]
+pub struct MemoryRegistry(std::collections::HashSet<SwapId>);
+
+impl SwapIdRegistry for MemoryRegistry {
+    type Error = std::convert::Infallible;
+
+    fn record(&mut self, swap_id: &SwapId) -> Result<RegistryAnswer, Self::Error> {
+        Ok(if self.0.insert(*swap_id) {
+            RegistryAnswer::RecordedNew
+        } else {
+            RegistryAnswer::SeenBefore
+        })
+    }
+}
+
+/// Reserves an identifier in a registry of its own.
+pub fn reserved(swap_id: SwapId) -> ReservedSwapId {
+    ReservedSwapId::reserve(&mut MemoryRegistry::default(), swap_id).expect("a new identifier")
+}
+
 /// The taker's side of one attempt: fresh keys and terms for the stub's quote.
 pub struct TestTaker {
     pub bitcoin: BitcoinSecretKey,
@@ -1035,11 +1058,12 @@ impl TestTaker {
         .expect("an offer");
         let terms = SetupTerms::new(
             profile(),
-            SwapId::random(&mut rng),
-            false,
+            reserved(SwapId::random(&mut rng)),
             BTC,
             REFUND_ADDRESS,
             quote,
+            // RVW-15: the test taker accepts up to ten percent above the stub's price.
+            PriceLimit::MaxPriceSatPerXmr(PRICE + PRICE / 10),
             5,
             LocalFeeLimits::from_estimate_per_kvb(FEE_RATE, BTC).expect("fits"),
         )
@@ -1078,6 +1102,10 @@ pub struct TestWallet {
     pub proved: usize,
     pub decided: usize,
     pub fail_funding: bool,
+    /// How long the wallet takes to decide, on tokio's clock.
+    pub decide_after: Option<std::time::Duration>,
+    /// The final terms the wallet was shown when asked to decide (RVW-15).
+    pub shown: Option<FinalTerms>,
 }
 
 impl TestWallet {
@@ -1090,6 +1118,8 @@ impl TestWallet {
             proved: 0,
             decided: 0,
             fail_funding: false,
+            decide_after: None,
+            shown: None,
         }
     }
 }
@@ -1168,8 +1198,13 @@ impl SetupHooks for TestWallet {
         _plan: &LockPlan,
         _verified: &VerifiedMessage1,
         _signatures: &VerifiedMessage3,
+        final_terms: &FinalTerms,
     ) -> Decision {
         self.decided += 1;
+        self.shown = Some(*final_terms);
+        if let Some(delay) = self.decide_after {
+            tokio::time::sleep(delay).await;
+        }
         match self.deciding {
             Deciding::Commit => Decision::Commit,
             Deciding::Abort => Decision::Abort,

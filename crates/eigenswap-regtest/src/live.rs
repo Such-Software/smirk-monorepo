@@ -23,16 +23,18 @@ use eigenswap_core::{
         tx::{Transaction, Txid},
     },
     machine::{
-        BitcoinView, Effect, Event, MoneroLockRef, Observation, State, SwapRecord, TakerPolicy,
-        TxStatus,
+        outcome_is_provisional, BitcoinView, Effect, Event, MoneroLockRef, Observation, State,
+        SwapRecord, TakerPolicy, TxStatus,
     },
     monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
-    params::{MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS},
+    params::{
+        MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS, OUTCOME_CONFIRMATIONS,
+    },
     persist::encode_state,
     wire::post_setup::encode_encrypted_signature_request,
 };
 use eigenswap_net::{
-    client::MakerClient,
+    client::{peer_identity, MakerClient},
     connection::{PendingTransferProof, TransferProofs},
     identity::NetworkIdentity,
 };
@@ -178,6 +180,8 @@ pub struct Live {
     broadcast_count: u32,
     sent_at: HashMap<Txid, u32>,
     snapshot: Snapshot,
+    /// The Bitcoin side of the last observation, for RVW-6.
+    last_view: BitcoinView,
     last_chain_log: String,
 }
 
@@ -226,6 +230,7 @@ impl Live {
             broadcast_count: 0,
             sent_at: HashMap::new(),
             snapshot: Snapshot::default(),
+            last_view: BitcoinView::default(),
             last_chain_log: String::new(),
         }
     }
@@ -374,8 +379,10 @@ impl Live {
         let pending = tokio::time::timeout(Duration::from_millis(20), proofs.next())
             .await
             .ok()??;
-        let ours = pending.request().swap_id == *self.record.swap_id()
-            && *pending.peer() == self.env.endpoints.maker_peer;
+        // FSM-63, RVW-16: the origin is compared with the stored record by
+        // the library, here and again in the machine.
+        let (peer, swap_id) = (peer_identity(pending.peer()), pending.request().swap_id);
+        let ours = self.record.accepts_message_from(&peer, &swap_id);
         self.log.info(format!(
             "transfer proof received: swap {:?}, Monero transaction {}, for this swap: {ours}",
             pending.request().swap_id,
@@ -388,7 +395,8 @@ impl Live {
         }
         Some(Event::TransferProof {
             proof,
-            from_maker_of_this_swap: ours,
+            swap_id,
+            peer,
         })
     }
 
@@ -538,7 +546,7 @@ impl Live {
         let mut monero_lock_confirmations = 0;
         let mut sweep_confirmations = 0;
         let sweep_txid = match &position.state {
-            State::SweepBuilt { sweep } | State::SweepPublished { sweep } => {
+            State::SweepBuilt { sweep, .. } | State::SweepPublished { sweep, .. } => {
                 sweep::transaction_hash(sweep)
             }
             _ => None,
@@ -574,6 +582,7 @@ impl Live {
             self.last_chain_log = text;
         }
         self.snapshot = snapshot;
+        self.last_view = bitcoin;
         Ok(Observation {
             now_secs: now_secs(),
             bitcoin,
@@ -689,9 +698,9 @@ impl Live {
     /// bytes; nothing is ever signed a second time (XMR-88, XMR-89).
     async fn publish_sweep(&mut self, position: &Position) -> Option<Event> {
         let bytes = match (&position.state, self.pending_publish.as_ref()) {
-            (State::SweepBuilt { sweep }, Some(_)) => sweep.clone(),
+            (State::SweepBuilt { sweep, .. }, Some(_)) => sweep.clone(),
             // XMR-88: published, and the daemon no longer knows it.
-            (State::SweepPublished { sweep }, _)
+            (State::SweepPublished { sweep, .. }, _)
                 if self.snapshot.sweep_confirmations == 0
                     && self
                         .last_submit
@@ -792,7 +801,9 @@ impl Live {
                         .info("encrypted signature acknowledged by the maker");
                     self.pending_encsig = None;
                     self.encsig_sent_at = Some(Instant::now());
-                    Some(Event::EncryptedSignatureAcknowledged)
+                    Some(Event::EncryptedSignatureAcknowledged {
+                        peer: peer_identity(client.peer()),
+                    })
                 }
                 Err(error) => {
                     self.log.warn(format!(
@@ -822,7 +833,10 @@ impl Live {
                         .info(format!("cooperative redeem answer: {response:?}"));
                     self.pending_redeem = None;
                     self.redeem_pass_over = true;
-                    Some(Event::CooperativeRedeem(response))
+                    Some(Event::CooperativeRedeem {
+                        peer: peer_identity(client.peer()),
+                        response,
+                    })
                 }
                 Err(error) => {
                     self.log.warn(format!(
@@ -1085,6 +1099,14 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
     let sent = |what: &str| {
         format!("the {what}, broadcast in this run and not yet listed by the Electrum server, to confirm: mine-btc 1")
     };
+    // RVW-6: a confirmed outcome that is not yet deep enough to close the swap.
+    let deepen = |what: &str, status: TxStatus| {
+        let left = blocks(status.confirmations(), OUTCOME_CONFIRMATIONS).max(1);
+        format!(
+            "the {what} to reach {OUTCOME_CONFIRMATIONS} confirmations (it has {}): mine-btc {left}",
+            status.confirmations()
+        )
+    };
     let lock = chain.status("lock");
     let to_cancel = blocks(lock.confirmations(), profile.cancel_timelock);
     let cancel_path = || match chain.status("cancel") {
@@ -1109,7 +1131,7 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
                 Some(TxStatus::InMempool) => {
                     "the refund, in the mempool, to confirm: mine-btc 1".into()
                 }
-                Some(_) => format!("the refund is confirmed: {again}"),
+                Some(status) => deepen("refund", status),
             }
         }
     };
@@ -1162,12 +1184,18 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
                 TxStatus::Unseen if live.broadcasts.contains_key("reclaim") => sent("reclaim"),
                 TxStatus::Unseen => format!("the reclaim, which may be broadcast now: {again}"),
                 TxStatus::InMempool => "the reclaim, in the mempool, to confirm: mine-btc 1".into(),
-                TxStatus::Confirmed(_) => format!("the reclaim is confirmed: {again}"),
+                status @ TxStatus::Confirmed(_) => deepen("reclaim", status),
             }
         }
-        State::EarlyRefundSeen => "the maker's early refund to confirm: mine-btc 1".into(),
+        State::EarlyRefundSeen => match chain.status("early_refund") {
+            status @ TxStatus::Confirmed(_) => deepen("maker's early refund", status),
+            _ => "the maker's early refund to confirm: mine-btc 1".into(),
+        },
         State::WithholdSeen => "the maker's withhold transaction to confirm: mine-btc 1".into(),
-        State::MercySeen => "the maker's mercy transaction to confirm: mine-btc 1".into(),
+        State::MercySeen => match chain.status("mercy") {
+            status @ TxStatus::Confirmed(_) => deepen("maker's mercy transaction", status),
+            _ => "the maker's mercy transaction to confirm: mine-btc 1".into(),
+        },
         State::Punished => "the maker: the swap was punished, and only the maker's answer to a cooperative redeem request can still release the Monero. Run resume to ask again.".into(),
         State::Withheld => "the maker: it withheld the deposit and may or may not return it with a mercy transaction. Run resume to look again.".into(),
         other => format!("nothing this harness can do in state {}", state_name(other)),
@@ -1217,7 +1245,10 @@ pub async fn run(
             State::Withheld => true,
             _ => false,
         };
-        if pass_over {
+        // RVW-6: while the punish or the withhold is not deep enough to be
+        // the outcome, the pass is not the end: a reorganization that
+        // removes it puts the refund or the reclaim back in reach.
+        if pass_over && !outcome_is_provisional(policy, &position.state, &live.last_view) {
             break Outcome::NeedsMaker;
         }
         if Instant::now() >= deadline {

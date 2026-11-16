@@ -69,6 +69,51 @@ pub enum KeyError {
     /// XMR-80: the combined spend key does not open the lock address.
     #[error("refused (XMR-80): combined spend key does not match the lock address")]
     SpendKeyMismatch,
+    /// RVW-16: a peer identity must be between 2 and 64 bytes.
+    #[error("refused (RVW-16): a peer identity of {0} bytes is not a libp2p peer identity")]
+    PeerIdentityLength(usize),
+}
+
+/// The identity a libp2p peer authenticated as: the bytes of its peer ID,
+/// a multihash (NET-22, FSM-8, RVW-16).
+///
+/// This crate does not interpret the bytes. It stores the maker's identity
+/// with the swap and compares the origin of every post-setup message with
+/// it (FSM-63, RVW-16).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct PeerIdentity(Vec<u8>);
+
+impl PeerIdentity {
+    /// Longest identity accepted. An Ed25519 peer ID is 38 bytes.
+    pub const MAX_LEN: usize = 64;
+
+    /// Wraps the bytes of a peer ID. Refuses lengths no peer ID has, so a
+    /// stored value stays bounded (RVW-16).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KeyError> {
+        if bytes.len() < 2 || bytes.len() > Self::MAX_LEN {
+            return Err(KeyError::PeerIdentityLength(bytes.len()));
+        }
+        Ok(Self(bytes.to_vec()))
+    }
+
+    /// The peer ID bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Display for PeerIdentity {
+    /// The usual text form of a peer ID: base58 of the multihash.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&bs58::encode(&self.0).into_string())
+    }
+}
+
+impl fmt::Debug for PeerIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PeerIdentity({self})")
+    }
 }
 
 /// Swap identifier: 16 bytes in RFC 4122 field order (XMR-8, SET-13, SET-77).

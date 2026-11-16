@@ -61,6 +61,38 @@ pub enum SetupRefusal {
     /// XMR-16, SET-79: a swap identifier is never used twice.
     #[error("refused (XMR-16, SET-79): this swap identifier has been used before")]
     SwapIdReused,
+    /// RVW-17: the durable registry of swap identifiers could not answer.
+    /// Without its answer the identifier counts as used.
+    #[error("refused (RVW-17): the swap identifier registry could not record the identifier, so it is treated as used: {0}")]
+    SwapIdRegistryUnavailable(String),
+    /// RVW-15: the terms carry a price limit that accepts everything or nothing.
+    #[error("refused (RVW-15): the price limit of the attempt is zero; state the worst price or the least Monero amount that is acceptable")]
+    PriceLimitUnusable,
+    /// RVW-15: the quote implies no Monero at all for the amount.
+    #[error("refused (RVW-15): the quoted price yields zero piconero for {btc} sat")]
+    ExpectedXmrZero {
+        /// The lock amount in sat.
+        btc: u64,
+    },
+    /// RVW-15: the quote is worse than the worst price the user accepts.
+    #[error("refused (RVW-15): the quote of {quoted_price} sat per XMR yields {expected} piconero, below the {least_accepted} piconero the terms accept")]
+    QuoteBeyondLimit {
+        /// The quoted price of one XMR in sat.
+        quoted_price: u64,
+        /// The XMR the quote implies for the amount.
+        expected: u64,
+        /// The least XMR the user's limit accepts for the amount.
+        least_accepted: u64,
+    },
+    /// RVW-15: the maker's setup offer is worse than the user accepts,
+    /// whatever its own quote and the tolerance of SET-22 allow.
+    #[error("refused (RVW-15): the maker offered {offered} piconero, below the {least_accepted} piconero the terms accept")]
+    OfferBeyondLimit {
+        /// The XMR the maker offered in setup.
+        offered: u64,
+        /// The least XMR the user's limit accepts for the amount.
+        least_accepted: u64,
+    },
     /// NET-55, NET-60 item 3: zero price, zero maximum or minimum above maximum.
     #[error("refused (NET-60 item 3): the maker has no offer")]
     NoOffer,
@@ -268,6 +300,12 @@ impl AcceptedQuote {
         self.price
     }
 
+    /// When the quote was received, in seconds (NET-57).
+    #[must_use]
+    pub const fn received_at_secs(&self) -> u64 {
+        self.received_at_secs
+    }
+
     /// The quoted anti-spam deposit ratio (NET-53).
     #[must_use]
     pub const fn deposit_ratio(&self) -> Decimal {
@@ -298,8 +336,107 @@ pub fn expected_xmr(btc: u64, price: u64) -> Result<u64, SetupRefusal> {
 }
 
 // ---------------------------------------------------------------------------
+// Swap identifier registry (RVW-17, XMR-16, SET-79)
+// ---------------------------------------------------------------------------
+
+/// What durable storage answered when it was asked to record a swap
+/// identifier (RVW-17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistryAnswer {
+    /// The identifier was not in storage and is recorded durably now.
+    RecordedNew,
+    /// The identifier was already in storage.
+    SeenBefore,
+}
+
+/// Durable storage of every swap identifier this wallet has ever put into
+/// a setup attempt (RVW-17, XMR-16, SET-79).
+///
+/// What an implementation owes:
+///
+/// - `record` answers from storage that survives a restart, a restore and,
+///   where keys are derived from a seed, every device of that seed (XMR-16).
+/// - It returns [`RegistryAnswer::RecordedNew`] only after the identifier is
+///   durable: written, flushed and read back. Attempts that later fail stay
+///   recorded.
+/// - When storage cannot be read or written it returns an error. It never
+///   answers "new" because it could not look.
+///
+/// The core takes no boolean and no constant in place of this answer: a
+/// [`ReservedSwapId`] can only come from [`ReservedSwapId::reserve`].
+pub trait SwapIdRegistry {
+    /// Why storage could not answer.
+    type Error: core::fmt::Display;
+
+    /// Records `swap_id` unless it is already recorded, and says which.
+    fn record(&mut self, swap_id: &SwapId) -> Result<RegistryAnswer, Self::Error>;
+}
+
+/// Longest registry error text carried in a refusal.
+const REGISTRY_ERROR_MAX_CHARS: usize = 200;
+
+/// A swap identifier that durable storage recorded as new (RVW-17). It is
+/// the only way to name a swap in [`SetupTerms`], and it is consumed there,
+/// so one reservation starts at most one set of terms.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReservedSwapId(SwapId);
+
+impl ReservedSwapId {
+    /// Records the identifier in the registry before any setup message can
+    /// carry it (RVW-17). Fails closed: an identifier seen before is
+    /// refused (XMR-16), and so is one the registry could not record.
+    pub fn reserve<R: SwapIdRegistry + ?Sized>(
+        registry: &mut R,
+        swap_id: SwapId,
+    ) -> Result<Self, SetupRefusal> {
+        match registry.record(&swap_id) {
+            Ok(RegistryAnswer::RecordedNew) => Ok(Self(swap_id)),
+            Ok(RegistryAnswer::SeenBefore) => Err(SetupRefusal::SwapIdReused),
+            Err(error) => Err(SetupRefusal::SwapIdRegistryUnavailable(
+                error
+                    .to_string()
+                    .chars()
+                    .take(REGISTRY_ERROR_MAX_CHARS)
+                    .collect(),
+            )),
+        }
+    }
+
+    /// The reserved identifier.
+    #[must_use]
+    pub const fn swap_id(&self) -> &SwapId {
+        &self.0
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Terms and secrets of one attempt
 // ---------------------------------------------------------------------------
+
+/// The worst exchange the user accepts for this attempt (RVW-15). A quote
+/// or an offer beyond it is refused whatever the maker's own quote says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceLimit {
+    /// The highest price of one XMR, in sat, the user accepts.
+    MaxPriceSatPerXmr(u64),
+    /// The least Monero, in piconero, the user accepts for the lock amount.
+    MinXmrPiconero(u64),
+}
+
+impl PriceLimit {
+    /// The least XMR in piconero the limit accepts for `btc` sat. A limit
+    /// of zero is refused: it would accept nothing as a price and
+    /// everything as an amount, and neither is a decision by the user.
+    fn least_xmr(self, btc: u64) -> Result<u64, SetupRefusal> {
+        match self {
+            Self::MaxPriceSatPerXmr(0) | Self::MinXmrPiconero(0) => {
+                Err(SetupRefusal::PriceLimitUnusable)
+            }
+            Self::MaxPriceSatPerXmr(price) => expected_xmr(btc, price),
+            Self::MinXmrPiconero(amount) => Ok(amount),
+        }
+    }
+}
 
 /// What the taker decided before opening the setup stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -310,32 +447,55 @@ pub struct SetupTerms {
     refund_address: String,
     refund_script: ScriptPubkey,
     quote: AcceptedQuote,
+    least_xmr: u64,
     tolerance_percent: u64,
     fee_limits: LocalFeeLimits,
 }
 
 impl SetupTerms {
-    /// Assembles the terms of an attempt.
+    /// Assembles the terms of an attempt. All of this happens before the
+    /// setup stream is opened.
     ///
-    /// Refuses a swap identifier seen before (XMR-16, SET-79), an amount
-    /// outside the accepted quote (NET-60), and a refund address that is not
-    /// a supported type on the swap's network (BTC-92). `tolerance_percent`
-    /// is the whole-percent price tolerance of SET-22.
-    #[allow(clippy::too_many_arguments)]
+    /// The swap identifier must have been recorded as new by the durable
+    /// registry (RVW-17, XMR-16, SET-79). Refuses an amount outside the
+    /// accepted quote (NET-60), a quote that yields no Monero or less than
+    /// `price_limit` accepts (RVW-15), and a refund address that is not a
+    /// supported type on the swap's network (BTC-92). `tolerance_percent`
+    /// is the whole-percent price tolerance of SET-22, applied to the
+    /// maker's offer against its own quote; `price_limit` bounds that offer
+    /// in absolute terms.
+    ///
+    /// The age of the quote is checked when the stream is opened and again
+    /// at `Commit` ([`Self::check_quote_fresh`], NET-60 item 6).
+    // The reservation is taken by value on purpose: it is used up here.
+    #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
     pub fn new(
         profile: NetworkProfile,
-        swap_id: SwapId,
-        swap_id_seen_before: bool,
+        swap_id: ReservedSwapId,
         btc: u64,
         refund_address: &str,
         quote: AcceptedQuote,
+        price_limit: PriceLimit,
         tolerance_percent: u64,
         fee_limits: LocalFeeLimits,
     ) -> Result<Self, SetupRefusal> {
-        if swap_id_seen_before {
-            return Err(SetupRefusal::SwapIdReused);
-        }
+        let ReservedSwapId(swap_id) = swap_id;
         quote.check_amount(btc)?;
+        // RVW-15: the user's limit, before anything is sent to the maker.
+        let least_xmr = price_limit.least_xmr(btc)?;
+        let expected = expected_xmr(btc, quote.price())?;
+        if expected == 0 {
+            return Err(SetupRefusal::ExpectedXmrZero { btc });
+        }
+        let price_too_high =
+            matches!(price_limit, PriceLimit::MaxPriceSatPerXmr(max) if quote.price() > max);
+        if price_too_high || expected < least_xmr {
+            return Err(SetupRefusal::QuoteBeyondLimit {
+                quoted_price: quote.price(),
+                expected,
+                least_accepted: least_xmr,
+            });
+        }
         let refund_script =
             ScriptPubkey::from_address(refund_address, &profile).map_err(|source| {
                 SetupRefusal::Address {
@@ -350,9 +510,23 @@ impl SetupTerms {
             refund_address: refund_address.to_owned(),
             refund_script,
             quote,
+            least_xmr,
             tolerance_percent,
             fee_limits,
         })
+    }
+
+    /// NET-60 item 6, section 07 item 14: the accepted quote must be
+    /// younger than 180 s. Called by the networking layer before the setup
+    /// stream is opened and again at the moment of `Commit`.
+    pub fn check_quote_fresh(&self, now_secs: u64) -> Result<(), SetupRefusal> {
+        self.quote.check_fresh(now_secs)
+    }
+
+    /// The least XMR in piconero the user's price limit accepts (RVW-15).
+    #[must_use]
+    pub const fn least_xmr(&self) -> u64 {
+        self.least_xmr
     }
 
     /// The network profile (SET-88).
@@ -457,12 +631,22 @@ pub fn check_spot_price_response(
         Envelope::Ok(SpotPriceResponse::Error(error)) => {
             Err(SetupRefusal::SpotPriceDeclined(error))
         }
-        Envelope::Ok(SpotPriceResponse::Xmr(offered)) => check_price(
-            terms.btc,
-            terms.quote.price(),
-            offered,
-            terms.tolerance_percent,
-        ),
+        Envelope::Ok(SpotPriceResponse::Xmr(offered)) => {
+            // RVW-15: the user's limit bounds the offer in absolute terms;
+            // SET-22 only compares it with the maker's own quote.
+            if offered == 0 || offered < terms.least_xmr {
+                return Err(SetupRefusal::OfferBeyondLimit {
+                    offered,
+                    least_accepted: terms.least_xmr,
+                });
+            }
+            check_price(
+                terms.btc,
+                terms.quote.price(),
+                offered,
+                terms.tolerance_percent,
+            )
+        }
     }
 }
 
@@ -812,6 +996,86 @@ impl VerifiedMessage3 {
     }
 }
 
+/// Which refund the maker signed (FSM-82).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundVariant {
+    /// The full refund: the whole cancel output returns in one transaction.
+    Full,
+    /// The partial refund, then the reclaim of the deposit after its
+    /// timelock. The maker can withhold the deposit first (FSM-107).
+    PartialWithReclaim,
+}
+
+/// The final terms of a swap, for the user's approval before `Commit`
+/// (SET-64, RVW-15, FSM-78, FSM-116). Every number is in the unit the
+/// field names; nothing here is secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FinalTerms {
+    /// The amount locked, in sat.
+    pub btc: u64,
+    /// The fee of the lock transaction, in sat, paid on top of `btc`.
+    pub lock_fee: u64,
+    /// The Monero the maker must lock, in piconero (SET-21, XMR-66).
+    pub xmr_piconero: u64,
+    /// The least Monero the user's price limit accepts (RVW-15).
+    pub least_xmr_piconero: u64,
+    /// The anti-spam deposit in sat; zero with the full refund (BTC-61).
+    pub deposit: u64,
+    /// Which refund the maker signed (FSM-82).
+    pub refund_variant: RefundVariant,
+    /// What the maker's redeem transaction pays in fees, in sat (happy path).
+    pub redeem_path_fee: u64,
+    /// What the taker pays in fees to get its Bitcoin back: cancel and the
+    /// refund, and the reclaim when there is a deposit, in sat (FSM-116 b).
+    pub refund_path_fee: u64,
+    /// What cancel and punish pay in fees, in sat (FSM-78).
+    pub punish_path_fee: u64,
+    /// What the maker's early refund pays in fees, in sat.
+    pub early_refund_path_fee: u64,
+    /// Whether a punish would be unrecoverable even with an honest maker:
+    /// the cooperative redeem is refused for this swap (FSM-78). Warn or
+    /// refuse (section 07 item 15).
+    pub cooperative_redeem_at_risk: bool,
+    /// When the accepted quote was received, in seconds (NET-60 item 6).
+    pub quote_received_at_secs: u64,
+}
+
+impl FinalTerms {
+    /// Collects the final terms from what the handshake verified.
+    #[must_use]
+    pub fn new(
+        terms: &SetupTerms,
+        plan: &LockPlan,
+        verified: &VerifiedMessage1,
+        signatures: &VerifiedMessage3,
+    ) -> Self {
+        let fees = verified.fees();
+        // FSM-82: when a record holds both sets the full refund is used.
+        let refund_variant = match signatures.refund() {
+            RefundSignatures::Full { .. } => RefundVariant::Full,
+            RefundSignatures::Partial { .. } => RefundVariant::PartialWithReclaim,
+        };
+        let refund_transactions = match refund_variant {
+            RefundVariant::Full => 2,
+            RefundVariant::PartialWithReclaim => 3,
+        };
+        Self {
+            btc: terms.btc(),
+            lock_fee: plan.lock().fee(),
+            xmr_piconero: verified.offered_xmr().piconero(),
+            least_xmr_piconero: terms.least_xmr(),
+            deposit: verified.deposit(),
+            refund_variant,
+            redeem_path_fee: fees.redeem_fee,
+            refund_path_fee: fees.base.saturating_mul(refund_transactions),
+            punish_path_fee: fees.base.saturating_mul(2),
+            early_refund_path_fee: fees.base,
+            cooperative_redeem_at_risk: verified.cooperative_redeem_at_risk(),
+            quote_received_at_secs: terms.quote.received_at_secs(),
+        }
+    }
+}
+
 /// Verifies Message3 against the locally built templates (SET-53 to SET-55,
 /// BTC-36). A failure is local: nothing is sent and the taker never locks.
 pub fn check_message3(
@@ -1032,6 +1296,36 @@ pub(crate) mod tests {
     pub(crate) const BTC: u64 = 1_000_000;
     const PRICE: u64 = 500_000; // sat per XMR
     const OFFERED: u64 = 2_000_000_000_000; // exactly btc * 10^12 / price
+    /// The worst price the test taker accepts: ten percent above the quote.
+    pub(crate) const LIMIT: PriceLimit = PriceLimit::MaxPriceSatPerXmr(550_000);
+
+    /// A registry that lives as long as the value. For tests only: it is
+    /// not durable. `broken` makes it fail the way unreadable storage does.
+    #[derive(Default)]
+    pub(crate) struct MemoryRegistry {
+        seen: std::collections::HashSet<SwapId>,
+        pub(crate) broken: bool,
+    }
+
+    impl SwapIdRegistry for MemoryRegistry {
+        type Error = &'static str;
+
+        fn record(&mut self, swap_id: &SwapId) -> Result<RegistryAnswer, Self::Error> {
+            if self.broken {
+                return Err("the registry file cannot be read");
+            }
+            if self.seen.insert(*swap_id) {
+                Ok(RegistryAnswer::RecordedNew)
+            } else {
+                Ok(RegistryAnswer::SeenBefore)
+            }
+        }
+    }
+
+    /// Reserves an identifier in a registry of its own.
+    pub(crate) fn reserved(swap_id: SwapId) -> ReservedSwapId {
+        ReservedSwapId::reserve(&mut MemoryRegistry::default(), swap_id).expect("a new identifier")
+    }
 
     pub(crate) fn address(kind: AddressKind, seed: u8) -> String {
         oracle_addresses(SwapNetwork::Mainnet, seed)
@@ -1074,11 +1368,11 @@ pub(crate) mod tests {
         let mut rng = ChaCha20Rng::from_seed([0xa0; 32]);
         let terms = SetupTerms::new(
             SwapNetwork::Mainnet.profile(),
-            SwapId::random(&mut rng),
-            false,
+            reserved(SwapId::random(&mut rng)),
             BTC,
             &address(AddressKind::P2wpkh, 1),
             quote(ratio),
+            LIMIT,
             5,
             LocalFeeLimits::from_estimate_per_kvb(2_000, BTC).expect("fits"),
         )
@@ -1260,23 +1554,43 @@ pub(crate) mod tests {
     fn terms_refuse_reused_identifiers_and_bad_refund_addresses() {
         let mut rng = ChaCha20Rng::from_seed([0xa2; 32]);
         let limits = LocalFeeLimits::from_estimate_per_kvb(2_000, BTC).expect("fits");
-        let new = |seen, btc, refund: &str| {
+        let swap_id = SwapId::random(&mut ChaCha20Rng::from_seed([1; 32]));
+        let new = |_fresh: bool, btc, refund: &str| {
             SetupTerms::new(
                 SwapNetwork::Mainnet.profile(),
-                SwapId::random(&mut ChaCha20Rng::from_seed([1; 32])),
-                seen,
+                reserved(swap_id),
                 btc,
                 refund,
                 quote("0"),
+                LIMIT,
                 5,
                 limits,
             )
         };
-        // XMR-16, SET-79.
+        // XMR-16, SET-79, RVW-17: the answer comes from the registry, and
+        // the first use is what records the identifier.
+        let mut registry = MemoryRegistry::default();
+        let first = ReservedSwapId::reserve(&mut registry, swap_id).expect("new");
+        assert_eq!(first.swap_id(), &swap_id);
         assert_eq!(
-            new(true, BTC, &address(AddressKind::P2wpkh, 1)).unwrap_err(),
+            ReservedSwapId::reserve(&mut registry, swap_id).unwrap_err(),
             SetupRefusal::SwapIdReused
         );
+        // An identifier stays recorded whatever became of its attempt.
+        assert_eq!(
+            ReservedSwapId::reserve(&mut registry, swap_id).unwrap_err(),
+            SetupRefusal::SwapIdReused
+        );
+        // A registry that cannot answer is not "never seen": it fails closed.
+        registry.broken = true;
+        let other = SwapId::random(&mut ChaCha20Rng::from_seed([3; 32]));
+        assert!(matches!(
+            ReservedSwapId::reserve(&mut registry, other).unwrap_err(),
+            SetupRefusal::SwapIdRegistryUnavailable(_)
+        ));
+        // And an answer it never gave cannot be claimed once it works again.
+        registry.broken = false;
+        ReservedSwapId::reserve(&mut registry, other).expect("recorded only now");
         assert_eq!(
             new(false, 5, &address(AddressKind::P2wpkh, 1)).unwrap_err(),
             SetupRefusal::AmountOutsideQuote
@@ -1374,15 +1688,169 @@ pub(crate) mod tests {
             error,
             SetupRefusal::MakerError(SetupError::InvalidDleqProof)
         );
-        // A low offer.
+        // A low offer: inside the user's limit, outside the tolerance on
+        // the maker's own quote (SET-22).
+        assert!(matches!(
+            check_spot_price_response(
+                &taker.terms,
+                Envelope::Ok(SpotPriceResponse::Xmr(1_850_000_000_000))
+            )
+            .unwrap_err(),
+            SetupRefusal::OfferBelowQuote { .. }
+        ));
+        // RVW-15: beyond the user's limit, whatever the quote said.
         assert!(matches!(
             check_spot_price_response(
                 &taker.terms,
                 Envelope::Ok(SpotPriceResponse::Xmr(OFFERED / 2))
             )
             .unwrap_err(),
-            SetupRefusal::OfferBelowQuote { .. }
+            SetupRefusal::OfferBeyondLimit { .. }
         ));
+    }
+
+    #[test]
+    fn terms_carry_the_worst_price_the_user_accepts() {
+        // RVW-15: checked when the terms are formed, before any stream exists.
+        let mut rng = ChaCha20Rng::from_seed([0xa7; 32]);
+        let mut new = |btc: u64, quote: AcceptedQuote, limit: PriceLimit, tolerance: u64| {
+            SetupTerms::new(
+                SwapNetwork::Mainnet.profile(),
+                reserved(SwapId::random(&mut rng)),
+                btc,
+                &address(AddressKind::P2wpkh, 1),
+                quote,
+                limit,
+                tolerance,
+                LocalFeeLimits::from_estimate_per_kvb(2_000, btc).expect("fits"),
+            )
+        };
+        // The quote is PRICE sat per XMR: OFFERED piconero for BTC sat.
+        for limit in [
+            PriceLimit::MaxPriceSatPerXmr(PRICE),
+            PriceLimit::MaxPriceSatPerXmr(PRICE + 1),
+            PriceLimit::MinXmrPiconero(OFFERED),
+            PriceLimit::MinXmrPiconero(1),
+        ] {
+            new(BTC, quote("0"), limit, 5).expect("the quote is within the limit");
+        }
+        for limit in [
+            PriceLimit::MaxPriceSatPerXmr(PRICE - 1),
+            PriceLimit::MinXmrPiconero(OFFERED + 1),
+        ] {
+            assert!(matches!(
+                new(BTC, quote("0"), limit, 5).unwrap_err(),
+                SetupRefusal::QuoteBeyondLimit {
+                    quoted_price: PRICE,
+                    expected: OFFERED,
+                    ..
+                }
+            ));
+        }
+        // A limit of zero is no decision by the user.
+        for limit in [
+            PriceLimit::MaxPriceSatPerXmr(0),
+            PriceLimit::MinXmrPiconero(0),
+        ] {
+            assert_eq!(
+                new(BTC, quote("0"), limit, 5).unwrap_err(),
+                SetupRefusal::PriceLimitUnusable
+            );
+        }
+        // A price so high that the amount buys no piconero at all.
+        let worthless = AcceptedQuote::check(
+            &Quote {
+                price: u64::MAX,
+                ..decode_quote(
+                    br#"{"price":1,"min_quantity":1,"max_quantity":50000000,"refund_policy":{"type":"FullRefund"}}"#,
+                    4096,
+                )
+                .expect("decodes")
+            },
+            1_000,
+        )
+        .expect("an offer, formally");
+        assert_eq!(
+            new(
+                10_000,
+                worthless,
+                PriceLimit::MaxPriceSatPerXmr(u64::MAX),
+                5
+            )
+            .unwrap_err(),
+            SetupRefusal::ExpectedXmrZero { btc: 10_000 }
+        );
+
+        // The maker's offer is bound by the same limit, also where the
+        // tolerance on its own quote would let it through.
+        let least = OFFERED - OFFERED / 40; // 2.5 percent below the quote
+        let terms = new(BTC, quote("0"), PriceLimit::MinXmrPiconero(least), 5).expect("valid");
+        assert_eq!(terms.least_xmr(), least);
+        let offer = |piconero| {
+            check_spot_price_response(&terms, Envelope::Ok(SpotPriceResponse::Xmr(piconero)))
+        };
+        assert_eq!(offer(least).expect("at the limit").piconero(), least);
+        for beyond in [least - 1, 0] {
+            assert_eq!(
+                offer(beyond).unwrap_err(),
+                SetupRefusal::OfferBeyondLimit {
+                    offered: beyond,
+                    least_accepted: least
+                }
+            );
+        }
+        // A tolerance of 100 percent accepts any offer under SET-22; the
+        // limit still refuses a zero offer and one below it.
+        let loose = new(BTC, quote("0"), PriceLimit::MinXmrPiconero(1), 100).expect("valid");
+        assert!(matches!(
+            check_spot_price_response(&loose, Envelope::Ok(SpotPriceResponse::Xmr(0)))
+                .unwrap_err(),
+            SetupRefusal::OfferBeyondLimit { .. }
+        ));
+
+        // NET-60 item 6: the quote of the terms was received at 1000 s.
+        terms.check_quote_fresh(1_179).expect("179 s old");
+        assert_eq!(
+            terms.check_quote_fresh(1_180).unwrap_err(),
+            SetupRefusal::QuoteExpired
+        );
+    }
+
+    #[test]
+    fn final_terms_show_what_the_user_approves() {
+        // SET-64, RVW-15, FSM-78, FSM-82.
+        for (ratio, variant, refund_transactions) in [
+            ("0", RefundVariant::Full, 2),
+            ("0.02", RefundVariant::PartialWithReclaim, 3),
+        ] {
+            let (taker, verified, plan, _) = negotiated(ratio);
+            let message3 = maker().message3(
+                plan.graph(),
+                &taker.spend_share.public_secp(),
+                verified.deposit(),
+            );
+            let signatures =
+                check_message3(&plan, &taker.secrets(), verified.deposit(), &message3)
+                    .expect("honest maker");
+            let shown = FinalTerms::new(&taker.terms, &plan, &verified, &signatures);
+            let fees = verified.fees();
+            assert_eq!(shown.btc, BTC);
+            assert_eq!(shown.xmr_piconero, verified.offered_xmr().piconero());
+            assert_eq!(shown.least_xmr_piconero, taker.terms.least_xmr());
+            assert_eq!(shown.lock_fee, plan.lock().fee());
+            assert_eq!(shown.deposit, verified.deposit());
+            assert_eq!(shown.deposit == 0, variant == RefundVariant::Full);
+            assert_eq!(shown.refund_variant, variant);
+            assert_eq!(shown.redeem_path_fee, fees.redeem_fee);
+            assert_eq!(shown.refund_path_fee, fees.base * refund_transactions);
+            assert_eq!(shown.punish_path_fee, fees.base * 2);
+            assert_eq!(shown.early_refund_path_fee, fees.base);
+            assert_eq!(
+                shown.cooperative_redeem_at_risk,
+                fees.cooperative_redeem_at_risk(BTC)
+            );
+            assert_eq!(shown.quote_received_at_secs, 1_000);
+        }
     }
 
     #[test]
@@ -1558,11 +2026,11 @@ pub(crate) mod tests {
         let small = 12_000;
         let terms = SetupTerms::new(
             SwapNetwork::Mainnet.profile(),
-            SwapId::random(&mut rng),
-            false,
+            reserved(SwapId::random(&mut rng)),
             small,
             &address(AddressKind::P2wpkh, 1),
             quote("0.1"),
+            LIMIT,
             5,
             LocalFeeLimits::from_estimate_per_kvb(2_000, small).expect("fits"),
         )
@@ -1588,11 +2056,11 @@ pub(crate) mod tests {
         let terms = |ratio: &str| {
             SetupTerms::new(
                 SwapNetwork::Mainnet.profile(),
-                SwapId::random(&mut ChaCha20Rng::from_seed([2; 32])),
-                false,
+                reserved(SwapId::random(&mut ChaCha20Rng::from_seed([2; 32]))),
                 amount,
                 &address(AddressKind::P2wpkh, 1),
                 quote(ratio),
+                LIMIT,
                 5,
                 LocalFeeLimits::from_estimate_per_kvb(2_000, amount).expect("fits"),
             )

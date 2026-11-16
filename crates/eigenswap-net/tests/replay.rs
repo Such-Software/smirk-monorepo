@@ -24,8 +24,8 @@ use eigenswap_core::{
         TRANSFER_PROOF_PROTOCOL_ID,
     },
     setup::{
-        AcceptedQuote, LockPlan, RefundSignatures, SetupRefusal, SetupTerms, TakerSecrets,
-        VerifiedMessage1, VerifiedMessage3,
+        AcceptedQuote, FinalTerms, LockPlan, PriceLimit, RefundSignatures, SetupRefusal,
+        SetupTerms, TakerSecrets, VerifiedMessage1, VerifiedMessage3,
     },
     wire::{
         frame::FrameReader,
@@ -368,6 +368,7 @@ impl SetupHooks for ReplayWallet {
         _plan: &LockPlan,
         _verified: &VerifiedMessage1,
         _signatures: &VerifiedMessage3,
+        _final_terms: &FinalTerms,
     ) -> Decision {
         Decision::Commit
     }
@@ -438,12 +439,13 @@ async fn setup_stream_replays_the_happy_path_capture() {
     let clock = TokioClock::new();
     let terms = SetupTerms::new(
         profile,
-        captured_swap_id(&secrets),
-        false,
+        common::reserved(captured_swap_id(&secrets)),
         btc,
         text(taker, "refund_address"),
         AcceptedQuote::check(&decode_quote(quote, 4096).expect("decodes"), 1_800_000_000)
             .expect("an offer"),
+        // The captured swap ran at the quoted price.
+        PriceLimit::MaxPriceSatPerXmr(1_000_000),
         5,
         LocalFeeLimits::from_estimate_per_kvb(8_000, btc).expect("fits"),
     )

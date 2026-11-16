@@ -8,7 +8,10 @@ use eigenswap_core::{
     bitcoin::{fees::LocalFeeLimits, lock::OwnershipProof, tx::Transaction},
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SwapId},
     machine::{self, SwapRecord, WriteAcknowledged},
-    setup::{LockPlan, SetupTerms, TakerSecrets, VerifiedMessage1, VerifiedMessage3},
+    setup::{
+        FinalTerms, LockPlan, PriceLimit, ReservedSwapId, SetupTerms, TakerSecrets,
+        VerifiedMessage1, VerifiedMessage3,
+    },
     wire::setup::Decision,
 };
 use eigenswap_net::{
@@ -27,6 +30,7 @@ use crate::{
     guard::Environment,
     hex,
     log::{now_secs, Log},
+    registry::FileRegistry,
     store::{write_atomic, write_json, SwapDir},
     wallet::{LockDraft, Wallet},
     HarnessError,
@@ -54,6 +58,11 @@ pub struct SwapRequest {
     /// The taker's own fee estimate in sat per 1000 vB from another source
     /// than the Electrum server (VEC-19), when the operator supplies one.
     pub fee_estimate_per_kvb: Option<u64>,
+    /// The worst exchange the operator accepts (RVW-15). `None` takes the
+    /// quoted price with the five percent of SET-22 on top, which bounds
+    /// the maker's setup offer but is no opinion about the price itself: a
+    /// wallet must take this limit from its user.
+    pub price_limit: Option<PriceLimit>,
     /// A shorter deadline for requests to the maker than the 60 s of the
     /// specification, when the operator asks for one.
     pub request_timeout: Option<Duration>,
@@ -181,7 +190,15 @@ impl SetupHooks for WalletHooks<'_> {
         plan: &LockPlan,
         _verified: &VerifiedMessage1,
         _signatures: &VerifiedMessage3,
+        final_terms: &FinalTerms,
     ) -> Decision {
+        // SET-64, RVW-15: what is being committed to, in the transcript.
+        self.log.info(format!("final terms: {final_terms:?}"));
+        // FSM-78, section 07 item 15: warn when a punish could not be
+        // recovered from even with an honest maker.
+        if final_terms.cooperative_redeem_at_risk {
+            self.log.warn("the fees of this swap exceed a quarter of the amount: after a punish the maker would refuse the cooperative redeem (FSM-78)");
+        }
         // SET-64: everything that can still fail locally, before committing.
         let Some(draft) = self.draft.as_ref() else {
             return Decision::Abort;
@@ -227,6 +244,7 @@ pub async fn start(
     env: &mut Environment,
     wallet: &Wallet,
     dir: &SwapDir,
+    registry: &mut FileRegistry,
     log: &Log,
     request: &SwapRequest,
 ) -> Result<(SwapRecord, NetworkIdentity, Position), HarnessError> {
@@ -265,6 +283,14 @@ pub async fn start(
         received.quote.refund_policy.anti_spam_deposit_ratio
     ));
     let rate = fee_estimate(env, request.fee_estimate_per_kvb, log).await?;
+    // RVW-15: the worst exchange accepted, fixed before the setup opens.
+    let price_limit = request.price_limit.unwrap_or_else(|| {
+        let limit = quote.price().saturating_add(quote.price() / 20);
+        log.warn(format!(
+            "no price limit was given; using the quoted price plus five percent ({limit} sat per XMR). Pass --max-price-sat-per-xmr or --min-xmr-piconero to state one."
+        ));
+        PriceLimit::MaxPriceSatPerXmr(limit)
+    });
 
     let mut last_failure = None;
     for attempt in 1..=3u32 {
@@ -275,13 +301,17 @@ pub async fn start(
             spend_share: CrossCurveSecret::random(&mut OsRng),
             view_share: MoneroViewKey::random(&mut OsRng),
         });
+        // RVW-17: the identifier is on disk before any setup message can
+        // carry it, and stays there if the attempt fails.
+        let reserved = ReservedSwapId::reserve(registry, keys.swap_id)
+            .map_err(|refusal| HarnessError::Refused(refusal.to_string()))?;
         let terms = SetupTerms::new(
             Environment::profile(),
-            keys.swap_id,
-            false,
+            reserved,
             request.amount_sat,
             wallet.address(),
             quote,
+            price_limit,
             5,
             LocalFeeLimits::from_estimate_per_kvb(rate, request.amount_sat)
                 .map_err(|refusal| HarnessError::Refused(refusal.to_string()))?,
@@ -318,11 +348,17 @@ pub async fn start(
                             "setup committed without a signed lock transaction".into(),
                         )
                     })?;
+                // RVW-16: who the maker is and how it was reached, from the
+                // connection the setup ran on.
+                let endpoint = client
+                    .endpoint()
+                    .map_err(|refusal| HarnessError::Refused(refusal.to_string()))?;
                 // SET-72 rule 3, FSM-9: the record, written and read back.
                 let record = SwapRecord::new(
                     &setup,
                     &terms,
                     &secrets,
+                    endpoint,
                     signed_lock,
                     lock_fee,
                     monero_height,

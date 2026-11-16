@@ -484,8 +484,25 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         "{waiting}"
     );
 
-    // The refund confirms: done, 108 blocks after the lock went out.
+    // RVW-6: one confirmation of the refund is not the outcome yet. The
+    // swap stays open, nothing is sent again, and the wait names the depth.
     rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["terminal"].as_bool()),
+        (2, Some("FullRefundPublished"), Some(false)),
+        "{out}"
+    );
+    assert!(
+        out["waiting_for"]
+            .as_str()
+            .expect("text")
+            .contains("mine-btc 2"),
+        "{out}"
+    );
+    assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 3);
+    // The refund reaches the outcome depth: done.
+    rig.mine(2);
     let (code, out) = rig.cli("resume", &resume).await;
     assert_eq!(
         (code, out["state"].as_str()),
@@ -643,6 +660,10 @@ async fn a_fee_disagreement_is_refused_and_the_window_is_not_widened() {
     // The attempt left no swap behind.
     let (_, out) = rig.cli("status", &[]).await;
     assert_eq!(out["swap"], Value::Null, "{out}");
+    // RVW-17: but its identifier is on record, although the attempt failed.
+    let registry = eigenswap_regtest::registry::FileRegistry::in_data_dir(&rig.data_dir);
+    let failed = registry.identifiers().expect("a readable registry");
+    assert_eq!(failed.len(), 1, "the refused attempt recorded its identifier");
 
     // With the taker's own estimate from another source, the same maker is accepted.
     let mut with_estimate = swap.to_vec();
@@ -652,6 +673,16 @@ async fn a_fee_disagreement_is_refused_and_the_window_is_not_widened() {
         (code, out["state"].as_str()),
         (0, Some("BtcLocked")),
         "{out}"
+    );
+    // The second attempt used, and recorded, another identifier.
+    let recorded = registry.identifiers().expect("a readable registry");
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], failed[0]);
+    assert_ne!(recorded[1], failed[0]);
+    assert_eq!(
+        out["swap_id"],
+        format!("{:?}", recorded[1]),
+        "the committed swap is the second identifier: {out}"
     );
 }
 
@@ -747,6 +778,7 @@ async fn a_state_is_written_and_read_back_before_its_effects() {
         amount_sat: 1_000_000,
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
+        price_limit: None,
         request_timeout: None,
         test_keys: None,
     };
@@ -916,7 +948,15 @@ async fn an_early_refund_by_the_maker_ends_the_swap_with_the_coins_back() {
         "{out}"
     );
     assert_ne!(out["terminal"], true, "{out}");
+    // RVW-6: provisional at one confirmation, the outcome at three.
     rig.mine(1);
+    let (code, out) = rig.cli("resume", &ONCE).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["terminal"].as_bool()),
+        (2, Some("EarlyRefundSeen"), Some(false)),
+        "{out}"
+    );
+    rig.mine(2);
     let (code, out) = rig.cli("resume", &ONCE).await;
     assert_eq!(
         (code, out["state"].as_str(), out["terminal"].as_bool()),
@@ -970,7 +1010,16 @@ async fn withhold_then_mercy_with_the_deposit_profile() {
         &rig,
         maker_transaction(&rig, TxKind::Withhold, common::maker_keys()),
     );
+    // RVW-6: a withhold with one confirmation can still drop out and
+    // reopen the reclaim, so the pass is a wait, not yet "needs maker".
     rig.mine(1);
+    let (code, out) = rig.cli("resume", &resume).await;
+    assert_eq!(
+        (code, out["state"].as_str(), out["outcome"].as_str()),
+        (2, Some("Withheld"), Some("waiting")),
+        "{out}"
+    );
+    rig.mine(2);
     let (code, out) = rig.cli("resume", &resume).await;
     assert_eq!(
         (code, out["state"].as_str(), out["outcome"].as_str()),
@@ -1017,7 +1066,8 @@ async fn withhold_then_mercy_with_the_deposit_profile() {
             .contains("mine-btc 1"),
         "{out}"
     );
-    rig.mine(1);
+    // RVW-6: the mercy is the outcome at three confirmations.
+    rig.mine(3);
     let (code, out) = rig.cli("resume", &resume).await;
     assert_eq!(
         (code, out["state"].as_str(), out["terminal"].as_bool()),
@@ -1069,7 +1119,8 @@ async fn the_reclaim_goes_out_as_soon_as_its_timelock_allows() {
             && waiting.contains("mine-btc 1"),
         "{waiting}"
     );
-    rig.mine(1);
+    // RVW-6: the reclaim is the outcome at three confirmations.
+    rig.mine(3);
     let (code, out) = rig.cli("resume", &resume).await;
     assert_eq!(
         (code, out["state"].as_str()),
@@ -1089,7 +1140,8 @@ fn punished(rig: &Rig, maker: &MakerKeys) {
     // The punish timelock of 50 blocks on the cancel transaction.
     rig.mine(50);
     publish(rig, maker_transaction(rig, TxKind::Punish, maker));
-    rig.mine(1);
+    // RVW-6: deep enough to be the outcome, so a pass may end as "needs maker".
+    rig.mine(3);
 }
 
 #[tokio::test]
@@ -1499,6 +1551,7 @@ async fn captured(name: &str, change: impl FnOnce(&mut Behavior)) -> Captured {
         amount_sat: 1_000_000,
         xmr_address: destination.address.clone(),
         fee_estimate_per_kvb: None,
+        price_limit: None,
         request_timeout: Some(Duration::from_secs(2)),
         test_keys: Some(TestKeys {
             swap_id,
@@ -1947,7 +2000,7 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
         .expect("not poisoned")
         .refuse_submissions = 1;
     run_until(&mut live, &mut position, "SweepBuilt", 30).await;
-    let State::SweepBuilt { sweep: stored } = position.state.clone() else {
+    let State::SweepBuilt { sweep: stored, .. } = position.state.clone() else {
         panic!("the signed sweep is in the stored state");
     };
     let dir = SwapDir::in_data_dir(&captured.rig.data_dir);
