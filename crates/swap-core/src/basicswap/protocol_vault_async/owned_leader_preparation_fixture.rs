@@ -252,13 +252,18 @@ type Setup = (
 fn setup() -> Setup { setup_policy(false) }
 fn setup_policy(trade: bool) -> Setup { setup_counted(trade).0 }
 fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock(trade, None) }
-fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) {
+fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock_variant(trade, lock_value, 0) }
+fn setup_counted_lock_variant(trade: bool, lock_value: Option<&str>, variant: u8) -> (Setup, Rc<Cell<usize>>) {
     let binding = if trade {
         #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
             claim["mode"] = "create-trade".into();
+            if variant != 0 {
+                claim["session32"] = hex::encode(hash(&[b"synthetic-session-".as_slice(), &[variant]].concat())).into();
+                claim["approvalId32"] = hex::encode(hash(&[b"synthetic-approval-".as_slice(), &[variant]].concat())).into();
+            }
             if let Some(lock_value) = lock_value { claim["proposal"]["lock_value"] = lock_value.into(); }
             OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
-        #[cfg(not(test))] { let _ = lock_value; panic!("initial trade scheduler is native test only") }
+        #[cfg(not(test))] { let _ = (lock_value,variant); panic!("initial trade scheduler is native test only") }
     } else { binding() };
     let backend = Rc::new(RefCell::new(Backend::new()));
     let store = OutboxStore::new(FakeStore(backend.clone()), &binding);
@@ -277,6 +282,7 @@ fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<
     let maker: MakerApproval = life.binding.approval().unwrap().clone();
     let calls = Rc::new(Cell::new(0));
     let mut rng = Rng::new(calls.clone());
+    rng.counter = u64::from(variant) * 100_000;
     let mut root = Zeroizing::new([0; 32]);
     rng.fill_bytes(root.as_mut());
     let sibling = life.binding.protocol_sibling(&root);
@@ -301,9 +307,10 @@ fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<
     ), calls)
 }
 fn template() -> TemplateClaim { template_deadline(130) }
-fn template_deadline(deadline: u64) -> TemplateClaim {
+fn template_deadline(deadline: u64) -> TemplateClaim { template_deadline_variant(deadline, 0) }
+fn template_deadline_variant(deadline: u64, variant: u8) -> TemplateClaim {
     let txid = hex::encode(std::array::from_fn::<_, 32, _>(|i| {
-        u8::try_from(i).expect("bounded public vector")
+        u8::try_from(i).expect("bounded public vector").wrapping_add(variant)
     }));
     serde_json::from_value(serde_json::json!({"approvalId32":hex::encode(hash(b"fixed-leader-template")),"destination20":hex::encode(&hash(b"fixed-leader-destination")[..20]),
         "inputs":[{"txid":txid,"vout":300,"sequence":4294967293u32,"value":"151500"}],
@@ -319,10 +326,11 @@ type ActorSetup = (
 fn actor() -> ActorSetup { actor_policy(false) }
 fn actor_policy(trade: bool) -> ActorSetup { actor_with_peer(trade, false) }
 fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup { actor_with_peer_lock(trade, live_peer, None) }
-fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup {
+fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup { actor_with_peer_lock_variant(trade, live_peer, lock_value, 0) }
+fn actor_with_peer_lock_variant(trade: bool, live_peer: bool, lock_value: Option<&str>, variant: u8) -> ActorSetup {
     #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
     if live_peer { continuation::reset_independent_test(); }
-    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock(true, lock_value).0 } else { setup() };
+    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock_variant(true, lock_value, variant).0 } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let request = if live_peer { continuation::connect(&offer.wire, 100).unwrap() } else { request(&offer.wire, 100).unwrap() };
@@ -335,7 +343,7 @@ fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) 
         .expect("same retained owner");
     assert!(!bridge.retained());
     assert!(bridge.take_retained_for_leader().is_err());
-    let template = template().approval(&maker).expect("typed template");
+    let template = template_deadline_variant(130, variant).approval(&maker).expect("typed template");
     life.plan.set(template.commitment());
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let frames = if live_peer { continuation::bid(&ack.wire, 100).unwrap() } else { bid_frames(&offer.wire, &ack.wire, 100).unwrap() };
@@ -1384,8 +1392,10 @@ mod funded_tests {
     type FundedFlow = (ActorSetup, settlement::Association, Zeroizing<[u8; 32]>, String);
     fn flow() -> FundedFlow { flow_lock("172800") }
     fn flow_lock(lock_value: &str) -> FundedFlow { flow_lock_recipient(lock_value, None) }
-    fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow {
-        let setup = actor_with_peer_lock(true, true, Some(lock_value));
+    fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow { flow_lock_recipient_variant(lock_value, view, 0) }
+    fn flow_lock_recipient_variant(lock_value: &str, view: Option<[u8; 32]>, variant: u8) -> FundedFlow {
+        let varied = |label: &[u8]| if variant == 0 { hash(label) } else { hash(&[label, &[variant]].concat()) };
+        let setup = actor_with_peer_lock_variant(true, true, Some(lock_value), variant);
         let (actor, life, backend, _) = &setup;
         run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let created = {
@@ -1421,9 +1431,9 @@ mod funded_tests {
                 created.0,
                 created.1,
                 owned_leader_recovery::Reservation {
-                    operation_id: hex::encode(hash(b"owned-settlement-operation")),
-                    plan_digest: hex::encode(hash(b"owned-settlement-plan")),
-                    authority_history: hex::encode(hash(b"owned-settlement-history")),
+                    operation_id: hex::encode(varied(b"owned-settlement-operation")),
+                    plan_digest: hex::encode(varied(b"owned-settlement-plan")),
+                    authority_history: hex::encode(varied(b"owned-settlement-history")),
                 },
                 &frame,
             )
@@ -1458,9 +1468,9 @@ mod funded_tests {
                 protocol_namespace: e.namespace().0,
                 session: e.session.digest(),
                 graph: v.state.own.graph.digest,
-                reservation: hash(b"owned-settlement-operation"),
-                plan: hash(b"owned-settlement-plan"),
-                history: hash(b"owned-settlement-history"),
+                reservation: varied(b"owned-settlement-operation"),
+                plan: varied(b"owned-settlement-plan"),
+                history: varied(b"owned-settlement-history"),
                 source_v5,
                 ready_prepared,
                 ready_ack: hash(text.as_bytes()),
@@ -1542,10 +1552,10 @@ mod funded_tests {
         assert!(CsvDelay::seconds(u32::MAX).is_err());
     }
 
-    #[test]
-    fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
-        let mut recipient_view = [0u8; 32]; recipient_view[0] = 7;
-        let ((actor, life, backend, outbox), association, key, policy) = flow_lock_recipient("172800", Some(recipient_view));
+    struct CompletedNativeOwner { store: Store, record: sealed::Record, checkpoint: [u8; 32], ltc: Vec<u8>, wow: Vec<u8> }
+    fn completed_native_owner(variant: u8) -> CompletedNativeOwner {
+        let mut recipient_view = [0u8; 32]; recipient_view[0] = 7 + variant;
+        let ((actor, life, backend, outbox), association, key, policy) = flow_lock_recipient_variant("172800", Some(recipient_view), variant);
         let store = Store::new();
         let pending = run(
             &backend,
@@ -2071,6 +2081,48 @@ mod funded_tests {
         let (again, again_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         assert_eq!(again_digest, cold_digest);
         assert_eq!(again.retained_sweep_identity(again_digest).unwrap(), public);
+        let ltc = cold.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        let wow = cold.fixture_sweep_inclusion(cold_digest).unwrap();
+        CompletedNativeOwner { store, record: cold, checkpoint: cold_digest, ltc, wow }
+    }
+    #[test]
+    fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
+        let _owner = completed_native_owner(0);
+    }
+    #[test]
+    fn two_completed_native_records_keep_proofs_and_store_guards_distinct() {
+        let first = completed_native_owner(0);
+        let second = completed_native_owner(1);
+        first.store.check_live().unwrap(); second.store.check_live().unwrap();
+        let first_proof = first.record.observe_settled_sources(first.checkpoint, &first.ltc, &first.wow).unwrap();
+        let second_proof = second.record.observe_settled_sources(second.checkpoint, &second.ltc, &second.wow).unwrap();
+        let first_facts:serde_json::Value=serde_json::from_str(&first_proof.inspect(&first.record,first.checkpoint).unwrap()).unwrap();
+        let second_facts:serde_json::Value=serde_json::from_str(&second_proof.inspect(&second.record,second.checkpoint).unwrap()).unwrap();
+        assert_eq!(first_facts["wallet32"],second_facts["wallet32"]);
+        assert_eq!(first_facts["ltcSource32"],second_facts["ltcSource32"]);
+        for field in ["session32","protocolNamespace32","graphDigest32","fundingTxid32","fundingWireDigest32"] {
+            assert_ne!(first_facts[field],second_facts[field],"synthetic owners must differ in {field}");
+        }
+        let first_funding:bitcoin::Transaction=bitcoin::consensus::deserialize(first.record.capsule.unsigned_lock()).unwrap();
+        let second_funding:bitcoin::Transaction=bitcoin::consensus::deserialize(second.record.capsule.unsigned_lock()).unwrap();
+        assert_ne!(first_funding.input[0].previous_output,second_funding.input[0].previous_output);
+        let original_first=first.record.capsule.unsigned_lock().to_vec();let original_second=second.record.capsule.unsigned_lock().to_vec();
+        let first_ciphertext=first.store.bytes.borrow().clone();let second_ciphertext=second.store.bytes.borrow().clone();
+        let first_sweep=first.record.retained_sweep_identity(first.checkpoint).unwrap();
+        let second_sweep=second.record.retained_sweep_identity(second.checkpoint).unwrap();
+        assert!(first_proof.inspect(&second.record,second.checkpoint).is_err());
+        assert!(second_proof.inspect(&first.record,first.checkpoint).is_err());
+        assert!(first_proof.inspect(&first.record,second.checkpoint).is_err());
+        assert!(first.record.observe_settled_sources(first.checkpoint,&second.ltc,&first.wow).is_err());
+        assert!(first.record.observe_settled_sources(first.checkpoint,&first.ltc,&second.wow).is_err());
+        let guarded=|owner:&CompletedNativeOwner,proof:&sealed::SettledSources| {
+            owner.store.check_live()?;let result=proof.inspect(&owner.record,owner.checkpoint)?;owner.store.check_live()?;Ok::<_,Failure>(result)
+        };
+        first.store.revoke();assert!(guarded(&first,&first_proof).is_err());assert!(guarded(&second,&second_proof).is_ok());
+        assert_eq!(first.record.capsule.unsigned_lock(),original_first);assert_eq!(second.record.capsule.unsigned_lock(),original_second);
+        assert_eq!(*first.store.bytes.borrow(),first_ciphertext);assert_eq!(*second.store.bytes.borrow(),second_ciphertext);
+        assert_eq!(first.record.retained_sweep_identity(first.checkpoint).unwrap(),first_sweep);
+        assert_eq!(second.record.retained_sweep_identity(second.checkpoint).unwrap(),second_sweep);
     }
 }
 
