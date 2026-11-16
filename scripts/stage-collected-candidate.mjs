@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {assertPublicNativeProvenance} from './check-public-native-product.mjs';
 /** Stage one reviewed schema 2 collection. No network, signing or publication. */
 import {createHash} from 'node:crypto';
 import {constants,closeSync,fstatSync,lstatSync,mkdirSync,openSync,readFileSync,readSync,readdirSync,realpathSync,statfsSync,writeFileSync} from 'node:fs';
@@ -11,7 +12,7 @@ import {validatePortableNativeBundle,nativeReleaseRefusalCause} from './native-r
 
 const VERSION='0.3.2',ROLES=['native','macos','linux','windows','extension'];
 const JOBS=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
-const WORKFLOW='cb541ed15ba46c160b977fc00ba0389c8ae70e95c980a6ad2bb449587ca0fcd1';
+const WORKFLOW='99fc3c9c636669336d964942ccfd224a87001a6b3caf0b706918f84638b31ead';
 export const STAGE_LIMITS=Object.freeze({archive:512*1024**2,role:1024**3,total:2*1024**3,entries:256,pax:65536});
 export class StageRefusal extends Error{}
 const need=(value,cause)=>{if(!value)throw new StageRefusal('Candidate staging refused: '+cause+'.');};
@@ -147,11 +148,13 @@ function platformMembers(role,members,receipt,ingressBase){
  const name='RELEASE-PROVENANCE-'+role+'-v'+VERSION+'.json';need(members.has(name),'platform provenance absent');
  const evidence=strictStageJson(members.get(name));
  need(exact(evidence,['schema','version','platform','source_commit','source_tree','approved_source_commit','ingress_base_commit','artifacts'])&&evidence.schema==='smirk-release-artifacts-v2'&&evidence.version===VERSION&&evidence.platform===role&&evidence.source_commit===receipt.build_commit&&evidence.source_tree===receipt.source_tree&&evidence.approved_source_commit===receipt.source_commit&&evidence.ingress_base_commit===ingressBase&&Array.isArray(evidence.artifacts),'platform provenance differs from selected ingress');
+ need(members.has('PUBLIC-NATIVE-PROVENANCE.json'),'public product provenance absent');
+ try{assertPublicNativeProvenance(strictStageJson(members.get('PUBLIC-NATIVE-PROVENANCE.json')));}catch{throw new StageRefusal('Candidate staging refused: public product authority differs.');}
  const allowed=new Set([name]);
  for(const row of evidence.artifacts){
   need(exact(row,['name','sha256'])&&typeof row.name==='string'&&row.name===memberName(row.name,{flat:true})&&!allowed.has(row.name)&&hex(row.sha256,64)&&members.has(row.name)&&hash(members.get(row.name))===row.sha256,'platform artifact identity/hash differs');
   const allowedType={macos:/(?:\.dmg|\.app\.tar\.gz)(?:\.sig)?$/,linux:/(?:\.AppImage|\.deb|\.rpm)(?:\.sig)?$/,windows:/(?:-(?:setup|portable)(?:-unsigned)?\.exe|\.msi)(?:\.sig)?$/,extension:/^(?:smirk-wallet-(?:chrome|firefox|source)-v0\.3\.2\.zip|TOOLCHAIN-v0\.3\.(?:0|2)\.txt)$/};
-  need(allowedType[role].test(row.name),'unexpected artifact type for this platform');allowed.add(row.name);
+  need((row.name==='PUBLIC-NATIVE-PROVENANCE.json'||allowedType[role].test(row.name)),'unexpected artifact type for this platform');allowed.add(row.name);
  }
  if(role==='extension')for(const metadata of ['SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+VERSION+'.txt'])if(members.has(metadata))allowed.add(metadata);
  need(sameNames([...members.keys()],[...allowed]),'unrecorded platform archive member');return members;

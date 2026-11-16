@@ -13,6 +13,12 @@ on:
         required: true
         type: string
 
+# Override inherited runner state. Admission and the product plugin also refuse
+# any private selector injected after this public boundary.
+env:
+  SMIRK_PUBLIC_RELEASE: '1'
+  SMIRK_PRIVATE_DESKTOP_CANDIDATE: ''
+
 jobs:
   admission:
     name: Admit exact candidate source
@@ -651,6 +657,8 @@ jobs:
           if [ -d "$RUNNER_TEMP/smirk-unsigned-v${{ steps.ver.outputs.version }}" ]; then
             cp -v "$RUNNER_TEMP/smirk-unsigned-v${{ steps.ver.outputs.version }}"/*.exe "$dest/"
           fi
+          node scripts/check-public-native-product.mjs packages/desktop/dist
+          cp packages/desktop/dist/native-swap/provenance.json "$dest/PUBLIC-NATIVE-PROVENANCE.json"
           mkdir -p artifacts-out
           node scripts/release-artifacts.mjs record --dir "$dest" \
             --platform "${{ matrix.os_label }}" --version "${{ steps.ver.outputs.version }}"

@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectBuildIdentity } from './release-admission.mjs';
+import { assertPublicNativeProvenance } from './check-public-native-product.mjs';
 
 const platforms = ['extension', 'macos', 'linux', 'windows'];
 const commitPattern = /^[a-f0-9]{40}$/;
@@ -38,7 +39,7 @@ function requiredArtifacts(platform, version) {
 }
 
 function artifact(name) {
-  return /(?:\.zip|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm|\.msi|\.exe)(?:\.sig)?$/.test(name)
+  return name === 'PUBLIC-NATIVE-PROVENANCE.json' || /(?:\.zip|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm|\.msi|\.exe)(?:\.sig)?$/.test(name)
     || /^TOOLCHAIN-v[^/]+\.txt$/.test(name);
 }
 
@@ -47,6 +48,7 @@ function filesIn(directory) {
 }
 
 function assertRequired(names, platform, version) {
+  if (!names.includes('PUBLIC-NATIVE-PROVENANCE.json')) fail('public native product provenance is missing');
   for (const requirement of requiredArtifacts(platform, version)) {
     const hits = names.filter(requirement.matches);
     if (hits.length !== 1) fail(`${requirement.label}: expected one artifact, found ${hits.length}`);
@@ -68,6 +70,8 @@ export function recordArtifacts(directory, platform, version, sourceCommit, sour
   if (!commitPattern.test(binding?.approvedSourceCommit ?? '') || !commitPattern.test(binding?.ingressBaseCommit ?? '')
       || binding.approvedSourceCommit === sourceCommit || binding.ingressBaseCommit === sourceCommit
       || binding.approvedSourceCommit === binding.ingressBaseCommit) fail('invalid ingress source binding');
+  assertRegularFile(join(directory, 'PUBLIC-NATIVE-PROVENANCE.json'));
+  assertPublicNativeProvenance(JSON.parse(readFileSync(join(directory, 'PUBLIC-NATIVE-PROVENANCE.json'), 'utf8')));
   const names = filesIn(directory);
   assertRequired(names, platform, version);
   const artifacts = names.map((name) => {
@@ -119,6 +123,8 @@ export function verifyArtifacts(directory, version, expectedCommit, expectedBind
       fail(`${platform} ingress source binding differs from the verified workflow commit`);
     }
     if (!Array.isArray(receipt.artifacts)) fail(`${platform} artifact evidence is missing`);
+    assertRegularFile(join(platformDir, 'PUBLIC-NATIVE-PROVENANCE.json'));
+    assertPublicNativeProvenance(JSON.parse(readFileSync(join(platformDir, 'PUBLIC-NATIVE-PROVENANCE.json'), 'utf8')));
     const recorded = new Set();
     for (const entry of receipt.artifacts) {
       if (!entry || typeof entry.name !== 'string' || entry.name !== basename(entry.name)

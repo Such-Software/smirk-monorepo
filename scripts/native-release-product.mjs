@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {lstat,realpath,readdir,open,mkdir} from 'node:fs/promises';
 import {dirname,resolve,join,isAbsolute,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {inspectBuildIdentity} from './release-admission.mjs';
+import {inspectBuildIdentity,assertPublicReleaseEnvironment} from './release-admission.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
 // Exact transport profiles only. A profile never activates wallet authority.
 const releaseSelectors = new Set([
@@ -87,6 +87,7 @@ export function validatePortableNativeBundle(manifest,inventory,expectedCommit,s
 }
 async function checkedSource(commit){need(hex(commit,40),'expected build commit missing');const identity=inspectBuildIdentity(ROOT,commit);need(identity.sourceCommit===commit,'checked source differs');const env={PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1',GIT_GRAFT_FILE:'/dev/null',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'};const git=(...args)=>execFileSync('git',['-C',ROOT,...args],{env,timeout:10000,maxBuffer:8*1024*1024}).toString('utf8');need(!git('status','--porcelain','--untracked-files=all').trim()&&git('ls-files','-v','-z').split('\0').filter(Boolean).every(row=>row.startsWith('H ')),'checked source worktree differs');return identity;}
 export async function packNativeReleaseProduct(options){
+ assertPublicReleaseEnvironment(process.env);
  await checkedSource(options.commit);const {readNativeProductAdmission}=await nativePolicy(),admitted=readNativeProductAdmission(options.admission,options.digest);need(admitted.metadata.buildSourceCommit===options.commit&&releaseSelectors.has(admitted.metadata.selector),'producer identity differs');
  const raw=await read(options.admission,128*1024),original=JSON.parse(raw),source=await read(original.sourceManifest.path,256*1024),qualification=await read(original.qualification.path,256*1024);
  const walletDirectory=join(dirname(original.directory),'wallet');

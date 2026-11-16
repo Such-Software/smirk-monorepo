@@ -55,6 +55,10 @@ pack() {                    # pack <output.zip>
 build_variant() {           # build_variant <chrome|firefox>
   local variant="$1"
   make "ext-$variant" >/dev/null
+  if [ "${SMIRK_PUBLIC_RELEASE:-}" = 1 ]; then
+    node scripts/check-public-native-product.mjs "$DIST"
+    cp "$DIST/native-swap/provenance.json" "$OUT/PUBLIC-NATIVE-PROVENANCE.json"
+  fi
   pack "$OUT/smirk-wallet-$variant-v$VERSION.zip"
 }
 

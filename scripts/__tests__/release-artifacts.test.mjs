@@ -29,6 +29,7 @@ function release(t) {
     mkdirSync(destination, { recursive: true });
     for (const name of names) writeFileSync(join(destination, name), `test artifact ${name}`);
     if (platform === 'extension') writeFileSync(join(destination, `TOOLCHAIN-v${version}.txt`), `# commit: ${source}\n`);
+    writeFileSync(join(destination,'PUBLIC-NATIVE-PROVENANCE.json'),JSON.stringify({publicRelease:true,publicRoles:{initial:[],historical:[]},bundledJavaScript:[{fileName:'native-swap/swap_core.js',sha256:'a'.repeat(64)}],bundledModuleSha256:'a'.repeat(64),wasmSha256:'b'.repeat(64)}));
     recordArtifacts(destination, platform, version, source, tree);
   }
   return directory;
@@ -177,4 +178,11 @@ test('short or absent signing selectors refuse before output mutation', (t) => {
     assert.match(checked.stderr, /full.+fingerprint/);
     assert.equal(existsSync(join(directory, `SHA256SUMS-v${version}.txt`)), false);
   }
+});
+
+test('public staging refuses private cohort provenance even when marked financially inactive',t=>{
+ const directory=release(t),file=join(directory,'linux/PUBLIC-NATIVE-PROVENANCE.json');
+ const value=JSON.parse(readFileSync(file,'utf8'));value.candidateEnabled=true;value.financialActivation=false;writeFileSync(file,JSON.stringify(value));
+ assert.throws(()=>recordArtifacts(join(directory,'linux'),'linux',version,source,tree),/private cohort/);
+ assert.throws(()=>verifyArtifacts(directory,version,source),/private cohort/);
 });

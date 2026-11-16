@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
 import { currentPrivateDesktopCandidatePin, type PrivateDesktopCandidatePin } from '../core/src/internal/native-private-desktop-candidate';
-import { parseOrdinaryReverseSupport } from '../core/src/internal/native-ordinary-reverse-admission';
+import { reviewedOrdinaryLeaderAdmission, reviewedOrdinaryDesktopLeaderAdmission, reviewedHistoricalLeaderSupport, reviewedHistoricalDesktopLeaderSupport } from '../core/src/internal/native-ordinary-leader-admission';
+import { reviewedOrdinaryBrowserFollowerAdmission, reviewedOrdinaryDesktopFollowerAdmission, reviewedHistoricalBrowserFollowerSupport, reviewedHistoricalDesktopFollowerSupport } from '../core/src/internal/native-ordinary-follower-admission';
+import { reviewedOrdinaryBrowserReverseMakerAdmission, reviewedOrdinaryDesktopReverseMakerAdmission, reviewedOrdinaryBrowserReverseRequesterAdmission, reviewedOrdinaryDesktopReverseRequesterAdmission, reviewedHistoricalBrowserReverseMakerSupport, reviewedHistoricalDesktopReverseMakerSupport, reviewedHistoricalBrowserReverseRequesterSupport, reviewedHistoricalDesktopReverseRequesterSupport, parseOrdinaryReverseSupport } from '../core/src/internal/native-ordinary-reverse-admission';
 import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTINUITY_MODULE } from './native-swap-product-disabled-config';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -211,8 +213,27 @@ export function validatePrivateDesktopCandidate(pin:Readonly<PrivateDesktopCandi
   return JSON.stringify({evidenceSha256:pin.evidenceSha256,initial:pin.initial,historical:pin.historical});
 }
 
+/** Source-selected authoring and historical support are separate release facts. */
+export function publicNativeReleaseRoles() {
+  const initial = {reviewedOrdinaryLeaderAdmission, reviewedOrdinaryDesktopLeaderAdmission,
+    reviewedOrdinaryBrowserFollowerAdmission, reviewedOrdinaryDesktopFollowerAdmission,
+    reviewedOrdinaryBrowserReverseMakerAdmission, reviewedOrdinaryDesktopReverseMakerAdmission,
+    reviewedOrdinaryBrowserReverseRequesterAdmission, reviewedOrdinaryDesktopReverseRequesterAdmission};
+  const historical = {reviewedHistoricalLeaderSupport, reviewedHistoricalDesktopLeaderSupport,
+    reviewedHistoricalBrowserFollowerSupport, reviewedHistoricalDesktopFollowerSupport,
+    reviewedHistoricalBrowserReverseMakerSupport, reviewedHistoricalDesktopReverseMakerSupport,
+    reviewedHistoricalBrowserReverseRequesterSupport, reviewedHistoricalDesktopReverseRequesterSupport};
+  need(Object.values(initial).every(row => row === null), 'Public release authoring must remain closed.');
+  return Object.freeze({initial: Object.freeze([] as string[]), historical: Object.freeze(Object.entries(historical)
+    .filter(([, row]) => row !== null).map(([name]) => name).sort())});
+}
+
 /** Shared desktop/extension boundary. Absence of explicit evidence emits no product. */
 export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): Plugin {
+  const publicRelease = process.env.SMIRK_PUBLIC_RELEASE;
+  need(publicRelease === undefined || publicRelease === '1', 'Public release mode is invalid.');
+  need(!publicRelease || !process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE, 'Public release refuses a private desktop selector.');
+  const publicRoles = publicRelease ? publicNativeReleaseRoles() : undefined;
   const admissionPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION;
   const admissionSha = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   const candidatePath = process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
@@ -305,6 +326,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
     },
     generateBundle: { order: 'post', handler(_options, bundle) {
       checkCandidate();
+      if (publicRelease) { need(candidateDefine === 'null' && candidateEvidenceSha256 === undefined, 'Public release contains private authority.'); publicNativeReleaseRoles(); }
       if (!admitted) return;
       need(clientSource, 'Client source identity is missing.');
       need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata), 'Client source define changed during build.');
@@ -313,6 +335,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       const output = bundle['native-swap/swap_core.js'];
       need(output?.type === 'chunk', 'Native product bundled module is missing.');
       this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata, clientSourceCommit40: clientSource.sourceCommit40,
+        ...(publicRelease ? {publicRelease:true, publicRoles} : {}),
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
         bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}), financialActivation: false }, null, 2) + '\n' });
     } },
