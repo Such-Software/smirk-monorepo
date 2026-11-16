@@ -1,3 +1,4 @@
+import {controlledFeePlanDigest} from '../send-broadcast-checkpoint';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -11,6 +12,7 @@ test('popup and enrolled WOW ledger share the actual controlled-send owner', asy
   assert.equal(popup.CheckpointRefusal, core.CheckpointRefusal);
   const fingerprint = 'a'.repeat(64), backend = 'https://fixture.invalid';
   const sink: core.DurableSendSink = {
+    async authorizeFeePlan(context,plan){return {status:'authorized',admissionId:'synthetic',operationId:context.review.operationId,planSha256:controlledFeePlanDigest(plan)};},
     async admit(context) { return { status: 'fresh', admissionId: 'synthetic', operationId: context.review.operationId, contextSha256: context.contextSha256 }; },
     async prepare(statement) { return { status: 'fresh', admissionId: statement.admissionId, txid: statement.txid, wireSha256: statement.wireSha256 }; },
     async recordOutcome(statement) { return { status: 'durable', admissionId: statement.admissionId, txid: statement.txid, wireSha256: statement.wireSha256 }; },

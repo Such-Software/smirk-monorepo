@@ -1,10 +1,11 @@
 /** Private bounded IPC for the existing controlled sink. No keys or auth tokens. */
-import type { DurableSendSink, PreparedSend, SendAdmissionContext } from '../../packages/core/src/payments/send-broadcast-checkpoint';
+import type { DurableSendSink, PreparedSend, SendAdmissionContext, ControlledFeePlan } from '../../packages/core/src/payments/send-broadcast-checkpoint';
 
 export const FUNDING_BRIDGE_NAME = '__smirkControlledFundingSinkV1';
 export const FUNDING_BRIDGE_MAX_BYTES = 4 * 1024 * 1024 + 128 * 1024;
 export type FundingBridgeRequest =
   | { schema: 1; operation: 'admit'; payload: SendAdmissionContext }
+  | { schema: 1; operation: 'fee-plan'; payload: SendAdmissionContext; plan: ControlledFeePlan }
   | { schema: 1; operation: 'prepare'; payload: PreparedSend }
   | { schema: 1; operation: 'outcome'; payload: PreparedSend; outcome: 'submitted' | 'unknown' };
 export class FundingBridgeRefusal extends Error {
@@ -20,9 +21,9 @@ export function decodeFundingBridgeRequest(raw: unknown): FundingBridgeRequest {
   let value: FundingBridgeRequest;
   try { value = JSON.parse(raw); } catch { throw new FundingBridgeRefusal('bridge_message_json'); }
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== 1
-    || !['admit', 'prepare', 'outcome'].includes(value.operation)
+    || !['admit', 'fee-plan', 'prepare', 'outcome'].includes(value.operation)
     || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload)) throw new FundingBridgeRefusal('bridge_message_scope');
-  const expected = value.operation === 'outcome' ? ['operation', 'outcome', 'payload', 'schema'] : ['operation', 'payload', 'schema'];
+  const expected = value.operation === 'outcome' ? ['operation', 'outcome', 'payload', 'schema'] : value.operation === 'fee-plan' ? ['operation','payload','plan','schema'] : ['operation', 'payload', 'schema'];
   if (Object.keys(value).sort().join('|') !== expected.join('|')
     || value.operation === 'outcome' && !['submitted', 'unknown'].includes(value.outcome)) throw new FundingBridgeRefusal('bridge_message_scope');
   try { if (fundingBridgeCanonical(value) !== raw) throw new FundingBridgeRefusal('bridge_message_noncanonical'); }
@@ -39,6 +40,7 @@ export function browserFundingSink(invoke: (message: string) => Promise<unknown>
   }
   return Object.freeze({
     admit: (payload: SendAdmissionContext) => call({ schema: 1, operation: 'admit', payload }),
+    authorizeFeePlan: (payload: SendAdmissionContext, plan: ControlledFeePlan) => call({schema:1,operation:'fee-plan',payload,plan}),
     prepare: (payload: PreparedSend) => call({ schema: 1, operation: 'prepare', payload }),
     recordOutcome: (payload: PreparedSend, outcome: 'submitted' | 'unknown') => call({ schema: 1, operation: 'outcome', payload, outcome }),
   });

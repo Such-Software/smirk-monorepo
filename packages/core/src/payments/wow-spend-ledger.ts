@@ -1130,8 +1130,10 @@ export class WalletWowSpendGate {
     }
   }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
-  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string> }>, controlled?: AdmittedSend): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
+  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void> }>, controlled?: AdmittedSend): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
     const session = this.operationSession(admission);
+    if (!controlled && typeof request?.authorizeFee !== 'function') return fail('ordinary_fee_consent_required');
+    const authorizeFee = request?.authorizeFee;
     if (typeof request?.recipient !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,256}$/.test(request.recipient)
       || typeof request.amountAtomic !== 'string' || !(request.sweep ? /^(0|[1-9][0-9]{0,19})$/ : /^[1-9][0-9]{0,19}$/).test(request.amountAtomic)
       || BigInt(request.amountAtomic) > 0xffff_ffff_ffff_ffffn || typeof request.sweep !== 'boolean'
@@ -1147,7 +1149,12 @@ export class WalletWowSpendGate {
       await refreshObservedOrdinary(session); session.current();
       assertNoUnresolvedOrdinary(session);
       const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
+      session.current(); const planJson = JSON.stringify(plan);
+      if (controlled) await controlled.authorizeFeePlan({asset:'wow',sourceAddress:session.wallet.addresses.wow,destination:plan.recipient.address,
+        amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee,inputIds:plan.inputs.map(input=>input.keyImage32),sweep:request.sweep});
+      else await authorizeFee!(planJson);
       session.current();
+      if (request.authorizeFee !== authorizeFee || JSON.stringify(plan) !== planJson) return fail('ordinary_fee_plan_changed');
       if (session.busy) return fail('ordinary_operation_unresolved');
       assertNoUnresolvedOrdinary(session);
       const reserved = this.reserveOrdinary(admission, plan, controlled, controlled ? controlledQueryPermit : undefined);
@@ -1441,7 +1448,7 @@ const QUALIFICATION_LEDGER_CAUSES = new Set([
   'namespace', 'native_preparation_bounds', 'native_preparation_changed', 'native_preparation_result',
   'native_signed_changed', 'native_signed_result', 'native_summary_binding', 'native_summary_bounds',
   'native_summary_schema', 'native_wire_binding', 'native_wire_bounds', 'observation_binding',
-  'observer_retirement_failed', 'operation_binding', 'operation_capacity', 'operation_identity',
+  'observer_retirement_failed', 'operation_binding', 'operation_capacity', 'ordinary_fee_consent_required', 'ordinary_fee_plan_changed', 'operation_identity',
   'operation_lifetime_or_module_changed', 'operation_missing', 'operation_phase', 'operation_queue_unavailable',
   'operation_reference_required', 'operation_scope', 'operation_transition', 'ordinary_operation_source_closed',
   'ordinary_query_unavailable', 'ordinary_inputs_unavailable', 'follower_decoy_capacity', 'follower_decoy_conflict', 'qualification_send_refused',

@@ -160,7 +160,7 @@ export function BrowseTab({
       const freeze=(value:any):any=>{if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;};
       const result = await executeApproval(freeze(request), freeze(structuredClone(approval)), {
         wallet: ws.wallet,
-        ...(effect?{commitEffect:()=>effect.commit()}:{}),
+        ...(effect?{commitEffect:()=>effect.commit(),effectSignal:effect.signal}:{}),
         authorizeOperation,
         assertOperationSession,
         ensureWasmInit,

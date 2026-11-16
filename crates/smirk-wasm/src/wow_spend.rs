@@ -1335,6 +1335,44 @@ mod tests {
         )
     }
     #[test]
+    fn ordinary_exact_quote_and_fee_limit_precede_signatures() {
+        use std::sync::atomic::Ordering;
+        for coin in ["xmr", "wow"] {
+            let (context, view, spend) = fixture(false);
+            let context: Context = serde_json::from_str(&context).unwrap();
+            let selected = &context.plan.inputs[0];
+            let address = |value: &str| {
+                if coin == "wow" {return value.to_string();}
+                let mut bytes = monero_base58::decode_check(value).unwrap();
+                bytes.drain(..2);bytes.insert(0,18);monero_base58::encode_check(bytes)
+            };
+            let decoys: Vec<_> = selected.ring.iter().filter(|member| member.global_index != selected.global_index)
+                .take(if coin == "wow" {21} else {15}).map(|member| serde_json::json!({
+                    "global_index":member.global_index.parse::<u64>().unwrap(),"public_key":member.key32,"rct":member.commitment32})).collect();
+            let mut request = serde_json::json!({"inputs":[{"output":{"amount":selected.amount,"public_key":selected.public_key32,
+                "tx_pub_key":selected.transaction_public_key32,"index":0,"global_index":selected.global_index.parse::<u64>().unwrap(),"height":1,"rct":selected.commitment32},"decoys":decoys}],
+                "destinations":[{"address":address(&context.plan.recipient.address),"amount":context.plan.recipient.amount}],
+                "change_address":address(&context.plan.change.address),"fee_per_byte":1,"fee_mask":1,"view_key":hex::encode(*view),"spend_key":hex::encode(*spend),"coin":coin,"network":"mainnet"});
+            let before = crate::signing::SIGNATURE_ATTEMPTS.load(Ordering::SeqCst);
+            let quote:serde_json::Value=serde_json::from_str(&crate::signing::quote_transaction(&request.to_string())).unwrap();
+            assert_eq!(quote["success"],true);assert_eq!(crate::signing::SIGNATURE_ATTEMPTS.load(Ordering::SeqCst),before);
+            assert_eq!(quote["data"]["input_atomic"],selected.amount);assert_eq!(quote["data"]["recipient_atomic"],context.plan.recipient.amount);
+            let fee=quote["data"]["fee_atomic"].as_str().unwrap().parse::<u64>().unwrap();assert!(fee>0);
+            let missing:serde_json::Value=serde_json::from_str(&crate::signing::sign_transaction(&request.to_string())).unwrap();assert_eq!(missing["success"],false);
+            request["max_fee"]=serde_json::json!((fee-1).to_string());
+            let denied:serde_json::Value=serde_json::from_str(&crate::signing::sign_transaction(&request.to_string())).unwrap();assert_eq!(denied["success"],false);assert!(denied["error"].as_str().unwrap().contains("approved maximum"));
+            assert_eq!(crate::signing::SIGNATURE_ATTEMPTS.load(Ordering::SeqCst),before);
+            request["max_fee"]=serde_json::json!(fee.to_string());
+            let signed:serde_json::Value=serde_json::from_str(&crate::signing::sign_transaction(&request.to_string())).unwrap();assert_eq!(signed["success"],true);assert_eq!(signed["data"]["fee"].as_u64(),Some(fee));
+            assert_eq!(crate::signing::SIGNATURE_ATTEMPTS.load(Ordering::SeqCst),before+1);
+            for (rate,mask) in [(u64::MAX,1),(1,u64::MAX),(0,1),(1,0)] {
+                request["fee_per_byte"]=serde_json::json!(rate);request["fee_mask"]=serde_json::json!(mask);
+                let denied:serde_json::Value=serde_json::from_str(&crate::signing::quote_transaction(&request.to_string())).unwrap();assert_eq!(denied["success"],false);
+                assert_eq!(crate::signing::SIGNATURE_ATTEMPTS.load(Ordering::SeqCst),before+1);
+            }
+        }
+    }
+    #[test]
     fn wow_exact_replay_and_nonproducing_validation() {
         for sub in [false, true] {
             let (context, view, spend) = fixture(sub);

@@ -1,3 +1,4 @@
+import {controlledFeePlanDigest} from '../../packages/extension/src/popup/send-broadcast-checkpoint';
 import '../../packages/core/src/__tests__/closed-native-source-fixture.mjs';
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
@@ -54,7 +55,7 @@ function permitStatement(): PreparedSend {
     return { schema: 'smirk-controlled-send-v1', submissionMayOccur: true, admissionId: 'public-admission', admissionContextSha256: '77'.repeat(32), review: p.operations[0]!.review, asset: 'ltc', network: 'mainnet', walletFingerprint: p.walletFingerprint, sourceAddress: 'PublicSource', destination: 'PublicDestination', amountAtomic: '1000', feeAtomic: '200', inputIds: ['88'.repeat(32) + ':0'], signedWire: wire, txid: '99'.repeat(32), wireSha256: createHash('sha256').update(Buffer.from(wire, 'hex')).digest('hex') };
 }
 function sink(): DurableSendSink {
-    return { async admit(c) { return { status: 'fresh', admissionId: 'public-admission', operationId: c.review.operationId, contextSha256: c.contextSha256 }; }, async prepare(s) { return { status: 'fresh', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; }, async recordOutcome(s) { return { status: 'durable', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; } };
+    return { async authorizeFeePlan(c,p){return {status:'authorized',admissionId:'public-admission',operationId:c.review.operationId,planSha256:controlledFeePlanDigest(p)};}, async admit(c) { return { status: 'fresh', admissionId: 'public-admission', operationId: c.review.operationId, contextSha256: c.contextSha256 }; }, async prepare(s) { return { status: 'fresh', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; }, async recordOutcome(s) { return { status: 'durable', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; } };
 }
 test('default check validates public source metadata without custody, WASM initialization, auth or durable-store creation', async () => {
     const directory = mkdtempSync(join(realpathSync(tmpdir()), 'smirk-funding-check-'));

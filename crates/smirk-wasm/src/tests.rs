@@ -81,6 +81,7 @@ mod tests {
             "change_address": "test",
             "fee_per_byte": 20,
             "fee_mask": 10000,
+            "max_fee": "1000000000",
             "view_key": "0".repeat(64),
             "spend_key": "0".repeat(64),
             "network": "mainnet"
@@ -111,6 +112,7 @@ mod tests {
             "change_address": "test",
             "fee_per_byte": 20,
             "fee_mask": 10000,
+            "max_fee": "1000000000",
             "view_key": "0".repeat(64),
             "spend_key": "0".repeat(64),
             "network": "mainnet"

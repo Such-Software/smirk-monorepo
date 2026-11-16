@@ -36,11 +36,13 @@ function admitted(h: FundingOutbox, p: FundingOutboxPolicy, index = 0) {
   return admitControlledSend({ mode: 'durable-required', sink: h, review: op.review }, p.walletFingerprint, p.backendUrl, () => {},
     { asset: op.asset, sourceAddress: op.sourceAddress, destination: op.destination, requestedAmountAtomic: op.amountAtomic, sweep: false });
 }
-async function prepared(h: FundingOutbox, p: FundingOutboxPolicy, index = 0) {
+async function prepared(h: FundingOutbox, p: FundingOutboxPolicy, index = 0, selectedInputs?:string[]) {
   const a = admitted(h, p, index); await a.admit(); const op = p.operations[index]!;
+  await a.authorizeFeePlan({asset:op.asset,sourceAddress:op.sourceAddress,destination:op.destination,amountAtomic:op.amountAtomic,maxFeeAtomic:op.maxSourceFeeAtomic,
+    inputIds:selectedInputs??[op.asset==='wow'?'f'.repeat(64):`${'f'.repeat(64)}:0`],sweep:false});
   const statement = preparedSend(a, { asset: op.asset, walletFingerprint: p.walletFingerprint, sourceAddress: op.sourceAddress,
     destination: op.destination, amountAtomic: op.amountAtomic, feeAtomic: '80', signedWire: WIRE, txid: 'e'.repeat(64),
-    inputIds: [op.asset === 'wow' ? 'f'.repeat(64) : `${'f'.repeat(64)}:0`] });
+    inputIds: selectedInputs??[op.asset === 'wow' ? 'f'.repeat(64) : `${'f'.repeat(64)}:0`] });
   return { a, statement };
 }
 function refuse(error: unknown): boolean { return error instanceof FundingOutboxError; }
@@ -170,7 +172,7 @@ test('every prepared scope, amount, fee, wire and input mismatch refuses before 
 test('reused inputs remain reserved across successful caller reports', async t => {
   const p = policy() as any; p.operations[1].asset = 'wow'; p.operations[1].sourceAddress = p.operations[0].sourceAddress;
   const f = fixture(t, p), h = f.create(), one = await prepared(h, f.p); await h.prepare(one.statement); await h.recordOutcome(one.statement, 'submitted');
-  const two = await prepared(h, f.p, 1); await assert.rejects(h.prepare(two.statement), refuse);
+  await assert.rejects(prepared(h,f.p,1),refuse);
   assert.equal(decrypted(f).entries[1].prepared, null); assert.equal(f.budget.snapshot().cumulativeReserved.WOW, '2200');
 });
 
@@ -333,8 +335,8 @@ test('independent reviewed outboxes share one cumulative budget without hiding h
   const secondPolicy = JSON.parse(JSON.stringify(f.p)) as FundingOutboxPolicy;
   for (const op of secondPolicy.operations) Object.assign(op.review, { operationId: `${op.review.operationId}separate`, caseId: 'PUBLICothercase' });
   const secondOptions = { directory: path.join(f.root, 'secondoutbox'), policy: secondPolicy, expectedPolicySha256: fundingPolicySha256(secondPolicy) };
-  const second = f.create(secondOptions), two = await prepared(second, secondPolicy);
-  await second.prepare({ ...two.statement, inputIds: ['5'.repeat(64)] });
+  const second = f.create(secondOptions), two = await prepared(second, secondPolicy,0,['5'.repeat(64)]);
+  await second.prepare(two.statement);
   assert.equal(f.budget.snapshot().cumulativeReserved.WOW, '2200'); assert.equal(first.inspect().operations[0]!.reportedOutcome, 'submitted');
   f.budget.reserve({ intentId: 'PUBLICunrelatedreturn', caseId: 'PUBLICothercase', asset: 'LTC', amount: '1000', maxSourceFee: '100',
     sourceWalletScope: 'PUBLICstockwallet', backend: 'PUBLICstock', targetIdentity: 'PUBLICreturndestination' });
@@ -357,4 +359,18 @@ test('a policy-owned orphan inserted into the shared ledger still freezes fresh 
     maxSourceFee: op.maxSourceFeeAtomic, sourceWalletScope: op.review.walletFingerprint, backend: sha(op.review.backendUrl), targetIdentity: op.destination });
   assert.throws(() => h.inspect(), refuse); assert.equal(f.budget.snapshot().cumulativeReserved.LTC, '1100');
   assert.ok(fs.existsSync(path.join(f.options.directory, 'writer.lock')));
+});
+
+test('old sinks and out-of-mandate fee plans refuse before signing or durable wire preparation',async t=>{
+ for(const fault of ['old-sink','fee','principal','destination','source','sweep','inputs']){
+  const f=fixture(t),h=f.create(),op=f.p.operations[0]!;let signatures=0;
+  if(fault==='old-sink'){
+   const old={admit:h.admit.bind(h),prepare:h.prepare.bind(h),recordOutcome:h.recordOutcome.bind(h)};
+   assert.throws(()=>admitControlledSend({mode:'durable-required',sink:old as never,review:op.review},f.p.walletFingerprint,f.p.backendUrl,()=>{},
+    {asset:op.asset,sourceAddress:op.sourceAddress,destination:op.destination,requestedAmountAtomic:op.amountAtomic,sweep:false}));assert.equal(f.budget.snapshot().cumulativeReserved.WOW,'0');continue;
+  }
+  const a=admitted(h,f.p);await a.admit();const plan={asset:op.asset,sourceAddress:op.sourceAddress,destination:op.destination,amountAtomic:op.amountAtomic,maxFeeAtomic:op.maxSourceFeeAtomic,inputIds:['f'.repeat(64)],sweep:false};
+  if(fault==='fee')plan.maxFeeAtomic=(BigInt(op.maxSourceFeeAtomic)+1n).toString();if(fault==='principal')plan.amountAtomic='1001';if(fault==='destination')plan.destination='foreign';if(fault==='source')plan.sourceAddress='foreign';if(fault==='sweep')plan.sweep=true;if(fault==='inputs')plan.inputIds.push(plan.inputIds[0]!);
+  await assert.rejects(async()=>{await a.authorizeFeePlan(plan);signatures++;});assert.equal(signatures,0);
+ }
 });

@@ -17,6 +17,7 @@ import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
  */
 
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -27,6 +28,7 @@ const {monero:wasmMonero} = await import('@smirk/wasm');
 const {send} = await import('../send-handler');
 const {walletKeystore} = await import('../singletons');
 const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
+installFeeConsentDom();
 
 // Storage and lock adapters prove terminal absence only in this synthetic fixture.
 beforeEach(async (t) => {
@@ -107,6 +109,7 @@ function stubWasm(): WasmCalls {
     return JSON.stringify({ success: true, data: `ki-${tag}` });
   };
   w.estimateFee = () => JSON.stringify({ success: true, data: 1_000_000 });
+  w.quoteTransaction = (json: unknown) => {const params=JSON.parse(String(json));return JSON.stringify({success:true,data:{fee_atomic:'1000000',recipient_atomic:String(params.destinations[0].amount),input_atomic:params.inputs.reduce((n:bigint,input:any)=>n+BigInt(input.output.amount),0n).toString()}});};
   w.signTransaction = (paramsJson: unknown) => {
     calls.signedParams.push(JSON.parse(String(paramsJson)) as Record<string, unknown>);
     return JSON.stringify({
@@ -117,9 +120,9 @@ function stubWasm(): WasmCalls {
   return calls;
 }
 
-function stubLws(outputs: StubOutput[]): void {
+function stubLws(outputs: StubOutput[],asset:'xmr'|'wow'='wow'): void {
   const decoysNeeded = 22 * outputs.length;
-  const provider = chainProviders.lws('wow');
+  const provider = chainProviders.lws(asset);
   mock.method(provider, 'listOutputs', async () => {
       return { data: { outputs, per_byte_fee: 10, fee_mask: 10000 }, status: 200 };
     });
@@ -307,4 +310,16 @@ test('a permanently deficient WOW pool never reaches signing or broadcast', asyn
   assert.equal(result.ok, false);
   assert.equal(calls.signedParams.length, 0);
   assert.equal(broadcasts, 0);
+});
+
+test('ordinary XMR uses the exact native fee quote and required signing cap',async()=>{
+ stubLws([out({index:0})],'xmr');const wallet=await makeWallet();
+ const result=await send(wallet,{fromAssetId:'xmr',amountAtomic:1000000000n,toAddress:'4public-recipient',feeRateSatPerVb:0,sweep:false});
+ assert.equal(result.ok,true);assert.equal(calls.signedParams.length,1);assert.equal(calls.signedParams[0]!.max_fee,'1000000');
+});
+test('ordinary XMR quote source drift refuses before the real send caller reaches signing',async()=>{
+ stubLws([out({index:0})],'xmr');const wallet=await makeWallet();const quote=wasmMonero.quoteTransaction;
+ mock.method(wasmMonero,'quoteTransaction',json=>{wallet.addresses.xmr='changed-source';return quote(json);});
+ const result=await send(wallet,{fromAssetId:'xmr',amountAtomic:1000000000n,toAddress:'4public-recipient',feeRateSatPerVb:0,sweep:false});
+ assert.equal(result.ok,false);assert.equal(calls.signedParams.length,0);
 });

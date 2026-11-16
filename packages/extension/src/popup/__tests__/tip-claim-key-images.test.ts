@@ -1,4 +1,5 @@
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
 import { test, mock, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -32,6 +33,7 @@ import {
  * proven when the tip is reopened, and shown as "Claim sent, confirming".
  */
 
+installFeeConsentDom();
 const OUTPUTS = [
   { tx_pub_key: 'aa'.repeat(32), index: 0, public_key: 'bb'.repeat(32) },
   { tx_pub_key: 'cc'.repeat(32), index: 3, public_key: 'dd'.repeat(32) },
@@ -198,6 +200,7 @@ beforeEach(async () => {
     mock.method(monero, 'computeKeyImage', (_v: string, _s: string, _t: string, index: number) => wasmOk(`own-ki-${index}`)),
   );
   mocks.push(mock.method(monero, 'estimateFee', () => wasmOk(1_000_000)));
+  mocks.push(mock.method(monero,'quoteTransaction',json=>{const params=JSON.parse(json);return wasmOk({fee_atomic:'1000000',recipient_atomic:String(params.destinations[0].amount),input_atomic:params.inputs.reduce((n:bigint,input:any)=>n+BigInt(input.output.amount),0n).toString()});}));
   mocks.push(
     mock.method(monero, 'signTransaction', () => {
       signed += 1;

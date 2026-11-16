@@ -218,11 +218,15 @@ export interface LegacySweepResult {
  *   preferences / localStorage), NEVER `storage.session`: a session store dies
  *   on browser close and would defeat the cross-restart double-broadcast guard.
  */
+export interface LegacySweepFeePlan {
+  readonly asset:'btc'|'ltc';readonly sourceAddress:string;readonly destination:string;readonly amountAtomic:string;readonly maxFeeAtomic:string;
+  readonly inputs:readonly Readonly<{txid:string;vout:number;value:number}>[];
+}
 export interface LegacySweepAuthorization {
   /** Genuine wallet-owned profile lease, mandatory for LTC. */
   readonly ltcSpend?: LtcSpendLease;
   /** Confirm this specific transfer after a spendable legacy balance is known. */
-  authorize(): Promise<void>;
+  authorize(plan: LegacySweepFeePlan): Promise<void>;
   /** Refuse a locked, expired or replaced wallet before signing or broadcasting. */
   assertActive(): void;
 }
@@ -269,7 +273,7 @@ export async function sweepLegacyBtcLtc(
     }
     current();
     const held = ltcSpend?.excludedInputs() ?? new Set<string>();
-    const utxos = utxosResp.data.utxos.filter((u) => u.height > 0 && !held.has(`${u.txid}:${u.vout}`));
+    const utxos = utxosResp.data.utxos.filter((u) => u.height > 0 && !held.has(`${u.txid}:${u.vout}`)).map(row=>Object.freeze({...row}));
     if (utxos.length === 0) {
       return { status: 'skipped', reason: 'no confirmed legacy funds' };
     }
@@ -293,6 +297,7 @@ export async function sweepLegacyBtcLtc(
     // 8. Sweep amount + the two sanity gates.
     const totalSat = utxos.reduce((s, u) => s + u.value, 0);
     const sweepSat = totalSat - feeSat;
+    if(![totalSat,feeSat,sweepSat,...utxos.map(input=>input.value)].every(value=>Number.isSafeInteger(value)))return {status:'skipped',reason:'legacy sweep amounts exceed the supported range'};
     if (sweepSat <= 0) {
       return {
         status: 'skipped',
@@ -306,7 +311,8 @@ export async function sweepLegacyBtcLtc(
       };
     }
 
-    await authorization.authorize();
+    await authorization.authorize(Object.freeze({asset,sourceAddress:legacy.address,destination:recipientAddress,amountAtomic:String(sweepSat),maxFeeAtomic:String(feeSat),
+      inputs:Object.freeze(utxos.map(input=>Object.freeze({txid:input.txid,vout:input.vout,value:input.value})))}));
     current();
 
     // 9. Build the 1-output P2WPKH sweep with the raw m/44' key.

@@ -45,7 +45,19 @@ export interface PreparedSend {
     readonly txid: string;
     readonly wireSha256: string;
 }
+export interface ControlledFeePlan {
+    readonly asset: 'btc' | 'ltc' | 'xmr' | 'wow'; readonly sourceAddress: string; readonly destination: string;
+    readonly amountAtomic: string; readonly maxFeeAtomic: string; readonly inputIds: readonly string[]; readonly sweep: boolean;
+}
+export function controlledFeePlanDigest(plan: ControlledFeePlan): string {
+    return hex.encode(sha256(new TextEncoder().encode(JSON.stringify({asset:plan.asset,sourceAddress:plan.sourceAddress,destination:plan.destination,
+        amountAtomic:plan.amountAtomic,maxFeeAtomic:plan.maxFeeAtomic,inputIds:[...plan.inputIds],sweep:plan.sweep}))));
+}
 export interface DurableSendSink {
+    /** Existing mandate owner validates this exact public plan before a signature. */
+    authorizeFeePlan(context: SendAdmissionContext, plan: ControlledFeePlan): Promise<{
+        status: 'authorized'; admissionId: string; operationId: string; planSha256: string;
+    }>;
     /** Atomic operation reservation. Prior/uncertain operations must never be fresh.
      * The outbox owns cross-invocation operation IDs, budget and input inventory.
      */
@@ -80,7 +92,7 @@ const refuse = (cause: string): never => { throw new CheckpointRefusal(cause); }
 const text = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 4096;
 export function checkpointError(error: unknown): string {
     if (error instanceof CheckpointRefusal) {
-        const causes = ['durable_sink_required', 'invalid_controlled_review', 'controlled_binding_mismatch', 'invalid_admission_context', 'controlled_review_expired', 'submission_already_attempted_or_unadmitted', 'fresh_admission_required', 'admission_already_attempted', 'sink_deadline', 'invalid_signed_transaction', 'invalid_prepared_context', 'fresh_durable_prepare_required', 'durable_outcome_required', 'active_wallet_unavailable', 'controlled_request_changed', 'controlled_binding_changed', 'submission_unknown', 'authorization_refused'];
+        const causes = ['durable_sink_required', 'invalid_controlled_review', 'controlled_binding_mismatch', 'invalid_admission_context', 'controlled_review_expired', 'invalid_fee_plan', 'fee_plan_not_authorized', 'fee_plan_changed', 'submission_already_attempted_or_unadmitted', 'fresh_admission_required', 'admission_already_attempted', 'sink_deadline', 'invalid_signed_transaction', 'invalid_prepared_context', 'fresh_durable_prepare_required', 'durable_outcome_required', 'active_wallet_unavailable', 'controlled_request_changed', 'controlled_binding_changed', 'submission_unknown', 'authorization_refused'];
         return causes.includes(error.message) ? error.message : 'checkpoint_refused';
     }
     const value = error as {
@@ -129,11 +141,13 @@ export interface AdmittedSend {
     readonly admissionId: string;
     readonly context: SendAdmissionContext;
     admit(): Promise<void>;
+    authorizeFeePlan(plan: ControlledFeePlan): Promise<void>;
     consumeSubmissionAttempt(): void;
     assertCurrent(): void;
     bounded<T>(operation: () => Promise<T>): Promise<T>;
 }
 const admittedOwners = new WeakSet<object>();
+const approvedFeePlans = new WeakMap<object, ControlledFeePlan>();
 /** A copied statement or caller-supplied object cannot authorize the retained WOW wire. */
 export function assertAdmittedSendOwner(value: AdmittedSend): AdmittedSend {
     if (!value || typeof value !== 'object' || !admittedOwners.has(value))
@@ -144,7 +158,7 @@ export function assertAdmittedSendOwner(value: AdmittedSend): AdmittedSend {
 }
 /** Caller guard checks the exact active wallet object and captured provider/base. */
 export function admitControlledSend(control: ControlledSend, walletFingerprint: string, backendUrl: string, guard: () => void, request: Pick<SendAdmissionContext, 'asset' | 'sourceAddress' | 'destination' | 'requestedAmountAtomic' | 'sweep'>): AdmittedSend {
-    if (control.mode !== 'durable-required' || !control.sink || typeof control.sink.admit !== 'function' || typeof control.sink.prepare !== 'function' || typeof control.sink.recordOutcome !== 'function')
+    if (control.mode !== 'durable-required' || !control.sink || typeof control.sink.admit !== 'function' || typeof control.sink.authorizeFeePlan !== 'function' || typeof control.sink.prepare !== 'function' || typeof control.sink.recordOutcome !== 'function')
         refuse('durable_sink_required');
     const review = Object.freeze({ caseId: control.review?.caseId, reviewId: control.review?.reviewId, operationId: control.review?.operationId, walletFingerprint: control.review?.walletFingerprint, backendUrl: control.review?.backendUrl, validUntil: control.review?.validUntil });
     if (![review.caseId, review.reviewId, review.operationId, review.walletFingerprint, review.backendUrl].every(text) || !Number.isSafeInteger(review.validUntil))
@@ -157,7 +171,9 @@ export function admitControlledSend(control: ControlledSend, walletFingerprint: 
     const context = Object.freeze({ ...publicContext, contextSha256: hex.encode(sha256(new TextEncoder().encode('smirk-controlled-admission-v1\0' + JSON.stringify(publicContext)))) });
     const wall = Date.now();
     const end = performance.now() + review.validUntil - wall;
+    const selectedSink = control.sink!, methods = [selectedSink.admit, selectedSink.authorizeFeePlan, selectedSink.prepare, selectedSink.recordOutcome];
     const assertCurrent = () => {
+        if ([selectedSink.admit, selectedSink.authorizeFeePlan, selectedSink.prepare, selectedSink.recordOutcome].some((method,index)=>method!==methods[index])) refuse('durable_sink_required');
         if (Date.now() < wall || Date.now() >= review.validUntil || performance.now() >= end)
             refuse('controlled_review_expired');
         guard();
@@ -184,6 +200,19 @@ export function admitControlledSend(control: ControlledSend, walletFingerprint: 
             assertCurrent();
             admissionId = ack.admissionId;
         },
+        async authorizeFeePlan(plan: ControlledFeePlan) {
+            assertCurrent();
+            if (!admissionId || approvedFeePlans.has(admitted) || !plan || plan.asset !== context.asset || plan.sourceAddress !== context.sourceAddress
+                || plan.destination !== context.destination || plan.sweep !== context.sweep || !/^[1-9][0-9]{0,19}$/.test(plan.amountAtomic)
+                || !/^(0|[1-9][0-9]{0,19})$/.test(plan.maxFeeAtomic) || BigInt(plan.amountAtomic)+BigInt(plan.maxFeeAtomic)>0xffffffffffffffffn
+                || !context.sweep && plan.amountAtomic !== context.requestedAmountAtomic || !Array.isArray(plan.inputIds) || !plan.inputIds.length
+                || plan.inputIds.length>4096 || new Set(plan.inputIds).size!==plan.inputIds.length || !plan.inputIds.every(text)) refuse('invalid_fee_plan');
+            const captured = Object.freeze({...plan,inputIds:Object.freeze([...plan.inputIds])}), digest=controlledFeePlanDigest(captured);
+            const ack = await admitted.bounded(()=>sink.authorizeFeePlan(context,captured));
+            assertCurrent();
+            if (ack?.status!=='authorized'||ack.admissionId!==admissionId||ack.operationId!==review.operationId||ack.planSha256!==digest) refuse('fee_plan_not_authorized');
+            approvedFeePlans.set(admitted,captured);
+        },
         async bounded<T>(operation: () => Promise<T>): Promise<T> {
             assertCurrent();
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -199,6 +228,10 @@ export function admitControlledSend(control: ControlledSend, walletFingerprint: 
     return admitted;
 }
 export function preparedSend(admitted: AdmittedSend, actual: Omit<PreparedSend, 'schema' | 'submissionMayOccur' | 'review' | 'network' | 'wireSha256' | 'admissionId' | 'admissionContextSha256'>): PreparedSend {
+    const approved = approvedFeePlans.get(assertAdmittedSendOwner(admitted));
+    if (!approved || actual.asset!==approved.asset || actual.sourceAddress!==approved.sourceAddress || actual.destination!==approved.destination
+        || actual.amountAtomic!==approved.amountAtomic || BigInt(actual.feeAtomic)>BigInt(approved.maxFeeAtomic)
+        || JSON.stringify(actual.inputIds)!==JSON.stringify(approved.inputIds)) refuse('fee_plan_changed');
     if (!/^(?:[0-9a-f]{2})+$/.test(actual.signedWire) || actual.signedWire.length > 4 * 1024 * 1024 || !/^[0-9a-f]{64}$/.test(actual.txid))
         refuse('invalid_signed_transaction');
     if (![actual.walletFingerprint, actual.sourceAddress, actual.destination].every(text) || ![actual.amountAtomic, actual.feeAtomic].every((n) => /^(0|[1-9][0-9]*)$/.test(n) && BigInt(n) <= 0xffffffffffffffffn) || BigInt(actual.amountAtomic) <= 0n || actual.inputIds.length === 0 || !actual.inputIds.every(text))

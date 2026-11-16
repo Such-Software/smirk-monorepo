@@ -1,3 +1,5 @@
+import {captureSendFeeScope,approveExactFee,approveExactFeeWith,type SendFeeScope} from './send-fee-consent';
+import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
 import { assertDistinctWowSweepSource } from '@smirk/core/internal/wallet-authority';
 import { assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
@@ -526,6 +528,7 @@ export async function claimPublicTip(
   fragmentKeyEncoded: string,
   restoreContext?: RestoreContext,
   beforeEffect?: () => Promise<void>,
+  documentScope?: Readonly<{signal:AbortSignal;current():void}>,
 ): Promise<ClaimOutcome> {
   try {
     await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
@@ -540,7 +543,7 @@ export async function claimPublicTip(
     // Not on this server: it may be a tip made by a v0.2.x wallet, which only
     // the old Smirk server knows. Claim it there (already authorized above).
     const { claimLegacyTip } = await import('./legacy-tips');
-    return claimLegacyTip(wallet, tipId, { fragmentKey: fragmentKeyEncoded, alreadyAuthorized: true, ...(beforeEffect?{beforeEffect}:{}) });
+    return claimLegacyTip(wallet, tipId, { fragmentKey: fragmentKeyEncoded, alreadyAuthorized: true, ...(beforeEffect?{beforeEffect}:{}),...(documentScope?{documentScope}:{}) });
   }
   if (info.error || !info.data) {
     return { ok: false, error: info.error ?? 'Public tip not found' };
@@ -586,7 +589,9 @@ export async function claimPublicTip(
   // Returns the same encrypted_key (we already decrypted it); we
   // only care that the call succeeds. Same idempotency contract as
   // the targeted flow.
+  documentScope?.current();
   if(beforeEffect){await beforeEffect();assertOperationSession(wallet);}
+  documentScope?.current();
   const claim = await api.claimSocialTip(tipId);
   if (claim.error || !claim.data) {
     return { ok: false, error: claim.error ?? 'Backend rejected claim' };
@@ -600,11 +605,13 @@ export async function claimPublicTip(
     switch (asset) {
       case 'btc':
       case 'ltc':
-        sweep = await sweepUtxo(asset, decrypted, t.tip_address, wallet);
+        documentScope?.current();
+        sweep = await sweepUtxoKey(asset, decrypted, t.tip_address, wallet,{...(documentScope?{documentScope}:{})});
         break;
       case 'xmr':
       case 'wow':
-        sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep);
+        documentScope?.current();
+        sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep,documentScope);
         break;
       case 'grin':
         sweep = await sweepGrin(decrypted, wallet, userId, restoreContext);
@@ -759,6 +766,8 @@ export interface SweepOptions {
   settledOnly?: boolean;
   /** Called with the exact amount and fee before signing. Throw to refuse. */
   authorize?: (summary: SweepSummary) => Promise<void>;
+  /** Existing native document remains current after its one-shot commit. */
+  documentScope?: Readonly<{signal:AbortSignal;current():void}>;
   /**
    * XMR/WOW tip claims: prove, for the tip with this id, the key image of each
    * output the sweep spends (returned as `keyImages` for the sweep report).
@@ -790,6 +799,9 @@ export async function sweepUtxoKey(
   wallet: UnlockedWallet,
   opts: SweepOptions = {},
 ): Promise<SweepOutcome> {
+  const captured=captureSendFeeScope(wallet,asset,opts.documentScope?.signal);
+  const feeScope:SendFeeScope={...captured,current(){captured.current();opts.documentScope?.current();}};
+  feeScope.current();
   const recipientAddress = wallet.addresses[asset];
   if (!recipientAddress) {
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
@@ -802,7 +814,7 @@ export async function sweepUtxoKey(
       error: utxosResp.error ?? 'Failed to fetch UTXOs at tip address',
     };
   }
-  const allUtxos = utxosResp.data.utxos;
+  const allUtxos = utxosResp.data.utxos.map(row=>({...row}));
   const utxos = opts.settledOnly ? allUtxos.filter((u) => u.height > 0) : allUtxos;
   const unsettledAtomic = allUtxos
     .filter((u) => !utxos.includes(u))
@@ -836,6 +848,7 @@ export async function sweepUtxoKey(
 
   const totalSat = utxos.reduce((s, u) => s + u.value, 0);
   const sweepSat = totalSat - feeSat;
+  if(![feeSat,totalSat,sweepSat,...utxos.map(input=>input.value)].every(value=>Number.isSafeInteger(value)&&value>=0))return {ok:false,error:'The selected sweep amounts exceed the supported range.'};
   if (sweepSat <= 0) {
     return {
       ok: false,
@@ -852,13 +865,9 @@ export async function sweepUtxoKey(
     feeAtomic: BigInt(feeSat),
     unsettledAtomic,
   };
-  if (opts.authorize) {
-    try {
-      await opts.authorize(summary);
-    } catch (failure) {
-      return { ok: false, error: failure instanceof Error ? failure.message : 'Not confirmed.' };
-    }
-  }
+  const exactPlan=JSON.stringify({asset,tipAddress,recipientAddress,utxos,amount:summary.amountAtomic.toString(),fee:summary.feeAtomic.toString()});
+  const details={asset,destination:recipientAddress,amountAtomic:summary.amountAtomic.toString(),maxFeeAtomic:summary.feeAtomic.toString()};
+  const approval=opts.authorize?await approveExactFeeWith(feeScope,details,exactPlan,async()=>{await opts.authorize!(summary);return true;}):await approveExactFee(feeScope,details,exactPlan);
 
   const pubKey = secp256k1.getPublicKey(tipPrivateKey, true);
   const network = asset === 'btc' ? NETWORK : LTC_NETWORK;
@@ -874,11 +883,13 @@ export async function sweepUtxoKey(
   }
   tx.addOutputAddress(recipientAddress, BigInt(sweepSat), network);
   assertOperationSession(wallet);
+  approval.consume(JSON.stringify({asset,tipAddress,recipientAddress,utxos,amount:summary.amountAtomic.toString(),fee:summary.feeAtomic.toString()}));
   tx.sign(tipPrivateKey);
   tx.finalize();
 
   const txHex = hex.encode(tx.extract());
   assertOperationSession(wallet);
+  approval.assertCurrent(exactPlan);
   const broadcast = await chainProviders.utxo(asset).broadcast(txHex);
   if (broadcast.error || !broadcast.data) {
     return {
@@ -926,12 +937,14 @@ async function sweepXmrWow(
   /** The sweep this wallet already reported for the tip (`/claim`'s
    *  `reported_sweep_txid`). */
   earlierSweepTxid?: string,
+  documentScope?: Readonly<{signal:AbortSignal;current():void}>,
 ): Promise<ClaimOutcome> {
   // Smirk's tip view key derivation. Matches sender side exactly so
   // the LWS-registered tip address is the same one we now scan.
   const tipViewKey = deriveViewKeyFromSpendKey(tipSpendKey);
   return sweepCryptonoteKeys(asset, tipSpendKey, tipViewKey, tipAddress, wallet, {
     deactivateSource: true,
+    ...(documentScope?{documentScope}:{}),
     ...(tipId ? { proveForTipId: tipId } : {}),
     ...(tipId && earlierSweepTxid ? { earlierSweepTxid } : {}),
   });
@@ -955,6 +968,9 @@ export async function sweepCryptonoteKeys(
   wallet: UnlockedWallet,
   opts: SweepOptions & { deactivateSource?: boolean } = {},
 ): Promise<SweepOutcome> {
+  const captured=captureSendFeeScope(wallet,asset,opts.documentScope?.signal);
+  const feeScope:SendFeeScope={...captured,current(){captured.current();opts.documentScope?.current();}};
+  feeScope.current();
   if (asset === 'wow') {
     try { assertDistinctWowSweepSource(wallet, tipSpendKey); }
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'WOW sweep source validation failed.' }; }
@@ -1112,13 +1128,7 @@ export async function sweepCryptonoteKeys(
     };
   }
   const summary: SweepSummary = { amountAtomic: sweepAmount, feeAtomic, unsettledAtomic };
-  if (opts.authorize) {
-    try {
-      await opts.authorize(summary);
-    } catch (failure) {
-      return { ok: false, error: failure instanceof Error ? failure.message : 'Not confirmed.' };
-    }
-  }
+
 
   // The sweep uses the same bounded collision recovery as a normal send.
   const ringSize = asset === 'wow' ? 22 : 16;
@@ -1161,10 +1171,15 @@ export async function sweepCryptonoteKeys(
     coin: asset,
   };
 
+  const quoted=exactCryptonoteFeePlan(params,true);
+  summary.amountAtomic=BigInt(quoted.amountAtomic);summary.feeAtomic=BigInt(quoted.feeAtomic);
+  const details={asset,destination:recipientAddress,amountAtomic:quoted.amountAtomic,maxFeeAtomic:quoted.feeAtomic};
+  const approval=opts.authorize?await approveExactFeeWith(feeScope,details,quoted.parametersJson,async()=>{await opts.authorize!(summary);return true;}):await approveExactFee(feeScope,details,quoted.parametersJson);
   let signed: { tx_hex: string; tx_hash: string; fee: number; tx_key?: string };
   try {
     assertOperationSession(wallet);
-    const signedJson = wasmMonero.signTransaction(JSON.stringify(params));
+    approval.consume(quoted.parametersJson);
+    const signedJson = wasmMonero.signTransaction(quoted.parametersJson);
     signed = parseWasmResult<{ tx_hex: string; tx_hash: string; fee: number; tx_key?: string }>(signedJson);
   } catch (e) {
     return {
@@ -1174,6 +1189,8 @@ export async function sweepCryptonoteKeys(
   }
 
   assertOperationSession(wallet);
+  approval.assertCurrent(quoted.parametersJson);
+  if(!Number.isSafeInteger(signed.fee)||signed.fee<0||BigInt(signed.fee)>BigInt(quoted.feeAtomic))throw Error('The signed sweep fee differs from the approved plan.');
   const submit = await chainProviders.lws(asset).broadcast(signed.tx_hex);
   if (submit.error || !submit.data) {
     return {
@@ -1194,7 +1211,7 @@ export async function sweepCryptonoteKeys(
     ok: true,
     txid: signed.tx_hash,
     assetId: asset,
-    amountAtomic: sweepAmount,
+    amountAtomic: BigInt(quoted.amountAtomic),
     summary: { ...summary, feeAtomic: BigInt(signed.fee) },
     ...(signed.tx_key ? { txKeyHex: signed.tx_key } : {}),
     ...(keyImages ? { keyImages } : {}),

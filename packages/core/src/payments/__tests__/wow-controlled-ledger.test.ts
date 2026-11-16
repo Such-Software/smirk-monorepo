@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
-import { admitControlledSend, assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend, type DurableSendSink } from '../send-broadcast-checkpoint';
+import { admitControlledSend, controlledFeePlanDigest, assertAdmittedSendOwner, preparedSend, submitControlled, type AdmittedSend, type DurableSendSink } from '../send-broadcast-checkpoint';
 import { WOW_LEDGER_MAX_OPERATIONS, WowLedgerRefusal, wowLedgerDigest } from '../wow-spend-ledger-record';
 
 const h = (value: string) => wowLedgerDigest(new TextEncoder().encode(value));
@@ -18,7 +18,7 @@ async function sourcePart(name: string, method = false): Promise<string> {
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 }
 
-async function harness() {
+async function harness(skipFeePlan=false) {
   const events: string[] = [];
   const wallet = { fingerprint: h('wallet'), addresses: { wow: 'WW' } };
   let changed = false, prepare: DurableSendSink['prepare'] = async statement => {
@@ -26,6 +26,7 @@ async function harness() {
   };
   let outcome: 'submitted' | 'unknown' = 'submitted', outcomeAck = true;
   const sink: DurableSendSink = {
+    async authorizeFeePlan(context,plan){return {status:'authorized',admissionId:'synthetic-admission',operationId:context.review.operationId,planSha256:controlledFeePlanDigest(plan)};},
     async admit(context) { events.push('admit'); return { status: 'fresh', admissionId: 'synthetic-admission', operationId: context.review.operationId, contextSha256: context.contextSha256 }; },
     prepare: statement => prepare(statement),
     async recordOutcome(statement, state) { events.push(`outcome:${state}`); if (!outcomeAck) throw Error('synthetic sink unavailable');
@@ -36,6 +37,7 @@ async function harness() {
     wallet.fingerprint, 'https://fixture.invalid', () => { if (changed) throw Error('changed wallet or backend'); },
     { asset: 'wow', sourceAddress: 'WW', destination: 'XX', requestedAmountAtomic: '9000', sweep: false });
   await controlled.admit();
+  if(!skipFeePlan)await controlled.authorizeFeePlan({asset:'wow',sourceAddress:'WW',destination:'XX',amountAtomic:'9000',maxFeeAtomic:'5000',inputIds:[h('input')],sweep:false});
   const ref = Object.freeze({ type: 'wow-spend-operation', operation32: h('operation') });
   const wireHex = 'deadbeef', row = { kind: 'ControlledWow', phase: 'Signed', plan: { recipient: { address: 'XX', amount: '9000' },
     inputs: [{ keyImage32: h('input') }] }, preparation: { feeAtoms: '500' }, signed: { wireHex, wireDigest32: wowLedgerDigest(new Uint8Array([0xde,0xad,0xbe,0xef])), txid: h('tx'), attempts: [] as Array<{state:string}> } };
@@ -63,7 +65,7 @@ async function reservationHarness(controlled: AdmittedSend) {
   const session = { wallet: { fingerprint: controlled.context.walletFingerprint, addresses: { wow: controlled.context.sourceAddress } },
     snapshot: { revision: 0, operations: [] as Array<{ id32: string; phase: string }> }, confirmedOrdinary: new Set<string>(), busy: false, current() {},
     controlledBindings: new Map(), authority: () => ({}) };
-  const plan = { recipient: { address: controlled.context.destination, amount: controlled.context.requestedAmountAtomic }, inputs: [] };
+  const plan = { recipient: { address: controlled.context.destination, amount: controlled.context.requestedAmountAtomic }, maxFee:'5000', inputs: [{keyImage32:h('input')}] };
   const controlledClaims = new WeakMap<object, unknown>(), controlledRefs = new WeakMap<object, unknown>();
   const controlledQueryPermit = Symbol('query'), events: string[] = [];
   const assertControlledWow = new Function('assertAdmittedSendOwner', 'api', 'fail', await sourcePart('assertControlledWow'))(
@@ -146,7 +148,7 @@ test('controlled WOW cannot report success when the broadcast outcome is not dur
 });
 
 test('a submitted admission cannot query or reserve a second controlled WOW operation', async () => {
-  const f = await harness(), r = await reservationHarness(f.controlled);
+  const f = await harness(true), r = await reservationHarness(f.controlled);
   await r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled);
   assert.equal((await f.probe.broadcastControlledSignedOnce({}, f.ref, f.controlled)).outcome.ok, true);
   await assert.rejects(r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled), error =>
@@ -157,7 +159,7 @@ test('a submitted admission cannot query or reserve a second controlled WOW oper
 });
 
 test('a refused durable prepare retains the admission claim before any second query', async () => {
-  const f = await harness(), r = await reservationHarness(f.controlled);
+  const f = await harness(true), r = await reservationHarness(f.controlled);
   await r.query.reserveOrdinaryWalletSend({}, r.request, f.controlled);
   f.setPrepare(async statement => ({ status: 'fresh', admissionId: 'wrong', txid: statement.txid, wireSha256: statement.wireSha256 }));
   assert.equal((await f.probe.broadcastControlledSignedOnce({}, f.ref, f.controlled)).outcome.ok, false);

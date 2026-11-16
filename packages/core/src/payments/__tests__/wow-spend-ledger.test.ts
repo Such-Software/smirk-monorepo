@@ -377,7 +377,7 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   const session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [{ kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
   probe.operationSession = () => session;
   probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
-  const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>() };
+  const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>(), authorizeFee:async()=>{} };
   await assert.rejects(probe.reserveOrdinaryWalletSend({}, request), error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
   assert.equal(queries, 0); assert.equal(reservations, 0);
   session.snapshot.operations = [];
@@ -418,12 +418,12 @@ test('held ordinary queries cannot reserve after another send becomes Reserved o
       }; });
       return { reference: {}, committed };
     };
-    const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>() };
+    const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>(), authorizeFee:async()=>{} };
     const first = probe.reserveOrdinaryWalletSend({}, request), second = probe.reserveOrdinaryWalletSend({}, request);
     await Promise.resolve(); assert.equal(held.length, 2);
     held[0]!();
     if (phase === 'same-turn') held[1]!();
-    await Promise.resolve();
+    for(let turn=0;turn<10&&reservations===0;turn++)await Promise.resolve();
     assert.equal(reservations, 1);
     if (phase !== 'same-turn') { finishCommit(); await first; held[1]!(); }
     await assert.rejects(second, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
@@ -503,7 +503,7 @@ test('replacing the fee estimator during an output read refuses before ordinary 
     async () => { await query(session, 'outputs', 'view', 0); return plan(); }, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
   const probe = new Probe(); probe.operationSession = () => session;
   probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
-  const pending = probe.reserveOrdinaryWalletSend({}, { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set() });
+  const pending = probe.reserveOrdinaryWalletSend({}, { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set(), authorizeFee:async()=>{} });
   await Promise.resolve(); assert.equal(queried, true); monero.estimateFee = () => 'replaced'; release();
   await assert.rejects(pending, error => error instanceof WowLedgerRefusal && error.cause === 'operation_lifetime_or_module_changed');
   assert.equal(reservations, 0);

@@ -52,6 +52,7 @@ import { resolveNostrIdentityForOrigin } from '../popup/nostr-vault';
 export interface ExecuteApprovalDeps {
   wallet: UnlockedWallet;
   commitEffect?: () => Promise<void>;
+  effectSignal?: AbortSignal;
   authorizeOperation(kind: 'send' | 'sign', wallet: UnlockedWallet, description: string): Promise<void>;
   assertOperationSession(wallet: UnlockedWallet): void;
   /** Idempotent WASM init. The approval window doesn't always go
@@ -75,7 +76,7 @@ export interface ExecuteApprovalDeps {
     },
     excludeInputs?: Set<string>,
     control?: undefined,
-    beforeEffect?: () => Promise<void>,
+    beforeEffect?: Readonly<{commit():Promise<void>;signal:AbortSignal}>,
   ) => Promise<
     | {
         ok: true;
@@ -94,6 +95,7 @@ export interface ExecuteApprovalDeps {
     fragmentKey: string,
     restoreContext?: undefined,
     beforeEffect?: () => Promise<void>,
+    documentScope?: Readonly<{signal:AbortSignal;current():void}>,
   ) => Promise<{ ok: boolean; txid?: string; error?: string }>;
   /** The cached sign-in for `fingerprint` at the backend `api` points at, or
    *  null. Never another backend's: the token would be presented to `api`. */
@@ -271,7 +273,7 @@ export async function executeApproval(
         },
         excludeInputs,
         undefined,
-        deps.commitEffect ? commitEffect : undefined,
+        deps.commitEffect ? {commit:commitEffect,signal:deps.effectSignal!} : undefined,
       );
 
       if (
@@ -341,6 +343,7 @@ export async function executeApproval(
         req.fragmentKey,
         undefined,
         async()=>{if(deps.api.getBaseUrl()!==backend)throw Error('Backend changed.');await commitEffect();deps.assertOperationSession(deps.wallet);if(deps.api.getBaseUrl()!==backend)throw Error('Backend changed.');deps.api.setAccessToken(cached.accessToken);},
+        {signal:deps.effectSignal??new AbortController().signal,current(){deps.assertOperationSession(deps.wallet);if(deps.effectSignal?.aborted||deps.api.getBaseUrl()!==backend||effectBackend&&(deps.api.getBackendGeneration()!==effectBackend.generation||deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('The payment document or backend changed.');}},
       );
       return {
         kind: 'claimPublicTip',

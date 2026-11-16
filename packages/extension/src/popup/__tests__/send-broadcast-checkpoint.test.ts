@@ -1,5 +1,9 @@
+import {controlledFeePlanDigest} from '../send-broadcast-checkpoint';
 import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
+import {Transaction,Address,OutScript} from '@scure/btc-signer';
+import {base64,hex} from '@scure/base';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test, beforeEach, afterEach, mock } from 'node:test';
@@ -12,6 +16,7 @@ const {setSendJournalScope,SEND_JOURNAL_KEY} = await import('../send-journal');
 import type {ControlledSend,DurableSendSink,PreparedSend} from '../send-broadcast-checkpoint';
 const {utxoTransactionId} = await import('../send-broadcast-checkpoint');
 const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
+const feeUi=installFeeConsentDom();
 // Public inert serialization, not a valid spend. Signer and network calls are mocks.
 const UTXO_WIRE = '02000000011111111111111111111111111111111111111111111111111111111111111111000000000100ffffffff01e803000000000000015100000000';
 const WOW_WIRE = 'deadbeef';
@@ -43,11 +48,10 @@ afterEach(async () => {
 async function harness(asset: 'ltc' | 'wow') {
     const destination = asset === 'ltc' ? 'ltc1q7r4kygvluu4q8syms7kvxyl35e3aehgquatz2e' : 'PUBLIC-DESTINATION';
     const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex'), iterations: 1_000 });
-    wallet.addresses.ltc = 'PUBLIC-LTC-SOURCE';
     wallet.addresses.wow = 'PUBLIC-WOW-SOURCE';
     active = wallet;
     setSendJournalScope(wallet.fingerprint);
-    let signs = 0, broadcasts = 0;
+    let signs = 0, broadcasts = 0,wire=UTXO_WIRE;
     let onBroadcast = () => { };
     let response: 'success' | 'error' | 'throw' | 'mismatch' | 'false-success' = 'success';
     const events: string[] = [];
@@ -59,10 +63,10 @@ async function harness(asset: 'ltc' | 'wow') {
             throw new Error('PRIVATE_RESPONSE_MUST_NOT_ESCAPE');
         if (response === 'error')
             return { error: 'PRIVATE_RESPONSE_MUST_NOT_ESCAPE', status: 503 };
-        return { data: asset === 'ltc' ? { txid: response === 'mismatch' ? '44'.repeat(32) : utxoTransactionId(UTXO_WIRE) } : { success: response !== 'false-success', status: 'ok' }, status: 200 };
+        return { data: asset === 'ltc' ? { txid: response === 'mismatch' ? '44'.repeat(32) : utxoTransactionId(wire) } : { success: response !== 'false-success', status: 'ok' }, status: 200 };
     };
     const utxo = new SmirkUtxoProvider('ltc', api);
-    mock.method(utxo, 'listOutputs', async () => ({ data: { asset: 'ltc', address: 'PUBLIC-LTC-SOURCE', utxos: [{ txid: '11'.repeat(32), vout: 0, value: 1000000, height: 1 }] }, status: 200 }));
+    mock.method(utxo, 'listOutputs', async () => ({ data: { asset: 'ltc', address: wallet.addresses.ltc, utxos: [{ txid: '11'.repeat(32), vout: 0, value: 1000000, height: 1 }] }, status: 200 }));
     mock.method(utxo, 'broadcast', broadcast as never);
     const lws = chainProviders.lws('wow');
     mock.method(lws, 'listOutputs', (async () => ({ data: { outputs: [{ amount: '5000000000000', public_key: 'PUBLIC-OUTPUT', tx_pub_key: '22'.repeat(32), index: 0, global_index: 1, height: 1, rct: 'PUBLIC', spend_key_images: [] }], per_byte_fee: 1, fee_mask: 1 }, status: 200 })) as never);
@@ -70,22 +74,26 @@ async function harness(asset: 'ltc' | 'wow') {
     mock.method(lws, 'broadcast', broadcast as never);
     chainProviders.setUtxo('ltc', utxo);
     chainProviders.setLws('wow', lws);
-    mock.method(bitcoin, 'buildPsbt', () => 'PUBLIC-PSBT');
+    mock.method(bitcoin, 'buildPsbt', params => {const tx=new Transaction(),network={bech32:'ltc',pubKeyHash:0x30,scriptHash:0x32,wif:0xb0};
+      for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address(network).decode(wallet.addresses.ltc)),amount:BigInt(input.valueSat)}});
+      tx.addOutputAddress(params.recipientAddress,BigInt(params.recipientSat),network);if(params.changeSat)tx.addOutputAddress(params.changeAddress!,BigInt(params.changeSat),network);const encoded=base64.encode(tx.toPSBT());for(let index=0;index<tx.inputsLength;index++)tx.updateInput(index,{finalScriptSig:Uint8Array.of(0)});wire=hex.encode(tx.extract());return encoded;});
     mock.method(bitcoin, 'signPsbt', () => { signs++; events.push('sign'); return JSON.stringify({ psbt: 'PUBLIC-PSBT', inputs_total: 1, inputs_signed: 1 }); });
-    mock.method(bitcoin, 'extractTx', () => UTXO_WIRE);
+    mock.method(bitcoin, 'extractTx', () => wire);
     mock.method(monero, 'computeKeyImage', () => JSON.stringify({ success: true, data: '55'.repeat(32) }));
     mock.method(monero, 'estimateFee', () => JSON.stringify({ success: true, data: 1000 }));
+    mock.method(monero,'quoteTransaction',json=>{const params=JSON.parse(json);return JSON.stringify({success:true,data:{fee_atomic:'1000',recipient_atomic:String(params.destinations[0].amount),input_atomic:params.inputs.reduce((n:bigint,input:any)=>n+BigInt(input.output.amount),0n).toString()}});});
     mock.method(monero, 'signTransaction', () => { signs++; events.push('sign'); return JSON.stringify({ success: true, data: { tx_hex: WOW_WIRE, tx_hash: WOW_ID, fee: 1000, tx_key: 'PRIVATE_TX_KEY_MUST_NOT_ESCAPE', outgoing_view_key: 'PRIVATE_OUTGOING_MUST_NOT_ESCAPE' } }); });
     const statements: PreparedSend[] = [];
     const outcomes: string[] = [];
     const sink: DurableSendSink = {
+            async authorizeFeePlan(context,plan){return {status:'authorized',admissionId:'public-admission',operationId:context.review.operationId,planSha256:controlledFeePlanDigest(plan)};},
         async admit(context) { events.push('admit'); return { status: 'fresh', admissionId: 'public-admission', operationId: context.review.operationId, contextSha256: context.contextSha256 }; },
         async prepare(statement) { events.push('prepare'); statements.push(statement); return { status: 'fresh', admissionId: statement.admissionId, txid: statement.txid, wireSha256: statement.wireSha256 }; },
         async recordOutcome(statement, outcome) { events.push('outcome'); outcomes.push(outcome); return { status: 'durable', admissionId: statement.admissionId, txid: statement.txid, wireSha256: statement.wireSha256 }; },
     };
     const control: ControlledSend = { mode: 'durable-required', review: { caseId: 'public-case', reviewId: 'public-review', operationId: 'public-operation', walletFingerprint: wallet.fingerprint, backendUrl: api.getBaseUrl(), validUntil: Date.now() + 60000 }, sink };
     const invoke = (option: ControlledSend | undefined = control) => send(wallet, { fromAssetId: asset, amountAtomic: asset === 'ltc' ? 1000n : 100000000000n, toAddress: destination, feeRateSatPerVb: 1, sweep: false }, new Set(), option);
-    return { wallet, destination, sink, control, statements, outcomes, events, invoke, counts: () => ({ signs, broadcasts }), onBroadcast: (operation: () => void) => { onBroadcast = operation; }, fail: (value: typeof response) => { response = value; }, mutateProviderAsset: () => { Object.assign(asset === 'ltc' ? utxo : lws, { asset: asset === 'ltc' ? 'btc' : 'xmr' }); }, replaceProvider: () => {
+    return { wire:()=>wire, wallet, destination, sink, control, statements, outcomes, events, invoke, counts: () => ({ signs, broadcasts }), onBroadcast: (operation: () => void) => { onBroadcast = operation; }, fail: (value: typeof response) => { response = value; }, mutateProviderAsset: () => { Object.assign(asset === 'ltc' ? utxo : lws, { asset: asset === 'ltc' ? 'btc' : 'xmr' }); }, replaceProvider: () => {
             if (asset === 'ltc')
                 chainProviders.setUtxo(asset, { ...utxo } as unknown as UtxoChainProvider);
             else
@@ -136,7 +144,7 @@ for (const asset of ['ltc', 'wow'] as const) {
     }
     test(`${asset}: absent sink, expired review and mismatched loaded wallet refuse before signing`, async () => {
         const h = await harness(asset);
-        for (const control of [{ ...h.control, sink: undefined }, { ...h.control, review: { ...h.control.review, validUntil: Date.now() - 1 } }, { ...h.control, review: { ...h.control.review, walletFingerprint: 'different-wallet' } }]) {
+        for (const control of [{ ...h.control, sink: undefined }, { ...h.control, sink:{...h.sink,authorizeFeePlan:undefined} }, { ...h.control, review: { ...h.control.review, validUntil: Date.now() - 1 } }, { ...h.control, review: { ...h.control.review, walletFingerprint: 'different-wallet' } }]) {
             const result = await h.invoke(control as ControlledSend);
             assert.equal(result.ok, false);
         }
@@ -150,8 +158,8 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.deepEqual(h.events, ['admit', 'sign', 'prepare', 'broadcast', 'outcome']);
         const statement = h.statements[0]!;
         assert.equal(statement.submissionMayOccur, true);
-        assert.equal(statement.signedWire, asset === 'ltc' ? UTXO_WIRE : WOW_WIRE);
-        assert.equal(statement.txid, asset === 'ltc' ? utxoTransactionId(UTXO_WIRE) : WOW_ID);
+        assert.equal(statement.signedWire, asset === 'ltc' ? h.wire() : WOW_WIRE);
+        assert.equal(statement.txid, asset === 'ltc' ? utxoTransactionId(h.wire()) : WOW_ID);
         assert.equal(statement.walletFingerprint, h.wallet.fingerprint);
         assert.equal(statement.sourceAddress, h.wallet.addresses[asset]);
         assert.equal(statement.destination, h.destination);
@@ -297,3 +305,24 @@ for (const asset of ['ltc', 'wow'] as const) {
         assert.deepEqual(h.outcomes, []);
     });
 }
+
+for(const asset of ['ltc','wow'] as const)for(const fault of ['denied','mismatched-ack'] as const)test(`${asset}: ${fault} fee-plan acknowledgment cannot reach signer or broadcaster`,async()=>{
+ const h=await harness(asset);mock.method(h.sink,'authorizeFeePlan',async(context,plan)=>{if(fault==='denied')throw Error('synthetic fee mandate refusal');return {status:'authorized' as const,admissionId:'public-admission',operationId:context.review.operationId,planSha256:'0'.repeat(64)};});
+ const result=await h.invoke();assert.equal(result.ok,false);assert.deepEqual(h.counts(),{signs:0,broadcasts:0});assert.equal(h.events.includes('prepare'),false);
+});
+
+test('actual dapp send revokes pending fee consent on navigation after exactly one document commit',async()=>{
+ const h=await harness('ltc'),controller=new AbortController();let commits=0;feeUi.beforeContinue(()=>controller.abort());
+ const result=await send(h.wallet,{fromAssetId:'ltc',amountAtomic:1000n,toAddress:h.destination,feeRateSatPerVb:1,sweep:false},new Set(),undefined,{signal:controller.signal,async commit(){if(commits++)throw Error('document already committed');}});
+ assert.equal(result.ok,false);assert.equal(commits,1);assert.deepEqual(h.counts(),{signs:0,broadcasts:0});
+});
+
+for(const altered of [false,true])test(`BTC exact send ${altered?'rejects altered final wire before POST':'reviews and signs its actual fee-bearing PSBT'}`,async()=>{
+ const h=await harness('ltc'),prior=chainProviders.utxo('btc'),provider=new SmirkUtxoProvider('btc',api);let posts=0,wire='';
+ mock.method(provider,'listOutputs',async()=>({data:{asset:'btc',address:h.wallet.addresses.btc,utxos:[{txid:'12'.repeat(32),vout:0,value:1000000,height:1}]},status:200}));
+ mock.method(provider,'broadcast',async()=>{posts++;return {data:{txid:utxoTransactionId(wire)},status:200};});chainProviders.setUtxo('btc',provider);
+ mock.method(bitcoin,'buildPsbt',params=>{const tx=new Transaction();for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address().decode(h.wallet.addresses.btc)),amount:BigInt(input.valueSat)}});
+  tx.addOutputAddress(params.recipientAddress,BigInt(params.recipientSat));if(params.changeSat)tx.addOutputAddress(params.changeAddress!,BigInt(params.changeSat));const psbt=base64.encode(tx.toPSBT());if(altered)tx.updateOutput(0,{amount:BigInt(params.recipientSat)-1n});for(let index=0;index<tx.inputsLength;index++)tx.updateInput(index,{finalScriptSig:Uint8Array.of(0)});wire=hex.encode(tx.extract());return psbt;});
+ mock.method(bitcoin,'extractTx',()=>wire);
+ try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false});assert.equal(result.ok,!altered);assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);}finally{chainProviders.setUtxo('btc',prior);}
+});
