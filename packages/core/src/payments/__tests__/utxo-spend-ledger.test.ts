@@ -579,7 +579,7 @@ test('actual ordinary LTC evidence owner joins reads, requires stable depth and 
     const {protocol:_protocol,...base}=f.predecessor.operations[0]!,wire=f.sign(),signed=actual.validateSignedLtcPlan(f.plan,wire);
     const row={...base,state:'Submitted',attempted:true,wire,txid:signed.txid,wireDigest:signed.wireDigest};
     let mode='valid',heightReads=0,historyReads=0,live=true;
-    const provider={async getHeight(read:any){heightReads++;read.assertCurrent();if(mode!=='no-terminal')read.trackTerminal(Promise.resolve());return {data:{height:mode==='reorg'&&heightReads%2===0?106:105}};},
+    const provider={async getHeight(read:any){heightReads++;read.assertCurrent();if(mode!=='no-terminal')read.trackTerminal(mode==='rejected-terminal'?Promise.reject(new Error('synthetic terminal failure')):Promise.resolve());return {data:{height:mode==='reorg'&&heightReads%2===0?106:105}};},
       async getHistory(address:string,read:any){historyReads++;read.assertCurrent();read.trackTerminal(Promise.resolve());if(mode==='stale')live=false;return mode==='error'?{error:'inert'}:{data:{asset:'ltc',address,transactions:[{txid:row.txid,height:mode==='shallow'?104:100}]}};}};
     const current=()=>{if(!live)throw new LtcLedgerRefusal('routing_changed');};
     const observer=new Function('provider','historyMethod','heightMethod','current','url','dialect','signal','validateSignedLtcPlan','integer','Address','OutScript','hexToBytes','LTC','fail','LtcLedgerRefusal',js)(provider,provider.getHistory,provider.getHeight,current,base.authority.url,base.authority.dialect,new AbortController().signal,actual.validateSignedLtcPlan,(v:unknown)=>Number.isSafeInteger(v)&&Number(v)>=0,btc.Address,btc.OutScript,hexToBytes,network,(cause:string)=>{throw new LtcLedgerRefusal(cause);},LtcLedgerRefusal);
@@ -590,6 +590,27 @@ test('actual ordinary LTC evidence owner joins reads, requires stable depth and 
     mode='stale';await assert.rejects(observer(row,()=>{}));live=true;
     mode='no-terminal';await assert.rejects(observer(row,()=>{}),error=>error instanceof LtcLedgerRefusal&&error.cause==='io_terminal_unobserved');
     const previous=historyReads;assert.equal(await observer({...row,state:'Unknown'},()=>{}),null);assert.equal(historyReads,previous);
+    let closeArrow:import('typescript').ArrowFunction|undefined;
+    const findClose=(item:import('typescript').Node)=>{if(ts.isArrowFunction(item)&&item.body.getText(tree).includes('retainedCleanup.add(cleanup)'))closeArrow=item;ts.forEachChild(item,findClose);};findClose(tree);assert.ok(closeArrow);
+    const closeJs=ts.transpileModule('let closing;let closed=false;const close='+closeArrow.getText(tree)+';return close;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+    for(mode of ['no-terminal','rejected-terminal']){
+      live=true;const instance=f.ordinary({...f.predecessor,operations:[]}),before=structuredClone(f.envelope),priorSigns=f.signs,priorPosts=f.posts;
+      let databaseCloses=0,walletReleases=0,profileReleases=0;
+      instance.database.close=async()=>{databaseCloses++;};
+      await assert.rejects(observer(row,(terminal:Promise<void>)=>instance.trackOrdinaryIo(terminal)),error=>error instanceof LtcLedgerRefusal&&error.cause==='io_terminal_unobserved');
+      const boundedClose=async(work:Promise<unknown>)=>{
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        try{await assert.rejects(Promise.race([work,new Promise((_yes,no)=>{timer=setTimeout(()=>no(new Error('close deadline exceeded')),250);})]),error=>error instanceof LtcLedgerRefusal&&error.cause==='io_terminal_unobserved');}
+        finally{if(timer)clearTimeout(timer);}
+      };
+      await boundedClose(instance.close());assert.equal(instance.hasUnknownIoRetirement,true);
+      await assert.rejects(instance.reserve(f.plan,async()=>{throw Error('No broadcast');},base.authority),error=>error instanceof LtcLedgerRefusal&&error.cause==='io_terminal_unobserved');
+      const closeLease=new Function('session','database','walletLock','profile','retainedCleanup',closeJs)(instance,instance.database,{async close(){walletReleases++;}},{async close(){profileReleases++;}},new Set());
+      await boundedClose(closeLease());await boundedClose(closeLease());
+      assert.equal(databaseCloses,0);assert.equal(walletReleases,0);assert.equal(profileReleases,0);
+      assert.deepEqual(f.envelope,before);assert.equal(f.signs,priorSigns);assert.equal(f.posts,priorPosts);
+    }
+
   }finally{await f.close();}
 });
 

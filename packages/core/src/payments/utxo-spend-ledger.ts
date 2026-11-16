@@ -858,6 +858,14 @@ class Session {
   private fundingCursor?: FundingLedgerCursor;
   private readonly fundingAbort = new AbortController();
   private readonly fundingIo = new Set<Promise<void>>();
+  private ordinaryIoRetirementFailed = false;
+  get hasUnknownIoRetirement(): boolean { return this.ordinaryIoRetirementFailed; }
+  private trackOrdinaryIo(terminal: Promise<void>): void {
+    this.fundingIo.add(terminal);
+    void terminal.then(() => this.fundingIo.delete(terminal), () => {
+      this.ordinaryIoRetirementFailed = true; this.fundingIo.delete(terminal); this.stopFunding();
+    });
+  }
   private readonly stopFunding = () => this.fundingAbort.abort();
   constructor(readonly codec: WalletLtcLedgerCodec, readonly database: Database, private record: WalletLtcLedgerEnvelope,
     private state: WalletLtcLedgerSnapshot, private current: () => void,
@@ -865,6 +873,8 @@ class Session {
       broadcast: (wire: string, read: BoundedReadOptions) => ReturnType<LtcSpendLease['provider']['broadcast']> },
     private readonly acquisition?: LtcLedgerAcquisition,
     private readonly observeOrdinary?: (row: StoredOperation, track: (terminal: Promise<void>) => void, signal: AbortSignal) => Promise<LtcOrdinaryObservation | null>) {
+    const ownerCurrent = this.current;
+    this.current = () => { ownerCurrent(); if (this.hasUnknownIoRetirement) return fail('io_terminal_unobserved'); };
     fundingRoute.signal.addEventListener('abort', this.stopFunding, { once: true });
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
@@ -1104,7 +1114,7 @@ class Session {
         if (!s.operations.some(row => row.state === 'ReleasedBeforeIntent' && !row.protocol) && this.observeOrdinary) {
           for (const row of s.operations) {
             if (row.protocol || row.state !== 'Submitted') continue;
-            const evidence = await this.observeOrdinary(row, terminal => { this.fundingIo.add(terminal); void terminal.then(() => this.fundingIo.delete(terminal), () => {}); }, this.fundingAbort.signal); this.current();
+            const evidence = await this.observeOrdinary(row, terminal => this.trackOrdinaryIo(terminal), this.fundingAbort.signal); this.current();
             if (evidence) { row.observation = evidence; freshlyConfirmed.add(row.id); break; }
           }
         }
@@ -1185,6 +1195,7 @@ class Session {
     this.stopFunding();
     await this.tail.catch(() => { });
     while (this.fundingIo.size > 0) await Promise.allSettled([...this.fundingIo]);
+    if (this.hasUnknownIoRetirement) return fail('io_terminal_unobserved');
     this.fundingRoute.signal.removeEventListener('abort', this.stopFunding);
     await this.database.close();
   }
@@ -1482,15 +1493,17 @@ export class WalletLtcSpendGate {
         const request = async <T>(invoke: (read: BoundedReadOptions) => Promise<T>): Promise<T> => {
           check();
           const terminals: Promise<void>[] = [];
-          let release!: () => void;
-          const ownership = new Promise<void>(resolve => { release = resolve; }); track(ownership);
+          let release!: () => void, rejectRetirement!: (error: unknown) => void;
+          const ownership = new Promise<void>((resolve, reject) => { release = resolve; rejectRetirement = reject; });
+          void ownership.catch(() => {}); track(ownership);
           try {
             return await invoke({ signal: ownedSignal, timeoutMs: 5000, maxResponseBytes: 1024 * 1024, assertCurrent: check,
               trackTerminal(terminal) { terminals.push(terminal); void terminal.catch(() => {}); } });
           } finally {
-            if (!terminals.length) return fail('io_terminal_unobserved');
             const results = await Promise.allSettled(terminals);
-            if (results.some(result => result.status === 'rejected')) return fail('io_terminal_unobserved');
+            if (!terminals.length || results.some(result => result.status === 'rejected')) {
+              const error = new LtcLedgerRefusal('io_terminal_unobserved'); rejectRetirement(error); throw error;
+            }
             release(); check();
           }
         };
@@ -1597,8 +1610,11 @@ export class WalletLtcSpendGate {
                 await database?.close();
             }
             finally {
-              await walletLock?.close();
-              await profile.close();
+              // Unknown transport retirement is a finite failure, not successful custody release.
+              if (!session?.hasUnknownIoRetirement) {
+                await walletLock?.close();
+                await profile.close();
+              }
             }
           })();
           closing = cleanup;
