@@ -13,3 +13,5 @@ pub mod native_first_leader;
 
 #[cfg(feature = "native-ready-backup-file")]
 pub mod native_ready_backup;
+
+pub mod wallet_store;

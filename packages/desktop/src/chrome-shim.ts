@@ -9,7 +9,7 @@
  *
  * | chrome API                | Tauri implementation                           |
  * |---------------------------|------------------------------------------------|
- * | `chrome.storage.local`    | `@tauri-apps/plugin-store` (filesystem)        |
+ * | `chrome.storage.local`    | Fixed native snapshot owner (filesystem)        |
  * | `chrome.storage.session`  | In-memory `Map` (cleared on window close)      |
  * | `chrome.storage.onChanged`| Custom EventTarget around the two backends     |
  * | `chrome.runtime.getURL`   | Identity transform: Tauri serves from /       |
@@ -48,30 +48,7 @@
  */
 
 import { capturedChromeLocalStorageMatches, type PlatformStorage } from '@smirk/core/internal/captured-storage';
-import { load, Store } from '@tauri-apps/plugin-store';
-
-const STORE_FILENAME = 'smirk-storage.json';
-
-let storeLoadPromise: Promise<Store> | null = null;
-async function getStore(): Promise<Store> {
-  if (!storeLoadPromise) {
-    // `defaults: {}` satisfies the plugin's StoreOptions; we use the
-    // empty object because every key the wallet writes is shaped by
-    // the popup, not pre-seeded.
-    // A rejection must not be cached. Memoizing the promise means one
-    // transient failure (a locked file, a half-written store during an
-    // unclean shutdown) becomes permanent for the life of the process: every
-    // later call re-awaits the same rejection, so a wallet that could recover
-    // by retrying instead stays broken until the user quits the app.
-    storeLoadPromise = load(STORE_FILENAME, { autoSave: true, defaults: {} }).catch(
-      (e: unknown) => {
-        storeLoadPromise = null;
-        throw e;
-      },
-    );
-  }
-  return storeLoadPromise;
-}
+import { readWalletStore, mutateWalletStore } from './native-wallet-store';
 
 // ============================================================================
 // In-memory session storage. Cleared on window close, same lifecycle as
@@ -123,7 +100,7 @@ function emitChange(
 
 /** Chrome get semantics preserve a present null instead of substituting a default. */
 export async function readChromeStoreValues(
-  store: Pick<Store, 'has' | 'get' | 'entries'>,
+  store: { has(key: string): Promise<boolean>; get(key: string): Promise<unknown>; entries(): Promise<Array<[string, unknown]>> },
   keys?: string | string[] | Record<string, unknown> | null,
 ): Promise<Record<string, unknown>> {
   if (keys === null || keys === undefined) return Object.fromEntries(await store.entries());
@@ -140,40 +117,20 @@ export async function readChromeStoreValues(
 
 const localApi = Object.freeze({
   async get<T extends string | string[] | Record<string, unknown> | null | undefined>(keys?: T): Promise<Record<string, unknown>> {
-    return readChromeStoreValues(await getStore(), keys);
+    const names = keys == null ? null : typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+    const snapshot = await readWalletStore(names);
+    return readChromeStoreValues({
+      has: async key => Object.hasOwn(snapshot, key),
+      get: async key => snapshot[key],
+      entries: async () => Object.entries(snapshot),
+    }, keys);
   },
-
   async set(items: Record<string, unknown>): Promise<void> {
-    const store = await getStore();
-    const changes: Record<string, ChromeStorageChange> = {};
-    for (const [k, v] of Object.entries(items)) {
-      const oldValue = await store.get(k);
-      await store.set(k, v);
-      changes[k] = { oldValue: oldValue ?? undefined, newValue: v };
-    }
-    // Flush before resolving. `autoSave` writes on its own schedule, so without
-    // this the promise resolves while the bytes are still in memory and a quit,
-    // crash, or OS kill in that window loses them. Callers here are storing
-    // keystores and wallet state and reasonably assume an awaited write is a
-    // write; chrome.storage.local behaves that way, and the whole point of this
-    // shim is that the popup cannot tell the difference.
-    await store.save();
+    const changes = await mutateWalletStore({ kind: 'set', items });
     emitChange('local', changes);
   },
-
   async remove(keys: string | string[]): Promise<void> {
-    const store = await getStore();
-    const keyArr = Array.isArray(keys) ? keys : [keys];
-    const changes: Record<string, ChromeStorageChange> = {};
-    for (const k of keyArr) {
-      const oldValue = await store.get(k);
-      await store.delete(k);
-      changes[k] = { oldValue: oldValue ?? undefined };
-    }
-    // Same reason as `set`: a delete that has not reached disk is not a delete,
-    // and "Forget this wallet" resolving before the keystore is actually gone
-    // is the worst possible version of that.
-    await store.save();
+    const changes = await mutateWalletStore({ kind: 'remove', keys: Array.isArray(keys) ? keys : [keys] });
     emitChange('local', changes);
   },
 });

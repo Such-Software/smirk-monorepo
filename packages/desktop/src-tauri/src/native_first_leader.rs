@@ -1,22 +1,17 @@
 //! Source-closed desktop enrollment boundary. No funding or protocol command lives here.
 
-mod profile;
+use crate::wallet_store::{Enrollment, WalletStore};
 
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
-    },
+    path::PathBuf,
+    sync::{Arc, Mutex},
 };
-use tauri::{utils::config::Config, Listener, Manager};
-use tauri_plugin_store::StoreExt;
+use tauri::{utils::config::Config, Manager};
 
 const IDENTIFIER: &str = "cash.smirk.wallet.native-first-leader";
-const HEADER_KEY: &str = "smirk_keystore_v1";
 const STORE_ID: [u8; 16] = [
     121, 41, 165, 4, 47, 102, 78, 140, 184, 31, 7, 188, 22, 86, 103, 183,
 ];
@@ -35,7 +30,7 @@ struct Admission {
 
 #[derive(Clone)]
 pub struct Prepared {
-    profile: Arc<profile::ProfileLock>,
+    store: Arc<WalletStore>,
     path: PathBuf,
     admission: Admission,
 }
@@ -123,9 +118,22 @@ fn source_contract_digest() -> String {
             "native_first_leader.rs",
             include_bytes!("native_first_leader.rs"),
         ),
+        ("wallet_store.rs", include_bytes!("wallet_store.rs")),
         (
-            "profile.rs",
-            include_bytes!("native_first_leader/profile.rs"),
+            "wallet_store/unix.rs",
+            include_bytes!("wallet_store/unix.rs"),
+        ),
+        (
+            "wallet_store/windows.rs",
+            include_bytes!("wallet_store/windows.rs"),
+        ),
+        (
+            "wallet_store/windows_acl.rs",
+            include_bytes!("wallet_store/windows_acl.rs"),
+        ),
+        (
+            "native-wallet-store.ts",
+            include_bytes!("../../src/native-wallet-store.ts"),
         ),
         (
             "overlay.json",
@@ -223,17 +231,13 @@ pub fn prepare(context: &tauri::Context<tauri::Wry>) -> Result<Prepared, String>
         return Err("native first leader bundled assets differ from the reviewed digest".into());
     }
     let path = fixed_profile_path()?;
-    let profile = Arc::new(profile::lock_at(&path)?);
-    profile.current(&path)?;
-    // An existing store must be a private regular inode before the plugin can
-    // read it. A fresh profile may provision its first store after startup.
-    profile.store_file(false)?;
+    let store = WalletStore::open(&path, true).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     unsafe {
         libc::umask(0o077);
     }
     Ok(Prepared {
-        profile,
+        store,
         path,
         admission,
     })
@@ -269,14 +273,16 @@ struct LeaseRef {
 struct Lease {
     token: String,
     binding: Binding,
-    store: Arc<tauri_plugin_store::Store<tauri::Wry>>,
-    file: profile::StoreFile,
-    epoch: u64,
+    enrollment: Enrollment,
 }
 struct Owner {
     prepared: Prepared,
     active: Arc<Mutex<Option<Lease>>>,
-    invalidation: Arc<AtomicU64>,
+}
+impl Prepared {
+    pub fn store(&self) -> Arc<WalletStore> {
+        self.store.clone()
+    }
 }
 
 fn header_matches(header: &serde_json::Value, binding: &Binding) -> ResultIpc<()> {
@@ -292,48 +298,6 @@ fn header_matches(header: &serde_json::Value, binding: &Binding) -> ResultIpc<()
         return Err(fail("encrypted-header-changed"));
     }
     Ok(())
-}
-
-fn invalidate_epoch(epoch: &AtomicU64) {
-    epoch.fetch_add(1, Ordering::SeqCst);
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoreChangeDto {
-    path: String,
-    #[serde(rename = "resourceId")]
-    _resource_id: u32,
-    key: String,
-    value: serde_json::Value,
-    exists: bool,
-}
-
-fn store_event_invalidates(payload: &str, expected_path: &Path) -> bool {
-    let Ok(event) = serde_json::from_str::<StoreChangeDto>(payload) else {
-        return true;
-    };
-    if Path::new(&event.path) != expected_path
-        || event.key.is_empty()
-        || (!event.exists && !event.value.is_null())
-    {
-        return true;
-    }
-    event.key == HEADER_KEY
-}
-
-fn record_store_event(epoch: &AtomicU64, payload: &str, expected_path: &Path) {
-    if store_event_invalidates(payload, expected_path) {
-        invalidate_epoch(epoch);
-    }
-}
-
-fn epoch_current(epoch: &AtomicU64, expected: u64) -> bool {
-    epoch.load(Ordering::SeqCst) == expected
-}
-
-fn same_store_owner<T>(left: &Arc<T>, right: &Arc<T>) -> bool {
-    Arc::ptr_eq(left, right)
 }
 
 fn caller(webview: &tauri::Webview) -> ResultIpc<()> {
@@ -360,55 +324,42 @@ fn origin(label: &str, window_label: &str, url: &url::Url) -> ResultIpc<()> {
 }
 
 impl Owner {
-    fn verify(
-        &self,
-        webview: &tauri::Webview,
-        binding: &Binding,
-    ) -> ResultIpc<(
-        Arc<tauri_plugin_store::Store<tauri::Wry>>,
-        profile::StoreFile,
-    )> {
+    fn verify(&self, webview: &tauri::Webview, binding: &Binding) -> ResultIpc<Enrollment> {
         caller(webview)?;
-        self.prepared
-            .profile
-            .current(&self.prepared.path)
-            .map_err(profile_fail)?;
         if binding.wallet_fingerprint != self.prepared.admission.wallet_fingerprint
             || binding.encrypted_header_digest != self.prepared.admission.encrypted_header_digest
         {
             return Err(fail("compiled-desktop-binding-required"));
         }
-        if webview.app_handle().path().app_data_dir().ok() != Some(self.prepared.path.clone()) {
+        let path = webview
+            .app_handle()
+            .path()
+            .app_data_dir()
+            .map_err(|_| fail("wallet-store-resolver"))?;
+        if path != self.prepared.path {
             return Err(fail("wallet-store-profile-changed"));
         }
-        let file = self
-            .prepared
-            .profile
-            .store_file(true)
-            .map_err(profile_fail)?
-            .ok_or_else(|| fail("wallet-store-file-absent"))?;
-        let store = webview
+        let managed = webview
             .app_handle()
-            .get_store(profile::STORE_NAME)
+            .try_state::<Arc<WalletStore>>()
             .ok_or_else(|| fail("wallet-store-not-loaded"))?;
-        let header = store
-            .get(HEADER_KEY)
-            .ok_or_else(|| fail("encrypted-header-absent"))?;
-        header_matches(&header, binding)?;
-        let after = self
-            .prepared
-            .profile
-            .store_file(true)
-            .map_err(profile_fail)?
-            .ok_or_else(|| fail("wallet-store-file-absent"))?;
-        if !file.same_inode(&after) {
-            return Err(fail("wallet-store-file-replaced"));
+        if !Arc::ptr_eq(&self.prepared.store, &managed) {
+            return Err(fail("wallet-store-owner-replaced"));
         }
         self.prepared
-            .profile
-            .current(&self.prepared.path)
-            .map_err(profile_fail)?;
-        Ok((store, after))
+            .store
+            .current(&path)
+            .map_err(|e| profile_fail(e.to_string()))?;
+        let enrollment = self
+            .prepared
+            .store
+            .enrollment()
+            .map_err(|e| profile_fail(e.to_string()))?;
+        header_matches(&enrollment.header, binding)?;
+        self.prepared
+            .store
+            .check_enrollment(&enrollment)
+            .map_err(|e| profile_fail(e.to_string()))
     }
 }
 
@@ -422,31 +373,21 @@ fn begin_enrollment(
     if active.is_some() {
         return Err(fail("enrollment-lease-pending"));
     }
-    let epoch = state.invalidation.load(Ordering::SeqCst);
-    let (store, file) = match state.verify(&webview, &binding) {
+    let enrollment = match state.verify(&webview, &binding) {
         Ok(verified) => verified,
         Err(error) => {
             *active = None;
             return Err(error);
         }
     };
-    if !epoch_current(&state.invalidation, epoch) {
-        return Err(fail("wallet-store-changed"));
-    }
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     let token = hex::encode(bytes);
     *active = Some(Lease {
         token: token.clone(),
         binding,
-        store,
-        file,
-        epoch,
+        enrollment,
     });
-    if !epoch_current(&state.invalidation, epoch) {
-        *active = None;
-        return Err(fail("wallet-store-changed"));
-    }
     Ok(LeaseRef {
         opaque_lease: token,
     })
@@ -467,24 +408,19 @@ fn check_enrollment(
         *active = None;
         return Err(fail("enrollment-lease-unknown"));
     }
-    if !epoch_current(&state.invalidation, lease.epoch) {
-        *active = None;
-        return Err(fail("wallet-store-changed"));
-    }
-    let (store, file) = match state.verify(&webview, &lease.binding) {
-        Ok(verified) => verified,
+    let checked = state.verify(&webview, &lease.binding).and_then(|_| {
+        state
+            .prepared
+            .store
+            .check_enrollment(&lease.enrollment)
+            .map_err(|e| profile_fail(e.to_string()))
+    });
+    match checked {
+        Ok(enrollment) => active.as_mut().expect("held lease").enrollment = enrollment,
         Err(error) => {
             *active = None;
             return Err(error);
         }
-    };
-    if !same_store_owner(&lease.store, &store) || !lease.file.same_inode(&file) {
-        *active = None;
-        return Err(fail("wallet-store-owner-replaced"));
-    }
-    if !epoch_current(&state.invalidation, lease.epoch) {
-        *active = None;
-        return Err(fail("wallet-store-changed"));
     }
     Ok(true)
 }
@@ -510,22 +446,12 @@ fn close_enrollment(
 
 pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let active = Arc::new(Mutex::new(None));
-    let invalidation = Arc::new(AtomicU64::new(0));
-    let on_store_change = invalidation.clone();
-    let store_path = prepared.path.join(profile::STORE_NAME);
     let on_navigation = active.clone();
     let on_load = active.clone();
     let on_event = active.clone();
     tauri::plugin::Builder::new("native-first-leader")
         .setup(move |app, _| {
-            app.listen_any("store://change", move |event| {
-                record_store_event(&on_store_change, event.payload(), &store_path)
-            });
-            app.manage(Owner {
-                prepared,
-                active,
-                invalidation,
-            });
+            app.manage(Owner { prepared, active });
             Ok(())
         })
         .on_navigation(move |webview, url| {
@@ -570,9 +496,6 @@ pub fn plugin(prepared: Prepared) -> tauri::plugin::TauriPlugin<tauri::Wry> {
 mod tests {
     use super::*;
 
-    fn store_event(path: &Path, key: &str) -> String {
-        serde_json::json!({"path": path, "resourceId": 7, "key": key, "value": {"synthetic": true}, "exists": true}).to_string()
-    }
     #[test]
     fn source_has_no_desktop_admission() {
         assert!(ADMISSION.is_none());
@@ -609,69 +532,5 @@ mod tests {
         assert!(header_matches(&header, &binding).is_err());
         header["fingerprint"] = serde_json::json!("c".repeat(64));
         assert!(header_matches(&header, &binding).is_err());
-    }
-
-    #[test]
-    fn store_invalidation_progresses_while_a_lease_mutex_is_held() {
-        let epoch = Arc::new(AtomicU64::new(0));
-        let observed = epoch.load(Ordering::SeqCst);
-        let active = Mutex::new(());
-        let held = active.lock().unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let callback_epoch = epoch.clone();
-        let path = PathBuf::from("/synthetic/profile/smirk-storage.json");
-        let payload = store_event(&path, HEADER_KEY);
-        let callback = std::thread::spawn(move || {
-            record_store_event(&callback_epoch, &payload, &path);
-            sender.send(()).unwrap();
-        });
-        receiver
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .unwrap();
-        assert!(!epoch_current(&epoch, observed));
-        drop(held);
-        callback.join().unwrap();
-    }
-
-    #[test]
-    fn owning_store_nonheader_writes_preserve_the_lease_epoch() {
-        let path = Path::new("/synthetic/profile/smirk-storage.json");
-        let fingerprint = "b".repeat(64);
-        let epoch = AtomicU64::new(0);
-        for key in [
-            "smirk:popup-state".to_owned(),
-            format!("smirk_wow_spend_required_v1:{fingerprint}"),
-            format!("smirk_ltc_spend_required_v1:{fingerprint}"),
-            format!("smirk:utxo-addressbook:v1:{fingerprint}:ltc"),
-            "other-ordinary-key".to_owned(),
-        ] {
-            record_store_event(&epoch, &store_event(path, &key), path);
-        }
-        assert!(epoch_current(&epoch, 0));
-        for payload in [
-            store_event(path, HEADER_KEY),
-            store_event(Path::new("/other/profile/smirk-storage.json"), "smirk:popup-state"),
-            serde_json::json!({"path": path, "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
-            serde_json::json!({"path": path, "resourceId": "invalid", "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
-            serde_json::json!({"path": path, "resourceId": null, "key": "smirk:popup-state", "value": 1, "exists": true}).to_string(),
-            serde_json::json!({"path": path, "resourceId": 7, "key": "", "value": 1, "exists": true}).to_string(),
-            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "exists": true}).to_string(),
-            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "value": 1, "exists": "unknown"}).to_string(),
-            serde_json::json!({"path": path, "resourceId": 7, "key": "smirk:popup-state", "value": 1, "exists": false}).to_string(),
-            "malformed".to_owned(),
-        ] {
-            let before = epoch.load(Ordering::SeqCst);
-            record_store_event(&epoch, &payload, path);
-            assert!(!epoch_current(&epoch, before));
-        }
-    }
-
-    #[test]
-    fn reloaded_store_with_identical_data_is_a_different_owner() {
-        let first = Arc::new(serde_json::json!({"fingerprint": "public"}));
-        let same = first.clone();
-        let reloaded = Arc::new((*first).clone());
-        assert!(same_store_owner(&first, &same));
-        assert!(!same_store_owner(&first, &reloaded));
     }
 }

@@ -142,7 +142,7 @@ Transport-agnostic dapp injection layer. Wire protocol (JSON-RPC-shaped envelope
 
 ### `packages/desktop/`: `@smirk/desktop`
 
-Tauri 2.x desktop wallet shell (Windows/macOS/Linux, v0.3.0 release target) with an embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by `tauri-plugin-store`); each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot.
+Tauri 2.x desktop wallet shell (Windows/macOS/Linux, v0.3.0 release target) with an embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by the fixed native snapshot owner); each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot.
 
 ### `packages/ui/`: `@smirk/ui`
 

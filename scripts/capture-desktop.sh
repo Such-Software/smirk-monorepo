@@ -433,7 +433,7 @@ echo "launching $(basename "$APPIMAGE")"
 # avoid. Software GL + no compositing is the combination that renders.
 cd "$PROFILE"     # an extract-and-run AppImage unpacks into the working directory
 # The XDG trio is what keeps this off the operator's real wallet: Tauri resolves
-# the plugin-store file under app_config_dir, and WebKit puts its local storage
+# the fixed snapshot file under app_data_dir, and WebKit puts its local storage
 # under the data dir, so both land in the scratch profile and every run starts
 # from a wallet that does not exist yet. HOME is deliberately NOT moved: the
 # AppImage runtime and glibc want a real one, and nothing wallet-shaped is

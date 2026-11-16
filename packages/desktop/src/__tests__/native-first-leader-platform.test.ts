@@ -20,8 +20,6 @@ async function harness() {
     entryPoints: [fileURLToPath(new URL('../native-first-leader-platform.ts', import.meta.url))],
     bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [{ name: 'private-ipc-fixture', setup(plugin) {
-      plugin.onResolve({ filter: /^@tauri-apps\/plugin-store$/ }, () => ({ path: 'store', namespace: 'fixture' }));
-      plugin.onLoad({ filter: /^store$/, namespace: 'fixture' }, () => ({ contents: `export const load=()=>{throw new Error('Store access is not admitted in this fixture.');};` }));
       plugin.onResolve({ filter: /^@tauri-apps\/api\/core$/ }, () => ({ path: 'ipc', namespace: 'fixture' }));
       plugin.onLoad({ filter: /^ipc$/, namespace: 'fixture' }, () => ({ contents: `export const invoke=(...args)=>globalThis[${JSON.stringify(key)}](...args);` }));
     } }],

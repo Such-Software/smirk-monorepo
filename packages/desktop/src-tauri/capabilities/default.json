@@ -7,7 +7,6 @@
   ],
   "permissions": [
     "core:default",
-    "store:default",
     "shell:default",
     "updater:default",
     "http:default",
@@ -46,6 +45,8 @@
     "allow-smirk-local-swap-available",
     "allow-smirk-local-swap-open",
     "allow-smirk-local-swap-command",
-    "allow-smirk-local-swap-refresh"
+    "allow-smirk-local-swap-refresh",
+    "allow-smirk-wallet-store-read",
+    "allow-smirk-wallet-store-mutate"
   ]
 }

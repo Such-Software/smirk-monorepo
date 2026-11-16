@@ -17,7 +17,7 @@ default-run = "smirk-desktop"
 [features]
 default = []
 # Purpose-only native encrypted backup save/readback; no default installation.
-native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures", "dep:windows-sys"]
+native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures"]
 # Fixed first desktop case boundary. The compiled admission is currently empty.
 native-first-leader = ["dep:sha2", "dep:hex"]
 # Independent opt-ins. Building the offline enrollment tool does not enable IPC.
@@ -50,7 +50,6 @@ cc = { version = "1", optional = true }
 # positioned over the main wallet window — works across platforms
 # with stable API only.
 tauri = { version = "2", features = [] }
-tauri-plugin-store = "2"
 tauri-plugin-shell = "2"
 # Native HTTP, so Trocador calls bypass the webview's CORS. See main.rs.
 tauri-plugin-http = "2"
@@ -74,7 +73,7 @@ tauri-plugin-dialog = { version = "=2.7.3", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-dialog = { version = "=2.7.3", default-features = false, optional = true }
-windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "=3.7.0", optional = true }

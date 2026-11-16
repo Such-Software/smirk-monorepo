@@ -13,6 +13,8 @@ fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "smirk_wallet_store_read",
+                "smirk_wallet_store_mutate",
                 "smirk_browser_open",
                 "smirk_browser_close",
                 "smirk_browser_set_init_scripts",

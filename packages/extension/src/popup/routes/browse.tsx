@@ -56,7 +56,7 @@ import {
  *
  * The provider + permission store are reused verbatim from the
  * extension's chrome-shim-backed factories; the chrome-shim turns
- * `chrome.storage.*` into Tauri's `plugin-store`, so the same code
+ * `chrome.storage.*` into the fixed native snapshot owner, so the same code
  * persists per-origin permissions on desktop.
  *
  * `walletStateRef` lets the approval handler read the latest unlock
