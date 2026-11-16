@@ -17,7 +17,7 @@ import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderA
 import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
 import { makerSettlementRequest } from './native-maker-settlement-policy';
-import type { NativeSwapSettlementRequest,NativeSwapSettlementActionName } from '@smirk/ui';
+import { Button, type NativeSwapSettlementRequest, type NativeSwapSettlementActionName } from '@smirk/ui';
 import type { WowSpendAdmission, WowSpendOperationSummary, WowSignedBroadcastSummary } from '../../../core/dist/payments/wow-spend-ledger.js';
 import { observeFollowerClaimCredit, refreshFollowerFunding, createNativeFollowerWowFundingBinding, completeFollowerC1Reservation, completeFollowerSignedDeposit,
   captureFollowerRecoveryAction, executeFollowerRecoveryAction, prepareNativeFollowerOriginVerifier, retireNativeFollowerFundingOrigin,
@@ -1988,11 +1988,17 @@ async function settlementConfirmation(session:Session,label:string,description:s
       const finish=(yes:boolean)=>{if(finished)return;finished=true;promptScope.signal.removeEventListener('abort',abort);
         if(yes)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
       const abort=()=>finish(false);promptScope.signal.addEventListener('abort',abort,{once:true});
-      render(<section role="dialog" aria-modal="true" aria-label={label} style={{position:'fixed',inset:16,zIndex:100001,padding:20,overflow:'auto',background:'#18181b',color:'#fff'}}>
-        <h2>{label}</h2><p>{description}</p><dl>{details.map(([key,value])=><div key={key}><dt>{key}</dt><dd style={{overflowWrap:'anywhere'}}>{value}</dd></div>)}</dl>
-        <button type="button" data-testid="settlement-cancel" onClick={()=>finish(false)}>Cancel</button>
-        <button type="button" data-testid="settlement-approve" onClick={()=>finish(true)}>Approve</button>
-      </section>,host);
+      render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
+        <section role="dialog" aria-modal="true" aria-label={label} style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',minWidth:0,minHeight:0,display:'flex',flexDirection:'column',overflow:'hidden',borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))'}}>
+          <div data-testid="settlement-details" style={{padding:20,minHeight:0,overflowY:'auto',overscrollBehavior:'contain',overflowWrap:'anywhere'}}>
+            <h2>{label}</h2><p>{description}</p><dl>{details.map(([key,value])=><div key={key}><dt>{key}</dt><dd style={{margin:'4px 0 12px',overflowWrap:'anywhere'}}>{value}</dd></div>)}</dl>
+          </div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(2, minmax(0, 1fr))',gap:8,padding:12,flexShrink:0,borderTop:'1px solid var(--smirk-border-strong, var(--smirk-border))'}}>
+            <Button variant="secondary" testid="settlement-cancel" onClick={()=>finish(false)}>Cancel</Button>
+            <Button testid="settlement-approve" onClick={()=>finish(true)}>Approve</Button>
+          </div>
+        </section>
+      </div>,host);
     });promptScope.assertCurrent();foreground();session.checkOwner();
   }finally{render(null,host);host.remove();promptOpen=false;}
 }
