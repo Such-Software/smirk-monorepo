@@ -7,6 +7,7 @@ import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_
 export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
 export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
 export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
+export let PlatformSettledSources: typeof import('@smirk/internal/protocol-owner-wasm').PlatformSettledSources;
 export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
 export let PlatformFollowerRecovery: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery | undefined;
 export let PlatformReverseMaker: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseMaker | undefined;
@@ -128,6 +129,7 @@ async function initializeProduct(): Promise<void> {
     PlatformOwnedJournal = product.PlatformOwnedJournal;
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
     PlatformLeaderSettlement = product.PlatformLeaderSettlement;
+    PlatformSettledSources = product.PlatformSettledSources;
     PlatformOwnedFollower = product.PlatformOwnedFollower;
     PlatformFollowerRecovery = product.PlatformFollowerRecovery;
   })();
