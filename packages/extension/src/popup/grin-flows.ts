@@ -344,6 +344,17 @@ export function makeGrinResolver(deps: GrinScanDeps): GrinSendInputResolver {
   return { fetchSpendable: (authority) => resolveGrinSpendable({ ...deps, ...(authority ? { authority } : {}) }) };
 }
 
+/** Validate a supplied destination before authorization or reserving send state.
+ * Absence allows explicit manual/Nostr delivery; malformed supplied input never does. */
+export function validateGrinRecipientAddress(address?: string): string | undefined {
+  if (address === undefined) return undefined;
+  if (typeof address !== 'string' || !address.trim()) throw new GrinSessionRefusal('arguments');
+  const captured = address.trim();
+  wasmGrin.slatepackAddressToPubkeyHex(captured);
+  return captured;
+}
+
+
 /**
  * Pack a slate JSON into the canonical armored slatepack envelope:
  * what users copy/paste and what we transmit over the backend relay
@@ -365,20 +376,22 @@ export function makeGrinResolver(deps: GrinScanDeps): GrinSendInputResolver {
  * Pipeline (plain): slate JSON → compact binary → SlatepackBin mode=0
  * → ASCII armor.
  */
+
 export function armorSlate(
   slateJson: string,
   senderSlatepackAddress?: string,
   recipientSlatepackAddress?: string,
 ): string {
+  const recipient = validateGrinRecipientAddress(recipientSlatepackAddress);
   const binHex = wasmGrin.slateV4ToBinHex(slateJson);
   // slatepackPackEncrypted / slatepackPackPlain are one-call helpers that
   // already return the BEGINSLATEPACK…ENDSLATEPACK armored string. Do not
   // wrap them with `slatepackArmor`: that re-armor pass tries to
   // hex-decode "BEGINSLATEPACK…" and dies with "invalid payload_hex:
   // Invalid character 'G' at position 2".
-  if (recipientSlatepackAddress) {
+  if (recipient !== undefined) {
     const recipientPubkeyHex = wasmGrin.slatepackAddressToPubkeyHex(
-      recipientSlatepackAddress,
+      recipient,
     );
     return wasmGrin.slatepackPackEncrypted(
       binHex,
@@ -584,7 +597,8 @@ export async function startGrinSend(args: {
   /** Client pending overlay: reserves the spent inputs + change index at build. */
 }): Promise<GrinSendInitResult> {
   assertGrinController(args.controller); args.controller.assertSource(args.mnemonic);
-  const delivery = await args.controller.captureSendChannel(args);
+  const recipientSlatepackAddress = validateGrinRecipientAddress(args.recipientSlatepackAddress);
+  const delivery = await args.controller.captureSendChannel({ ...args, ...(recipientSlatepackAddress !== undefined ? { recipientSlatepackAddress } : {}) });
   const built = await args.controller.withSelection(async () => {
 
   // 1. Derive both v3 and legacy ext keys. JS-side; never logged. The
@@ -700,14 +714,11 @@ export async function startGrinSend(args: {
   //    slatepack address when known; else armor plain (gift-wrap / manual still
   //    interoperable). NO backend bookkeeping: the overlay is recorded at
   //    broadcast (processGrinS2).
-  const hasRecipientAddr = !!(
-    args.recipientSlatepackAddress && args.recipientSlatepackAddress.trim()
-  );
   const armored = armorSlate(
     sendResult.slate_json,
     args.senderSlatepackAddress,
-    // Nostr sends armor plain (the gift-wrap provides confidentiality + routing).
-    args.recipientPubkeyHex ? undefined : hasRecipientAddr ? args.recipientSlatepackAddress : undefined,
+    // A transport identity cannot override the destination's encryption key.
+    recipientSlatepackAddress,
   );
 
   const sessionRef = await args.controller.retainInitial('send', {

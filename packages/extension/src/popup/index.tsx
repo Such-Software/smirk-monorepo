@@ -203,6 +203,7 @@ import {
   prepareGrinInvoiceWizard,
   grinRecoveryTarget,
   canonicalGrinSlatepackAddress,
+  validateGrinRecipientAddress,
   calcGrinFee,
   resolveGrinSpendable,
   grinRewindHashFromMnemonic,
@@ -1779,20 +1780,10 @@ function App() {
     })();
   }, [walletState, session?.bootstrap?.userId]);
 
-  // Re-register the wallet's CANONICAL grin slatepack address
-  // (grin-wallet/Grim-compatible derivation, via wasm) once the wallet
-  // is unlocked AND wasm is up. The bootstrap registered
-  // `wallet.addresses.grin` which comes from @smirk/core's
-  // `deriveGrinKey`: a custom SHA256 path that doesn't match what
-  // wasm's `slatepack_address_secret` produces, so senders encrypted
-  // to one pubkey and receivers decrypted with another. Every
-  // Smirk→Smirk encrypted Grin send was failing at age decrypt with
-  // "No matching keys found" because of this mismatch.
-  //
-  // Idempotent on the backend (UPSERT): runs once per unlocked
-  // session as a cheap fixup. Address compatibility for existing
-  // pending slatepacks is not preserved; users with rows pending
-  // against the LEGACY address must cancel + re-send.
+  // Register canonical slatepack address metadata after unlock. This address
+  // uses a different derivation from the primary signing key. POST /keys does
+  // not prove its ownership and must not grant address-to-identity routing.
+  // Existing pending exchanges retain their original destinations and records.
   useEffect(() => {
     if (walletState?.kind !== 'unlocked' || (!walletState.wallet.mnemonic && !walletState.wallet.sessionSecrets?.grin)) return;
     // Wait until bootstrap auth has set the API token. Firing before
@@ -3422,7 +3413,6 @@ function HomeRouter({
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
-          let recipientUserId: string | undefined;
           // If the recipient field is a Nostr npub OR a NIP-05 name
           // (alice@goblin.st: federation), route the send over the gift-wrap
           // channel instead of a grin slatepack address. npub/hex resolve
@@ -3464,19 +3454,11 @@ function HomeRouter({
             assertGrinSession();
             recipientPubkeyHex = res.resolution.pubkeyHex;
           }
-          // Bare grin1 slatepack address: look up its registered owner so we can
-          // route over a channel (finding #1 fix: address→npub/user bridge).
-          // Prefer the owner's npub (Nostr, Goblin-interoperable); else their
-          // backend user_id (same-instance relay); else fall through to manual.
-          if (!recipientPubkeyHex && !isNip05Name(toAddress)) {
-            const owner = await api.getGrinAddressUser(toAddress).catch(() => null);
-            if (owner?.data?.registered) {
-              const ownerNpubHex = owner.data.npub ? recipientNpubToHex(owner.data.npub) : null;
-              if (ownerNpubHex) recipientPubkeyHex = ownerNpubHex;
-              else if (owner.data.user_id) recipientUserId = owner.data.user_id;
-            }
-          }
           try {
+            // A typed slatepack address owns its encryption destination. Backend
+            // registration is not proof of that key and must not replace it.
+            const recipientSlatepackAddress = recipientPubkeyHex
+              ? undefined : validateGrinRecipientAddress(toAddress);
             // Build both transports under the ACTIVE identity (from the vault), so a
             // send from a burner/imported identity is gift-wrapped by IT, not always
             // account 0. selectSendChannel inside startGrinSend picks Nostr vs backend.
@@ -3491,8 +3473,7 @@ function HomeRouter({
             const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
             const result = await (await getGrinController()).startSend({
               ...(recipientPubkeyHex ? { recipientPubkeyHex } : {}),
-              ...(recipientUserId ? { recipientUserId } : {}),
-              ...(recipientPubkeyHex ? {} : { recipientSlatepackAddress: toAddress }),
+              ...(recipientSlatepackAddress ? { recipientSlatepackAddress } : {}),
               channels, amount: Number(amountAtomic), ...(restoreContext ? { restoreContext } : {}),
             });
             return {

@@ -86,9 +86,9 @@ export interface GrinMethods {
 
   // ----- Address → user discovery (send routing) -----
   /**
-   * Resolve a bech32 grin slatepack address to its registered owner, so a
-   * bare-address send can route to the owner's npub (Nostr) or user_id
-   * (backend relay) instead of only manual clipboard handoff.
+   * Resolve only a unique signature-proven slatepack owner. Public registration
+   * and primary-key signatures do not establish this address proof. Current
+   * public writers leave lookup closed; never use it to replace a typed destination.
    */
   getGrinAddressUser(address: string): Promise<
     ApiResponse<{ registered: boolean; user_id?: string | null; npub?: string | null }>
