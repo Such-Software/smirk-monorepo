@@ -32,7 +32,7 @@ async function actualFundingPrefix(owner:WalletKeystore,wallet:Awaited<ReturnTyp
  const mode=options.mode??'single',prior=options.prior??[];let consented=false,transferred=false;
  const metadata={watchAcknowledged:true,fundingValidUntil:'2000000000',messageExpiresAt:{msg4:'2000000000',msg5:'2000000000'},capsuleDigest32:'12'.repeat(32),wowWatchAddress:'synthetic'};
  const lease={mode:'ledger',assertCurrent:check,reserveProtocolFunding(){events.push('reserve');return Object.freeze({synthetic:true});}};
- const original={wallet,file,verified,foregroundEpoch:{capture:()=>({assertCurrent:check,signal:new AbortController().signal})},checkOwner(){check();return 100;},beginStage:check,consumeStage:check,assertStage:check,acquireLedger:async()=>{check();events.push('lease');return lease;},releaseLedger:async()=>{},endStage(){}};
+ const original={wallet,file,verified,settlementRelays:Object.freeze(['wss://relay.example.invalid/']),foregroundEpoch:{capture:()=>({assertCurrent:check,signal:new AbortController().signal})},checkOwner(){check();return 100;},beginStage:check,consumeStage:check,assertStage:check,acquireLedger:async()=>{check();events.push('lease');return lease;},releaseLedger:async()=>{},endStage(){}};
  const dependencies={original,host,fundingActions,initialMode:mode,ordinaryMakerOwners:new WeakMap(),ensureSessionSecrets,
   leaderReadyBackupFileView:()=>({phase:'verified'}),settlementBackupArtifact:async()=>({assertCurrent:check}),current:()=>metadata,
   previewLeaderFunding:()=>({amountAtoms:'110000',feeAtoms:'1000',changeAtoms:'289000',lockTxid:'34'.repeat(32)}),foreground:check,uint:BigInt,
@@ -41,8 +41,8 @@ async function actualFundingPrefix(owner:WalletKeystore,wallet:Awaited<ReturnTyp
   authorizeSwapSettlement:async()=>{events.push('password');consented=true;},readyBackupMetadata:()=>metadata,
   native:{metadata:()=>'',assertFundingWindow:check,takeFundingBinding:()=>({})},assertBackupMetadataUnchanged:check,
   // Model only prior-proof ownership. These objects are not native proof authority.
-  capturePriorSettledProofs:async(ids:readonly string[],current:()=>void,signal:AbortSignal)=>{
-   current();assert.equal(signal.aborted,false);assert(consented);assert.deepEqual(ids,prior);events.push('prior-capture');
+  capturePriorSettledProofs:async(ids:readonly string[],relaySource:()=>readonly string[],current:()=>void,signal:AbortSignal)=>{
+   current();assert.deepEqual(relaySource(),original.settlementRelays);assert.equal(signal.aborted,false);assert(consented);assert.deepEqual(ids,prior);events.push('prior-capture');
    if(options.proofFailure)throw new Error('synthetic prior proof unavailable');
    return {transfer(){current();assert.equal(transferred,false);transferred=true;events.push('prior-transfer');return [];},
     async close(){events.push('prior-close');if(options.retirementFailure)throw new Error('synthetic prior retirement unknown');}};
