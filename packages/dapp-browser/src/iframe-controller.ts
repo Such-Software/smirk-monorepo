@@ -157,10 +157,10 @@ export class IframeBrowserController
     if (!this.#browsingOnly || url === 'about:blank') return url;
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new NotSupportedError('navigate', 'Invalid browsing URL'); }
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password
         || host === 'localhost' || host.endsWith('.localhost')
-        || host === '[::1]' || /^127\./.test(host)) {
+        || host === '[::1]' || /^127\./.test(host) || /^\[::ffff:7f[0-9a-f]{2}:/.test(host)) {
       throw new NotSupportedError('navigate', 'Browsing only supports remote HTTPS pages');
     }
     return parsed.href;

@@ -196,7 +196,8 @@ describe('opaque browsing-only policy', () => {
     const original = await c.listTabs();
     for (const url of ['javascript:alert(1)', 'file:///tmp/page', 'data:text/html,hi', 'tauri://localhost',
       'http://example.com', 'https://user:password@example.com', 'https://tauri.localhost',
-      'https://127.1', 'https://[::1]', 'about:srcdoc']) {
+      'https://127.1', 'https://[::1]', 'https://[::ffff:127.0.0.1]',
+      'https://localhost.', 'https://tauri.localhost.', 'about:srcdoc']) {
       await assert.rejects(c.newTab(url));
       await assert.rejects(c.navigate(url));
       assert.deepEqual(await c.listTabs(), original);
