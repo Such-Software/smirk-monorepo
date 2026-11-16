@@ -39,14 +39,14 @@ function fixture(t){
  const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-0.3.2.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};
  const members={native:native()};
  const original=JSON.parse(members.native.get('original/admission.json'));
- const nativeTuple=publicNativeTuple(original,hash(members.native.get('wallet/smirk_wasm_bg.wasm')));
+ const nativeTuple=publicNativeTuple(original,hash(members.native.get('wallet/smirk_wasm_bg.wasm')),hash(members.native.get('wallet/smirk_wasm.js')));
  for(const role of roles.filter(role=>role!=='native')){
   const folder=join(raw,role);mkdirSync(folder);
   for(const name of names[role])writeFileSync(join(folder,name),'public inert '+name);
   if(role==='extension'){
    writeFileSync(join(folder,'TOOLCHAIN-v'+version+'.txt'),'# commit: '+wrapper+'\n');
    for(const name of ['TOOLCHAIN-v0.3.0.txt','SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+version+'.txt'])writeFileSync(join(folder,name),'public source-owned metadata');
-   for(const variant of ['chrome','firefox'])writePublicNativeArchive(folder,variant,version,wrapper,{...nativeTuple,fixtureWasm:members.native.get('product/swap_core_bg.wasm')});
+   for(const variant of ['chrome','firefox'])writePublicNativeArchive(folder,variant,version,wrapper,{...nativeTuple,fixtureWasm:members.native.get('product/swap_core_bg.wasm'),fixtureWalletWasm:members.native.get('wallet/smirk_wasm_bg.wasm'),fixtureWalletJavascript:members.native.get('wallet/smirk_wasm.js')});
   }else writeFileSync(join(folder,'PUBLIC-NATIVE-PROVENANCE.json'),JSON.stringify(publicProvenance(wrapper,nativeTuple)));
   recordArtifacts(folder,role,version,wrapper,tree,{approvedSourceCommit:source,ingressBaseCommit:ingressBase},nativeTuple);
   members[role]=new Map(readdirSync(folder).map(name=>[name,readFileSync(join(folder,name))]));
@@ -141,7 +141,7 @@ test('every required CLI selector, including collection, refuses while still in 
 });
 
 test('collector rejects foreign public provenance even when outer archive digests are refreshed',t=>{
- for(const field of ['clientSourceCommit40','buildSourceCommit','moduleSha256','walletWasmSha256']){
+ for(const field of ['clientSourceCommit40','buildSourceCommit','moduleSha256','walletWasmSha256','walletJavascriptSha256']){
   const f=fixture(t),sidecar='PUBLIC-NATIVE-PROVENANCE.json',value=JSON.parse(f.members.linux.get(sidecar));
   value[field]=field.endsWith('Commit40')||field==='buildSourceCommit'?'f'.repeat(40):'f'.repeat(64);
   const raw=Buffer.from(JSON.stringify(value));f.members.linux.set(sidecar,raw);
@@ -155,4 +155,14 @@ test('collector checks Chrome internal provenance independently from the Firefox
  f.members.extension.set(key,raw);const receiptName='RELEASE-PROVENANCE-extension-v'+version+'.json',receipt=JSON.parse(f.members.extension.get(receiptName));
  receipt.artifacts.find(row=>row.name===key).sha256=hash(raw);f.members.extension.set(receiptName,Buffer.from(JSON.stringify(receipt)));f.save();
  assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);assert.equal(existsSync(f.options.dest),false);
+});
+
+test('collector rejects copied wallet mutation with refreshed ZIP and outer receipt hashes',t=>{
+ for(const variant of ['chrome','firefox'])for(const name of ['smirk_wasm_bg.wasm','smirk_wasm.js']){
+  const f=fixture(t),archive='smirk-wallet-'+variant+'-v'+version+'.zip';
+  const inner=zipMembers(f.members.extension.get(archive));inner.set('wasm/'+name,Buffer.from('changed copied wallet bytes'));
+  const changed=zip(memberRows(inner));f.members.extension.set(archive,changed);
+  const key='RELEASE-PROVENANCE-extension-v'+version+'.json',receipt=JSON.parse(f.members.extension.get(key));receipt.artifacts.find(row=>row.name===archive).sha256=hash(changed);f.members.extension.set(key,Buffer.from(JSON.stringify(receipt)));f.save();
+  assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);assert.equal(existsSync(f.options.dest),false);
+ }
 });

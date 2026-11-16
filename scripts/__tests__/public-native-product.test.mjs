@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 import {assertPublicNativeProvenance,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
 import {publicProvenance,writePublicNativeArchive,hash} from './public-native-fixture.mjs';
-import {spawnSync} from 'node:child_process';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const buildCommit='a'.repeat(40),expected={buildCommit};
 const fixture=()=>publicProvenance(buildCommit);
@@ -15,9 +15,10 @@ test('public provenance rejects private fields and initial authority, independen
  for(const patch of [{publicRelease:false},{candidateEnabled:false},{candidateEnabled:true,financialActivation:false},{candidateEvidenceSha256:'a'.repeat(64)},{selectedRoles:[]},{publicRoles:{initial:['requester'],historical:[]}}])assert.throws(()=>assertPublicNativeProvenance({...value,...patch},expected));
 });
 test('staged public provenance binds actual native and JavaScript bytes and refuses traversal',()=>{
- const root=mkdtempSync(join(tmpdir(),'public-native-'));mkdirSync(join(root,'native-swap'));
+ const root=mkdtempSync(join(tmpdir(),'public-native-'));mkdirSync(join(root,'native-swap'));mkdirSync(join(root,'wasm'));
  const value=fixture(),save=()=>writeFileSync(join(root,'native-swap/provenance.json'),JSON.stringify(value));
  try{
+  writeFileSync(join(root,'wasm/smirk_wasm_bg.wasm'),'public wallet wasm');writeFileSync(join(root,'wasm/smirk_wasm.js'),'public wallet glue');
   writeFileSync(join(root,'native-swap/swap_core.js'),'public module');writeFileSync(join(root,'native-swap/swap_core_bg.wasm'),'public wasm');save();assert.equal(checkPublicNativeProduct(root,expected).publicRelease,true);
   writeFileSync(join(root,'native-swap/swap_core.js'),'different');assert.throws(()=>checkPublicNativeProduct(root,expected));writeFileSync(join(root,'native-swap/swap_core.js'),'public module');
   value.bundledJavaScript[0].fileName='../outside.js';save();assert.throws(()=>checkPublicNativeProduct(root,expected));value.bundledJavaScript[0].fileName='native-swap/swap_core.js';save();
@@ -57,4 +58,15 @@ test('actual shell public packer refuses ambient private selection and missing m
    assert.notEqual(result.status,0);assert.match(result.stderr,/explicit public release mode|refuses a private desktop selector/);assert.equal(existsSync(marker),false);
   }
  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('copied wallet bytes are checked in staged trees and both variant ZIPs',()=>{
+ const directory=mkdtempSync(join(tmpdir(),'public-wallet-bytes-'));
+ try{for(const [name,original] of [['smirk_wasm_bg.wasm','public wallet wasm'],['smirk_wasm.js','public wallet glue']]){
+  const tree=join(directory,'tree-'+name);mkdirSync(tree);mkdirSync(join(tree,'native-swap'));mkdirSync(join(tree,'wasm'));
+  const value=fixture();writeFileSync(join(tree,'native-swap/provenance.json'),JSON.stringify(value));writeFileSync(join(tree,'native-swap/swap_core.js'),'public module');writeFileSync(join(tree,'native-swap/swap_core_bg.wasm'),'public wasm');
+  writeFileSync(join(tree,'wasm/smirk_wasm_bg.wasm'),'public wallet wasm');writeFileSync(join(tree,'wasm/smirk_wasm.js'),'public wallet glue');
+  assert.doesNotThrow(()=>checkPublicNativeProduct(tree,expected));writeFileSync(join(tree,'wasm',name),'changed wallet bytes');assert.throws(()=>checkPublicNativeProduct(tree,expected),/wallet (WASM|JavaScript) differs/);
+  for(const variant of ['chrome','firefox']){const f=writePublicNativeArchive(directory,variant,'0.3.2',buildCommit);writeFileSync(join(tree,'wasm',name),'changed wallet bytes');execFileSync('zip',['-q',f.archive,'wasm/'+name],{cwd:tree});assert.throws(()=>checkPublicNativeArchive(f.archive,expected,f.raw),/wallet (WASM|JavaScript) differs/);}
+ }}finally{rmSync(directory,{recursive:true,force:true});}
 });

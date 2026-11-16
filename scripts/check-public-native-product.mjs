@@ -10,11 +10,11 @@ const need=(ok,cause)=>{if(!ok)throw new Error('Public native product refused: '
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const commit=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value)&&/[1-9a-f]/.test(value);
-const tupleKeys=['selector','bindingsVersion','sourceManifestSha256','moduleSha256','wasmSha256','qualificationSha256','walletWasmSha256'];
+const tupleKeys=['selector','bindingsVersion','sourceManifestSha256','moduleSha256','wasmSha256','qualificationSha256','walletWasmSha256','walletJavascriptSha256'];
 export function provenanceNativeTuple(value) {return Object.fromEntries(tupleKeys.map(key=>[key,value[key]]));}
-export function publicNativeTuple(original,walletWasmSha256) {
+export function publicNativeTuple(original,walletWasmSha256,walletJavascriptSha256) {
  return {selector:original.selector,bindingsVersion:original.bindingsVersion,sourceManifestSha256:original.sourceManifest.sha256,
-  moduleSha256:original.moduleSha256,wasmSha256:original.wasmSha256,qualificationSha256:original.qualification.sha256,walletWasmSha256};
+  moduleSha256:original.moduleSha256,wasmSha256:original.wasmSha256,qualificationSha256:original.qualification.sha256,walletWasmSha256,walletJavascriptSha256};
 }
 export function assertPublicNativeProvenance(value,expected) {
  need(commit(expected?.buildCommit),'selected build commit missing');
@@ -44,7 +44,7 @@ export function selectedPublicNativeTuple(directory,buildCommit) {
  }
  rows.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
  const validated=validatePortableNativeBundle(JSON.parse(bytes.get('manifest.json')),{rows,bytes},buildCommit);
- return publicNativeTuple(validated.original,digest(bytes.get('wallet/smirk_wasm_bg.wasm')));
+ return publicNativeTuple(validated.original,digest(bytes.get('wallet/smirk_wasm_bg.wasm')),digest(bytes.get('wallet/smirk_wasm.js')));
 }
 
 /** The selected transport was already source-admitted; bind its exact bytes again. */
@@ -60,7 +60,7 @@ export function publicNativeEnvironment(root,env=process.env) {
  // Before make runs, the generated wallet package may not exist yet. Its
  // selected bytes already live in the validated sealed transport.
  const nativeTuple=selectedPublicNativeTuple(env.SMIRK_SEALED_WALLET_BUNDLE,binding.sourceCommit);
- const admittedTuple=publicNativeTuple(original,nativeTuple.walletWasmSha256);
+ const admittedTuple=publicNativeTuple(original,nativeTuple.walletWasmSha256,nativeTuple.walletJavascriptSha256);
  need(tupleKeys.every(key=>admittedTuple[key]===nativeTuple[key]),'local admission differs from selected sealed transport');
  return {buildCommit:binding.sourceCommit,nativeTuple};
 }
@@ -76,6 +76,8 @@ export function checkPublicNativeReader(read,expected) {
  }
  need(names.has('native-swap/swap_core.js')&&digest(read('native-swap/swap_core.js',32*1024*1024))===value.bundledModuleSha256,'native module differs');
  need(digest(read('native-swap/swap_core_bg.wasm',16*1024*1024))===value.wasmSha256,'native WASM differs');
+ need(digest(read('wasm/smirk_wasm_bg.wasm',16*1024*1024))===value.walletWasmSha256,'wallet WASM differs');
+ need(digest(read('wasm/smirk_wasm.js',4*1024*1024))===value.walletJavascriptSha256,'wallet JavaScript differs');
  return value;
 }
 export function checkPublicNativeArchive(archive,expected,sidecar) {
