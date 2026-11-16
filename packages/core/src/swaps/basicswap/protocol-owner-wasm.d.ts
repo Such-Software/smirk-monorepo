@@ -87,6 +87,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     observeClaimCredit(raw:string):string;
     observeDeposit(capability:unknown):Promise<string>;
     prepareClaim(capability:unknown,frame:Uint8Array):Promise<string>;
+    prepareRefund(capability:unknown):Promise<string>;
     prepareSwipe(capability:unknown):Promise<string>;
     prepareSweep(capability:unknown):Promise<string>;
     signSweep(capability:unknown):Promise<string>;

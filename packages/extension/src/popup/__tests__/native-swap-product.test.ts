@@ -401,10 +401,13 @@ test('recovery ABI requires its separate explicit profile and complete custody l
  const recovery=Object.entries(nativeFollowerRecoveryExports).map(([name,kind])=>({name,kind}));
  const entries=[...full(),...follower,...recovery];
  assertNativeProductExports(entries,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
+ const reverse=[...entries,...Object.entries(nativeReverseExports).map(([name,kind])=>({name,kind}))];
+ assertNativeProductExports(reverse,REVERSE_PRODUCT_SELECTOR);
+ assert.throws(()=>assertNativeProductExports(reverse.filter(row=>row.name!=='platformfollowerrecovery_prepareRefund'),REVERSE_PRODUCT_SELECTOR));
  for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
  for(const name of ['__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create',
    'platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim',
-   'platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
+   'platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
    'platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata']){
    assert(recovery.some(row=>row.name===name));
    assert.throws(()=>assertNativeProductExports(entries.filter(row=>row.name!==name),FOLLOWER_RECOVERY_PRODUCT_SELECTOR));

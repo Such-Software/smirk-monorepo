@@ -19,7 +19,7 @@ let originFree: (()=>void) | undefined;
 let issuedClass:typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecoveryIssued|undefined;
 const ownerMethods=['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'] as const;
 const issuedMethods=['locator','create','free','__destroy_into_raw'] as const;
-const recoveryMethods=['close','free','__destroy_into_raw','metadata','authenticateArchive','archive','fundingLtcRequest','recheckFunding','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','previewAction','ltcRequest','observeClaimCredit','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
+const recoveryMethods=['close','free','__destroy_into_raw','metadata','authenticateArchive','archive','fundingLtcRequest','recheckFunding','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','previewAction','ltcRequest','observeClaimCredit','observeDeposit','prepareClaim','prepareRefund','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
 function assertSealedInstance(value:unknown,cls:Function|undefined,methods:readonly string[]):void{
   if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype)||!value||typeof value!=='object'||Object.getPrototypeOf(value)!==cls.prototype
     ||methods.some(name=>Object.hasOwn(value,name)||typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=='function'))throw new Error('Native follower class identity refused.');
