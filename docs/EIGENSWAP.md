@@ -1,6 +1,6 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: draft, nothing implemented · Updated 2026-11-16 · Applies to: Smirk desktop and extension clients
+> Status: draft; regtest-only taker crates on a topic branch, not integrated, never run on mainnet · Updated 2026-11-16 · Applies to: Smirk desktop and extension clients
 
 This document owns the plan for taking XMR/BTC offers from eigenwallet makers
 (the network formerly called UnstoppableSwap). The behavioral specification
@@ -131,12 +131,21 @@ observes on the wire.
    Twice in twenty-one maker starts the reference maker stopped answering
    quotes and had to be restarted; the taker reported a retryable wait.
 
-   These runs used one maker build on one host. They are not yet a CI lane.
-5. Compare: the specification side reviews the implementation against
-   upstream behavior and reports mismatches as specification corrections.
-   Not started.
-6. Independent review of the key and money paths, then one capped mainnet
-   swap, then reviewed activation. Default closed until then.
+   These runs used one maker build on one host, at harness commit
+   `ec355bc1`. They are not yet a CI lane, and none of the review fixes of
+   step 5 has run against the maker yet.
+5. Independent review by six reviewers, one of whom compared the
+   implementation with upstream behavior. Done; findings are section 07 of
+   the specification. Applied and tested against the harness's fakes: every
+   RVW clause (RVW-18 and RVW-19 for one source per chain) and comparison
+   items 1, 3 to 5, 7, 12 to 17; the record is
+   `eigenswap/spec/QUESTIONS.md`, round seven. Open: bumping a slow lock
+   (item 2), the chain scan (item 6), two independent sources per chain
+   (items 10 and 11), the refund fee bump (item 18), and bounding the
+   vendored decoy selection loop.
+6. Rerun every path against the reference maker, a second independent review
+   of the key and money paths, then one capped mainnet swap, then reviewed
+   activation. Default closed until then.
 
 ## Documentation checklist
 
