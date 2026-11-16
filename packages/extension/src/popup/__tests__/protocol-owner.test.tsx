@@ -17,6 +17,8 @@ const build=(options:BuildOptions)=>esbuild({...options,plugins:[{name:'fixed-br
  }},...(options.plugins??[])]});
 import ts from 'typescript';
 import {spawnSync} from 'node:child_process';
+import {registerHooks} from 'node:module';
+import {DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE,DISABLED_READY_BACKUP_CONTINUITY_MODULE} from '../../../native-swap-product-disabled-config';
 import {resolve,dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {homedir} from 'node:os';
@@ -163,17 +165,80 @@ test('closed maker does not attach a manager cancellation listener or require la
  await assert.rejects(createNativeMaker(p(),['wss://relay.example.invalid'],'02'+'11'.repeat(32),controller.signal),check('capability'));
  assert.equal(attached,false);assert.equal(detached,false);assert.equal(controller.signal.aborted,false);assert.equal(body.childNodes.length,0);
 });
-test('manager cancellation retires historical opening without waiting for a hidden prompt',async()=>{
- for(const open of [openNativeSettlement,openNativeFundedSettlement]){
- await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();
- const controller=new AbortController();
- const pending=open('11'.repeat(32),['wss://relay.example.invalid'],controller.signal);
- const refused=assert.rejects(pending,check('canceled'));let cancel:ReturnType<typeof byTestId>=null;
- for(let n=0;n<200&&!cancel;n++){cancel=byTestId(body,'settlement-cancel');if(!cancel)await sleep(5);}
- assert.ok(cancel);controller.abort();await refused;
- assert.equal(body.childNodes.length,0);assert.equal(walletKeystore.getUnlocked(),wallet);
- assert.equal(walletKeystore.captureSessionGeneration(),generation);
+test('default-closed historical entry refuses before prompts, native loading or network',async()=>{
+ await select();const wallet=walletKeystore.getUnlocked(),generation=walletKeystore.captureSessionGeneration();let nativeLoads=0;
+ const hook=registerHooks({resolve(name,context,next){if(name==='@smirk/internal/protocol-owner-wasm'){nativeLoads++;throw Error('Unexpected native load');}return next(name,context);}});
+ try{
+  for(const open of [openNativeSettlement,openNativeFundedSettlement])await assert.rejects(open('11'.repeat(32),['wss://relay.example.invalid'],new AbortController().signal),check('capability'));
+  assert.equal(body.childNodes.length,0);assert.equal(nativeLoads,0);assert.equal(outbound,0);
+  assert.ok(walletKeystore.getUnlocked()===wallet);assert.equal(walletKeystore.captureSessionGeneration(),generation);
+ }finally{hook.deregister();}
+});
+/** Synthetic UI eligibility only. The real Session/opener run with disabled config and unchanged Core admission. */
+test('synthetic UI eligibility preserves actual historical manager cancellation before native acquisition',async()=>{
+ const root=resolve(fileURLToPath(new URL('../../../../../',import.meta.url))),source=resolve(root,'packages/extension/src/popup/protocol-owner.tsx');
+ const before=await readFile(source),directory=await mkdtemp(join(homedir(),'Build','smirk-historical-cancel-'));
+ let presentationSeamUsed=false;
+ const entry=`
+import assert from 'node:assert/strict';import{readFile}from'node:fs/promises';import{randomBytes}from'node:crypto';import{registerHooks}from'node:module';
+import{createFixtureWebLocks}from ${JSON.stringify(resolve(root,'packages/extension/src/popup/__tests__/web-locks.ts'))};
+import*as mini from ${JSON.stringify(resolve(root,'packages/ui/src/components/__tests__/mini-dom.ts'))};
+const area=()=>{const values=new Map();return{async get(keys){return Object.fromEntries((keys===null?[...values.keys()]:typeof keys==='string'?[keys]:keys??[]).filter(k=>values.has(k)).map(k=>[k,values.get(k)]));},async set(items){for(const[k,v]of Object.entries(items))values.set(k,v);},async remove(keys){for(const k of typeof keys==='string'?[keys]:keys)values.delete(k);}};};
+globalThis.chrome={storage:{local:area(),session:area(),onChanged:{addListener(){},removeListener(){}}}};
+const locks=createFixtureWebLocks();Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks}});globalThis.window=new EventTarget();
+const restore=mini.installMiniDom(),body=mini.miniDocument.createElement('body');globalThis.document={...mini.miniDocument,body,currentScript:null,visibilityState:'visible',hasFocus:()=>true};
+let phase='imports',walletOwner,nativeLoads=0,http=0;const hook=registerHooks({resolve(name,context,next){if(name==='@smirk/internal/protocol-owner-wasm'){nativeLoads++;throw Error('Unexpected native product');}return next(name,context);}});
+globalThis.fetch=async()=>{http++;throw Error('Unexpected HTTP');};
+try{
+ phase='core-import';const core=await import('@smirk/core'),wasm=await import('@smirk/wasm');
+ phase='singleton-import';const {walletKeystore,storage}=await import(${JSON.stringify(resolve(root,'packages/extension/src/popup/singletons.ts'))});walletOwner=walletKeystore;
+ phase='owner-import';const owner=await import(${JSON.stringify(source)}),config=await import('@smirk/internal/native-swap-product-config');
+ assert.equal(config.configuration.enabled,false);assert(Object.isFrozen(config.configuration));await assert.rejects(config.loadProduct());
+ phase='wallet-runtime';await wasm.initializeWithArtifactDigest(await readFile(process.argv[2]));
+ phase='wallet-create';const password=randomBytes(32).toString('hex');const wallet=await walletKeystore.createWallet({mnemonic:core.generateMnemonicPhrase(),password,iterations:1000});
+ phase='backend';const cfg={url:'https://historical-cancel.example.invalid/api/v1',apiStyle:'namespaced',chosenAt:Date.now()};core.api.setBaseUrl(cfg.url);core.api.setWalletApiStyle(cfg.apiStyle);await core.writeBackendConfig(storage,cfg);
+ phase='initial-rows';const initialRows=[
+  await import(${JSON.stringify(resolve(root,'packages/core/dist/internal/native-ordinary-leader-admission.js'))}),
+  await import(${JSON.stringify(resolve(root,'packages/core/dist/internal/native-ordinary-follower-admission.js'))}),
+  await import(${JSON.stringify(resolve(root,'packages/core/dist/internal/native-ordinary-reverse-admission.js'))}),
+ ];
+ for(const rows of initialRows)for(const [name,row]of Object.entries(rows))if(name.startsWith('reviewedOrdinary'))assert(row===null);
+ phase='confirmation';
+ for(const open of [owner.openNativeSettlement,owner.openNativeFundedSettlement]){
+  const generation=walletKeystore.captureSessionGeneration(),controller=new AbortController();
+  const pending=open('11'.repeat(32),['wss://relay.example.invalid'],controller.signal);
+  const refused=assert.rejects(pending,error=>error instanceof owner.ProtocolOwnerRefusal&&error.cause==='canceled');
+  let cancel;for(let n=0;n<200&&!cancel;n++){cancel=mini.byTestId(body,'settlement-cancel');if(!cancel)await new Promise(resolve=>setTimeout(resolve,5));}
+  assert(cancel);assert.equal(nativeLoads,0);assert.equal(http,0);controller.abort();await refused;
+  assert.equal(body.childNodes.length,0);assert(walletKeystore.getUnlocked()===wallet);assert.equal(walletKeystore.captureSessionGeneration(),generation);
  }
+ assert.equal(nativeLoads,0);assert.equal(http,0);await walletKeystore.lock();await locks.assertDrained();
+ console.log(JSON.stringify({ok:true,scope:'synthetic UI eligibility, actual Session cancellation, no native qualification',nativeLoads,http}));
+}catch{console.log(JSON.stringify({ok:false,phase}));process.exitCode=1;}
+finally{try{await walletOwner?.lock();await locks.assertDrained();}catch{process.exitCode=3;}hook.deregister();restore();}
+`;
+ try{
+  const bundle=await build({absWorkingDir:root,stdin:{contents:entry,resolveDir:root,loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',jsxImportSource:'preact',metafile:true,
+   external:['@smirk/internal/protocol-owner-wasm'],plugins:[{name:'historical-ui-cancel-only',setup(builder){
+    builder.onResolve({filter:/^@smirk\/internal\/ready-backup-continuity-qualification$/},()=>({path:'production-disabled-continuity',namespace:'historical-disabled-continuity'}));
+    builder.onLoad({filter:/.*/,namespace:'historical-disabled-continuity'},()=>({contents:DISABLED_READY_BACKUP_CONTINUITY_MODULE,loader:'js'}));
+    builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'production-disabled-config',namespace:'historical-disabled-config'}));
+    builder.onLoad({filter:/.*/,namespace:'historical-disabled-config'},()=>({contents:DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE,loader:'js'}));
+    // Only the production UI owner's policy dependency gets synthetic presentation eligibility.
+    builder.onResolve({filter:/^\.\/native-swap-policy$/},args=>{
+     if(args.importer!==source)return;presentationSeamUsed=true;return{path:'synthetic-ui-eligibility',namespace:'historical-ui-only'};
+    });
+    builder.onLoad({filter:/.*/,namespace:'historical-ui-only'},()=>({contents:"export const readNativeSwapSourcePolicy=()=>Object.freeze({historicalRecovery:'available'});",loader:'js'}));
+   }}]});
+  assert(presentationSeamUsed);const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
+  for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
+  const output=join(directory,'cancel.mjs');await writeFile(output,bundle.outputFiles[0]!.contents);
+  const withoutHostLocks='data:text/javascript,'+encodeURIComponent("Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});");
+  const result=spawnSync(process.execPath,['--import',withoutHostLocks,output,resolve(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')],{encoding:'utf8',timeout:20000,maxBuffer:16384});
+  let status:{ok?:boolean;phase?:string;nativeLoads?:number;http?:number}={};try{status=JSON.parse(result.stdout);}catch{/* No raw child output or wallet data. */}
+  assert(result.status===0&&status.ok,'Actual historical cancellation refused at '+(status.phase??'startup'));
+  assert.equal(status.nativeLoads,0);assert.equal(status.http,0);assert.deepEqual(await readFile(source),before);
+ }finally{await rm(directory,{recursive:true,force:true});}
 });
 test('restart probe refuses copied import/restart labels before native acquisition or any request',async()=>{
  walletKeystore.assertUnlockedWallet(walletKeystore.getUnlocked());
