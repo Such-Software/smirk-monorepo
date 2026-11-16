@@ -902,6 +902,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Secret scanner regressions
+        run: node --test scripts/__tests__/secret-scan.test.mjs
       # Keep private patterns outside the checkout. Missing or empty configuration
       # refuses instead of claiming a complete scan after generic checks alone.
       - name: Scan generic and required project patterns
