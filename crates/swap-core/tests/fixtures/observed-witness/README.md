@@ -11,6 +11,12 @@ not confuse our production signing policy with a peer's already-observed signatu
 | Follower observes refund-spend | Leader signature at index 1 | Follower signature at index 2 |
 | Leader observes claim | Follower signature at index 2 | Leader signature at index 1 |
 
+Observed P2WSH refund-spend selectors use consensus CastToBool for the exact true
+branch, including negative zero, with the 520-byte stack-element bound. MINIMALIF
+is witness-v0 relay policy, not a reason to reject a confirmed true-branch witness.
+Locally prepared refund-spend and swipe witnesses keep canonical `[1]` and empty
+selectors respectively; their stored-preparation validation remains strict.
+
 The observed verifier checks canonical DER and ECDSA against the actual trailing
 sighash byte, including its original reserved bits. A normalized enum cannot replace
 that byte in the final BIP143 uint32. High-S is normalized only in a temporary

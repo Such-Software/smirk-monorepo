@@ -750,7 +750,7 @@ impl RecoveryCapsule {
         if strip(&tx)? != serialize(&graph.refund_spend)
             || w.len() != 5
             || !w[0].is_empty()
-            || w[3] != [1]
+            || !super::observed_witness::true_branch_selector(&w[3])
             || w[4] != terms.refund_script().as_bytes()
             || chain.source.swipe.as_ref().is_some_and(Option::is_some)
         {
@@ -960,7 +960,7 @@ impl RecoveryCapsule {
         if strip(&tx)? != serialize(&g.refund_spend)
             || w.len() != 5
             || !w[0].is_empty()
-            || w[3] != [1]
+            || !super::observed_witness::true_branch_selector(&w[3])
             || w[4] != terms.refund_script().as_bytes()
         {
             return Err(Failure::Identity);

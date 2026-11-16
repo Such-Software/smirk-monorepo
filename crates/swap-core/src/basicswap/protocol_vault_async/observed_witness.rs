@@ -9,6 +9,16 @@ use bitcoin::{
 };
 use k256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
 
+/// An observed witness-v0 OP_IF selects by consensus CastToBool, not relay
+/// MINIMALIF policy. The stack element still has the consensus 520-byte bound.
+/// A sole final sign bit with all preceding bytes zero is negative zero.
+pub(super) fn true_branch_selector(bytes: &[u8]) -> bool {
+    bytes.len() <= bitcoin::blockdata::constants::MAX_SCRIPT_ELEMENT_SIZE
+        && bytes.iter().enumerate().any(|(index, byte)| {
+            *byte != 0 && !(index + 1 == bytes.len() && *byte == 0x80)
+        })
+}
+
 pub(super) fn same_body(observed: &Transaction, expected: &Transaction) -> bool {
     let strip = |tx: &Transaction| {
         let mut tx = tx.clone();
@@ -109,6 +119,23 @@ mod tests {
     use super::*;
     use bitcoin::{consensus::deserialize, Amount, ScriptBuf};
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn observed_true_branch_uses_consensus_boolean_and_stack_bound() {
+        for bytes in [vec![1], vec![2], vec![1, 0], vec![0x80, 0], vec![1, 0x80],
+            vec![0, 1], vec![1; 520], [vec![0; 519], vec![1]].concat()]
+        {
+            assert!(true_branch_selector(&bytes));
+        }
+        for bytes in [vec![], vec![0], vec![0x80], vec![0, 0x80], vec![0; 520],
+            [vec![0; 519], vec![0x80]].concat(), vec![1; 521]]
+        {
+            assert!(!true_branch_selector(&bytes));
+        }
+        for byte in 0..=255u8 {
+            assert_eq!(true_branch_selector(&[byte]), byte != 0 && byte != 0x80);
+        }
+    }
 
     #[test]
     fn all_raw_flags_match_independent_stock_bip143_oracle() {

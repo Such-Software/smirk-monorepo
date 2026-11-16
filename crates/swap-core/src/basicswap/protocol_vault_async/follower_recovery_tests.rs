@@ -162,6 +162,15 @@ fn original_follower_recovery_claim_refund_share_sweep_and_swipe() {
 fn v8_follower_recovery_claim_refund_share_sweep_and_swipe() {
     original_follower_chain_version(60, true, 8);
 }
+#[test]
+fn original_follower_observed_refund_spend_selectors() {
+    original_follower_chain(71, true);
+}
+#[test]
+fn v8_follower_observed_refund_spend_selectors() {
+    original_follower_chain_version(71, true, 8);
+}
+
 pub(super) fn exercise(
     setup: &Setup,
     release: &[u8],
@@ -235,6 +244,66 @@ pub(super) fn exercise(
         ),
     )
     .unwrap();
+    if mode == 71 {
+        let native = original.test_capsule();
+        let original_tx: Transaction = deserialize(refund_spend).unwrap();
+        assert_eq!(original_tx.input[0].witness.iter().nth(3).unwrap(), &[1],
+            "locally prepared refund-spend must keep its canonical selector");
+        let canonical = native.refund_spend_wire(refund_spend).unwrap();
+        let swipe_chain = chain(&graph, Some(refund), None, 240, Some(&initial), true);
+        let prior = ltc_evidence::LtcAnchor {
+            height: 240,
+            hash: bitcoin::BlockHash::from_str(swipe_chain["tip"]["hash"].as_str().unwrap()).unwrap().to_byte_array(),
+            source: hash(b"synthetic-selected-Fulcrum-source"),
+        };
+        for (selector, accepted) in [
+            (vec![2], true), (vec![1, 0], true), (vec![0x80, 0], true),
+            (vec![1, 0x80], true), (vec![1; 520], true),
+            ([vec![0; 519], vec![1]].concat(), true),
+            (vec![0x80], false), (vec![], false), (vec![0], false),
+            (vec![0, 0x80], false), ([vec![0; 519], vec![0x80]].concat(), false),
+            (vec![1; 521], false),
+        ] {
+            let mut observed = original_tx.clone();
+            let mut witness = observed.input[0].witness.to_vec();
+            witness[3] = selector;
+            observed.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            assert_eq!(observed.compute_txid(), original_tx.compute_txid());
+            assert_ne!(observed.compute_wtxid(), original_tx.compute_wtxid());
+            let wire = serialize(&observed);
+            let evidence = chain(&graph, Some(refund), Some(&wire), 250, Some(&swipe_chain), false);
+            let parsed = native.chain(evidence.to_string().as_bytes(), &prior).unwrap();
+            let fresh = native.refund_spend(&parsed);
+            let stored = native.refund_spend_wire(&wire);
+            assert_eq!(fresh.is_ok(), accepted, "fresh observed branch selection differs");
+            assert_eq!(stored.is_ok(), accepted, "stored observed branch selection differs");
+            if accepted {
+                for proof in [fresh.unwrap(), stored.unwrap()] {
+                    assert_eq!(proof.claim_txid, canonical.claim_txid);
+                    assert_eq!(proof.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+                }
+            }
+        }
+        for tamper in 0..5 {
+            let mut observed = original_tx.clone();
+            let mut witness = observed.input[0].witness.to_vec();
+            witness[3] = vec![2];
+            match tamper {
+                0 => witness[0] = vec![1],
+                1 => witness[4][0] ^= 1,
+                2 => observed.output[0].value = bitcoin::Amount::from_sat(1),
+                3 => *witness[2].last_mut().unwrap() = 2,
+                _ => witness[1][3] ^= 1,
+            }
+            observed.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            let wire = serialize(&observed);
+            let evidence = chain(&graph, Some(refund), Some(&wire), 250, Some(&swipe_chain), false);
+            let parsed = native.chain(evidence.to_string().as_bytes(), &prior).unwrap();
+            assert!(native.refund_spend(&parsed).is_err(), "true selector must not bypass the fresh body/dummy/script/signature/adaptor gates");
+            assert!(native.refund_spend_wire(&wire).is_err(), "true selector must not bypass the stored body/dummy/script/signature/adaptor gates");
+        }
+        return;
+    }
     if mode == 69 {
         let expected = original.metadata().unwrap();
         recovery::original_open_calls(true);
