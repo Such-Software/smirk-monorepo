@@ -1,3 +1,4 @@
+import { operationCanceled } from './operation-cancellation';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
@@ -26,7 +27,7 @@ export function promptOperationPassword(
       signal?.removeEventListener('abort', abort);
       if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus();
       if (confirmed) resolve();
-      else reject(hasCause ? cause : new Error('Password confirmation canceled.'));
+      else reject(hasCause ? cause : operationCanceled('Password confirmation canceled.'));
     };
     const abort = () => finish(false);
     signal?.addEventListener('abort', abort, {once:true});

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {h,render} from 'preact';
+import {operationCanceled,isOperationCanceled} from '../operation-cancellation';
 import {useEffect,useRef,useState} from 'preact/hooks';
 import {installMiniDom,miniDocument,MiniElement,byTestId,buttonsByText,click} from '../../../../ui/src/components/__tests__/mini-dom';
 
@@ -23,7 +24,7 @@ test('one-use historical password verification preserves the actual refusal',asy
   const tree=ts.createSourceFile('dialog.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
   const source=tree.statements.filter(node=>!ts.isImportDeclaration(node)).map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
   const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h'}}).outputText;
-  const promptOperationPassword=new Function('h','render','useEffect','useRef','useState',code+';return promptOperationPassword;')(h,render,useEffect,useRef,useState) as
+  const promptOperationPassword=new Function('h','render','useEffect','useRef','useState','operationCanceled',code+';return promptOperationPassword;')(h,render,useEffect,useRef,useState,operationCanceled) as
    (description:string,verify:(password:string)=>Promise<void>,signal?:AbortSignal,retryOnFailure?:boolean)=>Promise<void>;
   const pending=promptOperationPassword('Historical recovery',async()=>{throw Error('Synthetic native association refused.');},undefined,false);
   const rejected=assert.rejects(pending,/Synthetic native association refused/);
@@ -33,8 +34,19 @@ test('one-use historical password verification preserves the actual refusal',asy
   assert(form);emit(form,'submit');await rejected;
   assert.equal(body.textContent,'');
   const canceled=promptOperationPassword('Historical recovery',async()=>{throw Error('Verifier must not run.');},undefined,false);
-  const cancellation=assert.rejects(canceled,/Password confirmation canceled/);
+  const cancellation=assert.rejects(canceled,isOperationCanceled);
   await flush();const cancel=buttonsByText(body,/^Cancel$/)[0];assert(cancel);click(cancel);await cancellation;
+  let release!:()=>void,finished=false;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const late=promptOperationPassword('Historical recovery',async()=>{await gate;finished=true;},undefined,false);
+  const lateCancellation=assert.rejects(late,isOperationCanceled);
+  await flush();const lateInput=byTestId(body,'operation-password');assert(lateInput);
+  (lateInput as unknown as HTMLInputElement).value='synthetic-password';emit(lateInput,'input');await flush();
+  let lateForm:MiniElement|null=lateInput;while(lateForm&&lateForm.localName!=='form')lateForm=lateForm.parentNode as MiniElement|null;
+  assert(lateForm);emit(lateForm,'submit');await flush();
+  const lateCancel=buttonsByText(body,/^Cancel$/)[0];assert(lateCancel);click(lateCancel);await lateCancellation;
+  assert.equal(finished,false);release();await flush();assert.equal(finished,true);assert.equal(body.textContent,'');
+
  }finally{
   (MiniElement.prototype as {focus?:()=>void}).focus=oldFocus;
   (globalThis as {HTMLElement?:unknown}).HTMLElement=oldHTMLElement;
