@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-03 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-16 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -10,7 +10,7 @@ This monorepo packages the Smirk Wallet browser extension (Chrome MV3
 UI / asset / swap libraries that power both. Version numbers refer to
 the public wallet build.
 
-Backend changes that don't affect wallet behaviour land separately in
+Backend changes that don't affect wallet behavior land separately in
 the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
@@ -45,11 +45,32 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ### Added
 
+- Admitted saved swaps show chain-relative recovery timing and optional local
+  reminders. Reminder status reports stale snapshots, suspension, offline state,
+  clock changes and delivery failures; fresh chain checks still govern recovery.
+
 - Older-address reminders: dismiss a reminder or snooze it until tomorrow for
   each address. Findings remain in Settings with their Move action and a
   Restore reminder button, including balances too small to cover a network fee.
 
 ### Fixed
+
+- Retain older LTC and WOW payment records without counting safely released or
+  freshly verified payments against the active payment limit. Signed history and
+  spent-input exclusions remain authenticated and included in recovery backups.
+- Saved WOW payments remain available for current inclusion checks after they
+  move into history. An uncertain submission can retry its exact saved signed
+  transaction after fresh authorization.
+- Saved swaps remain reachable after reopening a popup or unlocking through the
+  grace period, with guidance to open the persistent wallet for recovery.
+- Bind desktop embedded-browser approval requests to the actual native document
+  and its current navigation state.
+- Grin sends retain encryption to the typed recipient address; an unverified
+  server registration cannot substitute a different recipient identity.
+- Canceling a sweep fee approval leaves the payment unsigned and allows another
+  attempt without treating cancellation as a submitted or successful payment.
+- Swap recovery verifies valid replacement peer signatures against the agreed
+  transaction body while preserving strict local and adaptor-signature checks.
 
 - Monero and Wownero sends and sweeps: replenish duplicate-heavy decoy samples
   within a bounded number of requests, keeping every ring full and unique.
