@@ -1097,7 +1097,8 @@ class Session {
   async reserve(input: LtcSpendPlan, broadcast: (wire: string) => ReturnType<LtcSpendLease['provider']['broadcast']>, authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): Promise<LtcSpendOperation> {
     const plan = validateLtcSpendPlan(input), id = randomID(), planDigest = digest(encode(plan));
     await this.mutate(async s => {
-      if (s.operations.length >= MAX_OPS || encode({...s,history:[]}).length + encode(plan).length + 2*1024*1024 + 4096 > MAX_BYTES) {
+      const pendingWireBytes = (s.operations.filter(row => row.state === 'ReservedUnsigned').length + 1) * (2*1024*1024 + 4096);
+      if (s.operations.length >= MAX_OPS || encode({...s,history:[]}).length + encode(plan).length + pendingWireBytes > MAX_BYTES) {
         const freshlyConfirmed = new Set<string>();
         // Unknown/intent/protocol rows never become history through acknowledgement or absence.
         if (!s.operations.some(row => row.state === 'ReleasedBeforeIntent' && !row.protocol) && this.observeOrdinary) {
@@ -1114,7 +1115,7 @@ class Session {
       const held = new Set(allLtcLedgerRows(s).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
       if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`)))
         return fail('input_reserved');
-      if (encode({...s,history:[]}).length + encode(plan).length + 2*1024*1024 + 4096 > MAX_BYTES) return fail('ledger_capacity');
+      if (encode({...s,history:[]}).length + encode(plan).length + pendingWireBytes > MAX_BYTES) return fail('ledger_capacity');
       // Reserve the largest admitted exact wire for every still-unsigned operation.
       const unsigned = s.operations.filter(row => row.state === 'ReservedUnsigned').length + 1;
       assertOrdinaryLedgerBudget(encode(s).length + encode(plan).length + 2048, unsigned * (2 * 1024 * 1024 + 4096), (s.history ?? []).length, fail);

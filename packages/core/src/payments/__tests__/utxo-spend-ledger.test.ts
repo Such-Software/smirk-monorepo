@@ -592,3 +592,15 @@ test('actual ordinary LTC evidence owner joins reads, requires stable depth and 
     const previous=historyReads;assert.equal(await observer({...row,state:'Unknown'},()=>{}),null);assert.equal(historyReads,previous);
   }finally{await f.close();}
 });
+
+
+test('ordinary LTC reserves every pending wire against the active page before another operation can sign',async()=>{
+ const f=await fundingSessionModel();let session:ReturnType<typeof f.ordinary>|undefined;
+ try{
+  const {protocol:_protocol,...existing}=f.predecessor.operations[0]!;
+  const state={...f.predecessor,operations:[existing]};session=f.ordinary(state);const before=structuredClone(f.envelope);
+  const plan={...f.plan,inputs:f.plan.inputs.map(input=>({...input,txid:'77'.repeat(32)}))};
+  await assert.rejects(session.reserve(plan,async()=>{throw Error('No broadcast');},existing.authority),error=>error instanceof LtcLedgerRefusal&&error.cause==='ledger_capacity');
+  assert.deepEqual(f.envelope,before);assert.equal(f.signs,0);assert.equal(f.posts,0);assert.deepEqual(f.stored,state);
+ }finally{await session?.close();await f.close();}
+});
