@@ -380,6 +380,127 @@ The two smaller points are also right: six lock transactions were captured,
 and the date stamp follows the upstream release date used across this
 directory.
 
+## Round three
+
+> Added 2026-11-16 by the implementation side while writing the networking
+> layer (`crates/eigenswap-net`). Each item is marked
+> `SPEC-GAP(<clause>)` in that crate.
+
+None of these changes bytes a maker can tell apart from the reference
+taker's, except T2.
+
+### T1. NET-15: a cap of five and a reset of the sixth inbound stream
+
+- **Specification.** At most five streams per connection, both directions
+  together. A sixth inbound stream SHOULD be reset instead of dropping the
+  connection.
+- **Problem.** Yamux can reset only a stream it has accepted. With the
+  multiplexer's limit at five, a sixth inbound stream ends the whole
+  connection, which is what NET-14 says a maker does.
+- **Assumed.** The stream budget is five and is enforced above the
+  multiplexer: an outbound sixth is refused before the multiplexer is
+  asked, an inbound sixth is accepted and reset at once. The multiplexer's
+  own limit is six. Two or more streams above the cap at the same moment
+  still end the connection.
+- **If wrong.** One constant, `limits::MUXER_HARD_STREAM_LIMIT`.
+
+### T2. NET-26: Identify is answered with `na`
+
+- **Specification.** Identify is optional; no maker code path was found
+  that depends on it. Item 13 of NET section 16 (a swap with Identify
+  disabled) is still listed as unconfirmed.
+- **Bytes.** In the capture the reference taker answers the maker's
+  Identify stream and opens its own.
+- **Assumed.** This taker serves Ping and the transfer proof only. Identify,
+  Identify push and wormhole get `na`. It therefore never sends an agent
+  string (NET-27) and does not learn the maker's version (NET-28).
+- **Question.** Has item 13 been run? If a maker treats a peer without
+  Identify differently, a responder is needed before the first real swap.
+
+### T3. NET-16: what the ten seconds cover
+
+- **Specification.** Ten seconds for the upgrade; "30 s or more" as a local
+  dial timeout for onion targets.
+- **Unclear.** Whether the time a provider needs to produce the byte stream
+  (TCP connect, SOCKS exchange, Tor circuit) counts against the ten seconds
+  on clearnet.
+- **Assumed.** One deadline covers the provider's dial and the upgrade: ten
+  seconds, thirty for an onion target, overridable per dial. A clearnet
+  target reached through Tor may need the override.
+
+### T4. SET-80: when the negotiation timer starts
+
+- **Specification.** 120 s from "stream opened".
+- **Assumed.** From the moment protocol negotiation finished on the taker's
+  side. The ten seconds of NET-17 for that negotiation are separate.
+
+### T5. SET-85, SET-66, SET-70: time spent on courtesy messages
+
+- **Unclear.** No clause bounds how long a taker may spend sending the
+  courtesy error, sending `Abort`, or closing the stream after the
+  confirmation.
+- **Assumed.** Two seconds each, best effort, then the stream is dropped.
+  The outcome reported to the caller does not depend on whether they
+  arrived.
+
+### T6. NET-47: what "globally routable" excludes
+
+- **Specification.** Not loopback, private, link-local, unique-local,
+  unspecified, multicast or broadcast.
+- **Assumed, stricter.** Also refused from an untrusted source: 0.0.0.0/8,
+  100.64.0.0/10, 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4 and the
+  documentation ranges; an IPv6 address that embeds a refused IPv4 address
+  (mapped, compatible, NAT64, 6to4); a DNS component that holds an IP
+  literal (judged as that address); the names `localhost`, `*.localhost`,
+  `*.local`, `*.internal` and single-label names. An onion name inside a
+  DNS component is refused for every source, the user's included, because a
+  resolver would be asked about it.
+
+### T7. NET-6: onion address checksum
+
+- **Assumed.** Length, alphabet and version byte are checked. The checksum
+  is left to the Tor client, which refuses a bad address.
+
+### T8. FSM-65: unacknowledged transfer proofs per connection
+
+- **Unclear.** How many proofs a taker holds while the state machine has
+  not yet taken them.
+- **Assumed.** Four per connection. A fifth is neither taken nor
+  acknowledged, so the maker retries it (FSM-62). The acknowledgment is
+  sent only when the caller says the proof was taken and stored (FSM-66).
+
+### T9. TRANSPORTS: a provider's claims cannot be checked
+
+- **Observation.** `satisfies` and `disclosure` are statements by the
+  provider. The SOCKS5 provider cannot tell a Tor SOCKS port from any other
+  SOCKS5 proxy on the loopback interface.
+- **Assumed.** The caller states that the port is Tor by choosing the
+  constructor; the disclosure text repeats the assumption; `status` reports
+  ready only after the port answered a SOCKS5 greeting. A proxy off the
+  loopback interface is refused.
+
+### Not implemented in this pass
+
+WebSocket and relay addresses (refused with their own reason), rendezvous
+discovery, wormholes, Hermes, reserve proof verification, redial and
+backoff policy (NET-33, NET-34), quote polling (NET-57) and the idle
+timeout (NET-32). The caller owns the retry policies of FSM-71, FSM-73 and
+FSM-76.
+
+### What the capture confirmed for the networking layer
+
+- The multistream-select bytes for `/noise` and for every stream protocol a
+  taker opens are the reference taker's, byte for byte.
+- The Noise handshake frames have the reference's sizes: 32, 200 and 168
+  bytes, then 50 bytes for the dialer's encrypted Yamux negotiation.
+- The quote request is the four bytes `null`; the captured quote body,
+  transfer proof, acknowledgment and cooperative redeem response decode; the
+  reserve proof message equals the maker's peer ID (NET-54).
+- Played the captured maker frames of the happy path, the setup driver
+  accepts Message1 and Message3 and emits the reference's spot price
+  request, Message2 and decision byte for byte. Message0 differs only in the
+  proof's randomness and Message4 only in the plain signature nonces (R1).
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

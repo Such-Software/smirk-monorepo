@@ -165,6 +165,33 @@ fn pow10(exponent: u32) -> Option<u128> {
     10u128.checked_pow(exponent)
 }
 
+/// The exact value as a plain decimal without an exponent (`0`, `0.05`,
+/// `0.000001`, `20`), for display. Parsing the output gives the same value.
+impl core::fmt::Display for Decimal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let digits = self.mantissa.to_string();
+        if self.exponent >= 0 {
+            f.write_str(&digits)?;
+            for _ in 0..self.exponent {
+                f.write_str("0")?;
+            }
+            return Ok(());
+        }
+        // `usize` holds any exponent `parse` admits.
+        let scale = usize::try_from(self.exponent.unsigned_abs()).unwrap_or(usize::MAX);
+        if digits.len() > scale {
+            let (integer, fraction) = digits.split_at(digits.len() - scale);
+            write!(f, "{integer}.{fraction}")
+        } else {
+            f.write_str("0.")?;
+            for _ in digits.len()..scale {
+                f.write_str("0")?;
+            }
+            f.write_str(&digits)
+        }
+    }
+}
+
 /// The refund policy variant name. Informational: a default maker sends
 /// `PartialRefund` with ratio zero (NET-53).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,6 +329,34 @@ mod tests {
 
     fn ratio(token: &str) -> Decimal {
         Decimal::parse(token).expect("valid token")
+    }
+
+    #[test]
+    fn decimal_displays_exactly_and_round_trips() {
+        // NET-53: the textual value, never a binary float.
+        for (token, shown) in [
+            ("0", "0"),
+            ("0.0", "0"),
+            ("0.05", "0.05"),
+            ("0.2", "0.2"),
+            ("0.20", "0.2"),
+            ("1e-6", "0.000001"),
+            ("0.000001", "0.000001"),
+            ("0.123456789", "0.123456789"),
+            ("1", "1"),
+            ("20", "20"),
+            ("2e1", "20"),
+            ("12.5", "12.5"),
+            ("125e-1", "12.5"),
+        ] {
+            let value = Decimal::parse(token).expect("parses");
+            assert_eq!(value.to_string(), shown, "{token}");
+            assert_eq!(
+                Decimal::parse(&value.to_string()).expect("parses"),
+                value,
+                "{token}"
+            );
+        }
     }
 
     #[test]
