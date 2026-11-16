@@ -4,11 +4,10 @@
 # internal security docs, CI/ops details, release checksums, and the
 # real-money smoke harness in a public source submission.
 
-# Internal security docs now live in docs/private/ (git-ignored), so they are
-# neither tracked in this PUBLIC repo nor shipped in the archive — no export-ignore
-# entry is needed for them. NOTE: export-ignore is NOT a privacy control; it only
-# trims the AMO source zip. Anything that must stay private must be under a
-# git-ignored private/ directory, never merely export-ignored.
+# Canonical source is private and retains reviewed operational files and history.
+# This policy filters only the independently verified public source ZIP. It is not
+# a sanitized Git-ref projection and never authorizes publishing canonical history.
+# Untracked private inputs remain outside Git and outside this archive.
 
 # CI / ops internals (runner labels, hostnames, signing-secret names).
 /.github export-ignore

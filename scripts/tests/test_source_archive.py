@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ class SourceArchiveTests(unittest.TestCase):
         self.put('packages/core/src/ledger.ts', 'export const state = "retained";\n')
         self.put('crates/swap-core/src/lib.rs', 'pub fn unchanged() {}\n')
         self.put('package.json', '{"private":true}\n')
+        self.put('scripts/public-input.py', 'value = 1\n')
         self.commit()
         self.pack()
 
@@ -57,7 +59,11 @@ class SourceArchiveTests(unittest.TestCase):
             rows = [(i, z.read(i)) for i in z.infolist()]
         with zipfile.ZipFile(self.archive, 'w') as z:
             for info, data in transform(rows):
+                # zipfile supplies Unix permissions when Git's DOS attribute is
+                # zero. Preserve that original metadata unless the test changes it.
+                external_attr = info.external_attr
                 z.writestr(info, data)
+                info.external_attr = external_attr
 
     def refuses(self, cause):
         with self.assertRaisesRegex(owner.Refusal, cause):
@@ -175,10 +181,69 @@ class SourceArchiveTests(unittest.TestCase):
     def test_changed_executable_mode_refuses(self):
         def change(rows):
             for i, b in rows:
-                if i.filename.endswith('ledger.ts'): i.external_attr = 0o100755 << 16
+                if i.filename.endswith('ledger.ts'):
+                    i.create_system = 3
+                    i.external_attr = 0o100755 << 16
             return rows
         self.rewrite(change)
         self.refuses('mode-differs')
+
+    def test_directory_payload_and_special_file_modes_refuse(self):
+        for mutation in ('directory-payload', 'fifo', 'socket', 'directory-as-file'):
+            with self.subTest(mutation=mutation):
+                self.pack()
+                def change(rows):
+                    result = []
+                    for i, data in rows:
+                        if mutation == 'directory-payload' and i.filename == 'packages/':
+                            data = b'untracked payload'
+                        elif mutation in ('fifo', 'socket') and i.filename.endswith('ledger.ts'):
+                            kind = stat.S_IFIFO if mutation == 'fifo' else stat.S_IFSOCK
+                            i.external_attr = (kind | 0o644) << 16
+                        elif mutation == 'directory-as-file' and i.filename == 'packages/':
+                            i.external_attr = (stat.S_IFREG | 0o755) << 16
+                        result.append((i, data))
+                    return result
+                self.rewrite(change)
+                self.refuses('directory-type-or-payload|special-file-type')
+
+    def test_directory_of_only_excluded_files_is_not_retained_input(self):
+        attrs = self.root / '.gitattributes'
+        attrs.write_text(attrs.read_text().replace(owner.END, 'scripts/omitted/only.py export-ignore\n' + owner.END))
+        self.put('scripts/omitted/only.py', 'private qualification fixture\n')
+        self.commit(); self.pack()
+        self.refuses('unexpected-directory')
+
+    def test_raw_canonical_identity_rejects_nonentry_channels(self):
+        for mutation in ('archive-comment', 'entry-comment', 'entry-extra', 'trailing', 'compressed-tail'):
+            with self.subTest(mutation=mutation):
+                self.pack()
+                if mutation == 'archive-comment':
+                    with zipfile.ZipFile(self.archive, 'a') as z:
+                        z.comment += b'untracked comment'
+                elif mutation == 'trailing':
+                    with self.archive.open('ab') as stream:
+                        stream.write(b'untracked trailing bytes')
+                elif mutation == 'compressed-tail':
+                    # Insert unused bytes immediately before the central directory,
+                    # adjusting its location so ordinary ZIP entry reads still work.
+                    import struct
+                    raw = self.archive.read_bytes()
+                    eocd = raw.rfind(b'PK\x05\x06')
+                    offset = struct.unpack_from('<I', raw, eocd + 16)[0]
+                    tail = b'untracked compressed tail'
+                    changed = bytearray(raw[:offset] + tail + raw[offset:])
+                    struct.pack_into('<I', changed, eocd + len(tail) + 16, offset + len(tail))
+                    self.archive.write_bytes(changed)
+                else:
+                    def change(rows):
+                        for i, data in rows:
+                            if i.filename.endswith('ledger.ts'):
+                                if mutation == 'entry-comment': i.comment = b'untracked entry comment'
+                                else: i.extra += b'\xfe\xca\x03\x00xyz'
+                        return rows
+                    self.rewrite(change)
+                self.refuses('noncanonical-bytes')
 
     def test_actual_packer_refuses_unsafe_source_before_make(self):
         source_root = SCRIPT.parent.parent

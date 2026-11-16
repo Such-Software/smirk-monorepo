@@ -155,8 +155,15 @@ def verify(root, archive):
             mode = info.external_attr >> 16
             need(not stat.S_ISLNK(mode) and not info.flag_bits & 1, 'archive-link-or-encryption')
             if info.is_dir():
-                need(any(p.startswith(name + '/') for p in entries), 'archive-unexpected-directory')
+                need(info.create_system == 0 and info.external_attr == 0x10
+                     and info.file_size == 0 and archive_zip.read(info) == b'',
+                     'archive-directory-type-or-payload')
+                need(any(p.startswith(name + '/') for p in expected), 'archive-unexpected-directory')
                 continue
+            # Git uses DOS attributes for ordinary files and Unix attributes
+            # for executable files. Neither encoding admits special file types.
+            need((info.create_system == 0 and info.external_attr == 0)
+                 or (info.create_system == 3 and stat.S_ISREG(mode)), 'archive-special-file-type')
             need(name in expected and 0 <= info.file_size <= MAX_FILE, 'archive-membership-or-file-bound')
             data = archive_zip.read(info)
             need(not HOME.search(data) and not any(d in data for d in destinations), 'archive-private-content')
@@ -175,6 +182,11 @@ def verify(root, archive):
             need(bool(mode & 0o111) == (expected[name][0] == '100755'), 'archive-source-mode-differs')
             retained[name] = hashlib.sha256(data).hexdigest()
     need(retained.keys() == expected.keys(), 'archive-source-file-missing')
+    # Authenticate the entire serialization, including directory data, comments,
+    # extra fields, compressed tails and bytes outside the ZIP entry inventory.
+    # The captured commit fixes Git's archive timestamp and provenance comment.
+    canonical_archive = git(root, 'archive', '--format=zip', commit)
+    need(raw == canonical_archive, 'archive-noncanonical-bytes')
     need(git(root, 'rev-parse', 'HEAD').decode().strip() == commit, 'canonical-source-moved')
     inventory = json.dumps(sorted(retained.items()), separators=(',', ':')).encode()
     return {'schema': 1, 'kind': 'verified-public-source-archive', 'canonicalCommit': commit,
@@ -184,6 +196,7 @@ def verify(root, archive):
             'retainedInventorySha256': hashlib.sha256(inventory).hexdigest(),
             'retainedGitBlobInventorySha256': hashlib.sha256(json.dumps(sorted(expected.items()), separators=(',', ':')).encode()).hexdigest(),
             'gitAncestryIncluded': False, 'knownPrivateBindingsAbsent': True,
+            'rawCanonicalArchiveMatched': True,
             'compiledBuildVerified': False, 'projectPatternScanReplaced': False}
 
 
