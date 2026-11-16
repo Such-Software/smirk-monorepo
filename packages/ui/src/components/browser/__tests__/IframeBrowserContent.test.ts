@@ -44,5 +44,26 @@ test('actual opaque frame isolates a same-origin page and has no wallet transpor
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)));
     assert.equal(await page.evaluate(() => (window as any).syntheticCalls), 0);
     assert.equal(page.url(), 'https://wallet-fixture.invalid/');
+    const clipboard = await frame.evaluate(() => {
+      const policy = (document as any).featurePolicy;
+      return {read:policy.allowsFeature('clipboard-read'), write:policy.allowsFeature('clipboard-write')};
+    });
+    assert.deepEqual(clipboard, {read:false, write:false});
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+    await frame.evaluate(() => {
+      document.body.innerHTML = '<a id="escape" target="_top" href="https://wallet-fixture.invalid/escape">Escape</a>'
+        + '<a id="download" href="data:text/plain,synthetic" download="synthetic.txt">Download</a>'
+        + '<form action="https://wallet-fixture.invalid/form"><input name="public" value="synthetic"><button>Submit</button></form>';
+    });
+    await frame.locator('#escape').click();
+    await frame.locator('#download').click();
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 20)));
+    assert.equal(page.url(), 'https://wallet-fixture.invalid/');
+    assert.equal(downloads,0);
+    await frame.getByRole('button', {name:'Submit'}).click();
+    await frame.waitForURL('https://wallet-fixture.invalid/form?public=synthetic');
+    assert.equal(await frame.evaluate(() => { try { void parent.document; return true; } catch { return false; } }),false);
+    assert.equal(await page.evaluate(() => (window as any).syntheticCalls),0);
   } finally { await browser.close(); }
 });
