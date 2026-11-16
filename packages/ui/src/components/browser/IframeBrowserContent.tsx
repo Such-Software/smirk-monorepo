@@ -72,6 +72,7 @@ export function IframeBrowserContent(
   // removes, no per-tab churn on switch.
   useEffect(() => {
     const controller = props.controller;
+    if (controller.browsingOnly) return;
     const onMessage = (event: MessageEvent) => {
       const data = event.data as
         | { channel?: unknown; payload?: unknown }
@@ -129,8 +130,16 @@ export function IframeBrowserContent(
         position: 'absolute',
         inset: 0,
         background: 'var(--smirk-bg, #0e0e10)',
+        display: 'flex',
+        flexDirection: 'column',
       }}
     >
+      {props.controller.browsingOnly && (
+        <div role="status" style={{ padding: '8px 12px', flexShrink: 0, color: 'var(--smirk-text)', fontSize: 13 }}>
+          Browsing only. Wallet connections and signing are unavailable on Linux desktop.
+        </div>
+      )}
+      <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
       {snapshot.tabs.map((tab) => {
         const isActive = tab.id === snapshot.activeTab;
         const reloadGen = props.controller.getReloadGen(tab.id);
@@ -151,12 +160,11 @@ export function IframeBrowserContent(
             src={tab.state.url}
             title={tab.state.title || tab.state.url}
             onLoad={() => props.controller.notifyTabLoaded(tab.id)}
-            // sandbox is intentionally unset: first-party dapps
-            // include their own scripts, set their own cookies, and
-            // navigate via their own forms. A restrictive sandbox
-            // would break smirk.cash. Trust boundary is enforced at
-            // the wallet's approval handler, not at the iframe.
-            allow="clipboard-read; clipboard-write"
+            // Linux pages have opaque origins and cannot navigate the wallet,
+            // open popups, download files, or acquire its provider transport.
+            sandbox={props.controller.browsingOnly ? 'allow-scripts allow-forms' : undefined}
+            allow={props.controller.browsingOnly ? '' : 'clipboard-read; clipboard-write'}
+            referrerPolicy={props.controller.browsingOnly ? 'no-referrer' : undefined}
             style={{
               position: 'absolute',
               inset: 0,
@@ -169,6 +177,7 @@ export function IframeBrowserContent(
           />
         );
       })}
+      </div>
     </div>
   );
 }

@@ -73,11 +73,8 @@ async function installTauriController(): Promise<TauriBrowserController> {
 }
 
 function installIframeController(): IframeBrowserController {
-  // The iframe controller is in-process JS: no Tauri command
-  // round-trip needed. Page-side script injection is the dapp's
-  // responsibility (cross-origin iframes block parent injection);
-  // see docs/DAPP_INTEGRATION.md.
-  return new IframeBrowserController({ homeUrl: 'https://smirk.cash' });
+  // Linux has browsing only. The opaque iframe cannot expose a wallet provider.
+  return new IframeBrowserController({ homeUrl: 'https://smirk.cash', browsingOnly: true });
 }
 
 async function installBrowserController(): Promise<void> {

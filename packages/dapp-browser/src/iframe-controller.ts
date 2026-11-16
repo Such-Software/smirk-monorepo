@@ -3,6 +3,10 @@
  * backed by `<iframe>` elements rendered inside the wallet's main
  * webview, communicating with the page via `postMessage`.
  *
+ * Linux desktop selects the opaque browsing-only policy: no wallet bridge,
+ * no shared page origin, and no injected provider. Other hosts retain their
+ * existing explicit request policy.
+ *
  * Used where the native-WebView-per-tab pattern is unreliable:
  * notably Linux desktop, where WebKitGTK's accelerated compositor
  * loses its backing surface on parent-window resize and renders
@@ -57,6 +61,8 @@ export interface IframeControllerOptions {
   /** URL to open in the first tab when no explicit URL is supplied
    *  to `newTab()`. Defaults to `about:blank`. */
   readonly homeUrl?: string;
+  /** Opaque browsing only, with no wallet request transport. Selected by the host. */
+  readonly browsingOnly?: boolean;
 }
 
 interface TabRecord {
@@ -123,6 +129,8 @@ export class IframeBrowserController
 {
   readonly inlineMode = true as const;
   private readonly homeUrl: string;
+  readonly #browsingOnly: boolean;
+  get browsingOnly(): boolean { return this.#browsingOnly; }
   private opened = false;
   private nextTabSerial = 1;
   private readonly tabs = new Map<TabId, TabRecord>();
@@ -133,7 +141,8 @@ export class IframeBrowserController
   private readonly createdAtCounter: () => number;
 
   constructor(options: IframeControllerOptions = {}) {
-    this.homeUrl = options.homeUrl ?? 'about:blank';
+    this.#browsingOnly = options.browsingOnly === true;
+    this.homeUrl = this.checkedUrl(options.homeUrl ?? 'about:blank');
     // Monotonic counter: avoids `Date.now()` in tests where time is
     // mocked, and keeps tab ordering deterministic across the run.
     let counter = 0;
@@ -141,6 +150,20 @@ export class IframeBrowserController
       counter += 1;
       return counter;
     };
+  }
+
+  private checkedUrl(raw: string): string {
+    const url = normalizeUrl(raw);
+    if (!this.#browsingOnly || url === 'about:blank') return url;
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { throw new NotSupportedError('navigate', 'Invalid browsing URL'); }
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password
+        || host === 'localhost' || host.endsWith('.localhost')
+        || host === '[::1]' || /^127\./.test(host)) {
+      throw new NotSupportedError('navigate', 'Browsing only supports remote HTTPS pages');
+    }
+    return parsed.href;
   }
 
   // --------------------------------------------------------------------
@@ -188,7 +211,7 @@ export class IframeBrowserController
    *  Skips the `assertOpen` guard so `open()` can call it during
    *  the transition where `opened === true` but no tabs exist yet. */
   private async newTabInternal(url: string): Promise<TabId> {
-    const target = normalizeUrl(url);
+    const target = this.checkedUrl(url);
     const id = makeTabId(`iframe-tab-${this.nextTabSerial++}`);
     const record: TabRecord = {
       id,
@@ -252,7 +275,7 @@ export class IframeBrowserController
     this.assertOpen('navigate');
     const record = this.resolveTab(tab);
     if (!record) return;
-    const target = normalizeUrl(url);
+    const target = this.checkedUrl(url);
     // Truncate any "forward" history when the user navigates from a
     // back-stepped position: matches browser semantics.
     record.history = record.history.slice(0, record.historyIndex + 1);
@@ -342,7 +365,7 @@ export class IframeBrowserController
   // --------------------------------------------------------------------
 
   setPageRequestHandler(handler: PageRequestHandler | null): void {
-    this.pageRequestHandler = handler;
+    this.pageRequestHandler = this.#browsingOnly ? null : handler;
   }
 
   /**
@@ -360,6 +383,7 @@ export class IframeBrowserController
     tab: TabId,
     payload: unknown,
   ): Promise<unknown> {
+    if (this.#browsingOnly) return null;
     const handler = this.pageRequestHandler;
     if (!handler) return null;
     return handler({ origin, tab, request: payload });

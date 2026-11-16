@@ -34,7 +34,9 @@ uses `VITE_TROCADOR_API_KEY`; an absent value keeps swaps disabled. A missing
 setting and a failed transport are separate failures.
 
 The embedded browser uses native webviews on macOS and Windows and an iframe
-controller on Linux. See [embedded browser design](../../docs/EMBEDDED_BROWSER.md).
+controller on Linux. Linux browsing uses an opaque sandbox and exposes no wallet
+provider, signing, or connection methods. The browser shows this limitation.
+See [embedded browser design](../../docs/EMBEDDED_BROWSER.md).
 
 ### Native first leader enrollment foundation
 
