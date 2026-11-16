@@ -772,7 +772,7 @@ async function followerWatchModel(mode:'success'|'reject'|'missing'|'terminal-re
   const view=new Uint8Array(32).fill(7),pending:Promise<string>=run({},JSON.stringify({schema:1,preparationDigest32:prepared.request.digest,address:prepared.request.address,restoreOrigin:'1'}),view);
   void pending.catch(()=>{});let settled=false;void pending.then(()=>settled=true,()=>settled=true);
   await new Promise<void>(yes=>setImmediate(yes));
-  return {state,hold,controller,parent,view,pending,settled:()=>settled,entered:()=>entered};
+  return {state,hold,controller,parent,prepared,view,pending,settled:()=>settled,entered:()=>entered};
 }
 test('Watch affirmative response waits for actual transport terminal and wipes both transferred views before ACK',async()=>{
   const f=await followerWatchModel('success');assert.equal(f.entered(),true);assert.equal(f.settled(),false);assert.ok(f.view.every(x=>x===0));
@@ -783,16 +783,24 @@ test('Watch API refusal preserves bounded primary while joining a held terminal'
   await assert.rejects(f.pending,(error:unknown)=>{assert.ok(error instanceof ProtocolStoreError);assert.equal(error.kind,'OutcomeUnknown');assert.ok(!error.message.includes('PRIVATE_CANARY'));return true});
   assert.equal(f.state.followerJobs.size,0);
 });
-test('Watch missing terminal never becomes ACK or successful retirement',async()=>{
-  const f=await followerWatchModel('missing');assert.equal(f.settled(),false);assert.ok(f.state.followerJobs.size>0);
-  let closed=false;void Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);f.state.stopped=true;f.controller.abort();
-  await new Promise<void>(yes=>setImmediate(yes));assert.equal(closed,false);assert.equal(f.settled(),false);
-});
-test('Watch rejected terminal refuses with bounded cleanup and retains uncertain ownership',async()=>{
-  const f=await followerWatchModel('terminal-reject');
-  await assert.rejects(f.pending,(error:unknown)=>{assert.ok(error instanceof AggregateError);assert.ok(error.errors.every((e:unknown)=>e instanceof ProtocolStoreError));assert.ok(!String(error).includes('PRIVATE_CANARY'));return true});
-  assert.ok(f.state.followerJobs.size>0);let closed=false;void Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);
-  await Promise.resolve();assert.equal(closed,false);
+for(const mode of ['missing','terminal-reject'] as const) test(`Watch ${mode} terminal returns UNKNOWN without ACK or clean retirement`,async()=>{
+  const f=await followerWatchModel(mode);let timer:ReturnType<typeof setTimeout>|undefined;
+  try {
+    await assert.rejects(Promise.race([f.pending,new Promise<never>((_,reject)=>{
+      timer=setTimeout(()=>reject(new Error('Watch did not return its finite refusal')),1000);
+    })]),(error:unknown)=>{
+      assert.ok(error instanceof AggregateError);assert.ok(error.errors.length>0);
+      assert.ok(error.errors.every((e:unknown)=>e instanceof ProtocolStoreError&&e.kind==='OutcomeUnknown'&&e.notWritten===undefined));
+      assert.ok(!String(error).includes('PRIVATE_CANARY'));return true;
+    });
+  } finally {if(timer!==undefined)clearTimeout(timer);}
+  assert.equal(f.settled(),true);assert.equal('acknowledged' in f.prepared,false);
+  assert.ok(f.view.every(value=>value===0));assert.ok(f.state.followerJobs.size>0);
+  for(const job of f.state.followerJobs)assert.ok(f.parent.has(job));
+  let closed=false;void Promise.allSettled([...f.state.followerJobs]).then(()=>closed=true);
+  f.state.stopped=true;f.controller.abort();
+  await new Promise<void>(yes=>setImmediate(yes));assert.equal(closed,false);
+  assert.equal('acknowledged' in f.prepared,false);assert.ok(f.state.followerJobs.size>0);
 });
 test('native cancellation cannot report host closure until the held Watch terminal and actual callback settle',async()=>{
   const f=await followerWatchModel('success');f.state.stopped=true;f.controller.abort();

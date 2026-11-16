@@ -165,8 +165,32 @@ test('rejected and missing terminal proofs cannot report clean economic retireme
   for (const mode of ['terminal-reject', 'missing'] as const) {
     const f = await model('observe-deposit'); f.hold(mode); const pending = f.start();
     await Promise.race([f.entered.promise, pending.then(() => { throw new Error('operation ended before SDK entry'); })]); await turn();
-    if (mode === 'terminal-reject') await assert.rejects(pending, AggregateError);
-    else { let ended = false; void pending.finally(() => { ended = true; }).catch(() => {}); await turn(); assert.equal(ended, false); }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await assert.rejects(Promise.race([pending, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Operation did not return its finite refusal')), 1000);
+      })]), (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.ok(error.errors.length > 0);
+        assert.ok(error.errors.every((cause: unknown) => cause instanceof ProtocolStoreError));
+        // The synthetic evidence can also retain its primary validation refusal.
+        // Cleanup must still add UNKNOWN, never a NotWritten retirement claim.
+        const cleanup = error.errors.at(-1);
+        assert.equal(cleanup.kind, 'OutcomeUnknown');
+        assert.equal(cleanup.notWritten, undefined);
+        assert.ok(!String(error).includes('PRIVATE_TERMINAL'));
+        return true;
+      });
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+    assert.deepEqual(f.counts(), { posts: 0, reads: 1 });
+    assert.equal(f.requestSignal()?.aborted, true);
+    assert.ok(f.original.followerJobs.size > 0);
+    for (const job of f.original.followerJobs) assert.ok(f.parentTerminals.has(job));
+    // A finite outward refusal is not evidence that uncertain SDK I/O retired.
+    let retired = false;
+    void Promise.allSettled([...f.original.followerJobs]).then(() => { retired = true; });
+    f.original.stopped = true; f.actionAbort.abort();
+    await turn(); assert.equal(retired, false);
     assert.ok(f.original.followerJobs.size > 0);
   }
 });

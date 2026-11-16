@@ -1322,7 +1322,7 @@ export async function observeHistoricalLeaderSweep(binding:NativeHistoricalRecip
 export interface NativeOriginalChildProof { readonly type:'native-original-child-proof' }
 const nativeOriginalChildProofs=new WeakMap<NativeOriginalChildProof,{state:SettlementHostState;facts:Readonly<Record<string,unknown>>;current():void}>();
 export async function captureNativeOriginalChildProof(host:NativeSettlementHost,
-  actor:import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement):Promise<NativeOriginalChildProof> {
+  actor:unknown):Promise<NativeOriginalChildProof> {
   const state=settlementOwner(host);if(state.original)throw refused();
   const product=await import('@smirk/internal/protocol-owner-wasm');await product.default();
   if(!(actor instanceof product.PlatformLeaderSettlement)||!Object.isFrozen(product.PlatformLeaderSettlement)
@@ -1369,7 +1369,7 @@ const settledSourceProofs=new WeakMap<NativeSettledSourceProof,NativeSettledSour
 const settledSourceIoUnknown=new WeakSet<SettlementHostState>();
 /** The host fetches both frames from its captured transport; callers cannot supply evidence. */
 export async function observeHistoricalSettledSources(binding:NativeHistoricalRecipientBinding,host:NativeSettlementHost,
-  actor:import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement,
+  actor:unknown,
   continuity?:Readonly<{signal:AbortSignal;assertCurrent():void}>):Promise<NativeSettledSourceProof> {
   if(continuity&&(!(continuity.signal instanceof AbortSignal)||typeof continuity.assertCurrent!=='function'||continuity.signal.aborted))throw refused();
   const saved=binding&&typeof binding==='object'?historicalRecipients.get(binding):undefined;
