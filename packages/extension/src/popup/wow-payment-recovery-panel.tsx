@@ -30,7 +30,10 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
       if(!agreed||controller.signal.aborted||!mounted.current||currentWallet.current!==wallet||epoch!==generation.current||!currentRows.current?.includes(row)||document.visibilityState!=='visible')return;
       consent.current=null;setConfirming(false);
       await run(async signal=>{const status=await actOnWowRecovery(wallet,row,kind,signal);const result=await readWowRecovery(wallet,signal);
-        if(!signal.aborted&&mounted.current&&currentWallet.current===wallet&&epoch===generation.current&&kind==='check')setMessage(status==='confirmed'?'The selected server reported this payment in a block. Network chainwork is not independently checked.':status==='conflicted'?'The selected server reported another transaction spending an input from this payment. Network chainwork is not independently checked.':'The selected server could not confirm this payment yet.');return result;});
+        if(!signal.aborted&&mounted.current&&currentWallet.current===wallet&&epoch===generation.current){
+          if(kind==='check')setMessage(status==='confirmed'?'The selected server reported this payment in a block. Network chainwork is not independently checked.':status==='conflicted'?'The selected server reported another transaction spending an input from this payment. Network chainwork is not independently checked.':'The selected server could not confirm this payment yet.');
+          else if(kind==='retry'||kind==='broadcast')setMessage(status==='submitted'?'The selected server accepted the saved transaction. Confirmation is still required.':'The submission outcome is unknown. The same signed payment remains saved.');
+        }return result;});
     } catch {
       if(mounted.current&&currentWallet.current===wallet&&epoch===generation.current)setMessage('Payment recovery confirmation is unavailable. Close this screen and try again.');
     } finally {
@@ -54,6 +57,7 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
       {row.kind==='OrdinaryWow'&&['Reserved','PreparingStarted'].includes(row.phase)&&<button type="button" data-testid="wow-recovery-release" disabled={busy||confirming} onClick={()=>void action(row,'release','Release this unsigned payment?')}>Release unsigned payment</button>}
       {row.kind==='OrdinaryWow'&&['Reserved','Prepared','SigningStarted'].includes(row.phase)&&<button type="button" data-testid="wow-recovery-sign" disabled={busy||confirming} onClick={()=>void action(row,'prepare-sign','Prepare and sign this saved payment?')}>Prepare and sign</button>}
       {row.kind==='OrdinaryWow'&&row.phase==='Signed'&&row.attempt==='none'&&<button type="button" data-testid="wow-recovery-broadcast" disabled={busy||confirming} onClick={()=>void action(row,'broadcast','Submit this signed payment?')}>Submit signed payment</button>}
+      {row.kind==='OrdinaryWow'&&row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid="wow-recovery-retry" disabled={busy||confirming} onClick={()=>void action(row,'retry','Resubmit the exact saved signed payment?')}>Resubmit exact payment</button>}
       {row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid="wow-recovery-check" disabled={busy||confirming} onClick={()=>void action(row,'check','Check this payment with the selected server?')}>Check payment</button>}
     </section>)}
   </details>;

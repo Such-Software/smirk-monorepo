@@ -31,7 +31,7 @@ import { WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE } from './wow-ordinary-send-qual
 import { wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
   WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_INPUTS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
-  assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent,
+  assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowRetryAnchor, wowRetryDigest,
   validateWowFollowerPurpose, type WowFollowerPurpose,
   type WowSpendPlan, type WowSpendRecord, type WowRoutingAuthority, type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './wow-spend-ledger-record';
 
@@ -347,7 +347,7 @@ function ordinaryOperationRow(session: OperationSession, reference: WowSpendOper
 function assertNoUnresolvedOrdinary(session: OperationSession): void {
   session.current();
   if (session.snapshot.operations.some(row => row.kind !== 'FollowerWow' && row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning'
-    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && !session.confirmedOrdinary?.has(row.id32)))) return fail('ordinary_operation_unresolved');
+    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && row.retry?.state !== 'submitted' && !session.confirmedOrdinary?.has(row.id32)))) return fail('ordinary_operation_unresolved');
 }
 function assertControlledWow(session: OperationSession, admitted: AdmittedSend, recipient: string, amount: string, sweep: boolean): AdmittedSend {
   const owned = assertAdmittedSendOwner(admitted), context = owned.context;
@@ -632,6 +632,7 @@ interface FollowerWriteContext {
 async function persistOperationSnapshot(session: OperationSession, next: WalletWowLedgerSnapshot, follower?: FollowerWriteContext): Promise<void> {
   const check = () => { session.current(); if (follower) followerFacts(session, follower.binding, follower.reference, follower.phase); };
   check(); const checked = validateWowLedgerSnapshot(next, session.codec.namespace); check();
+  if (checked.schema < session.snapshot.schema) return fail('ledger_schema_downgrade');
   for (const prior of session.snapshot.operations) {
     const next = checked.operations.find(row => row.id32 === prior.id32);
     if (!next) return fail('operation_missing');
@@ -640,6 +641,8 @@ async function persistOperationSnapshot(session: OperationSession, next: WalletW
   for (const row of checked.operations) {
     const prior = session.snapshot.operations.find(value => value.id32 === row.id32);
     if (row.kind === 'FollowerWow' && (!prior || canonicalJson(prior) !== canonicalJson(row)) && !follower) return fail('follower_binding_required');
+    if (row.retry && row.retry.count !== prior?.retry?.count
+      && (row.retry.authority.fence !== checked.fence || row.retry.authority.reservationRevision !== checked.revision)) return fail('retry_authority_binding');
   }
   check(); const envelope = session.codec.seal(checked); check();
   const changed = checked.operations.find(row => {
@@ -740,14 +743,19 @@ function validateCachedSigned(session: OperationSession, row: WowSpendRecord): v
 }
 function signedBroadcastSummary(row: WowSpendRecord): WowSignedBroadcastSummary {
   if (!row.signed) return fail('signed_missing');
-  const attempt = row.signed.attempts.at(-1);
+  const attempt = row.retry ?? row.signed.attempts.at(-1);
   return Object.freeze({ operation32: row.id32, attempt32: attempt?.id32 ?? null, txid32: row.signed.txid,
     wireDigest32: row.signed.wireDigest32, state: !attempt ? 'unattempted' : attempt.state === 'submitted' ? 'submitted' : 'unknown' });
 }
 async function reconcileCachedSigned(session: OperationSession, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
   let row = operationRow(session, reference); validateCachedSigned(session, row);
+  const retry = row.retry;
+  if (retry?.state === 'intent') {
+    await persistOperationRow(session, { ...row, retry: { ...retry, state: 'unknown' } }, 'reconcile');
+    row = operationRow(session, reference);
+  }
   const attempt = row.signed!.attempts.at(-1);
-  if (attempt?.state === 'intent') {
+  if (!retry && attempt?.state === 'intent') {
     await persistOperationRow(session, settleWowBroadcastIntent(row, attempt.id32, 'unknown'), 'reconcile');
     row = operationRow(session, reference);
   }
@@ -1155,11 +1163,11 @@ export class WalletWowSpendGate {
     const session = this.operationSession(admission); session.current();
     const rows = session.snapshot.operations.filter(row => row.kind !== 'FollowerWow'
       && row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning'
-      && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted')))
+      && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && row.retry?.state !== 'submitted'))
       .map(row => Object.freeze({ operation32: row.id32, planDigest32: row.planDigest32,
         kind: row.kind as 'OrdinaryWow' | 'ControlledWow', phase: row.phase, recipient: row.plan.recipient.address,
         amountAtomic: row.plan.recipient.amount, maxFeeAtomic: row.plan.maxFee, feeAtomic: row.preparation?.feeAtoms ?? null,
-        transaction32: row.signed?.txid ?? null, attempt: row.signed?.attempts.at(-1)?.state ?? 'none' }));
+        transaction32: row.signed?.txid ?? null, attempt: row.retry?.state ?? row.signed?.attempts.at(-1)?.state ?? 'none' }));
     session.current(); return Object.freeze(rows);
   }
   resumeOrdinary(admission: WowSpendAdmission, operationId32: string): Promise<WowSpendOperationRef> {
@@ -1170,9 +1178,16 @@ export class WalletWowSpendGate {
       if (!original || !['OrdinaryWow', 'ControlledWow'].includes(original.kind) || (original.phase === 'ReleasedBeforePreparation' || original.phase === 'ReleasedBeforeSigning')) return fail('operation_missing');
       if (original.kind === 'ControlledWow' && original.phase !== 'Signed') return fail('controlled_reference_required');
       const source = original.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1);
-      if (source.url !== actual.url || source.dialect !== actual.dialect || source.backendIdentity32 !== actual.backendIdentity32 || original.authorityHistory.length >= 32)
+      if (source.url !== actual.url || source.dialect !== actual.dialect || source.backendIdentity32 !== actual.backendIdentity32)
         return fail('original_operation_route');
       await rotateOperationFence(session);
+      // Signed ordinary recovery needs no unbounded authority-history append. Schema 2
+      // makes old writers refuse before any retry checkpoint is recorded.
+      if (original.kind === 'OrdinaryWow' && original.phase === 'Signed') {
+        if (session.snapshot.schema === 1) await persistOperationSnapshot(session, { ...session.snapshot, schema: 2, revision: session.snapshot.revision + 1 });
+        session.current(); return operationRef(session, operationId32);
+      }
+      if (original.authorityHistory.length >= 32) return fail('original_operation_route');
       const row = { ...original, authorityHistory: [...original.authorityHistory, session.authority(session.snapshot.revision + 1)] };
       await persistOperationRow(session, row);
       return operationRef(session, operationId32);
@@ -1269,6 +1284,36 @@ export class WalletWowSpendGate {
         return sent.state === 'submitted';
       });
       return Object.freeze({ outcome, broadcast: signedBroadcastSummary(operationRow(session, reference)) });
+    });
+  }
+  /** Explicitly re-submit only the authenticated wire already held by this ordinary operation. */
+  retryOrdinarySigned(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
+    const session = this.operationSession(admission), initial = ordinaryOperationRow(session, reference);
+    if (initial.kind !== 'OrdinaryWow') return Promise.reject(new WowLedgerRefusal('ordinary_retry_required'));
+    return queueOperation(session, async () => {
+      let row = ordinaryOperationRow(session, reference); validateCachedSigned(session, row);
+      if (session.snapshot.schema !== 2 || !row.signed!.attempts.length || row.signed!.attempts.some(item => item.state === 'submitted') || row.retry?.state === 'submitted') return fail('retry_unavailable');
+      const origin = row.authorityHistory[0]!, actual = session.authority(session.snapshot.revision + 1);
+      if (origin.url !== actual.url || origin.dialect !== actual.dialect || origin.backendIdentity32 !== actual.backendIdentity32) return fail('original_operation_route');
+      const prior = row.retry;
+      if (prior && prior.count >= Number.MAX_SAFE_INTEGER) return fail('retry_counter_exhausted');
+      const retry = { count: prior ? prior.count + 1 : 1, previous32: prior ? wowRetryDigest(prior) : wowRetryAnchor(row), id32: randomId(), wireDigest32: row.signed!.wireDigest32, authority: actual, state: 'intent' as const };
+      await persistOperationRow(session, { ...row, retry }, 'broadcast');
+      row = ordinaryOperationRow(session, reference); validateCachedSigned(session, row); session.current();
+      const timeoutMs = Math.min(10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now());
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fail('operation_lifetime_or_module_changed');
+      const io = ownWowBoundedIo(session); let invoked = false, acknowledged = false, caught = false, primary: unknown;
+      const options: BoundedReadOptions = { signal: session.signal, timeoutMs, maxResponseBytes: 4096, assertCurrent: session.current, trackTerminal: io.trackTerminal };
+      try { session.current(); invoked = true; const result = await session.broadcast.call(session.provider, row.signed!.wireHex, options); session.current();
+        acknowledged = actual.dialect === 'namespaced' && !result.error && result.data?.success === true && result.data.status === 'OK';
+      } catch (error) { caught = true; primary = error; }
+      const cleanup = await io.finish(invoked);
+      if (caught) { if (cleanup.length) throw new AggregateError([primary, ...cleanup], 'WOW retry failed with cleanup refusal.'); throw primary; }
+      if (cleanup.length) throw new AggregateError(cleanup, 'WOW retry cleanup refused.');
+      session.current(); const saved = ordinaryOperationRow(session, reference);
+      if (!saved.retry || saved.retry.id32 !== retry.id32 || saved.retry.state !== 'intent') return fail('retry_binding');
+      await persistOperationRow(session, { ...saved, retry: { ...saved.retry, state: acknowledged ? 'submitted' : 'unknown' } }, 'broadcast');
+      session.current(); return signedBroadcastSummary(ordinaryOperationRow(session, reference));
     });
   }
   reconcileSignedAttempt(admission: WowSpendAdmission, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {

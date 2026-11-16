@@ -12,7 +12,7 @@ async function fixture(){
  const gate={async enter(value:unknown){assert.equal(value,wallet);events.push('enter');return admission;},listOrdinaryRecovery(){events.push('read');return [Object.freeze({...row})];},
   async resumeOrdinary(_admission:unknown,id:string){assert.equal(id,row.operation32);events.push('resume');return reference;},
   async releaseBeforePreparation(){events.push('release');},async releaseInterruptedPreparation(){events.push('release-interrupted');},async prepareAndSignExact(){events.push('sign');},
-  async broadcastSignedOnce(){events.push('broadcast');},async observeOrdinarySigned(){events.push('check');return {state:'confirmed'};}};
+  async broadcastSignedOnce(){events.push('broadcast');return {state:'submitted'};},async retryOrdinarySigned(){events.push('retry');return {state:'unknown'};},async observeOrdinarySigned(){events.push('check');return {state:'confirmed'};}};
  const api=new Function('WalletKeystore','assertOperationSession','ensureWasmInit','authorizeOperation',code)(
   {wowSpendGateFor:(value:unknown)=>{assert.equal(value,wallet);return gate;}},(value:unknown)=>{if(!current||value!==wallet)throw Error('wallet changed');},
   async()=>{events.push('wasm');},async()=>{events.push('authorize');});
@@ -30,9 +30,9 @@ test('each recovery gesture authorizes and re-reads the same exact current walle
  const foreign=await fixture();await assert.rejects(foreign.api.actOnWowRecovery({},foreign.row,'prepare-sign',foreign.signal));assert.deepEqual(foreign.events,[]);
 });
 test('release, broadcast and selected-server check are separate and reject unsuitable rows',async()=>{
- for(const [phase,attempt,action,event] of [['PreparingStarted','none','release','release-interrupted'],['Signed','none','broadcast','broadcast'],['Signed','unknown','check','check']] as const){
+ for(const [phase,attempt,action,event] of [['PreparingStarted','none','release','release-interrupted'],['Signed','none','broadcast','broadcast'],['Signed','unknown','check','check'],['Signed','unknown','retry','retry'],['Signed','intent','retry','retry']] as const){
   const f=await fixture();f.setRow({...f.row,phase,attempt});await f.api.actOnWowRecovery(f.wallet,f.row,action,f.signal);
-  assert.ok(f.events.includes(event));assert.ok(!f.events.includes('sign'));if(action!=='broadcast')assert.ok(!f.events.includes('broadcast'));
+  assert.ok(f.events.includes(event));assert.ok(!f.events.includes('sign'));if(action!=='broadcast')assert.ok(!f.events.includes('broadcast'));if(action!=='retry')assert.ok(!f.events.includes('retry'));
  }
  const f=await fixture();f.setRow({...f.row,kind:'ControlledWow'});await assert.rejects(f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal));assert.deepEqual(f.events,[]);
 });

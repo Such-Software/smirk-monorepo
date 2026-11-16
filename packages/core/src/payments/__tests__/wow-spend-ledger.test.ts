@@ -970,11 +970,11 @@ test('a full retained ledger still permits reopening its original signed row', a
   const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),cls=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='WalletWowSpendGate');
   assert.ok(cls&&ts.isClassDeclaration(cls));const method=cls.members.find(node=>ts.isMethodDeclaration(node)&&node.name.getText(ast)==='resumeOrdinary');assert.ok(method);
   const code=ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  const row={...record(),phase:'Signed'},authority=row.authorityHistory[0]!,session={snapshot:{operations:[row,...Array.from({length:WOW_LEDGER_MAX_OPERATIONS-1},(_,i)=>({...record(),id32:h('full-'+i),phase:'ReleasedBeforePreparation'}))],revision:1},authority:()=>authority};
+  const row={...record(),phase:'Signed'},authority=row.authorityHistory[0]!,session={current(){},snapshot:{schema:2,operations:[row,...Array.from({length:WOW_LEDGER_MAX_OPERATIONS-1},(_,i)=>({...record(),id32:h('full-'+i),phase:'ReleasedBeforePreparation'}))],revision:1},authority:()=>authority};
   let writes=0;const fail=(cause:string):never=>{throw new WowLedgerRefusal(cause);};
   const Gate=new Function('queueOperation','rotateOperationFence','persistOperationRow','operationRef','fail',code)(
     (_session:unknown,work:()=>Promise<unknown>)=>work(),async()=>{},async()=>{writes++;},(_session:unknown,id:string)=>({id}),fail);
-  const gate=new Gate();gate.operationSession=()=>session;assert.equal((await gate.resumeOrdinary({},row.id32)).id,row.id32);assert.equal(writes,1);
+  const gate=new Gate();gate.operationSession=()=>session;assert.equal((await gate.resumeOrdinary({},row.id32)).id,row.id32);assert.equal(writes,0);
 });
 test('WOW owner revokes when the selected evidence, history or underlying request method changes', async t => {
   const env=syntheticAbsence(),{owner,wallet,storage}=await fixture();
@@ -1033,4 +1033,87 @@ test('C1 post-creation inventory refuses competing profile data, replaced wallet
     await assert.rejects(run('public-inert-password',new AbortController().signal,true) as Promise<unknown>,/inventory-refused/);
     assert.equal(creatorReached,true);assert.equal(finalGateReached,false);assert.equal(held,false);
   }
+});
+
+function signedRecoveryRecord():WowSpendRecord {
+ const base=record(), recipeHex='12'.repeat(32),wireHex='34'.repeat(32);
+ const preparation={algorithm32:base.plan.algorithm32,completeContext32:h('context'),recipeHex,digest32:wowSpendPreparationDigest(new Uint8Array(32).fill(0x12)),feeAtoms:'500',keyImages:[base.plan.inputs[0]!.keyImage32],unsignedDigest32:h('unsigned')};
+ const wireDigest32=wowLedgerDigest(new Uint8Array(32).fill(0x34));
+ return {...base,phase:'Signed',preparation,signed:{wireHex,txid:h('txid'),wireDigest32,preparationDigest32:preparation.digest32,attempts:[{id32:h('attempt'),wireDigest32,authority:base.authorityHistory[0]!,state:'unknown'}]}};
+}
+test('encrypted V1 migration preserves exact signed row, context and namespace while refusing downgrade',async()=>{
+ const {wowRetryAnchor,wowSpendContext}=await import('../wow-spend-ledger-record');const {owner,wallet}=await fixture();
+ try{const codec=await owner.captureWowLedgerCodec(wallet),row=signedRecoveryRecord(),v1={...snapshot([row]),namespace:codec.namespace};
+  const sealed=codec.seal(v1),opened=codec.open(sealed),v2={...opened,schema:2 as const,revision:opened.revision+1};
+  const migrated=codec.open(codec.seal(v2));assert.equal(migrated.schema,2);assert.equal(migrated.namespace,opened.namespace);assert.equal(migrated.genesis,opened.genesis);assert.deepEqual(migrated.operations,opened.operations);
+  assert.equal(wowSpendContext(opened,opened.operations[0]!),wowSpendContext(migrated,migrated.operations[0]!));
+  const retry={count:1,previous32:wowRetryAnchor(row),id32:h('retry'),wireDigest32:row.signed!.wireDigest32,authority:{...row.authorityHistory[0]!,reservationRevision:2},state:'intent' as const};
+  const upgraded={...migrated,operations:[{...row,retry}]};assert.deepEqual(codec.open(codec.seal(upgraded)),upgraded);
+  assert.throws(()=>validateWowLedgerSnapshot({...upgraded,schema:1},codec.namespace));
+ }finally{await owner.lock();}
+});
+test('authenticated V2 migration rejects a stale V1 compare-and-replace',async()=>{
+ const {owner,wallet}=await fixture();
+ try {
+  const codec=await owner.captureWowLedgerCodec(wallet),v1={...snapshot([signedRecoveryRecord()]),namespace:codec.namespace};
+  const original=codec.seal(v1);let stored=original;
+  const equal=(a:unknown,b:unknown)=>canonicalJson(a)===canonicalJson(b);
+  const database={async compareReplace(_namespace:unknown,expected:unknown,next:typeof original){if(!equal(stored,expected))throw new Error('synthetic CAS conflict');stored=next;},async read(){return stored;}};
+  const makeSession=()=>({wallet,codec,database,envelope:original,snapshot:v1,excluded:new Set<string>(),current(){}});
+  const persist=await c1Private('persistOperationSnapshot',{validateWowLedgerSnapshot,assertWowBroadcastTransition,qualificationWallets:new WeakMap(),qualificationBoundary:()=>{},equalEnvelope:equal,canonicalJson,fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
+  const first=makeSession(),stale=makeSession(),v2={...v1,schema:2 as const,revision:v1.revision+1};
+  await persist(first,v2);assert.equal(codec.open(stored).schema,2);
+  const committed=stored;await assert.rejects(persist(stale,{...v1,revision:v1.revision+1}) as Promise<unknown>);assert.deepEqual(stored,committed);
+  const {wowRetryAnchor}=await import('../wow-spend-ledger-record');const row=v2.operations[0]!;
+  const retry={count:1,previous32:wowRetryAnchor(row),id32:h('retry cas'),wireDigest32:row.signed!.wireDigest32,authority:{...row.authorityHistory[0]!,fence:v2.fence,reservationRevision:v2.revision+1},state:'intent' as const};
+  const retryState={...v2,revision:v2.revision+1,operations:[{...row,retry}]};
+  await assert.rejects(persist(first,{...retryState,operations:[{...row,retry:{...retry,authority:{...retry.authority,fence:h('wrong fence')}}}]}) as Promise<unknown>);
+  assert.deepEqual(stored,committed);await persist(first,retryState);assert.equal(codec.open(stored).operations[0]!.retry?.state,'intent');
+ } finally {await owner.lock();}
+});
+test('retry checkpoints preserve the legacy row and advance beyond legacy attempt and authority caps',async()=>{
+ const {wowRetryAnchor,wowRetryDigest}=await import('../wow-spend-ledger-record');const original=signedRecoveryRecord();let row:WowSpendRecord=original;
+ for(let i=1;i<=40;i++){
+  const next:WowSpendRecord={...row,retry:{count:i,previous32:row.retry?wowRetryDigest(row.retry):wowRetryAnchor(row),id32:h('retry '+i),wireDigest32:original.signed!.wireDigest32,authority:original.authorityHistory[0]!,state:'intent'}};
+  assert.doesNotThrow(()=>assertWowBroadcastTransition(row,next));assert.ok(valid({...snapshot([next]),schema:2}));
+  const settled={...next,retry:{...next.retry!,state:'unknown' as const}};assertWowBroadcastTransition(next,settled);row=settled;
+ }
+ assert.deepEqual(row.signed,original.signed);assert.deepEqual(row.authorityHistory,original.authorityHistory);assert.equal(row.retry!.count,40);
+ const invalid=[{...row,retry:{...row.retry!,count:42}},{...row,retry:{...row.retry!,previous32:h('forged')}},{...row,retry:{...row.retry!,id32:row.retry!.id32,count:41,previous32:wowRetryDigest(row.retry!)}}];
+ for(const candidate of invalid)assert.throws(()=>assertWowBroadcastTransition(row,candidate));
+ assert.throws(()=>valid({...snapshot([{...row,retry:{...row.retry!,wireDigest32:h('different')}}]),schema:2}));
+ assert.throws(()=>valid({...snapshot([{...row,kind:'ControlledWow'}]),schema:2}));
+});
+
+/** Actual retry method with modeled storage/transport and an already signed synthetic row. */
+async function retryModel(){
+ const {wowRetryAnchor,wowRetryDigest}=await import('../wow-spend-ledger-record'),f=await cachedBroadcastModel();
+ const initial=f.row(),authority=initial.authorityHistory[0]!,wireDigest32=initial.signed!.wireDigest32;
+ let row:WowSpendRecord=appendWowBroadcastIntent({...initial,authorityHistory:[...initial.authorityHistory,authority]}, {id32:h('first intent'),wireDigest32,authority,state:'intent'});
+ row=settleWowBroadcastIntent(row,h('first intent'),'unknown');
+ const session=Object.assign(f.session,{snapshot:{schema:2,revision:2},current:f.session.current});let nextId=0;
+ const events:string[]=[],posts:string[]=[];
+ const persist=async(_s:unknown,next:WowSpendRecord)=>{assertWowBroadcastTransition(row,next);row=next;session.snapshot.revision++;events.push('write:'+next.retry?.state);};
+ session.broadcast=async function(value,options){events.push('post');posts.push(value);options.trackTerminal(Promise.resolve());return {data:{success:false,status:'unknown'}} as never;};
+ const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8'),ts=await import('typescript'),ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='WalletWowSpendGate');
+ assert.ok(cls&&ts.isClassDeclaration(cls));const method=cls.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(ast)==='retryOrdinarySigned');assert.ok(method);
+ const code=ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const deps={ordinaryOperationRow:()=>row,validateCachedSigned:()=>events.push('validate'),queueOperation:(_:unknown,work:()=>Promise<unknown>)=>work(),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);},WowLedgerRefusal,wowRetryAnchor,wowRetryDigest,randomId:()=>h('retry '+ ++nextId),persistOperationRow:persist,ownWowBoundedIo:f.dependencies.ownWowBoundedIo,signedBroadcastSummary:f.dependencies.signedBroadcastSummary};
+ const Gate=new Function(...Object.keys(deps),code)(...Object.values(deps)),gate=new Gate();gate.operationSession=()=>session;
+ return {f,gate,session,events,posts,get row(){return row;},set row(next:WowSpendRecord){row=next;}};
+}
+test('actual retry persists intent before each exact-wire post, including more than eight uncertain outcomes',async()=>{
+ const m=await retryModel(),original=m.row.signed!.wireHex,initialAttempts=copy(m.row.signed!.attempts);
+ for(let i=1;i<=12;i++){const before=m.events.length;const out=await m.gate.retryOrdinarySigned({},{});assert.equal(out.state,'unknown');const events=m.events.slice(before);assert.ok(events.indexOf('write:intent')>=0);assert.ok(events.indexOf('write:intent')<events.indexOf('post'));assert.ok(events.indexOf('post')<events.indexOf('write:unknown'));assert.equal(m.posts.at(-1),original);assert.equal(m.row.retry!.count,i);}
+ assert.deepEqual(m.row.signed!.attempts,initialAttempts);assert.equal(m.posts.length,12);
+});
+test('retry timeout, stale routing and nonordinary scope refuse unsafe dispatch',async()=>{
+ const m=await retryModel();m.session.broadcast=async (_wire,options)=>{options.trackTerminal(Promise.resolve());throw Error('synthetic timeout');};await assert.rejects(m.gate.retryOrdinarySigned({},{}));assert.equal(m.row.retry?.state,'intent');
+ const before=m.events.filter(event=>event.startsWith('write:')).length;m.session.authority=(revision:number)=>({...record().authorityHistory[0]!,url:'https://other.invalid/',reservationRevision:revision});await assert.rejects(m.gate.retryOrdinarySigned({},{}));assert.equal(m.events.filter(event=>event.startsWith('write:')).length,before);
+ m.row={...m.row,kind:'ControlledWow'};await assert.rejects(m.gate.retryOrdinarySigned({},{}));assert.equal(m.events.filter(event=>event.startsWith('write:')).length,before);
+});
+test('owner revocation after durable intent prevents the retry post',async()=>{
+ const m=await retryModel();const current=m.session.current;
+ m.session.current=()=>{if(m.events.includes('write:intent'))throw new Error('synthetic owner revoked');current();};
+ await assert.rejects(m.gate.retryOrdinarySigned({},{}));assert.equal(m.row.retry?.state,'intent');assert.equal(m.posts.length,0);
 });

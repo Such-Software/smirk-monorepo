@@ -49,6 +49,10 @@ export interface WowBroadcastAttempt {
   readonly id32: string; readonly wireDigest32: string; readonly authority: WowRoutingAuthority;
   readonly state: 'intent' | 'submitted' | 'unknown';
 }
+export interface WowRetryCheckpoint {
+  readonly count: number; readonly previous32: string; readonly id32: string; readonly wireDigest32: string;
+  readonly authority: WowRoutingAuthority; readonly state: 'intent' | 'submitted' | 'unknown';
+}
 export interface WowSignedIntent {
   readonly wireHex: string; readonly txid: string; readonly wireDigest32: string; readonly preparationDigest32: string;
   readonly attempts: readonly WowBroadcastAttempt[];
@@ -73,9 +77,10 @@ export interface WowSpendRecord {
   readonly id32: string; readonly kind: 'OrdinaryWow' | 'ControlledWow' | 'FollowerWow'; readonly purpose?: WowFollowerPurpose; readonly sweep?: true; readonly phase: WowSpendPhase;
   readonly plan: WowSpendPlan; readonly planDigest32: string; readonly authorityHistory: readonly WowRoutingAuthority[];
   readonly preparation: WowSpendPreparation | null; readonly signed: WowSignedIntent | null; readonly observation: WowSpendObservation | null;
+  readonly retry?: WowRetryCheckpoint;
 }
 export interface WalletWowLedgerSnapshot {
-  readonly schema: 1; readonly namespace: string; readonly genesis: string; readonly revision: number; readonly fence: string;
+  readonly schema: 1 | 2; readonly namespace: string; readonly genesis: string; readonly revision: number; readonly fence: string;
   readonly operations: readonly WowSpendRecord[];
 }
 export interface WalletWowLedgerEnvelope {
@@ -170,7 +175,7 @@ export const wowWalletPublicIdentity = (plan: WowSpendPlan): string => wowLedger
 export function validateWowLedgerSnapshot(value: unknown, namespace: string): WalletWowLedgerSnapshot {
   hash(namespace);
   const v = object(value, ['schema', 'namespace', 'genesis', 'revision', 'fence', 'operations']);
-  if (v.schema !== 1 || v.namespace !== namespace) return wowLedgerFail('namespace');
+  if ((v.schema !== 1 && v.schema !== 2) || v.namespace !== namespace) return wowLedgerFail('namespace');
   const revision = uint(v.revision, Number.MAX_SAFE_INTEGER, true);
   let privateBytes = 0;
   const operations = array(v.operations, WOW_LEDGER_MAX_OPERATIONS).map(raw => {
@@ -178,6 +183,8 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
     const fields = ['id32', 'kind', 'phase', 'plan', 'planDigest32', 'authorityHistory', 'preparation', 'signed', 'observation'];
     const hasSweep = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'sweep');
     if (hasSweep) fields.push('sweep');
+    const hasRetry = raw !== null && typeof raw === 'object' && Object.hasOwn(raw, 'retry');
+    if (hasRetry) fields.push('retry');
     const row = object(raw, kind === 'FollowerWow' ? [...fields, 'purpose'] : fields);
     if (hasSweep && (row.sweep !== true || !['OrdinaryWow', 'ControlledWow'].includes(String(kind)))) return wowLedgerFail('operation_scope');
     const purpose = kind === 'FollowerWow' ? validateWowFollowerPurpose(row.purpose) : undefined;
@@ -228,13 +235,22 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
         return wowLedgerFail('observation_binding');
       observation = { kind: o.kind as WowSpendObservation['kind'], transaction32: hash(o.transaction32), sourceAnchor32: hash(o.sourceAnchor32), keyImages };
     }
+    let retry: WowRetryCheckpoint | undefined;
+    if (hasRetry) {
+      if (v.schema !== 2 || row.kind !== 'OrdinaryWow' || row.phase !== 'Signed' || !signed || !signed.attempts.length) return wowLedgerFail('retry_scope');
+      const r = object(row.retry, ['count', 'previous32', 'id32', 'wireDigest32', 'authority', 'state']);
+      if (!['intent', 'submitted', 'unknown'].includes(String(r.state)) || r.wireDigest32 !== signed.wireDigest32) return wowLedgerFail('retry_binding');
+      const a = authority(r.authority, revision), origin = history[0]!;
+      if (a.url !== origin.url || a.dialect !== origin.dialect || a.backendIdentity32 !== origin.backendIdentity32) return wowLedgerFail('original_operation_route');
+      retry = { count: uint(r.count, Number.MAX_SAFE_INTEGER, true), previous32: hash(r.previous32), id32: hash(r.id32), wireDigest32: hash(r.wireDigest32), authority: a, state: r.state as WowRetryCheckpoint['state'] };
+    }
     return { id32: hash(row.id32), kind: row.kind as WowSpendRecord['kind'], ...(purpose ? { purpose } : {}), ...(hasSweep ? { sweep: true as const } : {}), phase: row.phase as WowSpendPhase, plan, planDigest32,
-      authorityHistory: history, preparation, signed, observation };
+      authorityHistory: history, preparation, signed, observation, ...(retry ? { retry } : {}) };
   });
   if (new Set(operations.map(row => row.id32)).size !== operations.length) return wowLedgerFail('duplicate_operation');
   const held = operations.filter(row => row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning').flatMap(row => row.plan.inputs.map(input => input.keyImage32));
   if (new Set(held).size !== held.length) return wowLedgerFail('conflicting_holds');
-  const result: WalletWowLedgerSnapshot = { schema: 1, namespace, genesis: hash(v.genesis), revision, fence: hash(v.fence), operations };
+  const result: WalletWowLedgerSnapshot = { schema: v.schema as 1 | 2, namespace, genesis: hash(v.genesis), revision, fence: hash(v.fence), operations };
   if (encoder.encode(canonicalJson(result)).length > WOW_LEDGER_MAX_BYTES) return wowLedgerFail('snapshot_bounds');
   return result;
 }
@@ -325,6 +341,23 @@ export function assertWowBroadcastTransition(before: WowSpendRecord, after: WowS
       || a.state !== b.state && (a.state !== 'intent' || !['submitted', 'unknown'].includes(b.state))) return wowLedgerFail('attempt_transition');
   }
   if (rows.length > old.length && rows.at(-1)!.state !== 'intent') return wowLedgerFail('attempt_transition');
+  const prior = before.retry, retry = after.retry;
+  if (prior && !retry) return wowLedgerFail('retry_transition');
+  if (retry && !prior) {
+    if (before.kind !== 'OrdinaryWow' || before.phase !== 'Signed' || !old.length || retry.count !== 1 || retry.state !== 'intent' || retry.previous32 !== wowRetryAnchor(before)) return wowLedgerFail('retry_transition');
+  } else if (prior && retry) {
+    if (retry.count === prior.count) {
+      if (canonicalJson({ ...prior, state: 'intent' }) !== canonicalJson({ ...retry, state: 'intent' }) || (prior.state !== retry.state && (prior.state !== 'intent' || !['submitted', 'unknown'].includes(retry.state)))) return wowLedgerFail('retry_transition');
+    } else if (retry.count !== prior.count + 1 || prior.state === 'submitted' || retry.state !== 'intent' || retry.id32 === prior.id32 || retry.previous32 !== wowRetryDigest(prior)) return wowLedgerFail('retry_transition');
+  }
+}
+/** Compact authenticated chain: it commits prior checkpoints without claiming their reconstruction. */
+export function wowRetryDigest(value: WowRetryCheckpoint): string {
+  return wowLedgerDigest(encoder.encode('Smirk/wallet/WOW/mainnet/retry-checkpoint/v1\0' + canonicalJson(value)));
+}
+export function wowRetryAnchor(row: WowSpendRecord): string {
+  if (!row.signed) return wowLedgerFail('signed_missing');
+  return wowLedgerDigest(encoder.encode('Smirk/wallet/WOW/mainnet/retry-anchor/v1\0' + canonicalJson({ id32: row.id32, signed: row.signed, authorityHistory: row.authorityHistory })));
 }
 export function appendWowBroadcastIntent(row: WowSpendRecord, attempt: WowBroadcastAttempt): WowSpendRecord {
   if (row.phase !== 'Signed' || !row.signed || row.signed.attempts.length || attempt.state !== 'intent'

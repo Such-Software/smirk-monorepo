@@ -5,7 +5,7 @@ import { ensureWasmInit } from './wasm-init';
 
 type RecoverySummary = ReturnType<ReturnType<typeof WalletKeystore.wowSpendGateFor>['listOrdinaryRecovery']>[number];
 export type WowRecoveryRow = RecoverySummary;
-export type WowRecoveryAction = 'release' | 'prepare-sign' | 'broadcast' | 'check';
+export type WowRecoveryAction = 'release' | 'prepare-sign' | 'broadcast' | 'retry' | 'check';
 
 export async function readWowRecovery(wallet: UnlockedWallet, signal: AbortSignal): Promise<readonly WowRecoveryRow[]> {
   if(signal.aborted)throw Error('Payment recovery was canceled.');
@@ -18,22 +18,24 @@ export async function readWowRecovery(wallet: UnlockedWallet, signal: AbortSigna
 }
 
 /** A click authorizes one operation only. The row is re-read after authorization. */
-export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowRecoveryRow, action: WowRecoveryAction, signal: AbortSignal): Promise<'confirmed'|'conflicted'|'unknown'|null> {
+export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowRecoveryRow, action: WowRecoveryAction, signal: AbortSignal): Promise<'confirmed'|'conflicted'|'submitted'|'unknown'|null> {
   if(signal.aborted)throw Error('Payment recovery was canceled.');
   assertOperationSession(wallet);
   if(expected.kind!=='OrdinaryWow'&&action!=='check')throw Error('This payment requires its original authorization.');
   const allowed=action==='release'&&['Reserved','PreparingStarted'].includes(expected.phase)
     || action==='prepare-sign'&&['Reserved','Prepared','SigningStarted'].includes(expected.phase)
     || action==='broadcast'&&expected.phase==='Signed'&&expected.attempt==='none'
-    || action==='check'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt);
+    || action==='check'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt)
+    || action==='retry'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt);
   if(!allowed)throw Error('This payment is not ready for that action.');
   const description=action==='release'?'Release this unsigned WOW payment reservation.'
     : action==='prepare-sign'?`Prepare and sign the saved WOW payment to ${expected.recipient}.`
     : action==='broadcast'?`Submit the saved signed WOW payment to ${expected.recipient}.`
+    : action==='retry'?`Resubmit the exact saved signed WOW payment to ${expected.recipient}. No new transaction is signed.`
     : 'Check the saved payment against the selected server.';
   await authorizeOperation('send',wallet,description,signal);assertOperationSession(wallet);await ensureWasmInit();assertOperationSession(wallet);
   const gate=WalletKeystore.wowSpendGateFor(wallet),admission=await gate.enter(wallet,signal);
-  let result:'confirmed'|'conflicted'|'unknown'|null=null;
+  let result:'confirmed'|'conflicted'|'submitted'|'unknown'|null=null;
   try {
     assertOperationSession(wallet);const row=gate.listOrdinaryRecovery(admission).find(value=>value.operation32===expected.operation32);
     if(!row||JSON.stringify(row)!==JSON.stringify(expected))throw Error('This payment changed. Review it again.');
@@ -43,7 +45,8 @@ export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowReco
       else await gate.releaseInterruptedPreparation(admission,reference);
     }
     else if(action==='prepare-sign')await gate.prepareAndSignExact(admission,reference);
-    else if(action==='broadcast')await gate.broadcastSignedOnce(admission,reference);
+    else if(action==='broadcast')result=(await gate.broadcastSignedOnce(admission,reference)).state==='submitted'?'submitted':'unknown';
+    else if(action==='retry')result=(await gate.retryOrdinarySigned(admission,reference)).state==='submitted'?'submitted':'unknown';
     else result=(await gate.observeOrdinarySigned(admission,reference)).state;
     assertOperationSession(wallet);
   } finally { await admission.close(); }
