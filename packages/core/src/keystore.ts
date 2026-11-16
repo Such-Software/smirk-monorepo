@@ -308,6 +308,38 @@ export interface EncryptedKeystore {
   createdAt: number;
 }
 
+/** Retained legacy ciphertext stays inside password encryption, never in session objects. */
+const retainedLegacyCiphertexts = new WeakMap<UnlockedWallet, string>();
+const LEGACY_SEED_FIELDS = ['encryptedSeed', 'encryptedBip39Seed', 'seedSalt', 'pbkdf2Iterations', 'derivationVersion'] as const;
+function legacyCiphertextCapsule(value: unknown): string | undefined {
+  if (value === null || value === undefined) return;
+  if (typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype)
+    throw new Error('Retained legacy wallet could not be read.');
+  const row = value as Record<string, unknown>;
+  if (!Object.hasOwn(row, 'encryptedSeed') && !Object.hasOwn(row, 'encryptedBip39Seed')) return;
+  const capsule: Record<string, unknown> = {};
+  for (const field of LEGACY_SEED_FIELDS) if (Object.hasOwn(row, field)) {
+    const descriptor = Object.getOwnPropertyDescriptor(row, field);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) throw new Error('Retained legacy wallet field is unreadable.');
+    capsule[field] = descriptor.value;
+  }
+  for (const field of ['encryptedSeed', 'encryptedBip39Seed', 'seedSalt'])
+    if (Object.hasOwn(capsule, field) && (typeof capsule[field] !== 'string' || !/^(?:[0-9a-f]{2})+$/.test(capsule[field] as string)))
+      throw new Error('Retained legacy ciphertext is malformed.');
+  if (Object.hasOwn(capsule, 'pbkdf2Iterations') && (typeof capsule.pbkdf2Iterations !== 'number' || !Number.isSafeInteger(capsule.pbkdf2Iterations) || capsule.pbkdf2Iterations < 1)
+    || Object.hasOwn(capsule, 'derivationVersion') && (typeof capsule.derivationVersion !== 'number' || ![1, 2, 3].includes(capsule.derivationVersion)))
+    throw new Error('Retained legacy derivation metadata is malformed.');
+  return canonicalJson(capsule);
+}
+function checkedLegacyCapsule(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length > 2008) throw new Error('Retained legacy ciphertext exceeds the backup envelope.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Retained legacy ciphertext is malformed.'); }
+  const checked = legacyCiphertextCapsule(parsed);
+  if (checked !== raw) throw new Error('Retained legacy ciphertext changed.');
+  return checked;
+}
+
 /** Per-asset address strings derived from the unlocked seed. */
 export interface WalletAddresses {
   btc: string;
@@ -394,6 +426,9 @@ export async function createKeystore(
   password: string,
   iterations: number = PBKDF2_ITERATIONS,
 ): Promise<EncryptedKeystore> {
+  return createKeystoreMaterial(mnemonic, password, iterations);
+}
+async function createKeystoreMaterial(mnemonic: string, password: string, iterations: number, legacyCiphertext?: string): Promise<EncryptedKeystore> {
   if (!isValidMnemonic(mnemonic)) {
     throw new Error('Invalid mnemonic');
   }
@@ -404,8 +439,12 @@ export async function createKeystore(
   const salt = randomBytes(16);
   const key = await deriveKeyFromPassword(password, salt, iterations);
   try {
-    const mnemonicBytes = new TextEncoder().encode(mnemonic);
+    const plain = legacyCiphertext === undefined ? mnemonic : canonicalJson({ kind: 'smirk-wallet-secrets-v1', mnemonic, legacyCiphertext: checkedLegacyCapsule(legacyCiphertext) });
+    const mnemonicBytes = new TextEncoder().encode(plain);
+    if (legacyCiphertext !== undefined && (mnemonicBytes.length + 40) * 2 > 4096)
+      throw new Error('Retained legacy ciphertext exceeds the backup envelope.');
     const ciphertext = encrypt(mnemonicBytes, key);
+    mnemonicBytes.fill(0);
     return {
       version: KEYSTORE_VERSION,
       encryptedMnemonic: bytesToHex(ciphertext),
@@ -449,17 +488,23 @@ export async function unlockKeystore(
       throw new InvalidPasswordError();
     }
     try {
-      const mnemonic = new TextDecoder().decode(mnemonicBytes);
+      const plain = new TextDecoder().decode(mnemonicBytes);
+      let mnemonic = plain, legacyCiphertext: string | undefined;
+      if (plain.startsWith('{')) {
+        let payload: Record<string, unknown>;
+        try { payload = JSON.parse(plain); } catch { throw new Error('Encrypted wallet payload is malformed.'); }
+        if (!payload || Object.keys(payload).sort().join('|') !== 'kind|legacyCiphertext|mnemonic' || payload.kind !== 'smirk-wallet-secrets-v1' || typeof payload.mnemonic !== 'string')
+          throw new Error('Encrypted wallet payload is unsupported.');
+        mnemonic = payload.mnemonic; legacyCiphertext = checkedLegacyCapsule(payload.legacyCiphertext);
+      }
+      if (!isValidMnemonic(mnemonic) || computeSeedFingerprint(mnemonic) !== keystore.fingerprint)
+        throw new Error('Encrypted wallet identity does not match.');
       const seed = mnemonicToSeed(mnemonic);
       const keys = deriveAllKeys(mnemonic, '', 3);
       const addresses = deriveAddresses(keys);
-      return {
-        mnemonic,
-        seed,
-        keys,
-        addresses,
-        fingerprint: keystore.fingerprint,
-      };
+      const wallet: UnlockedWallet = {mnemonic, seed, keys, addresses, fingerprint: keystore.fingerprint};
+      if (legacyCiphertext !== undefined) retainedLegacyCiphertexts.set(wallet, legacyCiphertext);
+      return wallet;
     } finally {
       mnemonicBytes.fill(0);
     }
@@ -2836,12 +2881,12 @@ export class WalletKeystore {
    * as `unlock`), so callers can render the same "wrong password"
    * UX. Throws if no wallet exists.
    *
-   * Atomicity: we compute the new ciphertext fully before writing,
-   * so a thrown error mid-flight leaves the old keystore untouched.
-   * If the storage write itself fails after we've computed the new
-   * bytes, the on-disk state is the OLD ciphertext + the user's
-   * OLD password, recoverable by retrying. There is no "half-
-   * rotated" state on disk.
+   * Before the keystore write, failures leave the old envelope intact.
+   * A write/readback failure may mean the new password already took effect;
+   * retain both passwords until a fresh unlock confirms the durable envelope.
+   * Legacy ciphertext is retired only after the new encrypted capsule is read
+   * back and unlocked. A later retirement failure preserves recoverable v3
+   * custody and can be retried without discarding the legacy beacon.
    *
    * Leaves the in-memory cached wallet alone: the unlocked
    * `UnlockedWallet` doesn't depend on the encryption key, only on
@@ -2858,7 +2903,19 @@ export class WalletKeystore {
     newPassword: string;
     iterations?: number;
   }): Promise<void> {
-    const keystore = await this.loadKeystore();
+    if (Object.getPrototypeOf(this.storage) === ChromeLocalStorage.prototype) {
+      if (!globalThis.navigator?.locks) throw new Error('Password rotation requires the wallet profile lock.');
+      return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, {mode: 'exclusive', ifAvailable: true}, lock => {
+        if (!lock) throw new Error('The wallet profile is busy. Try password rotation again.');
+        return this.changePasswordMaterial(args);
+      });
+    }
+    return this.changePasswordMaterial(args);
+  }
+  private async changePasswordMaterial(args: {currentPassword: string; newPassword: string; iterations?: number}): Promise<void> {
+    const generation = this.lockGeneration, cached = this.cached;
+    const current = () => {if (generation !== this.lockGeneration || cached !== this.cached) throw new WalletLockedError();};
+    const keystore = await this.loadKeystore(); current();
     if (!keystore) {
       throw new Error('No wallet to change password on — create one first.');
     }
@@ -2868,7 +2925,11 @@ export class WalletKeystore {
     // Verify current password by decrypting (throws InvalidPasswordError
     // on AEAD mismatch). We discard the decrypted wallet: the caller
     // doesn't need it; in-memory state stays whatever it was.
+    const legacy = await this.storage.get<Record<string, unknown>>('walletState'); current();
+    const legacyBefore = canonicalJson(legacy);
     const unlocked = await unlockKeystore(keystore, args.currentPassword);
+    try {
+    current();
     // Sanity: `unlockKeystore` is the fresh-unlock path and must
     // populate `mnemonic` + `seed`. The optional-on-the-type marker
     // exists for the session-cache restore path; we never hit that
@@ -2879,12 +2940,11 @@ export class WalletKeystore {
         'changePassword: unlockKeystore returned a wallet without mnemonic/seed (invariant violation)',
       );
     }
-    try {
-      const next = await createKeystore(
-        unlocked.mnemonic,
-        args.newPassword,
-        args.iterations ?? PBKDF2_ITERATIONS,
-      );
+      const savedCapsule = retainedLegacyCiphertexts.get(unlocked), topCapsule = legacyCiphertextCapsule(legacy);
+      if (savedCapsule !== undefined && topCapsule !== undefined && savedCapsule !== topCapsule)
+        throw new Error('A different retained legacy ciphertext needs separate recovery. Nothing was replaced.');
+      const capsule = savedCapsule ?? topCapsule;
+      const next = await createKeystoreMaterial(unlocked.mnemonic, args.newPassword, args.iterations ?? PBKDF2_ITERATIONS, capsule); current();
       // Preserve creation timestamp + fingerprint so backend dedupe
       // and birthday-restore behaviour don't shift just because the
       // user rotated their password. Only the encryption envelope
@@ -2894,13 +2954,31 @@ export class WalletKeystore {
         fingerprint: keystore.fingerprint,
         createdAt: keystore.createdAt,
       };
-      await this.storage.set(KEYSTORE_KEY, preserved);
+      if (canonicalJson(await this.loadKeystore()) !== canonicalJson(keystore) || canonicalJson(await this.storage.get('walletState')) !== legacyBefore)
+        throw new Error('Wallet storage changed before password rotation.');
+      current(); await this.storage.set(KEYSTORE_KEY, preserved); current();
+      const back = await this.loadKeystore(); current();
+      if (canonicalJson(back) !== canonicalJson(preserved)) throw new Error('Password rotation needs an exact encrypted-wallet readback.');
+      const proof = await unlockKeystore(back!, args.newPassword);
+      try {
+        current();
+        if (proof.mnemonic !== unlocked.mnemonic || proof.fingerprint !== unlocked.fingerprint || retainedLegacyCiphertexts.get(proof) !== capsule)
+          throw new Error('Password rotation did not retain the exact wallet and legacy ciphertext.');
+        if (topCapsule !== undefined) {
+          if (canonicalJson(await this.loadKeystore()) !== canonicalJson(preserved) || canonicalJson(await this.storage.get('walletState')) !== legacyBefore)
+            throw new Error('Wallet storage changed before legacy ciphertext retirement.');
+          current(); const beacon = {...legacy}; delete beacon.encryptedSeed; delete beacon.encryptedBip39Seed;
+          await this.storage.set('walletState', beacon); current();
+          if (canonicalJson(await this.storage.get('walletState')) !== canonicalJson(beacon) || canonicalJson(await this.loadKeystore()) !== canonicalJson(preserved))
+            throw new Error('Legacy ciphertext retirement needs an exact readback.');
+          current();
+        }
+      } finally { clearUnlockedWallet(proof); }
     } finally {
       // Zero the temporarily-decrypted seed bytes even on the
       // success path: we held a plaintext seed for the duration
       // of the rotation, and it should not outlive this call.
-      unlocked.seed.fill(0);
-      zeroKeysIfPossible(unlocked.keys);
+      clearUnlockedWallet(unlocked);
     }
   }
 
@@ -2985,6 +3063,7 @@ export function sessionSecretsUsable(raw: unknown, fingerprint: string): raw is 
 
 /** Revoke shared wallet references as well as the keystore's own reference. */
 function clearUnlockedWallet(wallet: UnlockedWallet): void {
+  retainedLegacyCiphertexts.delete(wallet);
   validatedWalletMnemonics.delete(wallet);
   wallet.seed?.fill(0);
   delete wallet.seed;

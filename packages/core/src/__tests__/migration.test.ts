@@ -141,6 +141,7 @@ test('migrateLegacyWallet — reseal a REAL v0.2.4 blob into a v0.3 keystore', a
   assert.equal(await detectLegacyWallet(storage), false);
   // Legacy walletState is KEPT (cleanup is a separate, later step).
   assert.notEqual(await storage.get(LEGACY_WALLET_KEY), null);
+  assert.equal(Object.hasOwn((await storage.get<object>(LEGACY_WALLET_KEY))!, 'encryptedSeed'), false);
   // Idempotent: re-migrating throws (a v0.3 keystore already exists).
   await assert.rejects(() => migrateLegacyWallet(keystore, storage, PASSWORD));
 });

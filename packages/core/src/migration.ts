@@ -109,10 +109,10 @@ export async function decryptLegacyMnemonic(
  *    false, so any crash-retry re-enters as a normal v0.3 wallet and never
  *    re-migrates. `createWallet` also throws if a v0.3 keystore already exists
  *    (idempotent guard against a double-seal).
- *  - The legacy `walletState` is intentionally **kept**: cleanup is a separate
- *    step after the user confirms the new wallet works AND any pending
- *    recoverable funds (unclaimed tips / Grin slates) are resolved. Never delete
- *    it in the same step as the keystore write.
+ *  - The legacy `walletState` metadata beacon is intentionally **kept** so
+ *    older-address recovery remains available. Its seed ciphertext is retained
+ *    inside the password-encrypted v3 payload before top-level retirement.
+ *    Complete beacon cleanup remains separate from this seed-envelope repair.
  *
  * Reuses the caller's v0.2 password for the reseal (one prompt). Throws on a
  * wrong password (AEAD verify), a missing legacy wallet, or an existing keystore.
@@ -127,7 +127,11 @@ export async function migrateLegacyWallet(
     throw new Error('no legacy wallet to migrate');
   }
   const mnemonic = await decryptLegacyMnemonic(legacy, password);
-  return keystore.createWallet({ mnemonic, password });
+  const wallet = await keystore.createWallet({ mnemonic, password });
+  // Preserve the legacy beacon, but retire its old-password-only seed envelopes
+  // only after the exact encrypted v3 capsule survives write/readback/unlock.
+  await keystore.changePassword({currentPassword: password, newPassword: password});
+  return wallet;
 }
 
 /** SLIP-44 coin types for the UTXO chains the sweep touches. */
