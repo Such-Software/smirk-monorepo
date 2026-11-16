@@ -11,8 +11,8 @@
 # git-ignored private/ directory, never merely export-ignored.
 
 # CI / ops internals (runner labels, hostnames, signing-secret names).
-.github export-ignore
-.gitea  export-ignore
+/.github export-ignore
+/.gitea  export-ignore
 
 # Release directory: the zips are git-ignored build artifacts, so the only
 # tracked file here is SHA256SUMS, which is the audit trail. It stays out of

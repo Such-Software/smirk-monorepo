@@ -86,6 +86,21 @@ class SourceArchiveTests(unittest.TestCase):
         self.rewrite(lambda rows: [(i, b.replace(b'\r\n', b'\n') if i.filename.endswith('.ps1') else b) for i, b in rows])
         self.refuses('powershell-line-endings')
 
+    def test_root_ci_only_is_omitted_and_nested_vendor_license_is_retained(self):
+        self.put('.github/workflows/private.yml', 'root CI fixture\n')
+        self.put('.gitea/workflows/private.yml', 'root CI fixture\n')
+        self.put('crates/vendor/.github/LICENSE', 'vendor license fixture\n')
+        self.commit(); self.pack()
+        owner.verify(self.root, self.archive)
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertNotIn('.github/workflows/private.yml', z.namelist())
+            self.assertNotIn('.gitea/workflows/private.yml', z.namelist())
+            self.assertEqual(z.read('crates/vendor/.github/LICENSE'), b'vendor license fixture\n')
+        attrs = self.root / '.gitattributes'
+        attrs.write_text(attrs.read_text().replace('/.github export-ignore', '.github export-ignore'))
+        self.commit(); self.pack()
+        self.refuses('base-archive-policy-changed')
+
     def test_omitted_runtime_input_refuses(self):
         self.rewrite(lambda rows: [(i, b) for i, b in rows if i.filename != 'packages/core/src/ledger.ts'])
         self.refuses('source-file-missing')

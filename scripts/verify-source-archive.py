@@ -19,7 +19,7 @@ import warnings
 MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_ENTRIES = 10000
-BASE_EXCLUSIONS = frozenset(('.github', '.gitea', 'packages/extension/releases',
+BASE_EXCLUSIONS = frozenset(('/.github', '/.gitea', 'packages/extension/releases',
                              'packages/smoke-tests', 'scripts/secret-scan.sh'))
 SSH_SOURCE_OWNERS = ('scripts/controlled-browser-stock-funding-controller.py',
                      'scripts/controlled-browser-stock-funding-ssh.mjs')
@@ -54,7 +54,7 @@ def git(root, *args):
 def valid_name(name):
     p = PurePosixPath(name)
     return (bool(name) and not p.is_absolute() and '\\' not in name
-            and all(c not in ('', '.', '..', '.git') for c in name.split('/'))
+            and all(c not in ('', '.', '..') and c.lower() != '.git' for c in name.split('/'))
             and not any(ord(c) < 32 for c in name))
 
 
@@ -85,7 +85,7 @@ def policy(attributes):
             exports.add(fields[0])
     need(exports == BASE_EXCLUSIONS, 'base-archive-policy-changed')
     need(lines.count('*.ps1 text eol=crlf') == 1, 'powershell-line-ending-policy-changed')
-    return private, exports | private
+    return private, {name.removeprefix('/') for name in exports} | private
 
 
 def source(root):
