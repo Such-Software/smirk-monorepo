@@ -48,7 +48,7 @@ use crate::{
         NetworkProfile, BITCOIN_FINALITY_CONFIRMATIONS, DELIVERY_SOFT_MARGIN_EXTRA_BLOCKS,
         MAKER_REDEEM_MARGIN_BLOCKS, MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS,
         REFUND_CANCEL_DEPTH_AFTER_RELEASE, REFUND_CANCEL_DEPTH_DEFAULT, REFUND_EMERGENCY_BLOCKS,
-        WAKE_MARGIN_BLOCKS,
+        REFUND_SEQUENCE, WAKE_MARGIN_BLOCKS,
     },
     setup::{CommittedSetup, RefundSignatures, SetupTerms, TakerSecrets},
     wire::post_setup::{
@@ -521,6 +521,11 @@ pub struct Progress {
     /// Whether the redeem adaptor signature ever left the device. Decides
     /// how deep cancel must be before a refund is revealed (FSM-83).
     pub signature_released: bool,
+    /// Whether what a source presented as the maker's redeem was fetched
+    /// and yielded no key share, or could not be fetched at all. Cleared
+    /// when an observation no longer shows a redeem. While a redeem is
+    /// seen and this is false, nothing is revealed (RVW-7).
+    pub redeem_claim_rejected: bool,
 }
 
 /// Something that happened.
@@ -555,6 +560,9 @@ pub enum Event {
     /// A transaction claimed to be the maker's redeem, with witness data,
     /// from any source (BTC-76, BTC-78).
     RedeemCandidate(Transaction),
+    /// The redeem a source reported could not be obtained from it: there
+    /// is no transaction to evaluate (RVW-7).
+    RedeemUnavailable,
     /// The Monero sweep was built and signed (FSM-39).
     SweepSigned(Vec<u8>),
     /// The daemon accepted or already knew the sweep (FSM-40).
@@ -593,6 +601,78 @@ pub enum Notice {
     CooperativeRedeemInvalid,
     /// The record could not produce a transaction it should hold.
     RecordInconsistent(GraphError),
+    /// RVW-4: a source reports the redeem although the adaptor signature
+    /// never left this device. That cannot be true; the source is faulty and
+    /// the cancel and refund path goes on.
+    RedeemClaimedWithoutRelease,
+    /// RVW-5: the observation shows something that cannot occur on one
+    /// chain. Nothing was decided from it.
+    ObservationFaulty(ViewFault),
+}
+
+/// Why an observation cannot be a view of one chain (RVW-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewFault {
+    /// Two transactions that spend the same output are both confirmed.
+    ConflictingSpendsConfirmed,
+    /// A transaction is confirmed while the one it spends is not, or is
+    /// confirmed less deeply than its child.
+    ChildDeeperThanParent,
+    /// A transaction with a relative timelock is confirmed although its
+    /// parent does not have the confirmations the timelock requires.
+    TimelockNotMet,
+}
+
+/// RVW-5: `None` when the view could be one chain. Every transaction of
+/// the graph spends one known output, so the checks are local: no two
+/// confirmed spends of one output, no confirmed child of an unconfirmed
+/// parent, and every relative timelock met by the parent's depth.
+#[must_use]
+pub fn view_fault(profile: &NetworkProfile, chain: &BitcoinView) -> Option<ViewFault> {
+    let confirmed = |status: TxStatus| matches!(status, TxStatus::Confirmed(_));
+    let count = |spends: &[TxStatus]| spends.iter().filter(|status| confirmed(**status)).count();
+    // Spends of the lock output, of the cancel output, of the deposit
+    // output and of the withhold output.
+    if count(&[chain.redeem, chain.cancel, chain.early_refund]) > 1
+        || count(&[chain.punish, chain.full_refund, chain.partial_refund]) > 1
+        || count(&[chain.reclaim, chain.withhold]) > 1
+    {
+        return Some(ViewFault::ConflictingSpendsConfirmed);
+    }
+    // (parent, child, blocks the parent must have before the child's block)
+    let edges = [
+        (chain.lock, chain.redeem, 0),
+        (chain.lock, chain.early_refund, 0),
+        (chain.lock, chain.cancel, profile.cancel_timelock),
+        (chain.cancel, chain.punish, profile.punish_timelock),
+        (chain.cancel, chain.full_refund, REFUND_SEQUENCE),
+        (chain.cancel, chain.partial_refund, REFUND_SEQUENCE),
+        (
+            chain.partial_refund,
+            chain.reclaim,
+            profile.reclaim_timelock,
+        ),
+        (chain.partial_refund, chain.withhold, 0),
+        (chain.withhold, chain.mercy, 0),
+    ];
+    for (parent, child, timelock) in edges {
+        let TxStatus::Confirmed(child_depth) = child else {
+            continue;
+        };
+        let TxStatus::Confirmed(parent_depth) = parent else {
+            return Some(ViewFault::ChildDeeperThanParent);
+        };
+        // A child mined `t` blocks after its parent has `t` fewer
+        // confirmations; without a timelock both may share a block.
+        if timelock == 0 {
+            if parent_depth < child_depth {
+                return Some(ViewFault::ChildDeeperThanParent);
+            }
+        } else if parent_depth < child_depth.saturating_add(timelock) {
+            return Some(ViewFault::TimelockNotMet);
+        }
+    }
+    None
 }
 
 /// Something to do. Every effect is safe to repeat (FSM-54).
@@ -1041,7 +1121,14 @@ pub fn step(
 ) -> Transition {
     let mut transition = dispatch(record, policy, progress, state, event);
     // Progress only changes where a transition says so.
-    transition.progress.get_or_insert(*progress);
+    let next = transition.progress.get_or_insert(*progress);
+    // RVW-7: a rejected redeem claim is forgotten once no redeem is
+    // reported any more, so that a later sighting is evaluated afresh.
+    if let Event::Observed(observation) = event {
+        if !observation.bitcoin.redeem.is_seen() {
+            next.redeem_claim_rejected = false;
+        }
+    }
     transition
 }
 
@@ -1130,6 +1217,11 @@ fn dispatch(
         Event::RedeemCandidate(candidate) => {
             on_redeem_candidate(record, progress, state, candidate)
         }
+        // RVW-7: nothing to evaluate. The claim no longer holds the refund back.
+        Event::RedeemUnavailable => Transition::stay(state, Vec::new()).with_progress(Progress {
+            redeem_claim_rejected: progress.signature_released,
+            ..*progress
+        }),
         Event::SweepSigned(sweep) => match state {
             // FSM-39: the signed sweep is part of the state the publish effect hangs on.
             State::BtcRedeemed { .. } => Transition::to(
@@ -1247,6 +1339,14 @@ fn on_redeem_candidate(
     ) {
         return Transition::stay(state, Vec::new());
     }
+    // RVW-4: a redeem needs the adaptor signature, which never left this
+    // device. Nothing is evaluated and nothing is regenerated for it.
+    if !progress.signature_released {
+        return Transition::stay(
+            state,
+            vec![Effect::Notify(Notice::RedeemClaimedWithoutRelease)],
+        );
+    }
     // XMR-55: recovery needs the exact adaptor signature that was released.
     // The signer is deterministic, so the record regenerates it bit for bit
     // when the state does not hold it (after a lost and restored state).
@@ -1273,11 +1373,16 @@ fn on_redeem_candidate(
             },
             Vec::new(),
         ),
-        // BTC-79: a failed extraction never blocks or delays cancel and refund.
+        // BTC-79, RVW-7: the claim was evaluated and is not the maker's
+        // redeem. From the next step on it no longer holds the refund back.
         Err(error) => Transition::stay(
             state,
             vec![Effect::Notify(Notice::RedeemExtractionFailed(error))],
-        ),
+        )
+        .with_progress(Progress {
+            redeem_claim_rejected: true,
+            ..*progress
+        }),
     }
 }
 
@@ -1419,19 +1524,38 @@ fn on_observed(
         _ => {}
     }
 
-    // From here on the lock is public. A redeem that is seen anywhere is
-    // fetched for extraction in every state (XMR-79, FSM-83, BTC-48).
+    // RVW-5: a view that cannot be one chain decides nothing.
+    if let Some(fault) = view_fault(profile, chain) {
+        return stay(vec![Effect::Notify(Notice::ObservationFaulty(fault))]);
+    }
+    // From here on the lock is public.
     let mut effects = Vec::new();
-    if chain.redeem.is_seen() {
+    // RVW-4: without a released signature there is no redeem. A report of
+    // one is a fault of the source; cancel and refund go on as if unseen.
+    let redeem = if progress.signature_released {
+        chain.redeem
+    } else {
+        if chain.redeem.is_seen() {
+            effects.push(Effect::Notify(Notice::RedeemClaimedWithoutRelease));
+        }
+        TxStatus::Unseen
+    };
+    // A redeem that is seen anywhere is fetched for extraction in every
+    // state (XMR-79, FSM-83, BTC-48).
+    if redeem.is_seen() {
         if let Ok(txid) = redeem_txid {
             effects.push(Effect::FetchRedeem(txid));
         }
     }
     // BTC-79: the lock outpoint is spent by redeem on chain. Nothing on the
     // cancel path can ever confirm; wait for the extraction.
-    if matches!(chain.redeem, TxStatus::Confirmed(_)) && !matches!(state, State::Punished) {
+    if matches!(redeem, TxStatus::Confirmed(_)) && !matches!(state, State::Punished) {
         return stay(effects);
     }
+    // RVW-7: a redeem seen in a mempool is fetched and evaluated before
+    // anything is revealed. The refund waits for that verdict; cancel,
+    // which reveals nothing, does not (FSM-110).
+    let hold_refund = redeem.is_seen() && !progress.redeem_claim_rejected;
     // FSM-51, FSM-52: only a final punish transaction is punishment.
     //
     // SPEC-GAP(FSM-44): FSM-44 (a) moves to `Punished` when the punish
@@ -1500,6 +1624,12 @@ fn on_observed(
                         // A reorganization dropped the lock below the threshold: wait again.
                         return Transition::to(State::XmrSeen { tx_hash: *tx_hash }, effects);
                     }
+                    // RVW-2: an unseen or unconfirmed lock is no evidence that
+                    // the cutoff has not passed. Release waits for a confirmed
+                    // lock below the cutoff in this same observation.
+                    if !matches!(chain.lock, TxStatus::Confirmed(_)) {
+                        return stay(effects);
+                    }
                     match record.redeem_encsig() {
                         Ok(released) => {
                             let request =
@@ -1523,10 +1653,25 @@ fn on_observed(
                         )),
                     }
                 }
-                // FSM-71, FSM-73, FSM-80: retry until acknowledged, then at a
-                // low rate, and stop once the maker's cutoff has passed.
-                State::SigReady { released, .. } | State::SigSent { released, .. }
-                    if !chain.redeem.is_seen()
+                // RVW-3: before the first acknowledgment every transmission
+                // rests on this observation: the lock confirmed and below the
+                // maker's cutoff, the Monero lock still deep enough, no early
+                // refund (handled above) and no redeem.
+                State::SigReady { released, .. }
+                    if !redeem.is_seen()
+                        && matches!(chain.lock, TxStatus::Confirmed(_))
+                        && lock_confirmations <= delivery_cutoff(profile, false)
+                        && observation.monero_lock_confirmations
+                            >= MONERO_RELEASE_CONFIRMATIONS =>
+                {
+                    let request = encode_encrypted_signature_request(record.swap_id(), released);
+                    stay(with(effects, Effect::SendEncryptedSignature(request)))
+                }
+                // FSM-73, FSM-80: after the acknowledgment, at a low rate,
+                // until the maker's cutoff has passed.
+                State::SigSent { released, .. }
+                    if !redeem.is_seen()
+                        && matches!(chain.lock, TxStatus::Confirmed(_))
                         && lock_confirmations <= delivery_cutoff(profile, false) =>
                 {
                     let request = encode_encrypted_signature_request(record.swap_id(), released);
@@ -1620,7 +1765,10 @@ fn on_observed(
             // was ever released, one when it never left the device.
             let depth =
                 refund_cancel_depth(profile, progress.signature_released, cancel_confirmations);
-            if already_revealed || cancel_confirmations >= depth {
+            if hold_refund {
+                // RVW-7: not in the step that sees a redeem unevaluated.
+                stay(effects)
+            } else if already_revealed || cancel_confirmations >= depth {
                 let next = if already_revealed {
                     state.clone()
                 } else if record.has_full_refund() {
@@ -1653,7 +1801,9 @@ fn on_observed(
             if partial_confirmations == 0 {
                 // BTC-88, BTC-89: the partial refund dropped out; broadcast it
                 // again first, and cancel before it if that dropped out too (BTC-82).
-                return if chain.cancel.confirmations() >= 1 {
+                return if hold_refund {
+                    stay(effects)
+                } else if chain.cancel.confirmations() >= 1 {
                     stay(with(effects, refund_tx()))
                 } else if policy.can_follow_cancel_with_refund {
                     stay(with(effects, cancel_tx()))
@@ -1763,6 +1913,7 @@ pub(crate) mod tests {
         Progress {
             verified_lock: Some(verified_lock()),
             signature_released: true,
+            ..Progress::default()
         }
     }
 
@@ -1794,7 +1945,39 @@ pub(crate) mod tests {
             ..Observation::default()
         };
         edit(&mut observation);
+        plausible(record, &mut observation.bitcoin);
         apply(record, state, Event::Observed(observation))
+    }
+
+    /// Fills in the parents a test left unset, at the least depth that
+    /// makes its view one a single chain could show (RVW-5). A parent the
+    /// test did set as confirmed is left alone.
+    fn plausible(record: &SwapRecord, view: &mut BitcoinView) {
+        let profile = record.profile();
+        let is_confirmed = |status: TxStatus| matches!(status, TxStatus::Confirmed(_));
+        let needs = |child: TxStatus, timelock: u32| match child {
+            TxStatus::Confirmed(depth) => depth + timelock,
+            _ => 0,
+        };
+        if !is_confirmed(view.withhold) && is_confirmed(view.mercy) {
+            view.withhold = view.mercy;
+        }
+        let partial = needs(view.reclaim, profile.reclaim_timelock).max(needs(view.withhold, 0));
+        if partial > 0 && !is_confirmed(view.partial_refund) {
+            view.partial_refund = TxStatus::Confirmed(partial);
+        }
+        let cancel = needs(view.punish, profile.punish_timelock)
+            .max(needs(view.full_refund, 1))
+            .max(needs(view.partial_refund, 1));
+        if cancel > 0 && !is_confirmed(view.cancel) {
+            view.cancel = TxStatus::Confirmed(cancel);
+        }
+        let lock = needs(view.redeem, 0)
+            .max(needs(view.early_refund, 0))
+            .max(needs(view.cancel, profile.cancel_timelock));
+        if lock > 0 && !is_confirmed(view.lock) {
+            view.lock = TxStatus::Confirmed(lock);
+        }
     }
 
     fn confirmed(count: u32) -> TxStatus {
@@ -1820,7 +2003,7 @@ pub(crate) mod tests {
         let taker_signature = adaptor::decrypt(&maker().spend_share, released);
         let maker_signature = record
             .graph()
-            .sign(TxKind::Redeem, &maker().bitcoin)
+            .sign_any(TxKind::Redeem, &maker().bitcoin)
             .expect("exists");
         record
             .graph()
@@ -2618,30 +2801,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn redeem_wins_in_every_state() {
-        // XMR-79, FSM-38, FSM-83, FSM-84, BTC-48.
+    fn a_released_swap_waits_for_a_confirmed_redeem_and_extracts_from_it() {
+        // XMR-79, FSM-38, FSM-83, FSM-84, BTC-48, BTC-79.
         let (_, record) = record("0");
         let sent = to_sig_sent(&record);
         let State::SigSent { released, .. } = &sent else {
             panic!("expected SigSent")
         };
         let redeem = maker_redeem(&record, released);
-        let states = vec![
+        for state in [
             sent.clone(),
             State::WaitCancel,
             State::CancelDue,
-            State::CancelPublished,
-            State::Canceled,
-            State::FullRefundPublished,
             State::EarlyRefundSeen,
             State::BtcLocked,
-            State::Punished,
-        ];
-        for state in &states {
-            // A confirmed redeem suppresses every cancel and refund broadcast (BTC-79).
-            let (next, effects) = observe(&record, state, |o| {
+        ] {
+            // The lock outpoint is spent by the redeem: nothing on the cancel
+            // path is broadcast, and the transaction is fetched.
+            let (next, effects) = observe(&record, &state, |o| {
                 o.bitcoin.lock = confirmed(40);
-                o.bitcoin.cancel = confirmed(5);
                 o.bitcoin.redeem = confirmed(1);
             });
             assert!(
@@ -2655,18 +2833,409 @@ pub(crate) mod tests {
                 )),
                 "{state:?}"
             );
-            assert_eq!(format!("{next:?}"), format!("{state:?}"));
+            assert_eq!(state_tag(&next), state_tag(&state));
             // The deterministic signer regenerates the released signature when the state lost it.
-            let (next, _) = apply(&record, state, Event::RedeemCandidate(redeem.clone()));
+            let (next, _) = apply(&record, &state, Event::RedeemCandidate(redeem.clone()));
             assert!(matches!(next, State::BtcRedeemed { .. }), "{state:?}");
         }
         // FSM-84: once redeemed, no refund is ever produced.
         let (redeemed, _) = apply(&record, &sent, Event::RedeemCandidate(redeem));
         let (next, effects) = observe(&record, &redeemed, |o| {
             o.bitcoin.lock = confirmed(60);
-            o.bitcoin.cancel = confirmed(10);
+            o.bitcoin.redeem = confirmed(10);
         });
         assert!(matches!(next, State::BtcRedeemed { .. }) && effects.is_empty());
+    }
+
+    fn state_tag(state: &State) -> String {
+        format!("{state:?}")
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect()
+    }
+
+    #[test]
+    fn a_view_that_cannot_be_one_chain_decides_nothing() {
+        // RVW-5.
+        let (_, record) = record("0");
+        let faulty = |edit: &dyn Fn(&mut BitcoinView)| {
+            let mut view = BitcoinView {
+                lock: confirmed(200),
+                ..BitcoinView::default()
+            };
+            edit(&mut view);
+            view
+        };
+        let cases: Vec<(BitcoinView, ViewFault)> = vec![
+            // The redeem and the cancel both spend the lock output.
+            (
+                faulty(&|v| {
+                    v.cancel = confirmed(5);
+                    v.redeem = confirmed(1);
+                }),
+                ViewFault::ConflictingSpendsConfirmed,
+            ),
+            (
+                faulty(&|v| {
+                    v.cancel = confirmed(100);
+                    v.punish = confirmed(2);
+                    v.full_refund = confirmed(1);
+                }),
+                ViewFault::ConflictingSpendsConfirmed,
+            ),
+            // A punish needs 144 blocks on the cancel transaction (mainnet).
+            (
+                faulty(&|v| {
+                    v.cancel = confirmed(144);
+                    v.punish = confirmed(1);
+                }),
+                ViewFault::TimelockNotMet,
+            ),
+            // A cancel needs 30 blocks on the lock.
+            (
+                faulty(&|v| {
+                    v.lock = confirmed(30);
+                    v.cancel = confirmed(1);
+                }),
+                ViewFault::TimelockNotMet,
+            ),
+            // A refund in the same block as the cancel it spends.
+            (
+                faulty(&|v| {
+                    v.cancel = confirmed(3);
+                    v.full_refund = confirmed(3);
+                }),
+                ViewFault::TimelockNotMet,
+            ),
+            // A child of a transaction that is not confirmed.
+            (
+                faulty(&|v| v.punish = confirmed(1)),
+                ViewFault::ChildDeeperThanParent,
+            ),
+            (
+                faulty(&|v| {
+                    v.lock = TxStatus::InMempool;
+                    v.redeem = confirmed(1);
+                }),
+                ViewFault::ChildDeeperThanParent,
+            ),
+            (
+                faulty(&|v| {
+                    v.lock = confirmed(2);
+                    v.early_refund = confirmed(3);
+                }),
+                ViewFault::ChildDeeperThanParent,
+            ),
+        ];
+        for (view, fault) in &cases {
+            assert_eq!(view_fault(record.profile(), view), Some(*fault), "{view:?}");
+            for state in [
+                to_sig_sent(&record),
+                State::BtcLocked,
+                State::WaitCancel,
+                State::CancelDue,
+                State::CancelPublished,
+                State::Canceled,
+                State::FullRefundPublished,
+            ] {
+                let event = Event::Observed(Observation {
+                    now_secs: 2_100,
+                    bitcoin: *view,
+                    ..Observation::default()
+                });
+                let (next, progress, effects) = run(
+                    &record,
+                    &TakerPolicy::default(),
+                    &advanced(),
+                    &state,
+                    &event,
+                );
+                // No state change, no broadcast, no fetch: only the notice.
+                assert_eq!(state_tag(&next), state_tag(&state), "{view:?}");
+                assert_eq!(progress, advanced());
+                assert!(
+                    matches!(
+                        effects.as_slice(),
+                        [Effect::Notify(Notice::ObservationFaulty(found))] if found == fault
+                    ),
+                    "{state:?} {view:?}: {effects:?}"
+                );
+            }
+        }
+        // The boundary on the other side: these are possible chains.
+        for view in [
+            faulty(&|v| {
+                v.cancel = confirmed(145);
+                v.punish = confirmed(1);
+            }),
+            faulty(&|v| {
+                v.lock = confirmed(31);
+                v.cancel = confirmed(1);
+            }),
+            faulty(&|v| {
+                v.cancel = confirmed(4);
+                v.full_refund = confirmed(3);
+            }),
+            faulty(&|v| {
+                v.lock = confirmed(3);
+                v.redeem = confirmed(3);
+            }),
+        ] {
+            assert_eq!(view_fault(record.profile(), &view), None, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn an_unreleased_swap_ignores_a_redeem_claim() {
+        // RVW-4: the signature never left the device, so there is no redeem.
+        let (_, record) = record("0");
+        let unreleased = Progress {
+            verified_lock: Some(verified_lock()),
+            ..Progress::default()
+        };
+        let policy = TakerPolicy::default();
+        let claim = |cancel: TxStatus, redeem: TxStatus, lock: u32| {
+            Event::Observed(Observation {
+                now_secs: 2_100,
+                bitcoin: BitcoinView {
+                    lock: confirmed(lock),
+                    redeem,
+                    cancel,
+                    ..BitcoinView::default()
+                },
+                ..Observation::default()
+            })
+        };
+        let noticed = |effects: &[Effect]| {
+            has(effects, |e| {
+                matches!(e, Effect::Notify(Notice::RedeemClaimedWithoutRelease))
+            })
+        };
+        let fetched = |effects: &[Effect]| has(effects, |e| matches!(e, Effect::FetchRedeem(_)));
+        // The cancel timelock expired: cancel goes out although a source
+        // claims a confirmed redeem.
+        let (state, _, effects) = run(
+            &record,
+            &policy,
+            &unreleased,
+            &State::CancelDue,
+            &claim(TxStatus::Unseen, confirmed(3), 40),
+        );
+        assert!(noticed(&effects) && !fetched(&effects));
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+        assert!(matches!(state, State::CancelDue | State::CancelPublished));
+        // Cancel is confirmed: the refund goes out, claim or not.
+        for redeem in [TxStatus::InMempool, TxStatus::Unseen] {
+            let (state, _, effects) = run(
+                &record,
+                &policy,
+                &unreleased,
+                &State::Canceled,
+                &claim(confirmed(2), redeem, 40),
+            );
+            assert!(matches!(state, State::FullRefundPublished), "{redeem:?}");
+            assert!(has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))));
+            assert_eq!(noticed(&effects), redeem.is_seen());
+        }
+        // A transaction handed over as the redeem is not evaluated at all.
+        let sent = to_sig_sent(&record);
+        let State::SigSent { released, .. } = &sent else {
+            panic!("expected SigSent")
+        };
+        let redeem = maker_redeem(&record, released);
+        let (state, progress, effects) = run(
+            &record,
+            &policy,
+            &unreleased,
+            &State::WaitCancel,
+            &Event::RedeemCandidate(redeem),
+        );
+        assert!(matches!(state, State::WaitCancel) && noticed(&effects));
+        assert_eq!(progress, unreleased);
+    }
+
+    #[test]
+    fn a_redeem_in_a_mempool_is_evaluated_before_the_refund_is_revealed() {
+        // RVW-7.
+        let (_, record) = record("0");
+        let policy = TakerPolicy::default();
+        let view = |redeem: TxStatus| {
+            Event::Observed(Observation {
+                now_secs: 2_100,
+                bitcoin: BitcoinView {
+                    lock: confirmed(60),
+                    cancel: confirmed(10),
+                    redeem,
+                    ..BitcoinView::default()
+                },
+                ..Observation::default()
+            })
+        };
+        let refunds =
+            |effects: &[Effect]| has(effects, |e| matches!(e, Effect::BroadcastRefund(_)));
+        // The step that sees the claim fetches it and reveals nothing.
+        let (state, progress, effects) = run(
+            &record,
+            &policy,
+            &advanced(),
+            &State::Canceled,
+            &view(TxStatus::InMempool),
+        );
+        assert!(matches!(state, State::Canceled));
+        assert!(has(&effects, |e| matches!(e, Effect::FetchRedeem(_))) && !refunds(&effects));
+        assert!(!progress.redeem_claim_rejected);
+        // The same view again decides the same: the verdict is what moves it.
+        let (_, _, effects) = run(
+            &record,
+            &policy,
+            &progress,
+            &state,
+            &view(TxStatus::InMempool),
+        );
+        assert!(!refunds(&effects));
+
+        // Verdict one: the source has no such transaction.
+        let (state, rejected, effects) = run(
+            &record,
+            &policy,
+            &progress,
+            &state,
+            &Event::RedeemUnavailable,
+        );
+        assert!(matches!(state, State::Canceled) && effects.is_empty());
+        assert!(rejected.redeem_claim_rejected);
+        let (next, kept, effects) = run(
+            &record,
+            &policy,
+            &rejected,
+            &state,
+            &view(TxStatus::InMempool),
+        );
+        assert!(matches!(next, State::FullRefundPublished) && refunds(&effects));
+        assert!(kept.redeem_claim_rejected);
+
+        // Verdict two: a transaction that is not the maker's redeem.
+        let sent = to_sig_sent(&record);
+        let State::SigSent { released, .. } = &sent else {
+            panic!("expected SigSent")
+        };
+        let mut stripped = maker_redeem(&record, released);
+        stripped.inputs[0].witness.clear();
+        let (_, rejected, _) = run(
+            &record,
+            &policy,
+            &advanced(),
+            &State::Canceled,
+            &Event::RedeemCandidate(stripped),
+        );
+        assert!(rejected.redeem_claim_rejected);
+
+        // The verdict belongs to that sighting: once no redeem is reported
+        // it is forgotten, and a later sighting is evaluated afresh.
+        let (_, cleared, effects) = run(
+            &record,
+            &policy,
+            &rejected,
+            &State::Canceled,
+            &view(TxStatus::Unseen),
+        );
+        assert!(!cleared.redeem_claim_rejected && refunds(&effects));
+        let (_, _, effects) = run(
+            &record,
+            &policy,
+            &cleared,
+            &State::Canceled,
+            &view(TxStatus::InMempool),
+        );
+        assert!(!refunds(&effects));
+        // Cancel reveals nothing and is not held back by the claim (FSM-110).
+        let due = Event::Observed(Observation {
+            now_secs: 2_100,
+            bitcoin: BitcoinView {
+                lock: confirmed(40),
+                redeem: TxStatus::InMempool,
+                ..BitcoinView::default()
+            },
+            ..Observation::default()
+        });
+        let (_, _, effects) = run(&record, &policy, &advanced(), &State::CancelDue, &due);
+        assert!(has(&effects, |e| matches!(e, Effect::BroadcastCancel(_))));
+    }
+
+    #[test]
+    fn release_needs_a_confirmed_lock_below_the_cutoff_in_the_same_observation() {
+        // RVW-2, RVW-3.
+        let (_, record) = record("0");
+        let policy = TakerPolicy::default();
+        let verified = Progress {
+            verified_lock: Some(verified_lock()),
+            ..Progress::default()
+        };
+        let confirmed_state = State::XmrConfirmed { tx_hash: TX_HASH };
+        let at = |lock: TxStatus, monero: u64| {
+            Event::Observed(Observation {
+                now_secs: 2_100,
+                bitcoin: BitcoinView {
+                    lock,
+                    ..BitcoinView::default()
+                },
+                monero_lock_confirmations: monero,
+                ..Observation::default()
+            })
+        };
+        let sends =
+            |effects: &[Effect]| has(effects, |e| matches!(e, Effect::SendEncryptedSignature(_)));
+        // An unseen or unconfirmed lock is no evidence: nothing is released.
+        for lock in [TxStatus::Unseen, TxStatus::InMempool] {
+            let (state, progress, effects) =
+                run(&record, &policy, &verified, &confirmed_state, &at(lock, 10));
+            assert!(matches!(state, State::XmrConfirmed { .. }), "{lock:?}");
+            assert!(!sends(&effects) && !progress.signature_released, "{lock:?}");
+        }
+        // Confirmed and below the cutoff: released, and recorded as such.
+        let (ready, released, effects) = run(
+            &record,
+            &policy,
+            &verified,
+            &confirmed_state,
+            &at(confirmed(3), 10),
+        );
+        assert!(matches!(ready, State::SigReady { .. }) && sends(&effects));
+        assert!(released.signature_released);
+
+        // Before the first acknowledgment every transmission is re-checked,
+        // including the first one after a restart in `SigReady`.
+        let (resumed, _, effects) = run(&record, &policy, &released, &ready, &Event::Resumed);
+        assert!(matches!(resumed, State::SigReady { .. }) && effects.is_empty());
+        for (lock, monero) in [
+            (TxStatus::Unseen, 10),
+            (TxStatus::InMempool, 10),
+            // The Monero lock fell below the release depth.
+            (confirmed(3), 9),
+            (confirmed(3), 0),
+            // The maker's cutoff has passed (30 - 12 on mainnet).
+            (confirmed(19), 10),
+        ] {
+            let (state, _, effects) = run(&record, &policy, &released, &ready, &at(lock, monero));
+            assert!(!sends(&effects), "{lock:?} {monero}");
+            assert!(matches!(state, State::SigReady { .. }), "{lock:?} {monero}");
+        }
+        // An early refund in sight: no transmission.
+        let early = Event::Observed(Observation {
+            now_secs: 2_100,
+            bitcoin: BitcoinView {
+                lock: confirmed(3),
+                early_refund: TxStatus::InMempool,
+                ..BitcoinView::default()
+            },
+            monero_lock_confirmations: 10,
+            ..Observation::default()
+        });
+        let (_, _, effects) = run(&record, &policy, &released, &ready, &early);
+        assert!(!sends(&effects));
+        // All conditions met again: the same bytes go out.
+        let (_, _, effects) = run(&record, &policy, &released, &ready, &at(confirmed(4), 12));
+        assert!(sends(&effects));
     }
 
     #[test]
@@ -2711,6 +3280,7 @@ pub(crate) mod tests {
                 ..Observation::default()
             };
             edit(&mut observation);
+            plausible(&record, &mut observation.bitcoin);
             Event::Observed(observation)
         };
         let (state, _, effects) = step(
@@ -3046,8 +3616,14 @@ pub(crate) mod tests {
             for event in &events {
                 let (next, progress, effects) =
                     step(&record, &TakerPolicy::default(), &advanced(), state, event).commit(ack());
-                // Progress never shrinks.
-                assert_eq!(progress, advanced());
+                // Progress never shrinks; only the redeem claim flag moves (RVW-7).
+                assert_eq!(
+                    Progress {
+                        redeem_claim_rejected: false,
+                        ..progress
+                    },
+                    advanced()
+                );
                 if state.is_terminal() {
                     assert_eq!(format!("{next:?}"), format!("{state:?}"));
                     assert!(effects.is_empty());
@@ -3190,7 +3766,7 @@ pub(crate) mod tests {
         let policy = TakerPolicy::default();
         let verified = Progress {
             verified_lock: Some(verified_lock()),
-            signature_released: false,
+            ..Progress::default()
         };
         let observation = |edit: &dyn Fn(&mut Observation)| {
             let mut observation = Observation {
@@ -3198,6 +3774,7 @@ pub(crate) mod tests {
                 ..Observation::default()
             };
             edit(&mut observation);
+            plausible(&record, &mut observation.bitcoin);
             Event::Observed(observation)
         };
 
@@ -3246,6 +3823,7 @@ pub(crate) mod tests {
                 ..Observation::default()
             };
             edit(&mut observation);
+            plausible(&record, &mut observation.bitcoin);
             Event::Observed(observation)
         };
         let mut state = State::XmrCandidate { tx_hash: TX_HASH };

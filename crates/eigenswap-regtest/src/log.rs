@@ -5,7 +5,6 @@
 //! [`Log::secret`] is the only way a secret reaches a log line.
 
 use std::{
-    fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -44,7 +43,8 @@ impl Log {
         let _guard = self.lock.lock();
         eprint!("{line}");
         if let Some(path) = &self.file {
-            if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+            // RVW-25: the log names transactions, amounts and peers.
+            if let Ok(mut file) = crate::store::append_private(path) {
                 let _ = file.write_all(line.as_bytes());
             }
         }

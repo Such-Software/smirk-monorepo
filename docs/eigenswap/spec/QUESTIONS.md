@@ -803,6 +803,73 @@ sweep, early refund, and withhold followed by mercy.
 - The maker went silent on a quote once more; the harness reported a
   retryable wait naming the request, as intended.
 
+## Round six
+
+> Added 2026-11-16 by the implementation side while applying section 07.
+> Only part of the review list is done; the final report of the round names
+> what remains.
+
+### V1. RVW-7 against FSM-110: how long a reported redeem holds the refund
+
+- **Clauses.** RVW-7: fetch and evaluate a seen redeem before revealing
+  anything; no refund in the same step. FSM-110: a mempool sighting never
+  suppresses the taker's own broadcast.
+- **Problem.** Read literally, a source that keeps reporting a redeem in its
+  mempool would hold the refund back for ever, past the punish timelock.
+- **Implemented.** The refund is held while a redeem is seen and no verdict
+  on it exists. A verdict is either a fetched transaction that yields no key
+  share, or the source having no such transaction (`Event::RedeemUnavailable`).
+  The verdict is stored with the state (`Progress::redeem_claim_rejected`),
+  lets the refund go out from the next step on, and is forgotten when an
+  observation no longer shows a redeem, so a later sighting is evaluated
+  afresh. Cancel reveals nothing and is never held. A redeem reported as
+  confirmed still suspends the cancel path until extraction succeeds
+  (BTC-79); comparison item 11 (a second source for that case) is not built.
+- **Question.** Is one failed evaluation per sighting the intended bound, or
+  should a fetch that fails for transport reasons also end the hold after a
+  stated time?
+
+### V2. RVW-5: what counts as a view of no chain, and what happens then
+
+- **Implemented.** `machine::view_fault`: two confirmed spends of one output
+  (lock, cancel, deposit output); a confirmed transaction whose parent is not
+  confirmed or is shallower; a confirmed transaction whose parent lacks the
+  depth its relative timelock needs (cancel 30/42/106 on the lock, punish on
+  the cancel, refund one block after cancel, reclaim on the partial refund).
+  On a fault the step does nothing but notify.
+- **Open.** With one source, a source that stays inconsistent stops the
+  taker. Resolving it needs the second source or the header proof of
+  comparison item 10, which is outside this round.
+
+### V3. RVW-2, RVW-3: the two cutoffs
+
+- **Implemented.** Release from `XmrConfirmed` needs the lock confirmed and
+  below the soft cutoff in the same observation. Transmissions from
+  `SigReady` before the first acknowledgment need the lock confirmed and at
+  most at the maker's own cutoff (18 on mainnet, the bound the earlier tests
+  fixed), the Monero lock still at its release depth, no early refund and no
+  redeem in sight. The harness clears a pending transmission before every
+  observation, so it exists only while the machine asks for it.
+- **Question.** Should retries before the first acknowledgment stop at the
+  soft cutoff too?
+
+### V4. State log format
+
+- `Progress` gained a field, so the state entry format is version 2 and
+  version 1 entries are refused. The record format is unchanged in this
+  round (RVW-16 is not done).
+
+## Answers to round six
+
+> Added 2026-11-16 by the specification side.
+
+| Item | Verdict | Answer |
+| --- | --- | --- |
+| V1 | Bound added | One verdict per sighting is right, but the hold needs a time bound as well. A hold under RVW-7 ends when a verdict exists, or when 36 or fewer blocks remain before the punish point, whichever comes first. From then on the refund goes out even if the fetch keeps failing: missing the refund window is the larger loss. |
+| V2 | Accepted for now | The fault list is right. A source that stays inconsistent can only be resolved with a second source or header proofs, which is integration work. Until then the notice must say plainly that the taker is stopped and why. |
+| V3 | Agreed | Retries before the first acknowledgment stop at the maker's own cutoff, not the soft cutoff. The soft cutoff governs only the first decision to release. |
+| V4 | Agreed | Refusing version 1 state entries is fine; no deployed data exists. |
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

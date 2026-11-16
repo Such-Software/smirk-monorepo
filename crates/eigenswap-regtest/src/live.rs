@@ -176,6 +176,7 @@ pub struct Live {
     notices: Vec<String>,
     broadcasts: BTreeMap<&'static str, Transaction>,
     broadcast_count: u32,
+    sent_at: HashMap<Txid, u32>,
     snapshot: Snapshot,
     last_chain_log: String,
 }
@@ -223,6 +224,7 @@ impl Live {
             notices: Vec::new(),
             broadcasts: BTreeMap::new(),
             broadcast_count: 0,
+            sent_at: HashMap::new(),
             snapshot: Snapshot::default(),
             last_chain_log: String::new(),
         }
@@ -278,10 +280,31 @@ impl Live {
     async fn broadcast(&mut self, name: &'static str, transaction: Transaction) -> bool {
         let txid = transaction.txid();
         self.broadcasts.insert(name, transaction.clone());
+        // RVW-20: a given transaction is handed to the network at most once
+        // per block height. The machine asks again on every observation
+        // until it is confirmed; a node accepts a transaction it already
+        // has, so without this bound each poll would send it again.
+        let tip = self.snapshot.bitcoin_tip;
+        if self.sent_at.get(&txid) == Some(&tip) {
+            return true;
+        }
+        let first = !self.sent_at.contains_key(&txid);
         match self.env.electrum.broadcast(&transaction).await {
             Ok(()) => {
-                self.broadcast_count += 1;
-                self.log.info(format!("broadcast {name} {txid}: accepted"));
+                self.sent_at.insert(txid, tip);
+                // Only a first hand-over is progress worth another look
+                // at the chain; a repeat is not.
+                if first {
+                    self.broadcast_count += 1;
+                }
+                self.log.info(format!(
+                    "broadcast {name} {txid}: accepted{}",
+                    if first {
+                        ""
+                    } else {
+                        " again, after a new block"
+                    }
+                ));
                 true
             }
             Err(error) => {
@@ -836,6 +859,9 @@ impl Live {
                 encode_state(&position.state, &position.progress),
                 self.broadcast_count,
             );
+            // RVW-3: a transmission is pending only while the machine asks
+            // for it in the latest observation.
+            self.pending_encsig = None;
             match Box::pin(self.observe(position)).await {
                 Ok(observation) => {
                     advance(
@@ -993,6 +1019,15 @@ impl Actions for Live {
                 Ok(transaction) => {
                     self.log.info(format!("fetched the maker's redeem {txid}"));
                     return vec![Event::RedeemCandidate(transaction)];
+                }
+                // RVW-7: the server that reported the redeem has no such
+                // transaction. That is a verdict on the claim; a connection
+                // failure is not, and is simply tried again.
+                Err(error @ crate::electrum::ElectrumError::Server { .. }) => {
+                    self.log.warn(format!(
+                        "the reported redeem {txid} cannot be fetched: {error}"
+                    ));
+                    return vec![Event::RedeemUnavailable];
                 }
                 Err(error) => self
                     .log

@@ -39,7 +39,7 @@ use crate::{
 /// Version of the record encoding this crate writes and reads.
 pub const RECORD_VERSION: u64 = 1;
 /// Version of the state entry encoding this crate writes and reads.
-pub const STATE_VERSION: u64 = 1;
+pub const STATE_VERSION: u64 = 2;
 
 const RECORD_KIND: &str = "smirk-eigenswap-record";
 const STATE_KIND: &str = "smirk-eigenswap-state";
@@ -496,7 +496,7 @@ pub fn encode_state(state: &State, progress: &Progress) -> Zeroizing<Vec<u8>> {
     let mut e = Encoder::new();
     e.array(4).text(STATE_KIND).uint(STATE_VERSION);
     encode_state_value(&mut e, state);
-    e.array(2);
+    e.array(3);
     match &progress.verified_lock {
         Some(lock) => encode_verified_lock(&mut e, lock),
         None => {
@@ -504,6 +504,7 @@ pub fn encode_state(state: &State, progress: &Progress) -> Zeroizing<Vec<u8>> {
         }
     }
     e.bool(progress.signature_released);
+    e.bool(progress.redeem_claim_rejected);
     Zeroizing::new(e.finish())
 }
 
@@ -657,7 +658,7 @@ pub fn decode_state(bytes: &[u8], record: &SwapRecord) -> Result<(State, Progres
         .into());
     }
     let state = decode_state_value(&mut decoder, record)?;
-    decoder.array_exact(2, "progress")?;
+    decoder.array_exact(3, "progress")?;
     let verified_lock = if decoder.peek_null() {
         decoder.null()?;
         None
@@ -667,6 +668,7 @@ pub fn decode_state(bytes: &[u8], record: &SwapRecord) -> Result<(State, Progres
     let progress = Progress {
         verified_lock,
         signature_released: decoder.bool()?,
+        redeem_claim_rejected: decoder.bool()?,
     };
     decoder.finish()?;
     Ok((state, progress))
@@ -853,12 +855,12 @@ mod tests {
         // A future state version.
         let mut future_state = state.to_vec();
         let version_at = 1 + 1 + STATE_KIND.len();
-        assert_eq!(future_state[version_at], 0x01);
-        future_state[version_at] = 0x02;
+        assert_eq!(u64::from(future_state[version_at]), STATE_VERSION);
+        future_state[version_at] = 0x03;
         assert_eq!(
             decode_state(&future_state, &original).unwrap_err(),
             PersistError::UnsupportedVersion {
-                found: 2,
+                found: 3,
                 supported: STATE_VERSION
             }
         );
@@ -1059,6 +1061,7 @@ mod tests {
             Progress {
                 verified_lock: Some(lock()),
                 signature_released: false,
+                ..Progress::default()
             },
             Progress {
                 verified_lock: Some(VerifiedLock {
@@ -1066,6 +1069,7 @@ mod tests {
                     ..lock()
                 }),
                 signature_released: true,
+                redeem_claim_rejected: true,
             },
         ];
         let states = every_state(&record);
@@ -1110,7 +1114,7 @@ mod tests {
         let mut wrong = *maker().spend_share.to_le_bytes();
         wrong[0] ^= 1;
         e.array(3).text("BtcRedeemed").bytes(&wrong).null();
-        e.array(2).null().bool(false);
+        e.array(3).null().bool(false).bool(false);
         assert!(matches!(
             decode_state(&e.finish(), &record_a).unwrap_err(),
             PersistError::Inconsistent(_)
@@ -1124,7 +1128,7 @@ mod tests {
             let mut e = Encoder::new();
             e.array(4).text(STATE_KIND).uint(STATE_VERSION);
             state(&mut e);
-            e.array(2).null().bool(false);
+            e.array(3).null().bool(false).bool(false);
             decode_state(&e.finish(), &record)
         };
         assert_eq!(
@@ -1177,6 +1181,7 @@ mod tests {
             &Progress {
                 verified_lock: Some(lock()),
                 signature_released: true,
+                ..Progress::default()
             },
         )
         .to_vec();

@@ -157,7 +157,7 @@ mod tests {
             .expect("signs");
         let taker_signature = adaptor::decrypt(&parties.maker_share, &encsig);
         let maker_signature = graph
-            .sign(TxKind::Redeem, &parties.maker_key)
+            .sign_any(TxKind::Redeem, &parties.maker_key)
             .expect("exists");
         let signed = graph
             .complete(TxKind::Redeem, &taker_signature, &maker_signature)
@@ -352,7 +352,7 @@ mod tests {
         let witness = r.signed.inputs[0].witness.clone();
         let mut plain = r
             .graph
-            .sign(TxKind::Redeem, &r.parties.taker_key)
+            .sign_any(TxKind::Redeem, &r.parties.taker_key)
             .expect("exists")
             .to_der();
         plain.push(0x01);

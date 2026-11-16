@@ -38,6 +38,8 @@ pub struct Chain {
     transactions: Vec<(Transaction, Option<u32>)>,
     funded: u32,
     pub broadcasts: Vec<Txid>,
+    /// Every submission, accepted or not, repeats included.
+    pub submissions: Vec<Txid>,
     /// For this many calls the server answers as if the newest block did
     /// not exist yet, the way a real server lags behind its node.
     pub stale_answers: u32,
@@ -70,8 +72,13 @@ impl Chain {
     /// Accepts a transaction into the mempool, or says why not.
     pub fn accept(&mut self, transaction: Transaction) -> Result<Txid, String> {
         let txid = transaction.txid();
-        if self.find(&txid).is_some() {
-            return Err("transaction already known".into());
+        self.submissions.push(txid);
+        match self.find(&txid) {
+            // Like a real node: a transaction already in the mempool is
+            // accepted again; one already in a block is refused.
+            Some((_, None)) => return Ok(txid),
+            Some((_, Some(_))) => return Err("Transaction already in block chain".into()),
+            None => {}
         }
         for input in &transaction.inputs {
             let Some((_, height)) = self.output(&input.previous_output) else {
@@ -252,6 +259,7 @@ pub async fn electrum(genesis_header: &'static str) -> (SocketAddr, Arc<Mutex<Ch
         transactions: Vec::new(),
         funded: 0,
         broadcasts: Vec::new(),
+        submissions: Vec::new(),
         stale_answers: 0,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");

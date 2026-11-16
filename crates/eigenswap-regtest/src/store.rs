@@ -67,6 +67,27 @@ fn owner_only(options: &mut OpenOptions) {
 #[cfg(not(unix))]
 fn owner_only(_options: &mut OpenOptions) {}
 
+/// Creates a directory, and every missing parent, for the owner only
+/// (RVW-25).
+pub fn create_private_dir(path: &Path) -> Result<(), StoreError> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path).map_err(io(path))
+}
+
+/// Opens a file for appending, created for the owner only (RVW-25).
+pub fn append_private(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    owner_only(&mut options);
+    options.open(path)
+}
+
 fn sync_dir(path: &Path) {
     if let Some(parent) = path.parent() {
         if let Ok(dir) = File::open(parent) {
@@ -134,13 +155,13 @@ impl SwapDir {
 
     /// Creates the directory.
     pub fn create(&self) -> Result<(), StoreError> {
-        fs::create_dir_all(&self.root).map_err(io(&self.root))
+        create_private_dir(&self.root)
     }
 
     /// Moves the swap aside, into `archive/<label>`, so a new one can start.
     pub fn archive(&self, data_dir: &Path, label: &str) -> Result<PathBuf, StoreError> {
         let archive = data_dir.join("archive");
-        fs::create_dir_all(&archive).map_err(io(&archive))?;
+        create_private_dir(&archive)?;
         let mut target = archive.join(label);
         let mut suffix = 1;
         while target.exists() {

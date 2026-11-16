@@ -378,7 +378,7 @@ pub fn adaptor_sign(
 }
 
 /// A plain ECDSA signature made with the pinned library, low `s`.
-fn ecdsa_sign(signer: &BitcoinSecretKey, digest: &[u8; 32]) -> Signature {
+pub fn ecdsa_sign(signer: &BitcoinSecretKey, digest: &[u8; 32]) -> Signature {
     let secret =
         secp256kfun::Scalar::<secp256kfun::marker::Secret, secp256kfun::marker::Zero>::from_bytes(
             *signer.to_be_bytes(),

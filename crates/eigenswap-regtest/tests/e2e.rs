@@ -427,6 +427,42 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
     let (_, again) = rig.cli("resume", &resume).await;
     assert_eq!(again["waiting_for"], out["waiting_for"]);
     assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 2);
+    // RVW-20: a re-sent transaction is not progress. A run that polls for
+    // seconds at one block height hands the cancel transaction to the node
+    // at most once, although the node would accept it every time.
+    let cancel_txid = *rig
+        .chain
+        .lock()
+        .expect("not poisoned")
+        .broadcasts
+        .last()
+        .expect("cancel");
+    let sent = |rig: &Rig| {
+        rig.chain
+            .lock()
+            .expect("not poisoned")
+            .submissions
+            .iter()
+            .filter(|txid| **txid == cancel_txid)
+            .count()
+    };
+    let before = sent(&rig);
+    let (code, _) = rig
+        .cli(
+            "resume",
+            &["--cancel-refund", "--wait-secs", "4", "--poll-secs", "1"],
+        )
+        .await;
+    assert_eq!(code, 2);
+    assert!(
+        sent(&rig) <= before + 1,
+        "the cancel transaction was submitted {} more times in one run",
+        sent(&rig) - before
+    );
+    assert!(
+        sent(&rig) <= 3,
+        "one submission per process and block height at most"
+    );
 
     // Cancel confirms. One `resume` broadcasts the refund.
     rig.mine(1);
@@ -1267,6 +1303,71 @@ async fn a_lagging_electrum_server_is_waited_for_with_a_bound() {
     assert!(started.elapsed() < Duration::from_secs(8));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn everything_in_the_data_directory_is_for_the_owner_only() {
+    // RVW-25: keys, swap state and logs, the directories that hold them,
+    // and what is left behind by an archive.
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new("modes", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
+    assert_eq!(code, 0, "{out}");
+    rig.cli("status", &[]).await;
+    let mut pending = vec![rig.data_dir.clone()];
+    let mut seen = Vec::new();
+    while let Some(path) = pending.pop() {
+        let mode = std::fs::metadata(&path)
+            .expect("exists")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "{} has mode {:o}",
+            path.display(),
+            mode & 0o777
+        );
+        if path.is_dir() {
+            for entry in std::fs::read_dir(&path).expect("readable") {
+                pending.push(entry.expect("an entry").path());
+            }
+        } else {
+            seen.push(
+                path.file_name()
+                    .expect("a name")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    for name in [
+        "wallet.key",
+        "config.json",
+        "harness.log",
+        "record.bin",
+        "state.log",
+        "identity.key",
+        "meta.json",
+    ] {
+        assert!(
+            seen.iter().any(|file| file == name),
+            "{name} was not checked: {seen:?}"
+        );
+    }
+    // No temporary file is left behind.
+    assert!(seen.iter().all(|file| !file.ends_with(".tmp")), "{seen:?}");
+    // The archive is private too.
+    let (code, out) = rig.cli("archive", &[]).await;
+    assert_eq!(code, 0, "{out}");
+    let archive = rig.data_dir.join("archive");
+    let mode = std::fs::metadata(&archive)
+        .expect("exists")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o077, 0, "archive has mode {:o}", mode & 0o777);
+}
+
 #[tokio::test]
 async fn a_destination_the_sweep_could_not_pay_is_refused_before_the_maker_is_asked() {
     let rig = Rig::new("destination", Behavior::default(), REGTEST_GENESIS_HEADER).await;
@@ -1691,6 +1792,28 @@ async fn a_maker_that_never_acknowledges_the_signature_changes_nothing() {
             && text.contains("did not finish within 2 s"),
         "the log names the request and its deadline"
     );
+    // RVW-3: the Monero lock falls below the release depth (a reorganization
+    // on the fake daemon). The machine stops asking, and the driver drops
+    // the pending transmission instead of repeating it.
+    captured.rig.monero.lock().expect("not poisoned").height = 140;
+    run_for(&mut live, &mut position, 400).await;
+    let before = captured.rig.stub.log().encsig_requests.len();
+    assert_eq!(
+        run_for(&mut live, &mut position, 4_500).await,
+        Outcome::Waiting
+    );
+    assert_eq!(state_name(&position.state), "SigReady");
+    assert_eq!(
+        captured.rig.stub.log().encsig_requests.len(),
+        before,
+        "nothing may be sent while the Monero lock is too shallow"
+    );
+    captured.rig.monero.lock().expect("not poisoned").height = 150;
+    run_for(&mut live, &mut position, 4_500).await;
+    assert!(
+        captured.rig.stub.log().encsig_requests.len() > before,
+        "transmission resumes once the conditions hold again"
+    );
     // What the operator is told names the maker, not a block.
     drop(live);
     let (code, out) = captured
@@ -1803,7 +1926,12 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
         .complete(
             TxKind::Redeem,
             &adaptor::decrypt(&maker.spend_share, &released),
-            &graph.sign(TxKind::Redeem, &maker.bitcoin).expect("signs"),
+            // The maker's own plain signature, made outside the taker's
+            // library: the taker's signer refuses the redeem (RVW-1).
+            &common::ecdsa_sign(
+                &maker.bitcoin,
+                graph.template(TxKind::Redeem).expect("exists").digest(),
+            ),
         )
         .expect("a valid redeem");
     publish(&captured.rig, redeem);

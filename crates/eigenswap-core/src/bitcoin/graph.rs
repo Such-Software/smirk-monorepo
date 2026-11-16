@@ -82,6 +82,9 @@ pub enum GraphError {
     /// XMR-50, FSM-72: an adaptor signature does not verify on the template.
     #[error(transparent)]
     Adaptor(#[from] AdaptorError),
+    /// RVW-1: the taker's key never signs the redeem or a refund in plain.
+    #[error("refused (RVW-1): the taker's key does not produce a plain signature on {0:?}")]
+    PlainSignatureRefused(TxKind),
 }
 
 /// Everything the graph is a function of. All of it is known at setup
@@ -388,7 +391,30 @@ impl TransactionGraph {
 
     /// Signs one template with `b`: a plain low-S signature over its
     /// `SIGHASH_ALL` digest (BTC-6, BTC-37, SET-57).
+    ///
+    /// Refuses the redeem and both refunds (RVW-1). A plain taker signature
+    /// on the redeem would let the maker take the Bitcoin without revealing
+    /// its key share; on the redeem the taker only ever produces an adaptor
+    /// signature ([`Self::encrypted_sign_redeem`]). Its signatures on the
+    /// refunds exist only inside [`Self::complete_refund`], as completions
+    /// of the maker's adaptor signatures.
     pub fn sign(&self, kind: TxKind, key: &BitcoinSecretKey) -> Result<Signature, GraphError> {
+        if matches!(
+            kind,
+            TxKind::Redeem | TxKind::FullRefund | TxKind::PartialRefund
+        ) {
+            return Err(GraphError::PlainSignatureRefused(kind));
+        }
+        self.sign_any(kind, key)
+    }
+
+    /// A plain signature on any template. Crate-private: used to complete
+    /// a refund, and by tests that play the maker.
+    pub(crate) fn sign_any(
+        &self,
+        kind: TxKind,
+        key: &BitcoinSecretKey,
+    ) -> Result<Signature, GraphError> {
         Ok(ecdsa::sign(key, &self.template(kind)?.digest))
     }
 
@@ -454,7 +480,7 @@ impl TransactionGraph {
     ) -> Result<Transaction, GraphError> {
         self.verify_refund_encsig(kind, &spend_share.public_secp(), maker_encsig)?;
         let maker_signature = adaptor::decrypt(spend_share, maker_encsig);
-        let taker_signature = self.sign(kind, key)?;
+        let taker_signature = self.sign_any(kind, key)?;
         self.complete(kind, &taker_signature, &maker_signature)
     }
 
@@ -977,8 +1003,8 @@ pub(crate) mod tests {
             TxKind::Withhold,
             TxKind::Mercy,
         ] {
-            let taker = graph.sign(kind, &parties.taker_key).expect("exists");
-            let maker = graph.sign(kind, &parties.maker_key).expect("exists");
+            let taker = graph.sign_any(kind, &parties.taker_key).expect("exists");
+            let maker = graph.sign_any(kind, &parties.maker_key).expect("exists");
             assert!(graph
                 .verify(kind, &parties.taker_key.public_key(), &taker)
                 .expect("exists"));
@@ -1145,7 +1171,7 @@ pub(crate) mod tests {
         // The maker decrypts with s_a and completes redeem.
         let taker_signature = adaptor::decrypt(&parties.maker_share, &encsig);
         let maker_signature = graph
-            .sign(TxKind::Redeem, &parties.maker_key)
+            .sign_any(TxKind::Redeem, &parties.maker_key)
             .expect("exists");
         let signed = graph
             .complete(TxKind::Redeem, &taker_signature, &maker_signature)
@@ -1168,8 +1194,8 @@ pub(crate) mod tests {
             (TxKind::Reclaim, 548),
             (TxKind::Mercy, 548),
         ] {
-            let taker = graph.sign(kind, &parties.taker_key).expect("exists");
-            let maker = graph.sign(kind, &parties.maker_key).expect("exists");
+            let taker = graph.sign_any(kind, &parties.taker_key).expect("exists");
+            let maker = graph.sign_any(kind, &parties.maker_key).expect("exists");
             let weight = graph
                 .complete(kind, &taker, &maker)
                 .expect("valid")
@@ -1181,6 +1207,63 @@ pub(crate) mod tests {
             // BTC-66: the fee schedule size is an upper bound on the real one.
             let vsize = graph.complete(kind, &taker, &maker).expect("valid").vsize();
             assert!(vsize <= params.fees.max_vsize);
+        }
+    }
+
+    #[test]
+    fn no_public_path_gives_a_plain_taker_signature_on_the_redeem_or_a_refund() {
+        // RVW-1.
+        for deposit in [0, 40_000] {
+            let parties = parties(0x61);
+            let graph = TransactionGraph::build(&params(
+                &parties,
+                SwapNetwork::Mainnet,
+                1_000_000,
+                deposit,
+            ))
+            .expect("valid");
+            let taker = parties.taker_key.public_key();
+            for kind in [TxKind::Redeem, TxKind::FullRefund, TxKind::PartialRefund] {
+                assert_eq!(
+                    graph.sign(kind, &parties.taker_key),
+                    Err(GraphError::PlainSignatureRefused(kind)),
+                    "{kind:?}"
+                );
+            }
+            // Whatever the public signer does return verifies on none of
+            // the three protected templates.
+            let protected: Vec<&Template> =
+                [TxKind::Redeem, TxKind::FullRefund, TxKind::PartialRefund]
+                    .into_iter()
+                    .filter_map(|kind| graph.template(kind).ok())
+                    .collect();
+            assert!(!protected.is_empty());
+            for template in graph.templates() {
+                let Ok(signature) = graph.sign(template.kind(), &parties.taker_key) else {
+                    continue;
+                };
+                for guarded in &protected {
+                    assert!(
+                        !ecdsa::verify(&taker, guarded.digest(), &signature),
+                        "a signature on {:?} also signs {:?}",
+                        template.kind(),
+                        guarded.kind()
+                    );
+                }
+            }
+            // The redeem adaptor signature is not a plain signature either:
+            // without the maker's share it does not verify.
+            let encsig = graph
+                .encrypted_sign_redeem(&parties.taker_key, &parties.maker_share.public_secp())
+                .expect("signs");
+            let bytes = encsig.to_bytes();
+            let mut as_plain = [0u8; 64];
+            as_plain[..32].copy_from_slice(&bytes[1..33]);
+            as_plain[32..].copy_from_slice(&bytes[66..98]);
+            if let Ok(candidate) = Signature::from_bytes(as_plain) {
+                let redeem = graph.template(TxKind::Redeem).expect("exists");
+                assert!(!ecdsa::verify(&taker, redeem.digest(), &candidate));
+            }
         }
     }
 }

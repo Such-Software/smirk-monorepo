@@ -23,6 +23,10 @@ const MAX_RATIO_DIGITS: usize = 19;
 const MAX_RATIO_EXPONENT: i32 = 64;
 /// Longest ratio token examined.
 const MAX_RATIO_TOKEN: usize = 96;
+/// Largest exponent magnitude printed as a plain decimal (RVW-14). Twice
+/// the parse bound plus the digits of the mantissa, so every parsed value
+/// prints plainly and nothing prints more than about 180 characters.
+const DISPLAY_PLAIN_EXPONENT: u32 = 160;
 
 /// A refusal raised while decoding a quote response.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -71,7 +75,9 @@ impl Decimal {
             }
             None => (token, 0),
         };
-        if exponent.abs() > MAX_RATIO_EXPONENT {
+        // RVW-14: by magnitude, so that the most negative value is refused
+        // like any other instead of overflowing its own absolute value.
+        if exponent.unsigned_abs() > MAX_RATIO_EXPONENT.unsigned_abs() {
             return Err(bad);
         }
         let (integer, fraction) = match number.split_once('.') {
@@ -98,12 +104,9 @@ impl Decimal {
             return Err(bad);
         }
         let mantissa: u64 = significant.parse().map_err(|_| bad.clone())?;
-        let scale = i32::try_from(fraction.len()).map_err(|_| bad)?;
-        Ok(Self {
-            mantissa,
-            exponent: exponent - scale,
-        }
-        .normalized())
+        let scale = i32::try_from(fraction.len()).map_err(|_| bad.clone())?;
+        let exponent = exponent.checked_sub(scale).ok_or(bad)?;
+        Ok(Self { mantissa, exponent }.normalized())
     }
 
     fn normalized(mut self) -> Self {
@@ -170,6 +173,12 @@ fn pow10(exponent: u32) -> Option<u128> {
 impl core::fmt::Display for Decimal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let digits = self.mantissa.to_string();
+        // RVW-14: bounded output for any value of the type, not only for
+        // the ones `parse` admits. Beyond the plain-decimal range the
+        // exponent is written out instead of that many zeros.
+        if self.exponent.unsigned_abs() > DISPLAY_PLAIN_EXPONENT {
+            return write!(f, "{digits}e{}", self.exponent);
+        }
         if self.exponent >= 0 {
             f.write_str(&digits)?;
             for _ in 0..self.exponent {
@@ -177,7 +186,6 @@ impl core::fmt::Display for Decimal {
             }
             return Ok(());
         }
-        // `usize` holds any exponent `parse` admits.
         let scale = usize::try_from(self.exponent.unsigned_abs()).unwrap_or(usize::MAX);
         if digits.len() > scale {
             let (integer, fraction) = digits.split_at(digits.len() - scale);
@@ -329,6 +337,73 @@ mod tests {
 
     fn ratio(token: &str) -> Decimal {
         Decimal::parse(token).expect("valid token")
+    }
+
+    #[test]
+    fn exponents_of_every_magnitude_are_bounded() {
+        // RVW-14: the bound holds in both directions and at the edges of
+        // the integer type, where an absolute value overflows.
+        for token in ["1e64", "1e-64", "1E64", "0.5e-64", "1e+64", "0e-64"] {
+            assert!(Decimal::parse(token).is_ok(), "{token}");
+        }
+        for token in [
+            "1e65",
+            "1e-65",
+            "1e2147483647",
+            "1e-2147483647",
+            "1e-2147483648",
+            "1e2147483648",
+            "1e-2147483649",
+            "1e99999999999999999999",
+            "1e-99999999999999999999",
+            "0e-2147483648",
+            "0.0000000000000000001e-2147483648",
+        ] {
+            assert_eq!(
+                Decimal::parse(token),
+                Err(QuoteDecodeError::InvalidRatio),
+                "{token}"
+            );
+        }
+        // The same through a whole quote body.
+        let body = |ratio: &str| {
+            format!(
+                r#"{{"price":1,"min_quantity":1,"max_quantity":2,"refund_policy":{{"type":"PartialRefund","content":{{"anti_spam_deposit_ratio":{ratio}}}}}}}"#
+            )
+        };
+        assert!(decode_quote(body("1e-2147483648").as_bytes(), 4096).is_err());
+        assert!(decode_quote(body("1e-6").as_bytes(), 4096).is_ok());
+
+        // Printing is bounded for every value of the type.
+        for (mantissa, exponent) in [
+            (1u64, i32::MIN),
+            (1, i32::MAX),
+            (u64::MAX, -161),
+            (u64::MAX, 161),
+            (u64::MAX, -160),
+            (u64::MAX, 160),
+            (7, -64),
+            (7, 64),
+        ] {
+            let text = Decimal { mantissa, exponent }.to_string();
+            assert!(
+                text.len() <= 200,
+                "{mantissa}e{exponent} prints {} characters",
+                text.len()
+            );
+        }
+        assert_eq!(
+            Decimal {
+                mantissa: 1,
+                exponent: i32::MIN
+            }
+            .to_string(),
+            "1e-2147483648"
+        );
+        // Every value the parser admits prints as a plain decimal.
+        let smallest = Decimal::parse("0.0000000000000000001e-64").expect("within bounds");
+        assert!(!smallest.to_string().contains('e'));
+        assert_eq!(Decimal::parse(&smallest.to_string()), Ok(smallest));
     }
 
     #[test]

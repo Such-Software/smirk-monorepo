@@ -238,10 +238,7 @@ async fn init(
     let endpoints = endpoints(arguments, data_dir)?;
     // The guard runs before anything is created.
     let mut env = Environment::open(endpoints).await?;
-    std::fs::create_dir_all(data_dir).map_err(|source| StoreError::Io {
-        path: data_dir.to_owned(),
-        source,
-    })?;
+    crate::store::create_private_dir(data_dir)?;
     let key_path = data_dir.join("wallet.key");
     let created = !key_path.exists();
     if created {

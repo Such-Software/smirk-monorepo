@@ -36,7 +36,7 @@ Optional, about 40 seconds, loopback only:
 nice -n 15 cargo test --locked -j 4 --manifest-path crates/eigenswap-regtest/Cargo.toml
 ```
 
-Expected: `10 passed` and `18 passed`. The tests write only under the target
+Expected: `10 passed` and `19 passed`. The tests write only under the target
 directory and the system's temporary directory.
 
 ## 2. How every command behaves
@@ -58,7 +58,12 @@ directory and the system's temporary directory.
   `quote`, the maker may have stalled: `ctl.sh stop`, `ctl.sh start`, new data
   directory.
 - One swap per data directory. `ctl.sh start` makes a fresh chain, so use a
-  new, empty `--data-dir` after every `ctl.sh start`.
+  new, empty `--data-dir` after every `ctl.sh start`. A data directory written
+  by an earlier build is refused: the state log format changed.
+- The data directory, everything in it and the log are readable by the owner
+  only.
+- A transaction is handed to the node at most once per block height, however
+  long a command polls.
 - Secret keys are not printed or logged. Do not pass `--debug-secrets` unless
   asked to.
 - The harness uses three ports: maker 39939, Electrum 39302, Monero daemon
