@@ -7,7 +7,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { LwsUnspent, LwsRandomOuts } from '../../chain/types';
 import { selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from '../wow-follower-plan';
 import { fetchDecoyRings } from '../../decoy-ring';
-import { WowLedgerRefusal, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
+import { WowLedgerRefusal, allWowLedgerRows, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
 const point=(n:number)=>bytesToHex(ed25519.ExtendedPoint.BASE.multiply(BigInt(n)).toRawBytes());
 function fixture(){
  const source:LwsUnspent={per_byte_fee:10,fee_mask:100,outputs:[0,1].map(i=>({amount:'10000',public_key:point(i+1),tx_pub_key:point(i+10),index:i,global_index:i+1,height:100,rct:point(i+20),spend_key_images:[],subaddr_index:{major:0,minor:i}}))};
@@ -205,7 +205,7 @@ test('actual readonly operation query rejects copied and foreign wallet/admissio
  const admissions=new WeakMap<object,unknown>([[admission,wallet]]),sessions=new WeakMap<object,unknown>([[admission,session]]),operationRefs=new WeakMap<object,unknown>([[reference,{session,id:row.id32}]]);
  const fail=(cause:string)=>{throw new WowLedgerRefusal(cause);};
  const assertAdmission=await actualLedgerFunction('assertWowSpendAdmission',{admissions,fail});
- const operationRow=await actualLedgerFunction('operationRow',{operationRefs,fail}),operationSummary=await actualLedgerFunction('operationSummary');
+ const operationRow=await actualLedgerFunction('operationRow',{operationRefs,allWowLedgerRows,fail}),operationSummary=await actualLedgerFunction('operationSummary');
  const WalletKeystore={wowSpendGateFor:(value:unknown)=>value===wallet?gate:foreignGate};
  const query=await actualLedgerFunction('assertOwnedOperation',{assertWowSpendAdmission:assertAdmission,sessions,WalletKeystore,operationRow,operationSummary,fail});
  const view=query(wallet,admission,reference);assert.equal(view.kind,'FollowerWow');assert.equal(view.purpose.queryDigest32,row.purpose.queryDigest32);assert.equal(view.operation32,row.id32);
@@ -232,7 +232,7 @@ test('actual persistence refuses purpose downgrade or missing binding before cod
  const row={id32:'6'.repeat(64),kind:'FollowerWow',purpose,phase:'Reserved',plan,planDigest32:wowSpendPlanDigest(plan),preparation:null,signed:null,observation:null,
   authorityHistory:[{session32:'7'.repeat(64),walletGeneration:1,providerGeneration:1,clientGeneration:1,backendIdentity32:'8'.repeat(64),url:'https://fixture.invalid',dialect:'namespaced',fence:'9'.repeat(64),reservationRevision:1,validUntil:'1999999999'}]};
  const snapshot={schema:1,namespace:'a'.repeat(64),genesis:'b'.repeat(64),revision:1,fence:'9'.repeat(64),operations:[row]};
- const persist=await actualLedgerFunction('persistOperationSnapshot',{validateWowLedgerSnapshot,assertWowBroadcastTransition,
+ const persist=await actualLedgerFunction('persistOperationSnapshot',{validateWowLedgerSnapshot,assertWowBroadcastTransition,allWowLedgerRows,
   canonicalJson:(value:unknown)=>JSON.stringify(value),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
  for(const next of [{...row,kind:'OrdinaryWow',purpose:undefined},{...row,purpose:{...purpose,targetDigest32:'c'.repeat(64)}},{...row,phase:'PreparingStarted'}]){
   const changed={...next};if(changed.kind==='OrdinaryWow')Reflect.deleteProperty(changed,'purpose');let privateWork=false;

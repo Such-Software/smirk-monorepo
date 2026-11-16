@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import ts from 'typescript';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { spendLedgerEnvelopeBytes, encodeSpendLedgerBackup } from '../../../payments/spend-ledger-backup';
 import { canonicalJson } from '../../../state/session-state';
 import { nativeRecoveryEnvelopeDigest, validateRecoveryDescriptor } from '../protocol-recovery';
 import { settlementDescriptor } from './backup-selection-fixtures';
@@ -95,8 +96,8 @@ function fundingCollector(f:ReturnType<typeof model>) {
  const guard=new Function('backupInventories','fail','assertNativeBackupReservation',ts.transpileModule(guardCode,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText+';return {assertLtcBackupInventoryUnfunded};')(backupInventories,fail,()=>{});
  const child={namespace32:validateRecoveryDescriptor(selected.recoveryDescriptorJson).protocolNamespace32,fence:{present:true,value:{version:1,token32:h(900),state:'released'}},record:{ciphertext:childBytes}};
  let childReads=0;
- const api=functions('protocol-bridge-host.ts',['collectLeaderBackupPass','bindLeaderFundingLease','backupJob','backupComponentFacts'],{validateSettlementDescriptor,validateRecoveryDescriptor,recoveryStore:()=>catalog,settlementOwner:()=>state,backupFail:fail,assertFundingInventoryOwner:()=>{},readLtcFundingLeaseInventory:async()=>inventory,assertLtcBackupInventoryUnfunded:guard.assertLtcBackupInventoryUnfunded,canonicalJson,ProtocolDatabase:class{async snapshotReleasedForBackup(){childReads++;return structuredClone(child);}revoke(){}async drain(){}close(){}},hexToBytes,bytesToHex,sha256,sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024,backupComponents:(value:unknown)=>value,serializeBackupEnvelope:f.serializeBackupEnvelope,fundingContinuity:(ref:object)=>{assert.equal(ref,host);return saved;},fundingContinuityOwner:f.owner,refused:()=>new Error('continuity'),claimLtcFundingLeaseContinuity:()=>proof,assertLtcFundingLeaseContinuity:()=>{}});
- return {api,host,lease,inventory,operations,child,catalogRows,get childReads(){return childReads;},async capture(){const components=await api.collectLeaderBackupPass(host,state,checkpoint,originalV6,{funding:proof});return api.backupComponentFacts(components);},acquire(){ledger=hrow('index','index',21);},async bind(){saved.phase='finished';saved.facts.stamp.originalV6=bytesToHex(originalV6);await api.bindLeaderFundingLease(host,lease);}};
+ const api=functions('protocol-bridge-host.ts',['collectLeaderBackupPass','bindLeaderFundingLease','backupJob','backupComponentFacts'],{spendLedgerEnvelopeBytes,encodeSpendLedgerBackup,validateSettlementDescriptor,validateRecoveryDescriptor,recoveryStore:()=>catalog,settlementOwner:()=>state,backupFail:fail,assertFundingInventoryOwner:()=>{},readLtcFundingLeaseInventory:async()=>inventory,assertLtcBackupInventoryUnfunded:guard.assertLtcBackupInventoryUnfunded,canonicalJson,ProtocolDatabase:class{async snapshotReleasedForBackup(){childReads++;return structuredClone(child);}revoke(){}async drain(){}close(){}},hexToBytes,bytesToHex,sha256,sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),MAX_NATIVE_SETTLEMENT_BACKUP_BYTES:32*1024*1024,backupComponents:(value:unknown)=>value,serializeBackupEnvelope:f.serializeBackupEnvelope,fundingContinuity:(ref:object)=>{assert.equal(ref,host);return saved;},fundingContinuityOwner:f.owner,refused:()=>new Error('continuity'),claimLtcFundingLeaseContinuity:()=>proof,assertLtcFundingLeaseContinuity:()=>{}});
+ return {api,host,lease,inventory,operations,child,catalogRows,addHistory(ciphertext:Uint8Array){const {history:_history,...head}=ledger;ledger={...head,schema:2,history:[{...head,schema:1,ciphertext}]};},get childReads(){return childReads;},async capture(){const components=await api.collectLeaderBackupPass(host,state,checkpoint,originalV6,{funding:proof});return api.backupComponentFacts(components);},acquire(){ledger=hrow('index','index',21);},async bind(){saved.phase='finished';saved.facts.stamp.originalV6=bytesToHex(originalV6);await api.bindLeaderFundingLease(host,lease);}};
 }
 test('shipping funding lease collector accepts the exact current case without changing retained components',async()=>{
  const f=model(),collector=fundingCollector(f);await f.start();f.saved.facts.components=await collector.capture();f.advance();await f.api.finishFundingWatchCas(f.saved,4);collector.acquire();await collector.bind();assert.equal(f.saved.phase,'ready');assert.equal(f.saved.failed,false);
@@ -118,4 +119,17 @@ test('shipping collector refuses additional catalog or settlement history before
   else f.rows.cases.push({...f.rows.cases[0],id:h(702)});
   await assert.rejects(collector.capture());assert.equal(collector.childReads,0);
  }
+});
+
+
+test('shipping funding backup counts and fingerprints retained ledger history',async()=>{
+ const f=model(),collector=fundingCollector(f),page=new Uint8Array(40).fill(7);
+ collector.addHistory(page);
+ const before=await collector.capture();
+ assert.equal(before.ltc.ledger.history[0].bytes,page.length);
+ page[0]^=1;
+ const after=await collector.capture();
+ assert.notEqual(after.ltc.ledger.history[0].ciphertextDigest32,before.ltc.ledger.history[0].ciphertextDigest32);
+ collector.addHistory(new Uint8Array(16*1024*1024));
+ await assert.rejects(collector.capture(),error=>error instanceof Error&&error.message==='capacity');
 });
