@@ -1,3 +1,4 @@
+import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
@@ -254,6 +255,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     foregroundSuspended={Boolean(view.reverseLeader?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager=>manager.resumeForeground())} onRefresh={invoke(manager=>manager.refreshSettlement())} onCloseView={closeView}/>}
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
@@ -291,6 +293,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
    {!view?.reverseMaker&&<><h2>Draft a WOW for LTC offer</h2><p>Enter the amount of WOW to give and LTC to receive. Drafting does not reserve funds.</p>
@@ -364,6 +367,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
   </div>}
  </section>;
 }

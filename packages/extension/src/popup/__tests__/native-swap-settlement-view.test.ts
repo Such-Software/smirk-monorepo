@@ -29,3 +29,10 @@ test('missing, malformed and unbounded serialized snapshots cannot reach present
   for (const text of ['', '{', 'null', '[]', '{}', ' '.repeat(64 * 1024 + 1)])
     assert.throws(() => nativeSwapSettlementView(text), NativeSwapMetadataRefusal);
 });
+
+test('optional verified timing preserves old metadata and refuses malformed public projections',()=>{
+ const deadlines={schema:1,source32:hash(1),anchorHeight:'100',anchorHash32:hash(2),chainMedianTime:'100000',observedAt:'100000',refundMaturesAtMtp:'115360',releaseBeforeMtp:'111760',peerRecoveryMaturesAtMtp:null,refundSpendMaturesAtHeight:'110',trust:'selected-backend-node',financialAuthority:false};
+ assert.equal(Object.hasOwn(nativeSwapSettlementView(JSON.stringify(metadata())),'deadlines'),false);
+ assert.deepEqual(nativeSwapSettlementView(JSON.stringify({...metadata(),deadlines})).deadlines,deadlines);
+ for(const changed of [{...deadlines,financialAuthority:true},{...deadlines,releaseBeforeMtp:'100'},{...deadlines,privateKey:'PRIVATE_CANARY'}])assert.throws(()=>nativeSwapSettlementView(JSON.stringify({...metadata(),deadlines:changed})),NativeSwapMetadataRefusal);
+});

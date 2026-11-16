@@ -46,6 +46,8 @@ pub(super) struct Record {
     deposit_transaction: Option<[u8; 32]>,
     deposit_global_index: Option<u64>,
     ltc_anchor: Option<LtcAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deadline_observation: Option<super::deadline_observation::DeadlineObservation>,
 }
 pub(super) enum Phase {
     Pending,
@@ -91,6 +93,7 @@ impl Record {
             deposit_transaction: None,
             deposit_global_index: None,
             ltc_anchor: None,
+            deadline_observation: None,
         };
         for kind in [
             EffectKind::Msg4,
@@ -396,8 +399,9 @@ impl Record {
     }
     pub(super) fn metadata(&self, checkpoint: [u8; 32]) -> Result<String> {
         let details = self.capsule.public_funding_details()?;
+        if let Some(value)=&self.deadline_observation { value.check(self.ltc_anchor.as_ref().ok_or(Failure::Identity)?)?; }
         let effects:Vec<_>=self.effects.iter().map(|v|serde_json::json!({"kind":v.kind.name(),"digest32":hex::encode(v.digest),"attempts":v.attempts,"state":v.phase.name()})).collect();
-        serde_json::to_string(&serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects})).map_err(|_|Failure::Encoding)
+        serde_json::to_string(&super::deadline_observation::metadata(serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects}), self.deadline_observation.as_ref())?).map_err(|_|Failure::Encoding)
     }
     /// Public identity only, from the authenticated cached transaction. No retry or dispatch.
     pub(super) fn retained_sweep_identity(&self, checkpoint: [u8; 32]) -> Result<String> {
@@ -416,6 +420,9 @@ impl Record {
             "transaction32":hex::encode(effect.local_id),"wireDigest32":hex::encode(effect.digest),
             "state":effect.phase.name(),"attempts":effect.attempts
         })).map_err(|_| Failure::Encoding)
+    }
+    pub(super) fn mark_deadline_observation_time(&mut self, now: u64) {
+        if let Some(value) = &mut self.deadline_observation { value.observed_at(now); }
     }
     pub(super) fn next_revision(&mut self) -> Result<()> {
         self.revision = self.revision.checked_add(1).ok_or(Failure::Revision)?;
@@ -532,6 +539,16 @@ impl Record {
                 return Err(Failure::Identity);
             }
         }
+        // Display extraction cannot add a financial refusal or invent unsupported units.
+        self.deadline_observation = (|| {
+            let refund_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(false)).ok()?;
+            let spend_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(true)).ok()?;
+            let delay = csv_seconds(refund_tx.input.first()?.sequence).ok()?;
+            if spend_tx.input.first()?.sequence.to_consensus_u32()!=1 { return None; }
+            let tip = LtcTip { height: height.to_string(), median_time: mtp.to_string() };
+            Some(super::deadline_observation::DeadlineObservation::capture(&anchor, &tip, &lock, refund.as_ref(), delay,
+                super::deadline_observation::SecondDelay::Blocks(1), None))
+        })();
         self.ltc_anchor = Some(anchor);
         self.funding_seen = true;
         Ok(LtcObservation {
@@ -980,6 +997,7 @@ impl Record {
                 lock_maturity = Some(parent_mtp.checked_add(delay).ok_or(Failure::Clock)?);
             }
         } else {
+            self.deadline_observation = None;
             // Null means unknown, never a proof that the transaction was not published.
             if source.refund.is_some() || source.claim.is_some() {
                 return Err(Failure::Reserved);
@@ -1009,6 +1027,7 @@ impl Record {
             }
         }
         self.ltc_anchor = Some(anchor);
+        self.mark_deadline_observation_time(now);
         self.funding_preflight = Some(FundingPreflight {
             digest: hash(raw),
             now,

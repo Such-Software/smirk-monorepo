@@ -1,6 +1,7 @@
 /** Recovery presentation carries public metadata and explicit choices only. */
 import {useState} from 'preact/hooks';
-import {Button} from '@smirk/ui';
+import {Button,NativeSwapDeadlines,type NativeSwapSettlementMetadata} from '@smirk/ui';
+import {NativeSwapReminderPanel} from './native-swap-reminder-panel';
 import {atomicToText} from './format';
 import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -13,6 +14,7 @@ export interface NativeFollowerRecoveryPanelProps {
 }
 export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
  const [text,setText]=useState('');const view=props.view;
+ const timing=(view?.metadata as (NativeFollowerRecoveryView['metadata']&Pick<NativeSwapSettlementMetadata,'deadlines'>)|undefined)?.deadlines??null;
  const live=props.available&&props.ready!==false&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
  const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
   onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
@@ -27,6 +29,8 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
   {view&&<>
    <p role="status">Recovery: {view.phase}. {view.busy?'Action pending.':''}</p>
+   <NativeSwapDeadlines observation={timing}/>
+   <NativeSwapReminderPanel metadata={view.metadata} busy={props.busy||view.busy}/>
    <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}

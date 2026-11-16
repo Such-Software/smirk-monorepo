@@ -889,6 +889,7 @@ impl Actor {
                                 }
                                 _ => unreachable!(),
                             }
+                            record.mark_deadline_observation_time(actor.store.now()?);
                         }
                         let (digest, local) = if retry {
                             record.retry_exact(kind)?
@@ -971,6 +972,7 @@ impl Actor {
                             .await?;
                             actor.store.check_live()?;
                             record.retain_claim(&ltc)?;
+                            record.mark_deadline_observation_time(actor.store.now()?);
                             let transaction = record.deposit_transaction()?;
                             let wow = source_text(
                                 wow_evidence(

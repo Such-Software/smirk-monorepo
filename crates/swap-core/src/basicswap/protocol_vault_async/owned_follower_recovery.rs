@@ -306,6 +306,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         } else {
             self.retain_initial_deposit(wow)?;
             self.state.claim = Some(candidate);
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await?;
         }
@@ -337,6 +338,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         if self.state.swipe_prepared.is_empty() {
             self.retain_initial_deposit(wow)?;
             self.state.swipe_prepared = candidate;
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await?;
         }
@@ -384,6 +386,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             self.state.deposit = deposit;
             self.state.sweep_prepared = preparation;
             self.state.sweep_started = true;
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await
         }
@@ -436,6 +439,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.retain_initial_deposit(wow)?;
         self.state.migrate_v2()?;
         self.state.refund_signed = wire;
+        self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
         self.state.anchor = chain.anchor;
         self.save().await
     }
@@ -485,6 +489,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         }
         self.current()?;
         let digest = if retry { self.state.retry_effect(kind)? } else { self.state.begin_effect(kind)? };
+        self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
         self.state.anchor = chain.anchor;
         self.save().await?;
         self.current()?;

@@ -109,3 +109,6 @@ export type { GrinSessionRef, GrinSessionSummary } from './payments/grin-session
 
 export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
+
+export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS} from "./swaps/basicswap/deadline-observation";
+export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock} from "./swaps/basicswap/deadline-observation";

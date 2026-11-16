@@ -289,3 +289,5 @@ export type {NativeSwapRecoveryProps,NativeSwapRecoveryResult,NativeSwapRecovery
 
 export {NativeSwapReceivedWow} from './components/NativeSwapReceivedWow';
 export type {NativeSwapReceivedWowProps,NativeSwapReceivedWowResult} from './components/NativeSwapReceivedWow';
+
+export {NativeSwapDeadlines} from './components/NativeSwapDeadlines';

@@ -644,6 +644,17 @@ impl RecoveryCapsule {
             mtp,
         })
     }
+    pub(super) fn deadline_observation(&self, chain: &RecoveryChain, now: u64) -> Result<super::deadline_observation::DeadlineObservation> {
+        let (original, state) = self.open_original()?;
+        let (_, _, graph) = follower_claim::canonical_graph(&state, &original)?;
+        let lock = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
+        let lock = ltc_evidence::raw_transaction(lock, chain.anchor.height, true)?;
+        let refund = chain.source.refund.as_ref().map(|v| ltc_evidence::raw_transaction(v, chain.anchor.height, true)).transpose()?;
+        let tip=ltc_evidence::LtcTip { height:chain.anchor.height.to_string(),median_time:chain.mtp.to_string() };
+        Ok(super::deadline_observation::DeadlineObservation::capture(&chain.anchor,&tip,&lock,refund.as_ref(),
+            ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?,
+            super::deadline_observation::SecondDelay::Time(ltc_evidence::csv_seconds(graph.swipe.input[0].sequence)?),Some(now)))
+    }
     pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain) -> Result<u64> {
         let (a, state) = self.open_original()?;
         let (lock, _, graph) = follower_claim::canonical_graph(&state, &a)?;

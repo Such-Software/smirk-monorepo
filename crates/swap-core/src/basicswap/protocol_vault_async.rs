@@ -5,6 +5,8 @@ use rand_core::CryptoRngCore;
 #[cfg(any(feature="basicswap-owned-follower",feature="basicswap-funded-leader"))]
 pub(super) mod ltc_evidence;
 #[cfg(any(feature="basicswap-owned-follower-recovery",feature="basicswap-funded-leader"))]
+mod deadline_observation;
+#[cfg(any(feature="basicswap-owned-follower-recovery",feature="basicswap-funded-leader"))]
 mod observed_witness;
 // Stock active-bid transport lifetime, separate from negotiation and on-chain CSV.
 pub(in crate::basicswap) const ACTIVE_BID_MESSAGE_TTL_SECONDS: u32 = 172_800;

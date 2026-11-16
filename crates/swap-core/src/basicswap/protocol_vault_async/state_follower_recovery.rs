@@ -22,6 +22,8 @@ pub(super) struct State {
     pub(super) reservation: Option<Reservation>,
     pub(super) signed_deposit: Option<SignedDeposit>,
     pub(super) anchor: ltc_evidence::LtcAnchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) deadline_observation: Option<super::deadline_observation::DeadlineObservation>,
     pub(super) claim: Option<follower_claim::StoredClaim>,
     pub(super) refund_spend: Vec<u8>,
     pub(super) sweep_started: bool,
@@ -95,6 +97,7 @@ impl State {
             reservation: None,
             signed_deposit: None,
             anchor,
+            deadline_observation: None,
             claim: None,
             refund_spend: Vec::new(),
             sweep_started: false,
@@ -307,12 +310,13 @@ impl State {
         {
             return Err(Failure::Identity);
         }
+        if let Some(value)=&self.deadline_observation { value.check(&self.anchor)?; }
         let r=self.reservation.as_ref().map(|r|serde_json::json!({"operation32":hex::encode(r.operation),"planDigest32":hex::encode(r.plan),"purposeDigest32":hex::encode(r.purpose)}));
         let d=self.signed_deposit.as_ref().map(|d|serde_json::json!({"transaction32":hex::encode(d.transaction),"wireDigest32":hex::encode(d.wire)}));
         owned_follower_recovery::canonical_json(
-            &serde_json::json!({"schema":1,"kind":"follower-recovery","wallet32":hex::encode(self.capsule.wallet),"session32":hex::encode(self.capsule.session),"graph32":hex::encode(self.capsule.graph),
+            &super::deadline_observation::metadata(serde_json::json!({"schema":1,"kind":"follower-recovery","wallet32":hex::encode(self.capsule.wallet),"session32":hex::encode(self.capsule.session),"graph32":hex::encode(self.capsule.graph),
             "source32":hex::encode(self.capsule.policy.source),"artifact32":hex::encode(self.capsule.policy.artifact),"v4Digest32":hex::encode(self.capsule.parent_digest),"v4Revision":self.capsule.parent_revision.to_string(),"msg4Receipt32":hex::encode(projection.msg4),
-            "baseCapsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"revision":self.revision.to_string(),"policyDigest32":hex::encode(hash(&serde_json::to_vec(&self.capsule.policy).map_err(|_|Failure::Encoding)?)),"watchReceiptDigest32":hex::encode(self.capsule.watch_digest()),"targetDigest32":hex::encode(projection.target),"originalLtcProof32":hex::encode(self.capsule.original_ltc_proof),"c1":r,"signedDeposit":d}),
+            "baseCapsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"revision":self.revision.to_string(),"policyDigest32":hex::encode(hash(&serde_json::to_vec(&self.capsule.policy).map_err(|_|Failure::Encoding)?)),"watchReceiptDigest32":hex::encode(self.capsule.watch_digest()),"targetDigest32":hex::encode(projection.target),"originalLtcProof32":hex::encode(self.capsule.original_ltc_proof),"c1":r,"signedDeposit":d}), self.deadline_observation.as_ref())?,
         )
     }
 }

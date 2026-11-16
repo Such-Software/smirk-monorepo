@@ -26,6 +26,7 @@ import { bootBackendSelection } from '../backend-boot';
 import { installDappBridge } from './dapp/dispatch';
 import { clearDappPublicCache } from './dapp/provider';
 import { installDmWatcher } from './dm-watch';
+import {installSwapReminders} from './swap-reminders';
 import { installJobsCoordinator } from './jobs/coordinator';
 
 // Point the API at the configured backend: build default → durable user
@@ -94,3 +95,6 @@ installJobsCoordinator();
 // gift-wraps (+ notifications). No key here; the popup decrypts. No-op until the
 // popup sets a watch config on unlock.
 installDmWatcher();
+
+// Public snapshots only; dormant until the owner explicitly enables reminders.
+installSwapReminders();
