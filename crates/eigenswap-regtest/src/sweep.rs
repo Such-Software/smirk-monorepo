@@ -16,6 +16,9 @@
 use std::{
     future::Future,
     ops::{Bound, RangeBounds},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 use eigenswap_core::{
@@ -33,7 +36,7 @@ use monero_wallet::{
         ProvidesUnvalidatedDecoys, ScannableBlock, TransactionsError,
     },
     ringct::RctType,
-    send::{Change, SignableTransaction},
+    send::{Change, Eventuality, SignableTransaction},
     transaction::{Input, NotPruned, Pruned, Timelock, Transaction, TransactionPrefix},
     OutputWithDecoys, Scanner, ViewPair, WalletOutput,
 };
@@ -46,6 +49,22 @@ use crate::monerod::Monerod;
 pub const RING_SIZE: u8 = 16;
 /// XMR-85: the largest fee rate accepted, in piconero per weight unit.
 pub const MAX_FEE_PER_WEIGHT: u64 = 10_000_000;
+/// RVW-10: the most the sweep may pay in fees, in piconero (0.01 XMR).
+pub const MAX_SWEEP_FEE: u64 = 10_000_000_000;
+/// RVW-10: the most the sweep may pay in fees as a share of its input, in
+/// basis points (1 percent).
+pub const MAX_SWEEP_FEE_BASIS_POINTS: u64 = 100;
+/// RVW-10: the largest rounding unit accepted from the daemon. The fee is
+/// rounded up to a multiple of it; mainnet's is 10^4.
+pub const MAX_QUANTIZATION_MASK: u64 = 1_000_000;
+/// RVW-12: how long ring selection may take before it is abandoned.
+pub const RING_SELECTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// RVW-11: the file in the swap directory that holds the ring.
+pub const RING_FILE: &str = "sweep-ring.bin";
+
+/// RVW-12: set when a ring selection outlived its deadline. Its thread may
+/// still be running; no second one is started in this process.
+static SELECTION_ABANDONED: AtomicBool = AtomicBool::new(false);
 
 /// Why no sweep was produced.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -155,6 +174,7 @@ impl ProvidesUnvalidatedDecoys for Monerod {
                     distribution.len()
                 )));
             }
+            check_distribution(&distribution).map_err(InterfaceError::InvalidInterface)?;
             Ok(distribution)
         }
     }
@@ -197,6 +217,29 @@ impl ProvidesUnvalidatedDecoys for Monerod {
                 .collect()
         }
     }
+}
+
+/// RVW-12: the cumulative output counts a daemon reports must never fall,
+/// and over a long range they must grow. A flat distribution would make the
+/// selection sample the same few outputs for ever.
+fn check_distribution(distribution: &[u64]) -> Result<(), String> {
+    if distribution.windows(2).any(|pair| pair[1] < pair[0]) {
+        return Err("the output distribution falls somewhere; it must be cumulative".into());
+    }
+    // The selection reads the last year of blocks; over more blocks than the
+    // ten of the spendable age, a chain in use has more outputs than a ring.
+    let (first, last) = (
+        distribution.first().copied().unwrap_or(0),
+        distribution.last().copied().unwrap_or(0),
+    );
+    if distribution.len() > 10 && last.saturating_sub(first) < u64::from(RING_SIZE) {
+        return Err(format!(
+            "the output distribution grows by {} outputs over {} blocks, too few to select a ring from",
+            last.saturating_sub(first),
+            distribution.len()
+        ));
+    }
+    Ok(())
 }
 
 /// Scans one transaction for outputs to `(spend, view)`, with the
@@ -348,11 +391,24 @@ pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSw
         fee = necessary;
     }
     let (signable, amount) = settled.ok_or_else(|| retry("the fee did not settle"))?;
+    // RVW-10: bounded in absolute terms and as a share of the input, before
+    // anything is signed.
+    check_fee(fee, plan.input_amount)?;
+    // RVW-13: what the signed transaction must turn out to be.
+    let intended = Eventuality::from(signable.clone());
 
     let spend = Scalar::read(&mut spend_key.as_slice()).map_err(refused)?;
     let transaction = signable
         .sign(&mut OsRng, &Zeroizing::new(spend))
         .map_err(|error| refused(format!("the sweep could not be signed: {error}")))?;
+    // RVW-13: the signed sweep pays the stored destination exactly as
+    // planned, before it is stored or submitted.
+    let pruned: Transaction<Pruned> = transaction.clone().into();
+    if !intended.matches(&pruned) {
+        return Err(refused(
+            "RVW-13: the signed sweep does not pay the destination as planned",
+        ));
+    }
 
     // XMR-83, XMR-85: check the shape and the fee of what was signed.
     let Transaction::V2 {
@@ -390,10 +446,35 @@ pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSw
     })
 }
 
+/// RVW-10: the sweep fee may be at most [`MAX_SWEEP_FEE`] and at most
+/// [`MAX_SWEEP_FEE_BASIS_POINTS`] of the input.
+pub fn check_fee(fee: u64, input_amount: u64) -> Result<(), SweepError> {
+    let share_cap = u128::from(input_amount) * u128::from(MAX_SWEEP_FEE_BASIS_POINTS) / 10_000;
+    if fee > MAX_SWEEP_FEE || u128::from(fee) > share_cap {
+        return Err(refused(format!(
+            "RVW-10: the sweep fee of {fee} piconero is above the cap ({MAX_SWEEP_FEE} piconero, or {MAX_SWEEP_FEE_BASIS_POINTS} basis points of the {input_amount} piconero input)"
+        )));
+    }
+    Ok(())
+}
+
 /// The fee rate for the sweep: the daemon's estimate at priority 2,
 /// "normal" (XMR-85). A rate above ten million piconero per weight unit is
 /// refused.
+///
+/// RVW-10: the rates must not fall with priority, so priority 2 is never
+/// below priority 1, the daemon's minimum; and the rounding unit is bounded.
 pub fn fee_rate(fees: &[u64], quantization_mask: u64) -> Result<FeeRate, SweepError> {
+    if fees.windows(2).any(|pair| pair[1] < pair[0]) {
+        return Err(retry(
+            "the daemon's fee estimates fall with priority; they are not used (RVW-10)",
+        ));
+    }
+    if quantization_mask > MAX_QUANTIZATION_MASK {
+        return Err(refused(format!(
+            "RVW-10: the daemon's fee rounding unit of {quantization_mask} piconero is above {MAX_QUANTIZATION_MASK}"
+        )));
+    }
     // Four values are priorities 1 to 4; an older daemon reports one.
     // SPEC-GAP(XMR-85): "priority 2" is read as the second of the four
     // rates of `get_fee_estimate`. See QUESTIONS.md, round five, S3.
@@ -419,6 +500,7 @@ pub async fn build(
     maker_share: &MakerSpendShare,
     verified: &VerifiedLock,
     destination: &str,
+    ring_path: &Path,
 ) -> Result<BuiltSweep, SweepError> {
     let destination = parse_destination(destination)?;
     // XMR-80: `s = s_a + s_b`, checked against `S` by the core.
@@ -493,17 +575,138 @@ pub async fn build(
         ));
     }
 
-    // XMR-83: ring members from the daemon's output distribution.
-    let top_block = usize::try_from(top).map_err(retry)?;
-    let input = OutputWithDecoys::new(&mut OsRng, monerod, RING_SIZE, top_block, output)
-        .await
-        .map_err(|error| retry(format!("ring selection failed: {error:?}")))?;
+    // RVW-11: everything that can fail is fetched before the ring is
+    // selected, so a failure never leads to a second selection.
     let estimate = monerod.fee_estimate().await.map_err(retry)?;
+    let fee_rate = fee_rate(&estimate.fees, estimate.quantization_mask)?;
+
+    // XMR-83, RVW-11: ring members from the daemon's output distribution,
+    // selected once, stored with the swap, and reused for every retry and
+    // rebuild. Different requests between retries would let the daemon
+    // tell the real output from the decoys.
+    let input = match load_ring(ring_path, &output)? {
+        Some(input) => input,
+        None => {
+            let top_block = usize::try_from(top).map_err(retry)?;
+            let input = select_ring(*monerod, top_block, output).await?;
+            crate::store::write_atomic(ring_path, &input.serialize())
+                .map_err(|error| retry(format!("the ring could not be stored: {error}")))?;
+            input
+        }
+    };
     let plan = SweepPlan {
         input,
         input_amount: verified.amount,
-        fee_rate: fee_rate(&estimate.fees, estimate.quantization_mask)?,
+        fee_rate,
         destination,
     };
     sign(&plan, &spend_key.to_le_bytes())
+}
+
+/// RVW-11: the stored ring, if one was selected before. A stored ring that
+/// cannot be read, or that is not for this output, is refused and never
+/// replaced: replacing it is what the clause forbids.
+pub fn load_ring(
+    path: &Path,
+    output: &WalletOutput,
+) -> Result<Option<OutputWithDecoys>, SweepError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(retry(format!(
+                "the stored ring {} cannot be read: {error}",
+                path.display()
+            )))
+        }
+    };
+    let mut reader = bytes.as_slice();
+    let input = OutputWithDecoys::read(&mut reader)
+        .ok()
+        .filter(|_| reader.is_empty())
+        .ok_or_else(|| {
+            refused(format!(
+                "RVW-11: the stored ring {} does not decode; it is not replaced",
+                path.display()
+            ))
+        })?;
+    let decoys = input.decoys();
+    let real = usize::from(decoys.signer_index());
+    let same_output = input.key() == output.key()
+        && input.commitment().amount == output.commitment().amount
+        && input.commitment().commit() == output.commitment().commit()
+        && decoys.len() == usize::from(RING_SIZE)
+        && decoys.positions().get(real).copied() == Some(output.index_on_blockchain());
+    if !same_output {
+        return Err(refused(format!(
+            "RVW-11: the stored ring {} is not for this lock output; it is not replaced",
+            path.display()
+        )));
+    }
+    Ok(Some(input))
+}
+
+/// RVW-12: ring selection, bounded in time. The vendored selection loops
+/// on data the daemon supplies without a bound of its own, and it does not
+/// yield while it does, so it runs on a thread of its own, and a selection
+/// that outlives [`RING_SELECTION_TIMEOUT`] is abandoned for the rest of
+/// the process.
+async fn select_ring(
+    monerod: Monerod,
+    top_block: usize,
+    output: WalletOutput,
+) -> Result<OutputWithDecoys, SweepError> {
+    if SELECTION_ABANDONED.load(Ordering::Acquire) {
+        return Err(refused(
+            "RVW-12: an earlier ring selection in this process never finished; check the Monero daemon, then run resume again",
+        ));
+    }
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("ring-selection".into())
+        .spawn(move || {
+            let selected = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(retry)
+                .and_then(|runtime| {
+                    runtime
+                        .block_on(OutputWithDecoys::new(
+                            &mut OsRng, &monerod, RING_SIZE, top_block, output,
+                        ))
+                        .map_err(|error| retry(format!("ring selection failed: {error:?}")))
+                });
+            let _ = sender.send(selected);
+        })
+        .map_err(retry)?;
+    match tokio::time::timeout(RING_SELECTION_TIMEOUT, receiver).await {
+        Ok(Ok(selected)) => selected,
+        Ok(Err(_)) => Err(retry("ring selection ended without an answer")),
+        Err(_elapsed) => {
+            SELECTION_ABANDONED.store(true, Ordering::Release);
+            Err(refused(format!(
+                "RVW-12: ring selection did not finish within {} s; the daemon's data may be hostile",
+                RING_SELECTION_TIMEOUT.as_secs()
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_distribution_must_be_cumulative_and_growing() {
+        // RVW-12.
+        let growing: Vec<u64> = (0..40).map(|block| 20 + block * 2).collect();
+        check_distribution(&growing).expect("a chain in use");
+        let mut falling = growing.clone();
+        falling[20] = 0;
+        assert!(check_distribution(&falling).is_err());
+        // Flat for long: the selection would sample the same outputs for ever.
+        assert!(check_distribution(&[500; 40]).is_err());
+        // A short range is too short to judge growth.
+        check_distribution(&[500; 5]).expect("a few blocks");
+    }
 }

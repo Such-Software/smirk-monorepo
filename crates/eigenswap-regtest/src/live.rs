@@ -23,8 +23,9 @@ use eigenswap_core::{
         tx::{Transaction, Txid},
     },
     machine::{
-        outcome_is_provisional, wake_deadline, BitcoinView, Effect, Event, MinedHeights,
-        MoneroLockRef, Observation, State, SwapRecord, TakerPolicy, TxStatus, WakeDeadline,
+        outcome_is_provisional, wake_deadline, BitcoinView, Effect, Event, KeyImageEvidence,
+        MinedHeights, MoneroLockRef, Observation, State, SwapRecord, SweepEvidence, TakerPolicy,
+        TxStatus, WakeDeadline,
     },
     monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
     params::{
@@ -192,6 +193,10 @@ pub struct Live {
     /// attempt failed if it did.
     observed_this_run: bool,
     observation_error: Option<String>,
+    /// RVW-9: the stored sweep, and the Monero height at which it was
+    /// first found absent from the daemon, in this run. Keyed by the sweep,
+    /// so that a rebuilt one starts counting afresh.
+    sweep_absent_since: Option<([u8; 32], u64)>,
 }
 
 /// Seconds per block assumed when a block height is turned into a time:
@@ -293,6 +298,7 @@ impl Live {
             last_chain_log: String::new(),
             observed_this_run: false,
             observation_error: None,
+            sweep_absent_since: None,
         }
     }
 
@@ -805,6 +811,7 @@ impl Live {
             maker_share,
             &verified,
             &self.destination,
+            &self.dir.path(sweep::RING_FILE),
         ))
         .await
         {
@@ -1104,7 +1111,62 @@ impl Live {
         if let Some(event) = Box::pin(self.publish_sweep(position)).await {
             Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
         }
+        if let Some(event) = Box::pin(self.sweep_evidence(position)).await {
+            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+        }
         Ok(())
+    }
+
+    /// RVW-9, XMR-87: what the daemon says about a stored sweep it does not
+    /// know. The machine decides from it whether to rebuild; nothing is
+    /// sent while the daemon knows the sweep or cannot be read.
+    ///
+    /// SPEC-GAP(RVW-9): one daemon is "every queried pool", and the time of
+    /// absence is counted within one run only, so a restart starts it again.
+    /// Both err toward waiting. See QUESTIONS.md, round seven, W10.
+    async fn sweep_evidence(&mut self, position: &Position) -> Option<Event> {
+        let (State::SweepBuilt { sweep, .. } | State::SweepPublished { sweep, .. }) =
+            &position.state
+        else {
+            self.sweep_absent_since = None;
+            return None;
+        };
+        let txid = sweep::transaction_hash(sweep)?;
+        let known = self.env.monerod.transaction(&txid).await.ok()?;
+        let height = self.env.monerod.info().await.ok()?.height;
+        if known.is_some() {
+            self.sweep_absent_since = None;
+            return None;
+        }
+        let since = match self.sweep_absent_since {
+            Some((absent, since)) if absent == txid => since,
+            _ => {
+                self.sweep_absent_since = Some((txid, height));
+                height
+            }
+        };
+        let key_image = read_json(&self.dir.path("sweep.json"))
+            .ok()
+            .and_then(|summary| {
+                summary["key_image"]
+                    .as_str()
+                    .and_then(hex::decode_array::<32>)
+            })?;
+        let key_image = match self.env.monerod.key_image_status(&key_image).await {
+            Ok(0) => KeyImageEvidence::Unspent,
+            // The stored sweep is unknown to the daemon, so a spend in the
+            // chain is another transaction. The search for it, ten blocks
+            // deep, is not done here (XMR-87).
+            Ok(1) => KeyImageEvidence::SpentByAnother {
+                confirmations: None,
+            },
+            // A spend seen only in a pool decides nothing (XMR-87).
+            Ok(_) | Err(_) => KeyImageEvidence::Unknown,
+        };
+        Some(Event::SweepEvidence(SweepEvidence {
+            absent_for_blocks: height.saturating_sub(since),
+            key_image,
+        }))
     }
 
     /// Observes the chains for `status` without stepping the machine.

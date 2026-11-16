@@ -34,7 +34,10 @@ use eigenswap_core::{
         setup::{decode_message4, Envelope},
     },
 };
-use eigenswap_regtest::sweep::{fee_rate, parse_destination, scan_transaction, SweepError};
+use eigenswap_regtest::sweep::{
+    check_fee, fee_rate, parse_destination, scan_transaction, SweepError, MAX_QUANTIZATION_MASK,
+    MAX_SWEEP_FEE,
+};
 use eigenswap_regtest::{
     commands::{begin, execute, load_wallet},
     driver::{advance, run, state_name, Actions, Journal, Live, Outcome, Position, RunOptions},
@@ -2360,6 +2363,131 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
 }
 
 #[tokio::test]
+async fn a_sweep_that_cannot_be_mined_is_rebuilt_on_the_same_ring() {
+    // RVW-9: a signed sweep absent from the daemon for 30 blocks, with the
+    // key image unspent, is given up and rebuilt from the stored share.
+    // RVW-11: the rebuild reuses the stored ring; nothing is asked again.
+    let mut captured = captured("rebuild", |_| {}).await;
+    let (mut live, mut position, record) = captured.start().await;
+    run_for(&mut live, &mut position, 300).await;
+    captured.rig.mine(1);
+    captured.maker_locks_monero(138);
+    until_xmr_seen(&mut captured, &mut live, &mut position).await;
+    captured.rig.monero.lock().expect("not poisoned").height = 147;
+    run_until(&mut live, &mut position, "SigSent", 30).await;
+    let requests = captured.rig.stub.log().encsig_requests;
+    let (_, released) = decode_encrypted_signature_request(&requests[0]).expect("decodes");
+    let maker = captured_maker_keys();
+    let graph = record.graph();
+    let redeem = graph
+        .complete(
+            TxKind::Redeem,
+            &adaptor::decrypt(&maker.spend_share, &released),
+            &common::ecdsa_sign(
+                &maker.bitcoin,
+                graph.template(TxKind::Redeem).expect("exists").digest(),
+            ),
+        )
+        .expect("a valid redeem");
+    publish(&captured.rig, redeem);
+    captured.rig.mine(1);
+
+    // The daemon never takes the sweep.
+    captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .refuse_submissions = u32::MAX;
+    run_until(&mut live, &mut position, "SweepBuilt", 30).await;
+    let State::SweepBuilt { sweep: first, .. } = position.state.clone() else {
+        panic!("a stored sweep");
+    };
+    let dir = SwapDir::in_data_dir(&captured.rig.data_dir);
+    let ring = std::fs::read(dir.path(eigenswap_regtest::sweep::RING_FILE)).expect("stored");
+    let asked = captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .requested_outs
+        .len();
+
+    // 29 blocks: not yet. The share and the lock reference stay (RVW-8).
+    captured.rig.monero.lock().expect("not poisoned").height += 29;
+    run_for(&mut live, &mut position, 300).await;
+    assert_eq!(state_name(&position.state), "SweepBuilt");
+    // 30 blocks: rebuilt.
+    captured.rig.monero.lock().expect("not poisoned").height += 1;
+    let mut rebuilt = None;
+    for _ in 0..20 {
+        run_for(&mut live, &mut position, 200).await;
+        if let State::SweepBuilt { sweep, .. } = &position.state {
+            if *sweep != first {
+                rebuilt = Some(sweep.clone());
+                break;
+            }
+        }
+    }
+    let rebuilt = rebuilt.unwrap_or_else(|| {
+        let text =
+            std::fs::read_to_string(captured.rig.data_dir.join("harness.log")).unwrap_or_default();
+        let tail: Vec<_> = text.lines().rev().take(25).collect();
+        panic!(
+            "no second sweep; state {}: {:#?}",
+            state_name(&position.state),
+            tail
+        )
+    });
+    assert!(live.report(&position)["notices"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .any(|notice| notice
+            .as_str()
+            .is_some_and(|text| text.contains("SweepReplaced"))));
+    assert_eq!(
+        std::fs::read(dir.path(eigenswap_regtest::sweep::RING_FILE)).expect("stored"),
+        ring,
+        "the ring file is unchanged"
+    );
+    assert_eq!(
+        captured
+            .rig
+            .monero
+            .lock()
+            .expect("not poisoned")
+            .requested_outs
+            .len(),
+        asked,
+        "no ring member was asked for again"
+    );
+    // Same input, same ring: the same key image, so at most one of the two
+    // sweeps can ever be mined.
+    let key_image = |raw: &[u8]| {
+        let transaction = MoneroTransaction::<NotPruned>::read(&mut &raw[..]).expect("decodes");
+        match &transaction.prefix().inputs[0] {
+            monero_wallet::transaction::Input::ToKey {
+                key_image,
+                key_offsets,
+                ..
+            } => (key_image.to_bytes(), key_offsets.clone()),
+            other => panic!("not a key input: {other:?}"),
+        }
+    };
+    assert_eq!(key_image(&first), key_image(&rebuilt));
+
+    // Once the daemon takes it, the swap goes on as before.
+    captured
+        .rig
+        .monero
+        .lock()
+        .expect("not poisoned")
+        .refuse_submissions = 0;
+    run_until(&mut live, &mut position, "SweepPublished", 30).await;
+}
+
+#[tokio::test]
 async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
     // FSM-48, FSM-74 to FSM-77, XMR-108.
     let mut captured = captured("punished-redeem", |_| {}).await;
@@ -2462,6 +2590,30 @@ async fn the_sweep_fee_rate_and_destination_rules() {
     // A daemon without a fee: tried again later.
     assert!(matches!(fee_rate(&[], 1), Err(SweepError::Retry(_))));
     assert!(matches!(fee_rate(&[0, 0], 1), Err(SweepError::Retry(_))));
+    // RVW-10: priority 2 is never below the daemon's minimum, priority 1;
+    // estimates that fall with priority are not used.
+    assert!(matches!(
+        fee_rate(&[4_700_000, 1_200_000, 19_000_000, 240_000_000], 10_000),
+        Err(SweepError::Retry(_))
+    ));
+    // RVW-10: the rounding unit is bounded, since the fee is rounded up to it.
+    assert!(fee_rate(&[20_000, 80_000], MAX_QUANTIZATION_MASK).is_ok());
+    assert!(matches!(
+        fee_rate(&[20_000, 80_000], MAX_QUANTIZATION_MASK + 1),
+        Err(SweepError::Refused(_))
+    ));
+    // RVW-10: the fee itself, absolute and as a share of the input.
+    check_fee(7_082_900_000, 1_000_000_000_000).expect("the fee of the test sweep");
+    check_fee(MAX_SWEEP_FEE, u64::MAX).expect("at the absolute cap");
+    assert!(matches!(
+        check_fee(MAX_SWEEP_FEE + 1, u64::MAX),
+        Err(SweepError::Refused(_))
+    ));
+    check_fee(100, 10_000).expect("one percent");
+    assert!(matches!(
+        check_fee(101, 10_000),
+        Err(SweepError::Refused(_))
+    ));
 
     // XMR-84: standard addresses and subaddresses in mainnet format.
     assert!(parse_destination(XMR_ADDRESS).is_ok());

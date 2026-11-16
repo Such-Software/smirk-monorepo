@@ -1022,6 +1022,43 @@ sweep, early refund, and withhold followed by mercy.
 - **Open.** Two independent sources per chain (section 07 item 10) remain
   integration work.
 
+### W10. Harness: the sweep (RVW-9 to RVW-13)
+
+- **RVW-10.** The fee is refused above 0.01 XMR or above 1 percent of the
+  input (`sweep::check_fee`), before anything is signed. The daemon's rounding
+  unit is refused above 10^6 piconero (mainnet's is 10^4). Rates that fall
+  with priority are not used, so priority 2 is never below priority 1, the
+  daemon's minimum; that is the floor. **Question:** are 0.01 XMR and
+  1 percent the intended caps?
+- **RVW-11.** The ring is selected once and stored as `sweep-ring.bin` in the
+  swap directory before signing, then reused for every retry and rebuild. A
+  stored ring that does not decode, or is not for the verified output, is
+  refused and never replaced. The fee estimate, the last call that can fail,
+  is now fetched before the ring is selected.
+- **RVW-12.** The output distribution must be cumulative and, over more than
+  ten blocks, grow by at least a ring's worth of outputs. The vendored
+  selection has an inner sampling loop with no bound and no await point: a
+  flat distribution makes it spin for ever, and an async timeout cannot
+  interrupt it. The harness runs selection on a thread of its own with a
+  120 s deadline and starts no second selection in a process whose first one
+  was abandoned. **Open:** the shipped wallet uses the same vendored
+  selection for ordinary sends. Bounding that loop in the vendored crate is
+  the real fix, and it touches the wallet's money path, so it needs the
+  owner's decision.
+- **RVW-13.** The destination is in `meta.json`, written and read back with
+  the record before the lock is broadcast, and a resumed swap never takes it
+  from the command line. The signed sweep is now checked against the
+  vendored library's `Eventuality` of the planned transaction (outputs,
+  amounts, no timelock) before it is stored or submitted.
+- **RVW-9, driver side.** The harness now sends `Event::SweepEvidence`: the
+  stored sweep unknown to the daemon, how many Monero blocks it has been
+  absent in this run, and the key image status (unspent, spent in the chain,
+  or a pool spend, which decides nothing). The absence is counted per sweep
+  transaction, so a rebuilt sweep starts from zero; without that, the new
+  sweep was rebuilt on every poll, which the new end-to-end test caught.
+  `SPEC-GAP(RVW-9)`: one daemon stands for "every queried pool", and a
+  restart starts the count again. Both err toward waiting.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
