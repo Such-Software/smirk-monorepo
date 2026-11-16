@@ -103,7 +103,7 @@ test('native and local peer routes remain reachable when both handlers are insta
 test('saved-only native access is labeled as recovery instead of a new peer swap', () => {
   const saved = swapProviderCards(undefined, undefined, false, true, false, true).find(c => c.id === 'p2p_nostr');
   assert.ok(saved);
-  assert.match(saved.name, /saved/i);
+  assert.match(saved.name, /find saved/i);
   assert.match(saved.blurb, /status|recovery/i);
   assert.doesNotMatch(saved.blurb, /browse|new trade/i);
 });

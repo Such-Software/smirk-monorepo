@@ -350,7 +350,7 @@ export function swapProviderCards(
     if (p.id === 'thorchain') return liveProvider(thor)
       ? [{ ...p, blurb: `Cross-chain pools. Available assets: ${tickerList(thor!)}.` }] : [];
     return nativeEntry || localSwaps ? [{ ...p, ...(nativeEntry && savedPeerOnly
-      ? { name: 'Saved peer-to-peer swaps', blurb: 'View saved swap status and recovery.' } : {}) }] : [];
+      ? { name: 'Find saved peer-to-peer swaps', blurb: 'Find saved swap status and recovery options.' } : {}) }] : [];
   });
 }
 
