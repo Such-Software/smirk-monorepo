@@ -8,6 +8,7 @@ import {FundedGuardRefusal,inspectArtifact,main,metadataArgs,validateFeatures,va
 const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_assertFundingWindow',
   'platformleadersettlement_close','platformleadersettlement_dispatchPreparedRecovery',
+  '__wbg_platformsettledsources_free','platformsettledsources_inspect','platformleadersettlement_sweepInclusionRequest','platformleadersettlement_observeSettledSources',
   'platformleadersettlement_retainedWowSweep','platformleadersettlement_ltcEvidenceRequest','platformleadersettlement_metadata','platformleadersettlement_observeClaimAndPrepareWowSweep',
   'platformleadersettlement_open','platformleadersettlement_previewAction',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
@@ -44,6 +45,8 @@ test('compiled inspection accepts an explicitly selected product without executi
 test('compiled product rejects a fixture constructor and a missing fixed settlement entry',async t=>{
   for(const name of fixture)await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
   await assert.rejects(inspectArtifact('product',await artifact(t,funded.filter(v=>v!=='platformleadersettlement_open'))),FundedGuardRefusal);
+  for(const name of ['platformleadersettlement_observeSettledSources','platformleadersettlement_sweepInclusionRequest','platformsettledsources_inspect','__wbg_platformsettledsources_free'])
+    await assert.rejects(inspectArtifact('product',await artifact(t,funded.filter(v=>v!==name))),FundedGuardRefusal);
 });
 test('prior products stay closed while synthetic fixtures require their fixed public helpers',async t=>{
   await inspectArtifact('prior-product',await artifact(t,[]));

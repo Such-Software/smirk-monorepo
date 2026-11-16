@@ -422,10 +422,10 @@ test('recovery ABI requires its separate explicit profile and complete custody l
 
 
 test('fixed product module seals the follower classes before any importer can substitute methods or wrappers',async()=>{
- const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw']};
+ const classes={PlatformLeaderSettlement:['metadata','ltcEvidenceRequest','sweepInclusionRequest','observeSettledSources','free','__destroy_into_raw'],PlatformSettledSources:['inspect','free','__destroy_into_raw'],PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw']};
  const original=Object.entries(classes).map(([name,methods])=>`export class ${name} { static __wrap(){} ${methods.map(method=>`${method}(){return "original"}`).join(' ')} }`).join('\n');
  const transformed=freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
- assert.notEqual(transformed,original);assert.equal(freezeFollowerOriginModule(original,FOLLOWER_PRODUCT_SELECTOR),original);
+ assert.notEqual(transformed,original);assert.notEqual(freezeFollowerOriginModule(original,FOLLOWER_PRODUCT_SELECTOR),original);
  const product=await import('data:text/javascript;base64,'+Buffer.from(transformed).toString('base64'));
  for(const [name,methods] of Object.entries(classes)){
   const cls=product[name],proto=cls.prototype;assert(Object.isFrozen(cls));assert(Object.isFrozen(proto));
@@ -464,7 +464,7 @@ test('reverse ABI is an exact new profile preserving forward recovery and exclud
 });
 
 test('combined product seals distinct reverse origins and all retained follower classes before import',async()=>{
- const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
+ const classes={PlatformLeaderSettlement:['metadata','ltcEvidenceRequest','sweepInclusionRequest','observeSettledSources','free','__destroy_into_raw'],PlatformSettledSources:['inspect','free','__destroy_into_raw'],PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
  PlatformReverseMaker:['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'],
  PlatformReverseRequester:['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close','free','__destroy_into_raw'],
  PlatformReverseLeader:['preview','completeInitialLeader','materializeLeader','inspectLeaderRecovery','prepareLeaderRecovery','previewFundedLeader','prepareFundedLeader','recoveryCatalogSupported','close','free','__destroy_into_raw'],

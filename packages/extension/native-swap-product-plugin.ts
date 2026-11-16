@@ -18,9 +18,15 @@ const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQU
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
-  if(selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&selector!==REVERSE_PRODUCT_SELECTOR)return source;
+  const base=source+`
+;for(const [cls,required] of [
+  [PlatformLeaderSettlement,["metadata","ltcEvidenceRequest","sweepInclusionRequest","observeSettledSources","free","__destroy_into_raw"]],
+  [PlatformSettledSources,["inspect","free","__destroy_into_raw"]]
+]){for(const name of required)if(typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=="function")throw new Error("Native settlement class ABI refused.");Object.freeze(cls.prototype);Object.freeze(cls);}
+`;
+  if(selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&selector!==REVERSE_PRODUCT_SELECTOR)return base;
   const reverse=selector===REVERSE_PRODUCT_SELECTOR;
-  return source+`
+  return base+`
 ;for(const [cls,required] of [
   [PlatformFollowerFundingOrigin,["consumeWithActor","free","__destroy_into_raw"]],
   [PlatformOwnedFollower,["recoveryPreparation","recoveryLtcRequest","recoveryWatchRequest","issueRecovery"]],

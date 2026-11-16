@@ -1318,6 +1318,109 @@ export async function observeHistoricalLeaderSweep(binding:NativeHistoricalRecip
     canFund:false as const,financialAuthority:false as const});
 }
 
+/** Opaque, short-lived source observation. It does not release an input or authorize funding. */
+export interface NativeSettledSourceProof { readonly type:'native-settled-source-proof' }
+interface NativeSettledSourceState {
+  readonly state:SettlementHostState;
+  readonly facts:Readonly<Record<string,unknown>>;
+  readonly native:import('@smirk/internal/protocol-owner-wasm').PlatformSettledSources;
+  current():void;
+}
+const settledSourceProofs=new WeakMap<NativeSettledSourceProof,NativeSettledSourceState>();
+const settledSourceIoUnknown=new WeakSet<SettlementHostState>();
+/** The host fetches both frames from its captured transport; callers cannot supply evidence. */
+export async function observeHistoricalSettledSources(binding:NativeHistoricalRecipientBinding,host:NativeSettlementHost,
+  actor:import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement):Promise<NativeSettledSourceProof> {
+  const saved=binding&&typeof binding==='object'?historicalRecipients.get(binding):undefined;
+  if(!saved||settlementOwner(host)!==saved.state||saved.state.original||historicalRecipientHosts.get(saved.state)!==binding
+    ||settledSourceIoUnknown.has(saved.state)||saved.state.runtime.hasPendingIo())throw refused();
+  const state=saved.state,product=await import('@smirk/internal/protocol-owner-wasm');
+  await product.default();
+  if(!(actor instanceof product.PlatformLeaderSettlement)||typeof product.PlatformSettledSources!=='function'
+    ||!Object.isFrozen(product.PlatformLeaderSettlement)||!Object.isFrozen(product.PlatformLeaderSettlement.prototype)
+    ||!Object.isFrozen(product.PlatformSettledSources)||!Object.isFrozen(product.PlatformSettledSources.prototype))throw refused();
+  const proto=product.PlatformLeaderSettlement.prototype,proofProto=product.PlatformSettledSources.prototype;
+  const metadata=proto.metadata,ltcRequest=proto.ltcEvidenceRequest,wowRequest=proto.sweepInclusionRequest,
+    verify=proto.observeSettledSources,inspect=proofProto.inspect;
+  if([metadata,ltcRequest,wowRequest,verify,inspect].some(method=>typeof method!=='function'))throw refused();
+  const checkpoint=state.readback,revision=state.revision,initialMetadata=metadata.call(actor);
+  const current=()=>{settlementOwnerFromState(state);state.runtime.assertCurrent();
+    if(settlementOwner(host)!==state||state.readback!==checkpoint||state.committed!==checkpoint||state.revision!==revision
+      ||proto.metadata!==metadata||proto.ltcEvidenceRequest!==ltcRequest||proto.sweepInclusionRequest!==wowRequest
+      ||proto.observeSettledSources!==verify||proofProto.inspect!==inspect||metadata.call(actor)!==initialMetadata)throw refused();};
+  current();const initial=historicalRecipientMetadata(state,initialMetadata);
+  if(initial.capsuleDigest32!==saved.funding.capsuleDigest32)throw refused();
+  const ltc=JSON.parse(ltcRequest.call(actor)) as LtcEvidenceRequest;
+  if(!ltc||typeof ltc!=='object'||ltc.lock_txid!==saved.funding.fundingTxid32)throw refused();
+  const wow=settlementObject(JSON.parse(wowRequest.call(actor)),['transaction','prior_tip_height']);
+  if(typeof wow.transaction!=='string'||! /^[0-9a-f]{64}$/.test(wow.transaction)
+    ||!Number.isSafeInteger(wow.prior_tip_height)||Number(wow.prior_tip_height)<=0)throw refused();
+  const terminals:Promise<void>[]=[];
+  const scope:SettlementTransportScope={client:state.runtime.client,signal:state.runtime.signal,
+    assertCurrent:current,trackTerminal:terminal=>{terminals.push(terminal);state.runtime.trackTerminal(terminal);}};
+  let ltcReply:Awaited<ReturnType<typeof transportLtc>>,wowReply:Awaited<ReturnType<typeof transportWow>>;
+  try {
+    ltcReply=await transportLtc(scope,ltc);current();
+    wowReply=await transportWow(scope,{transaction:wow.transaction,prior_tip_height:Number(wow.prior_tip_height)});current();
+    if(ltcReply.error||!ltcReply.data||wowReply.error||!wowReply.data||terminals.length===0)throw refused();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      const retired=await Promise.race([Promise.allSettled(terminals),new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(refused()),10_000);
+      })]);
+      if(retired.some(result=>result.status!=='fulfilled'))throw refused();
+    } finally {if(timer!==undefined)clearTimeout(timer);}
+    current();if(state.runtime.hasPendingIo())throw refused();
+  } catch(error) {settledSourceIoUnknown.add(state);throw error;}
+  const native=verify.call(actor,host,JSON.stringify(ltcReply.data),JSON.stringify(wowReply.data));
+  try {
+    if(!(native instanceof product.PlatformSettledSources))throw refused();
+    const fields=['schema','kind','wallet32','protocolNamespace32','session32','graphDigest32','reservationOperation32',
+      'planDigest32','authorityHistory32','capsuleDigest32','checkpointDigest32','checkpointRevision','fundingWireDigest32',
+      'fundingTxid32','claimTxid32','ltcSource32','ltcTipHeight','ltcTipHash32','ltcEvidenceDigest32',
+      'wowTransaction32','wowEvidenceDigest32','wowTipHeight','wowTipHash32','chainTrust','chainworkVerified','financialAuthority'];
+    const facts=Object.freeze(settlementObject(JSON.parse(inspect.call(native)),fields));
+    if(facts.schema!==1||facts.kind!=='native-settled-sources'||facts.wallet32!==state.wallet32
+      ||facts.protocolNamespace32!==validateRecoveryDescriptor(state.descriptor.recoveryDescriptorJson).protocolNamespace32
+      ||facts.session32!==state.descriptor.session32||facts.graphDigest32!==state.descriptor.graphDigest32
+      ||facts.reservationOperation32!==saved.funding.operation32||facts.planDigest32!==saved.funding.planDigest32
+      ||facts.authorityHistory32!==saved.funding.authorityHistory32||facts.capsuleDigest32!==saved.funding.capsuleDigest32
+      ||facts.checkpointDigest32!==checkpoint||facts.checkpointRevision!==String(revision)
+      ||facts.fundingTxid32!==saved.funding.fundingTxid32||facts.fundingWireDigest32!==saved.funding.fundingWireDigest32
+      ||facts.ltcSource32!==ltcReply.data.source_id||facts.wowTransaction32!==wow.transaction
+      ||facts.chainTrust!=='selected-backend-node'||facts.chainworkVerified!==false||facts.financialAuthority!==false)throw refused();
+    current();const wall=Date.now(),mono=performance.now();
+    const assertCurrent=()=>{current();const w=Date.now(),m=performance.now();
+      if(!Number.isFinite(w)||!Number.isFinite(m)||w<wall||m<mono||w-wall>=30_000||m-mono>=30_000
+        ||canonicalJson(settlementObject(JSON.parse(inspect.call(native)),fields))!==canonicalJson(facts))throw refused();};
+    const proof:NativeSettledSourceProof=Object.freeze({type:'native-settled-source-proof'});
+    settledSourceProofs.set(proof,{state,facts,native,current:assertCurrent});return proof;
+  } catch(error){native.free();throw error;}
+}
+
+/** Fixed consumer check only; a copied label or serialized projection cannot pass. */
+export function assertNativeSettledSourceProof(proof:NativeSettledSourceProof,wallet:UnlockedWallet,expected:Readonly<{
+  operation32:string;planDigest32:string;authorityHistory32:string;session32:string;graphDigest32:string;
+  protocolNamespace32:string;fundingTxid32:string;fundingWireDigest32:string;
+}>):void {
+  const saved=proof&&typeof proof==='object'?settledSourceProofs.get(proof):undefined;
+  if(!saved||saved.state.wallet!==wallet)throw refused();
+  saved.current();
+  const f=saved.facts;
+  if(f.reservationOperation32!==expected.operation32||f.planDigest32!==expected.planDigest32
+    ||f.authorityHistory32!==expected.authorityHistory32||f.session32!==expected.session32
+    ||f.graphDigest32!==expected.graphDigest32||f.protocolNamespace32!==expected.protocolNamespace32
+    ||f.fundingTxid32!==expected.fundingTxid32||f.fundingWireDigest32!==expected.fundingWireDigest32)throw refused();
+  saved.current();
+}
+
+/** Retire the opaque observation after its owning admission finishes or refuses. */
+export function closeNativeSettledSourceProof(proof:NativeSettledSourceProof):void {
+  const saved=proof&&typeof proof==='object'?settledSourceProofs.get(proof):undefined;
+  if(!saved)throw refused();
+  settledSourceProofs.delete(proof);saved.native.free();
+}
+
 /** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */
 export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, store: SettlementStore, id: string,
   relayUrls: readonly string[]): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {

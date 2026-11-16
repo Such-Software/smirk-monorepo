@@ -125,6 +125,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     close(): Promise<unknown>;
     free(): void;
   }
+  export class PlatformSettledSources { inspect():string; free():void; }
   export class PlatformLeaderSettlement {
     static open(capability:object):Promise<PlatformLeaderSettlement>;
     assertFundingWindow():string;
@@ -132,6 +133,8 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     metadata():string;
     ltcEvidenceRequest():string;
     retainedWowSweep():string;
+    sweepInclusionRequest():string;
+    observeSettledSources(host:object,ltc:string,wow:string):PlatformSettledSources;
     previewAction(action:string,input32?:string):string;
     takeFundingBinding():object;
     registerWowWatch(capability:object):Promise<string>;

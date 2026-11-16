@@ -1902,6 +1902,8 @@ mod funded_tests {
         let changed=fresh.capsule.changed_prior_evidence();assert!(fresh.retain_deposit(&changed).is_err());
         let advanced=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&advanced).expect("actual advancing WOW tip retains prior anchor");
         assert!(fresh.wow_prior_height().unwrap()>old_anchor);
+        let confirmed_claim = fresh.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        fresh.retain_claim(&confirmed_claim).expect("positive LTC claim and source anchor");
         fresh
             .fixture_claim_and_prepare(&claim, entropy)
             .expect("real raw capsule sweep preparation");
@@ -1979,6 +1981,17 @@ mod funded_tests {
         let mut altered: serde_json::Value = serde_json::from_slice(&source).unwrap();
         altered["transaction_blob"] = serde_json::json!("00");
         assert!(cached.observe_sweep_inclusion(altered.to_string().as_bytes()).is_err());
+        let ltc = cached.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        let settled = cached.observe_settled_sources(intent, &ltc, &source)
+            .unwrap_or_else(|failure| panic!("synthetic join refused: {failure:?}"));
+        let facts: serde_json::Value = serde_json::from_str(&settled.inspect(&cached, intent).unwrap()).unwrap();
+        assert_eq!(facts["fundingTxid32"], serde_json::from_slice::<serde_json::Value>(&ltc).unwrap()["lock"]["transaction"]);
+        assert!(settled.inspect(&cached, [9; 32]).is_err());
+        assert!(cached.observe_settled_sources(intent, &[], &source).is_err());
+        assert!(cached.observe_settled_sources(intent, &ltc, altered.to_string().as_bytes()).is_err());
+        let mut wrong_ltc: serde_json::Value = serde_json::from_slice(&ltc).unwrap();
+        wrong_ltc["claim"] = serde_json::Value::Null;
+        assert!(cached.observe_settled_sources(intent, wrong_ltc.to_string().as_bytes(), &source).is_err());
         // Scan the actual signed native writer output, not a synthetic commitment vector.
         {
             use monero_wallet::{block::{Block, BlockHeader}, ed25519::{CompressedPoint, Scalar},

@@ -49,6 +49,44 @@ pub(super) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deadline_observation: Option<super::deadline_observation::DeadlineObservation>,
 }
+/// Native source-relative settlement evidence; this alone is not a ledger permit.
+/// No caller constructor or serialization is provided.
+#[allow(dead_code)]
+pub(super) struct SettledSources {
+    wallet: [u8; 32], namespace: [u8; 32], session: [u8; 32], graph: [u8; 32],
+    operation: [u8; 32], plan: [u8; 32], history: [u8; 32], capsule: [u8; 32],
+    checkpoint: [u8; 32], revision: u64, funding_wire: [u8; 32], funding_txid: [u8; 32],
+    claim_txid: [u8; 32], ltc_source: [u8; 32], ltc_height: u64, ltc_tip: [u8; 32],
+    ltc_evidence: [u8; 32], wow: super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion,
+}
+
+impl SettledSources {
+    /// Owner revalidation only. The host must also revalidate both source scopes.
+    pub(super) fn inspect(&self, record: &Record, checkpoint: [u8; 32]) -> Result<String> {
+        let a = &record.capsule.association;
+        if checkpoint != self.checkpoint || record.revision != self.revision
+            || record.capsule.digest() != self.capsule || a.wallet != self.wallet
+            || a.protocol_namespace != self.namespace || a.session != self.session || a.graph != self.graph
+            || a.reservation != self.operation || a.plan != self.plan || a.history != self.history {
+            return Err(Failure::Identity);
+        }
+        use bitcoin::hashes::Hash;
+        serde_json::to_string(&serde_json::json!({"schema":1,"kind":"native-settled-sources",
+            "wallet32":hex::encode(self.wallet),"protocolNamespace32":hex::encode(self.namespace),
+            "session32":hex::encode(self.session),"graphDigest32":hex::encode(self.graph),
+            "reservationOperation32":hex::encode(self.operation),"planDigest32":hex::encode(self.plan),
+            "authorityHistory32":hex::encode(self.history),"capsuleDigest32":hex::encode(self.capsule),
+            "checkpointDigest32":hex::encode(self.checkpoint),"checkpointRevision":self.revision.to_string(),
+            "fundingWireDigest32":hex::encode(self.funding_wire),"fundingTxid32":bitcoin::Txid::from_byte_array(self.funding_txid).to_string(),
+            "claimTxid32":bitcoin::Txid::from_byte_array(self.claim_txid).to_string(),"ltcSource32":hex::encode(self.ltc_source),
+            "ltcTipHeight":self.ltc_height.to_string(),"ltcTipHash32":bitcoin::BlockHash::from_byte_array(self.ltc_tip).to_string(),
+            "ltcEvidenceDigest32":hex::encode(self.ltc_evidence),"wowTransaction32":hex::encode(self.wow.transaction),
+            "wowEvidenceDigest32":hex::encode(self.wow.source_digest),"wowTipHeight":self.wow.tip_height.to_string(),
+            "wowTipHash32":hex::encode(self.wow.tip_hash),"chainTrust":"selected-backend-node",
+            "chainworkVerified":false,"financialAuthority":false})).map_err(|_| Failure::Encoding)
+    }
+}
+
 pub(super) enum Phase {
     Pending,
     Ready,
@@ -422,6 +460,42 @@ impl Record {
         if hash(&effect.bytes) != effect.digest { return Err(Failure::Identity); }
         let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
         Ok(super::wow_settlement::wow_deposit_evidence::verify_retained_sweep_inclusion(&view, &effect.bytes, raw)?)
+    }
+
+    /// Authenticate both positive settlement branches against this sealed record.
+    /// The caller must still bind the live storage fence and selected transports.
+    #[allow(dead_code)]
+    pub(super) fn observe_settled_sources(&self, checkpoint: [u8; 32], ltc: &[u8], wow: &[u8]) -> Result<SettledSources> {
+        use bitcoin::hashes::Hash;
+        if checkpoint == [0; 32] { return Err(Failure::Identity); }
+        let prior = self.ltc_anchor.as_ref().ok_or(Failure::Reserved)?;
+        let (source, anchor, mtp) = inspect_ltc_source(ltc, Some(prior))?;
+        if source.refund.is_some() { return Err(Failure::Reserved); }
+        let lock = raw_transaction(source.lock.as_ref().ok_or(Failure::Reserved)?, anchor.height, true)?;
+        let lock_tx = source_transaction(&lock)?;
+        let mut body = lock_tx.clone();
+        for input in &mut body.input {
+            if !input.script_sig.is_empty() { return Err(Failure::Identity); }
+            input.witness = bitcoin::Witness::new();
+        }
+        if bitcoin::consensus::serialize(&body) != self.capsule.unsigned_lock() { return Err(Failure::Identity); }
+        let claim = raw_transaction(source.claim.as_ref().ok_or(Failure::Reserved)?, anchor.height, false)?;
+        let tip = LtcTip { height: anchor.height.to_string(), median_time: mtp.to_string() };
+        let (lock_height, _) = confirmed(&lock, &tip, 6)?;
+        let (claim_height, _) = confirmed(&claim, &tip, 6)?;
+        if claim_height <= lock_height { return Err(Failure::Clock); }
+        let claim_tx = source_transaction(&claim)?;
+        let current = self.capsule.claim(&bitcoin::consensus::serialize(&claim_tx))?;
+        let retained = self.capsule.claim(self.observed_claim.as_ref().ok_or(Failure::Reserved)?)?;
+        if current.capsule != retained.capsule || current.claim_txid != retained.claim_txid
+            || current.peer_spend.as_slice() != retained.peer_spend.as_slice() { return Err(Failure::Identity); }
+        let wow = self.observe_sweep_inclusion(wow)?;
+        let a = &self.capsule.association;
+        Ok(SettledSources { wallet:a.wallet, namespace:a.protocol_namespace, session:a.session, graph:a.graph,
+            operation:a.reservation, plan:a.plan, history:a.history, capsule:self.capsule.digest(),
+            checkpoint, revision:self.revision, funding_wire:hash(&bitcoin::consensus::serialize(&lock_tx)),
+            funding_txid:lock_tx.compute_txid().to_byte_array(), claim_txid:claim_tx.compute_txid().to_byte_array(),
+            ltc_source:anchor.source, ltc_height:anchor.height, ltc_tip:anchor.hash, ltc_evidence:hash(ltc), wow })
     }
 
     /// Public identity only, from the authenticated cached transaction. No retry or dispatch.

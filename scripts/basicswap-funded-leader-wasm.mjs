@@ -46,6 +46,7 @@ const PRIOR=[null,'browser-interop','browser-protocol-owner','browser-protocol-o
 const FUNDED=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_assertFundingWindow',
   'platformleadersettlement_close','platformleadersettlement_dispatchPreparedRecovery',
+  '__wbg_platformsettledsources_free','platformsettledsources_inspect','platformleadersettlement_sweepInclusionRequest','platformleadersettlement_observeSettledSources',
   'platformleadersettlement_retainedWowSweep','platformleadersettlement_ltcEvidenceRequest','platformleadersettlement_metadata','platformleadersettlement_observeClaimAndPrepareWowSweep',
   'platformleadersettlement_open','platformleadersettlement_previewAction',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
@@ -90,7 +91,7 @@ export function validateExports(mode,names){
   for(const name of RECOVERY)requireThat(has(name)===recovery,'Recovery API differs from the selected boundary');
   for(const name of REVERSE)requireThat(has(name)===reverse,'Reverse API differs from the selected boundary');
   const allowed=new Set(mode==='prior-product'?[]:[...FUNDED,...(fixture?FIXTURE:[]),...(follower?FOLLOWER:[]),...(recovery?RECOVERY:[]),...(reverse?REVERSE:[])]);
-  const governed=name=>/^(?:__wbg_)?platformreverse/i.test(name)||/^(?:__wbg_)?platform(?:ownedfollower|followerfundingorigin|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
+  const governed=name=>/^(?:__wbg_)?platformreverse/i.test(name)||/^(?:__wbg_)?platform(?:ownedfollower|followerfundingorigin|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^(?:__wbg_)?platformsettledsources_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
   requireThat(!names.some(name=>governed(name)&&!allowed.has(name)),'Artifact exposes an unadmitted funded entry');
   // Legacy public fixture constructors must also stay out of a funded product build.
   if(mode==='product'||mode==='f1-product'||mode==='recovery-product'||mode==='reverse-product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')||v.startsWith('owned_follower_')),'Product exposes a legacy fixture constructor');
