@@ -1596,6 +1596,178 @@ async fn a_data_directory_is_driven_by_one_process_at_a_time() {
     drop(held);
 }
 
+/// Runs the cancel and full refund path in offline mode. With `crash`, the
+/// first process is killed before its `crash`-th effect and a second one
+/// resumes from disk. Returns the final state, the effects the first
+/// process reached (all of them without a crash), and how many of the lock
+/// and refund transactions were handed to the chain.
+async fn cancel_path_with_crash(crash: Option<u32>) -> (String, u32, usize) {
+    let name = format!("crash-{}", crash.unwrap_or(0));
+    let rig = Rig::new(&name, Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let mut env = Environment::open(rig.endpoints).await.expect("regtest");
+    let wallet = load_wallet(&rig.data_dir).expect("created");
+    let dir = SwapDir::in_data_dir(&rig.data_dir);
+    let log = Arc::new(Log::new(Some(&rig.data_dir), false));
+    let request = SwapRequest {
+        amount_sat: 1_000_000,
+        xmr_address: XMR_ADDRESS.into(),
+        fee_estimate_per_kvb: None,
+        price_limit: None,
+        request_timeout: None,
+        test_keys: None,
+    };
+    let (record, identity, mut position) =
+        begin(&mut env, &wallet, &rig.data_dir, &dir, &log, &request)
+            .await
+            .expect("setup against the stub");
+    let mut live = Live::new(
+        env,
+        record.clone(),
+        dir.clone(),
+        Arc::clone(&log),
+        identity,
+        true,
+    )
+    .with_crash_before_effect(crash);
+    let mut reached = None;
+    for _ in 0..60 {
+        run_for(&mut live, &mut position, 120).await;
+        if live.crashed() {
+            // The process is gone; a new one starts from what is on disk.
+            reached = Some(live.effects_reached());
+            drop(live);
+            let env = Environment::open(rig.endpoints).await.expect("regtest");
+            let (record, identity, stored) =
+                eigenswap_regtest::commands::load(&dir).expect("a stored swap");
+            position = stored;
+            live = Live::new(env, record, dir.clone(), Arc::clone(&log), identity, true);
+            continue;
+        }
+        if position.state.is_terminal() {
+            break;
+        }
+        let blocks = match state_name(&position.state).as_str() {
+            "BtcLocked" | "WaitCancel" => record.profile().cancel_timelock,
+            _ => 1,
+        };
+        rig.mine(blocks);
+    }
+    let lock = record.signed_lock().txid();
+    let refund = record
+        .graph()
+        .template(TxKind::FullRefund)
+        .expect("exists")
+        .txid();
+    let on_chain = rig
+        .chain
+        .lock()
+        .expect("not poisoned")
+        .broadcasts
+        .iter()
+        .filter(|txid| **txid == lock || **txid == refund)
+        .count();
+    let reached = reached.unwrap_or_else(|| live.effects_reached());
+    (state_name(&position.state), reached, on_chain)
+}
+
+#[tokio::test]
+async fn a_lying_electrum_server_cannot_stop_the_cancel_and_refund() {
+    // RVW-4, RVW-5 against a live driver: the server claims the maker's
+    // redeem is confirmed although the signature never left the device,
+    // and later shows a redeem and the cancel both confirmed.
+    let rig = Rig::new("liar", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let mut env = Environment::open(rig.endpoints).await.expect("regtest");
+    let wallet = load_wallet(&rig.data_dir).expect("created");
+    let dir = SwapDir::in_data_dir(&rig.data_dir);
+    let log = Arc::new(Log::new(Some(&rig.data_dir), false));
+    let request = SwapRequest {
+        amount_sat: 1_000_000,
+        xmr_address: XMR_ADDRESS.into(),
+        fee_estimate_per_kvb: None,
+        price_limit: None,
+        request_timeout: None,
+        test_keys: None,
+    };
+    let (record, identity, mut position) =
+        begin(&mut env, &wallet, &rig.data_dir, &dir, &log, &request)
+            .await
+            .expect("setup against the stub");
+    let mut live = Live::new(env, record.clone(), dir, log, identity, true);
+    run_for(&mut live, &mut position, 200).await;
+    rig.mine(1);
+    let redeem = record
+        .graph()
+        .template(TxKind::Redeem)
+        .expect("exists")
+        .txid();
+    // A redeem "confirmed" at the current tip, never broadcast by anyone.
+    let tip = rig.chain.lock().expect("not poisoned").tip;
+    rig.chain
+        .lock()
+        .expect("not poisoned")
+        .lies
+        .push((redeem, tip));
+    rig.mine(record.profile().cancel_timelock);
+    let mut states = Vec::new();
+    for _ in 0..12 {
+        run_for(&mut live, &mut position, 150).await;
+        let name = state_name(&position.state);
+        if states.last() != Some(&name) {
+            states.push(name);
+        }
+        if matches!(position.state, State::Canceled) || position.state.is_terminal() {
+            break;
+        }
+        rig.mine(1);
+    }
+    assert!(
+        states.iter().any(|name| name == "CancelPublished"),
+        "the claimed redeem did not stop the cancel: {states:?}"
+    );
+    let notices = live.report(&position)["notices"].to_string();
+    assert!(notices.contains("RedeemClaimedWithoutRelease"), "{notices}");
+
+    // Once cancel is confirmed, the same lie makes a view of no chain: the
+    // lock output spent twice. Nothing is decided from it.
+    let before = state_name(&position.state);
+    run_for(&mut live, &mut position, 300).await;
+    assert_eq!(state_name(&position.state), before);
+    let notices = live.report(&position)["notices"].to_string();
+    assert!(notices.contains("ObservationFaulty"), "{notices}");
+
+    // The lie stops; the refund goes out and the swap closes.
+    rig.chain.lock().expect("not poisoned").lies.clear();
+    for _ in 0..12 {
+        run_for(&mut live, &mut position, 150).await;
+        if position.state.is_terminal() {
+            break;
+        }
+        rig.mine(1);
+    }
+    assert_eq!(state_name(&position.state), "Refunded");
+}
+
+#[tokio::test]
+async fn a_crash_between_any_write_and_its_effect_is_recovered() {
+    // FSM-10, FSM-54, FSM-55: every state is written before its effects,
+    // and every effect is safe to repeat. A process killed after any write
+    // and before the effect leaves a swap that the next process completes.
+    let (clean, total, _) = cancel_path_with_crash(None).await;
+    assert_eq!(clean, "Refunded");
+    assert!(total >= 4, "the path has effects to crash before: {total}");
+    for n in 1..=total {
+        let (state, reached, on_chain) = cancel_path_with_crash(Some(n)).await;
+        assert_eq!(reached, n, "the first process stopped before effect {n}");
+        assert_eq!(state, "Refunded", "after a crash before effect {n}");
+        assert!(
+            on_chain >= 2,
+            "lock and refund were handed over after a crash before effect {n}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_unsupported_monero_network_is_refused_before_the_maker_is_asked() {
     // Section 07 item 5, XMR-116: found before anything is locked.
@@ -2687,6 +2859,31 @@ async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
         text.contains("cooperative redeem answer") && text.contains("verified, output"),
         "the maker's claim was verified before the sweep"
     );
+}
+
+#[tokio::test]
+async fn a_hostile_output_distribution_is_refused_before_ring_selection() {
+    // RVW-12: data a daemon supplies for ring selection is checked before
+    // use. A flat distribution would make the vendored selection spin.
+    use monero_wallet::interface::ProvidesUnvalidatedDecoys;
+    let rig = Rig::new("hostile", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    let env = Environment::open(rig.endpoints).await.expect("regtest");
+    let honest = env
+        .monerod
+        .ringct_output_distribution(0..=100)
+        .await
+        .expect("the fake's own distribution");
+    assert_eq!(honest.len(), 101);
+    let mut falling = honest.clone();
+    falling[50] = 0;
+    for hostile in [vec![500u64; 101], falling] {
+        rig.monero
+            .lock()
+            .expect("not poisoned")
+            .distribution_override = Some(hostile);
+        let refused = env.monerod.ringct_output_distribution(0..=100).await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
 }
 
 #[tokio::test]

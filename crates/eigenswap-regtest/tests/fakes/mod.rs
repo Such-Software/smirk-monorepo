@@ -45,6 +45,9 @@ pub struct Chain {
     pub stale_answers: u32,
     /// Every script hash whose history was asked for (RVW-19).
     pub history_requests: Vec<String>,
+    /// Entries a lying server adds to every history: a transaction and the
+    /// height it claims, which no block holds.
+    pub lies: Vec<(Txid, u32)>,
 }
 
 impl Chain {
@@ -214,10 +217,16 @@ impl Chain {
                 self.history_requests.push(text(0));
                 let mut entries = self.touching(&text(0));
                 entries.sort_by_key(|(_, height)| height.unwrap_or(u32::MAX));
-                Ok(entries
+                let mut history: Vec<Value> = entries
                     .iter()
                     .map(|(transaction, height)| json!({"tx_hash": transaction.txid().to_string(), "height": height.unwrap_or(0)}))
-                    .collect())
+                    .collect();
+                history.extend(
+                    self.lies.iter().map(
+                        |(txid, height)| json!({"tx_hash": txid.to_string(), "height": height}),
+                    ),
+                );
+                Ok(Value::Array(history))
             }
             "blockchain.scripthash.listunspent" => {
                 let wanted = text(0);
@@ -265,6 +274,7 @@ pub async fn electrum(genesis_header: &'static str) -> (SocketAddr, Arc<Mutex<Ch
         submissions: Vec::new(),
         stale_answers: 0,
         history_requests: Vec::new(),
+        lies: Vec::new(),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -336,6 +346,8 @@ pub struct Monero {
     pub untrusted: bool,
     /// The daemon is gone: every request is dropped unanswered.
     pub down: bool,
+    /// A hostile distribution in place of the real one (RVW-12).
+    pub distribution_override: Option<Vec<u64>>,
 }
 
 impl Monero {
@@ -375,6 +387,7 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
         hardfork_version: 16,
         untrusted: false,
         down: false,
+        distribution_override: None,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -436,8 +449,10 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                                 0 => state.height - 1,
                                 to => to.min(state.height - 1),
                             };
-                            let distribution: Vec<u64> =
-                                (from..=to).map(|block| state.cumulative(block)).collect();
+                            let distribution: Vec<u64> = match &state.distribution_override {
+                                Some(hostile) => hostile.clone(),
+                                None => (from..=to).map(|block| state.cumulative(block)).collect(),
+                            };
                             json!({"jsonrpc": "2.0", "id": "0", "result": {"status": "OK", "distributions": [{
                                 "amount": 0, "base": 0, "start_height": from, "distribution": distribution,
                             }]}})

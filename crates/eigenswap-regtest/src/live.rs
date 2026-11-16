@@ -213,6 +213,10 @@ pub struct Live {
     keepalive: Duration,
     /// When each kind of effect was last logged.
     effects_logged: HashMap<String, Instant>,
+    /// Test hook: behave as a process killed just before this effect.
+    crash_before_effect: Option<u32>,
+    effects_performed: u32,
+    crashed: bool,
 }
 
 /// Seconds per block assumed when a block height is turned into a time:
@@ -318,7 +322,35 @@ impl Live {
             last_keepalive: None,
             keepalive: KEEPALIVE,
             effects_logged: HashMap::new(),
+            crash_before_effect: None,
+            effects_performed: 0,
+            crashed: false,
         }
+    }
+
+    /// Test hook: from the `n`-th effect on (counting from 1) nothing is
+    /// performed and the run ends, as if the process were killed after the
+    /// state was written and before its effect.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_crash_before_effect(mut self, n: Option<u32>) -> Self {
+        self.crash_before_effect = n;
+        self
+    }
+
+    /// Whether the crash hook fired.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn crashed(&self) -> bool {
+        self.crashed
+    }
+
+    /// Effects reached in this run, the one the crash hook stopped at
+    /// included.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn effects_reached(&self) -> u32 {
+        self.effects_performed
     }
 
     /// Changes how often an idle connection to the maker is kept alive.
@@ -1158,6 +1190,9 @@ impl Live {
         policy: &TakerPolicy,
         position: &mut Position,
     ) -> Result<(), StoreError> {
+        if self.crashed {
+            return Ok(());
+        }
         let record = self.record.clone();
         let mut dir = self.dir.clone();
         self.connect(&position.state).await;
@@ -1170,6 +1205,9 @@ impl Live {
         // Observe again for as long as an observation moved the state or
         // caused a broadcast: one run goes as far as the chain allows.
         for _ in 0..16 {
+            if self.crashed {
+                return Ok(());
+            }
             let before = (
                 encode_state(&position.state, &position.progress),
                 self.broadcast_count,
@@ -1203,6 +1241,9 @@ impl Live {
             if *before.0 == *after.0 && before.1 == after.1 {
                 break;
             }
+        }
+        if self.crashed {
+            return Ok(());
         }
         // FSM-48: the cooperative redeem request belongs to entering
         // `Punished`; the machine issues it on a resume, once per pass.
@@ -1352,6 +1393,15 @@ impl Live {
 
 impl Actions for Live {
     async fn perform(&mut self, effect: Effect) -> Vec<Event> {
+        self.effects_performed = self.effects_performed.saturating_add(1);
+        if self.crashed
+            || self
+                .crash_before_effect
+                .is_some_and(|n| self.effects_performed >= n)
+        {
+            self.crashed = true;
+            return Vec::new();
+        }
         // The variant name only: effects can carry transactions and requests.
         let name: String = format!("{effect:?}")
             .chars()
@@ -1620,6 +1670,10 @@ pub async fn run(
     let mut last_state = String::new();
     let outcome = loop {
         Box::pin(live.tick(policy, position)).await?;
+        // Test hook: a killed process does nothing more.
+        if live.crashed {
+            break Outcome::Waiting;
+        }
         let name = state_name(&position.state);
         if name != last_state {
             live.log.info(format!("state: {name}"));

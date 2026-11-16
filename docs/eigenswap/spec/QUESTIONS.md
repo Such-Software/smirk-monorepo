@@ -1088,6 +1088,32 @@ sweep, early refund, and withhold followed by mercy.
   machine asks again on every observation for what is outstanding; the
   runbook has the two maker timing notes and the new confirmation depths.
 
+### W12. Tests the reviewers named as missing
+
+All against the harness's fakes, so they share the implementer's reading
+of the protocol; they test the driver's decisions, not the maker.
+
+- **A crash at each effect boundary.** A test hook stops the driver before
+  its n-th effect, as a process killed after the state was written. For every
+  n on the cancel and full refund path, a second process started from disk
+  completes the swap with the refund on chain.
+- **A lying Electrum server against the cancel path.** The server claims the
+  maker's redeem confirmed although the signature never left the device:
+  cancel still goes out, with `RedeemClaimedWithoutRelease`. Once cancel is
+  confirmed the same lie is a view of no chain: nothing is decided
+  (`ObservationFaulty`) until it stops, then the refund completes.
+- **A hostile daemon.** A dead daemon after the maker's lock (W9); an
+  untrusted flag (W11); a flat or falling output distribution, refused at the
+  RPC boundary before ring selection (W10); a sweep the daemon never takes,
+  rebuilt on the same ring (W10).
+- **Storage faults.** Damage in the middle, a complete last frame with a bad
+  checksum, an old-format log, a torn header and a torn last frame (W9); an
+  unreadable record for `swap`, `resume` and `archive`; a held data
+  directory lock.
+- **Not done.** Faults on the network path between write and broadcast on
+  the happy path (the crash test covers the cancel path only), and any of
+  this against the reference maker: nothing after `ec355bc1` has run live.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
