@@ -118,3 +118,11 @@ MIT. See [LICENSE](LICENSE).
 - [ ] Verification and failure conditions are described.
 - [ ] Planned work is distinguished from available features.
 - [ ] No private operational evidence or credential values are included.
+
+### Native peer-to-peer candidate status
+
+Public native swap authoring is closed. Separately admitted private tests are
+experimental and do not establish public release readiness. A swap needs its
+recovery file in addition to the seed and timely chain observation through the
+refund and swipe deadlines; no unattended background recovery is promised. See
+[settlement scope and qualification](docs/SWAP_SETTLEMENT.md) before any test.

@@ -43,7 +43,7 @@ smirk-monorepo/
 │   ├── core/          @smirk/core         : wallet logic, API, keystore, HD
 │   ├── ui/            @smirk/ui           : Preact components (shell-agnostic)
 │   ├── wasm/          @smirk/wasm         : WASM facade over `crates/smirk-wasm`
-│   ├── swap/          @smirk/swap         : swap orchestration (Trocador aggregator today; ThorchainSwap is a stub; native signing planned)
+│   ├── swap/          @smirk/swap         : swap orchestration (configured Trocador and supported THORChain pairs; native P2P admission is separate)
 │   ├── dapp-api/      @such-software/smirk-dapp-api : the page-injected `window.smirk` protocol
 │   ├── dapp-browser/  @smirk/dapp-browser : `DappBrowserController` plus tab/navigation types
 │   ├── keymap/        @smirk/keymap       : cross-platform shortcut registry
