@@ -17,7 +17,9 @@ test('default runtime injection leaves desktop roles closed',()=>{
  assert.equal(currentHistoricalReverseMakerSupport('desktop'),null);
  assert.equal(currentOrdinaryReverseRequesterAdmission('desktop'),null);
  assert.equal(currentHistoricalReverseRequesterSupport('desktop'),null);
- assert.ok(currentOrdinaryReverseRequesterAdmission('browser'));
+ assert.equal(currentOrdinaryReverseRequesterAdmission('browser'),null);
+ assert.equal(currentOrdinaryReverseMakerAdmission('browser'),null);
+ assert.ok(currentHistoricalReverseMakerSupport('browser'));
  assert.ok(currentHistoricalReverseRequesterSupport('browser'));
 });
 test('only exact source-pinned requester pair, matching product and wallet validates',()=>{

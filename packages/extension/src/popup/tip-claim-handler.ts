@@ -867,7 +867,15 @@ export async function sweepUtxoKey(
   };
   const exactPlan=JSON.stringify({asset,tipAddress,recipientAddress,utxos,amount:summary.amountAtomic.toString(),fee:summary.feeAtomic.toString()});
   const details={asset,destination:recipientAddress,amountAtomic:summary.amountAtomic.toString(),maxFeeAtomic:summary.feeAtomic.toString()};
-  const approval=opts.authorize?await approveExactFeeWith(feeScope,details,exactPlan,async()=>{await opts.authorize!(summary);return true;}):await approveExactFee(feeScope,details,exactPlan);
+  let approval: Awaited<ReturnType<typeof approveExactFee>>;
+  try {
+    approval = opts.authorize
+      ? await approveExactFeeWith(feeScope, details, exactPlan, async () => { await opts.authorize!(summary); return true; })
+      : await approveExactFee(feeScope, details, exactPlan);
+  } catch (failure) {
+    // Consent refused before signing. Submission failures remain outside this boundary.
+    return { ok: false, error: failure instanceof Error ? failure.message : 'Not confirmed.' };
+  }
 
   const pubKey = secp256k1.getPublicKey(tipPrivateKey, true);
   const network = asset === 'btc' ? NETWORK : LTC_NETWORK;
@@ -1174,7 +1182,15 @@ export async function sweepCryptonoteKeys(
   const quoted=exactCryptonoteFeePlan(params,true);
   summary.amountAtomic=BigInt(quoted.amountAtomic);summary.feeAtomic=BigInt(quoted.feeAtomic);
   const details={asset,destination:recipientAddress,amountAtomic:quoted.amountAtomic,maxFeeAtomic:quoted.feeAtomic};
-  const approval=opts.authorize?await approveExactFeeWith(feeScope,details,quoted.parametersJson,async()=>{await opts.authorize!(summary);return true;}):await approveExactFee(feeScope,details,quoted.parametersJson);
+  let approval: Awaited<ReturnType<typeof approveExactFee>>;
+  try {
+    approval = opts.authorize
+      ? await approveExactFeeWith(feeScope, details, quoted.parametersJson, async () => { await opts.authorize!(summary); return true; })
+      : await approveExactFee(feeScope, details, quoted.parametersJson);
+  } catch (failure) {
+    // Consent refused before signing. Submission failures remain outside this boundary.
+    return { ok: false, error: failure instanceof Error ? failure.message : 'Not confirmed.' };
+  }
   let signed: { tx_hex: string; tx_hash: string; fee: number; tx_key?: string };
   try {
     assertOperationSession(wallet);

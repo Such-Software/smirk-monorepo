@@ -1,4 +1,5 @@
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -129,7 +130,9 @@ test('waiting tips are listed: pending and stuck claims, not finished ones', asy
   assert.equal(server.calls.find((c) => c.path === '/tips/social/received')?.auth, 'Bearer t');
 });
 
-test('a targeted old tip is opened with the old key, swept to this wallet, and confirmed', async () => {
+test('a targeted old tip is opened with the old key, swept to this wallet, and confirmed', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   // The tip as a v0.2.x sender made it: a random key, sealed to the recipient's
   // BTC key at the time (m/44'), ephemeral pubkey || ciphertext.
   const tipPriv = secp256k1.utils.randomPrivateKey();
@@ -146,7 +149,9 @@ test('a targeted old tip is opened with the old key, swept to this wallet, and c
     'POST /tips/social/tip1/confirm-sweep': () => ({ json: {} }),
   });
   try {
+    feeUi.beforeContinue(() => { approvals++; assert.equal(chain.broadcasts.length, 0); assert.ok(document.body.textContent?.includes(OUR_BTC)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
     const r = await withUnlockedSession(() => claimLegacyTip(wallet, 'tip1', { fetchImpl: server.impl }));
+    assert.equal(approvals, 1);
     assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.equal(chain.broadcasts.length, 1);
     const tx = Transaction.fromRaw(hex.decode(chain.broadcasts[0]!));
@@ -182,7 +187,9 @@ test('a targeted tip is refused for a seed with no old account: no claim, no swe
   }
 });
 
-test('a link tip still sweeps from its public description when the old server will not sign us in', async () => {
+test('a link tip still sweeps from its public description when the old server will not sign us in', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   const tipPriv = secp256k1.utils.randomPrivateKey();
   const tipAddr = btcAddress(secp256k1.getPublicKey(tipPriv, true));
   const frag = generateUrlFragmentKey();
@@ -204,11 +211,13 @@ test('a link tip still sweeps from its public description when the old server wi
     }),
   });
   try {
+    feeUi.beforeContinue(() => { approvals++; assert.equal(chain.broadcasts.length, 0); assert.ok(document.body.textContent?.includes(OUR_BTC)); });
     const r = await withUnlockedSession(() =>
       claimLegacyTip(wallet, 'tip2', { fragmentKey: frag.encoded, fetchImpl: server.impl }),
     );
     assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.equal(chain.broadcasts.length, 1);
+    assert.equal(approvals, 1);
     assert.equal(server.calls.some((c) => c.path.endsWith('/confirm-sweep')), false);
   } finally {
     chainProviders.setUtxo('btc', restore);

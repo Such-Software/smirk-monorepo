@@ -1,5 +1,6 @@
 import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type {UnlockedWallet} from '@smirk/core';
@@ -161,7 +162,12 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
   });
   t.mock.method(monero, 'computeKeyImage', () => JSON.stringify({ success: true, data: 'synthetic-key-image' }));
   t.mock.method(monero, 'estimateFee', () => JSON.stringify({ success: true, data: 1_000_000 }));
-  t.mock.method(monero, 'signTransaction', () => {
+  t.mock.method(monero, 'quoteTransaction', (json: string) => {
+    const params = JSON.parse(json);
+    return JSON.stringify({ success: true, data: { fee_atomic: '1000000', recipient_atomic: String(params.destinations[0].amount), input_atomic: params.inputs.reduce((sum: bigint, input: {output: {amount: string}}) => sum + BigInt(input.output.amount), 0n).toString() } });
+  });
+  t.mock.method(monero, 'signTransaction', (json: string) => {
+    assert.equal(JSON.parse(json).max_fee, '1000000');
     effects.signatures += 1;
     return JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'synthetic-txid', fee: 1_000_000 } });
   });
@@ -212,6 +218,8 @@ for (const [label, fault] of [
 }
 
 test('WOW funding waits for matching readback, then retains decryptable recovery material', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   let release!: () => void;
   let reached!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
@@ -220,8 +228,10 @@ test('WOW funding waits for matching readback, then retains decryptable recovery
   const dispatch = f.dispatch();
   await readStarted;
   assert.deepEqual(f.effects, { drafts: 1, signatures: 0, broadcasts: 0, funded: 0, canceled: 0, notifications: 0, inputReads: 0 });
+  feeUi.beforeContinue(() => { approvals++; assert.equal(f.effects.signatures, 0); assert.equal(f.effects.broadcasts, 0); assert.ok(f.storage.records.has(`${PREFIX}synthetic-tip`)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
   release();
   const result = await dispatch;
+  assert.equal(approvals, 1);
   assert.equal(result.ok, true);
   assert.deepEqual(f.effects, { drafts: 1, signatures: 1, broadcasts: 1, funded: 1, canceled: 0, notifications: 1, inputReads: 1 });
   const record = f.storage.records.get(`${PREFIX}synthetic-tip`) as TipKeyBackup;
