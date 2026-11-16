@@ -32,4 +32,3 @@ export function actionDialogFixture() {
   };
   return {body,prior,emit,windowEvents,close};
 }
-
