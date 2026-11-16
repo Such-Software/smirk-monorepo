@@ -1,0 +1,558 @@
+//! The commands. Each one runs the regtest guard first, does its work and
+//! returns one JSON object and an exit code: 0 done, 2 still waiting
+//! (run `resume`), 1 failed, 3 refused by the regtest guard.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use eigenswap_core::{bitcoin::graph::TxKind, machine::TakerPolicy};
+use eigenswap_net::identity::NetworkIdentity;
+use rand_core::OsRng;
+use serde_json::{json, Value};
+
+use crate::{
+    driver::{kebab, run, state_name, waiting_for, Live, Outcome, Position, RunOptions},
+    guard::{Endpoints, Environment, Loopback},
+    hex,
+    log::Log,
+    store::{read_json, write_atomic, write_json, StoreError, SwapDir},
+    swap::{self, SwapRequest},
+    wallet::Wallet,
+    HarnessError,
+};
+
+/// The usage text.
+pub const USAGE: &str = "eigenswap-regtest: REGTEST-ONLY taker harness
+
+usage: eigenswap-regtest <command> --data-dir DIR [options]
+
+commands:
+  init      create the wallet and store the endpoints; prints the funding address
+              --electrum IP:PORT --monerod IP:PORT --maker IP:PORT --maker-peer-id ID
+  balance   the wallet's confirmed and unconfirmed coins
+  quote     ask the maker for a quote
+  swap      start a swap and drive it
+              --amount-sat N --xmr-address A [--stop-after STATE]
+              [--fee-estimate-sat-per-kvb N]
+  resume    continue the stored swap [--stop-after STATE] [--cancel-refund]
+  status    the stored swap and the chains, without changing anything
+  archive   move the stored swap aside so that a new one can start
+
+options for every command:
+  --data-dir DIR     where the wallet and the swap are stored (required)
+  --wait-secs N      how long swap and resume keep polling (default 600)
+  --poll-secs N      seconds between polls (default 2)
+  --debug-secrets    also log secret keys (never do this outside regtest)
+  the four endpoint options of init override the stored ones
+
+Every endpoint must be a loopback IP address, and the Electrum server must
+serve Bitcoin regtest. Nothing overrides that.
+STATE is a state name in lower case with hyphens, for example btc-locked.
+Each command prints one JSON object on stdout; diagnostics go to stderr and
+to harness.log in the data directory.";
+
+/// A parsed command line.
+#[derive(Clone, Debug, Default)]
+pub struct Arguments {
+    /// The command name.
+    pub command: String,
+    values: BTreeMap<String, String>,
+    flags: Vec<String>,
+}
+
+const VALUE_OPTIONS: [&str; 10] = [
+    "--data-dir",
+    "--electrum",
+    "--monerod",
+    "--maker",
+    "--maker-peer-id",
+    "--amount-sat",
+    "--xmr-address",
+    "--stop-after",
+    "--fee-estimate-sat-per-kvb",
+    "--wait-secs",
+];
+const MORE_VALUE_OPTIONS: [&str; 1] = ["--poll-secs"];
+const FLAG_OPTIONS: [&str; 2] = ["--debug-secrets", "--cancel-refund"];
+
+impl Arguments {
+    /// Parses the arguments after the program name. An option this tool
+    /// does not know is an error: there is no way to pass a network name
+    /// or to switch a check off.
+    pub fn parse(arguments: &[String]) -> Result<Self, HarnessError> {
+        let mut parsed = Self::default();
+        let mut rest = arguments.iter();
+        parsed.command = rest
+            .next()
+            .cloned()
+            .ok_or_else(|| HarnessError::Usage(USAGE.to_owned()))?;
+        while let Some(argument) = rest.next() {
+            let name = argument.as_str();
+            if VALUE_OPTIONS.contains(&name) || MORE_VALUE_OPTIONS.contains(&name) {
+                let value = rest
+                    .next()
+                    .ok_or_else(|| HarnessError::Usage(format!("{name} needs a value")))?;
+                parsed.values.insert(name.to_owned(), value.clone());
+            } else if FLAG_OPTIONS.contains(&name) {
+                parsed.flags.push(name.to_owned());
+            } else {
+                return Err(HarnessError::Usage(format!(
+                    "unknown option {name}\n\n{USAGE}"
+                )));
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn value(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|flag| flag == name)
+    }
+
+    fn number(&self, name: &str) -> Result<Option<u64>, HarnessError> {
+        self.value(name)
+            .map(|text| {
+                text.parse().map_err(|_| {
+                    HarnessError::Usage(format!("{name} needs a whole number, got {text:?}"))
+                })
+            })
+            .transpose()
+    }
+
+    fn data_dir(&self) -> Result<PathBuf, HarnessError> {
+        self.value("--data-dir")
+            .map(PathBuf::from)
+            .ok_or_else(|| HarnessError::Usage("--data-dir is required".into()))
+    }
+}
+
+/// The endpoints: from the command line, else from `config.json`.
+fn endpoints(arguments: &Arguments, data_dir: &Path) -> Result<Endpoints, HarnessError> {
+    let stored = read_json(&data_dir.join("config.json")).unwrap_or(Value::Null);
+    let pick = |option: &str, key: &str| -> Result<String, HarnessError> {
+        arguments
+            .value(option)
+            .map(str::to_owned)
+            .or_else(|| stored.get(key).and_then(Value::as_str).map(str::to_owned))
+            .ok_or_else(|| {
+                HarnessError::Usage(format!("{option} is required (run init first, or pass it)"))
+            })
+    };
+    let peer = pick("--maker-peer-id", "maker_peer_id")?;
+    Ok(Endpoints {
+        electrum: Loopback::parse("Electrum", &pick("--electrum", "electrum")?)?,
+        monerod: Loopback::parse("Monero daemon", &pick("--monerod", "monerod")?)?,
+        maker: Loopback::parse("maker", &pick("--maker", "maker")?)?,
+        maker_peer: peer
+            .parse()
+            .map_err(|_| HarnessError::Usage(format!("{peer:?} is not a peer ID")))?,
+    })
+}
+
+/// Loads the wallet key from the data directory.
+pub fn load_wallet(data_dir: &Path) -> Result<Wallet, HarnessError> {
+    let path = data_dir.join("wallet.key");
+    let text = std::fs::read_to_string(&path).map_err(|_| {
+        HarnessError::Store(StoreError::Unexpected(format!(
+            "{} does not exist: run init first",
+            path.display()
+        )))
+    })?;
+    let bytes =
+        hex::decode_array::<32>(text.trim()).ok_or(crate::wallet::WalletRefusal::InvalidKey)?;
+    Ok(Wallet::from_secret_bytes(bytes)?)
+}
+
+async fn wallet_json(env: &mut Environment, wallet: &Wallet) -> Result<Value, HarnessError> {
+    let unspent = env.electrum.unspent(wallet.script()).await?;
+    let sum = |confirmed: bool| -> u64 {
+        unspent
+            .iter()
+            .filter(|coin| coin.height.is_some() == confirmed)
+            .map(|coin| coin.value)
+            .sum()
+    };
+    Ok(json!({
+        "address": wallet.address(),
+        "confirmed_sat": sum(true),
+        "unconfirmed_sat": sum(false),
+        "coins": unspent.iter().map(|coin| json!({
+            "txid": coin.outpoint.txid.to_string(), "vout": coin.outpoint.vout,
+            "value_sat": coin.value, "height": coin.height,
+        })).collect::<Vec<_>>(),
+        "bitcoin_tip_height": env.electrum.tip_height().await?,
+    }))
+}
+
+async fn init(
+    arguments: &Arguments,
+    data_dir: &Path,
+    log: &Log,
+) -> Result<(u8, Value), HarnessError> {
+    let endpoints = endpoints(arguments, data_dir)?;
+    // The guard runs before anything is created.
+    let mut env = Environment::open(endpoints).await?;
+    std::fs::create_dir_all(data_dir).map_err(|source| StoreError::Io {
+        path: data_dir.to_owned(),
+        source,
+    })?;
+    let key_path = data_dir.join("wallet.key");
+    let created = !key_path.exists();
+    if created {
+        let wallet = Wallet::generate(&mut OsRng)?;
+        write_atomic(&key_path, hex::encode(&*wallet.secret_bytes()).as_bytes())?;
+    }
+    let wallet = load_wallet(data_dir)?;
+    log.secret("wallet key (big-endian hex)", || {
+        hex::encode(&*wallet.secret_bytes())
+    });
+    write_json(
+        &data_dir.join("config.json"),
+        &json!({
+            "electrum": endpoints.electrum.address().to_string(),
+            "monerod": endpoints.monerod.address().to_string(),
+            "maker": endpoints.maker.address().to_string(),
+            "maker_peer_id": endpoints.maker_peer.to_string(),
+        }),
+    )?;
+    log.info(format!(
+        "wallet {} at {}",
+        if created {
+            "created"
+        } else {
+            "already present"
+        },
+        wallet.address()
+    ));
+    Ok((
+        0,
+        json!({
+            "wallet_created": created,
+            "funding_address": wallet.address(),
+            "electrum_server": env.electrum.server_version().await.unwrap_or_default(),
+            "next": "fund the address (fund-btc ADDRESS AMOUNT), then run balance",
+        }),
+    ))
+}
+
+/// The amounts that came back to the wallet on the refund paths.
+fn returned(live: &Live, wallet: &Wallet) -> Value {
+    let graph = live.record().graph();
+    let mut total = 0u64;
+    let mut parts = serde_json::Map::new();
+    for (name, kind) in [
+        ("full_refund", TxKind::FullRefund),
+        ("partial_refund", TxKind::PartialRefund),
+        ("reclaim", TxKind::Reclaim),
+        ("early_refund", TxKind::EarlyRefund),
+    ] {
+        let confirmed = live
+            .snapshot()
+            .transactions
+            .get(name)
+            .is_some_and(|(_, status)| status.confirmations() > 0);
+        if let (true, Ok(template)) = (confirmed, graph.template(kind)) {
+            let amount: u64 = template
+                .unsigned()
+                .outputs
+                .iter()
+                .filter(|output| output.script_pubkey == wallet.script())
+                .map(|output| output.value)
+                .sum();
+            total += amount;
+            parts.insert(name.to_owned(), json!(amount));
+        }
+    }
+    let locked = live
+        .record()
+        .signed_lock()
+        .outputs
+        .iter()
+        .find(|output| output.script_pubkey.as_slice() == graph.shared().script_pubkey().as_slice())
+        .map_or(0, |output| output.value);
+    json!({
+        "locked_sat": locked,
+        "returned_to_wallet_sat": total,
+        "by_transaction": parts,
+        "not_returned_sat": locked.saturating_sub(total),
+    })
+}
+
+async fn drive(
+    arguments: &Arguments,
+    data_dir: &Path,
+    log: Arc<Log>,
+    start: bool,
+) -> Result<(u8, Value), HarnessError> {
+    let endpoints = endpoints(arguments, data_dir)?;
+    let mut env = Environment::open(endpoints).await?;
+    let wallet = load_wallet(data_dir)?;
+    let dir = SwapDir::in_data_dir(data_dir);
+    let offline = arguments.flag("--cancel-refund");
+    let options = RunOptions {
+        stop_after: arguments.value("--stop-after").map(str::to_owned),
+        wait: Duration::from_secs(arguments.number("--wait-secs")?.unwrap_or(600)),
+        poll: Duration::from_secs(arguments.number("--poll-secs")?.unwrap_or(2).max(1)),
+    };
+
+    let (record, identity, mut position) = if start {
+        if offline {
+            return Err(HarnessError::Usage(
+                "--cancel-refund belongs to resume".into(),
+            ));
+        }
+        let request = SwapRequest {
+            amount_sat: arguments
+                .number("--amount-sat")?
+                .ok_or_else(|| HarnessError::Usage("swap needs --amount-sat".into()))?,
+            xmr_address: arguments
+                .value("--xmr-address")
+                .ok_or_else(|| HarnessError::Usage("swap needs --xmr-address".into()))?
+                .to_owned(),
+            fee_estimate_per_kvb: arguments.number("--fee-estimate-sat-per-kvb")?,
+            test_keys: None,
+        };
+        begin(&mut env, &wallet, data_dir, &dir, &log, &request).await?
+    } else {
+        load(&dir)?
+    };
+
+    let mut live = Live::new(env, record, dir, Arc::clone(&log), identity, offline);
+    let outcome = run(&mut live, &TakerPolicy::default(), &mut position, &options).await?;
+    let (code, text) = match outcome {
+        Outcome::Completed => (0, "completed"),
+        Outcome::Stopped => (0, "stopped"),
+        Outcome::ShareRecovered if live.control_proven() => (0, "share-recovered"),
+        Outcome::ShareRecovered => (1, "share-recovered-without-control"),
+        Outcome::Waiting => (2, "waiting"),
+    };
+    let mut report = live.report(&position);
+    report["outcome"] = json!(text);
+    report["refund"] = returned(&live, &wallet);
+    if outcome == Outcome::Waiting {
+        report["waiting_for"] = json!(waiting_for(&live, &position, offline));
+        report["next"] = json!("do what waiting_for says, then run resume with the same options");
+    }
+    if outcome == Outcome::Stopped {
+        report["next"] =
+            json!("run resume to continue, or resume --cancel-refund to take the refund path");
+    }
+    Ok((code, report))
+}
+
+/// Starts a swap after moving a finished or never-started one aside.
+pub async fn begin(
+    env: &mut Environment,
+    wallet: &Wallet,
+    data_dir: &Path,
+    dir: &SwapDir,
+    log: &Log,
+    request: &SwapRequest,
+) -> Result<
+    (
+        eigenswap_core::machine::SwapRecord,
+        NetworkIdentity,
+        Position,
+    ),
+    HarnessError,
+> {
+    if dir.exists() {
+        match load(dir) {
+            Ok((_, _, position)) if !position.state.is_terminal() => {
+                return Err(HarnessError::Refused(format!(
+                    "an unfinished swap is stored (state {}); run resume, or resume --cancel-refund",
+                    state_name(&position.state)
+                )));
+            }
+            Ok((record, _, position)) => {
+                let label = format!(
+                    "{:?}-{}",
+                    record.swap_id(),
+                    kebab(&state_name(&position.state))
+                );
+                log.info(format!(
+                    "archived the finished swap to {}",
+                    dir.archive(data_dir, &label)?.display()
+                ));
+            }
+            // A directory without a record: setup never committed, so
+            // nothing was broadcast (SET-72).
+            Err(_) => {
+                log.info(format!(
+                    "archived a setup that never committed to {}",
+                    dir.archive(data_dir, "setup-not-committed")?.display()
+                ));
+            }
+        }
+    }
+    match swap::start(env, wallet, dir, log, request).await {
+        Ok(started) => Ok(started),
+        Err(error) => {
+            if dir.exists() && dir.read_record().is_err() {
+                let _ = dir.archive(data_dir, "setup-not-committed");
+            }
+            Err(error)
+        }
+    }
+}
+
+/// Loads the stored swap: record, identity and last durable state.
+pub fn load(
+    dir: &SwapDir,
+) -> Result<
+    (
+        eigenswap_core::machine::SwapRecord,
+        NetworkIdentity,
+        Position,
+    ),
+    HarnessError,
+> {
+    if !dir.exists() {
+        return Err(HarnessError::Refused(
+            "no swap is stored in this data directory; run swap first".into(),
+        ));
+    }
+    let record = dir.read_record()?;
+    let (state, progress) = dir
+        .last_state(&record)?
+        .ok_or_else(|| HarnessError::Refused("the stored swap has no state entry".into()))?;
+    let identity_path = dir.path("identity.key");
+    let identity = std::fs::read_to_string(&identity_path)
+        .ok()
+        .and_then(|text| hex::decode(text.trim()))
+        .and_then(|bytes| NetworkIdentity::from_stored_secret(&bytes).ok())
+        .ok_or_else(|| {
+            HarnessError::Refused(format!("{} is missing or invalid", identity_path.display()))
+        })?;
+    Ok((record, identity, Position { state, progress }))
+}
+
+async fn status(
+    arguments: &Arguments,
+    data_dir: &Path,
+    log: Arc<Log>,
+) -> Result<(u8, Value), HarnessError> {
+    let endpoints = endpoints(arguments, data_dir)?;
+    let mut env = Environment::open(endpoints).await?;
+    let wallet = load_wallet(data_dir)?;
+    let wallet_view = wallet_json(&mut env, &wallet).await?;
+    let dir = SwapDir::in_data_dir(data_dir);
+    if !dir.exists() {
+        return Ok((0, json!({"swap": null, "wallet": wallet_view})));
+    }
+    let (record, identity, position) = load(&dir)?;
+    let entries = dir.state_count()?;
+    let meta = read_json(&dir.path("meta.json")).unwrap_or(Value::Null);
+    let profile = *record.profile();
+    let mut live = Live::new(env, record, dir, log, identity, true);
+    // Observation only: nothing is stepped, written or broadcast.
+    let observed = live.observe_only(&position).await;
+    let mut report = live.report(&position);
+    report["state_log_entries"] = json!(entries);
+    report["meta"] = meta;
+    report["timelocks"] = json!({"cancel": profile.cancel_timelock, "punish": profile.punish_timelock, "reclaim": profile.reclaim_timelock});
+    report["waiting_for"] = json!(waiting_for(&live, &position, false));
+    report["refund"] = returned(&live, &wallet);
+    report["observation_error"] = json!(observed.err());
+    Ok((0, json!({"swap": report, "wallet": wallet_view})))
+}
+
+/// Runs one command. Returns the exit code and the JSON object to print.
+pub async fn execute(arguments: &[String]) -> (u8, Value) {
+    let parsed = match Arguments::parse(arguments) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return (
+                error.exit_code(),
+                json!({"ok": false, "exit_code": error.exit_code(), "error": error.to_string()}),
+            )
+        }
+    };
+    let data_dir = parsed.data_dir().ok();
+    let log = Arc::new(Log::new(
+        data_dir.as_deref().filter(|dir| dir.is_dir()),
+        parsed.flag("--debug-secrets"),
+    ));
+    log.info(format!(
+        "command {} (version {})",
+        parsed.command,
+        env!("CARGO_PKG_VERSION")
+    ));
+    let outcome = async {
+        let data_dir = parsed.data_dir()?;
+        match parsed.command.as_str() {
+            "init" => init(&parsed, &data_dir, &log).await,
+            "balance" => {
+                let mut env = Environment::open(endpoints(&parsed, &data_dir)?).await?;
+                Ok((0, wallet_json(&mut env, &load_wallet(&data_dir)?).await?))
+            }
+            "quote" => {
+                let env = Environment::open(endpoints(&parsed, &data_dir)?).await?;
+                let mut client = swap::dial(&env, &NetworkIdentity::generate()).await?;
+                let received = client.quote().await?;
+                client.close().await;
+                Ok((0, swap::quote_json(&received)))
+            }
+            "swap" => drive(&parsed, &data_dir, Arc::clone(&log), true).await,
+            "resume" => drive(&parsed, &data_dir, Arc::clone(&log), false).await,
+            "status" => status(&parsed, &data_dir, Arc::clone(&log)).await,
+            "archive" => {
+                // The guard first, as for every command.
+                Environment::open(endpoints(&parsed, &data_dir)?).await?;
+                let dir = SwapDir::in_data_dir(&data_dir);
+                let (label, state) = match load(&dir) {
+                    Ok((record, _, position)) => {
+                        let state = state_name(&position.state);
+                        (
+                            format!("{:?}-{}", record.swap_id(), kebab(&state)),
+                            Some((state, position.state.is_terminal())),
+                        )
+                    }
+                    Err(_) if dir.exists() => ("setup-not-committed".to_owned(), None),
+                    Err(error) => return Err(error),
+                };
+                let target = dir.archive(&data_dir, &label)?;
+                log.info(format!("archived the stored swap to {}", target.display()));
+                Ok((
+                    0,
+                    json!({
+                        "archived_to": target.display().to_string(),
+                        "state": state.as_ref().map(|(name, _)| name),
+                        "was_finished": state.as_ref().map(|(_, terminal)| terminal),
+                        "note": "an unfinished swap that is archived is no longer driven: its coins stay where they are",
+                    }),
+                ))
+            }
+            other => Err(HarnessError::Usage(format!(
+                "unknown command {other}\n\n{USAGE}"
+            ))),
+        }
+    }
+    .await;
+    match outcome {
+        Ok((code, mut value)) => {
+            value["command"] = json!(parsed.command);
+            value["ok"] = json!(code == 0);
+            value["exit_code"] = json!(code);
+            (code, value)
+        }
+        Err(error) => {
+            log.warn(format!("command failed: {error}"));
+            (
+                error.exit_code(),
+                json!({
+                    "command": parsed.command, "ok": false, "exit_code": error.exit_code(),
+                    "error": error.to_string(),
+                    "regtest_guard_refusal": matches!(error, HarnessError::Guard(_)),
+                }),
+            )
+        }
+    }
+}

@@ -292,6 +292,8 @@ pub struct Behavior {
     pub stall_upgrade: bool,
     /// Send a Message1 whose cross-curve proof is for another key.
     pub wrong_proof: bool,
+    /// The stub's keys. Replaced by tests that replay captured data.
+    pub keys: fn() -> &'static MakerKeys,
 }
 
 impl Default for Behavior {
@@ -305,6 +307,7 @@ impl Default for Behavior {
             stream_limit: 5,
             stall_upgrade: false,
             wrong_proof: false,
+            keys: maker_keys,
         }
     }
 }
@@ -701,7 +704,7 @@ async fn serve_stream(stream: SubstreamBox, behavior: Behavior, log: Arc<Mutex<S
             Some(reason) => CooperativeRedeemResponse::Rejected { swap_id, reason },
             None => CooperativeRedeemResponse::Fullfilled {
                 swap_id,
-                s_a: *maker_keys().spend_share.to_le_bytes(),
+                s_a: *(behavior.keys)().spend_share.to_le_bytes(),
                 lock_transfer_proof: TransferProof {
                     tx_hash: [0x47; 32],
                     tx_key: [0x09; 32],
@@ -781,7 +784,7 @@ async fn serve_setup<S: AsyncRead + AsyncWrite + Unpin>(
         reader: FrameReader::new(),
     };
     let _ = async {
-        let keys = maker_keys();
+        let keys = (behavior.keys)();
         let profile = profile();
         let record = |payload: &[u8]| {
             log.lock()

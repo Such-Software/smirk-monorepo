@@ -40,7 +40,10 @@ use crate::{
         BitcoinSecretKey, CrossCurveSecret, JointMoneroKeys, KeyError, MakerSpendShare,
         MoneroPublicShare, MoneroSpendKey, MoneroViewKey, SecpPublicKey, SwapId,
     },
-    monero::{verify_lock, LockEvidence, MoneroLockRefusal, VerifiedLock},
+    monero::{
+        check_output_control, verify_lock, ControlRefusal, LockEvidence, MoneroLockRefusal,
+        VerifiedLock,
+    },
     params::{
         NetworkProfile, BITCOIN_FINALITY_CONFIRMATIONS, DELIVERY_SOFT_MARGIN_EXTRA_BLOCKS,
         MAKER_REDEEM_MARGIN_BLOCKS, MONERO_RELEASE_CONFIRMATIONS, MONERO_SPENDABLE_CONFIRMATIONS,
@@ -367,6 +370,21 @@ impl SwapRecord {
             self.parts.xmr_amount,
             evidence,
         )
+    }
+
+    /// Shows that this swap's shares, with the maker's revealed share,
+    /// control the verified lock output (XMR-80, XMR-83). `evidence` is the
+    /// lock transaction as fetched again.
+    pub fn check_lock_output_control(
+        &self,
+        maker_share: &MakerSpendShare,
+        verified: &VerifiedLock,
+        evidence: &LockEvidence<'_>,
+    ) -> Result<(), ControlRefusal> {
+        let spend_key = self
+            .spend_key(maker_share)
+            .map_err(|_| ControlRefusal::KeyMismatch)?;
+        check_output_control(&self.joint, &spend_key, verified, evidence)
     }
 
     /// The full Monero spend key once `s_a` is known (XMR-80).

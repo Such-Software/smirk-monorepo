@@ -536,6 +536,94 @@ fields equal what the maker sent.
 - One cosmetic difference: the maker sends the zero ratio as `0.0` and the
   example prints `"0"`.
 
+## Round four
+
+> Added 2026-11-16 by the implementation side while writing the regtest
+> harness (`crates/eigenswap-regtest`). Each item is marked
+> `SPEC-GAP(<clause>)` in that crate. The harness is a test tool for a private
+> regtest chain; these are not decisions for the real wallet.
+
+### H1. XMR-83: the sweep is not built
+
+- **Done instead.** Once the maker's share is extracted from its redeem, the
+  harness derives the joint spend key and checks that the one-time secret
+  `s + H_s(8 v R || i)` opens the key of the verified lock output
+  (`eigenswap_core::monero::check_output_control`, tested against the six
+  captured lock transactions). The swap then rests in `BtcRedeemed`.
+- **Open.** The sweep itself: decoy selection against the daemon, fee and
+  transaction construction with the vendored wallet crates, XMR-84 to
+  XMR-90.
+
+### H2. FSM-23: the invalidating spend
+
+- **Not built.** When the machine asks for the unbroadcast lock transaction
+  to be made permanently invalid, the harness logs it and stops there.
+- **Question.** Is spending one lock input back to the wallet at the
+  taker's own fee estimate what FSM-23 intends, and how deep must that
+  spend be before `LockInvalidated`?
+
+### H3. FSM-110, FSM-26: one source per chain, no scan
+
+- **Assumed for regtest.** One Electrum server and one Monero daemon are the
+  only sources of chain data. The Monero lock is found only through the
+  maker's transfer proof, which is stored before it is acknowledged
+  (FSM-66); the chain scan of FSM-26 is not implemented.
+- **Observation.** Every transaction of the graph is found through the
+  history of the shared script: the lock output, the cancel output and the
+  deposit output all pay it, and every spender appears in that history. The
+  harness queries each distinct pay-to-witness-script-hash output script of
+  the templates and found exactly this one in the stub runs.
+
+### H4. BTC-14, SET-50: the lock fee
+
+- **Specification.** The taker chooses the lock fee and should cover its own
+  next-block estimate; the maker requires at least half of its own estimate,
+  which it bounds to 1,000 to 100,000 sat and to a fifth of the amount.
+- **Assumed.** The harness pays its own estimate bounded the same way, so
+  the floor is met whenever the two rates are within the factor of SET-34.
+  On an empty regtest chain that is the 1,000 sat minimum.
+
+### H5. SET-81: retries
+
+- **Assumed.** Three attempts, five seconds apart, for transient failures
+  only, each with a fresh swap identifier and fresh keys. Never after a
+  `Commit` that may have been processed (SET-71). A fee disagreement is
+  reported as retryable and the window is not widened (VEC-19); the operator
+  may supply the taker's own estimate from another source.
+
+### H6. XMR-116: where the hard fork version comes from
+
+- **Assumed.** The `major_version` of the containing block's header, from
+  the same daemon that served the transaction.
+- **Question.** What does a regtest daemon report there, and is it within
+  what XMR-116 accepts? A value above the supported version would be
+  treated as a verdict on the transaction and end the happy path.
+
+### H7. FSM-73, FSM-76: repeats
+
+- **Not done.** The encrypted signature is not repeated after the first
+  acknowledgment (FSM-73), and a failed cooperative redeem request is not
+  retried within a run (FSM-76).
+
+### H8. XMR-20: secrets at rest
+
+- **Regtest only.** The wallet key, the swap record, the state log and the
+  network identity are stored in the clear with owner-only permissions.
+
+### Tested and not tested
+
+- Against captured data: the lock builder's output shape; the Electrum
+  client's parsing of a captured transaction; verification of, and proof of
+  control over, the captured Monero lock inside a full run with the captured
+  keys on both sides.
+- Against the stub and fake chain servers only: setup through lock
+  broadcast, transfer proof, encrypted signature, share extraction, cancel
+  and full refund, partial refund and reclaim, the fee refusal, persistence
+  before effects.
+- Not at all: a real maker, a real Electrum server, a real Monero daemon,
+  punish and cooperative redeem with chain data, a restart in the middle of
+  a broadcast.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

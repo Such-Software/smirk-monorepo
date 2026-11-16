@@ -20,7 +20,11 @@ use monero_wallet::{
 };
 use zeroize::Zeroizing;
 
-use crate::keys::{JointMoneroKeys, MoneroPublicShare, MoneroViewKey};
+use sigma_fun::ed25519::curve25519_dalek::{
+    constants::ED25519_BASEPOINT_TABLE, scalar::Scalar as EdScalar,
+};
+
+use crate::keys::{JointMoneroKeys, MoneroPublicShare, MoneroSpendKey, MoneroViewKey};
 
 /// Largest serialized non-miner transaction Monero allows; larger inputs are
 /// not parsed.
@@ -259,6 +263,79 @@ fn scan(
     Ok(found.not_additionally_locked())
 }
 
+/// Why control of a lock output could not be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ControlRefusal {
+    /// The transaction data did not pass the checks of [`verify_lock`].
+    #[error(transparent)]
+    Lock(#[from] MoneroLockRefusal),
+    /// XMR-75: the transaction has no output to the lock address at the
+    /// verified index with the verified key.
+    #[error("refused (XMR-75): the transaction does not hold the verified lock output")]
+    OutputNotFound,
+    /// XMR-80, XMR-83: the one-time secret derived from the spend key does
+    /// not open the output key.
+    #[error("refused (XMR-83): the spend key does not control the lock output")]
+    KeyMismatch,
+}
+
+/// Shows that the full spend key `s` controls the verified lock output
+/// (XMR-80, XMR-83): the one-time secret `x = s + H_s(8 v R || i)` must
+/// satisfy `x * G = P`, the output's key. This is the check a sweep relies
+/// on, made without building a transaction.
+///
+/// `evidence` is the lock transaction as fetched again; it is parsed and
+/// scanned exactly as in [`verify_lock`].
+pub fn check_output_control(
+    joint: &JointMoneroKeys,
+    spend_key: &MoneroSpendKey,
+    verified: &VerifiedLock,
+    evidence: &LockEvidence<'_>,
+) -> Result<(), ControlRefusal> {
+    let hardfork_version = evidence
+        .block_hardfork_version
+        .unwrap_or(MAX_HARDFORK_VERSION);
+    let (txid, tx) = parse(&evidence.transaction)?;
+    if txid != verified.txid || txid != evidence.candidate_txid {
+        return Err(MoneroLockRefusal::IdentifierMismatch.into());
+    }
+    let outputs = scan(
+        joint.spend_public(),
+        joint.view_private(),
+        txid,
+        &tx,
+        hardfork_version,
+    )?;
+    let output = outputs
+        .iter()
+        .find(|output| {
+            output.index_in_transaction() == verified.output_index
+                && output.key().compress().to_bytes() == verified.output_key
+        })
+        .ok_or(ControlRefusal::OutputNotFound)?;
+    let mut offset = Vec::with_capacity(32);
+    output
+        .key_offset()
+        .write(&mut offset)
+        .map_err(|_| ControlRefusal::OutputNotFound)?;
+    let offset = <[u8; 32]>::try_from(offset.as_slice())
+        .ok()
+        .and_then(EdScalar::from_canonical_bytes)
+        .ok_or(ControlRefusal::OutputNotFound)?;
+    let spend = EdScalar::from_canonical_bytes(*spend_key.to_le_bytes())
+        .ok_or(ControlRefusal::KeyMismatch)?;
+    let one_time = Zeroizing::new(spend + offset);
+    if (&*one_time * &ED25519_BASEPOINT_TABLE)
+        .compress()
+        .to_bytes()
+        == verified.output_key
+    {
+        Ok(())
+    } else {
+        Err(ControlRefusal::KeyMismatch)
+    }
+}
+
 /// Verifies a candidate lock transaction against the joint keys and the
 /// agreed amount (XMR-63 to XMR-68, XMR-75), and reads the Hermes funding
 /// from the same transaction (XMR-76).
@@ -391,6 +468,8 @@ pub(crate) mod tests {
     pub(crate) struct CapturedLock {
         pub joint: JointMoneroKeys,
         pub taker_share: MoneroPublicShare,
+        pub maker_secret: CrossCurveSecret,
+        pub taker_secret: CrossCurveSecret,
         pub amount: u64,
         pub txid: [u8; 32],
         pub raw: Vec<u8>,
@@ -426,6 +505,8 @@ pub(crate) mod tests {
         CapturedLock {
             joint,
             taker_share: taker_share.public_ed25519(),
+            maker_secret: maker_share.clone(),
+            taker_secret: taker_share.clone(),
             amount: maker["xmr_pico"]
                 .as_str()
                 .expect("text")
@@ -463,6 +544,67 @@ pub(crate) mod tests {
         let mut tx = Transaction::<NotPruned>::read(&mut lock.raw.as_slice()).expect("decodes");
         edit(&mut tx);
         (tx.serialize(), tx.hash())
+    }
+
+    #[test]
+    fn the_joint_spend_key_controls_the_captured_lock_outputs() {
+        // XMR-80, XMR-83: with both shares the one-time secret opens the
+        // output key of every captured lock; with a wrong share it does not.
+        use crate::keys::{MakerSpendShare, MoneroSpendKey};
+        for scenario in LOCKED {
+            let lock = captured(scenario);
+            let verified = verify(&lock, &evidence(&lock, &lock.raw)).expect("verifies");
+            let maker = MakerSpendShare::from_revealed_ed25519(
+                &lock.maker_secret.to_le_bytes(),
+                &lock.maker_secret.public_ed25519(),
+            )
+            .expect("the maker's share");
+            let spend = MoneroSpendKey::combine(&maker, &lock.taker_secret, &lock.joint)
+                .expect("the joint key");
+            check_output_control(&lock.joint, &spend, &verified, &evidence(&lock, &lock.raw))
+                .unwrap_or_else(|refusal| panic!("{scenario}: {refusal}"));
+
+            // Another output of the same transaction is not the lock output.
+            let other = VerifiedLock {
+                output_index: (verified.output_index + 1) % 3,
+                ..verified
+            };
+            assert_eq!(
+                check_output_control(&lock.joint, &spend, &other, &evidence(&lock, &lock.raw)),
+                Err(ControlRefusal::OutputNotFound),
+                "{scenario}"
+            );
+            // Another transaction identifier.
+            let elsewhere = VerifiedLock {
+                txid: [9; 32],
+                ..verified
+            };
+            assert_eq!(
+                check_output_control(&lock.joint, &spend, &elsewhere, &evidence(&lock, &lock.raw)),
+                Err(ControlRefusal::Lock(MoneroLockRefusal::IdentifierMismatch)),
+                "{scenario}"
+            );
+        }
+        // A spend key that is not the joint one: the taker's share alone,
+        // presented as if it were the whole key of another swap's address.
+        let (first, second) = (captured(LOCKED[0]), captured(LOCKED[1]));
+        let verified = verify(&first, &evidence(&first, &first.raw)).expect("verifies");
+        let maker = MakerSpendShare::from_revealed_ed25519(
+            &second.maker_secret.to_le_bytes(),
+            &second.maker_secret.public_ed25519(),
+        )
+        .expect("the maker's share");
+        let wrong = MoneroSpendKey::combine(&maker, &second.taker_secret, &second.joint)
+            .expect("the joint key of another swap");
+        assert_eq!(
+            check_output_control(
+                &first.joint,
+                &wrong,
+                &verified,
+                &evidence(&first, &first.raw)
+            ),
+            Err(ControlRefusal::KeyMismatch)
+        );
     }
 
     #[test]
