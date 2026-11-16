@@ -2867,6 +2867,16 @@ export class WalletKeystore {
   async destroy(): Promise<void> {
     if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
       return followerBackupFail('follower_recovery_only');
+    if (Object.getPrototypeOf(this.storage) === ChromeLocalStorage.prototype) {
+      if (!globalThis.navigator?.locks) throw new Error('Forgetting this wallet requires the wallet profile lock.');
+      return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, {mode:'exclusive',ifAvailable:true}, async lock => {
+        if (!lock) throw new Error('The wallet profile is busy. Try forgetting the wallet again.');
+        if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+          return followerBackupFail('follower_recovery_only');
+        await this.lock();
+        await this.storage.remove(KEYSTORE_KEY);
+      });
+    }
     await this.lock();
     await this.storage.remove(KEYSTORE_KEY);
   }
