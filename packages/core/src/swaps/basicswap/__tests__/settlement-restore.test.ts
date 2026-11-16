@@ -1,4 +1,4 @@
-import { consumeNativeSettlementRestartProbe, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, type NativeSettlementRestartRef } from '../settlement-restore';
+import { consumeNativeSettlementRestartProbe, consumeNativeSettlementMultiRestartProbe, confirmNativeSettlementMultiRestartCase, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, type NativeSettlementRestartRef } from '../settlement-restore';
 import { api } from '../../../api';
 import { captureNativeSettlementRestore, NativeSettlementRestoreFailure, restoreNativeSettlement, type NativeSettlementRestoreExpected } from '../settlement-restore';
 import { settlementBackendIdentity } from '../settlement-runtime';
@@ -102,6 +102,43 @@ async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
 }
 
 
+/** Two unsigned synthetic cases exercise restore custody, not a completed swap. */
+function multiBundle(f:Awaited<ReturnType<typeof fixture>>) {
+ const first=f.bundle,original=JSON.parse(first.selected.descriptorJson),recovery=JSON.parse(original.recoveryDescriptorJson);
+ const row=structuredClone(f.state.operations[0]!),session=h(101),graph=h(102),operation=h(103);
+ const namespace=digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'),hexToBytes(session)));
+ row.id=operation;row.plan.inputs[0]!.txid=h(104);row.planDigest=jd(row.plan);
+ row.protocol!.association.session=session;row.protocol!.association.graph=graph;row.protocol!.association.namespace=namespace;
+ const history=jd({authority:row.authority,protocol:row.protocol});
+ recovery.session32=session;recovery.graphDigest32=graph;recovery.protocolNamespace32=namespace;
+ recovery.reservation={operationId:operation,planDigest:row.planDigest,authorityHistory:history};
+ const recoveryText=JSON.stringify(recovery),locatorId=nativeRecoveryLocatorId(recoveryText),oldLocator=f.cc.open(f.locator);
+ if(oldLocator.kind!=='locator'||!oldLocator.prepared)throw Error('fixture');
+ const ack={...oldLocator.prepared,locatorId,descriptorDigest32:digest(enc.encode(recoveryText)),session32:session,protocolNamespace32:namespace,
+  graphDigest32:graph,preparedDigest32:h(105),checkpointDigest32:h(106)};
+ const locator=f.cc.seal({...oldLocator,id:locatorId,descriptor:recoveryText,descriptorDigest32:ack.descriptorDigest32,prepared:ack});
+ const oldCatalog=f.cc.open(f.ci);if(oldCatalog.kind!=='index')throw Error('fixture');
+ const catalogRows=[f.locator,locator].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const catalogIndex=f.cc.seal({...oldCatalog,entries:catalogRows.map(v=>{const x=f.cc.open(v);if(x.kind!=='locator')throw Error('fixture');return {id:x.id,descriptorDigest32:x.descriptorDigest32,revision:x.revision,envelopeDigest32:nativeRecoveryEnvelopeDigest(v)};})});
+ const tx=new Transaction({version:2,lockTime:0,allowUnknownOutputs:true});tx.addInput({txid:h(104),index:0,sequence:row.plan.inputs[0]!.sequence});
+ tx.addOutput({script:hexToBytes(row.plan.outputs[0]!.script),amount:BigInt(row.plan.outputs[0]!.valueAtoms)});
+ const second={...original,session32:session,graphDigest32:graph,sourceV5Digest32:ack.checkpointDigest32,readyLocatorId:locatorId,
+  readyPreparedDigest32:ack.preparedDigest32,readyAcknowledgementDigest32:jd(ack),reservationOperation32:operation,planDigest32:row.planDigest,
+  authorityHistory32:history,unsignedLockTxid:bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()),recoveryDescriptorJson:recoveryText,recoveryDescriptorDigest32:digest(enc.encode(recoveryText))};
+ const secondText=JSON.stringify(second),caseId=settlementCaseId(f.sc.namespace,secondText),oldRecord=f.sc.open(f.record);
+ if(oldRecord.kind!=='case')throw Error('fixture');
+ const record=f.sc.seal({...oldRecord,id:caseId,descriptor:secondText});
+ const caseRows=[f.record,record].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),oldIndex=f.sc.open(f.si);
+ if(oldIndex.kind!=='index')throw Error('fixture');
+ const settlementIndex=f.sc.seal({...oldIndex,entries:caseRows.map(v=>({id:v.id,envelopeDigest32:settlementEnvelopeDigest(v),byteLength:v.ciphertext.length}))});
+ const ledger=encodeSpendLedgerBackup(f.lc.seal({...f.state,operations:[...f.state.operations,row]}));
+ const child={...first.components.child,namespace32:namespace};
+ return {...first,schema:2 as const,kind:'ready-maker-multicase-backup' as const,components:{...first.components,
+  ltc:{...first.components.ltc,ledger},catalog:{...first.components.catalog,index:serializeBackupEnvelope(catalogIndex),locators:catalogRows.map(serializeBackupEnvelope)},
+  settlement:{...first.components.settlement,index:serializeBackupEnvelope(settlementIndex),cases:caseRows.map(serializeBackupEnvelope)}},
+  children:[{child:first.components.child,originalChildDigest32:first.components.child.record.digest32},{child,originalChildDigest32:child.record.digest32}].sort((a,b)=>a.child.namespace32<b.child.namespace32?-1:a.child.namespace32>b.child.namespace32?1:0)};
+}
+
 /** Inert event model only. It does not establish real Chrome storage, IDB durability or restart. */
 function targetModel() {
  const rows = new Map<string, unknown>(), listeners = new Set<(change: Record<string, unknown>, area: string) => void>();
@@ -141,7 +178,7 @@ function targetModel() {
  return{storage:new ChromeLocalStorage(chrome),rows,databases,held,modes,writes:()=>writes,adds:()=>adds,aborts:()=>aborts,hold(){hold=true;},release(){hold=false;for(const fn of waiting.splice(0))fn();},waiting:()=>waiting.length,missing(){missingReadback=true;},holdGet(work:()=>Promise<void>){holdGet=work;},clearGet(){holdGet=undefined;},notify(){for(const fn of listeners)fn({smirk_keystore_v1:{}},'local');},reenterSubscribe(){synchronousSubscribe=true;},throwDetach(){throwingDetach=true;},listenerCount(){return listeners.size;},onFinalClose(work:()=>void){finalClose=work;},onNextDetach(work:()=>void){nextDetach=work;},restore(){for(const fn of resets.reverse())fn();}};
 }
 async function staged() {
- const original=await fixture(),archive=original.codec.seal(original.bundle),expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:original.bundle.selected.descriptorDigest32,source:original.bundle.source,metadataDigest32:cd(original.bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
+ const original=await fixture(),archive=original.codec.seal(original.bundle);assert.equal(original.codec.identifyVersion(archive),1);const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:original.bundle.selected.descriptorDigest32,source:original.bundle.source,metadataDigest32:cd(original.bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
  const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();
  const target=await owner.stageNativeSettlementRestoreHeader(archive,digest(archive),abort.signal);
  return{original,archive,expected,model,owner,abort,target,async close(){let failure:unknown;try{await owner.closeNativeSettlementRestoreTarget(target);}catch(error){failure=error;}try{await owner.lock();}finally{model.restore();original.close();}if(failure)throw failure;}};
@@ -343,4 +380,36 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
       assert.equal(f.model.held.size, 0);
     } finally { await f.close(); }
   }
+});
+
+test('v2 restores both synthetic child records and leaves the profile quarantined',async()=>{
+ const original=await fixture(),bundle=multiBundle(original),archive=original.codec.sealMulti(bundle);
+ const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:bundle.selected.descriptorDigest32,
+  source:bundle.source,metadataDigest32:cd(bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
+ const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
+ try{
+  target=await owner.stageNativeSettlementRestoreHeader(archive,digest(archive),abort.signal);
+  const admission=owner.captureNativeUnlockAdmission(abort.signal),wallet=await owner.unlockForNative(original.password,admission);
+  const ref=await owner.prepareNativeSettlementMultiRestore(wallet,target,expected);
+  const result=await restoreNativeSettlement(owner,wallet,ref);
+  assert.equal(result.state,'imported-awaiting-historical-verification');
+  const store=model.databases.get(PROTOCOL_DB)!;
+  assert.equal(store.fences!.length,2);assert.equal(store.records!.length,2);
+  assert.deepEqual(store.fences!.map(row=>row.key).sort(),bundle.children.map(row=>row.child.namespace32).sort());
+  for(const row of bundle.children){const restored=store.records!.find(entry=>entry.key===row.child.namespace32);assert(restored);
+   assert.equal(bytesToHex(restored.value as Uint8Array),row.child.record.ciphertextHex);}
+  assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
+  assert.equal(model.held.size,0);
+  await owner.closeNativeSettlementRestoreTarget(target);target=undefined;
+  api.setBaseUrl(expected.backendUrl);api.setWalletApiStyle(expected.apiStyle);
+  const restart=await owner.captureNativeSettlementMultiRestart(wallet,archive,digest(archive),expected,abort.signal);
+  try{
+   assert.throws(()=>consumeNativeSettlementRestartProbe(restart,owner,wallet));
+   const first=consumeNativeSettlementMultiRestartProbe(restart,owner,wallet);assert(first);
+   assert.throws(()=>consumeNativeSettlementMultiRestartProbe(restart,owner,wallet));
+   assert.throws(()=>confirmNativeSettlementMultiRestartCase(restart,owner,wallet,{} as never));
+   await assert.rejects(verifyNativeSettlementRestartRows(restart));
+   assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
+  }finally{await closeNativeSettlementRestart(restart);}
+ }finally{if(target)await owner.closeNativeSettlementRestoreTarget(target);await owner.lock();model.restore();original.close();}
 });

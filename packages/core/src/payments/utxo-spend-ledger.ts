@@ -15,7 +15,7 @@ import { api } from '../api';
 import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
 import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
-import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
+import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, type NativeSettledSourceProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;
@@ -848,6 +848,7 @@ interface FundingLedgerCursor {
   dead: boolean; signingUsed: boolean; mutating: boolean;
   recordDigest32: string;
   snapshot: WalletLtcLedgerSnapshot;
+  readonly assertPriorProofs?:()=>void;
 }
 /** Relative Core identity only. Its public label never grants a signer or a reservation. */
 export interface LtcFundingLeaseContinuity { readonly type: 'ltc-funding-lease-continuity' }
@@ -879,7 +880,8 @@ class Session {
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
   excluded(): Set<string> { return new Set(allLtcLedgerRows(this.state).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
-  claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor): FundingLedgerCursor {
+  claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor,
+    multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativeSettledSourceProof[]}>): FundingLedgerCursor {
     this.current();const acquired=this.acquisition;
     if(!acquired||this.fundingCursor||this.mutations||!HEX32.test(predecessorDigest32)
       ||predecessorDigest32!==acquired.predecessorDigest32||envelopeDigest(this.record)!==acquired.successorDigest32
@@ -887,17 +889,19 @@ class Session {
     const expected=copyLedgerState(acquired.predecessor);expected.fence=acquired.successor.fence;
     if(!Number.isSafeInteger(expected.revision+1))return fail('ledger_capacity');expected.revision++;
     if(ledgerStateIdentity(expected)!==ledgerStateIdentity(acquired.successor))return fail('funding_acquisition_differs');
-    assertNativeBackupReservation(acquired.predecessor,descriptor);
+    const assertPriorProofs=multi?()=>assertLtcMultiSnapshotUnfunded(acquired.predecessor,descriptor,multi.wallet,multi.proofs):undefined;
+    if(assertPriorProofs)assertPriorProofs();else assertNativeBackupReservation(acquired.predecessor,descriptor);
     const operation=acquired.predecessor.operations.find(row=>row.id===descriptor.reservationOperation32);
     if(!operation)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(operation);
     const cursor:FundingLedgerCursor={proof,operationId:descriptor.reservationOperation32,phase:'acquired',dead:false,signingUsed:false,mutating:false,
-      recordDigest32:acquired.successorDigest32,snapshot:copyLedgerState(acquired.successor)};
+      recordDigest32:acquired.successorDigest32,snapshot:copyLedgerState(acquired.successor),...(assertPriorProofs?{assertPriorProofs}:{})};
     this.fundingCursor=cursor;this.assertFundingContinuity(cursor);return cursor;
   }
   assertFundingContinuity(cursor:FundingLedgerCursor):void {
     this.current();
     if(cursor!==this.fundingCursor||cursor.dead||this.fundingAbort.signal.aborted||this.mutations!==(cursor.mutating?1:0)
       ||envelopeDigest(this.record)!==cursor.recordDigest32||ledgerStateIdentity(this.state)!==ledgerStateIdentity(cursor.snapshot))return fail('funding_continuity_changed');
+    try{cursor.assertPriorProofs?.();this.current();}catch(error){cursor.dead=true;throw error;}
   }
   async readFundingInventory(storage:PlatformStorage,fingerprint:string,cursor:FundingLedgerCursor):Promise<LtcBackupInventory> {
     this.assertFundingContinuity(cursor);if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_changed');
@@ -1274,6 +1278,39 @@ export function assertLtcBackupInventoryUnfunded(inventory: LtcBackupInventory, 
   assertNativeBackupUnsignedOperation(operation); value.current();
 }
 
+/** V2 inspection only: every additional protocol hold needs its own live branded source proof.
+ * This does not alter the v1 reservation or funding gates and does not release inputs.
+ */
+export function assertLtcMultiBackupInventoryUnfunded(inventory:LtcBackupInventory,descriptor:SettlementDescriptor,
+  wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+  const value=backupInventories.get(inventory);
+  if(!value||wallet.fingerprint!==inventory.fingerprint||!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
+  value.current();assertLtcMultiSnapshotUnfunded(value.state,descriptor,wallet,proofs);value.current();
+}
+/** Internal fixed predecessor check, usable without reacquiring the profile lock. */
+function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor:SettlementDescriptor,
+ wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+  if(!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
+  const descriptors=Object.getOwnPropertyDescriptors(proofs);
+  if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!, 'value')))return fail('backup_inventory_required');
+  const copied=Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof);
+  authenticateNativeBackupAssociation(state,descriptor);
+  const selected=state.operations.find(row=>row.id===descriptor.reservationOperation32);
+  if(!selected)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(selected);
+  const additional=state.operations.filter(row=>row.protocol&&row.id!==selected.id&&row.state!=='ReleasedBeforeIntent');
+  if(additional.length!==copied.length||new Set(copied).size!==copied.length)return fail('backup_additional_protocol_hold');
+  const used=new Set<NativeSettledSourceProof>();
+  for(const row of additional){
+    if(!row.protocol||!row.funding||!row.txid||!row.wireDigest)return fail('backup_additional_protocol_hold');
+    const a=row.protocol.association,expected={operation32:row.id,planDigest32:row.planDigest,
+      authorityHistory32:row.funding.authorityHistory32,session32:a.session,graphDigest32:a.graph,
+      protocolNamespace32:a.namespace,fundingTxid32:row.txid,fundingWireDigest32:row.wireDigest};
+    const matches=copied.filter(proof=>{try{assertNativeSettledSourceProof(proof,wallet,expected);return true;}catch{return false;}});
+    if(matches.length!==1||used.has(matches[0]!))return fail('backup_additional_protocol_hold');
+    used.add(matches[0]!);
+  }
+}
+
 async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint: string, codec: WalletLtcLedgerCodec, database: Database, current: () => void): Promise<LtcBackupInventory> {
         current();
         const marker = await presence(storage, ltcLedgerLatchKey(fingerprint)); current();
@@ -1300,6 +1337,18 @@ export function claimLtcFundingLeaseContinuity(lease:LtcSpendLease,wallet:Unlock
   if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent')return fail('funding_lease_required');
   const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
   const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor);
+  fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
+}
+/** Fixed multicase held-lease lane. Every prior proof remains live through each cursor check. */
+export function claimLtcMultiFundingLeaseContinuity(lease:LtcSpendLease,wallet:UnlockedWallet,predecessorDigest32:string,
+ descriptor:SettlementDescriptor,proofs:readonly NativeSettledSourceProof[]):LtcFundingLeaseContinuity {
+  assertLtcSpendLease(lease,wallet);const held=leases.get(lease);
+  if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent'||!Array.isArray(proofs)||proofs.length>256)return fail('funding_lease_required');
+  const descriptors=Object.getOwnPropertyDescriptors(proofs);
+  if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!,'value')))return fail('funding_lease_required');
+  const owned=Object.freeze(Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof));
+  const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
+  const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor,{wallet,proofs:owned});
   fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
 }
 function fundingLease(proof:LtcFundingLeaseContinuity,lease?:LtcSpendLease) {
@@ -1744,6 +1793,10 @@ function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, des
   for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
   if (bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
+}
+/** Read-only binding check for an archived case; never grants backup or spend admission. */
+export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+  authenticateNativeBackupAssociation(state, descriptor);
 }
 export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
   authenticateNativeBackupAssociation(state, descriptor);

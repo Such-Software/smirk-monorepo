@@ -55,7 +55,7 @@ pub(super) struct Record {
 pub(super) struct SettledSources {
     wallet: [u8; 32], namespace: [u8; 32], session: [u8; 32], graph: [u8; 32],
     operation: [u8; 32], plan: [u8; 32], history: [u8; 32], capsule: [u8; 32],
-    checkpoint: [u8; 32], revision: u64, funding_wire: [u8; 32], funding_txid: [u8; 32],
+    checkpoint: [u8; 32], revision: u64, original_child: [u8; 32], funding_wire: [u8; 32], funding_txid: [u8; 32],
     claim_txid: [u8; 32], ltc_source: [u8; 32], ltc_height: u64, ltc_tip: [u8; 32],
     ltc_evidence: [u8; 32], wow: super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion,
 }
@@ -67,7 +67,8 @@ impl SettledSources {
         if checkpoint != self.checkpoint || record.revision != self.revision
             || record.capsule.digest() != self.capsule || a.wallet != self.wallet
             || a.protocol_namespace != self.namespace || a.session != self.session || a.graph != self.graph
-            || a.reservation != self.operation || a.plan != self.plan || a.history != self.history {
+            || a.reservation != self.operation || a.plan != self.plan || a.history != self.history
+            || record.capsule.original_child_digest() != self.original_child {
             return Err(Failure::Identity);
         }
         use bitcoin::hashes::Hash;
@@ -77,6 +78,7 @@ impl SettledSources {
             "reservationOperation32":hex::encode(self.operation),"planDigest32":hex::encode(self.plan),
             "authorityHistory32":hex::encode(self.history),"capsuleDigest32":hex::encode(self.capsule),
             "checkpointDigest32":hex::encode(self.checkpoint),"checkpointRevision":self.revision.to_string(),
+            "originalChildDigest32":hex::encode(self.original_child),
             "fundingWireDigest32":hex::encode(self.funding_wire),"fundingTxid32":bitcoin::Txid::from_byte_array(self.funding_txid).to_string(),
             "claimTxid32":bitcoin::Txid::from_byte_array(self.claim_txid).to_string(),"ltcSource32":hex::encode(self.ltc_source),
             "ltcTipHeight":self.ltc_height.to_string(),"ltcTipHash32":bitcoin::BlockHash::from_byte_array(self.ltc_tip).to_string(),
@@ -493,9 +495,22 @@ impl Record {
         let a = &self.capsule.association;
         Ok(SettledSources { wallet:a.wallet, namespace:a.protocol_namespace, session:a.session, graph:a.graph,
             operation:a.reservation, plan:a.plan, history:a.history, capsule:self.capsule.digest(),
-            checkpoint, revision:self.revision, funding_wire:hash(&bitcoin::consensus::serialize(&lock_tx)),
+            checkpoint, revision:self.revision, original_child:self.capsule.original_child_digest(),
+            funding_wire:hash(&bitcoin::consensus::serialize(&lock_tx)),
             funding_txid:lock_tx.compute_txid().to_byte_array(), claim_txid:claim_tx.compute_txid().to_byte_array(),
             ltc_source:anchor.source, ltc_height:anchor.height, ltc_tip:anchor.hash, ltc_evidence:hash(ltc), wow })
+    }
+
+    /// Fixed original child identity from this authenticated capsule, not a restore permit.
+    pub(super) fn original_child_identity(&self,checkpoint:[u8;32])->Result<String> {
+        if checkpoint==[0;32] {return Err(Failure::Identity);}
+        serde_json::to_string(&serde_json::json!({"schema":1,"kind":"native-original-child",
+            "wallet32":hex::encode(self.capsule.association.wallet),
+            "session32":hex::encode(self.capsule.association.session),
+            "protocolNamespace32":hex::encode(self.capsule.association.protocol_namespace),
+            "capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),
+            "checkpointRevision":self.revision.to_string(),"originalChildDigest32":hex::encode(self.capsule.original_child_digest()),
+            "financialAuthority":false})).map_err(|_|Failure::Encoding)
     }
 
     /// Public identity only, from the authenticated cached transaction. No retry or dispatch.

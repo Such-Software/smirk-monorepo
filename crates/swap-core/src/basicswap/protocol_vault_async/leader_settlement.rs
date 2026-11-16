@@ -1120,6 +1120,10 @@ impl SettlementCapsule {
             &self.refund
         }
     }
+    /// Digest of the exact authenticated original child checkpoint, never its contents.
+    pub(in crate::basicswap::protocol_vault_async) fn original_child_digest(&self) -> [u8; 32] {
+        self.source_v6
+    }
     pub(in crate::basicswap::protocol_vault_async) fn unsigned_lock(&self) -> &[u8] {
         &self.lock
     }

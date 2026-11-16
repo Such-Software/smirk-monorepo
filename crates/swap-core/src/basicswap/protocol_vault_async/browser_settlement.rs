@@ -589,6 +589,17 @@ impl PlatformLeaderSettlement {
         Ok(PlatformSettledSources { actor: Rc::downgrade(&self.inner), proof })
     }
 
+    /// Identity of the exact original child inside this live historical actor.
+    #[wasm_bindgen(js_name=originalChildIdentity)]
+    pub fn original_child_identity(&self,host:&JsValue)->std::result::Result<String,JsValue> {
+        if !js_sys::Object::is(host,&self.inner.store.host){return Err(leader_failure(native::Failure::Identity));}
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get()||self.inner.abort.borrow().is_some(){return Err(leader_failure(native::Failure::Busy));}
+        let identity=self.inner.record.borrow().as_ref().ok_or_else(||leader_failure(native::Failure::NotInitialized))?
+            .original_child_identity(self.inner.checkpoint.get()).map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;Ok(identity)
+    }
+
     /// Authenticated submitted transaction identity; never signed bytes or retry authority.
     #[wasm_bindgen(js_name=retainedWowSweep)]
     pub fn retained_wow_sweep(&self) -> std::result::Result<String, JsValue> {

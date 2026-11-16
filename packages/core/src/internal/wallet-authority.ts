@@ -52,9 +52,10 @@ export { backupMetadata, validateNativeSettlementBackupBundle, NATIVE_SETTLEMENT
 export type { NativeSettlementBackupBundle, NativeSettlementBackupMetadata } from '../swaps/basicswap/settlement-backup';
 
 // Readonly restart verification only. Import authority and decoded components stay private.
-export { consumeNativeSettlementRestartProbe, trackNativeSettlementRestartProbe,
+export { consumeNativeSettlementRestartProbe, consumeNativeSettlementMultiRestartProbe, confirmNativeSettlementMultiRestartCase, trackNativeSettlementRestartProbe,
   verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart } from '../swaps/basicswap/settlement-restore';
 export type { NativeSettlementRestartRef, NativeSettlementRestartProjection } from '../swaps/basicswap/settlement-restore';
+export {captureNativeOriginalChildProof,closeNativeOriginalChildProof} from '../swaps/basicswap/protocol-bridge-host';
 export { lwsProviderGeneration } from '../chain/registry';
 
 // Fixed dedicated recovery entry uses this canonical compiled Core route only.
@@ -79,3 +80,6 @@ export type {InitialFundingReleaseRefusal} from '../swaps/basicswap/protocol-bri
 export {verifyHistoricalNativeWowCredit,nativeWowCreditFailure,NATIVE_WOW_RECIPIENT_CONFIRMATIONS} from '../swaps/basicswap/native-wow-recipient-credit';
 
 export { currentForwardFollowerCampaign, type ForwardFollowerCampaign } from './native-forward-follower-campaign';
+
+export {readLeaderPriorBackupCases,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,closeNativeSettledSourceProof} from '../swaps/basicswap/protocol-bridge-host';
+export type {LeaderReadyMultiBackupExport,LeaderReadyMultiBackupVerifiedData,NativeSettledSourceProof} from '../swaps/basicswap/protocol-bridge-host';

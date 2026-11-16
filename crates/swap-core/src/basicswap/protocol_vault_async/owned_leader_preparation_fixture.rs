@@ -1970,6 +1970,11 @@ mod funded_tests {
                 .unwrap(),
         );
         assert_eq!(wire, retained);
+        let child_identity: serde_json::Value = serde_json::from_str(&cached.original_child_identity(intent).unwrap()).unwrap();
+        assert_eq!(child_identity["originalChildDigest32"], hex::encode(cached.capsule.original_child_digest()));
+        assert_eq!(child_identity["checkpointDigest32"], hex::encode(intent));
+        assert_eq!(child_identity["financialAuthority"], false);
+        assert!(cached.original_child_identity([0; 32]).is_err());
         let view = super::super::wow_settlement::Capsule::LeaderClaim(&cached.capsule).view();
         let source = super::super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(
             &view, cached.exact_wire(sealed::EffectKind::WowSweep, wire).unwrap());

@@ -6,7 +6,15 @@ import assert from 'node:assert/strict';
 import {readFile,mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {build as esbuild,type BuildOptions} from 'esbuild';
 // Match the owning browser module alias in nested source-only fixture bundles.
-const build=(options:BuildOptions)=>esbuild({...options,plugins:[{name:'fixed-browser-platform',setup(builder){builder.onResolve({filter:/^@smirk\/internal\/native-ordinary-leader-platform$/},()=>({path:fileURLToPath(new URL('../native-ordinary-leader-platform.ts',import.meta.url))}));}},...(options.plugins??[])]});
+const build=(options:BuildOptions)=>esbuild({...options,plugins:[{name:'fixed-browser-platform',setup(builder){
+ const root=resolve(fileURLToPath(new URL('../../../../../',import.meta.url)));
+ const aliases:Record<string,string>={'@smirk/core':'packages/core/dist/index.js','@smirk/core/internal/wallet-authority':'packages/core/dist/internal/wallet-authority.js',
+  '@smirk/core/internal/captured-storage':'packages/core/dist/state/platform.js','@smirk/core/internal/send-broadcast-checkpoint':'packages/core/dist/payments/send-broadcast-checkpoint.js',
+  ...Object.fromEntries(['assets','ui','dapp-api','dapp-browser','messages','nostr'].map(name=>['@smirk/'+name,'packages/'+name+'/src/index.ts'])),
+  '@smirk/wasm':'packages/wasm/dist/index.js'};
+ builder.onResolve({filter:/^@smirk\//},args=>aliases[args.path]?{path:resolve(root,aliases[args.path]!)}:undefined);
+ builder.onResolve({filter:/^@smirk\/internal\/native-ordinary-leader-platform$/},()=>({path:fileURLToPath(new URL('../native-ordinary-leader-platform.ts',import.meta.url))}));
+ }},...(options.plugins??[])]});
 import ts from 'typescript';
 import {spawnSync} from 'node:child_process';
 import {resolve,dirname,join} from 'node:path';
@@ -218,8 +226,17 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
  const tree=ts.createSourceFile('owner.tsx',before.toString('utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let failureBody:string|undefined,exportBody:string|undefined;
  const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='failBackupFile')failureBody=node.getText(tree);if(ts.isPropertyAssignment(node)&&ts.isIdentifier(node.name)&&node.name.text==='exportReadyBackup')exportBody=node.initializer.getText(tree);ts.forEachChild(node,visit);};visit(tree);assert(failureBody);assert(exportBody);
+ const priorNode=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='capturePriorSettledProofs');assert(priorNode);
+ const priorBody=priorNode.getText(tree);
+ const priorFixture=`export function fixturePriorLifetime(session,wait,entered,closeWait=Promise.resolve()){let opened=0,closed=0,retired=0,priorRetirementUnknown=false;const unknownPriorRetirements=new Set(),historicalProofHandles=new WeakMap();
+  const setTimeout=(fn,ms)=>globalThis.setTimeout(fn,ms===10000?1:ms),clearTimeout=globalThis.clearTimeout;
+  const openNativeSettlementOwned=async(id,relays,signal,funded,check)=>{check();opened++;let done=false;const handle={async close(){if(!done){done=true;await closeWait;closed++;}}};historicalProofHandles.set(handle,{native:{},host:{},recipient:{}});return handle;};
+  const observeHistoricalSettledSources=async()=>{entered();await wait;return {};};const closeNativeSettledSourceProof=()=>{retired++;};
+  ${priorBody}
+  const scope=session.foregroundEpoch.capture(),binding='11'.repeat(32),check=()=>{scope.assertCurrent();session.assertStage('maker-read-test',binding);};
+  return {run:()=>capturePriorSettledProofs(['first','second'],check,scope.signal),stats:()=>({opened,closed,retired})};}`;
  const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false,verifiedBackup;const backupFile=file,closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed})};}`;
- const exportFixture=`export function fixtureArchiveBoundary(invalidate){let busy=false,closed=false,canFund=true,invalid=false,consumed=false,discarded=false;const host={},archive=new Uint8Array([1]),ref={};const own=work=>work();const backupStage=async(action,work)=>{await work({}, {}, '{}');if(invalidate)queueMicrotask(()=>{invalid=true;});return()=>{if(invalid)throw new ProtocolOwnerRefusal('clock');};};const captureLeaderReadyBackupExport=async()=>ref,consumeLeaderReadyBackupArchive=actual=>{if(actual!==ref)throw Error('Wrong private export');consumed=true;return archive;},discardLeaderReadyBackupExport=actual=>{if(actual!==ref)throw Error('Wrong private export');discarded=true;if(!consumed)archive.fill(0);};const run=${exportBody};return{run,state:()=>({busy,consumed,discarded,archiveByte:archive[0]})};}`;
+ const exportFixture=`export function fixtureArchiveBoundary(invalidate){let busy=false,closed=false,canFund=true,invalid=false,consumed=false,discarded=false;const host={},archive=new Uint8Array([1]),ref={};const own=work=>work();const backupStage=async(action,work)=>{await work({}, {}, '{}', [], ()=>{}, new AbortController().signal);if(invalidate)queueMicrotask(()=>{invalid=true;});return()=>{if(invalid)throw new ProtocolOwnerRefusal('clock');};};const captureLeaderReadyBackupExport=async()=>ref,consumeLeaderReadyBackupArchive=actual=>{if(actual!==ref)throw Error('Wrong private export');consumed=true;return archive;},discardLeaderReadyBackupExport=actual=>{if(actual!==ref)throw Error('Wrong private export');discarded=true;if(!consumed)archive.fill(0);};const run=${exportBody};return{run,state:()=>({busy,consumed,discarded,archiveByte:archive[0]})};}`;
 
 
  try{
@@ -261,6 +278,17 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const session=await owner.fixtureCapture(deadline,true);cleanupSession=session;session.beginStage('maker-read-test','11'.repeat(32));session.consumeStage('maker-read-test','11'.repeat(32));
   return{session,grant:session.captureMakerRead('maker-read-test','11'.repeat(32))};
  };
+ phase='prior-session-lifetime';
+ {const current=await create();let enteredPrior,releasePrior;const entered=new Promise(resolve=>{enteredPrior=resolve;}),wait=new Promise(resolve=>{releasePrior=resolve;});
+  const fixture=owner.fixturePriorLifetime(current.session,wait,enteredPrior),pending=fixture.run();await entered;current.session.dispose();releasePrior();
+  await assert.rejects(pending);await current.session.drain();assert.deepEqual(fixture.stats(),{opened:1,closed:1,retired:1});}
+ {const current=await create();let enteredPrior,releasePrior,releaseClose;const entered=new Promise(resolve=>{enteredPrior=resolve;}),wait=new Promise(resolve=>{releasePrior=resolve;}),closeWait=new Promise(resolve=>{releaseClose=resolve;});
+  const fixture=owner.fixturePriorLifetime(current.session,wait,enteredPrior,closeWait),pending=fixture.run();await entered;current.session.dispose();releasePrior();
+  await assert.rejects(pending,AggregateError);assert.deepEqual(fixture.stats(),{opened:1,closed:0,retired:1});releaseClose();await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(fixture.stats().closed,1);await assert.rejects(fixture.run());assert.equal(fixture.stats().opened,1);await current.session.drain();}
+ {const current=await create();let enteredPrior,releasePrior,rejectClose;const entered=new Promise(resolve=>{enteredPrior=resolve;}),wait=new Promise(resolve=>{releasePrior=resolve;}),closeWait=new Promise((_,reject)=>{rejectClose=reject;});
+  const fixture=owner.fixturePriorLifetime(current.session,wait,enteredPrior,closeWait),pending=fixture.run();await entered;current.session.dispose();releasePrior();rejectClose(Error('synthetic close refusal'));
+  await assert.rejects(pending,AggregateError);assert.deepEqual(fixture.stats(),{opened:1,closed:0,retired:1});await assert.rejects(fixture.run());assert.equal(fixture.stats().opened,1);await current.session.drain();}
  phase='first-refusal-diagnostics';
  const originalMono=performance.now.bind(performance);let diagnosticSession=await create();
  try{
@@ -504,7 +532,7 @@ finally{finishFetch?.();cleanupSession?.dispose();try{await cleanupSession?.drai
     builder.onResolve({filter:/^@smirk\/internal\/native-swap-product-config$/},()=>({path:'fixed-backup-refusal-metadata',namespace:'private-backup-config'}));
     builder.onLoad({filter:/.*/,namespace:'private-backup-config'},()=>({contents:'export const configuration='+JSON.stringify({enabled:true,metadata:backupArtifactMetadata})+';',loader:'js'}));
     builder.onLoad({filter:/[/\\]protocol-owner\.tsx$/},async args=>{
-    assert.equal(args.path,source);return{contents:(await readFile(args.path,'utf8'))+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,retainFundedPreparationFailure as fixtureRetainFundedFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture,loader:'tsx',resolveDir:dirname(args.path)};
+    assert.equal(args.path,source);const fixtureSource=(await readFile(args.path,'utf8')).replace('const prior=await readLeaderPriorBackupCases(host);',"const prior=host===undefined?[]:await readLeaderPriorBackupCases(host);");return{contents:fixtureSource+'\nexport {capture as fixtureCapture,configureMakerPolicy as fixtureConfigure,readMakerWowTip as fixtureTip,readMakerWowQuote as fixtureQuote,retireSettlementPreparation as fixtureRetire,ownedSettlement as fixtureOwned,retainContinuationFailure as fixtureRetainFailure,retainFundedPreparationFailure as fixtureRetainFundedFailure,continuationFailures as fixtureFailureRecords,materializeLeaderResult as fixtureMaterializeResult,backupActions as fixtureBackupActions,assertOriginalBackupAction as fixtureAssertBackup,fundingActions as fixtureFundingActions,assertOriginalFundingAction as fixtureAssertFunding};\n'+failureFixture+exportFixture+priorFixture,loader:'tsx',resolveDir:dirname(args.path)};
    });}}]});
   const inputs=Object.keys(bundle.metafile!.inputs).map(path=>resolve(root,path));assert(inputs.includes(source));
   for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))assert(path.startsWith(root+'/')&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path));
@@ -524,7 +552,7 @@ async function privateFundingControllerMethods() {
  const owned=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ownedSettlement');assert(owned);
  const actions=new Map<string,ts.Node>();const visit=(node:ts.Node)=>{if(ts.isPropertyAssignment(node)&&['fundLock','verifyReadyBackupFile'].includes(node.name.getText(ast))&&ts.isArrowFunction(node.initializer)&&ts.isCallExpression(node.initializer.body)){const work=node.initializer.body.arguments[0];assert(work&&ts.isArrowFunction(work));actions.set(node.name.getText(ast),work);}ts.forEachChild(node,visit);};visit(owned);
  const compile=async(name:string)=>{const work=actions.get(name);assert(work);return(await import('esbuild')).transform('const operation='+work.getText(ast)+';', {loader:'ts',format:'esm',target:'node22'});};
- return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap(),ordinarySettlementOwners=new WeakMap(),reverseLeaderOwners={settlements:new WeakMap()},handle={};'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup;'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
+ return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap(),ordinarySettlementOwners=new WeakMap(),reverseLeaderOwners={settlements:new WeakMap()},handle={};'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup,backupMode="single";'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
 }
 test('funding continuity fixed initial maker path refuses before source prompts or signing',async()=>{
  const helper=await privateFundingControllerMethods(),factory=await helper.funding();const {assertMakerInitialFundingAdmission,NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy');
@@ -532,7 +560,7 @@ test('funding continuity fixed initial maker path refuses before source prompts 
 });
 test('funding continuity controller retains only the returned data reference after its final await check',async()=>{
  const factory=await(await privateFundingControllerMethods()).verification(),reference={type:'inert-verified-data'};
- for(const invalidate of [false,true]){let caught=false;const value=factory(async(_action:string,work:(...args:unknown[])=>Promise<void>)=>{await work({},{} ,'');return()=>{if(invalidate)throw false;};},async()=>reference,async(error:unknown)=>{throw error;},()=>{throw Error('Inert capability refusal');},{});
+ for(const invalidate of [false,true]){let caught=false;const value=factory(async(_action:string,work:(...args:unknown[])=>Promise<void>)=>{await work({},{} ,'',[],()=>{},new AbortController().signal);return()=>{if(invalidate)throw false;};},async()=>reference,async(error:unknown)=>{throw error;},()=>{throw Error('Inert capability refusal');},{});
   try{await value.run();}catch(error){caught=true;assert.equal(error,false);}assert.equal(caught,invalidate);assert.equal(value.read(),invalidate?undefined:reference);assert.equal(value.busy(),false);
  }
 });
@@ -573,14 +601,14 @@ test('qualification model preserves falsy first errors and cleanup rejection wit
 });
 
 /** Actual shared prefix with inert collaborators. Local denials and leases are never product authority. */
-async function initialFundingPrefixModel(fault?:string,primary?:unknown,cleanup?:unknown){
+async function initialFundingPrefixModel(fault?:string,primary?:unknown,cleanup?:unknown,multi=false){
  const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let initializer:ts.Expression|undefined;
  const visit=(node:ts.Node)=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='withInitialFunding')initializer=node.initializer;ts.forEachChild(node,visit);};visit(tree);assert(initializer);
  const code=ts.transpile('const prefix='+initializer.getText(tree)+';',{target:ts.ScriptTarget.ES2022}),events:string[]=[],file={},verified={},host={},denial={},projection=boundaryProjection(),fundingActions=new WeakMap<object,unknown>();let operationReads=0,sourceLive=true;
  const metadata={watchAcknowledged:true,fundingValidUntil:'1000',messageExpiresAt:{msg4:'1000',msg5:'1000'},capsuleDigest32:'12'.repeat(32),wowWatchAddress:'inert'},lease={mode:'ledger',assertCurrent(){events.push('lease-current');},reserveProtocolFunding(){events.push('reserve');if(fault==='unexpected-operation')return new Proxy({},{get(){operationReads++;throw Error('PRIVATE_CANARY');}});throw denial;}};
- const original={wallet:{},foregroundEpoch:{capture:()=>({signal:new AbortController().signal,assertCurrent(){if(fault==='epoch')throw primary;}})},checkOwner:()=>100,beginStage:()=>events.push('begin'),consumeStage:()=>events.push('consume'),assertStage:()=>events.push('stage'),acquireLedger:async()=>{events.push('acquire');return lease;},releaseLedger:async()=>{events.push('release');if(fault==='cleanup')throw cleanup;},endStage:()=>events.push('end')};
- const dependencies={original,host,fundingActions,ensureSessionSecrets:async(value:unknown)=>{assert.equal(value,original.wallet);events.push('signing-keys');if(fault==='signing-keys')throw primary;if(fault==='source-after-signing-keys')sourceLive=false;},leaderReadyBackupFileView:()=>({phase:'verified'}),settlementBackupArtifact:async()=>({assertCurrent(){if(!sourceLive)throw primary;}}),current:()=>metadata,previewLeaderFunding:()=>({amountAtoms:'1',feeAtoms:'1',changeAtoms:'1',lockTxid:'34'.repeat(32)}),foreground:()=>{},uint:BigInt,settlementConfirmation:async()=>{events.push('confirm');if(fault==='confirmation')throw primary;},amount:()=>'',api:{getBaseUrl:()=>''},authorizeSwapSettlement:async()=>{events.push('password');if(fault==='source-after-password')sourceLive=false;},readyBackupMetadata:()=>metadata,native:{metadata:()=>'',assertFundingWindow:()=>events.push('window'),takeFundingBinding:()=>{events.push('take');return{};}},assertBackupMetadataUnchanged:()=>{},refreshForFunding:async(_session:unknown,_capsule:unknown,action:{continuity:object})=>{events.push('watch');action.continuity={};},bindLeaderFundingLease:async()=>{events.push('bind');},projectInitialFundingReleaseRefusal:(error:unknown)=>error===denial?projection:undefined,abandonLeaderFundingContinuity:()=>events.push('abandon'),fail:(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},refusal:(error:unknown)=>error};
- const actual=new Function(...Object.keys(dependencies),'let busy=false,closed=false,backupFailed=false,canFund=true,backupFile=arguments[0].file,verifiedBackup=arguments[0].verified,retirementFailed=false;'+code+';return {run:prefix,state:()=>({busy,retirementFailed})};');
+ const original={wallet:{},mode:multi?'multi':'single',foregroundEpoch:{capture:()=>({signal:new AbortController().signal,assertCurrent(){if(fault==='epoch')throw primary;}})},checkOwner:()=>100,beginStage:()=>events.push('begin'),consumeStage:()=>events.push('consume'),assertStage:()=>events.push('stage'),acquireLedger:async()=>{events.push('acquire');return lease;},releaseLedger:async()=>{events.push('release');if(fault==='cleanup')throw cleanup;},endStage:()=>events.push('end')};
+ const dependencies={original,host,fundingActions,readLeaderPriorBackupCases:async()=>multi?['prior']:[],canonicalJson:JSON.stringify,capturePriorSettledProofs:async()=>{events.push('observe');if(fault==='prior')throw primary;return {transfer(){events.push('transfer');return [{}];},async close(){events.push('actor-close');}};},ensureSessionSecrets:async(value:unknown)=>{assert.equal(value,original.wallet);events.push('signing-keys');if(fault==='signing-keys')throw primary;if(fault==='source-after-signing-keys')sourceLive=false;},leaderReadyBackupFileView:()=>({phase:'verified'}),settlementBackupArtifact:async()=>({assertCurrent(){if(!sourceLive)throw primary;}}),current:()=>metadata,previewLeaderFunding:()=>({amountAtoms:'1',feeAtoms:'1',changeAtoms:'1',lockTxid:'34'.repeat(32)}),foreground:()=>{},uint:BigInt,settlementConfirmation:async()=>{events.push('confirm');if(fault==='confirmation')throw primary;},amount:()=>'',api:{getBaseUrl:()=>''},authorizeSwapSettlement:async()=>{events.push('password');if(fault==='source-after-password')sourceLive=false;},readyBackupMetadata:()=>metadata,native:{metadata:()=>'',assertFundingWindow:()=>events.push('window'),takeFundingBinding:()=>{events.push('take');return{};}},assertBackupMetadataUnchanged:()=>{},refreshForFunding:async(_session:unknown,_capsule:unknown,action:{continuity:object;takePriorProofs?:()=>unknown})=>{if(multi)action.takePriorProofs?.();events.push('watch');action.continuity={};},bindLeaderFundingLease:async()=>{events.push('bind');},projectInitialFundingReleaseRefusal:(error:unknown)=>error===denial?projection:undefined,abandonLeaderFundingContinuity:()=>events.push('abandon'),fail:(cause:string)=>{throw new ProtocolOwnerRefusal(cause as never);},refusal:(error:unknown)=>error};
+ const actual=new Function(...Object.keys(dependencies),'let busy=false,closed=false,backupFailed=false,canFund=true,backupFile=arguments[0].file,verifiedBackup=arguments[0].verified,backupMode=arguments[0].mode,retirementFailed=false;'+code+';return {run:prefix,state:()=>({busy,retirementFailed})};');
  Object.assign(original,{file,verified});const model=actual(...Object.values(dependencies));
  return{events,projection,denial,model,fundingActions,original,reads:()=>operationReads};
 }
@@ -589,6 +617,13 @@ test('actual shared prefix reaches reserve only after Watch lease and final wind
  const position=(name:string)=>{const i=value.events.indexOf(name);assert(i>=0);return i;};
  for(const [before,after]of [['confirm','password'],['password','signing-keys'],['signing-keys','watch'],['watch','acquire'],['acquire','bind'],['bind','window'],['window','take'],['take','reserve'],['reserve','abandon'],['abandon','release'],['release','end'],['end','publish']] as const)assert(position(before)<position(after));
  assert.equal(value.fundingActions.has(value.original),false);assert.deepEqual(value.model.state(),{busy:false,retirementFailed:false});
+});
+test('multicase funding observes after consent and retires actors after the lease check',async()=>{
+ const value=await initialFundingPrefixModel(undefined,undefined,undefined,true);await value.model.run(true,async()=>assert.fail('closed release'),()=>{});
+ const at=(name:string)=>{const i=value.events.indexOf(name);assert(i>=0,name);return i;};
+ for(const [a,b] of [['password','observe'],['observe','transfer'],['transfer','watch'],['watch','acquire'],['bind','abandon'],['abandon','actor-close'],['actor-close','release']] as const)assert(at(a)<at(b));
+ const stopped=await initialFundingPrefixModel('prior',new Error('revoked'),undefined,true);await assert.rejects(stopped.model.run(true,async()=>assert.fail('no operation'),()=>{}));
+ assert(!stopped.events.includes('watch'));assert(!stopped.events.includes('reserve'));
 });
 test('qualification refuses an unexpected operation without inspecting or invoking it',async()=>{
  const value=await initialFundingPrefixModel('unexpected-operation');await assert.rejects(value.model.run(true,async()=>{throw new ProtocolOwnerRefusal('capability');},()=>assert.fail('no denial marker')),check('capability'));assert.equal(value.reads(),0);assert(value.events.includes('release'));assert(value.events.includes('end'));

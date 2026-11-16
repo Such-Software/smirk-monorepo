@@ -174,7 +174,7 @@ export class NativeRecoveryCatalog {
   }
   private key(id: string): IDBValidKey { return [this.codec.namespace, id]; }
   private range(): IDBKeyRange { return IDBKeyRange.bound([this.codec.namespace], [this.codec.namespace + '\u0000'], false, true); }
-  private snapshot(tx: IDBTransaction, done: (raw: RawSnapshot) => void, guard: (action: () => void) => () => void, maximumBytes?: number): void {
+  private snapshot(tx: IDBTransaction, done: (raw: RawSnapshot) => void, guard: (action: () => void) => () => void, maximumBytes?: number, maximumBackupRows=1): void {
     const raw: RawSnapshot = { anchor: undefined, index: undefined, rows: [] };
     const authorityKeys = new Set<string>();
     let left = 4, bytes = 0;
@@ -201,7 +201,7 @@ export class NativeRecoveryCatalog {
       if (maximumBytes !== undefined && index.result !== undefined) {
         const decoded = this.codec.open(validateRecoveryEnvelope(index.result, this.codec.namespace));
         if (decoded.kind !== 'index') return recoveryFail('backup_index');
-        if (decoded.entries.length > 1) return recoveryFail('backup_additional_case');
+        if (decoded.entries.length > maximumBackupRows) return recoveryFail('backup_additional_case');
       }
       raw.index = index.result; ready();
     });
@@ -222,7 +222,7 @@ export class NativeRecoveryCatalog {
     cursor.onsuccess = guard(() => {
       const row = cursor.result;
       if (!row) { ready(); return; }
-      if (raw.rows.length >= (maximumBytes === undefined ? MAX_RECOVERY_ENTRIES : 1)) recoveryFail('capacity');
+      if (raw.rows.length >= (maximumBytes === undefined ? MAX_RECOVERY_ENTRIES : maximumBackupRows)) recoveryFail('capacity');
       account(row.value); raw.rows.push({ key: row.key, value: row.value }); row.continue();
     });
   }
@@ -292,7 +292,7 @@ export class NativeRecoveryCatalog {
       const complete = guard(() => { if (--left) return; current(); if (authority.result !== 2 || rows.result !== expected.locators.length) recoveryFail('restore_key_set', 'Conflict'); done(undefined); });
       authority.onsuccess = complete; rows.onsuccess = complete;
     }));
-    const actual = await this.snapshotCiphertextsForBackup(); current();
+    const actual = expected.locators.length>1?await this.snapshotCiphertextsForMultiBackup():await this.snapshotCiphertextsForBackup(); current();
     const serialized = { namespace32: this.codec.namespace, anchor: serializeBackupEnvelope(actual.anchor),
       index: serializeBackupEnvelope(actual.index), locators: actual.locators.map(serializeBackupEnvelope) };
     if (canonicalJson(serialized) !== canonicalJson(expected)) recoveryFail('restore_readback', 'OutcomeUnknown');
@@ -306,6 +306,17 @@ export class NativeRecoveryCatalog {
       return Object.freeze({ anchor: validateRecoveryEnvelope(value.anchorEnvelope, this.codec.namespace),
         index: validateRecoveryEnvelope(value.indexEnvelope, this.codec.namespace),
         locators: Object.freeze(value.index.entries.map(row => validateRecoveryEnvelope(value.envelopes.get(row.id), this.codec.namespace))) });
+    });
+  }
+  /** Bounded complete V2 ciphertext set; no restore or spending authority. */
+  async snapshotCiphertextsForMultiBackup(): Promise<Readonly<{ anchor: NativeRecoveryEnvelope;
+    index: NativeRecoveryEnvelope; locators: readonly NativeRecoveryEnvelope[] }>> {
+    return this.locked(false,async db=>{
+      const value=await this.transaction<Snapshot>(db,'readonly',(tx,done,guard)=>
+        this.snapshot(tx,raw=>done(this.authenticated(raw)),guard,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,MAX_RECOVERY_ENTRIES));
+      return Object.freeze({anchor:validateRecoveryEnvelope(value.anchorEnvelope,this.codec.namespace),
+        index:validateRecoveryEnvelope(value.indexEnvelope,this.codec.namespace),
+        locators:Object.freeze(value.index.entries.map(row=>validateRecoveryEnvelope(value.envelopes.get(row.id),this.codec.namespace)))});
     });
   }
   /** Explicit create-only enrollment. A missing authority is never recreated by reads or writes. */

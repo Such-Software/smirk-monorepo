@@ -34,14 +34,14 @@ function model(historyCount=0) {
  });
  const makeIndex=(revision:number)=>codec.seal({schema:1,kind:'index',id:'index',namespace,genesis,revision,entries:cases.map(row=>({id:row.id,envelopeDigest32:settlementEnvelopeDigest(row),byteLength:row.ciphertext.length}))});
  const rows={anchor:envelope('anchor','anchor',1),index:makeIndex(16),cases};
- const store:any={codec,backupSelections:new Map(),current(){},snapshotCiphertextsForBackup:async()=>structuredClone(rows),readCase:async(id:string)=>records.get(id)??fail('missing history')};
+ const store:any={codec,backupSelections:new Map(),current(){},snapshotCiphertextsForBackup:async()=>structuredClone(rows),snapshotCiphertextsForMultiBackup:async()=>structuredClone(rows),readCase:async(id:string)=>records.get(id)??fail('missing history')};
  const wallet={fingerprint},review={case32:h(90),walletFingerprint:fingerprint,sameSourceSuccessor:true,existingSettlementStore:true,historicalReadyBackupCases:histories};
  const serializeBackupEnvelope=(value:any)=>({schema:1,kind:value.kind,namespace:value.namespace,genesis:value.genesis,id:value.id,revision:value.revision,ciphertextHex:bytesToHex(value.ciphertext)});
  const state:any={id,wallet,descriptorJson,store},saved:any={state,phase:'watching',failed:false,grant:{},watchComplete:true,ltcComplete:true,watchCalls:1,ltcCalls:1,casCalls:0};state.fundingContinuity=saved;
  const owner=(value:any)=>{if(value.failed||value.state.fundingContinuity!==value)fail('owner');};
  const api=functions('protocol-bridge-host.ts',['beginFundingWatchCas','finishFundingWatchCas','settlementComponentFacts','backupComponentFacts'],{canonicalJson,serializeBackupEnvelope,bytesToHex,hexToBytes,sha256,refused:()=>new Error('continuity'),fundingContinuityOwner:owner});
  const projection=()=>store.snapshotCiphertextsForBackup();
- return {api,state,saved,rows,records,histories,store,projection,codec,selected,serializeBackupEnvelope,owner,review,async start(){const before=await projection();saved.facts={stamp:{revision:3,checkpoint:h(600)},components:{settlement:api.settlementComponentFacts(before)}};return api.beginFundingWatchCas(state,3,4,h(600));},advance(){cases[0]=envelope('case',id,4);rows.index=makeIndex(17);}};
+ return {api,state,saved,rows,records,histories,store,projection,codec,selected,serializeBackupEnvelope,owner,review,async start(schema=1){const before=await projection();saved.facts={schema,stamp:{revision:3,checkpoint:h(600)},components:{settlement:api.settlementComponentFacts(before)}};return api.beginFundingWatchCas(state,3,4,h(600));},advance(){cases[0]=envelope('case',id,4);rows.index=makeIndex(17);}};
 }
 test('shipping funding Watch CAS commits only its exact current case and successor',async()=>{
   const f=model(),prior=structuredClone(f.rows.cases.slice(1));await f.start();
@@ -51,6 +51,15 @@ test('shipping funding Watch CAS commits only its exact current case and success
   assert.equal(f.saved.successor.index.revision,17);assert.equal(f.saved.successor.cases[0].id,f.state.id);
   assert.deepEqual(f.rows.cases.slice(1),prior,'CAS does not add historical envelopes');
   assert.deepEqual(f.saved.successor,f.api.settlementComponentFacts(await f.projection()));
+});
+test('multicase Watch CAS changes only the selected case and index',async()=>{
+ for(const fault of ['none','history','missing'] as const){
+  const f=model(2),prior=structuredClone(f.rows.cases.slice(1));await f.start(2);f.advance();
+  if(fault==='history')f.rows.cases[1]!.ciphertext[0]^=1;
+  if(fault==='missing')f.rows.cases.pop();
+  if(fault==='none'){await f.api.finishFundingWatchCas(f.saved,4);assert.equal(f.saved.phase,'cas-committed');assert.deepEqual(f.rows.cases.slice(1),prior);}
+  else {await assert.rejects(f.api.finishFundingWatchCas(f.saved,4));assert.equal(f.saved.failed,true);}
+ }
 });
 test('shipping funding Watch CAS refuses missing, duplicate, foreign or altered successors',async()=>{
  for(const fault of ['missing-current','duplicate-current','foreign-case','index-revision','case-revision','anchor']){
@@ -132,4 +141,43 @@ test('shipping funding backup counts and fingerprints retained ledger history',a
  assert.notEqual(after.ltc.ledger.history[0].ciphertextDigest32,before.ltc.ledger.history[0].ciphertextDigest32);
  collector.addHistory(new Uint8Array(16*1024*1024));
  await assert.rejects(collector.capture(),error=>error instanceof Error&&error.message==='capacity');
+});
+
+test('multicase held-lease continuity preserves all children and refuses stale proof or changed history',async()=>{
+ for(const fault of ['none','child','stale'] as const){
+  const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='bindLeaderFundingLease');assert(node);
+  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const proof={},lease={},reference={},prior=[{child:'old'},{child:'selected'}],successor={case:'next'};
+  const baseline={ltc:{ledger:'before',latch:'same'},settlement:{case:'before'},catalog:'same',child:'same'};
+  const state:any={wallet:{},descriptor:{},readback:'checkpoint'},saved:any={state,host:{},phase:'finished',successor,priorProofs:[proof],
+   facts:{schema:2,ltcEnvelopeDigest32:'before',stamp:{originalV6:'00'.repeat(32)},components:baseline,multiBundle:{children:prior}}};
+  let reads=0,checks=0;
+  const owner=()=>{checks++;if(fault==='stale'&&checks>3)throw Error('stale');};
+  const run=new Function('fundingContinuity','backupJob','fundingContinuityOwner','refused','claimLtcMultiFundingLeaseContinuity','claimLtcFundingLeaseContinuity','hexToBytes','collectLeaderMultiBackupPass','backupComponentFacts','canonicalJson','collectLeaderBackupPass','assertLtcFundingLeaseContinuity',code+';return bindLeaderFundingLease;')(
+   ()=>saved,(_state:unknown,fn:()=>Promise<unknown>)=>fn(),owner,()=>Error('refused'),(_lease:unknown,_wallet:unknown,_digest:unknown,_descriptor:unknown,proofs:unknown[])=>{assert.equal(proofs[0],proof);return {};},
+   ()=>{throw Error('wrong v1 path');},hexToBytes,async()=>{reads++;return {components:{...baseline,ltc:{ledger:'after',latch:'same'},settlement:successor},children:fault==='child'?[{child:'changed'},prior[1]]:prior};},
+   (v:unknown)=>v,canonicalJson,()=>{throw Error('wrong v1 path');},()=>{});
+  if(fault==='none'){await run(reference,lease);assert.equal(saved.phase,'ready');assert.equal(reads,2);}
+  else {await assert.rejects(run(reference,lease));assert.equal(saved.failed,true);}
+ }
+});
+
+test('multicase funding owns fresh proofs until abandonment and retires them on drift',async()=>{
+ for(const drift of [false,true]){
+  const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+  const names=['beginLeaderMultiFundingWatch','retireMultiFundingProofs','abandonLeaderFundingContinuity'];
+  const code=ts.transpileModule(names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');}).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const host={},proof={},verified={},capability={},binding={},wallet={},file:any={closed:false,phase:'verified'},bundle:any={selected:{},components:{ltc:{ledger:'ledger'}},children:[{id:'child'}]};
+  const state:any={wallet,fundingBinding:binding,readback:'checkpoint',descriptor:{},backupResources:new Set()};
+  const stamp:any={state,originalV6:'00'.repeat(32)},multi=new WeakMap([[verified,{host,file,stamp,bundle,claimed:false}]]),consents=new WeakMap([[capability,{state,action:'register-wow-watch'}]]),bindings=new WeakMap([[binding,{acknowledgement:{}}]]),stored=new WeakMap(),continuities=new WeakMap(),proofs=new WeakMap([[proof,{}]]);let closed=0,reads=0,proofClosed=0;
+  const api=new Function('NativeSettlementBackupRefusal','leaderMultiBackupVerified','settledSourceProofs','closeNativeSettledSourceProof','readyBackupOwner','actionConsents','refused','fundingBindings','backupComponentFacts','backupLtcEnvelopeDigest','leaderBackupVerified','fundingContinuities','backupJob','fundingContinuityOwner','WalletKeystore','hexToBytes','collectLeaderMultiBackupPass','canonicalJson',code+';return {beginLeaderMultiFundingWatch,abandonLeaderFundingContinuity};')(
+   Error,multi,proofs,(p:object)=>{proofClosed++;proofs.delete(p);},()=>state,consents,()=>Error('refused'),bindings,(v:unknown)=>v,()=> 'digest',stored,continuities,
+   (_state:unknown,fn:()=>Promise<unknown>)=>fn(),()=>{if(!proofs.has(proof))throw Error('stale');},
+   {ltcSpendGateFor:()=>({openBackupSnapshot:async()=>({async close(){closed++;}})})},hexToBytes,
+   async()=>({components:bundle.components,children:++reads===2&&drift?[]:bundle.children}),canonicalJson);
+  if(drift)await assert.rejects(api.beginLeaderMultiFundingWatch(host,verified,capability,[proof]));
+  else {const ref=await api.beginLeaderMultiFundingWatch(host,verified,capability,[proof]);assert(proofs.has(proof));api.abandonLeaderFundingContinuity(ref);}
+  assert.equal(closed,1);assert.equal(proofClosed,1);assert(!proofs.has(proof));assert.equal(state.backupResources.size,0);
+ }
 });

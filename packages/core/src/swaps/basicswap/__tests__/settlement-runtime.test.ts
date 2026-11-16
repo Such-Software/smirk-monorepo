@@ -229,3 +229,10 @@ test('synchronous setup close owns the late detach once and cannot settle before
     } finally { gate.resolve(); SettlementRuntime.prototype.revoke = original; storage.onSubscribe = undefined; storage.onDetach = undefined; await f.close(); }
   }
 });
+
+
+test('a rejected I/O terminal revokes runtime and makes retirement finitely unknown',async()=>{
+ const f=await fixture();try{const runtime=await f.capture();runtime.trackTerminal(Promise.reject(new Error('synthetic terminal failure')));
+  await turn();assert.throws(()=>runtime.assertCurrent());await assert.rejects(runtime.close(),AggregateError);
+ }finally{await assert.rejects(f.close(),AggregateError);}
+});

@@ -20,7 +20,7 @@ const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PROD
 export function freezeFollowerOriginModule(source:string,selector:string):string {
   const base=source+`
 ;for(const [cls,required] of [
-  [PlatformLeaderSettlement,["metadata","ltcEvidenceRequest","sweepInclusionRequest","observeSettledSources","free","__destroy_into_raw"]],
+  [PlatformLeaderSettlement,["metadata","ltcEvidenceRequest","sweepInclusionRequest","observeSettledSources","originalChildIdentity","free","__destroy_into_raw"]],
   [PlatformSettledSources,["inspect","free","__destroy_into_raw"]]
 ]){for(const name of required)if(typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=="function")throw new Error("Native settlement class ABI refused.");Object.freeze(cls.prototype);Object.freeze(cls);}
 `;

@@ -126,7 +126,7 @@ test('outward acknowledgement or unknown does not mark pending HTTP cleanup term
   f.client.terminal.resolve(); await turn(); assert.equal(terminal, true);
   const stale = fixture(); stale.client.track = false; stale.client.reply = { ok: true };
   assert.ok((await broadcastSettlementWow(stale.scope, randomBytes(32))).error);
-  let legacyTerminal = false; void Promise.all(stale.terminals).then(() => { legacyTerminal = true; }); await turn(); assert.equal(legacyTerminal, false);
+  await assert.rejects(Promise.all(stale.terminals),/Settlement I\/O retirement unavailable/);
 });
 
 test('authority revocation after response refuses acknowledgement and watch always wipes its view buffer', async () => {

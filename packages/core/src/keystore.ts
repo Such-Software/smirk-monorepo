@@ -82,12 +82,13 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2,
+  type NativeSettlementBackupBundle, type NativeSettlementBackupBundleV2 } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
   authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
-import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported,
-  authenticateNativeSettlementRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
+import { captureNativeSettlementRestore, captureNativeSettlementMultiRestore, nativeRestoreCompletion, assertNativeRestoreImported,
+  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage, capturedChromeLocalStorageMatches } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
@@ -229,6 +230,11 @@ export interface NativeSettlementBackupCodec {
   assertCurrent(): void;
   seal(bundle: NativeSettlementBackupBundle): Uint8Array;
   open(archive: Uint8Array): NativeSettlementBackupBundle;
+  identifyVersion(archive:Uint8Array):1|2;
+  /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
+  sealMulti(bundle:NativeSettlementBackupBundleV2):Uint8Array;
+  openMulti(archive:Uint8Array):NativeSettlementBackupBundleV2;
+  inspectMulti(bundle:NativeSettlementBackupBundleV2):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
   close(): void;
 }
 // Only the actual capture below registers a codec. Consumers never trust copied methods.
@@ -1531,6 +1537,20 @@ export class WalletKeystore {
       throw error;
     } finally { state.pending.delete(job); }
   }
+  /** V2 import remains quarantined pending historical verification of every case. */
+  async prepareNativeSettlementMultiRestore(wallet:UnlockedWallet,target:NativeSettlementRestoreTarget,expected:NativeSettlementRestoreExpected):Promise<NativeSettlementRestoreRef> {
+    const state=nativeRestoreTargets.get(target);
+    if(!state||state.owner!==this)return backupFail('restore_target_identity');
+    WalletKeystore.assertNativeSettlementRestoreTarget(this,wallet,target,state.archiveDigest);
+    if(state.prepareUsed)return backupFail('restore_prepare_repeated');
+    state.prepareUsed=true;const token=Object.freeze({});state.captureToken=token;
+    const job=Promise.resolve().then(()=>captureNativeSettlementMultiRestore(this,wallet,target,state.archive,expected,token));
+    state.pending.add(job);
+    try{return await job;}catch(error){state.pending.delete(job);
+      try{await state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Native restore authentication or retirement failed.');}
+      throw error;
+    }finally{state.pending.delete(job);}
+  }
   async completeNativeSettlementRestoreTarget(target: NativeSettlementRestoreTarget, ref: NativeSettlementRestoreRef): Promise<void> {
     const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return backupFail('restore_target_identity'); state.current();
     const value = nativeRestoreCompletion(ref, this, target);
@@ -1554,8 +1574,16 @@ export class WalletKeystore {
   }
 
   /** New read-only lifetime over a previously imported quarantine. Never an R0 import ref. */
-  async captureNativeSettlementRestart(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
-    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal): Promise<NativeSettlementRestartRef> {
+  captureNativeSettlementRestart(wallet:UnlockedWallet,input:Uint8Array,diskDigest32:string,
+    expectedInput:NativeSettlementRestoreExpected,signal:AbortSignal):Promise<NativeSettlementRestartRef> {
+    return this.captureNativeSettlementRestartVersion(wallet,input,diskDigest32,expectedInput,signal,false);
+  }
+  captureNativeSettlementMultiRestart(wallet:UnlockedWallet,input:Uint8Array,diskDigest32:string,
+    expectedInput:NativeSettlementRestoreExpected,signal:AbortSignal):Promise<NativeSettlementRestartRef> {
+    return this.captureNativeSettlementRestartVersion(wallet,input,diskDigest32,expectedInput,signal,true);
+  }
+  private async captureNativeSettlementRestartVersion(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
+    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean): Promise<NativeSettlementRestartRef> {
     this.assertUnlockedWallet(wallet);
     if (this.nativeRestartActive || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
       || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== wallet.fingerprint
@@ -1675,7 +1703,7 @@ export class WalletKeystore {
       void lockTerminal.catch(refuse); await run(() => granted);
       await run(state.readLocal);
       const nonce = Object.freeze({}); state.nonce = nonce;
-      const ref = await run(() => authenticateNativeSettlementRestart(this, wallet, lease, archive, expected, nonce));
+      const ref = await run(() => (multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this, wallet, lease, archive, expected, nonce));
       state.current(); return ref;
     } catch (error) {
       pending.delete(setup); finishSetup();
@@ -1788,6 +1816,50 @@ export class WalletKeystore {
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
             return use(key => encodeNativeBackup(header, encryptWithAad(body, key, aad)));
           } finally { body.fill(0); }
+        },
+        identifyVersion: (archive:Uint8Array) => {
+          check();const {header,ciphertext}=decodeNativeBackup(archive);
+          if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+          return use(key=>{
+            let bytes:Uint8Array;
+            try{bytes=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+            try{
+              let raw:unknown;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return backupFail('encoding');}
+              const version=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {schema?:unknown}).schema:undefined;
+              if(version===1){const bundle=decodeBackupBody(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                authenticateNativeBackupBundle(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 1 as const;}
+              if(version===2){const bundle=decodeBackupBodyV2(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 2 as const;}
+              return backupFail('schema');
+            }finally{bytes.fill(0);}
+          });
+        },
+        inspectMulti: (bundle:NativeSettlementBackupBundleV2) => {check();const result=inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();return result;},
+        sealMulti: (input:NativeSettlementBackupBundleV2) => {
+          check();const body=encodeBackupBodyV2(input);
+          try {
+            const bundle=decodeBackupBodyV2(body);
+            if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+            inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();
+            const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(bundle)),aad=backupAad(header);
+            if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+            return use(key=>encodeNativeBackup(header,encryptWithAad(body,key,aad)));
+          } finally {body.fill(0);}
+        },
+        openMulti: (archive:Uint8Array) => {
+          check();const {header,ciphertext}=decodeNativeBackup(archive);
+          if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+          return use(key=>{
+            let bytes:Uint8Array;
+            try{bytes=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+            try{
+              const bundle=decodeBackupBodyV2(bytes);
+              if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+              inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);
+              if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
+              check();return bundle;
+            }finally{bytes.fill(0);}
+          });
         },
         open: (archive: Uint8Array) => {
           check();
