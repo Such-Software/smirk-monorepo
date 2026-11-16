@@ -43,6 +43,8 @@ pub struct Chain {
     /// For this many calls the server answers as if the newest block did
     /// not exist yet, the way a real server lags behind its node.
     pub stale_answers: u32,
+    /// Every script hash whose history was asked for (RVW-19).
+    pub history_requests: Vec<String>,
 }
 
 impl Chain {
@@ -209,6 +211,7 @@ impl Chain {
             "blockchain.estimatefee" => Ok(json!(self.fee_btc_per_kvb)),
             "blockchain.relayfee" => Ok(json!(0.00001)),
             "blockchain.scripthash.get_history" => {
+                self.history_requests.push(text(0));
                 let mut entries = self.touching(&text(0));
                 entries.sort_by_key(|(_, height)| height.unwrap_or(u32::MAX));
                 Ok(entries
@@ -261,6 +264,7 @@ pub async fn electrum(genesis_header: &'static str) -> (SocketAddr, Arc<Mutex<Ch
         broadcasts: Vec::new(),
         submissions: Vec::new(),
         stale_answers: 0,
+        history_requests: Vec::new(),
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -330,6 +334,8 @@ pub struct Monero {
     pub hardfork_version: u8,
     /// Whether `get_info` flags its answer as untrusted.
     pub untrusted: bool,
+    /// The daemon is gone: every request is dropped unanswered.
+    pub down: bool,
 }
 
 impl Monero {
@@ -368,6 +374,7 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
         key_image_status: 0,
         hardfork_version: 16,
         untrusted: false,
+        down: false,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -408,6 +415,9 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                     serde_json::from_slice(&request[head_end..head_end + length]).ok()?;
                 let answer = {
                     let mut state = state.lock().expect("not poisoned");
+                    if state.down {
+                        return None;
+                    }
                     match (path.as_str(), body["method"].as_str()) {
                         ("/json_rpc", Some("get_info")) => {
                             json!({"jsonrpc": "2.0", "id": "0", "result": {

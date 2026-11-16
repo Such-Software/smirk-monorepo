@@ -23,8 +23,8 @@ use eigenswap_core::{
         tx::{Transaction, Txid},
     },
     machine::{
-        outcome_is_provisional, BitcoinView, Effect, Event, MoneroLockRef, Observation, State,
-        SwapRecord, TakerPolicy, TxStatus,
+        outcome_is_provisional, wake_deadline, BitcoinView, Effect, Event, MinedHeights,
+        MoneroLockRef, Observation, State, SwapRecord, TakerPolicy, TxStatus, WakeDeadline,
     },
     monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
     params::{
@@ -75,6 +75,9 @@ pub struct Snapshot {
     pub monero_lock_confirmations: u64,
     /// Confirmations of the Monero sweep.
     pub sweep_confirmations: u64,
+    /// Why the Monero daemon could not be read in this observation; the
+    /// Monero figures above are then zero, which is no evidence (RVW-18).
+    pub monero_error: Option<String>,
 }
 
 fn status_text(status: TxStatus) -> String {
@@ -103,6 +106,7 @@ impl Snapshot {
             "monero_height": self.monero_height,
             "monero_lock_confirmations": self.monero_lock_confirmations,
             "sweep_confirmations": self.sweep_confirmations,
+            "monero_error": self.monero_error,
         })
     }
 }
@@ -184,6 +188,60 @@ pub struct Live {
     /// The Bitcoin side of the last observation, for RVW-6.
     last_view: BitcoinView,
     last_chain_log: String,
+    /// RVW-23: whether this run made an observation, and why the last
+    /// attempt failed if it did.
+    observed_this_run: bool,
+    observation_error: Option<String>,
+}
+
+/// Seconds per block assumed when a block height is turned into a time:
+/// Bitcoin's target. Regtest blocks come when they are mined.
+const ASSUMED_BLOCK_SECS: u64 = 600;
+
+/// RVW-23: what an exit means for the user's funds. Each has its own exit
+/// code, so a script can tell them apart from success and from an ordinary
+/// wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Finished, or stopped where asked. Exit 0.
+    Done,
+    /// Waiting, and nothing is lost by coming back later. Exit 2.
+    Waiting,
+    /// The sources could not be read in this run, so nothing about the
+    /// swap is known now. Exit 4.
+    SourcesUnreachable,
+    /// Waiting while a timelock runs: funds are locked and the user must be
+    /// back by `return_by`. Exit 5.
+    FundsLocked,
+    /// The swap was punished, or the deposit withheld: those funds are the
+    /// maker's unless it cooperates. Exit 6.
+    FundsLost,
+}
+
+impl Standing {
+    /// The exit code.
+    #[must_use]
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Done => 0,
+            Self::Waiting => 2,
+            Self::SourcesUnreachable => 4,
+            Self::FundsLocked => 5,
+            Self::FundsLost => 6,
+        }
+    }
+
+    /// The name in the report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Waiting => "waiting",
+            Self::SourcesUnreachable => "sources-unreachable",
+            Self::FundsLocked => "funds-locked",
+            Self::FundsLost => "funds-lost",
+        }
+    }
 }
 
 impl Live {
@@ -233,6 +291,103 @@ impl Live {
             snapshot: Snapshot::default(),
             last_view: BitcoinView::default(),
             last_chain_log: String::new(),
+            observed_this_run: false,
+            observation_error: None,
+        }
+    }
+
+    /// Whether this run has a fresh observation of the chains (RVW-23).
+    #[must_use]
+    pub const fn observed(&self) -> bool {
+        self.observed_this_run && self.observation_error.is_none()
+    }
+
+    /// The heights the timelocks count from, as last observed.
+    fn mined_heights(&self) -> MinedHeights {
+        let tip = self.snapshot.bitcoin_tip;
+        let mined = |name: &str| match self.snapshot.status(name) {
+            TxStatus::Confirmed(count) => Some(tip.saturating_add(1).saturating_sub(count)),
+            TxStatus::Unseen | TxStatus::InMempool => None,
+        };
+        MinedHeights {
+            lock: mined("lock"),
+            cancel: mined("cancel"),
+            partial_refund: mined("partial_refund"),
+        }
+    }
+
+    /// RVW-23: the latest safe time for the user to return, as a block
+    /// height and an estimated time, while a timelock runs. `None` when
+    /// nothing is lost by staying away.
+    #[must_use]
+    pub fn return_by(&self, position: &Position) -> Option<Value> {
+        let deadline = wake_deadline(&self.record, &position.state, &self.mined_heights());
+        if deadline == WakeDeadline::None {
+            return None;
+        }
+        // Advice from chain data needs a fresh observation.
+        if !self.observed() {
+            return Some(json!({
+                "known": false,
+                "why": format!(
+                    "no fresh observation of the chains in this run ({}); a timelock may be running. Come back as soon as the sources answer",
+                    self.observation_error.as_deref().unwrap_or("none was made")
+                ),
+            }));
+        }
+        let tip = self.snapshot.bitcoin_tip;
+        Some(match deadline {
+            WakeDeadline::BeforeSecs(secs) => json!({
+                "known": true,
+                "before_unix_secs": secs,
+                "why": "the signed lock goes out before the maker's publish deadline or never (SET-74)",
+            }),
+            WakeDeadline::Continuous {
+                latest_safe,
+                hard_limit,
+            }
+            | WakeDeadline::Height {
+                latest_safe,
+                hard_limit,
+            } => {
+                let blocks_left = latest_safe.saturating_sub(tip);
+                json!({
+                    "known": true,
+                    "bitcoin_height": latest_safe,
+                    "hard_limit_height": hard_limit,
+                    "bitcoin_tip": tip,
+                    "blocks_left": blocks_left,
+                    "estimated_unix_secs": now_secs()
+                        .saturating_add(u64::from(blocks_left) * ASSUMED_BLOCK_SECS),
+                    "assumes_secs_per_block": ASSUMED_BLOCK_SECS,
+                    "stay_running": matches!(deadline, WakeDeadline::Continuous { .. }),
+                })
+            }
+            WakeDeadline::Unknown => json!({
+                "known": false,
+                "why": "the transaction the timelock counts from is not confirmed yet; stay running and check again",
+            }),
+            WakeDeadline::None => unreachable!("returned above"),
+        })
+    }
+
+    /// RVW-23: what the end of a run means for the user's funds.
+    #[must_use]
+    pub fn standing(&self, position: &Position, outcome: Outcome) -> Standing {
+        match outcome {
+            Outcome::Completed | Outcome::Stopped => return Standing::Done,
+            Outcome::Waiting | Outcome::NeedsMaker => {}
+        }
+        if !self.observed() {
+            return Standing::SourcesUnreachable;
+        }
+        if matches!(position.state, State::Punished | State::Withheld) {
+            return Standing::FundsLost;
+        }
+        if self.return_by(position).is_some() {
+            Standing::FundsLocked
+        } else {
+            Standing::Waiting
         }
     }
 
@@ -474,30 +629,22 @@ impl Live {
     /// scan of FSM-26 is not done, so the maker's transfer proof is the only
     /// way the Monero lock is found. See QUESTIONS.md, round four, H3.
     async fn observe(&mut self, position: &Position) -> Result<Observation, String> {
-        // Every script of the graph that holds a shared output: the lock
-        // output, the cancel output and the deposit output.
+        // RVW-19: only the swap's own script is watched. The lock output,
+        // the cancel output, the deposit output and the withheld output all
+        // pay the one shared 2-of-2 script (BTC-4), so its history holds
+        // every transaction of the graph, each identified by its own txid
+        // below. No script the maker chose (redeem, punish) is ever asked
+        // about.
         let graph = self.record.graph();
-        let mut scripts: Vec<Vec<u8>> = vec![graph.shared().script_pubkey().to_vec()];
-        for template in graph.templates() {
-            for output in &template.unsigned().outputs {
-                let shared_form = output.script_pubkey.len() == 34
-                    && output.script_pubkey.starts_with(&[0x00, 0x20]);
-                if shared_form && !scripts.contains(&output.script_pubkey) {
-                    scripts.push(output.script_pubkey.clone());
-                }
-            }
-        }
         let mut seen: HashMap<Txid, Option<u32>> = HashMap::new();
-        for script in &scripts {
-            for entry in self
-                .env
-                .electrum
-                .history(script)
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                seen.insert(entry.txid, entry.height);
-            }
+        for entry in self
+            .env
+            .electrum
+            .history(graph.shared().script_pubkey())
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            seen.insert(entry.txid, entry.height);
         }
         // The tip is read after the histories, so that it is never older
         // than a block a history entry names.
@@ -543,29 +690,49 @@ impl Live {
         };
 
         // XMR-71, XMR-73: re-read for every observation.
+        //
+        // RVW-18: the Monero side never holds up the Bitcoin side. A daemon
+        // that cannot be read gives zero confirmations, which the machine
+        // treats as no evidence: nothing is released or swept on it, and
+        // cancel and refund go on from the Bitcoin view alone.
         let mut monero_height = self.snapshot.monero_height;
         let mut monero_lock_confirmations = 0;
         let mut sweep_confirmations = 0;
+        let mut monero_error = None;
         let sweep_txid = match &position.state {
             State::SweepBuilt { sweep, .. } | State::SweepPublished { sweep, .. } => {
                 sweep::transaction_hash(sweep)
             }
+            // The report of a finished swap still shows the sweep's depth.
+            State::Redeemed => read_json(&self.dir.path("sweep.json"))
+                .ok()
+                .and_then(|summary| summary["txid"].as_str().and_then(hex::decode_array::<32>)),
             _ => None,
         };
         if let Some(hash) = candidate(position).or(sweep_txid) {
-            let info = self
-                .env
-                .monerod
-                .info()
-                .await
-                .map_err(|error| error.to_string())?;
-            monero_height = info.height;
-            if let Ok(Some(found)) = self.env.monerod.transaction(&hash).await {
-                let depth = confirmations(info.height.saturating_sub(1), found.block_height);
-                if sweep_txid.is_some() {
-                    sweep_confirmations = depth;
-                } else {
-                    monero_lock_confirmations = depth;
+            let read = async {
+                let info = self.env.monerod.info().await?;
+                let found = self.env.monerod.transaction(&hash).await?;
+                Ok::<_, crate::monerod::MonerodError>((info, found))
+            };
+            match read.await {
+                Ok((info, found)) => {
+                    monero_height = info.height;
+                    if let Some(found) = found {
+                        let depth =
+                            confirmations(info.height.saturating_sub(1), found.block_height);
+                        if sweep_txid.is_some() {
+                            sweep_confirmations = depth;
+                        } else {
+                            monero_lock_confirmations = depth;
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.log.warn(format!(
+                        "the Monero daemon could not be read ({error}); the Bitcoin side is observed without it (RVW-18)"
+                    ));
+                    monero_error = Some(error.to_string());
                 }
             }
         }
@@ -575,6 +742,7 @@ impl Live {
             monero_height,
             monero_lock_confirmations,
             sweep_confirmations,
+            monero_error,
         };
         // Logged when it changes, so a transcript shows what the machine saw.
         let text = snapshot.json().to_string();
@@ -584,6 +752,8 @@ impl Live {
         }
         self.snapshot = snapshot;
         self.last_view = bitcoin;
+        self.observed_this_run = true;
+        self.observation_error = None;
         Ok(Observation {
             now_secs: now_secs(),
             bitcoin,
@@ -892,6 +1062,7 @@ impl Live {
                 Err(error) => {
                     self.log
                         .warn(format!("chain observation failed, will retry: {error}"));
+                    self.observation_error = Some(error);
                     break;
                 }
             }
@@ -938,7 +1109,11 @@ impl Live {
 
     /// Observes the chains for `status` without stepping the machine.
     pub async fn observe_only(&mut self, position: &Position) -> Result<(), String> {
-        Box::pin(self.observe(position)).await.map(|_| ())
+        let observed = Box::pin(self.observe(position)).await.map(|_| ());
+        if let Err(error) = &observed {
+            self.observation_error = Some(error.clone());
+        }
+        observed
     }
 
     /// What a command reports about the swap.
@@ -980,6 +1155,11 @@ impl Live {
             },
             "maker_connections_this_run": self.connections,
             "notices": self.notices,
+            // RVW-23: whether the chain data above is fresh, and the latest
+            // safe time to return while a timelock runs.
+            "observed_this_run": self.observed(),
+            "observation_error": self.observation_error,
+            "return_by": self.return_by(position),
         })
     }
 }
@@ -1092,6 +1272,13 @@ pub struct RunOptions {
 /// actually waiting for one.
 #[must_use]
 pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
+    // RVW-23: no advice from chain data without a fresh observation.
+    if !live.observed() {
+        return format!(
+            "the chains could not be read in this run ({}); nothing is advised from older data. Check the Electrum server and the Monero daemon, then run resume again",
+            live.observation_error.as_deref().unwrap_or("no observation was made")
+        );
+    }
     let profile = live.record().profile();
     let chain = live.snapshot();
     let again = "run resume again";

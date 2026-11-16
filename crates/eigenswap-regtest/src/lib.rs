@@ -79,6 +79,9 @@ impl HarnessError {
         match self {
             Self::Guard(_) => 3,
             Self::Waiting(_) => 2,
+            // RVW-23: a source that cannot be read is not a failure of the
+            // swap and not an ordinary wait.
+            Self::Electrum(_) | Self::Monerod(_) => 4,
             _ => 1,
         }
     }

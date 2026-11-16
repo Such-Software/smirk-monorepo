@@ -1,6 +1,9 @@
 //! The commands. Each one runs the regtest guard first, does its work and
-//! returns one JSON object and an exit code: 0 done, 2 still waiting
-//! (run `resume`), 1 failed, 3 refused by the regtest guard.
+//! returns one JSON object and an exit code (RVW-23): 0 done, 1 failed,
+//! 2 still waiting with nothing at stake in the wait, 3 refused by the
+//! regtest guard, 4 the chain sources could not be read, 5 waiting while a
+//! timelock runs (be back by `return_by`), 6 funds lost unless the maker
+//! cooperates (punished, or the deposit withheld).
 
 use std::{
     collections::BTreeMap,
@@ -20,7 +23,7 @@ use crate::{
     hex,
     log::Log,
     registry::FileRegistry,
-    store::{read_json, write_atomic, write_json, StoreError, SwapDir},
+    store::{read_json, write_atomic, write_json, DataDirLock, StoreError, SwapDir},
     swap::{self, SwapRequest},
     wallet::Wallet,
     HarnessError,
@@ -395,14 +398,18 @@ async fn drive(
         &options,
     ))
     .await?;
-    let (code, text) = match outcome {
-        Outcome::Completed => (0, "completed"),
-        Outcome::Stopped => (0, "stopped"),
-        Outcome::Waiting => (2, "waiting"),
-        Outcome::NeedsMaker => (2, "needs-maker"),
+    let text = match outcome {
+        Outcome::Completed => "completed",
+        Outcome::Stopped => "stopped",
+        Outcome::Waiting => "waiting",
+        Outcome::NeedsMaker => "needs-maker",
     };
+    // RVW-23: the exit code says what the outcome means for the funds.
+    let standing = live.standing(&position, outcome);
+    let code = standing.exit_code();
     let mut report = live.report(&position);
     report["outcome"] = json!(text);
+    report["standing"] = json!(standing.name());
     report["refund"] = returned(&live, &wallet);
     if matches!(outcome, Outcome::Waiting | Outcome::NeedsMaker) {
         report["waiting_for"] = json!(waiting_for(&live, &position, offline));
@@ -431,7 +438,16 @@ pub async fn begin(
     ),
     HarnessError,
 > {
-    if dir.exists() {
+    if dir.exists() && !dir.has_record() {
+        // A directory without a record: setup never committed, so nothing
+        // was broadcast (SET-72).
+        log.info(format!(
+            "archived a setup that never committed to {}",
+            dir.archive(data_dir, "setup-not-committed")?.display()
+        ));
+    } else if dir.exists() {
+        // RVW-21: a stored swap that cannot be read is a hard stop that
+        // names the cause; it is never archived or replaced.
         match load(dir) {
             Ok((_, _, position)) if !position.state.is_terminal() => {
                 return Err(HarnessError::Refused(format!(
@@ -450,21 +466,15 @@ pub async fn begin(
                     dir.archive(data_dir, &label)?.display()
                 ));
             }
-            // A directory without a record: setup never committed, so
-            // nothing was broadcast (SET-72).
-            Err(_) => {
-                log.info(format!(
-                    "archived a setup that never committed to {}",
-                    dir.archive(data_dir, "setup-not-committed")?.display()
-                ));
-            }
+            Err(error) => return Err(error),
         }
     }
     let mut registry = FileRegistry::in_data_dir(data_dir);
     match Box::pin(swap::start(env, wallet, dir, &mut registry, log, request)).await {
         Ok(started) => Ok(started),
         Err(error) => {
-            if dir.exists() && dir.read_record().is_err() {
+            // Only an attempt that never wrote a record is set aside.
+            if dir.exists() && !dir.has_record() {
                 let _ = dir.archive(data_dir, "setup-not-committed");
             }
             Err(error)
@@ -530,8 +540,9 @@ async fn status(
     report["timelocks"] = json!({"cancel": profile.cancel_timelock, "punish": profile.punish_timelock, "reclaim": profile.reclaim_timelock});
     report["waiting_for"] = json!(waiting_for(&live, &position, false));
     report["refund"] = returned(&live, &wallet);
-    report["observation_error"] = json!(observed.err());
-    Ok((0, json!({"swap": report, "wallet": wallet_view})))
+    // RVW-23: unreadable sources are not an ordinary answer.
+    let code = if observed.is_err() { 4 } else { 0 };
+    Ok((code, json!({"swap": report, "wallet": wallet_view})))
 }
 
 /// Runs one command. Returns the exit code and the JSON object to print.
@@ -557,6 +568,20 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
     ));
     let outcome = Box::pin(async {
         let data_dir = parsed.data_dir()?;
+        // RVW-22: one process at a time drives a data directory, for as long
+        // as the command runs. Commands that only read take no lock.
+        let _lock = match parsed.command.as_str() {
+            // `init` creates nothing before the regtest guard has run, so a
+            // directory it is about to create is not locked.
+            "init" | "swap" | "resume" | "archive" => {
+                if data_dir.is_dir() {
+                    Some(DataDirLock::acquire(&data_dir)?)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         match parsed.command.as_str() {
             "init" => init(&parsed, &data_dir, &log).await,
             "balance" => {
@@ -584,16 +609,18 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                 // The guard first, as for every command.
                 Environment::open(endpoints(&parsed, &data_dir)?).await?;
                 let dir = SwapDir::in_data_dir(&data_dir);
-                let (label, state) = match load(&dir) {
-                    Ok((record, _, position)) => {
-                        let state = state_name(&position.state);
-                        (
-                            format!("{:?}-{}", record.swap_id(), kebab(&state)),
-                            Some((state, position.state.is_terminal())),
-                        )
-                    }
-                    Err(_) if dir.exists() => ("setup-not-committed".to_owned(), None),
-                    Err(error) => return Err(error),
+                // RVW-21: only a directory without a record is a setup
+                // that never committed; a record that cannot be read is a
+                // hard stop, not something to move aside.
+                let (label, state) = if dir.exists() && !dir.has_record() {
+                    ("setup-not-committed".to_owned(), None)
+                } else {
+                    let (record, _, position) = load(&dir)?;
+                    let state = state_name(&position.state);
+                    (
+                        format!("{:?}-{}", record.swap_id(), kebab(&state)),
+                        Some((state, position.state.is_terminal())),
+                    )
                 };
                 let target = dir.archive(&data_dir, &label)?;
                 log.info(format!("archived the stored swap to {}", target.display()));

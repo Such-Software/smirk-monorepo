@@ -36,19 +36,37 @@ Optional, about 40 seconds, loopback only:
 nice -n 15 cargo test --locked -j 4 --manifest-path crates/eigenswap-regtest/Cargo.toml
 ```
 
-Expected: `10 passed` and `19 passed`. The tests write only under the target
-directory and the system's temporary directory.
+Expected: every test passes (13 unit tests and 23 end-to-end tests at the
+time of writing). The tests write only under the target directory and the
+system's temporary directory.
 
 ## 2. How every command behaves
 
 - One JSON object on stdout, at the end. Diagnostics on stderr and in
   `<data-dir>/harness.log`.
-- Exit codes: `0` done (finished, or stopped where asked); `2` waiting: do what
-  `waiting_for` or `error` says, then run the command again (`resume` for a
-  swap); `1` failed; `3` refused by the regtest guard.
+- Exit codes (RVW-23), also named in `standing`:
+  - `0` done: finished, or stopped where asked.
+  - `1` failed. The `error` names the cause.
+  - `2` waiting, with nothing at stake in the wait: do what `waiting_for` or
+    `error` says, then run the command again (`resume` for a swap).
+  - `3` refused by the regtest guard.
+  - `4` the Electrum server or the Monero daemon could not be read in this
+    run. Nothing is advised from older chain data.
+  - `5` waiting while a timelock runs: funds are locked. Be back by
+    `return_by` (a Bitcoin height and an estimate at 600 s per block).
+  - `6` funds lost unless the maker cooperates: punished, or the deposit
+    withheld.
 - `outcome` is `completed`, `stopped`, `waiting`, `needs-maker` or `failed`.
-  `needs-maker` (exit 2) means the swap was punished or the deposit withheld:
+  `needs-maker` (exit 6) means the swap was punished or the deposit withheld:
   only the maker can change that, and each `resume` asks or looks once.
+- `return_by` is in every swap report while a timelock runs, and `null`
+  otherwise. Without a fresh observation it says so instead of giving a height.
+- One process at a time drives a data directory (RVW-22). A second `swap`,
+  `resume`, `init` or `archive` on the same directory is refused at once;
+  `status`, `balance` and `quote` only read and need no lock.
+- A stored swap whose record or state log cannot be read is a hard stop that
+  names the file and the cause (RVW-21). It is never archived or replaced; a
+  torn last write is the only damage repaired, by cutting it off.
 - Every command is safe to repeat. One `resume` does everything the chain
   allows at that moment, so a step needs one call, not several.
 - `waiting_for` names a block only when a transaction is actually waiting for
@@ -59,7 +77,8 @@ directory and the system's temporary directory.
   directory.
 - One swap per data directory. `ctl.sh start` makes a fresh chain, so use a
   new, empty `--data-dir` after every `ctl.sh start`. A data directory written
-  by an earlier build is refused: the state log format changed.
+  by an earlier build is refused: the state log format changed (it now starts
+with a version header and every entry carries a checksum).
 - The data directory, everything in it and the log are readable by the owner
   only.
 - A transaction is handed to the node at most once per block height, however
@@ -112,7 +131,7 @@ A successful run ends with
 "control_proof": { "controls_lock_output": true, ... },
 "sweep": { "txid": "...", "fee_piconero": ..., "amount_piconero": ...,
            "input_piconero": 1000000000000, "destination": "<address>",
-           "status": "confirmed", "confirmations": 1 },
+           "status": "confirmed", "confirmations": 10 },
 "refund": null
 ```
 
@@ -152,8 +171,8 @@ only here, and what the log then says:
 
 In all three cases the Monero is still in the joint output and nothing is
 lost. Without the block producer the run needs, in order, the `mine-btc` and
-`mine-xmr` calls each exit 2 names; after the sweep is submitted that is
-`mine-xmr 1`.
+`mine-xmr` calls each exit names; after the sweep is submitted that is
+`mine-xmr 10`: the swap closes when the sweep is final (RVW-8).
 
 ## 4. Cancel and refund
 
@@ -164,9 +183,9 @@ A fresh start and a new data directory. The block producer stays off.
 | --- | --- | --- |
 | 1 | `ctl.sh start zero`, then steps 2 to 4 of section 3 with a new `D` | funded wallet |
 | 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked` | exit 0, `stopped`, `BtcLocked` |
-| 3 | `ctl.sh mine-btc 1`, then `R` | exit 2, `waiting_for` "the cancel timelock: 105 more Bitcoin blocks on the lock (mine-btc 105)" |
-| 4 | `ctl.sh mine-btc 105`, then `R` | exit 2, `CancelPublished`, stderr `broadcast cancel <txid>: accepted`, `waiting_for` names the cancel and `mine-btc 1` |
-| 5 | `ctl.sh mine-btc 1`, then `R` | exit 2, `FullRefundPublished`, stderr `broadcast refund <txid>: accepted` |
+| 3 | `ctl.sh mine-btc 1`, then `R` | exit 5, `waiting_for` "the cancel timelock: 105 more Bitcoin blocks on the lock (mine-btc 105)" |
+| 4 | `ctl.sh mine-btc 105`, then `R` | exit 5, `CancelPublished`, stderr `broadcast cancel <txid>: accepted`, `waiting_for` names the cancel and `mine-btc 1` |
+| 5 | `ctl.sh mine-btc 1`, then `R` | exit 5, `FullRefundPublished`, stderr `broadcast refund <txid>: accepted` |
 | 6 | `ctl.sh mine-btc 1`, then `R` | exit 0, `completed`, `Refunded`, `refund.returned_to_wallet_sat` 999700 |
 
 Three `R` calls after the timelock and 108 blocks after the lock went out.
@@ -184,8 +203,8 @@ Deposit profile: the same after `ctl.sh start deposit`, with two more steps.
 
 | Step | Command | Expect |
 | --- | --- | --- |
-| 5 | `ctl.sh mine-btc 1`, then `R` | exit 2, `PartialRefundPublished` |
-| 6 | `ctl.sh mine-btc 1`, then `R` | exit 2, `waiting_for` "the reclaim timelock: 4 more Bitcoin blocks on the partial refund (mine-btc 4)" |
+| 5 | `ctl.sh mine-btc 1`, then `R` | exit 5, `PartialRefundPublished` |
+| 6 | `ctl.sh mine-btc 1`, then `R` | exit 5, `waiting_for` "the reclaim timelock: 4 more Bitcoin blocks on the partial refund (mine-btc 4)" |
 | 7 | `ctl.sh mine-btc 4`, then `R` | exit 2, `ReclaimPublished`, stderr `broadcast reclaim <txid>: accepted` |
 | 8 | `ctl.sh mine-btc 1`, then `R` | exit 0, `ReclaimDone`, `refund.by_transaction` with `partial_refund` and `reclaim` |
 
@@ -207,15 +226,15 @@ nothing in this scenario.
 | 5 | `ctl.sh mine-btc 51`, wait about 10 s | the maker's log shows its punish transaction published |
 | 6 | `ctl.sh mine-btc 1` | the maker's log shows the swap punished |
 | 7 | `ER resume --data-dir D --wait-secs 60` | see below |
-| 8 | `ctl.sh mine-xmr 1`, then `ER resume --data-dir D --wait-secs 60` | exit 0, `completed`, `Redeemed` |
+| 8 | `ctl.sh mine-xmr 10`, then `ER resume --data-dir D --wait-secs 60` | exit 0, `completed`, `Redeemed` |
 
 Step 7, if the maker cooperates: stderr `cooperative redeem answer:
 Fullfilled ...`, then the Monero transaction the maker named is verified with
 the taker's own keys (`Monero lock ...: verified`), then the sweep lines of
 section 3; exit 2 with `state` `SweepPublished` and `waiting_for` "the sweep
-to confirm: mine-xmr 1". The Bitcoin is the maker's; the taker gets the Monero.
+to reach 10 confirmations (it has 0): mine-xmr 10". The Bitcoin is the maker's; the taker gets the Monero.
 
-Step 7, if the maker refuses: exit 2, `outcome` `needs-maker`, `state`
+Step 7, if the maker refuses: exit 6, `outcome` `needs-maker`, `state`
 `Punished`, and `notices` holds `CooperativeRedeemRejected(<reason>)`.
 `SwapInvalidState` means the maker does not yet consider the swap punished:
 mine a few more Bitcoin blocks and run step 7 again. Each `resume` asks once.
@@ -242,7 +261,7 @@ neither is possible, say so; the path is then covered by stub tests only.
 | 1 | start, init, fund | funded wallet |
 | 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked`, `ctl.sh mine-btc 1` | `BtcLocked` |
 | 3 | make the maker's Monero lock fail as above | the maker's log shows an early refund published |
-| 4 | `ER resume --data-dir D --wait-secs 0` | exit 2, `EarlyRefundSeen`, `waiting_for` "the maker's early refund to confirm: mine-btc 1" |
+| 4 | `ER resume --data-dir D --wait-secs 0` | exit 5, `EarlyRefundSeen`, `waiting_for` "the maker's early refund to confirm: mine-btc 1" |
 | 5 | `ctl.sh mine-btc 1`, then step 4 again | exit 0, `completed`, `EarlyRefunded`, `refund.by_transaction.early_refund` close to 1000000 |
 
 Note for step 3: if the Monero daemon is paused, the harness's own guard
@@ -267,7 +286,7 @@ which; if not, mercy stays covered by stub tests only.
 | 3 | `ctl.sh mine-btc 105`, then `R` | `CancelPublished` |
 | 4 | `ctl.sh mine-btc 1`, then `R` | `PartialRefundPublished` |
 | 5 | `ctl.sh mine-btc 1`, wait about 10 s for the maker | the maker's log shows a withhold transaction published |
-| 6 | `ctl.sh mine-btc 1`, then `R` | exit 2, `needs-maker`, `Withheld`; `refund.by_transaction.partial_refund` about 949638, `not_returned_sat` about 50000 |
+| 6 | `ctl.sh mine-btc 1`, then `R` | exit 6, `needs-maker`, `Withheld`; `refund.by_transaction.partial_refund` about 949638, `not_returned_sat` about 50000 |
 | 7 | if the maker grants mercy: `ctl.sh mine-btc 1`, then `R` | exit 0, `MercyDone`, `refund.by_transaction.mercy` |
 
 If the maker's withhold is not published within the 5 blocks of the reclaim

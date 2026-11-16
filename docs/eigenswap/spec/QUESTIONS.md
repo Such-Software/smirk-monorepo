@@ -988,6 +988,40 @@ sweep, early refund, and withhold followed by mercy.
 - **Question.** Is 1 MiB the right default for a quote, given that our
   taker does not verify reserve proofs yet?
 
+### W9. Harness: durability, one driver, exit codes, chain sources
+
+- **RVW-21.** The state log starts with a version header; each frame holds
+  the entry length, a check of that length and a checksum of the entry. Only
+  an incomplete last frame counts as a torn write, and it is cut off before
+  the next append. A complete last frame whose checksum fails is damage, not
+  a torn write: refusing it is the only way never to return silently to an
+  older state. A swap directory is archived as "setup not committed" only
+  when it has no record file at all; a record or log that cannot be read is a
+  hard stop that names the file, for `swap`, `resume` and `archive` alike.
+- **RVW-22.** `swap`, `resume`, `init` (on an existing directory) and
+  `archive` take an exclusive lock on `<data-dir>/.lock` for the life of the
+  process; a second one is refused at once.
+- **RVW-23.** Exit codes: 0 done, 1 failed, 2 waiting with nothing at stake,
+  3 guard, 4 sources unreadable in this run, 5 waiting while a timelock runs,
+  6 punished or deposit withheld. Every swap report carries `return_by` (a
+  Bitcoin height, the hard limit and an estimate at 600 s per block) from
+  `machine::wake_deadline`, which nothing called before. Without a fresh
+  observation in the run, neither `return_by` nor `waiting_for` gives advice
+  from older chain data.
+- **RVW-18.** A Monero daemon that cannot be read no longer fails the whole
+  observation: the Bitcoin view goes to the machine with zero Monero
+  confirmations, which is no evidence. Before this change a dead daemon after
+  the maker's Monero lock stopped cancel and refund entirely; an end-to-end
+  test now covers that path.
+- **RVW-19.** The four shared outputs (lock, cancel, deposit, withheld) all pay
+  the one shared script, so its history holds every transaction of the graph.
+  The harness now asks only for that script. Before, it also asked for any
+  other P2WSH output of the templates, which includes the maker's redeem or
+  punish address whenever the maker chose a P2WSH one. With one script left,
+  "one failed item does not discard the rest" applies to the Monero side.
+- **Open.** Two independent sources per chain (section 07 item 10) remain
+  integration work.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.

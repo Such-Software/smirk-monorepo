@@ -14,7 +14,7 @@ use eigenswap_core::machine::{
     step, Effect, Event, Progress, State, SwapRecord, TakerPolicy, WriteAcknowledged,
 };
 
-pub use crate::live::{run, waiting_for, Live, Outcome, RunOptions, Snapshot};
+pub use crate::live::{run, waiting_for, Live, Outcome, RunOptions, Snapshot, Standing};
 use crate::store::{StoreError, SwapDir};
 
 /// Where a state is made durable before its effects are performed (FSM-10).
