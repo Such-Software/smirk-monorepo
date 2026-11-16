@@ -9,7 +9,7 @@ const {NativeSettlementBackupRefusal}=await tsImport(compiledAuthorityUrl,import
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const algorithm='BasicSwap/LTC-WOW/leader-settlement/v1';
 let identity=0;
-async function environment(t,{phase='import',occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
+async function environment(t,{phase='import',version=1,occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
  const calls=[],listeners=new Map(),archive=randomBytes(96),password=randomBytes(32).toString('hex');
  const source={sourceCommit40:'a'.repeat(40),nativeInputsDigest32:hash('inputs'),productWasmDigest32:hash('product'),productGlueDigest32:hash('glue'),walletWasmDigest32:hash('wallet'),algorithmId:algorithm};
  const expected={caseId:hash('case'),descriptorDigest32:hash('descriptor'),source,metadataDigest32:hash('metadata'),backendUrl:'https://source.invalid/api/v1',apiStyle:'namespaced'};
@@ -23,12 +23,16 @@ async function environment(t,{phase='import',occupied=false,failRestore=false,wr
  async stageNativeSettlementRestoreHeader(bytes,digest,signal){calls.push('stage');assert.ok(bytes!==archive);assert.equal(hash(bytes),digest);registeredSignal=signal;return target;},
  captureNativeUnlockAdmission(signal){calls.push('admission');if(phase==='import')assert.equal(signal,registeredSignal);else registeredSignal=signal;return admission;},
  async unlockForNative(value,permit){calls.push('unlock');assert.equal(value===password,true);assert.equal(permit,admission);return wallet;},assertUnlockedWallet(value){assert.equal(value,wallet);},
+ async captureNativeSettlementBackupCodec(value){calls.push('codec');assert.equal(value,wallet);return{identifyVersion(bytes){calls.push('version');assert.equal(hash(bytes),hash(archive));return version;},close(){calls.push('close-codec');}};},
  async prepareNativeSettlementRestore(value,tgt,context){calls.push('prepare');assert.equal(value,wallet);assert.equal(tgt,target);assert.deepEqual(context,expected);return ref;},
  async captureNativeSettlementRestart(value,bytes,digest,context,signal){calls.push('restart');assert.equal(value,wallet);assert.equal(signal,registeredSignal);assert.deepEqual(context,expected);assert.equal(hash(bytes),digest);return restart;},
  async closeNativeSettlementRestoreTarget(value){calls.push('close-target');assert.equal(value,target);},async lock(){calls.push('lock');if(cleanupFailure)throw false;}},
  async restore(owner,value,reference){calls.push('restore');assert.equal(owner,env.keystore);assert.equal(value,wallet);assert.equal(reference,ref);restoreEntered();if(holdRestore)await control;if(failRestore)throw undefined;calls.push('restore-terminal');return{schema:1,state:wrongResult?'other':'imported-awaiting-historical-verification',caseId:expected.caseId,archiveDigest32:hash(archive),backendIdentity32:hash('backend')};},
  async probe(reference){calls.push('probe');assert.equal(reference,restart);return{schema:1,state:'historical-readonly-verified',caseId:expected.caseId,archiveDigest32:hash(archive),metadataDigest32:expected.metadataDigest32,initialFundingBindingRefused:!wrongResult,fundingWindowRefused:true,resourcesRetired:true};},
  async closeRestart(value){calls.push('close-restart');assert.equal(value,restart);},async initializeWallet(){calls.push('wallet-init');},async initializeProduct(){calls.push('product-init');}};
+ env.keystore.prepareNativeSettlementMultiRestore=async(...args)=>{calls.push('prepare-multi');assert.equal(version,2);return env.keystore.prepareNativeSettlementRestore(...args);};
+ env.keystore.captureNativeSettlementMultiRestart=async(...args)=>{calls.push('restart-multi');assert.equal(version,2);return env.keystore.captureNativeSettlementRestart(...args);};
+ env.probeMulti=async(...args)=>{calls.push('probe-multi');assert.equal(version,2);return env.probe(...args);};
  const originals=new Map();function install(name,value){originals.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
  install('__recoveryUnit',env);install('location',{href:`chrome-extension://testidentity/recovery.html?phase=${phase}`});install('chrome',{runtime:{id:'testidentity'},storage:{local:{async get(){calls.push('local-inventory');return occupied?{occupied:true}:{};}},session:{async get(){calls.push('session-inventory');return{};}}}});
  install('window',{addEventListener(name,fn){listeners.set(name,fn);},removeEventListener(name){listeners.delete(name);}});
@@ -43,7 +47,7 @@ async function environment(t,{phase='import',occupied=false,failRestore=false,wr
  '../popup/native-swap-product-loader':`export default ()=>globalThis.__recoveryUnit.initializeProduct();`,
  '@smirk/internal/native-swap-product-config':`export const configuration={enabled:true,metadata:{}};`,
  '../popup/native-settlement-backup-export':`export const nativeBackupArtifactSource=()=>globalThis.__recoveryUnit.source;`,
- '../popup/protocol-owner':`export const probeNativeSettlementRestart=(...a)=>globalThis.__recoveryUnit.probe(...a);`,
+ '../popup/protocol-owner':`export const probeNativeSettlementRestart=(...a)=>globalThis.__recoveryUnit.probe(...a),probeNativeSettlementMultiRestart=(...a)=>globalThis.__recoveryUnit.probeMulti(...a);`,
  };
  const output=await build({entryPoints:[resolve('packages/extension/src/recovery/native-settlement-restore.ts')],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',plugins:[{name:'inert-recovery-model',setup(plugin){plugin.onResolve({filter:/.*/},args=>Object.hasOwn(modules,args.path)?{path:args.path,namespace:'model'}:null);plugin.onLoad({filter:/.*/,namespace:'model'},args=>({contents:modules[args.path],loader:'js'}));}}]});
  const module=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64')+'#'+identity++);
@@ -139,4 +143,34 @@ test('owned entry guard is projected without trusting similarly named errors or 
  assert.deepEqual(e.project(failure),{schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'target-inventory',causeKind:'entry-guard',cause:'target-occupied'});
  let getters=0;const fake={};for(const key of ['name','cause','stage','errors'])Object.defineProperty(fake,key,{get(){getters++;throw Error('private diagnostic canary');}});
  assert.equal(e.project(fake),undefined);assert.equal(getters,0);
+});
+
+for(const version of [1,2])for(const phase of ['import','verify']){
+ test(`authenticated V${version} ${phase} selects its owner only after codec retirement`,async t=>{
+  const e=await environment(t,{version,phase}),result=await e.run();
+  assert.ok(e.calls.indexOf('unlock')<e.calls.indexOf('codec'));
+  assert.ok(e.calls.indexOf('version')<e.calls.indexOf('close-codec'));
+  assert.ok(e.calls.indexOf('close-codec')<e.calls.indexOf(phase==='import'?'prepare':'restart'));
+  assert.equal(e.calls.includes('prepare-multi'),version===2&&phase==='import');
+  assert.equal(e.calls.includes('restart-multi'),version===2&&phase==='verify');
+  assert.equal(e.calls.includes('probe-multi'),version===2&&phase==='verify');
+  assert.equal(result.state,phase==='import'?'imported-awaiting-historical-verification':'historical-readonly-verified');
+  if(phase==='verify'){assert.equal(result.initialFundingBindingRefused,true);assert.equal(result.fundingWindowRefused,true);}
+  assert.equal(e.calls.at(-1),'lock');assert.ok(e.archive.every(value=>value===0));
+ });
+ test(`V${version} ${phase} refuses changed source before archive authority`,async t=>{
+  const e=await environment(t,{version,phase});e.env.source={...e.source,walletWasmDigest32:hash('different wallet artifact')};
+  await assert.rejects(e.run());assert.equal(e.calls.includes('unlock'),false);assert.equal(e.calls.includes('codec'),false);
+  assert.equal(e.calls.includes('restore'),false);assert.equal(e.calls.includes('probe'),false);assert.ok(e.archive.every(value=>value===0));
+ });
+}
+for(const phase of ['import','verify'])test(`V2 ${phase} cannot expose an arbitrary success or clear quarantine`,async t=>{
+ const e=await environment(t,{version:2,phase,wrongResult:true});await assert.rejects(e.run());
+ assert.ok(e.calls.includes(phase==='import'?'close-target':'close-restart'));assert.ok(e.calls.includes('lock'));assert.ok(e.archive.every(value=>value===0));
+});
+test('authenticated version decoding failure retires the codec and refuses every restore/probe',async t=>{
+ const e=await environment(t,{version:2});e.env.keystore.captureNativeSettlementBackupCodec=async()=>({identifyVersion(){throw new NativeSettlementBackupRefusal('restore_target_revoked');},close(){e.calls.push('close-codec');}});
+ await assert.rejects(e.run());assert.ok(e.calls.includes('close-codec'));assert.ok(e.calls.includes('close-target'));
+ for(const call of ['prepare','prepare-multi','restart','restart-multi','restore','probe','probe-multi'])assert.equal(e.calls.includes(call),false);
+ assert.ok(e.archive.every(value=>value===0));
 });
