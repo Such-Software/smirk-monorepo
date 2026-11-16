@@ -2541,9 +2541,9 @@ export function openNativeFundedSettlement(id:string,relayUrls:readonly string[]
 }
 const historicalProofHandles=new WeakMap<OwnedSettlementHandle,{native:NativeSettlement;host:NativeSettlementHost;recipient:NativeHistoricalRecipientBinding}>();
 async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void):Promise<OwnedSettlementHandle> {
-  if(readNativeSwapSourcePolicy().historicalRecovery!=='available')return fail('capability');
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
+  if(readNativeSwapSourcePolicy().historicalRecovery!=='available')return fail('capability');
   h32(id);const relays=settlementRelaySelection(relayUrls);
   const wallet=walletKeystore.getUnlocked();
   const session=await capture(Math.floor(wallet.sessionExpiresAtMs!==undefined?wallet.sessionExpiresAtMs/1000:clock()/1000+600),true);
