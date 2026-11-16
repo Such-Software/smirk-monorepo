@@ -267,6 +267,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onSettings={()=>{invalidatePublicOffer();void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div>
+   <p>Saved records remain yours. Keep your recovery file. If this build cannot resume its swap generation, use a verified compatible recovery build. Opening this page does not migrate records.</p>
    <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
     onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
     onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}

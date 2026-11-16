@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import {readNativeSwapSourcePolicy} from './native-swap-policy';
 import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import { wowEvidenceNativeDiagnostic, type WowEvidenceDiagnostic } from '../../../core/dist/swaps/basicswap/settlement-wow-diagnostic.js';
@@ -2513,6 +2514,7 @@ export function openNativeFundedSettlement(id:string,relayUrls:readonly string[]
   return openNativeSettlementOwned(id,relayUrls,cancelSignal,true);
 }
 async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean):Promise<OwnedSettlementHandle> {
+  if(readNativeSwapSourcePolicy().historicalRecovery!=='available')return fail('capability');
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
   h32(id);const relays=settlementRelaySelection(relayUrls);

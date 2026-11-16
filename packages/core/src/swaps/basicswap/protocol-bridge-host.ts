@@ -1,3 +1,4 @@
+import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import {walletWasmArtifactDigest} from '@smirk/wasm';
@@ -603,6 +604,7 @@ export interface NativeSettlementAcknowledgement {
 export interface NativeSettlementBackupComponentRef { readonly type: 'native-settlement-backup-components' }
 interface SettlementHostState {
   readonly original?: State;
+  readonly historicalCurrent?:()=>void;
   readonly runtime: SettlementRuntime;
   readonly wallet32: string;
   readonly relayUrls: readonly string[];
@@ -645,8 +647,15 @@ interface OrdinaryLeaderWitness {
 }
 const ordinaryLeaderWitnesses=new WeakMap<State,OrdinaryLeaderWitness>();
 const ordinaryBuiltProduct=(import.meta as ImportMeta&{readonly __SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__?:unknown}).__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__;
+function nativeProductIdentity(){
+ const value=settlementObject(ordinaryBuiltProduct,['surface','sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
+ if(value.surface!=='browser'&&value.surface!=='desktop'||typeof value.sourceCommit40!=='string'||!/^[a-f0-9]{40}$/.test(value.sourceCommit40)||!/[1-9a-f]/.test(value.sourceCommit40)
+  ||['nativeInputsDigest32','productWasmDigest32','productGlueDigest32'].some(key=>typeof value[key]!=='string'||!/^[a-f0-9]{64}$/.test(value[key] as string)||!/[1-9a-f]/.test(value[key] as string)))throw refused();return value;
+}
+function nativeProductSurface():'browser'|'desktop'{return nativeProductIdentity().surface as 'browser'|'desktop';}
+function nativeProductTuple(){const v=nativeProductIdentity();return {sourceCommit40:v.sourceCommit40,nativeInputsDigest32:v.nativeInputsDigest32,productWasmDigest32:v.productWasmDigest32,productGlueDigest32:v.productGlueDigest32};}
 function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>,wallet?:UnlockedWallet):NativeSettlementBackupBundle['source']{
-  const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
+  const tuple=nativeProductTuple();
   const walletArtifact=walletWasmArtifactDigest();
   if(walletArtifact.state!=='ready')throw refused();
   const source=Object.freeze({...tuple,walletWasmDigest32:walletArtifact.digest32,algorithmId:NATIVE_SETTLEMENT_BACKUP_ALGORITHM}) as unknown as NativeSettlementBackupBundle['source'];
@@ -780,6 +789,7 @@ const fundingBindings = new WeakMap<NativePreparedFundingBinding, {
 function settlementOwner(host: NativeSettlementHost): SettlementHostState {
   const state = host && typeof host === 'object' ? settlementHosts.get(host) : undefined;
   if (!state || state.closed) throw refused();
+  state.historicalCurrent?.();
   WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
   return state;
 }
@@ -961,6 +971,7 @@ export function consumeNativeFundingBinding(binding: NativePreparedFundingBindin
 }
 function settlementOwnerFromState(state: SettlementHostState): void {
   if (state.closed) throw refused();
+  state.historicalCurrent?.();
   WalletKeystore.ltcSpendGateFor(state.wallet); state.store.assertCurrent(); state.runtime.assertCurrent();
 }
 function closeSettlementState(state: Pick<SettlementHostState, 'closed' | 'closing' | 'runtime' | 'store' | 'backupResources' | 'backupJobs' | 'backupAbort'>): Promise<void> {
@@ -1310,10 +1321,14 @@ export async function observeHistoricalLeaderSweep(binding:NativeHistoricalRecip
 /** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */
 export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, store: SettlementStore, id: string,
   relayUrls: readonly string[]): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
+  const loaded=followerProductSource();
+  if(!currentNativeHistoricalProduct('leader',nativeProductSurface(),loaded)&&!currentNativeHistoricalProduct('reverse-requester',nativeProductSurface(),loaded))throw new NativeHistoricalProductRefusal();
   WalletKeystore.ltcSpendGateFor(wallet); store.assertCurrent(); settlementHash(id);
   const record = await store.readCase(id); store.assertCurrent();
   if (record.phase !== 'Ready' || !record.capsule) throw refused();
   const descriptor = validateSettlementDescriptor(record.descriptor), recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const historicalCurrent=()=>assertNativeHistoricalProduct(recovery.schema===2?'reverse-requester':'leader',nativeProductSurface(),loaded,followerProductSource());
+  historicalCurrent();
   const owner = JSON.parse(recovery.ownerDescriptorJson) as { walletScope32: string; backendIdentity32: string };
   const wallet32 = settlementDigest(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),
     hexToBytes(wallet.fingerprint), new Uint8Array([1])));
@@ -1324,8 +1339,9 @@ export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, sto
     const readback = await store.readCase(id); runtime.assertCurrent();
     if (readback.descriptor !== record.descriptor || readback.phase !== 'Ready' || readback.revision !== record.revision
       || readback.capsule?.digest32 !== record.capsule.digest32) throw refused();
+    historicalCurrent();
     const host: NativeSettlementHost = Object.freeze({ type: 'native-leader-settlement-host' });
-    settlementHosts.set(host, { runtime, wallet32, wallet, store, id, descriptorJson: record.descriptor, descriptor,
+    settlementHosts.set(host, { runtime, historicalCurrent, wallet32, wallet, store, id, descriptorJson: record.descriptor, descriptor,
       relayUrls: Object.freeze([...relayUrls]), closed: false, revision: record.revision,
       committed: record.capsule.digest32, readback: record.capsule.digest32, completed: false });
     return Object.freeze({host, descriptor: record.descriptor, wallet32});
@@ -2110,7 +2126,7 @@ function followerRuntime(policy:OrdinaryFollowerSupport,wallet:UnlockedWallet):v
     ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
 }
 function followerProductSource():NativeFollowerBackupSource{
-  const tuple=settlementObject(ordinaryBuiltProduct,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']);
+  const tuple=nativeProductTuple();
   const wallet=walletWasmArtifactDigest();if(wallet.state!=='ready')throw refused();
   return Object.freeze({...tuple,walletWasmDigest32:wallet.digest32,algorithmId:'BasicSwap/LTC-WOW/follower-recovery/v1'}) as unknown as NativeFollowerBackupSource;
 }
@@ -2777,10 +2793,12 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   if(!Number.isSafeInteger(rawGeneration)||rawGeneration<0)throw refused();
   // Wallet sessions start at zero; native recovery epochs are positive and remain session-bound.
   const generation=BigInt(rawGeneration)+1n;if(generation>MAX_U64)throw refused();
-  const product=await import('@smirk/internal/protocol-owner-wasm');
-  await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();
-  const nativeFactory=product.PlatformFollowerRecovery;if(!nativeFactory||typeof nativeFactory.restore!=='function')throw refused();
   const bundle=codec.open(archive),locator=nativeFollowerRecoveryLocator(followerJson(bundle.native.locatorJson)),base=nativeFollowerRecoveryMetadata(followerJson(bundle.native.metadataJson));
+  const historicalCurrent=()=>assertNativeHistoricalProduct(locator.reverseOrigin==='reverse-maker-follower-v1'?'reverse-maker':'follower',nativeProductSurface(),bundle.source,followerProductSource());
+  historicalCurrent();
+  const product=await import('@smirk/internal/protocol-owner-wasm');
+  await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();historicalCurrent();
+  const nativeFactory=product.PlatformFollowerRecovery;if(!nativeFactory||typeof nativeFactory.restore!=='function')throw refused();
   const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)throw refused();
   const wallet32=sha256(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),new Uint8Array([1])));
   if(base.wallet32!==bytesToHex(wallet32)||bundle.fingerprint!==wallet.fingerprint||scope.transport.client!==api||scope.signal.aborted||scope.transport.signal.aborted)throw refused();
@@ -2793,7 +2811,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
     ||transport.client!==api||transport.signal!==signal||transport.assertCurrent!==assertTransport||transport.trackTerminal!==trackTerminal
     ||typeof factory!=='function'||typeof assertScope!=='function'||typeof actionScope!=='function'||typeof assertTransport!=='function'||typeof trackTerminal!=='function')throw refused();};
   let lastWall=epoch,lastMono=mono,closed=false;
-  const check=()=>{sameScope();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();assertScope.call(scope);assertTransport.call(transport);sameScope();
+  const check=()=>{sameScope();historicalCurrent();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();assertScope.call(scope);assertTransport.call(transport);sameScope();
     const wall=Date.now(),nowMono=performance.now();
     if(closed||scope.signal.aborted||codec.signal.aborted||scope.transport.signal.aborted||nativeFactory.restore!==factory
       ||api.getBackendGeneration()!==backend.generation||api.getBaseUrl()!==backend.url||api.getWalletApiStyle()!==backend.style||api.request!==backend.request

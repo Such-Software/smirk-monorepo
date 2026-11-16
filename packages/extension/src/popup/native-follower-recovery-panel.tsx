@@ -22,7 +22,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   <h2>Restore a WOW for LTC swap</h2>
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
    :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
-  {!props.available&&<p role="status">Follower recovery is unavailable in this build.</p>}
+  {!props.available&&<p role="status">Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.</p>}
   {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.ready===false||props.busy||props.activeSession}
    onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&props.ready!==false&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
   {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}

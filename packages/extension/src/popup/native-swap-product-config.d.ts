@@ -3,6 +3,7 @@ declare module '@smirk/internal/native-swap-product-config' {
     enabled: true;
     clientSourceCommit40: string;
     metadata: import('./native-swap-product-policy').NativeProductMetadata;
+    walletWasmSha256?: string;
     wasmUrl: string;
   }>;
   export function loadProduct(): Promise<{

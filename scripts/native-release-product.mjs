@@ -38,14 +38,17 @@ async function newDirectory(path){await safePath(dirname(path));await mkdir(path
 export function assertBrowserReleaseTuple(tuple, modules){
  const keys=['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'];
  need(tuple && keys.every(key=>hex(tuple[key])) && Array.isArray(modules),'invalid release tuple');
- let count=0;
+ const supported=[];
  for(const module of modules)for(const [name,row] of Object.entries(module)){
   if(!name.startsWith('reviewed') || row===null)continue;
   need(row&&['browser','persistent-browser-mv3','desktop','native-desktop'].includes(row.surface),'reviewed admission surface unknown');
+  need(name.startsWith('reviewedHistorical'),'initial release authoring must remain closed');
   if(['desktop','native-desktop'].includes(row.surface))continue;
-  need(row.source && keys.every(key=>row.source[key]===tuple[key]),'release tuple differs from reviewed browser admission');count++;
+  need(row.source&&keys.every(key=>hex(row.source[key])),'retained historical tuple invalid');
+  if(keys.every(key=>row.source[key]===tuple[key]))supported.push(name);
  }
- need(count>0,'reviewed browser admissions unavailable');
+ // Retained cohorts are not claims about this newly qualified product.
+ return Object.freeze(supported.sort());
 }
 async function assertCurrentBrowserReleaseTuple(tuple){
  const paths=['native-ordinary-leader-admission.ts','native-ordinary-follower-admission.ts','native-ordinary-reverse-admission.ts'];

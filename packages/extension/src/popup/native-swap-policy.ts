@@ -1,4 +1,6 @@
 /// <reference path="./native-swap-product-config.d.ts" />
+import {currentNativeHistoricalProduct} from '../../../core/dist/internal/native-historical-product.js';
+import {ORDINARY_LEADER_BUILD_SURFACE} from './native-ordinary-leader-source';
 import { configuration } from '@smirk/internal/native-swap-product-config';
 import { currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport } from './native-ordinary-leader-source';
 import { INITIAL_ACTIVE_FOLLOWER_ENABLED } from './native-follower-activation';
@@ -18,9 +20,18 @@ export interface NativeSwapSourcePolicy {
   readonly historicalRecovery: 'available' | 'unavailable';
   readonly makerReason: 'product-unavailable' | 'installation-unavailable' | 'admission-unavailable' | null;
 }
+/** Build-owned identity only; provenance labels and caller flags cannot supply compatibility. */
+export function nativeHistoricalProductSource():unknown {
+ if(!configuration.enabled||!/^[a-f0-9]{40}$/.test(configuration.clientSourceCommit40)
+  ||!/^[a-f0-9]{40}$/.test(configuration.metadata.buildSourceCommit)||!/[1-9a-f]/.test(configuration.clientSourceCommit40)||!/[1-9a-f]/.test(configuration.metadata.buildSourceCommit))return undefined;
+ return Object.freeze({nativeInputsDigest32:configuration.metadata.sourceManifestSha256,productWasmDigest32:configuration.metadata.wasmSha256,
+  productGlueDigest32:configuration.metadata.moduleSha256,walletWasmDigest32:configuration.walletWasmSha256});
+}
 /** Presentation only. Native owners, installers and fixed effects enforce their own admission. */
 export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
   const productAvailable = configuration.enabled;
+  const tuple=nativeHistoricalProductSource();
+  const supported=(role:'leader'|'follower'|'reverse-maker'|'reverse-requester')=>currentNativeHistoricalProduct(role,ORDINARY_LEADER_BUILD_SURFACE,tuple);
   const maker = productAvailable && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
   const followerProduct=productAvailable&&(configuration.metadata.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR
     ||configuration.metadata.selector===REVERSE_PRODUCT_SELECTOR);
@@ -33,8 +44,8 @@ export function readNativeSwapSourcePolicy(): NativeSwapSourcePolicy {
     takerAuthoring: taker?'available':'unavailable', funding: 'unavailable', settlementPreparation:ordinary?'available':'unavailable',
     // General funding requires qualified source admission.
     settlementActions:Object.freeze([]),
-    followerRecovery:followerProduct?'available':'unavailable',
-    historicalRecovery: productAvailable ? 'available' : 'unavailable',
+    followerRecovery:followerProduct&&(supported('follower')||supported('reverse-maker'))?'available':'unavailable',
+    historicalRecovery: productAvailable&&(['leader','follower','reverse-maker','reverse-requester'] as const).some(supported) ? 'available' : 'unavailable',
     makerReason: !productAvailable ? 'product-unavailable' : !LTC_SPEND_LEDGER_INSTALLATION_ENABLED || !WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? 'installation-unavailable' : !ordinary ? 'admission-unavailable' : null });
 }
 

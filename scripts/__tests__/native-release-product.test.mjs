@@ -65,20 +65,22 @@ test('historical product inventory is explicit and cannot satisfy current pair a
   assert.doesNotThrow(()=>validatePortableNativeBundle(manifest,inventory,commit,'historical-product'));assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit));assert.throws(()=>validatePortableNativeBundle(manifest,inventory,commit,'unknown'));
  }finally{await f.close();}
 });
-test('sealed tuple must match every non-null browser row without changing source data',()=>{
+test('new qualified tuple may support no retained cohort without rewriting one',()=>{
  const tuple={nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64)};
- const modules=[{reviewedActive:{surface:'persistent-browser-mv3',source:{...tuple}},reviewedClosed:null},{reviewedHistorical:{surface:'browser',source:{...tuple}},reviewedDesktop:{surface:'desktop',source:{}}}];
- assert.doesNotThrow(()=>assertBrowserReleaseTuple(tuple,modules));
- for(const key of Object.keys(tuple))assert.throws(()=>assertBrowserReleaseTuple({...tuple,[key]:'5'.repeat(64)},modules));
- assert.throws(()=>assertBrowserReleaseTuple(tuple,[{reviewedClosed:null}]));
+ const modules=[{reviewedOrdinaryLeaderAdmission:null,reviewedHistoricalLeaderSupport:{surface:'persistent-browser-mv3',source:{...tuple}}}];
+ const before=JSON.stringify(modules);assert.deepEqual(assertBrowserReleaseTuple(tuple,modules),['reviewedHistoricalLeaderSupport']);
+ for(const key of Object.keys(tuple))assert.deepEqual(assertBrowserReleaseTuple({...tuple,[key]:'5'.repeat(64)},modules),[]);
+ assert.deepEqual(assertBrowserReleaseTuple(tuple,[{reviewedClosed:null}]),[]);assert.equal(JSON.stringify(modules),before);
+ assert.throws(()=>assertBrowserReleaseTuple(tuple,[{reviewedOrdinaryLeaderAdmission:{surface:'browser',source:tuple}}]));
+ assert.throws(()=>assertBrowserReleaseTuple({},modules));
 });
-test('actual current browser rows admit their common tuple and reject a changed digest',async()=>{
+test('actual retained source rows support only the old exact tuple; a new closed candidate makes no support claim',async()=>{
  const modules=await Promise.all(['leader','follower','reverse'].map(name=>import(new URL('../../packages/core/src/internal/native-ordinary-'+name+'-admission.ts',import.meta.url).href)));
- const first=modules.flatMap(module=>Object.entries(module)).find(([name,row])=>name.startsWith('reviewed')&&row&&['browser','persistent-browser-mv3'].includes(row.surface));
- if(!first){assert.throws(()=>assertBrowserReleaseTuple({nativeInputsDigest32:'1'.repeat(64),productWasmDigest32:'2'.repeat(64),productGlueDigest32:'3'.repeat(64),walletWasmDigest32:'4'.repeat(64)},modules));return;}
- const tuple=first[1].source;assert.doesNotThrow(()=>assertBrowserReleaseTuple(tuple,modules));
+ const first=modules.flatMap(module=>Object.entries(module)).find(([name,row])=>name.startsWith('reviewedHistorical')&&row&&['browser','persistent-browser-mv3'].includes(row.surface));
+ assert.ok(first);const before=modules.map(module=>JSON.stringify(module));const tuple=first[1].source;
+ assert.ok(assertBrowserReleaseTuple(tuple,modules).includes(first[0]));
  const changed=(tuple.productWasmDigest32[0]==='a'?'b':'a')+tuple.productWasmDigest32.slice(1);
- assert.throws(()=>assertBrowserReleaseTuple({...tuple,productWasmDigest32:changed},modules));
+ assert.deepEqual(assertBrowserReleaseTuple({...tuple,productWasmDigest32:changed},modules),[]);assert.deepEqual(modules.map(module=>JSON.stringify(module)),before);
 });
 test('Windows public artifact paths use drive-local canonical names without POSIX ACL claims',()=>{
  const stat={uid:99999,mode:0o666,isSymbolicLink:()=>false};assert.equal(policy.nativeProductPathStatAllowed(stat,'win32'),true);assert.equal(policy.nativeProductPathStatAllowed(stat,'linux'),false);assert.equal(policy.nativeProductPathStatAllowed({...stat,isSymbolicLink:()=>true},'win32'),false);

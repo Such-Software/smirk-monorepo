@@ -27,7 +27,9 @@ test('staged public provenance binds actual native and JavaScript bytes and refu
 });
 test('public source authoring is closed, qualified historical rows retained, private mode remains explicit',async()=>{
  const {publicNativeReleaseRoles,nativeSwapProductPlugin}=await import('../../packages/extension/native-swap-product-plugin.ts');
- const roles=publicNativeReleaseRoles();assert.deepEqual(roles.initial,[]);assert.ok(roles.historical.includes('reviewedHistoricalLeaderSupport'));assert.ok(roles.historical.includes('reviewedHistoricalBrowserReverseRequesterSupport'));
+ const {reviewedHistoricalLeaderSupport}=await import('../../packages/core/src/internal/native-ordinary-leader-admission.ts');
+ const tuple=reviewedHistoricalLeaderSupport.source,roles=publicNativeReleaseRoles(tuple,'browser');assert.deepEqual(roles.initial,[]);assert.ok(roles.historical.includes('reviewedHistoricalLeaderSupport'));assert.ok(roles.historical.includes('reviewedHistoricalBrowserReverseRequesterSupport'));
+ assert.deepEqual(publicNativeReleaseRoles().historical,[]);assert.deepEqual(publicNativeReleaseRoles(tuple,'desktop').historical,[]);assert.deepEqual(publicNativeReleaseRoles({...tuple,walletWasmDigest32:'f'.repeat(64)},'browser').historical,[]);
  const old=process.env.SMIRK_PUBLIC_RELEASE,prior=process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
  try{process.env.SMIRK_PUBLIC_RELEASE='1';process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE='/owned/valid-private-evidence.json';assert.throws(()=>nativeSwapProductPlugin('desktop'),/private desktop selector/);
   delete process.env.SMIRK_PUBLIC_RELEASE;delete process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;assert.ok(nativeSwapProductPlugin('desktop'));
