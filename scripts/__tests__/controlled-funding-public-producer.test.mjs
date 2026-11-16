@@ -37,7 +37,7 @@ test('the exact reviewed artifact map admits only the initial purpose and policy
   assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),artifact,value));
  for(const value of [{...artifact,kind:'other'},{...artifact,producerCommit:'f'.repeat(40)},{...artifact,manifestSha256:'f'.repeat(64)}])
   assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),value,context));
- for(const prefix of ['', '/home/jw/src/smirk/'])for(const path of ['scripts/lib/controlled-funding-public-producer.mjs','scripts/lib/controlled-funding-public-producer-selection.mjs'])
+ for(const prefix of ['', '/synthetic/repository/'])for(const path of ['scripts/lib/controlled-funding-public-producer.mjs','scripts/lib/controlled-funding-public-producer-selection.mjs'])
   assert.throws(()=>validateInitialPublicProducerAdmission(frozen(sample()),{...artifact,sourceInputPaths:[prefix+path]},context));
 });
 
