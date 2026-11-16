@@ -453,6 +453,18 @@ jobs:
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_quiet_inventory.py \
             --reference "$RUNNER_TEMP/basicswap-reference"
 
+      - name: Protocol 8 stock negotiation differential (fundless)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          git init "$RUNNER_TEMP/basicswap-modern-reference"
+          git -C "$RUNNER_TEMP/basicswap-modern-reference" fetch --depth 1 https://github.com/basicswap/basicswap.git d9313b20fc131251b50a4cf1cbcabeefbb006656
+          git -C "$RUNNER_TEMP/basicswap-modern-reference" checkout --detach d9313b20fc131251b50a4cf1cbcabeefbb006656
+          test "$(git -C "$RUNNER_TEMP/basicswap-modern-reference" rev-parse HEAD)" = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/negotiation_reference.py \
+            --reference-id modern-0192 --reference "$RUNNER_TEMP/basicswap-modern-reference" \
+            --binary target/debug/examples/basicswap_negotiation_fixture
+
       - name: Actual BasicSwap LTCInterface public graph differential (fundless)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -717,18 +729,6 @@ jobs:
           cargo build --locked --release -p swap-core --features browser-protocol-owner-fixtures --target wasm32-unknown-unknown
           wasm-bindgen --target web --out-dir target/basicswap-protocol-owner target/wasm32-unknown-unknown/release/swap_core.wasm
           node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-protocol-owner" --wallet-pkg "$PWD/crates/smirk-wasm/pkg"
-
-      - name: Protocol 8 stock negotiation differential (fundless)
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          git init "$RUNNER_TEMP/basicswap-modern-reference"
-          git -C "$RUNNER_TEMP/basicswap-modern-reference" fetch --depth 1 https://github.com/basicswap/basicswap.git d9313b20fc131251b50a4cf1cbcabeefbb006656
-          git -C "$RUNNER_TEMP/basicswap-modern-reference" checkout --detach d9313b20fc131251b50a4cf1cbcabeefbb006656
-          test "$(git -C "$RUNNER_TEMP/basicswap-modern-reference" rev-parse HEAD)" = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
-          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/negotiation_reference.py \
-            --reference-id modern-0192 --reference "$RUNNER_TEMP/basicswap-modern-reference" \
-            --binary target/debug/examples/basicswap_negotiation_fixture
 
       - name: Approval layout (fundless Chromium and Firefox)
         run: npx playwright test -c packages/e2e/playwright.layout.config.ts approval-layout.spec.ts --project=chromium --project=firefox
