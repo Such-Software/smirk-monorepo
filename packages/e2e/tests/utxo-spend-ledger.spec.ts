@@ -144,6 +144,41 @@ async function reserve(release) { const lease = await owner.beginLtcSpend(wallet
 finally {
  await lease.close();
 } }
+/** Synthetic authenticated history seed. No chain confirmation is claimed. */
+async function seedPagedHistory() {
+ const current = await state();
+ const original = current.operations.find(row => row.state === 'Submitted' && !row.protocol);
+ if (!original || current.history?.length) throw new Error('fixture history precondition');
+ const prefix = original.id.startsWith('ff') ? '00' : 'ff';
+ const released = Array.from({ length: 2048 }, (_, index) => ({
+  authority: structuredClone(original.authority), id: prefix + (index + 1).toString(16).padStart(62, '0'),
+  state: 'ReleasedBeforeIntent', plan: structuredClone(original.plan), planDigest: original.planDigest,
+  attempted: false, wire: null, txid: null, wireDigest: null,
+ }));
+ const observed = { ...original, observation: { transaction32: original.txid, inclusionHeight: 1,
+  tipHeight: 6, observedAt: Date.now(), url: original.authority.url, dialect: original.authority.dialect } };
+ const page = { schema: 1, namespace: current.namespace, genesis: current.genesis,
+  revision: current.revision, fence: current.fence };
+ const codec = await owner.captureLtcLedgerCodec(wallet);
+ const encrypted = codec.seal({ ...current, schema: 2, revision: current.revision + 2, operations: [],
+  history: [{ ...page, operations: released }, { ...page, revision: page.revision + 1, operations: [observed] }] });
+ const db = await new Promise((resolve, reject) => { const q = indexedDB.open(LTC_LEDGER_DB, 1);
+  q.onsuccess = () => resolve(q.result); q.onerror = q.onblocked = () => reject(new Error('fixture history open')); });
+ try { await new Promise((resolve, reject) => { const tx = db.transaction('wallets', 'readwrite', { durability: 'strict' });
+  tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(new Error('fixture history write'));
+  tx.objectStore('wallets').put(encrypted, codec.namespace);
+ }); } finally { db.close(); }
+ return historySummary();
+}
+async function historySummary() {
+ const snapshot = await state(), history = (snapshot.history ?? []).flatMap(page => page.operations);
+ const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot.history ?? [])));
+ const historyDigest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+ return { schema: snapshot.schema, historyRows: history.length, historyDigest,
+  retainedSigned: history.filter(row => row.attempted && row.wire && row.state === 'Submitted').length,
+  active: snapshot.operations.length,
+  held: [...snapshot.operations, ...history].filter(row => row.state !== 'ReleasedBeforeIntent').length };
+}
 async function summary() { const s = await state(); return { operations: s.operations.length, held: s.operations.filter(o => o.state !== 'ReleasedBeforeIntent').length, intents: s.operations.filter(o => o.attempted).length, unknown: s.operations.some(o => o.state === 'Unknown'), submitted: s.operations.some(o => o.state === 'Submitted'), posts, observedIntent }; }
 async function migrate() { const lease = await owner.beginLtcSpend(wallet); try {
  const result = await sweepLegacyBtcLtc('ltc', wallet, storage, { ltcSpend: lease, async authorize() { }, assertActive() { owner.assertUnlockedWallet(wallet); } });
@@ -197,7 +232,7 @@ globalThis.ledgerFixture = {
   const barrelAbsent=['prepareLtcBookInstallation','snapshotLtcBookForBackup'].every(key=>!Object.hasOwn(core,key));
   return {refused,absent,barrelAbsent,oldExports};
  },
- boot, install, spend, tip, reserve, summary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
+ boot, install, spend, tip, reserve, summary, seedPagedHistory, historySummary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
  fault(mode, remaining) { fault = { mode, remaining }; return true; }, counts() { return { posts, observedIntent }; },
  async forgetDisplay() { await storage.remove('smirk_session_v1'); return true; },
  async stale() { const lease = await owner.beginLtcSpend(wallet); api.setBaseUrl('https://other-fixture.invalid'); api.setBaseUrl('https://public-fixture.invalid/api/v1'); try {
@@ -354,6 +389,29 @@ test('two windows share held inputs, disjoint spends proceed and reload never re
   await call(page, 'boot', password, false);
   expect(await call(page, 'counts')).toMatchObject({ posts: 0 });
   expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
+});
+test('paged history survives real IndexedDB mutation, another window and reload without forgetting spent inputs', async ({ page, context }) => {
+  const password = randomBytes(24).toString('hex');
+  await load(page, password, true);
+  expect(await call(page, 'install')).toBe(true);
+  expect(await call(page, 'spend')).toMatchObject({ ok: true, posts: 1 });
+  const seeded = await call<{ schema: number; historyRows: number; retainedSigned: number; historyDigest: string }>(page, 'seedPagedHistory');
+  expect(seeded.schema).toBe(2);
+  expect(seeded.historyRows).toBeGreaterThan(2048);
+  expect(seeded.retainedSigned).toBe(1);
+  const second = await context.newPage();
+  await load(second, password, false);
+  expect(await call(second, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await call(second, 'spend', { candidate: '22'.repeat(32), memo: true })).toMatchObject({ ok: true, posts: 1 });
+  expect(await call(second, 'historySummary')).toMatchObject({ schema: 2, historyRows: seeded.historyRows, historyDigest: seeded.historyDigest,
+    retainedSigned: 1, active: 1, held: 2 });
+  await second.reload();
+  await loadModule(second, `${base}/synthetic-activated.js`);
+  expect(await call(second, 'boot', password, false)).toBe(true);
+  expect(await call(second, 'counts')).toMatchObject({ posts: 0 });
+  expect(await call(second, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await call(second, 'historySummary')).toMatchObject({ schema: 2, historyRows: seeded.historyRows, historyDigest: seeded.historyDigest,
+    retainedSigned: 1, active: 1, held: 2 });
 });
 for (const [phase, mode, remaining, intents, posts] of [['reservation commit', 'readwrite', 2, 0, 0], ['intent commit', 'readwrite', 3, 1, 0], ['intent readback', 'readonly', 4, 1, 0], ['outcome commit', 'readwrite', 4, 1, 1]] as const) {
   test(`lost ${phase} acknowledgement retains committed holds and refuses unsafe continuation`, async ({ page }) => {
