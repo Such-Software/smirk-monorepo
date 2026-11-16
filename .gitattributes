@@ -78,3 +78,7 @@ scripts/test_mac_alice_outbox_custody.py export-ignore
 scripts/tests/test_basicswap_modern_stock.py export-ignore
 scripts/tests/test_funding_inspection_reconciliation.py export-ignore
 # END PRIVATE SOURCE ARCHIVE EXCLUSIONS
+
+# Git otherwise retains this empty directory. The verifier requires every tracked
+# descendant to be one of the individually excluded files above.
+/scripts/__tests__/fixtures export-ignore

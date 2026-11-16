@@ -214,6 +214,11 @@ class SourceArchiveTests(unittest.TestCase):
         self.commit(); self.pack()
         self.refuses('unexpected-directory')
 
+    def test_empty_private_parent_cannot_hide_a_new_public_file(self):
+        self.put('scripts/__tests__/fixtures/public.py', 'public fixture\n')
+        self.commit(); self.pack()
+        self.refuses('empty-private-directory-has-unreviewed-source')
+
     def test_raw_canonical_identity_rejects_nonentry_channels(self):
         for mutation in ('archive-comment', 'entry-comment', 'entry-extra', 'trailing', 'compressed-tail'):
             with self.subTest(mutation=mutation):

@@ -20,7 +20,8 @@ MAX_FILE = 16 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 MAX_ENTRIES = 10000
 BASE_EXCLUSIONS = frozenset(('/.github', '/.gitea', 'packages/extension/releases',
-                             'packages/smoke-tests', 'scripts/secret-scan.sh'))
+                             'packages/smoke-tests', 'scripts/secret-scan.sh',
+                             '/scripts/__tests__/fixtures'))
 SSH_SOURCE_OWNERS = ('scripts/controlled-browser-stock-funding-controller.py',
                      'scripts/controlled-browser-stock-funding-ssh.mjs')
 BEGIN = '# BEGIN PRIVATE SOURCE ARCHIVE EXCLUSIONS'
@@ -103,6 +104,8 @@ def source(root):
         entries[name] = (mode, oid)
     private, exclusions = policy(git(root, 'show', commit + ':.gitattributes'))
     need(private <= entries.keys(), 'private-exclusion-source-missing')
+    need({p for p in entries if p.startswith('scripts/__tests__/fixtures/')} <= private,
+         'empty-private-directory-has-unreviewed-source')
     for name in entries:
         if name.endswith('/.gitattributes'):
             attrs = git(root, 'show', commit + ':' + name)
