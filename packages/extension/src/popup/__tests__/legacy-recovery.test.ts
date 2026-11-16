@@ -1,5 +1,6 @@
 import './_chrome-stub';
 import {installFeeConsentDom} from './fee-consent-dom';
+import {buttonsByText, click} from '../../../../ui/src/components/__tests__/mini-dom';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -167,6 +168,69 @@ test('a targeted old tip is opened with the old key, swept to this wallet, and c
     assert.deepEqual(confirm?.body, { sweep_txid: 'f'.repeat(64) });
   } finally {
     chainProviders.setUtxo('btc', restore);
+  }
+});
+
+test('canceling an old tip fee returns a refusal without a sweep report and permits a later confirmed retry', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  const tipPriv = secp256k1.utils.randomPrivateKey();
+  const tipAddr = btcAddress(secp256k1.getPublicKey(tipPriv, true));
+  const sealed = createEncryptedTipPayload(tipPriv, legacyBtcLtcKey(MNEMONIC, 'btc').publicKey);
+  const encryptedKey = sealed.ephemeralPubkey + sealed.encryptedKey;
+  const chain = fakeBtc(tipAddr, [{ value: 50_000, height: 100 }]);
+  const restore = chainProviders.utxo('btc');
+  chainProviders.setUtxo('btc', chain.provider);
+  let signs = 0;
+  const sign = Transaction.prototype.sign;
+  t.mock.method(Transaction.prototype, 'sign', function(this: Transaction, ...args: Parameters<typeof sign>) {
+    signs++;
+    return sign.apply(this, args);
+  });
+  const server = fakeServer({
+    'POST /auth/extension': () => ({ json: { access_token: 't', user: { id: 'u', is_new: false } } }),
+    'POST /tips/social/cancel-tip/claim': () => ({ json: { success: true, encrypted_key: encryptedKey, tip_address: tipAddr } }),
+    'GET /tips/social/cancel-tip': () => ({ json: { asset: 'btc', amount: 50_000 } }),
+    'POST /tips/social/cancel-tip/confirm-sweep': () => ({ json: {} }),
+  });
+  const reports = () => server.calls.filter(c => c.path.endsWith('/confirm-sweep'));
+  try {
+    let canceledPrompts = 0;
+    feeUi.beforeContinue(() => {
+      canceledPrompts++;
+      // Authentication and claim metadata precede fee consent legitimately.
+      assert.ok(server.calls.some(c => c.path === '/auth/extension'));
+      assert.ok(server.calls.some(c => c.path.endsWith('/claim')));
+      assert.equal(signs, 0);
+      assert.equal(chain.broadcasts.length, 0);
+      assert.equal(reports().length, 0);
+      click(buttonsByText(document.body as never, /^Cancel$/)[0]!);
+    });
+    const refused = await withUnlockedSession(() => claimLegacyTip(wallet, 'cancel-tip', { fetchImpl: server.impl }));
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.match(refused.error, /confirmation was canceled/);
+    assert.equal(canceledPrompts, 1);
+    assert.equal(signs, 0);
+    assert.equal(chain.broadcasts.length, 0);
+    assert.equal(reports().length, 0);
+
+    // Re-fetch the same sealed claim and confirm through the real fee dialog.
+    // This proves local retry remains usable, not a live server idempotency claim.
+    let confirmedPrompts = 0;
+    feeUi.beforeContinue(() => {
+      confirmedPrompts++;
+      assert.equal(signs, 0);
+      assert.equal(chain.broadcasts.length, 0);
+      assert.equal(reports().length, 0);
+    });
+    const retried = await withUnlockedSession(() => claimLegacyTip(wallet, 'cancel-tip', { fetchImpl: server.impl }));
+    assert.equal(retried.ok, true, retried.ok ? '' : retried.error);
+    assert.equal(confirmedPrompts, 1);
+    assert.equal(signs, 1);
+    assert.equal(chain.broadcasts.length, 1);
+    assert.deepEqual(reports().map(c => c.body), [{ sweep_txid: 'f'.repeat(64) }]);
+  } finally {
+    chainProviders.setUtxo('btc', restore);
+    tipPriv.fill(0);
   }
 });
 
