@@ -1,0 +1,389 @@
+# Implementation questions for the specification side
+
+> Status: answered by the specification side, vectors pending · Updated 2026-11-16 · Applies to: Smirk eigenswap taker
+
+Questions raised while implementing `crates/eigenswap-core` from the five
+specification sections alone. The implementation side has not read eigenwallet
+source, so none of these can be answered here: each needs the specification
+side or a captured vector. Every entry is marked in code with
+`SPEC-GAP(<clause>)` at the place the assumption is made.
+
+Each entry gives the clause, the question, what the code assumes meanwhile,
+and what changes if the assumption is wrong.
+
+## Open questions
+
+### Q1. XMR-39: strictness on the ed25519 bit commitments
+
+- **Question.** XMR-39 says the commitments `C_Q[i]` "only have to
+  decompress" upstream and that the taker MAY also reject non-canonical or
+  torsioned ones. Does any 5.0.4 maker ever emit such a commitment (XMR
+  section 11, item 4)?
+- **Assumed.** The stricter option: a commitment that is not canonically
+  encoded or not torsion-free is refused. One constant,
+  `crypto::dleq::STRICT_ED25519_COMMITMENTS`, switches it off.
+- **If wrong.** An honest maker would be refused at Message1 with a decode
+  error. Set the constant to `false`; nothing else changes. Because the check
+  runs in the decoder, such a proof fails at SET-29 check 1, not check 9.
+
+### Q2. XMR-37: resampling an identity announcement
+
+- **Question.** XMR-37 step 2 says a simulated secp256k1 announcement that
+  comes out as the identity MUST be resampled. `sigma_fun` 0.7.0, which the
+  specification pins, does not resample: it stops with "computationally
+  unreachable". Is the clause describing upstream behavior or a wish?
+- **Assumed.** The pinned crate is used unchanged, so the prover would panic
+  in that case. The probability is about `2^-256` per simulated branch.
+- **If wrong.** If a resample is truly required, the prover needs a wrapper
+  that cannot be built on the crate's public interface without reimplementing
+  the OR composition, which the brief forbids. The verifier is unaffected.
+
+### Q3. XMR-53 against BTC-77: number of witness items in redeem
+
+- **Question.** XMR-53 says the redeem witness MUST have exactly three items.
+  BTC-77 and BTC-78 say to tolerate anything a server can alter, and the
+  identifier does not commit to the witness. Which governs?
+- **Assumed.** BTC-77: up to the first two items are examined whatever the
+  item count, and the one that verifies for `B` on the redeem digest is used.
+  A wrong signature is made harmless by XMR-52 and XMR-54.
+- **If wrong.** If exactly three is required, a redeem served with a stripped
+  script item would fail extraction and the taker would wait for another
+  source. Add a length check in `bitcoin::extract::extract_maker_share`.
+
+### Q4. SET-10: what the taker accepts beyond key order and unknown keys
+
+- **Question.** SET-10 lists the maker's decoder tolerance (indefinite-length
+  containers, wider integers, trailing bytes) and tells the taker to accept
+  any key order and ignore unknown keys. What should the taker do with
+  indefinite-length items, CBOR tags and trailing bytes sent by a maker?
+- **Assumed.** Wider-than-minimal integers are accepted. Indefinite-length
+  items, tags and bytes after the item are refused with an explicit error. A
+  missing optional key is treated as absent.
+- **If wrong.** If a real maker emits any of these, every setup with it
+  fails at decode. The three refusals are in `wire::cbor` (`IndefiniteLength`,
+  `Tag`, `Decoder::finish`).
+
+### Q5. SET-29: where an unusable maker address fails
+
+- **Question.** SET-29 check 1 covers decoding under SET-13 to SET-15, where
+  an address is only "text". The table does not place the failure of a redeem
+  or punish address that does not parse, is on another network, or is of an
+  unsupported type (BTC-92).
+- **Assumed.** A local failure after check 6 and before check 7, the first
+  check that needs the scripts. No `Err` is sent.
+- **If wrong.** Only the position in the order changes, which matters for
+  which courtesy error could be sent.
+
+### Q6. SET-53: a present but invalid full refund signature
+
+- **Question.** When `tx_full_refund_encsig` is present but does not verify,
+  and a valid partial refund set is also present, is that a failure or does
+  the taker fall back to the partial set?
+- **Assumed.** A failure. Rule 2 says "is a valid adaptor signature" for a
+  present value; rule 3 starts with "Otherwise", read as "when absent".
+- **If wrong.** A maker that sends both, with a bad full refund signature,
+  would be accepted on the partial path. Change one branch in
+  `setup::check_message3`.
+
+### Q7. SET-88: address prefixes per network profile
+
+- **Question.** The profiles give network names and timelocks. Which address
+  prefixes does the `Testnet` profile use (testnet3 or testnet4, SET section
+  18 item U14), and does `Regtest` use `bcrt`?
+- **Assumed.** `bc`, `tb` and `bcrt`, with base58 versions `00`/`05` on
+  mainnet and `6f`/`c4` elsewhere.
+- **If wrong.** Address decoding refuses valid addresses on the affected
+  profile. The values are three rows in `params::SwapNetwork::profile`.
+
+### Q8. SET-13: bounds on text fields
+
+- **Question.** Frames are bounded (SET-5) but text fields are not. Is there
+  an upstream limit on address strings or on the `InvalidFeeProposal` text?
+- **Assumed.** Addresses at most 128 bytes, error text at most 4,096 bytes;
+  longer values are a decode error.
+- **If wrong.** A longer legitimate text is refused. Two constants at the top
+  of `wire::setup`.
+
+### Q9. NET-53: precision of the deposit ratio token
+
+- **Question.** Is there a bound on the number of digits or on the exponent
+  of `anti_spam_deposit_ratio`? SET section 18 item U16 asks about ratios
+  with many decimal places.
+- **Assumed.** At most 19 significant digits and a decimal exponent of
+  magnitude at most 64. A shortest-form binary double has at most 17
+  significant digits, so every value a 5.0.4 maker can print is accepted.
+- **If wrong.** A quote with a longer token is rejected as invalid. Two
+  constants at the top of `wire::quote`.
+
+### Q10. FSM-58 against XMR-61: case of the Monero transaction hash
+
+- **Question.** FSM-58 says 64 lowercase hexadecimal characters; XMR-61 says
+  "exactly 32 bytes of hex". Is an uppercase hash to be refused?
+- **Assumed.** Either case is accepted on receipt; lowercase is emitted.
+- **If wrong.** One line in `wire::post_setup::decode_tx_hash`.
+
+### Q11. FSM-65: a repeated transfer proof in `XmrCandidate`
+
+- **Question.** Rule 1 lists the states in which a repeated proof is
+  acknowledged at once; `XmrCandidate` is not among them, and rule 3 ("any
+  other state") says store and do not acknowledge. But with FSM-66 the first
+  proof is already durable in `XmrCandidate`.
+- **Assumed.** A repeat in `XmrCandidate` is acknowledged and discarded.
+- **If wrong.** The maker would keep resending until verification finishes,
+  which is harmless. One arm in `machine::on_transfer_proof`.
+
+### Q12. FSM-44 and FSM-46 against FSM-51: "found" or "seen" against "final"
+
+- **Question.** FSM-44 (a) moves to `Punished` when the punish transaction is
+  "found" and FSM-46 moves to `WithholdSeen` when the withhold is "seen".
+  FSM-51 says to move "when one is final", and FSM-110 says an unconfirmed
+  sighting must never suppress the taker's own broadcast.
+- **Assumed.** FSM-51 and FSM-110: only a confirmed punish or withhold ends
+  the refund or reclaim attempts. With `F_B = 1`, `WithholdSeen` is entered at
+  the first confirmation and left for `Withheld` on the next observation.
+- **If wrong.** The taker would keep broadcasting a refund or reclaim that
+  cannot confirm for a little longer. No funds are at risk either way.
+
+### Q13. FSM-21: what moves `LockSigned` to `BtcLocked`
+
+- **Question.** The table says "broadcast the lock transaction unless it is
+  already seen" and names `BtcLocked` as the next state, without saying
+  whether an accepted broadcast call is enough or the transaction must be
+  seen.
+- **Assumed.** Either: the lock is seen in an observation, or the driver
+  reports an accepted broadcast call.
+- **If wrong.** At worst the taker enters `BtcLocked` one poll earlier or
+  later.
+
+## Answers from the specification side
+
+> Added 2026-11-16 from static reading of upstream 5.0.4. "Confirmed" means
+> the assumption matches reference behavior. "Policy" means upstream does not
+> settle it and the stated choice is ours. Items marked "vector" stay
+> provisional until a capture confirms them.
+
+| Q | Verdict | Answer |
+| --- | --- | --- |
+| Q1 | Keep, vector | An honest prover always emits canonically encoded, torsion-free commitments, because both generators have prime order. The strict check cannot refuse an honest 5.0.4 maker. Keep it on. |
+| Q2 | Clause corrected | The reference uses the pinned library unchanged and does not resample. XMR-37 now says so. |
+| Q3 | Keep, clause corrected | BTC-77 governs. The reference taker requires exactly three items and fails the whole candidate if either of the first two does not parse; that strictness is not needed for safety and lets one bad server answer stall a claim. A candidate with no usable signature is a faulty source, never a terminal state. XMR-53 now says so. |
+| Q4 | Keep, vector | The maker's encoder emits definite-length items only, no tags, and exactly one item per frame. Refusing the three cases cannot refuse a 5.0.4 maker. |
+| Q5 | Policy | Agreed: a local failure before the first check that needs the scripts, with no error frame sent. |
+| Q6 | Confirmed | A present full refund signature that does not verify is a failure. There is no fallback to the partial set. |
+| Q7 | Confirmed | `Testnet` is testnet3 (`tb`, base58 `6f`/`c4`). `Regtest` uses `bcrt`. Note that the regtest profile pairs Bitcoin regtest with Monero mainnet address prefixes. |
+| Q8 | Policy | The reference has no bound other than the frame size. The chosen bounds stand. |
+| Q9 | Policy, vector | No reference bound was found. The chosen limits stand unless a captured quote exceeds them. |
+| Q10 | Keep | The field is free text on the wire and the maker emits lowercase. Accept either case, store and emit lowercase. FSM-58 describes what is sent; XMR-61 what is accepted. |
+| Q11 | Policy | Agreed: acknowledge and discard. |
+| Q12 | Policy | FSM-51 and FSM-110 govern. FSM-44 and FSM-46 describe when the reference reacts, which is earlier than is safe. |
+| Q13 | Policy | Agreed: either event. The record that the broadcast was attempted must be durable before the broadcast call, as FSM already requires. |
+
+The three inconsistencies listed below are corrected in the sections: BTC-8
+and SET-14 now both point at XMR-48 for the transcript, and BTC-31 now states
+that the full refund template always exists while a 5.0.4 maker signs it only
+when the deposit is zero. The FSM-44 (b) and (c) simplification is accepted.
+
+## Clauses that look wrong or inconsistent
+
+These are not blocking. They are listed so the specification side can
+correct or confirm them.
+
+- **BTC-8 and SET-14 point at each other.** BTC-8 says the byte encoding and
+  the proof transcript of the adaptor signature are "defined in SET". SET-14
+  gives the byte layout and says the semantics "are in BTC". The transcript
+  is actually in XMR-48. The implementation follows XMR-48 and SET-14.
+- **BTC-31 against SET-35.** BTC-31 says the full refund does not exist when
+  `D > 0`; SET-35 lists it as always present in the fee schedule and SET-54
+  lets the taker accept a full refund signature with a deposit. The size
+  result is the same either way. The implementation always builds the full
+  refund template and builds the four deposit templates only when `D > 0`.
+- **FSM-44 (b) and (c)** distinguish a partial refund with `conf >= T_R` from
+  one with fewer confirmations, both from `Canceled`. The implementation goes
+  to `PartiallyRefunded` in both cases and lets the next observation decide;
+  the outcome is the same.
+
+## Statements confirmed against the pinned crates
+
+Recorded because they close part of an "unknown" without a live maker. Each
+is a test in the crate.
+
+- XMR-14: the known-answer vector reproduces.
+- XMR-29: the x-coordinate of `H_P` is SHA-256 of the uncompressed base
+  point, `y` is even, and `H_Q` decompresses and is torsion-free.
+- XMR-33: `sigma_fun` 0.7.0 derives exactly the 150-character name, and its
+  SHA-256 is the stated tag.
+- XMR-34 to XMR-38: a verifier written from the prose with raw curve
+  operations accepts a `sigma_fun` proof and rejects a tampered one, so the
+  transcript order, the generator powers and the big-endian and little-endian
+  challenge mapping are what the pinned crate does.
+- XMR-42, XMR-43: a proof made with the base points as second generators is
+  rejected, and the reverse.
+- XMR-48, XMR-49, SET-14: `ecdsa_fun` 0.10.0 uses the tag `SHA256("DLEQ")`,
+  the stated transcript and the 162-byte layout.
+- XMR-56: the deterministic nonce derivation for plain and adaptor
+  signatures reproduces.
+- SET-17, SET-18, SET-19, SET-63, SET-68, SET-82: the encoder reproduces
+  every hex example byte for byte. SET-45: the tag hash reproduces.
+- BTC-67, BTC-69, BTC-70, BTC-75, BTC-93, SET-35, SET-39, SET-50: every
+  stated check value reproduces. Transaction identifiers, BIP 143 digests,
+  weights, address scripts, dust thresholds and the reduced PSBT size agree
+  with the `bitcoin` crate, used as a test oracle only.
+
+None of this replaces the live vectors: it shows the specification is
+consistent with the public crates it names, not with a running maker.
+
+## Round two
+
+> Added 2026-11-15 by the implementation side after running the crate
+> against the captured vectors (VEC). Tests are in
+> `crates/eigenswap-core/src/kat.rs` and `src/monero.rs`; the data subset is
+> in `crates/eigenswap-core/tests/vectors/`.
+
+Each entry is a place where the captured bytes disagree with a clause. In no
+case does the code follow the bytes against the specification: each entry
+says what the code does meanwhile.
+
+### R1. XMR-56: nonce of plain ECDSA signatures
+
+- **Specification.** A plain ECDSA nonce is `SHA256(N || N || x || sighash)
+  mod n` with `N = SHA256("secp256kfun/ecdsa_fun/nonce")`.
+- **Bytes.** All 50 captured plain signatures (seven scenarios, both
+  parties) differ from that. They are deterministic (a repeated key and
+  digest gives the same signature) and every one equals the output of the
+  pinned crate's signer built with its `Default` implementation, which does
+  not apply the tag: the nonce is `SHA256(x || sighash) mod n`. They are not
+  RFC 6979 signatures either. The adaptor signature part of XMR-56 is exact:
+  all 10 captured adaptor signatures and the redeem adaptor signature on the
+  wire reproduce bit for bit.
+- **Meanwhile.** The taker keeps the tagged derivation the clause describes.
+  BTC-6 allows any secure nonce for plain signatures and the maker cannot
+  tell. Consequence: our Message4 and our completed cancel, refund and
+  reclaim transactions carry other signature bytes than the reference taker
+  would produce for the same swap, with the same identifiers. Nothing depends
+  on reproducing them. If the specification side wants byte-identical plain
+  signatures, XMR-56 needs correcting first; the change is one line in
+  `crypto::ecdsa::signer`.
+
+### R2. VEC-9 against the codec vectors: decimals in `AntiSpamDepositRatioTooHigh`
+
+- **Specification.** VEC-9 says `ratio` and `max` are CBOR text strings
+  (`"0.3333333333"`, `"0.20"`) and that this settles SET-83.
+- **Bytes.** The two captured frames of that error carry CBOR floats:
+  `ratio` 0.25 as half precision (`f9 3400`), `ratio` 0.3333333333 as double
+  precision, `max` 0.2 as double precision (`fb 3fc999999999999a`). That is
+  what SET-83 said before VEC-9.
+- **Meanwhile.** The decoder accepts floats of any width, integers and text,
+  as SET-83 asks. The encoder emits the shortest exact float, which
+  reproduces both captured frames byte for byte. The taker sends this error
+  only as a courtesy (SET-85).
+
+### R3. VEC-2 against the codec vectors: exponent in the quote ratio
+
+- **Specification.** VEC-2 says a maker never prints an exponent and gives
+  `0.000001` as an example.
+- **Bytes.** The captured quote body for a ratio of 0.000001 prints
+  `"anti_spam_deposit_ratio":1e-6`. The other captured ratios (0.0, 0.05,
+  0.2, 0.0001, 0.001, 0.015, 0.07, 0.123456789) are plain decimals.
+- **Meanwhile.** No change: the parser has accepted both forms since round
+  one (NET-53), and the exact-decimal deposit product is tested for each
+  captured ratio.
+
+### R4. BTC-49 and SET-88 regtest row against the capture
+
+- **Specification.** Regtest: cancel 106, punish 50, reclaim 5. VEC says
+  the capture used cancel 16, punish 10, reclaim 3.
+- **Bytes.** The timelocks differ per scenario: `happy_path` and
+  `early_refund` use 180 / 50 / 5; `refund_full` 16 / 50 / 5; `punish`
+  16 / 10 / 5; `partial_refund_reclaim` and `partial_refund_mercy`
+  16 / 50 / 3; `partial_refund_withhold` 16 / 50 / 100. No scenario uses a
+  cancel timelock of 106, and the two scenarios that look unmodified use 180.
+- **Meanwhile.** `params::SwapNetwork::Regtest` is unchanged (106 / 50 / 5).
+  The vector tests build a profile from each scenario's own values. Mainnet
+  and testnet are untouched. Which regtest values a stock 5.0.4 build
+  compiles in needs an answer before a regtest differential lane can work.
+
+### R5. BTC-31: partial refund template with a zero deposit
+
+- **Specification.** With `D = 0` the partial refund does not exist.
+- **Bytes.** In every zero-deposit scenario the reference built a partial
+  refund template anyway, with a second output of value 0 to the shared
+  script. It is never signed or sent.
+- **Meanwhile.** No change: the template is not built when `D = 0`. The
+  vector test skips exactly this case and compares every other template.
+
+### R6. FSM-86: Hermes funding amount
+
+- **Specification.** Default funding is 100,000,000 piconero, operator
+  configurable.
+- **Bytes.** All six captured lock transactions fund the Hermes address with
+  20,000,000,000 piconero.
+- **Meanwhile.** No change needed: the taker only compares the amount with
+  the 50,000,000 threshold of FSM-88.
+
+### R7. XMR-69 against XMR-63 and XMR-114: which refusals end the happy path
+
+Not a byte mismatch: an assumption made while writing the lock verification,
+marked `SPEC-GAP(XMR-69)` in `machine.rs`.
+
+- **Question.** XMR-69 says an invalid candidate ends the happy path and a
+  transaction that "cannot be fetched yet" is retried. It does not say what
+  happens when a source returns data that is flagged untrusted (XMR-114),
+  does not decode, or hashes to another identifier (XMR-63).
+- **Assumed.** Those three are faults of the source, not verdicts on the
+  candidate: the machine stays in `XmrCandidate` and asks for the
+  verification again. Only verdicts on the transaction itself (not version
+  2, unlock time, no output to the lock address, wrong amount, duplicate
+  output key, unsupported RingCT type) move to `WaitCancel`.
+- **If wrong.** If these should end the happy path, one lying daemon could
+  end any swap; if the others should be retried, an invalid lock would be
+  retried until the cancel timelock. One match arm in `machine::dispatch`.
+
+### What the capture confirmed without change
+
+Byte-exact against the capture, in all seven scenarios unless noted:
+
+- every setup frame decodes and re-encodes identically (spot price request
+  and response, Message2, Message3, Message4, decision, confirmation; and
+  Message0 and Message1 in `happy_path`), including the 21-entry PSBT input
+  map and the 8-entry output map of SET-42 and SET-43;
+- both cross-curve proofs from the wire verify;
+- every template: serialized bytes, identifier and BIP 143 digest;
+- the fee schedule (`max_vsize`, `base`, `redeem_fee`) and the local limits;
+- adaptor signatures and the secrets recovered from the mined redeem and
+  from the four mined refunds;
+- every mined swap transaction, rebuilt from the captured plain signatures
+  and our own witness assembly;
+- the key derivation vector, the ownership challenge and the ownership
+  proofs;
+- the lock address and the Hermes address;
+- the transfer proof, encrypted signature and cooperative redeem messages,
+  and the codec vectors for errors and decisions;
+- six Monero lock transactions (`early_refund` has none) verify under
+  XMR-63 to XMR-68 with the vendored scanner.
+
+## Answers to round two
+
+> Added 2026-11-16 by the specification side after checking each item against
+> the captured bytes and upstream.
+
+| Item | Verdict | Answer |
+| --- | --- | --- |
+| R1 | Clause corrected | Correct. Plain signatures use the pinned library's default deterministic signer with no tag. XMR-56 now says so. Matching those bytes is optional; keep the current signer. |
+| R2 | VEC-9 was wrong, corrected | The error carries CBOR floats, as SET said. The earlier VEC-9 text was not checked against the bytes. |
+| R3 | VEC-2 was wrong, corrected | A maker prints `1e-6` for one millionth and `0.0` for zero. Accept both forms. |
+| R4 | VEC note corrected | The test harness overrides timelocks per scenario; the table is now in section 06. A stock regtest build compiles in 106, 50 and 5. A differential lane must pass its own values to both peers. |
+| R5 | Confirmed, no change | With a zero deposit the reference builds an unused partial refund template that is never signed or sent. Not building it is correct. |
+| R6 | Confirmed, no change | The harness sets Hermes funding to 0.02 XMR. The default of 0.0001 XMR in FSM-86 stands. |
+| R7 | Policy, agreed | An untrusted, undecodable or mismatched answer is a source fault: stay, ask another source. Only a verdict on the transaction itself moves the swap toward cancel. |
+
+The two smaller points are also right: six lock transactions were captured,
+and the date stamp follows the upstream release date used across this
+directory.
+
+## Documentation checklist
+
+- [x] Each changed behavior has one owner and an implementation reference.
+- [ ] Build, verification and failure paths are documented.
+- [x] Implemented, planned and deployed status remain distinct.
+- [ ] Generated references come from their source definitions.
+- [x] Private evidence and all credential values are absent.
