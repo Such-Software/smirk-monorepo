@@ -2928,6 +2928,7 @@ export class WalletKeystore {
     const legacy = await this.storage.get<Record<string, unknown>>('walletState'); current();
     const legacyBefore = canonicalJson(legacy);
     const unlocked = await unlockKeystore(keystore, args.currentPassword);
+    let writeAttempted = false;
     try {
     current();
     // Sanity: `unlockKeystore` is the fresh-unlock path and must
@@ -2956,7 +2957,7 @@ export class WalletKeystore {
       };
       if (canonicalJson(await this.loadKeystore()) !== canonicalJson(keystore) || canonicalJson(await this.storage.get('walletState')) !== legacyBefore)
         throw new Error('Wallet storage changed before password rotation.');
-      current(); await this.storage.set(KEYSTORE_KEY, preserved); current();
+      current(); writeAttempted = true; await this.storage.set(KEYSTORE_KEY, preserved); current();
       const back = await this.loadKeystore(); current();
       if (canonicalJson(back) !== canonicalJson(preserved)) throw new Error('Password rotation needs an exact encrypted-wallet readback.');
       const proof = await unlockKeystore(back!, args.newPassword);
@@ -2974,6 +2975,9 @@ export class WalletKeystore {
           current();
         }
       } finally { clearUnlockedWallet(proof); }
+    } catch (error) {
+      if (writeAttempted) throw new Error('The wallet write or readback could not be confirmed. Keep both your current and new passwords until a fresh unlock confirms which password works. Do not remove your legacy recovery data.', {cause: error});
+      throw error;
     } finally {
       // Zero the temporarily-decrypted seed bytes even on the
       // success path: we held a plaintext seed for the duration

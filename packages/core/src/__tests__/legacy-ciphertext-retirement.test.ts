@@ -32,7 +32,7 @@ test('unknown legacy seed ciphertext survives backup and rotations without publi
 test('failed durable readback never retires the top-level legacy ciphertext',async()=>{
  const {storage,owner,mnemonic,old,next}=await fixture(),get=storage.get.bind(storage);let writes=0;const set=storage.set.bind(storage);
  storage.set=async(key,value)=>{if(key==='smirk_keystore_v1')writes++;return set(key,value);};storage.get=async<T>(key:string)=>{if(key==='smirk_keystore_v1'&&writes>0)throw Error('synthetic readback failure');return get<T>(key);};
- await assert.rejects(owner.changePassword({currentPassword:old,newPassword:next,iterations:1000}),/readback/);storage.get=get;
+ await assert.rejects(owner.changePassword({currentPassword:old,newPassword:next,iterations:1000}),error=>error instanceof Error&&/readback/.test(error.message)&&/both.*passwords/.test(error.message)&&/fresh unlock/.test(error.message));storage.get=get;
  assert.deepEqual(await storage.get('walletState'),legacy);assert.ok((await unlockKeystore((await storage.get<EncryptedKeystore>('smirk_keystore_v1'))!,next)).mnemonic===mnemonic);
 });
 
