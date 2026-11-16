@@ -37,3 +37,16 @@ test('empty, scanning and unavailable findings do not become funded reminders', 
     assert.equal(legacyReminderCount([{ ...finding, state }], {}), 0);
   }
 });
+
+test('a new deposit reopens the badge while maturity and lower holdings preserve the acknowledgement', async () => {
+  const original={...finding,spendableAtomic:'100',pendingAtomic:'20'};
+  const reminders=await setLegacyReminder('snapshot-wallet',original,'dismiss');
+  assert.equal(legacyReminderHidden({...original,spendableAtomic:'120',pendingAtomic:'0'},reminders),true);
+  assert.equal(legacyReminderHidden({...original,spendableAtomic:'90',pendingAtomic:'0'},reminders),true);
+  assert.equal(legacyReminderCount([{...original,pendingAtomic:'21'}],reminders),1);
+  assert.equal(legacyReminderCount([{...original,spendableAtomic:'121',pendingAtomic:'0'}],reminders),1);
+  assert.equal(legacyReminderHidden(original,{[`${finding.asset}:${finding.address}`]:{until:null}}),false);
+  assert.equal(legacyReminderHidden({...original,pendingAtomic:'unknown'},reminders),false);
+  await setLegacyReminder('snapshot-wallet',original,'restore');
+  assert.equal(legacyReminderHidden(original,await readLegacyReminders('snapshot-wallet')),false);
+});
