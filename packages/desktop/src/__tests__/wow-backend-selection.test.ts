@@ -6,6 +6,11 @@ import ts from 'typescript';
 import {ChromeLocalStorage} from '../../../core/src/state/platform';
 import {readBackendConfig,resolveBackend,BACKEND_CONFIG_KEY} from '../../../core/src/api/backend-config';
 import {WowLedgerRefusal} from '../../../core/src/payments/wow-spend-ledger-record';
+import {chainProviders} from '@smirk/core';
+import {lwsProviderGeneration,utxoProviderGeneration} from '../../../core/src/internal/wallet-authority';
+import {sha256} from '@noble/hashes/sha256';
+import {bytesToHex} from '@noble/hashes/utils';
+import {PaymentFeeRefusal} from '../../../extension/src/popup/fee-plan-refusal';
 import {readChromeStoreValues} from '../chrome-shim';
 
 const fallback={url:'https://example.invalid/api/v1',apiStyle:'namespaced' as const};
@@ -17,11 +22,13 @@ async function fixture(){
  let generation=0,url=fallback.url,dialect='namespaced',authorized=0,afterRead:()=>void=()=>{};
  const api={getBackendGeneration:()=>generation,getBaseUrl:()=>url,getWalletApiStyle:()=>dialect};
  const source=await readFile(new URL('../../../extension/src/popup/send-handler.ts',import.meta.url),'utf8');const ast=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true);
- const pick=(name:string)=>{const n=ast.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert.ok(n);return n.getText(ast).replace(/^export /,'');};
- const js=ts.transpileModule(pick('preflightWowBackendSelection')+'\n'+pick('send')+'\nreturn send;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const pick=(name:string,tree=ast)=>{const n=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert.ok(n);return n.getText(tree).replace(/^export /,'');};
+ const feeSource=await readFile(new URL('../../../extension/src/popup/send-fee-consent.ts',import.meta.url),'utf8'),feeAst=ts.createSourceFile('send-fee-consent.ts',feeSource,ts.ScriptTarget.Latest,true);
+ const hash=feeAst.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(declaration=>ts.isIdentifier(declaration.name)&&declaration.name.text==='hash'));assert.ok(hash);
+ const js=ts.transpileModule(hash.getText(feeAst)+'\n'+pick('captureSendFeeScope',feeAst)+'\n'+pick('preflightWowBackendSelection')+'\n'+pick('send')+'\nreturn send;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  class OtherRefusal extends Error {}
  const read=async (...args:Parameters<typeof readBackendConfig>)=>{const value=await readBackendConfig(...args);afterRead();return value;};
- const send=new Function('assertOperationSession','api','readBackendConfig','storage','WowLedgerRefusal','utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','LtcLedgerRefusal','WowEnrollmentConfirmationRefusal',js)(()=>{},api,read,storage,WowLedgerRefusal,()=>null,{},async()=>{authorized++;return {ok:true};},OtherRefusal,OtherRefusal);
+ const send=new Function('assertOperationSession','api','readBackendConfig','storage','WowLedgerRefusal','utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','LtcLedgerRefusal','WowEnrollmentConfirmationRefusal','PaymentFeeRefusal','chainProviders','utxoProviderGeneration','lwsProviderGeneration','sha256','bytesToHex',js)(()=>{},api,read,storage,WowLedgerRefusal,()=>null,{},async(_wallet:unknown,_fields:unknown,_exclude:unknown,_control:unknown,_lease:unknown,_operationAuthorized:unknown,feeScope:{current():void})=>{assert.ok(Object.isFrozen(feeScope));feeScope.current();authorized++;return {ok:true};},OtherRefusal,OtherRefusal,PaymentFeeRefusal,chainProviders,utxoProviderGeneration,lwsProviderGeneration,sha256,bytesToHex);
  return {storage,send,api,rows,get authorized(){return authorized;},unavailable(){readFailure=true;},change(next:string,style='namespaced'){url=next;dialect=style;generation++;},onRead(fn:()=>void){afterRead=fn;}};
 }
 const fields={fromAssetId:'wow',amountAtomic:1n,toAddress:'synthetic',feeRateSatPerVb:1,sweep:false};
@@ -39,4 +46,11 @@ test('existing custom backend is never rewritten and mismatches or malformed rec
 test('unreadable selection and a backend change during read remain fail closed',async()=>{
  const f=await fixture();f.unavailable();const unavailable=await f.send({},fields);assert.equal(unavailable.ok,false);assert.match(unavailable.error,/Could not read/);assert.equal(f.authorized,0);
  const g=await fixture();await g.storage.set(BACKEND_CONFIG_KEY,{...fallback,chosenAt:1});g.onRead(()=>g.change('https://other.invalid/api/v1'));const changed=await g.send({},fields);assert.equal(changed.ok,false);assert.match(changed.error,/routing_changed/);assert.equal(g.authorized,0);
+});
+
+
+test('actual fee scope and refusal identity reject wallet drift before delegated send',async()=>{
+ const f=await fixture(),wallet={fingerprint:'synthetic-wallet'};await f.storage.set(BACKEND_CONFIG_KEY,{...fallback,chosenAt:1});
+ f.onRead(()=>{wallet.fingerprint='changed-wallet';});
+ const refused=await f.send(wallet,fields);assert.equal(refused.ok,false);assert.match(refused.error,/wallet or payment source changed/);assert.equal(f.authorized,0);
 });
