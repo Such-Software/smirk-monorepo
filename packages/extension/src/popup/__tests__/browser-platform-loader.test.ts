@@ -31,7 +31,7 @@ test('browser test loader selects only the production disabled config despite am
   await assert.rejects(import(name+'/foreign'));
   console.log('Closed config verified; no native product loaded.');
  `;
- const result=spawnSync(process.execPath,['--import',loader,'--input-type=module','--eval',program],{
+ const result=spawnSync(process.execPath,['--import','tsx','--import',loader,'--input-type=module','--eval',program],{
   encoding:'utf8',timeout:10000,maxBuffer:16384,
   env:{...process.env,NODE_OPTIONS:'',NODE_PATH:'',SMIRK_PRIVATE_DESKTOP_CANDIDATE:'untrusted-test-selector',SMIRK_NATIVE_SWAP_ADMISSION:'untrusted-test-admission'},
  });
