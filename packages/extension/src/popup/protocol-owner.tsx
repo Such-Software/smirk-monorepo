@@ -4121,7 +4121,7 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
   const task=Promise.resolve().then(async()=>{
     if(!registered)return fail('capability');
     let session:Session|undefined,store:SettlementStore|undefined,host:NativeSettlementHost|undefined,capability:object|undefined,native:NativeSettlement|undefined;
-    let result:NativeSettlementRestartProbeResult|undefined,failure:unknown;
+    let result:NativeSettlementRestartProbeResult|undefined,failure:unknown,failed=false,proof:Awaited<ReturnType<typeof captureNativeOriginalChildProof>>|undefined;
     try{
       current();
       if(!projection)return fail('capability');
@@ -4129,12 +4129,12 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
       session=await capture(undefined,true);deadline=Math.min(deadline,session.deadline*1000);current();session.checkOwner();
       source=await settlementBackupArtifact();current();
       if(canonicalJson(source.value)!==canonicalJson(selected.source))return fail('artifact');
-      const codec=await walletKeystore.captureSettlementCodec(wallet);current();session.checkOwner();store=new SettlementStore(wallet,codec);
       let selectedResult:NativeSettlementRestartProbeResult|undefined;
       while(projection){
         const row=projection;
-        let caseFailure:unknown,proof:Awaited<ReturnType<typeof captureNativeOriginalChildProof>>|undefined;
+        let caseFailure:unknown,caseFailed=false;
         try{
+          const codec=await walletKeystore.captureSettlementCodec(wallet);current();session.checkOwner();store=new SettlementStore(wallet,codec);
           const opening=await openHistoricalLeaderSettlement(wallet,store,row.caseId,Object.freeze([]));host=opening.host;current();session.checkOwner();
           const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)return fail('wallet');
           const scope=h32(opening.wallet32),root=hkdf(sha256,seed,scope,concatBytes(d('Smirk/native-wallet-root/v1'),scope),32);
@@ -4149,37 +4149,39 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
           proof=await captureNativeOriginalChildProof(host,native);current();confirmNativeSettlementMultiRestartCase(ref,walletKeystore,wallet,proof);current();
           if(row.selected)selectedResult=Object.freeze({schema:1,state:'historical-readonly-verified',caseId:row.caseId,
             archiveDigest32:row.archiveDigest32,metadataDigest32:row.metadataDigest32,initialFundingBindingRefused:true,fundingWindowRefused:true,resourcesRetired:true});
-        }catch(error){caseFailure=error;}
+        }catch(error){caseFailed=true;caseFailure=error;}
         const caseCleanup:unknown[]=[];
-        try{if(proof)closeNativeOriginalChildProof(proof);}catch(error){caseCleanup.push(error);}
-        try{await native?.close();}catch(error){caseCleanup.push(error);}
-        try{native?.free();}catch(error){caseCleanup.push(error);}native=undefined;
-        try{if(host)await closeLeaderSettlement(host);}catch(error){caseCleanup.push(error);}host=undefined;
-        if(caseCleanup.length)throw new AggregateError([...(caseFailure?[caseFailure]:[]),...caseCleanup],'Native historical case or retirement failed.');
-        if(caseFailure)throw caseFailure;
+        try{if(proof){closeNativeOriginalChildProof(proof);proof=undefined;}}catch(error){caseCleanup.push(error);}
+        let nativeClosed=!native;
+        try{if(native){await native.close();nativeClosed=true;}}catch(error){caseCleanup.push(error);}
+        try{if(native&&nativeClosed){native.free();native=undefined;}}catch(error){caseCleanup.push(error);}
+        try{if(host){await closeLeaderSettlement(host);host=undefined;}}catch(error){caseCleanup.push(error);}
+        try{if(store){await store.close();store=undefined;}}catch(error){caseCleanup.push(error);}
+        if(caseCleanup.length)throw new AggregateError([...(caseFailed?[caseFailure]:[]),...caseCleanup],'Native historical case or retirement failed.');
+        if(caseFailed)throw caseFailure;
         current();projection=consumeNativeSettlementMultiRestartProbe(ref,walletKeystore,wallet);
       }
       if(!selectedResult)return fail('storage');result=selectedResult;
-    }catch(error){failure=error;}
-    const retired=await Promise.allSettled([Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
+    }catch(error){failed=true;failure=error;}
+    const retired=await Promise.allSettled([Promise.resolve().then(()=>{if(proof)closeNativeOriginalChildProof(proof);}),Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
       Promise.resolve().then(()=>store?.close()),Promise.resolve().then(()=>session?.dispose()),Promise.resolve().then(()=>session?.drain())]);
     const cleanup=retired.flatMap(value=>value.status==='rejected'?[value.reason]:[]);
     try{native?.free();}catch(error){cleanup.push(error);}
-    if(cleanup.length)failure=new AggregateError([...(failure?[failure]:[]),...cleanup],'Native historical probe or retirement failed.');
-    if(failure)throw failure;
+    if(cleanup.length){failure=new AggregateError([...(failed?[failure]:[]),...cleanup],'Native historical probe or retirement failed.');failed=true;}
+    if(failed)throw failure;
     if(!result)return fail('storage');
     current();
     // Fresh readonly instances after the historical store has retired, same profile lease.
     await verifyNativeSettlementRestartRows(ref);current();
     return result;
   });
-  let result:NativeSettlementRestartProbeResult|undefined,failure:unknown;
+  let result:NativeSettlementRestartProbeResult|undefined,failure:unknown,failed=false;
   try{trackNativeSettlementRestartProbe(ref,walletKeystore,wallet,task);registered=true;result=await task;}
-  catch(error){failure=error;if(!registered)await Promise.allSettled([task]);}
-  try{if(failure)await closeNativeSettlementRestart(ref);else await completeNativeSettlementRestart(ref);}
-  catch(error){failure=new AggregateError([...(failure?[failure]:[]),error],'Native historical probe or restart retirement failed.');
+  catch(error){failed=true;failure=error;if(!registered)await Promise.allSettled([task]);}
+  try{if(failed)await closeNativeSettlementRestart(ref);else await completeNativeSettlementRestart(ref);}
+  catch(error){failure=new AggregateError([...(failed?[failure]:[]),error],'Native historical probe or restart retirement failed.');failed=true;
     try{await closeNativeSettlementRestart(ref);}catch(cleanup){failure=new AggregateError([failure,cleanup],'Native historical probe or restart retirement failed.');}}
-  if(failure)throw failure;
+  if(failed)throw failure;
   current();
   if(!result)return fail('storage');return result;
   }catch(error){
