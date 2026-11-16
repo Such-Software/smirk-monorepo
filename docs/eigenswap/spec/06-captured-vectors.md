@@ -106,8 +106,13 @@ two-encoding rule in SET.
 
 **VEC-11** [maker-observed] The reference taker's lock transaction is version
 2 with input sequence `0xFFFFFFFD` and a locktime equal to a recent block
-height. BTC's expectation of the sequence stands. A taker building its own
-lock transaction is not required to reproduce the locktime.
+height. BTC's expectation of the sequence stands. In the capture it has three
+outputs: the shared output first, then a small output that funds the
+reference's optional on-chain backup (enabled in the capture's setup, off by
+default), then change. A default reference taker's lock therefore has two
+outputs, shared then change. A taker SHOULD set the locktime to the current
+block height, as the reference does, so that its lock transaction is not
+distinguishable by a zero locktime. A maker accepts a zero locktime.
 
 **VEC-12** [taker] Observed transaction forms:
 

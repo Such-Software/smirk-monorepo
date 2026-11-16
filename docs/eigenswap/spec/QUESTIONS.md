@@ -657,6 +657,25 @@ The regtest harness ran against a reference 5.0.4 maker.
   The taker's bytes were normal. Cause not established; treat a silent maker
   as an ordinary retryable condition.
 
+## Answers to round four
+
+> Added 2026-11-16 by the specification side.
+
+| Item | Verdict | Answer |
+| --- | --- | --- |
+| H1 | To build | The sweep is required before a swap can be called complete. The control proof is an acceptable interim end for regtest only. |
+| H2 | To build before any real use | Deferring the invalidating spend is acceptable in the regtest harness. A wallet integration must have it. |
+| H3 | Accepted for regtest only | One Electrum server and one daemon are not acceptable outside regtest: FSM-110 and the daemon-trust clauses in XMR apply to any real use. |
+| H4 | Policy, agreed | The taker's own estimate, bounded as SET-50 bounds the maker's. |
+| H5 | Policy, agreed | Three attempts, transient failures only, fresh identifier and keys each time, never after `Commit`. |
+| H6 | Confirmed live | The daemon reported version 16 and the lock was accepted. |
+| H7 | Policy, agreed for the harness | A real driver needs the retry policies of FSM-73 and FSM-76. |
+| H8 | Regtest only | Keys in the clear are acceptable only in this harness. |
+
+The lock transaction difference seen live is resolved in VEC-11: the
+reference's third output is its optional backup output, so two outputs is the
+default shape, and the locktime should be the current height.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
