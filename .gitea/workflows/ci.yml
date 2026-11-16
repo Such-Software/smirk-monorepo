@@ -585,6 +585,16 @@ jobs:
       - name: Grin wallet WASM ceremonies (fundless)
         run: node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
 
+      # The UI unit suite launches Chromium for the real opaque-frame isolation
+      # regression. Install once before that consumer and reuse it for E2E.
+      - name: Install browser test dependencies
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
+            npx playwright install-deps chromium firefox
+          '
+          npx playwright install chromium firefox
+
       # The actual Web Locks regression uses worker_threads.locks (Node24.5+).
       # Keep the build/typecheck and later browser lanes on their Node22 runtime.
       - name: Use Node.js 24 for required real Web Locks unit tests
@@ -647,13 +657,7 @@ jobs:
       # funded wallets and stay out of CI; their guards need neither, so CI
       # enforces them. test:e-swaps-guards is part of this suite.
       - name: E2E lane guards (all live areas)
-        run: |
-          bash scripts/ci/with-apt-lock.sh bash -euc '
-            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
-            npx playwright install-deps chromium firefox
-          '
-          npx playwright install chromium firefox
-          npm run test:live-v031-guards -w @smirk/e2e
+        run: npm run test:live-v031-guards -w @smirk/e2e
 
       - name: Grin initiator persistence (fundless browsers)
         run: E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
