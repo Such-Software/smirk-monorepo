@@ -3904,6 +3904,7 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
  "url",
  "windows-sys 0.61.2",
  "zeroize",

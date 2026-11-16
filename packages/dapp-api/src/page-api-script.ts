@@ -48,8 +48,8 @@ export type InjectionScriptOptions = {
  * - `postMessage`: posts to `window.parent.postMessage(msg, '*')`,
  *   typed by `channel`. Used when the embedded page lives inside an
  *   iframe (e.g. for tests).
- * - `tauri`: emits `window.__TAURI__.event.emit(event, payload)`.
- *   Used by `TauriBrowserController`.
+ * - `tauri`: waits for the top-document native request promise installed by
+ *   `TauriBrowserController`. The descriptor's event field remains wire-compatible.
  * - `capacitor`: calls `window.SmirkBrowserBridge.send(json)` (the
  *   custom plugin's JS interface). Used by
  *   `CapacitorBrowserController`.
@@ -102,12 +102,15 @@ export function getPageApiInjectionScript(
     '  if (TRANSPORT.kind === "postMessage"){',
     '    window.parent.postMessage({ channel: TRANSPORT.channel, payload: msg }, "*");',
     '  } else if (TRANSPORT.kind === "tauri"){',
-    '    var T = window.__TAURI__;',
-    '    if (T && T.event && typeof T.event.emit === "function"){',
-    '      T.event.emit(TRANSPORT.event, msg);',
-    '    } else {',
-    '      pending.get(msg.id) && pending.get(msg.id).reject(new Error("Tauri bridge unavailable"));',
+    '    var remaining = 400;',
+    '    function invokeWhenReady(){',
+    '      if (!pending.has(msg.id)) return;',
+    '      if (typeof window.__smirkNativeRequest === "function"){',
+    '        Promise.resolve(window.__smirkNativeRequest(msg)).then(handleResponse, function(){ var p=pending.get(msg.id); pending.delete(msg.id); if(p) p.reject(new Error("Tauri request refused")); });',
+    '      } else if (--remaining <= 0){ var p=pending.get(msg.id); pending.delete(msg.id); if(p) p.reject(new Error("Tauri bridge unavailable")); }',
+    '      else setTimeout(invokeWhenReady, 25);',
     '    }',
+    '    invokeWhenReady();',
     '  } else if (TRANSPORT.kind === "capacitor"){',
     '    var bridge = window[TRANSPORT.bridgeName];',
     '    if (bridge && typeof bridge.send === "function"){',
@@ -136,13 +139,6 @@ export function getPageApiInjectionScript(
     '    if (!ev.data || ev.data.channel !== TRANSPORT.channel) return;',
     '    handleResponse(ev.data.payload);',
     '  });',
-    '} else if (TRANSPORT.kind === "tauri"){',
-    '  var T = window.__TAURI__;',
-    '  if (T && T.event && typeof T.event.listen === "function"){',
-    '    T.event.listen(TRANSPORT.event + ":response", function(ev){',
-    '      handleResponse(ev.payload);',
-    '    });',
-    '  }',
     '} else if (TRANSPORT.kind === "capacitor"){',
     '  window.addEventListener("message", function(ev){',
     '    if (!ev.data || ev.data.bridge !== TRANSPORT.bridgeName) return;',

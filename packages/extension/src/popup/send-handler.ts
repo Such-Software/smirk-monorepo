@@ -1081,7 +1081,10 @@ export async function send(
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
+  beforeEffect?: () => Promise<void>,
 ): Promise<SendSubmitResult> {
+  if (beforeEffect && control) throw Error('Controlled send cannot use a page effect.');
+  if (beforeEffect) fields=Object.freeze({...fields});
   if ((fields.fromAssetId === 'btc' || fields.fromAssetId === 'ltc')
     && utxoRecipientOutputBytes(fields.fromAssetId, fields.toAddress) === null)
     return { ok: false, error: `Not a valid ${fields.fromAssetId.toUpperCase()} address` };
@@ -1091,8 +1094,9 @@ export async function send(
   let lease: LtcSpendLease | undefined;
   try {
     if (fields.fromAssetId === 'wow') await preflightWowBackendSelection(wallet);
+    if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect(); assertOperationSession(wallet); }
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
-    return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
+    return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect);
   } catch (error) {
     if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
       ? 'In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending WOW.'
@@ -1124,6 +1128,7 @@ async function sendAuthorized(
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
   ltcLease?: LtcSpendLease,
+  alreadyAuthorized = false,
 ): Promise<SendSubmitResult> {
   const asset = mustGetAsset(fields.fromAssetId);
   let controlled: AdmittedSend | undefined;
@@ -1150,7 +1155,7 @@ async function sendAuthorized(
   }
 
   try {
-    await authorizeOperation('send', wallet, `Send ${asset.ticker} to ${fields.toAddress}`);
+    if (!alreadyAuthorized) await authorizeOperation('send', wallet, `Send ${asset.ticker} to ${fields.toAddress}`);
   } catch (error) {
     if (controlled) return controlledFailure(new CheckpointRefusal('authorization_refused'));
     return { ok: false, error: error instanceof Error ? error.message : 'Send confirmation failed.' };

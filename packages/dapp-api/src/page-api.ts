@@ -5,7 +5,7 @@
  *   - Browser extension: window.postMessage → content script → SW
  *   - Capacitor in-app browser: window.postMessage → main app via
  *     Capacitor's WebView listener
- *   - Tauri WebView: window.postMessage → __TAURI__ event bridge
+ *   - Tauri WebView: top-document native request bridge
  *
  * The page never sees private keys or asset state; it sees only the
  * methods declared in `SmirkMethodMap`. Every call round-trips through

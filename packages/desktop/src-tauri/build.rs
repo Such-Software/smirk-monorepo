@@ -12,6 +12,28 @@ fn main() {
     // This namespace does not change the application's existing command ACL.
     tauri_build::try_build(
         tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "smirk_browser_open",
+                "smirk_browser_close",
+                "smirk_browser_set_init_scripts",
+                "smirk_browser_new_tab",
+                "smirk_browser_close_tab",
+                "smirk_browser_switch_tab",
+                "smirk_browser_navigate",
+                "smirk_browser_go_back",
+                "smirk_browser_go_forward",
+                "smirk_browser_reload",
+                "smirk_browser_set_frame_rect",
+                "smirk_browser_hide_frame",
+                "smirk_browser_page_request",
+                "smirk_browser_claim_page_request",
+                "smirk_browser_commit_page_request",
+                "smirk_browser_respond_page_request",
+                "smirk_local_swap_available",
+                "smirk_local_swap_open",
+                "smirk_local_swap_command",
+                "smirk_local_swap_refresh",
+            ]))
             .plugin(
                 "native-ready-backup",
                 tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),

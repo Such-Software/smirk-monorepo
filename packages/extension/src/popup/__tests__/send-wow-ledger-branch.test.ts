@@ -73,3 +73,13 @@ test('a full WOW ledger reports the history limit and preserves review of saved 
   const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
   assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
 });
+test('desktop LTC effect waits for password and refuses before lease on navigation',async()=>{
+ const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
+ const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const events:string[]=[];let resume!:()=>void;class Refusal extends Error{}
+ const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession',body)(
+  ()=>1,{async begin(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'));
+ const pending=send({}, {fromAssetId:'ltc',amountAtomic:1n,toAddress:'fictional',feeRateSatPerVb:1,sweep:false},new Set(),undefined,async()=>{events.push('commit');throw Error('navigation');});
+ await Promise.resolve();assert.deepEqual(events,['password']);resume();const result=await pending;assert.equal(result.ok,false);assert.deepEqual(events,['password','session','commit']);
+});

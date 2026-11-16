@@ -67,7 +67,9 @@ fn main() {
     }
     #[cfg(feature = "native-first-leader")]
     {
-        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(native_first_leader));
+        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(
+            native_first_leader,
+        ));
     }
     #[cfg(feature = "native-ready-backup-file")]
     {
@@ -103,6 +105,9 @@ fn main() {
             browser_plugin::smirk_browser_reload,
             browser_plugin::smirk_browser_set_frame_rect,
             browser_plugin::smirk_browser_hide_frame,
+            browser_plugin::smirk_browser_page_request,
+            browser_plugin::smirk_browser_claim_page_request,
+            browser_plugin::smirk_browser_commit_page_request,
             browser_plugin::smirk_browser_respond_page_request,
             local_swap::smirk_local_swap_available,
             local_swap::smirk_local_swap_open,

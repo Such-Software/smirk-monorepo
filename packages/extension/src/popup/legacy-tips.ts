@@ -262,7 +262,7 @@ async function confirmLegacySweep(
 export async function claimLegacyTip(
   wallet: UnlockedWallet,
   tipId: string,
-  opts: { fragmentKey?: string; fetchImpl?: typeof fetch; alreadyAuthorized?: boolean } = {},
+  opts: { fragmentKey?: string; fetchImpl?: typeof fetch; alreadyAuthorized?: boolean; beforeEffect?: () => Promise<void> } = {},
 ): Promise<ClaimOutcome> {
   if (!opts.alreadyAuthorized) {
     try {
@@ -273,6 +273,7 @@ export async function claimLegacyTip(
   }
   const isLink = !!opts.fragmentKey;
 
+  if(opts.beforeEffect){await opts.beforeEffect();assertOperationSession(wallet);}
   const session = await legacySignIn(wallet, opts.fetchImpl);
   const token = session.data && (isLink || !session.data.isNew) ? session.data.token : undefined;
   if (!isLink && !token) {

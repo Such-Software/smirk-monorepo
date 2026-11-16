@@ -148,6 +148,7 @@ function evalInSandbox(transport: InjectionTransport): SandboxResult {
   const tauriEmits: Array<{ event: string; payload: unknown }> = [];
   const tauriListenRegistrations: Array<{ event: string; handler: TauriListener }> = [];
   const capacitorSends: string[] = [];
+  const nativeReplies = new Map<number,(value: unknown)=>void>();
   const messageListeners: Array<(ev: { data: unknown }) => void> = [];
 
   const window: SandboxWindow = {
@@ -164,15 +165,9 @@ function evalInSandbox(transport: InjectionTransport): SandboxResult {
   };
 
   if (transport.kind === 'tauri') {
-    window.__TAURI__ = {
-      event: {
-        emit: (event, payload) => {
-          tauriEmits.push({ event, payload });
-        },
-        listen: (event, handler) => {
-          tauriListenRegistrations.push({ event, handler });
-        },
-      },
+    window.__smirkNativeRequest = (payload: {id:number}) => {
+      tauriEmits.push({event:'native-request',payload});
+      return new Promise(resolve => nativeReplies.set(payload.id,resolve));
     };
   }
   if (transport.kind === 'capacitor') {
@@ -197,11 +192,7 @@ function evalInSandbox(transport: InjectionTransport): SandboxResult {
         l({ data: { channel: transport.channel, payload: resp } });
       }
     } else if (transport.kind === 'tauri') {
-      const reg = tauriListenRegistrations.find(
-        (r) => r.event === `${transport.event}:response`,
-      );
-      assert.ok(reg, 'IIFE did not register a tauri response listener');
-      reg!.handler({ payload: resp });
+      const id=(resp as {id:number}).id;const resolve=nativeReplies.get(id);assert.ok(resolve);nativeReplies.delete(id);resolve(resp);
     } else if (transport.kind === 'capacitor') {
       assert.ok(messageListeners.length > 0, 'IIFE did not register a message listener');
       for (const l of messageListeners) {
@@ -417,12 +408,12 @@ describe('getPageApiInjectionScript — behaviour', () => {
   // Tauri transport
   // --------------------------------------------------------------
 
-  it('tauri transport: connect() emits via __TAURI__.event.emit', async () => {
+  it('tauri transport: connect() uses the native request promise', async () => {
     const sandbox = evalInSandbox({ kind: 'tauri', event: 'smirk:dapp:rpc' });
     const p = sandbox.window.smirk!.connect(['btc']);
     assert.equal(sandbox.tauriEmits.length, 1);
     const emit = sandbox.tauriEmits[0]!;
-    assert.equal(emit.event, 'smirk:dapp:rpc');
+    assert.equal(emit.event, 'native-request');
     const wire = emit.payload as Record<string, unknown>;
     assert.equal(wire.method, 'connect');
     assertJsonEqual(wire.params, { assets: ['btc'] });
@@ -437,13 +428,9 @@ describe('getPageApiInjectionScript — behaviour', () => {
     assertJsonEqual(value, { granted: ['btc'] });
   });
 
-  it('tauri transport: registers a listener on `${event}:response`', () => {
+  it('tauri transport does not subscribe to page events', () => {
     const sandbox = evalInSandbox({ kind: 'tauri', event: 'smirk:dapp:rpc' });
-    assert.equal(sandbox.tauriListenRegistrations.length, 1);
-    assert.equal(
-      sandbox.tauriListenRegistrations[0]!.event,
-      'smirk:dapp:rpc:response',
-    );
+    assert.equal(sandbox.tauriListenRegistrations.length, 0);
   });
 
   // --------------------------------------------------------------
@@ -496,4 +483,12 @@ describe('getPageApiInjectionScript — behaviour', () => {
     assert.equal(wire.method, 'claimPublicTip');
     assertJsonEqual(wire.params, { tipId: 'tip-123', fragmentKey: 'abcdef' });
   });
+});
+
+it('tauri bridge readiness wait is bounded when no top-frame hook arrives',async()=>{
+ const timers:Array<()=>void>=[];const window={parent:{postMessage(){}},addEventListener(){},dispatchEvent(){},CustomEvent:CustomEventCtor} as unknown as SandboxWindow;
+ const context=vm.createContext({window,CustomEvent:CustomEventCtor,setTimeout:(fn:()=>void)=>{timers.push(fn);}});
+ vm.runInContext(getPageApiInjectionScript({transport:{kind:'tauri',event:'unused'}}),context);
+ const pending=window.smirk!.isUnlocked();let turns=0;while(timers.length){timers.shift()!();turns++;assert.ok(turns<401);}
+ await assert.rejects(pending,/Tauri bridge unavailable/);assert.ok(turns>0);
 });

@@ -525,6 +525,7 @@ export async function claimPublicTip(
   tipId: string,
   fragmentKeyEncoded: string,
   restoreContext?: RestoreContext,
+  beforeEffect?: () => Promise<void>,
 ): Promise<ClaimOutcome> {
   try {
     await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
@@ -539,7 +540,7 @@ export async function claimPublicTip(
     // Not on this server: it may be a tip made by a v0.2.x wallet, which only
     // the old Smirk server knows. Claim it there (already authorized above).
     const { claimLegacyTip } = await import('./legacy-tips');
-    return claimLegacyTip(wallet, tipId, { fragmentKey: fragmentKeyEncoded, alreadyAuthorized: true });
+    return claimLegacyTip(wallet, tipId, { fragmentKey: fragmentKeyEncoded, alreadyAuthorized: true, ...(beforeEffect?{beforeEffect}:{}) });
   }
   if (info.error || !info.data) {
     return { ok: false, error: info.error ?? 'Public tip not found' };
@@ -585,6 +586,7 @@ export async function claimPublicTip(
   // Returns the same encrypted_key (we already decrypted it); we
   // only care that the call succeeds. Same idempotency contract as
   // the targeted flow.
+  if(beforeEffect){await beforeEffect();assertOperationSession(wallet);}
   const claim = await api.claimSocialTip(tipId);
   if (claim.error || !claim.data) {
     return { ok: false, error: claim.error ?? 'Backend rejected claim' };
