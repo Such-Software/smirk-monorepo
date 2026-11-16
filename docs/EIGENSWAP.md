@@ -105,17 +105,32 @@ observes on the wire.
 
 ## Sequence
 
-1. Specification extracted (done, unverified against a live maker).
-2. Capture vectors: run upstream maker and taker on regtest, record every
-   message and transaction the specification lists as unknown.
-3. Implement the taker from the specification in a session that has not read
-   upstream source.
-4. Differential lane in CI: our taker against the real maker on regtest, for
-   the happy path, cancel and refund, partial refund, early refund and punish.
-5. Compare: specification side reviews the implementation against upstream
-   behavior and reports mismatches as specification corrections.
-6. One capped mainnet swap, then reviewed activation, default closed until
-   then.
+1. Specification extracted from upstream 5.0.4. Done.
+2. Vectors captured: seven swaps between the reference maker and taker on
+   regtest. Done; discovery records, reserve proofs and reorganization
+   behavior are still unverified.
+3. Taker implemented from the specification by a session that has not read
+   upstream source. Done for the offline core (`crates/eigenswap-core`),
+   desktop networking (`crates/eigenswap-net`) and a regtest-only harness
+   (`crates/eigenswap-regtest`). Not built: the Monero sweep, discovery,
+   wormholes, Hermes, reserve proof checks, any wallet or application
+   integration.
+4. Live runs against a reference 5.0.4 maker on regtest. Status:
+
+   | Scenario | Result |
+   | --- | --- |
+   | Quote | Correct in eight of eight runs |
+   | Happy path, to recovery of the maker's key share | Completed; lock and redeem confirmed on chain; the recovered key controls the Monero lock output; the Monero is not swept |
+   | Cancel and full refund, zero deposit | Completed; 999,700 of 1,000,000 sat returned |
+   | Partial refund and reclaim, 5% deposit | Completed; 999,457 of 1,000,000 sat returned |
+   | Punish, cooperative redeem, early refund, withhold, mercy | Not run |
+
+   These runs used one maker build on one host. They are not yet a CI lane.
+5. Compare: the specification side reviews the implementation against
+   upstream behavior and reports mismatches as specification corrections.
+   Not started.
+6. Independent review of the key and money paths, then one capped mainnet
+   swap, then reviewed activation. Default closed until then.
 
 ## Documentation checklist
 

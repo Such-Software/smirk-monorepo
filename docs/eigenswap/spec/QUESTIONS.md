@@ -624,6 +624,39 @@ fields equal what the maker sent.
   punish and cooperative redeem with chain data, a restart in the middle of
   a broadcast.
 
+## Live result for round four, 2026-11-16
+
+The regtest harness ran against a reference 5.0.4 maker.
+
+- Happy path: completed to recovery of the maker's share; the control proof
+  was recomputed independently and agrees. The daemon reported hard fork
+  version 16 and the lock was accepted (H6).
+- Cancel and full refund, and partial refund with reclaim: both completed
+  and were confirmed on chain.
+- The Electrum client worked against the real server for every method it
+  uses and every broadcast.
+- The maker saw the lock about five seconds after storing the swap, inside
+  its 30 second window, in all four swaps.
+- The maker closes a connection about 120 seconds after the last stream
+  other than ping. The harness reconnected and the swap completed.
+- Differences from the runbook, for the implementation side:
+  - entering `CancelDue` and entering `Canceled` each consume a `resume`
+    call in which nothing is broadcast, and `waiting_for` then asks for a
+    block to confirm a transaction that has not been sent;
+  - at `WaitReclaim`, `waiting_for` repeated a request for five blocks when
+    the partial refund already had six confirmations;
+  - the Electrum server indexes a new block a few seconds after it is mined,
+    so a balance read straight after funding can show zero;
+  - after a successful swap the final object reports
+    `refund.not_returned_sat` 1000000 and `terminal` false, and `status`
+    shows `control_proof` null although the file exists.
+- Our lock transaction has two outputs and lock time 0. The reference
+  taker's has three outputs and a recent height as lock time. The maker
+  accepted ours every time; the difference is a fingerprint, not a fault.
+- Once, the maker did not answer a quote at all and had to be restarted.
+  The taker's bytes were normal. Cause not established; treat a silent maker
+  as an ordinary retryable condition.
+
 ## Documentation checklist
 
 - [x] Each changed behavior has one owner and an implementation reference.
