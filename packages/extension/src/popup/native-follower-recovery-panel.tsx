@@ -40,6 +40,12 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    </details>
    {action('dispatch-claim','Review and broadcast retained LTC claim')}
    <details><summary>Refund and recovery</summary><p>Preparation verifies current chain conditions. Each broadcast requires separate approval. These controls cannot fund a new swap.</p>
+    {action('prepare-refund','Check first timelock and retain the original Litecoin refund')}
+    {action('dispatch-refund','Review and broadcast original Litecoin refund')}
+    {action('retry-refund','Rebroadcast exact saved Litecoin refund')}
+    {action('retry-claim','Rebroadcast exact saved Litecoin claim')}
+    {action('retry-swipe','Rebroadcast exact saved Litecoin recovery')}
+    {action('retry-wow-sweep','Rebroadcast exact saved WOW recovery')}
     {action('prepare-swipe','Check LTC refund conditions')}
     {action('dispatch-swipe','Review and broadcast retained LTC recovery')}
     {action('prepare-sweep','Check WOW refund conditions')}

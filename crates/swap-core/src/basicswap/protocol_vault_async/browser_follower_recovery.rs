@@ -849,9 +849,11 @@ enum EconomicMutation {
     ObserveDeposit,
     Claim(Vec<u8>),
     Swipe,
+    Refund,
     Sweep,
     SignSweep,
     Dispatch(state::EffectKind),
+    Retry(state::EffectKind),
 }
 impl EconomicMutation {
     fn action(&self) -> &'static str {
@@ -859,11 +861,17 @@ impl EconomicMutation {
             Self::ObserveDeposit => "observe-deposit",
             Self::Claim(_) => "prepare-claim",
             Self::Swipe => "prepare-swipe",
+            Self::Refund => "prepare-refund",
             Self::Sweep => "prepare-sweep",
             Self::SignSweep => "sign-sweep",
             Self::Dispatch(state::EffectKind::Claim) => "dispatch-claim",
             Self::Dispatch(state::EffectKind::Swipe) => "dispatch-swipe",
             Self::Dispatch(state::EffectKind::WowSweep) => "dispatch-wow-sweep",
+            Self::Dispatch(state::EffectKind::Refund) => "dispatch-refund",
+            Self::Retry(state::EffectKind::Claim) => "retry-claim",
+            Self::Retry(state::EffectKind::Swipe) => "retry-swipe",
+            Self::Retry(state::EffectKind::WowSweep) => "retry-wow-sweep",
+            Self::Retry(state::EffectKind::Refund) => "retry-refund",
         }
     }
     fn frame(&self) -> &[u8] {
@@ -878,6 +886,7 @@ fn economic_kind(kind: state::EffectKind) -> &'static str {
         state::EffectKind::Claim => "claim",
         state::EffectKind::Swipe => "swipe",
         state::EffectKind::WowSweep => "wow-sweep",
+        state::EffectKind::Refund => "refund",
     }
 }
 fn economic_dispatch_kind(name: &str) -> std::result::Result<state::EffectKind, JsValue> {
@@ -885,6 +894,7 @@ fn economic_dispatch_kind(name: &str) -> std::result::Result<state::EffectKind, 
         "claim" => Ok(state::EffectKind::Claim),
         "swipe" => Ok(state::EffectKind::Swipe),
         "wow-sweep" => Ok(state::EffectKind::WowSweep),
+        "refund" => Ok(state::EffectKind::Refund),
         _ => Err(failure(Failure::Reserved)),
     }
 }
@@ -901,11 +911,17 @@ fn economic_operation(
     match action {
         "observe-deposit" => Ok(EconomicMutation::ObserveDeposit),
         "prepare-swipe" => Ok(EconomicMutation::Swipe),
+        "prepare-refund" => Ok(EconomicMutation::Refund),
         "prepare-sweep" => Ok(EconomicMutation::Sweep),
         "sign-sweep" => Ok(EconomicMutation::SignSweep),
         "dispatch-claim" => Ok(EconomicMutation::Dispatch(state::EffectKind::Claim)),
         "dispatch-swipe" => Ok(EconomicMutation::Dispatch(state::EffectKind::Swipe)),
         "dispatch-wow-sweep" => Ok(EconomicMutation::Dispatch(state::EffectKind::WowSweep)),
+        "dispatch-refund" => Ok(EconomicMutation::Dispatch(state::EffectKind::Refund)),
+        "retry-claim" => Ok(EconomicMutation::Retry(state::EffectKind::Claim)),
+        "retry-swipe" => Ok(EconomicMutation::Retry(state::EffectKind::Swipe)),
+        "retry-wow-sweep" => Ok(EconomicMutation::Retry(state::EffectKind::WowSweep)),
+        "retry-refund" => Ok(EconomicMutation::Retry(state::EffectKind::Refund)),
         _ => Err(failure(Failure::Reserved)),
     }
 }
@@ -913,9 +929,7 @@ fn economic_identity(
     owner: &mut NativeRecovery,
     op: &EconomicMutation,
 ) -> std::result::Result<Option<(String, String)>, JsValue> {
-    let EconomicMutation::Dispatch(kind) = op else {
-        return Ok(None);
-    };
+    let (EconomicMutation::Dispatch(kind) | EconomicMutation::Retry(kind)) = op else { return Ok(None) };
     let value = owner.effect_identity(*kind).map_err(failure)?;
     let digest = value["wireDigest32"]
         .as_str()
@@ -1050,12 +1064,14 @@ impl RecoveryControl {
                         c.economic_current(&mut owner,&grant)?;
                         let wow=economic_source(observe_economic_wow(&c.host,&grant,&request),8*1024*1024).await?;
                         c.economic_current(&mut owner,&grant)?;
+                        let retry = matches!(&op, EconomicMutation::Retry(_));
                         match op {
                             EconomicMutation::Claim(frame)=>owner.prepare_claim(&frame,ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
                             EconomicMutation::Swipe=>owner.prepare_swipe(ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
+                            EconomicMutation::Refund=>owner.prepare_refund(ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
                             EconomicMutation::Sweep=>owner.prepare_sweep(ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?,
-                            EconomicMutation::Dispatch(kind)=>{
-                                let digest=owner.begin_effect(kind,ltc.as_bytes(),wow.as_bytes()).await.map_err(failure)?;
+                            EconomicMutation::Dispatch(kind) | EconomicMutation::Retry(kind)=>{
+                                let digest=if retry {owner.retry_effect(kind,ltc.as_bytes(),wow.as_bytes()).await} else {owner.begin_effect(kind,ltc.as_bytes(),wow.as_bytes()).await}.map_err(failure)?;
                                 c.economic_current(&mut owner,&grant)?;
                                 let envelope=owner.take_effect(kind,digest).map_err(failure)?;
                                 let kind=economic_kind(envelope.kind);let digest=hex::encode(envelope.digest);
@@ -1165,6 +1181,10 @@ impl PlatformFollowerRecovery {
             Err(error) => Promise::reject(&error),
         }
     }
+    #[wasm_bindgen(js_name=prepareRefund)]
+    pub fn prepare_refund(&self, capability: &JsValue) -> Promise {
+        self.control.economic(capability, EconomicMutation::Refund)
+    }
     #[wasm_bindgen(js_name=prepareSwipe)]
     pub fn prepare_swipe(&self, capability: &JsValue) -> Promise {
         self.control.economic(capability, EconomicMutation::Swipe)
@@ -1180,10 +1200,9 @@ impl PlatformFollowerRecovery {
     }
     #[wasm_bindgen(js_name=dispatchPreparedRecovery)]
     pub fn dispatch_prepared_recovery(&self, capability: &JsValue, kind: &str) -> Promise {
-        match economic_dispatch_kind(kind) {
-            Ok(kind) => self
-                .control
-                .economic(capability, EconomicMutation::Dispatch(kind)),
+        let (retry, name) = kind.strip_prefix("retry-").map_or((false, kind), |v| (true, v));
+        match economic_dispatch_kind(name) {
+            Ok(kind) => self.control.economic(capability, if retry { EconomicMutation::Retry(kind) } else { EconomicMutation::Dispatch(kind) }),
             Err(error) => Promise::reject(&error),
         }
     }

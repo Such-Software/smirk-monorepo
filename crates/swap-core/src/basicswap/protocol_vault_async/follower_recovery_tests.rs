@@ -119,7 +119,7 @@ fn chain_times(
             version: block::Version::ONE,
             prev_blockhash: prev,
             merkle_root: TxMerkleNode::from_byte_array(root),
-            time: if height > 105 && tip_time.is_some() {
+            time: if height > (if refund.is_some() { 215 } else { 105 }) && tip_time.is_some() {
                 tip_time.unwrap()
             } else if height < 200 {
                 10000 + height as u32 * 150
@@ -819,8 +819,42 @@ pub(super) fn exercise(
             6,
         )
         .unwrap();
-        let cutoff = birth + ltc_evidence::csv_seconds(graph.refund.input[0].sequence).unwrap()
-            - ltc_evidence::RELEASE_MARGIN_SECONDS;
+        let maturity = birth + ltc_evidence::csv_seconds(graph.refund.input[0].sequence).unwrap();
+        if mode == 73 {
+            let before = chain_times(&graph, None, None, 116, Some(&initial), false, Some((maturity-1) as u32));
+            let at = chain_times(&graph, None, None, 116, Some(&initial), false, Some(maturity as u32));
+            let earlier = native.chain(before.to_string().as_bytes(), &prior).unwrap();
+            assert!(native.mature_refund(&earlier).is_err());
+            let mature = native.chain(at.to_string().as_bytes(), &prior).unwrap();
+            assert_eq!(native.mature_refund(&mature).unwrap(), refund);
+            let mut no_unspent=at.clone();no_unspent["unspent"]["lock"]["rows"]=json!([]);
+            let parsed=native.chain(no_unspent.to_string().as_bytes(),&prior).unwrap();assert!(native.mature_refund(&parsed).is_err());
+            let mut competing=at.clone();competing["claim"]=competing["lock"].clone();
+            let parsed=native.chain(competing.to_string().as_bytes(),&prior).unwrap();assert!(native.mature_refund(&parsed).is_err());
+            let mut reorg=at.clone();reorg["prior_anchor"]["hash"]=json!("22".repeat(32));assert!(native.chain(reorg.to_string().as_bytes(),&prior).is_err());
+            let refund_source=chain(&graph,Some(refund),None,240,Some(&initial),true);
+            let parsed=native.chain(refund_source.to_string().as_bytes(),&prior).unwrap();
+            let raw=parsed.source.refund.as_ref().unwrap();let checked=ltc_evidence::raw_transaction(raw,parsed.anchor.height,true).unwrap();
+            let (_,refund_birth)=ltc_evidence::confirmed(&checked,&ltc_evidence::LtcTip{height:parsed.anchor.height.to_string(),median_time:parsed.mtp.to_string()},6).unwrap();
+            let (admitted,original)=native.open_original().unwrap();
+            let (_,_,canonical)=follower_claim::canonical_graph(&original,&admitted).unwrap();
+            let swipe_maturity=refund_birth+ltc_evidence::csv_seconds(canonical.swipe.input[0].sequence).unwrap();
+            for offset in [1,0] {let source=chain_times(&graph,Some(refund),None,240,Some(&initial),true,Some((swipe_maturity-offset) as u32));let parsed=native.chain(source.to_string().as_bytes(),&prior).unwrap();assert_eq!(native.swipe_recipe(&parsed).is_ok(),offset==0);}
+            assert!(advance(&backend, recovered.prepare_refund(before.to_string().as_bytes(), &wow)).is_err());
+            advance(&backend, recovered.prepare_refund(at.to_string().as_bytes(), &wow)).unwrap();
+            let mut again = at.clone(); again["prior_anchor"] = anchor(&at);
+            let digest = advance(&backend, recovered.begin_effect(durable::EffectKind::Refund, again.to_string().as_bytes(), &wow)).unwrap();
+            let first = recovered.take_effect(durable::EffectKind::Refund, digest).unwrap().into_wire();
+            assert_eq!(first, refund);
+            advance(&backend, recovered.finish_effect(durable::EffectKind::Refund, durable::Outcome::Unknown)).unwrap();
+            let second_digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Refund, again.to_string().as_bytes(), &wow)).unwrap();
+            assert_eq!(second_digest, digest);
+            let second = recovered.take_effect(durable::EffectKind::Refund, second_digest).unwrap().into_wire();
+            assert_eq!(second, first);
+            advance(&backend, recovered.close()).unwrap();
+            return;
+        }
+        let cutoff = maturity - ltc_evidence::RELEASE_MARGIN_SECONDS;
         for offset in [0, 1] {
             let raw = chain_times(
                 &graph,
@@ -1022,6 +1056,84 @@ pub(super) fn exercise(
         drive_all(&backends, recovered.close()).unwrap();
         return;
     }
+    if mode == 72 || mode == 74 || mode == 75 {
+        let before_latch=backend.borrow().record.clone();
+        assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,claim_chain.to_string().as_bytes(),&wow)).is_err());
+        assert_eq!(backend.borrow().record,before_latch);
+        let first = recovered.take_effect(durable::EffectKind::Claim, claim_intent).unwrap().into_wire();
+        advance(&backend, recovered.finish_effect(durable::EffectKind::Claim, durable::Outcome::Unknown)).unwrap();
+        let mut again = claim_chain.clone(); again["prior_anchor"] = anchor(&claim_chain);
+        if mode == 74 {
+            let key = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+            let legacy_raw=backend.borrow().record.clone().unwrap();
+            let legacy=durable::State::decode(&legacy_raw,&key,&locator).unwrap();
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&legacy_raw,&key,&locator).is_ok());
+            let legacy_json=serde_json::to_value(&legacy).unwrap();
+            assert_eq!(legacy_json["version"],1);
+            assert!(legacy_json["effects"].as_array().unwrap().iter().all(|row|row.get("attempts").is_none()));
+            backend.borrow_mut().fault=Fault::UnknownAfterCommit;
+            assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,again.to_string().as_bytes(),&wow)).is_err());
+            assert!(recovered.take_effect(durable::EffectKind::Claim,claim_intent).is_err());
+            let migrated_raw=backend.borrow().record.clone().unwrap();
+            let stored=durable::State::decode(&migrated_raw,&key,&locator).unwrap();
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&migrated_raw,&key,&locator).is_err());
+            // Exercise the owning fenced-store CAS against the stale V1 digest,
+            // even granting the synthetic attacker the currently held fence.
+            let (namespace,fence)={let b=backend.borrow();(b.namespace.unwrap(),b.fence)};
+            let mut stale=command(Kind::Commit,namespace,fence,OperationId(987654));
+            stale.expected=Some(hash(&legacy_raw));stale.next=Some(NextRecord::new(legacy_raw.clone()).unwrap());
+            assert!(matches!(backend.borrow_mut().apply(&mut stale),Err(StoreError::Conflict)));
+            assert_eq!(backend.borrow().record.as_ref().unwrap(),&migrated_raw);
+            let migrated_json=serde_json::to_value(&stored).unwrap();
+            assert_eq!(migrated_json["version"],2);
+            // The previous V1 effect schema denied every unknown field.  This
+            // synthetic mirror checks the actual encoded V2 effect is refused.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct V1Effect { #[allow(dead_code)] kind: Value, #[allow(dead_code)] digest: Value, #[allow(dead_code)] outcome: Value }
+            let original_effect=legacy_json["effects"].as_array().unwrap()[0].clone();
+            let migrated_effect=migrated_json["effects"].as_array().unwrap()[0].clone();
+            assert!(serde_json::from_value::<V1Effect>(original_effect).is_ok());
+            assert!(serde_json::from_value::<V1Effect>(migrated_effect).is_err());
+            assert_eq!(stored.wire(durable::EffectKind::Claim).unwrap(),first);
+            drive_all(&backends,recovered.close()).unwrap();
+            assert!(backend.borrow_mut().restart_after_known_release().is_err(), "uncertain storage fence must not be treated as retired");
+            return;
+        }
+        if mode == 75 {
+            let writes=backend.borrow().writes.len();let watched=Rc::clone(&backend);
+            recovery_ctx.hook.replace(Some(Box::new(move||{let b=watched.borrow();b.writes.len()>writes && b.trace.last()==Some(&(Kind::Readback,Phase::Delivered)) && b.jobs.is_empty()})));
+            assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,again.to_string().as_bytes(),&wow)).is_err());
+            assert!(recovered.take_effect(durable::EffectKind::Claim,claim_intent).is_err());
+            let key=requester_owner_keys::recovery_protector(&setup.root,locator.wallet,locator.scope,locator.session);
+            let stored=durable::State::decode(&backend.borrow().record.clone().unwrap(),&key,&locator).unwrap();
+            assert_eq!(stored.wire(durable::EffectKind::Claim).unwrap(),first);
+            drive_all(&backends,recovered.close()).unwrap();return;
+        }
+        let before_computations = follower_claim::recovery_completions().len();
+        for _ in 0..10 {
+            let digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), &wow)).unwrap();
+            assert_eq!(digest, claim_intent);
+            assert_eq!(recovered.take_effect(durable::EffectKind::Claim, digest).unwrap().into_wire(), first);
+            advance(&backend, recovered.finish_effect(durable::EffectKind::Claim, durable::Outcome::Unknown)).unwrap();
+        }
+        assert_eq!(follower_claim::recovery_completions().len(), before_computations);
+        let saved = backend.borrow().record.clone();
+        let mut reorg = again.clone(); reorg["prior_anchor"]["hash"] = json!("22".repeat(32));
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, reorg.to_string().as_bytes(), &wow)).is_err());
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), b"{}" )).is_err());
+        assert_eq!(backend.borrow().record, saved);
+        let key = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+        let raw=backend.borrow().record.clone().unwrap();
+        let actual=durable::State::decode(&raw,&key,&locator).unwrap();
+        assert_eq!(serde_json::to_value(&actual).unwrap()["version"],2);
+        assert_eq!(actual.wire(durable::EffectKind::Claim).unwrap(),first);
+        recovery_ctx.active.set(false);
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), &wow)).is_err());
+        assert_eq!(backend.borrow().record, saved);
+        advance(&backend, recovered.close()).unwrap();
+        return;
+    }
     recovery_ctx.now.set(recovery_ctx.now.get() + 30);
     assert!(
         recovered
@@ -1064,6 +1176,13 @@ pub(super) fn exercise(
             .is_err(),
         "Unknown outcome retained a dispatch latch"
     );
+    let protector=requester_owner_keys::recovery_protector(&setup.root,locator.wallet,locator.scope,locator.session);
+    let saved=backend.borrow().record.clone().unwrap();let stored=durable::State::decode(&saved,&protector,&locator).unwrap();
+    let swipe_wire=stored.wire(durable::EffectKind::Swipe).unwrap().to_vec();
+    let swipe_again=advance(&backend,recovered.retry_effect(durable::EffectKind::Swipe,swipe_retry.to_string().as_bytes(),&wow)).unwrap();
+    assert_eq!(swipe_again,swipe_intent);
+    assert_eq!(recovered.take_effect(durable::EffectKind::Swipe,swipe_again).unwrap().into_wire(),swipe_wire);
+    advance(&backend,recovered.finish_effect(durable::EffectKind::Swipe,durable::Outcome::Unknown)).unwrap();
     let spend_chain = chain(
         &graph,
         Some(refund),
@@ -1248,7 +1367,8 @@ pub(super) fn exercise(
         .take_effect(durable::EffectKind::WowSweep, first)
         .unwrap();
     assert_eq!(dispatched.digest, first);
-    assert!(!dispatched.into_wire().is_empty());
+    let first_wire=dispatched.into_wire();
+    assert!(!first_wire.is_empty());
     assert!(recovered
         .take_effect(durable::EffectKind::WowSweep, first)
         .is_err());
@@ -1275,6 +1395,10 @@ pub(super) fn exercise(
         )
     )
     .is_err());
+    let retry=advance(&backend,recovered.retry_effect(durable::EffectKind::WowSweep,renewed.to_string().as_bytes(),&wow)).unwrap();
+    assert_eq!(retry,first);
+    assert_eq!(recovered.take_effect(durable::EffectKind::WowSweep,retry).unwrap().into_wire(),first_wire);
+    advance(&backend,recovered.finish_effect(durable::EffectKind::WowSweep,durable::Outcome::Unknown)).unwrap();
     recovery_ctx.now.set(recovery_ctx.until.get());
     assert!(recovered.archive().is_err());
     advance(&backend, recovered.close()).unwrap();
@@ -1439,3 +1563,17 @@ fn mutate_metadata_input(value: &mut Value) -> bool {
         Value::Null => false,
     }
 }
+
+#[test]
+fn follower_retains_exact_claim_across_retries() { original_follower_chain(72, true); }
+#[test]
+fn follower_refund_requires_first_csv_and_retries_exact_wire() { original_follower_chain(73, true); }
+
+#[test]
+fn follower_retry_unknown_commit_retains_wire_and_refuses_uncertain_fence() { original_follower_chain(74, true); }
+
+#[test]
+fn follower_retry_post_readback_stale_owner_releases_no_wire() { original_follower_chain(75, true); }
+
+#[test]
+fn follower_exact_swipe_and_wow_sweep_retries() { original_follower_chain(76, true); }

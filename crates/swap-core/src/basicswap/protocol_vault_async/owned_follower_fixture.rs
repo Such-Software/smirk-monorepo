@@ -454,7 +454,7 @@ fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
             assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
             #[cfg(feature="basicswap-owned-follower-recovery")]
-            if (60..=71).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
+            if (60..=76).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
                 let graph = setup.owner.test_ltc_graph();
                 let variants = if _claim_mode == 60 { [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff].into_iter().map(|flag| {
                     let resign = |raw: &[u8], parent: &bitcoin::Transaction| {

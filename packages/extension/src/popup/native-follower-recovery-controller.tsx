@@ -19,9 +19,9 @@ import {promptOperationPassword} from './operation-password-dialog';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
  readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
- readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'completed'|'closed';
+ readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'refund-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'completed'|'closed';
  readonly metadata:NativeFollowerRecoveryMetadata;
- readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+ readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep'|'refund';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
  readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
@@ -31,6 +31,8 @@ const labels:Readonly<Record<FollowerEconomicAction,string>>=Object.freeze({
  'prepare-swipe':'Check refund conditions and prepare Litecoin recovery','prepare-sweep':'Verify refund conditions and prepare WOW recovery',
  'sign-sweep':'Sign the exact WOW recovery transaction','dispatch-claim':'Broadcast the retained Litecoin claim',
  'dispatch-swipe':'Broadcast the retained Litecoin recovery transaction','dispatch-wow-sweep':'Broadcast the retained WOW recovery transaction',
+ 'prepare-refund':'Verify the first timelock and retain the original Litecoin refund','dispatch-refund':'Broadcast the original retained Litecoin refund',
+ 'retry-claim':'Rebroadcast the exact retained Litecoin claim','retry-swipe':'Rebroadcast the exact retained Litecoin recovery','retry-wow-sweep':'Rebroadcast the exact retained WOW recovery','retry-refund':'Rebroadcast the exact retained Litecoin refund',
 });
 const hash=(wire:Uint8Array)=>bytesToHex(sha256(wire));
 const fail=(cause:string):never=>{throw new Error(`Native swap recovery refused: ${cause}.`);};
@@ -130,18 +132,18 @@ export class NativeFollowerRecoveryController {
  }
  #decode(action:FollowerEconomicAction,raw:string,preview:ReturnType<typeof captureFollowerRecoveryAction>['preview']):void {
   let metadata:NativeFollowerRecoveryMetadata,effect:NativeFollowerRecoveryView['effect']=null;
-  if(action.startsWith('dispatch-')){
+  if(action.startsWith('dispatch-')||action.startsWith('retry-')){
    const value=json(raw,64*1024),keys=['schema','kind','wireDigest32','localId','outcome','metadataJson'];
-   if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))||value.schema!==1||value.kind!==action.slice(9)
+   if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))||value.schema!==1||value.kind!==(action.startsWith('retry-')?action.slice(6):action.slice(9))
     ||value.wireDigest32!==preview.wireDigest32||value.localId!==preview.localId||!['submitted','unknown'].includes(String(value.outcome)))return fail('effect association');
    metadata=nativeFollowerRecoveryMetadata(json(value.metadataJson as string,16*1024));
-   effect=Object.freeze({kind:value.kind as 'claim'|'swipe'|'wow-sweep',wireDigest32:value.wireDigest32 as string,localId:value.localId as string,outcome:value.outcome as 'submitted'|'unknown'});
+   effect=Object.freeze({kind:value.kind as 'claim'|'swipe'|'wow-sweep'|'refund',wireDigest32:value.wireDigest32 as string,localId:value.localId as string,outcome:value.outcome as 'submitted'|'unknown'});
   }else metadata=nativeFollowerRecoveryMetadata(json(raw,16*1024));
   if(!this.#metadata)return fail('not opened');
   for(const key of ['wallet32','session32','graph32','source32','artifact32','v4Digest32','v4Revision','msg4Receipt32','baseCapsuleDigest32','policyDigest32','watchReceiptDigest32','targetDigest32','originalLtcProof32'] as const)if(metadata[key]!==this.#metadata[key])return fail('metadata association');
   if(BigInt(metadata.revision)<BigInt(this.#metadata.revision)||JSON.stringify(metadata.c1)!==JSON.stringify(this.#metadata.c1)||JSON.stringify(metadata.signedDeposit)!==JSON.stringify(this.#metadata.signedDeposit))return fail('checkpoint association');
   this.#metadata=metadata;this.#effect=effect;
-  this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
+  this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-refund'?'refund-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
  }
  request(action:FollowerEconomicAction,digest32?:string):Promise<void>{
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));

@@ -683,6 +683,43 @@ impl RecoveryCapsule {
             .filter(|remaining| *remaining > 0)
             .ok_or(Failure::Clock)
     }
+    /// Rebuild the one refund authorized by the original sealed graph; no new signature.
+    fn retained_refund(&self) -> Result<Vec<u8>> {
+        let (original, state) = self.open_original()?;
+        let (_, terms, graph) = follower_claim::canonical_graph(&state, &original)?;
+        plain_refund::verify(&state.bound.kal, &state.bound.sighash, &state.bound.leader_signature)?;
+        plain_refund::verify(&state.own.public, &state.bound.sighash, &state.plain)?;
+        let mut refund = graph.refund;
+        refund.input.first_mut().ok_or(Failure::Identity)?.witness = Witness::from_slice(&[
+            &[][..], state.bound.leader_signature.as_slice(), state.plain.as_slice(), terms.lock_script().as_bytes(),
+        ]);
+        Ok(serialize(&refund))
+    }
+    pub(super) fn validate_retained_refund(&self, wire: &[u8]) -> Result<()> {
+        if wire != self.retained_refund()?.as_slice() { return Err(Failure::Identity); }
+        Ok(())
+    }
+    /// Fixed post-first-CSV recovery branch; selected-node data is not chainwork proof.
+    pub(super) fn mature_refund(&self, chain: &RecoveryChain) -> Result<Vec<u8>> {
+        let (original, state) = self.open_original()?;
+        let (lock, _, graph) = follower_claim::canonical_graph(&state, &original)?;
+        let raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
+        let checked = ltc_evidence::raw_transaction(raw, chain.anchor.height, true)?;
+        let tx = ltc_evidence::source_transaction(&checked)?;
+        source_shape(&chain.source, &tx, raw)?;
+        if strip(&tx)? != serialize(lock.transaction()) || chain.source.claim.is_some() || chain.source.refund.is_some()
+            || chain.source.refund_spend.as_ref().is_some_and(Option::is_some)
+            || chain.source.swipe.as_ref().is_some_and(Option::is_some)
+            || !ltc_evidence::positive_unspent(&chain.source.unspent.lock, &tx, graph_lock_index(&state, &original)?)? {
+            return Err(Failure::Reserved);
+        }
+        let (_, birth) = ltc_evidence::confirmed(&checked, &ltc_evidence::LtcTip {
+            height: chain.anchor.height.to_string(), median_time: chain.mtp.to_string(),
+        }, 6)?;
+        let maturity = birth.checked_add(ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?).ok_or(Failure::Clock)?;
+        if chain.mtp < maturity { return Err(Failure::Clock); }
+        self.retained_refund()
+    }
     fn checked_refund(
         &self,
         chain: &RecoveryChain,

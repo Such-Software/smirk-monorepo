@@ -34,7 +34,7 @@ function selectedBodies(source: string): string {
   }).outputText;
 }
 
-type Action = 'observe-claim-credit' | 'observe-deposit' | 'prepare-claim' | 'dispatch-claim' | 'dispatch-wow-sweep';
+type Action = 'observe-claim-credit' | 'observe-deposit' | 'prepare-claim' | 'dispatch-claim' | 'dispatch-wow-sweep' | 'retry-claim' | 'dispatch-refund' | 'prepare-refund';
 async function model(kind: Action = 'dispatch-claim') {
   const source = await readFile(sourceUrl, 'utf8'), code = selectedBodies(source);
   const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -83,13 +83,15 @@ async function model(kind: Action = 'dispatch-claim') {
     previewAction(actionName: string, frame?: Uint8Array) { const value: any = { schema: 1, action: actionName,
       bindingDigest32: hash(7), metadataDigest32: bytesToHex(sha256(new TextEncoder().encode(metadata))),
       frameDigest32: frame ? bytesToHex(sha256(frame)) : null, wowRequestJson: wowRequest,
-      wireDigest32: actionName.startsWith('dispatch-') ? wireDigest : null, localId: actionName.startsWith('dispatch-') ? localId : null }; return JSON.stringify(Object.fromEntries(previewKeys.map(key => [key, value[key]]))); },
+      wireDigest32: (actionName.startsWith('dispatch-') || actionName.startsWith('retry-')) ? wireDigest : null, localId: (actionName.startsWith('dispatch-') || actionName.startsWith('retry-')) ? localId : null }; return JSON.stringify(Object.fromEntries(previewKeys.map(key => [key, value[key]]))); },
     observeClaimCredit() { return JSON.stringify({schema:1,kind:'follower-ltc-claim-credit',status:'verified',transaction32:localId,wireDigest32:wireDigest,receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}); },
     async observeDeposit(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7));
       await api.readFollowerRecoveryWowEvidence(childHost, grant, wowRequest); return metadata; },
     async prepareClaim(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7)); return metadata; },
+    async prepareRefund(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7)); return metadata; },
     async dispatchPreparedRecovery(cap: object, name: string) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7));
-      const result = await api.dispatchFollowerRecoveryEffect(childHost, grant, name, wire, wireDigest, localId); return JSON.stringify(result); },
+      const effectKind=name.startsWith('retry-')?name.slice(6):name;
+      const result = await api.dispatchFollowerRecoveryEffect(childHost, grant, effectKind, wire, wireDigest, localId); return JSON.stringify(result); },
   };
   const recovery: any = { original, host: childHost, native, signed: hash(3), busy: false };
   original.followerRecovery = recovery;
@@ -250,4 +252,19 @@ test('claim observation refuses native identity substitution and stale owners',a
  const f=await model('observe-claim-credit');const original=f.native.observeClaimCredit;f.native.observeClaimCredit=()=>original().replace(f.localId,hash(99));
  const result=await f.api.observeFollowerClaimCredit(f.originalHost);assert.equal(result.state,'unknown');assert.equal(f.counts().posts,0);
  const g=await model('observe-claim-credit');g.final(()=>g.revokeChild());await assert.rejects(g.api.observeFollowerClaimCredit(g.originalHost));assert.equal(g.counts().posts,0);
+});
+
+test('exact follower retry passes one captured wire to its fixed transport',async()=>{
+ const f=await model('retry-claim');const result=JSON.parse(await f.start());assert.equal(result.wireDigest32,f.wireDigest);assert.equal(f.counts().posts,1);
+});
+test('refund preparation claims its fixed action without a POST',async()=>{
+ const f=await model('prepare-refund');await f.start();assert.equal(f.counts().posts,0);
+});
+test('refund broadcast accepts only the fixed captured transaction',async()=>{
+ const f=await model('dispatch-refund');const result=JSON.parse(await f.start());assert.equal(result.wireDigest32,f.wireDigest);assert.equal(f.counts().posts,1);
+});
+
+test('late retry transport completion cannot start another POST or report success after owner abort',async()=>{
+ const f=await model('retry-claim');f.hold('held');const pending=f.start();await Promise.race([f.entered.promise,pending.then(()=>{throw Error('early');})]);
+ f.actionAbort.abort();await turn();assert.equal(f.counts().posts,1);assert.ok(f.original.followerJobs.size>0);f.terminal.resolve();await assert.rejects(pending);await turn();assert.equal(f.counts().posts,1);assert.equal(f.original.followerJobs.size,0);
 });

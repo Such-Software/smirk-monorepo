@@ -1995,7 +1995,7 @@ export function abandonLeaderFundingContinuity(reference:LeaderFundingContinuity
 
 
 /** Fixed lexical original-controller port, never public options or restored funding authority. */
-export type FollowerEconomicAction = 'observe-deposit'|'prepare-claim'|'prepare-swipe'|'prepare-sweep'|'sign-sweep'|'dispatch-claim'|'dispatch-swipe'|'dispatch-wow-sweep';
+export type FollowerEconomicAction = 'observe-deposit'|'prepare-claim'|'prepare-swipe'|'prepare-sweep'|'sign-sweep'|'dispatch-claim'|'dispatch-swipe'|'dispatch-wow-sweep'|'prepare-refund'|'dispatch-refund'|'retry-claim'|'retry-swipe'|'retry-wow-sweep'|'retry-refund';
 export interface FollowerFundingActionScope {
   readonly signal: AbortSignal; readonly deadline: number; readonly monotonicDeadline: number;
   readonly kind: 'prepare-recovery' | 'fund-wow' | 'broadcast-wow' | 'export-recovery-backup' | 'verify-recovery-backup' | 'observe-claim-credit' | FollowerEconomicAction;
@@ -2008,6 +2008,7 @@ export interface FollowerRecoveryNative {
   observeDeposit?(capability:unknown):Promise<string>;
   prepareClaim?(capability:unknown,frame:Uint8Array):Promise<string>;
   prepareSwipe?(capability:unknown):Promise<string>;
+  prepareRefund?(capability:unknown):Promise<string>;
   prepareSweep?(capability:unknown):Promise<string>;
   signSweep?(capability:unknown):Promise<string>;
   dispatchPreparedRecovery?(capability:unknown,kind:string):Promise<string>;
@@ -2857,8 +2858,8 @@ interface FollowerEconomicGrant extends FollowerEconomicCapability { readonly ho
 const followerEconomicPreparations=new WeakMap<FollowerRecoveryPreparedAction,FollowerEconomicPreparation>();
 const followerEconomicCapabilities=new WeakMap<object,FollowerEconomicCapability>();
 const followerEconomicGrants=new WeakMap<object,FollowerEconomicGrant>();
-const followerEconomicActions=new Set<FollowerEconomicAction>(['observe-deposit','prepare-claim','prepare-swipe','prepare-sweep','sign-sweep','dispatch-claim','dispatch-swipe','dispatch-wow-sweep']);
-const followerEconomicMethods=['previewAction','ltcRequest','metadata','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
+const followerEconomicActions=new Set<FollowerEconomicAction>(['observe-deposit','prepare-claim','prepare-swipe','prepare-sweep','sign-sweep','dispatch-claim','dispatch-swipe','dispatch-wow-sweep','prepare-refund','dispatch-refund','retry-claim','retry-swipe','retry-wow-sweep','retry-refund']);
+const followerEconomicMethods=['previewAction','ltcRequest','metadata','observeDeposit','prepareClaim','prepareSwipe','prepareRefund','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
 function economicRecovery(host:ProtocolBridgeHost):FollowerEconomicRecoveryState {
   const state=owner(host), original=state.recoveryGroup?.original, recovery=original?.restoredFollower?.recovery??original?.followerRecovery;
   if(!original||!recovery||recovery.host!==host||recovery.original!==original)throw refused();
@@ -2914,7 +2915,7 @@ export function captureFollowerRecoveryAction(host:ProtocolBridgeHost,action:Fol
     if(raw.schema!==1||raw.action!==action||raw.metadataDigest32!==bytesToHex(sha256(new TextEncoder().encode(metadata)))
       ||raw.frameDigest32!==(owned?bytesToHex(sha256(owned)):null)||typeof raw.wowRequestJson!=='string')throw refused();
     followerHash(raw.bindingDigest32);
-    if(action.startsWith('dispatch-')){followerHash(raw.wireDigest32);followerHash(raw.localId);}
+    if(action.startsWith('dispatch-')||action.startsWith('retry-')){followerHash(raw.wireDigest32);followerHash(raw.localId);}
     else if(raw.wireDigest32!==null||raw.localId!==null)throw refused();
     const request=wowEconomicRequest(raw.wowRequestJson);
     if(request.transaction32!==current.signedDeposit.transaction32||action==='prepare-sweep'&&request.realGlobalIndex===null)throw refused();
@@ -3033,8 +3034,8 @@ export function readFollowerRecoveryWowEvidence(host:ProtocolBridgeHost,grant:un
   });
 }
 export function dispatchFollowerRecoveryEffect(host:ProtocolBridgeHost,grant:unknown,kind:string,supplied:Uint8Array,wireDigest32:string,localId:string):Promise<Readonly<{schema:1;kind:string;wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>> {
-  const saved=economicGrant(host,grant),actions:Record<string,FollowerEconomicAction>={claim:'dispatch-claim',swipe:'dispatch-swipe','wow-sweep':'dispatch-wow-sweep'};
-  if(!Object.hasOwn(actions,kind)||saved.prepared.preview.action!==actions[kind]||saved.dispatched)throw refused();
+  const saved=economicGrant(host,grant),kinds=new Set(['claim','swipe','wow-sweep','refund']);
+  if(!kinds.has(kind)||![`dispatch-${kind}`,`retry-${kind}`].includes(saved.prepared.preview.action)||saved.dispatched)throw refused();
   const wire=copyBytes(supplied,1,kind==='wow-sweep'?1_000_000:100_000);
   try{
     followerHash(wireDigest32);followerHash(localId);
@@ -3062,9 +3063,11 @@ export function executeFollowerRecoveryAction(host:ProtocolBridgeHost,reference:
       if(name==='observe-deposit'&&native.observeDeposit)result=await native.observeDeposit(capability);
       else if(name==='prepare-claim'&&native.prepareClaim&&prepared.frame)result=await native.prepareClaim(capability,prepared.frame);
       else if(name==='prepare-swipe'&&native.prepareSwipe)result=await native.prepareSwipe(capability);
+      else if(name==='prepare-refund'&&native.prepareRefund)result=await native.prepareRefund(capability);
       else if(name==='prepare-sweep'&&native.prepareSweep)result=await native.prepareSweep(capability);
       else if(name==='sign-sweep'&&native.signSweep)result=await native.signSweep(capability);
       else if(name.startsWith('dispatch-')&&native.dispatchPreparedRecovery)result=await native.dispatchPreparedRecovery(capability,name.slice('dispatch-'.length));
+      else if(name.startsWith('retry-')&&native.dispatchPreparedRecovery)result=await native.dispatchPreparedRecovery(capability,name);
       else throw refused();
       economicCurrent(prepared,action);if(!followerEconomicCapabilities.get(capability)?.consumed)throw refused();
       if(typeof result!=='string'||result.length>64*1024)throw refused();return result;

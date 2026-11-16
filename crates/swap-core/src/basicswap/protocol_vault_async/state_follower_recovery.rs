@@ -32,6 +32,8 @@ pub(super) struct State {
     pub(super) sweep_signed: Vec<u8>,
     pub(super) swipe_prepared: Vec<u8>,
     pub(super) swipe_signed: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) refund_signed: Vec<u8>,
     pub(super) effects: Vec<Effect>,
     #[serde(skip)]
     metadata_projection: Option<MetadataProjection>,
@@ -59,6 +61,7 @@ pub(super) enum EffectKind {
     Claim,
     WowSweep,
     Swipe,
+    Refund,
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
@@ -72,7 +75,10 @@ pub(super) struct Effect {
     kind: EffectKind,
     digest: [u8; 32],
     outcome: Outcome,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    attempts: u64,
 }
+fn is_zero(value: &u64) -> bool { *value == 0 }
 impl State {
     pub(super) fn new(capsule: RecoveryCapsule) -> Result<Self> {
         capsule.validate()?;
@@ -97,13 +103,14 @@ impl State {
             sweep_signed: Vec::new(),
             swipe_prepared: Vec::new(),
             swipe_signed: Vec::new(),
+            refund_signed: Vec::new(),
             effects: Vec::new(),
             metadata_projection,
         })
     }
     pub(super) fn validate(&self) -> Result<()> {
         self.capsule.validate()?;
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
             || self.revision == 0
             || self.anchor.source != self.capsule.original_anchor.source
             || self.anchor.height < self.capsule.original_anchor.height
@@ -112,7 +119,9 @@ impl State {
             || self.signed_deposit.is_some() && self.reservation.is_none()
             || (!self.swipe_signed.is_empty() && self.swipe_prepared.is_empty())
             || (self.sweep_started && self.sweep_prepared.is_empty())
-            || self.effects.len() > 3
+            || self.effects.len() > if self.version == 1 { 3 } else { 4 }
+            || (self.version == 1 && !self.refund_signed.is_empty())
+            || (!self.refund_signed.is_empty() && (self.signed_deposit.is_none() || self.deposit.is_empty()))
         {
             return Err(Failure::Identity);
         }
@@ -164,8 +173,13 @@ impl State {
         } else if !self.sweep_signed.is_empty() || !self.refund_spend.is_empty() {
             return Err(Failure::Identity);
         }
+        if !self.refund_signed.is_empty() {
+            self.capsule.validate_retained_refund(&self.refund_signed)?;
+        }
         for (i, e) in self.effects.iter().enumerate() {
-            if self.effects[..i].iter().any(|p| p.kind == e.kind)
+            if (self.version == 1 && e.attempts != 0) || (self.version == 2 && e.attempts == 0)
+                || (self.version == 1 && e.kind == EffectKind::Refund)
+                || self.effects[..i].iter().any(|p| p.kind == e.kind)
                 || hash(self.wire(e.kind)?) != e.digest
             {
                 return Err(Failure::Identity);
@@ -206,6 +220,7 @@ impl State {
             }
             EffectKind::WowSweep => &self.sweep_signed,
             EffectKind::Swipe => &self.swipe_signed,
+            EffectKind::Refund => &self.refund_signed,
         };
         if b.is_empty() {
             return Err(Failure::Reserved);
@@ -221,7 +236,29 @@ impl State {
             kind,
             digest,
             outcome: Outcome::Intent,
+            attempts: if self.version == 1 { 0 } else { 1 },
         });
+        Ok(digest)
+    }
+    /// Migrate authenticated V1 state only when the fixed retry/refund lane is used.
+    pub(super) fn migrate_v2(&mut self) -> Result<()> {
+        if self.version == 1 {
+            self.version = 2;
+            for effect in &mut self.effects { effect.attempts = 1; }
+        }
+        if self.version != 2 { return Err(Failure::Identity); }
+        Ok(())
+    }
+    /// Reopen only the exact retained wire; no preparation or signing is performed.
+    pub(super) fn retry_effect(&mut self, kind: EffectKind) -> Result<[u8; 32]> {
+        let digest = hash(self.wire(kind)?);
+        let index = self.effects.iter().position(|e| e.kind == kind).ok_or(Failure::Reserved)?;
+        let prior = &self.effects[index];
+        if prior.digest != digest { return Err(Failure::Identity); }
+        let attempts = (if self.version == 1 { 1 } else { prior.attempts }).checked_add(1).ok_or(Failure::Revision)?;
+        self.migrate_v2()?;
+        self.effects[index].attempts = attempts;
+        self.effects[index].outcome = Outcome::Intent;
         Ok(digest)
     }
     pub(super) fn dispatch_intent(&self, kind: EffectKind, digest: [u8; 32]) -> bool {

@@ -423,12 +423,36 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.state.sweep_signed = wire;
         self.save().await
     }
+    /// Retain only the original capsule's fully signed first-CSV refund.
+    pub(super) async fn prepare_refund(&mut self, ltc: &[u8], wow: &[u8]) -> Result<()> {
+        self.current()?;
+        self.check_deposit(wow)?;
+        let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
+        let wire = self.state.capsule.mature_refund(&chain)?;
+        if !self.state.refund_signed.is_empty() {
+            if self.state.refund_signed != wire { return Err(Failure::Identity); }
+            return Ok(());
+        }
+        self.retain_initial_deposit(wow)?;
+        self.state.migrate_v2()?;
+        self.state.refund_signed = wire;
+        self.state.anchor = chain.anchor;
+        self.save().await
+    }
     pub(super) async fn begin_effect(
         &mut self,
         kind: state::EffectKind,
         ltc: &[u8],
         wow: &[u8],
     ) -> Result<[u8; 32]> {
+        self.begin_effect_inner(kind, ltc, wow, false).await
+    }
+    /// Explicit owner-authorized retry of exactly the retained signed bytes.
+    pub(super) async fn retry_effect(&mut self, kind: state::EffectKind, ltc: &[u8], wow: &[u8]) -> Result<[u8; 32]> {
+        self.begin_effect_inner(kind, ltc, wow, true).await
+    }
+    async fn begin_effect_inner(&mut self, kind: state::EffectKind, ltc: &[u8], wow: &[u8], retry: bool) -> Result<[u8; 32]> {
+        if self.ready_effect.is_some() { return Err(Failure::Reserved); }
         let checked = self.current()?;
         self.check_deposit(wow)?;
         let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
@@ -440,6 +464,11 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             state::EffectKind::Swipe => {
                 let unsigned = self.state.capsule.swipe_recipe(&chain)?;
                 if unsigned != self.state.swipe_prepared {
+                    return Err(Failure::Identity);
+                }
+            }
+            state::EffectKind::Refund => {
+                if self.state.capsule.mature_refund(&chain)? != self.state.refund_signed {
                     return Err(Failure::Identity);
                 }
             }
@@ -455,7 +484,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             }
         }
         self.current()?;
-        let digest = self.state.begin_effect(kind)?;
+        let digest = if retry { self.state.retry_effect(kind)? } else { self.state.begin_effect(kind)? };
         self.state.anchor = chain.anchor;
         self.save().await?;
         self.current()?;
