@@ -21,7 +21,7 @@ test('the admitted ABI refuses fixture constructors, secret getters and missing 
     assertNativeProductExports([...full(), { name, kind: 'function' }]);
     assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'memory' }]));
   }
-  for (const name of ['owned_leader_funded_peer_claim', 'platformleadersettlement_fixtureWowEvidence',
+  for (const name of ['owned_leader_funded_peer_claim', 'platformleadersettlement_fixtureWowEvidence', 'platformleadersettlement_fixtureSweepInclusion',
     'platformleadersettlement_exportSpendKey', 'platformownedjournal_exportRoot'])
     assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'function' }]));
   assert.throws(() => assertNativeProductExports(full().filter(value => value.name !== 'platformleadersettlement_previewExactFundingRetry')));

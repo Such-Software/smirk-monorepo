@@ -464,6 +464,18 @@ impl Record {
         Ok(super::wow_settlement::wow_deposit_evidence::verify_retained_sweep_inclusion(&view, &effect.bytes, raw)?)
     }
 
+    /// Fixture-only source for this owner's retained submitted sweep, never a signer or dispatcher.
+    #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+    pub(super) fn fixture_sweep_inclusion(&self, checkpoint: [u8; 32]) -> Result<Vec<u8>> {
+        if checkpoint == [0; 32] { return Err(Failure::Identity); }
+        self.validate()?;
+        self.retained_sweep_identity(checkpoint)?;
+        let effect = self.effects.iter().find(|row| row.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(&view, &effect.bytes))
+    }
+
     /// Authenticate both positive settlement branches against this sealed record.
     /// The caller must still bind the live storage fence and selected transports.
     #[allow(dead_code)]

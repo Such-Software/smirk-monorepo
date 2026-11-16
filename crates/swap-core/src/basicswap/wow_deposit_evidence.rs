@@ -1238,9 +1238,9 @@ fn synthetic_capsule_evidence_inner(
     synthetic_transaction_evidence(capsule, ring, changed_prior, tx)
 }
 
-/// Test-only inclusion source for an exact retained sweep. The remaining source
+/// Fixture-only inclusion source for an exact retained sweep. The remaining source
 /// fields are unused by the inclusion verifier and do not attest recipient ownership.
-#[cfg(test)]
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
 pub(in crate::basicswap::protocol_vault_async) fn synthetic_sweep_inclusion(
     capsule: &SettlementCapsule, signed: &[u8],
 ) -> Vec<u8> {

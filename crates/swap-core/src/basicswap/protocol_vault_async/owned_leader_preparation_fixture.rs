@@ -1964,6 +1964,7 @@ mod funded_tests {
         )
         .unwrap();
         assert!(cached.retained_sweep_identity(intent).is_err());
+        assert!(cached.fixture_sweep_inclusion(intent).is_err());
         let retained = hash(
             cached
                 .exact_wire(sealed::EffectKind::WowSweep, wire)
@@ -2054,6 +2055,9 @@ mod funded_tests {
         let (cold, cold_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         assert_eq!(cold_digest, submitted_digest);
         let before = cold.metadata(cold_digest).unwrap();
+        let fixture_source = cold.fixture_sweep_inclusion(cold_digest).unwrap();
+        assert!(cold.observe_sweep_inclusion(&fixture_source).is_ok());
+        assert!(cold.fixture_sweep_inclusion([0; 32]).is_err());
         let public = cold.retained_sweep_identity(cold_digest).unwrap();
         let parsed:serde_json::Value = serde_json::from_str(&public).unwrap();
         assert_eq!(parsed["transaction32"], hex::encode(local));

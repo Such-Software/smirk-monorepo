@@ -620,6 +620,18 @@ impl PlatformLeaderSettlement {
         self.inner.store.check_live().map_err(leader_failure)?;
         Ok(bytes)
     }
+    /// Fixture-only selected-source data for the exact retained submitted sweep.
+    #[cfg(feature = "browser-funded-leader-fixtures")]
+    #[wasm_bindgen(js_name=fixtureSweepInclusion)]
+    pub fn fixture_sweep_inclusion(&self) -> std::result::Result<Vec<u8>, JsValue> {
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() { return Err(leader_failure(native::Failure::Busy)); }
+        let bytes = self.inner.record.borrow().as_ref().ok_or_else(|| refused("fixture case unavailable", None))?
+            .fixture_sweep_inclusion(self.inner.checkpoint.get()).map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() { return Err(leader_failure(native::Failure::Busy)); }
+        Ok(bytes)
+    }
     /// Public transaction bytes only. The normal native deposit admission remains mandatory.
     #[cfg(feature = "browser-funded-leader-fixtures")]
     #[wasm_bindgen(js_name=fixtureWowTransactionEvidence)]
