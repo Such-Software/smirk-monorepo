@@ -27,12 +27,12 @@
  * ```
  */
 
-import { AssetRegistry } from './registry';
-import { btc } from './assets/btc';
-import { ltc } from './assets/ltc';
-import { xmr } from './assets/xmr';
-import { wow } from './assets/wow';
-import { grin } from './assets/grin';
+import { AssetRegistry } from './registry.js';
+import { btc } from './assets/btc.js';
+import { ltc } from './assets/ltc.js';
+import { xmr } from './assets/xmr.js';
+import { wow } from './assets/wow.js';
+import { grin } from './assets/grin.js';
 
 // ----- Re-exports -----
 
@@ -48,9 +48,9 @@ export type {
   NetworkName,
   NetworkInfo,
   SwapRoute,
-} from './types';
+} from './types.js';
 
-export { AssetRegistry, AssetRegistryError, type ListFilter } from './registry';
+export { AssetRegistry, AssetRegistryError, type ListFilter } from './registry.js';
 
 // ----- Built-in definitions, exported for direct import -----
 //
@@ -110,6 +110,6 @@ export function mustGetAsset(id: string) {
   return registry.mustGet(id);
 }
 
-export function listAssets(filter?: import('./registry').ListFilter) {
+export function listAssets(filter?: import('./registry.js').ListFilter) {
   return registry.list(filter);
 }
