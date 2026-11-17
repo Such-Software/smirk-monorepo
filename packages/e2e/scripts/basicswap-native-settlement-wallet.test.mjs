@@ -180,3 +180,37 @@ test('actual submitted-wire evidence recipe passes the owning API schema and emp
  response={data:{...exports.submittedCreditEvidence('00',transaction,109),output_indices:[]}};
  const refused=await methods.getWowEvidence({transaction},read);assert.equal(refused.code,'WOW_SOURCE_SCHEMA');assert.equal(refused.data,undefined);assert.equal(calls,4);
 });
+
+
+test('historical source generation rejects caller case data and forged opener tokens',async()=>{
+ const source=await readFile(new URL('../../core/src/internal/native-leader-funding-qualification.ts',import.meta.url),'utf8');
+ const server=createServer(),origin=await listenSettlementLoopback(server);
+ try{
+  const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40:'a'.repeat(40),nativeBuildSourceCommit40:'9'.repeat(40),nativeSourceDigest32:'b'.repeat(64),productWasmDigest32:'c'.repeat(64),productGlueDigest32:'d'.repeat(64),walletWasmDigest32:'e'.repeat(64)};
+  assert.doesNotThrow(()=>activateSettlementQualification(source,configuration,server));
+  assert.throws(()=>activateSettlementQualification(source,{...configuration,historicalId32:'1'.repeat(64),historicalSession32:'2'.repeat(64),historicalGraphDigest32:'3'.repeat(64)},server));
+  assert.throws(()=>activateSettlementQualification(source,configuration,server,Object.freeze({})));
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
+test('actual Core synthetic opener token prefix is one-use and binds wallet store case and relay identity',async()=>{
+ const ts=(await import('typescript')).default,source=await readFile(new URL('../../core/src/swaps/basicswap/protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true),owner=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='openHistoricalLeaderSettlement');assert.ok(owner?.body);
+ const statements=[];for(const row of owner.body.statements){if(ts.isVariableStatement(row)&&row.declarationList.declarations.some(n=>ts.isIdentifier(n.name)&&n.name.text==='loaded'))break;statements.push(row.getText(tree));}
+ const code=ts.transpileModule(statements.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const tokens=new WeakMap(),run=new Function('syntheticHistoricalOpeners','refused','wallet','store','id','relayUrls','syntheticToken',code+';return synthetic;');
+ const wallet={},store={},relays=Object.freeze(['ws://127.0.0.1:9000/relay']);let currents=0;
+ const mint=()=>{const key=Object.freeze({});tokens.set(key,{wallet,store,id:'1'.repeat(64),relays,current(){currents++;}});return key;};
+ assert.equal(run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,undefined),undefined);
+ const token=mint();assert.ok(run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,token));assert.equal(tokens.has(token),false);assert.equal(currents,1);
+ assert.throws(()=>run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,token));
+ for(const [w,s,id,r]of [[{},store,'1'.repeat(64),relays],[wallet,{},'1'.repeat(64),relays],[wallet,store,'2'.repeat(64),relays],[wallet,store,'1'.repeat(64),[...relays]]])assert.throws(()=>run(tokens,()=>Error('refused'),w,s,id,r,mint()));
+});
+test('actual historical callback keeps live synthetic source and stored identity checks',async()=>{
+ const ts=(await import('typescript')).default,source=await readFile(new URL('../../core/src/swaps/basicswap/protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ const owner=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='openHistoricalLeaderSettlement');let callback;
+ for(const row of owner.body.statements)if(ts.isVariableStatement(row))for(const declaration of row.declarationList.declarations)if(ts.isIdentifier(declaration.name)&&declaration.name.text==='historicalCurrent')callback=declaration;
+ assert.ok(callback);const code=ts.transpileModule('const '+callback.getText(tree)+';',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ let current=true,stored=true,calls=0;
+ const invoke=new Function('synthetic','recovery','refused','assertSyntheticHistoricalSettlementBinding','id','followerProductSource','descriptor','assertNativeHistoricalProduct','nativeProductSurface','loaded',code+';return historicalCurrent;')({current(){calls++;if(!current)throw Error('revoked');}},{schema:1},()=>Error('refused'),()=>{if(!stored)throw Error('stored');},'1'.repeat(64),()=>({}),{},()=>{throw Error('ordinary path must not be used');},()=> 'browser',{});
+ invoke();assert.equal(calls,1);current=false;assert.throws(invoke);current=true;stored=false;assert.throws(invoke);
+});

@@ -28,7 +28,7 @@ import { nativeFollowerBackupSourceFacts, nativeFollowerRecoveryMetadata, NATIVE
 import { currentFirstNativeLeaderAdmission, FirstNativeLeaderRefusal, nativeLeaderApprovalCommitment, type FirstNativeLeaderAdmission } from '../../../core/dist/internal/native-first-leader-admission.js';
 import { currentFirstDesktopLeaderAdmission } from '../../../core/dist/internal/native-first-desktop-leader-admission.js';
 import type { FirstOriginalLeaderAdmission } from '../../../core/dist/internal/first-original-leader-admission.js';
-import { currentNativeLeaderFundingQualification } from '../../../core/dist/internal/native-leader-funding-qualification.js';
+import { currentNativeLeaderFundingQualification, currentSyntheticHistoricalSettlementQualification, assertSyntheticHistoricalSettlementBinding } from '../../../core/dist/internal/native-leader-funding-qualification.js';
 import { WalletKeystore, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../../core/dist/keystore.js';
 import { assertFirstNativeLeaderOriginal, bindFirstNativeLeaderOriginal, claimFirstNativeLeaderHost, claimSyntheticLeaderQualificationHost } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 /** Foreground-owned native swap journals and settlement operations. */
@@ -46,7 +46,7 @@ import { api, chainProviders, ChromeLocalStorage, readBackendConfig, BACKEND_CON
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
-import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
+import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
   readLeaderPriorBackupCases,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,closeNativeSettledSourceProof,
@@ -2545,11 +2545,48 @@ export function openNativeSettlement(id:string,relayUrls:readonly string[],cance
 export function openNativeFundedSettlement(id:string,relayUrls:readonly string[],cancelSignal?:AbortSignal):Promise<OwnedSettlementHandle> {
   return openNativeSettlementOwned(id,relayUrls,cancelSignal,true);
 }
-const historicalProofHandles=new WeakMap<OwnedSettlementHandle,{native:NativeSettlement;host:NativeSettlementHost;recipient:NativeHistoricalRecipientBinding}>();
-async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void):Promise<OwnedSettlementHandle> {
+/** Distinct synthetic custody, never an ordinary extension enrollment. */
+async function captureSyntheticSettlementHistoricalSource(wallet:UnlockedWallet,id:string,relays:readonly string[]):Promise<LeaderPresentationSource>{
+  const configuration=currentSyntheticHistoricalSettlementQualification();
+  if(id!==configuration.historicalId32)return fail('capability');
+  const signal=walletKeystore.captureSessionSignal(wallet),backend=backendScope(api),dialect=api.getWalletApiStyle();
+  const source=await settlementBackupArtifact();
+  const check=(funding:boolean)=>{
+    if(funding)return fail('capability');
+    walletKeystore.assertUnlockedWallet(wallet);
+    if(signal.aborted||!backend.current()||api.getWalletApiStyle()!==dialect||dialect!=='namespaced'
+      ||api.getBaseUrl()!==configuration.origin+'/api/v1'||currentSyntheticHistoricalSettlementQualification()!==configuration
+      ||relays.length!==1||relays[0]!==configuration.origin.replace('http:','ws:')+'/relay')return fail('capability');
+    foreground();source.assertCurrent();assertSyntheticHistoricalSettlementBinding(id,source.value);
+  };
+  check(false);return Object.freeze({initial:null,check});
+}
+/** A manager factory can capture this scope; callers never supply an opener or policy. */
+export async function captureSyntheticSettlementHistoricalSession(wallet:UnlockedWallet):Promise<Readonly<{id:string;check():void}>>{
+  const configuration=currentSyntheticHistoricalSettlementQualification();
+  const source=await captureSyntheticSettlementHistoricalSource(wallet,configuration.historicalId32,Object.freeze([configuration.origin.replace('http:','ws:')+'/relay']));
+  return Object.freeze({id:configuration.historicalId32,check:()=>source.check(false)});
+}
+async function openSyntheticSettlementQualification(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,funded:boolean):Promise<OwnedSettlementHandle>{
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
-  if(readNativeSwapSourcePolicy().historicalRecovery!=='available')return fail('capability');
+  currentSyntheticHistoricalSettlementQualification();h32(id);
+  const wallet=walletKeystore.getUnlocked(),relays=settlementRelaySelection(relayUrls);
+  const source=await captureSyntheticSettlementHistoricalSource(wallet,id,relays);
+  return openNativeSettlementOwned(id,relays,cancelSignal,funded,undefined,source);
+}
+export function openSyntheticHistoricalSettlementQualification(id:string,relays:readonly string[],signal?:AbortSignal):Promise<OwnedSettlementHandle>{
+  return openSyntheticSettlementQualification(id,relays,signal,false);
+}
+export function openSyntheticFundedSettlementQualification(id:string,relays:readonly string[],signal?:AbortSignal):Promise<OwnedSettlementHandle>{
+  return openSyntheticSettlementQualification(id,relays,signal,true);
+}
+const historicalProofHandles=new WeakMap<OwnedSettlementHandle,{native:NativeSettlement;host:NativeSettlementHost;recipient:NativeHistoricalRecipientBinding}>();
+async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void,syntheticSource?:LeaderPresentationSource):Promise<OwnedSettlementHandle> {
+  if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
+  if(cancelSignal?.aborted)return fail('canceled');
+  if(syntheticSource)syntheticSource.check(false);
+  else if(readNativeSwapSourcePolicy().historicalRecovery!=='available')return fail('capability');
   h32(id);const relays=settlementRelaySelection(relayUrls);
   const wallet=walletKeystore.getUnlocked();
   const session=await capture(Math.floor(wallet.sessionExpiresAtMs!==undefined?wallet.sessionExpiresAtMs/1000:clock()/1000+600),true);
@@ -2572,7 +2609,7 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
       await authorizeSwapSettlement(wallet,'Open the saved P2P swap recovery data.',session.foregroundEpoch.capture().signal);}
     session.checkOwner();proofAccess?.();
     const codec=await walletKeystore.captureSettlementCodec(wallet);session.checkOwner();store=new SettlementStore(wallet,codec);
-    const opening=await openHistoricalLeaderSettlement(wallet,store,id,relays);host=opening.host;session.checkOwner();
+    const opening=syntheticSource?await openSyntheticHistoricalLeaderSettlement(wallet,store,id,relays):await openHistoricalLeaderSettlement(wallet,store,id,relays);host=opening.host;session.checkOwner();
     const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)return fail('wallet');
     const scope=h32(opening.wallet32),root=hkdf(sha256,seed,scope,concatBytes(d('Smirk/native-wallet-root/v1'),scope),32);
     try{
@@ -2584,9 +2621,11 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
     proofAccess?.();const recipient=fundedRecipient?await bindHistoricalLeaderRecipient(host,native.metadata(),()=>({metadata:native!.metadata(),request:native!.ltcEvidenceRequest()}),()=>({metadata:native!.metadata(),identity:native!.retainedWowSweep()})):undefined;session.checkOwner();
     // The descriptor is authenticated by both the retained store and the native capsule opener above.
     const recovery=validateRecoveryDescriptor(validateSettlementDescriptor(opening.descriptor).recoveryDescriptorJson);
-    const historicalSource=recovery.schema===2?await captureReverseHistoricalSource(wallet,'requester'):undefined;session.checkOwner();
+    const historicalSource=syntheticSource??(recovery.schema===2?await captureReverseHistoricalSource(wallet,'requester'):undefined);session.checkOwner();
     handle=ownedSettlement(native,host,session,false,cancelSignal,recipient,historicalSource);
-    if(historicalSource){
+    if(syntheticSource){
+      historicalSettlementSources.set(handle,Object.freeze({reverse:false,source:syntheticSource}));
+    }else if(historicalSource){
       if(!fundedRecipient)await registerLeaderSettlementIn(reverseLeaderOwners.settlements,handle,native,host,session,historicalSource,false);
       historicalSettlementSources.set(handle,Object.freeze({reverse:true,source:historicalSource}));
     }else if(!fundedRecipient){

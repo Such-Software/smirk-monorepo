@@ -16,7 +16,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
-import { historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement,ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, exportOrdinaryMakerPublicOffer, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
+import { historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement,ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, exportOrdinaryMakerPublicOffer, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, openSyntheticFundedSettlementQualification, captureSyntheticSettlementHistoricalSession, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
   inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ordinaryPublicNativeSource, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
@@ -98,6 +98,14 @@ export class NativeSwapSessionRefusal extends Error {
 }
 const refuse = (cause: ConstructorParameters<typeof NativeSwapSessionRefusal>[0]): never => { throw new NativeSwapSessionRefusal(cause); };
 
+const syntheticHistoricalSessions=new WeakMap<NativeSwapSession,Readonly<{id:string;check():void}>>();
+/** Fixed synthetic controller only; the normal constructor never auto-detects a qualification. */
+export async function createSyntheticHistoricalSettlementSession(wallet:UnlockedWallet):Promise<NativeSwapSession>{
+  const scope=await captureSyntheticSettlementHistoricalSession(wallet);scope.check();
+  const session=new NativeSwapSession(wallet);
+  try{scope.check();syntheticHistoricalSessions.set(session,scope);session.view();return session;}
+  catch(error){await session.close();throw error;}
+}
 /** Construct only for the actual unlocked wallet; construction performs no storage or service reads. */
 export class NativeSwapSession {
   readonly #wallet: UnlockedWallet;
@@ -180,7 +188,7 @@ export class NativeSwapSession {
   #check(): void {
     if (this.#closing || this.#controller.signal.aborted) return refuse('closed');
     try {
-      walletKeystore.assertUnlockedWallet(this.#wallet);
+      walletKeystore.assertUnlockedWallet(this.#wallet);syntheticHistoricalSessions.get(this)?.check();
       const now = Date.now(), mono = performance.now();
       if (!Number.isSafeInteger(now) || now < this.#lastWall || !Number.isFinite(mono) || mono < this.#lastMono
         || mono >= this.#monoUntil || (this.#walletExpiry !== undefined && (!Number.isSafeInteger(this.#walletExpiry) || now >= this.#walletExpiry)))
@@ -594,8 +602,9 @@ export class NativeSwapSession {
   }
   /** A saved Ready row is only a candidate. The genuine native opener proves funding. */
   checkReceivedWow(id:string,relayUrls:readonly string[]):Promise<void>{
-    this.#check();
-    if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement||this.#hasReverse()||readNativeSwapSourcePolicy().historicalRecovery!=='available'
+    this.#check();const synthetic=syntheticHistoricalSessions.get(this);
+    if(synthetic&&synthetic.id!==id)return Promise.reject(new NativeSwapSessionRefusal('record'));
+    if(this.#maker||this.#taker||this.#followerRecovery||this.#settlement||this.#hasReverse()||(!synthetic&&readNativeSwapSourcePolicy().historicalRecovery!=='available')
       ||(this.#fundedRecoveryView&&this.#fundedRecoveryView.id!==id))return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const row=this.#recoveries.state==='ready'?this.#recoveries.summaries.find(value=>value.id===id):undefined;
     if(!row||row.phase!=='Ready'||row.backendIdentity32!==settlementBackendIdentity(this.#backend.url,this.#style))return Promise.reject(new NativeSwapSessionRefusal('record'));
@@ -605,7 +614,7 @@ export class NativeSwapSession {
       this.#fundedRecoveryView=Object.freeze({id,result:Object.freeze({state:'checking' as const})});const revision=this.#emit();
       const check=()=>{this.#check();if(this.#revision!==revision)return refuse('changed');};
       try{
-        check();if(!this.#fundedRecovery)this.#fundedRecovery=await openNativeFundedSettlement(id,relays,this.#controller.signal);
+        check();if(!this.#fundedRecovery)this.#fundedRecovery=synthetic?await openSyntheticFundedSettlementQualification(id,relays,this.#controller.signal):await openNativeFundedSettlement(id,relays,this.#controller.signal);
         const handle=this.#fundedRecovery;check();
         const result=await observeOwnedHistoricalRecipient(handle);check();
         if(this.#fundedRecovery!==handle)return refuse('changed');

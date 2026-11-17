@@ -1,3 +1,4 @@
+import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
 import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 /// <reference path="./protocol-owner-wasm.d.ts" />
@@ -1467,16 +1468,42 @@ export function closeNativeSettledSourceProof(proof:NativeSettledSourceProof):vo
   settledSourceProofs.delete(proof);saved.free();
 }
 
+// Private one-use opener. A copied object or caller policy cannot enter it.
+const syntheticHistoricalOpeners=new WeakMap<object,Readonly<{wallet:UnlockedWallet;store:SettlementStore;id:string;relays:readonly string[];current:()=>void}>>();
+/** Closed synthetic controller only, bound to its original case and actual loaded tuple. */
+export async function openSyntheticHistoricalLeaderSettlement(wallet:UnlockedWallet,store:SettlementStore,id:string,relayUrls:readonly string[]):ReturnType<typeof openHistoricalLeaderSettlement>{
+  const configuration=currentSyntheticHistoricalSettlementQualification(),relays=Object.freeze([...relayUrls]);
+  const current=()=>{
+    if(nativeProductSurface()!=='browser'||currentSyntheticHistoricalSettlementQualification()!==configuration
+      ||api.getBaseUrl()!==configuration.origin+'/api/v1'||api.getWalletApiStyle()!=='namespaced'
+      ||relays.length!==1||relays[0]!==configuration.origin.replace('http:','ws:')+'/relay')throw refused();
+    assertSyntheticHistoricalSettlementBinding(id,followerProductSource());
+  };
+  current();const token=Object.freeze({type:'synthetic-historical-settlement-opener'});
+  syntheticHistoricalOpeners.set(token,{wallet,store,id,relays,current});
+  try{return await openHistoricalLeaderSettlement(wallet,store,id,relays,token);}
+  finally{syntheticHistoricalOpeners.delete(token);}
+}
 /** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */
 export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, store: SettlementStore, id: string,
-  relayUrls: readonly string[]): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
+  relayUrls: readonly string[], syntheticToken?:object): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
+  const synthetic=syntheticToken===undefined?undefined:syntheticHistoricalOpeners.get(syntheticToken);
+  if(syntheticToken!==undefined){
+    if(!synthetic||synthetic.wallet!==wallet||synthetic.store!==store||synthetic.id!==id||synthetic.relays!==relayUrls)throw refused();
+    syntheticHistoricalOpeners.delete(syntheticToken);synthetic.current();
+  }
   const loaded=followerProductSource();
-  if(!currentNativeHistoricalProduct('leader',nativeProductSurface(),loaded)&&!currentNativeHistoricalProduct('reverse-requester',nativeProductSurface(),loaded))throw new NativeHistoricalProductRefusal();
+  if(!synthetic&&!currentNativeHistoricalProduct('leader',nativeProductSurface(),loaded)&&!currentNativeHistoricalProduct('reverse-requester',nativeProductSurface(),loaded))throw new NativeHistoricalProductRefusal();
   WalletKeystore.ltcSpendGateFor(wallet); store.assertCurrent(); settlementHash(id);
   const record = await store.readCase(id); store.assertCurrent();
   if (record.phase !== 'Ready' || !record.capsule) throw refused();
   const descriptor = validateSettlementDescriptor(record.descriptor), recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-  const historicalCurrent=()=>assertNativeHistoricalProduct(recovery.schema===2?'reverse-requester':'leader',nativeProductSurface(),loaded,followerProductSource());
+  const historicalCurrent=()=>{
+    if(synthetic){
+      synthetic.current();if(recovery.schema!==1)throw refused();
+      assertSyntheticHistoricalSettlementBinding(id,followerProductSource(),descriptor);
+    }else assertNativeHistoricalProduct(recovery.schema===2?'reverse-requester':'leader',nativeProductSurface(),loaded,followerProductSource());
+  };
   historicalCurrent();
   const owner = JSON.parse(recovery.ownerDescriptorJson) as { walletScope32: string; backendIdentity32: string };
   const wallet32 = settlementDigest(concatBytes(new TextEncoder().encode('Smirk/native-wallet-scope/v1\0'),

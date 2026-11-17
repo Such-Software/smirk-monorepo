@@ -26,7 +26,7 @@ before(async () => {
   const authority = fileURLToPath(new URL('../../../../core/dist/internal/wallet-authority.js', import.meta.url));
   const wasm = fileURLToPath(new URL('../../../../wasm/dist/index.js', import.meta.url));
   await writeFile(input, [
-    `export { NativeSwapSession, NativeSwapSessionRefusal } from ${JSON.stringify(join(popup, 'native-swap-session.ts'))};`,
+    `export { NativeSwapSession, NativeSwapSessionRefusal, createSyntheticHistoricalSettlementSession } from ${JSON.stringify(join(popup, 'native-swap-session.ts'))};`,
     `export { walletKeystore, storage } from ${JSON.stringify(join(popup, 'singletons.ts'))};`,
     `export { generateMnemonicPhrase, api, chainProviders, createChainProviders, writeBackendConfig } from ${JSON.stringify(core)};`,
     `export { initialize } from ${JSON.stringify(wasm)};`,
@@ -230,4 +230,53 @@ test('actual App first-case callback rejects wallet and backend drift across man
 test('ordinary public stock facts stay unavailable on a genuine default-closed Session',async()=>{
  const actual=await wallet(),manager=new module.NativeSwapSession(actual),before=outbound;
  await assert.rejects(manager.publicOrdinaryStockCase());assert.equal(outbound,before);assert.equal(manager.view().closed,false);await manager.close();
+});
+
+
+test('shipping closed qualification cannot register a synthetic manager or open received WOW',async()=>{
+ const actual=await wallet();await assert.rejects(module.createSyntheticHistoricalSettlementSession(actual));
+ const manager=new module.NativeSwapSession(actual);
+ try{await manager.loadRecoveries();await assert.rejects(manager.checkReceivedWow('11'.repeat(32),['wss://relay.example.invalid/']),{cause:'unavailable'});assert.equal(manager.view().fundedRecovery,null);assert.equal(manager.view().settlement.state,'unavailable');}
+ finally{await manager.close();}
+});
+
+
+/** Routing model executes the actual check/method bodies; store/native proof remains the real browser fixture's job. */
+async function syntheticManagerRoutingModel(){
+ const ts=(await import('typescript')).default,source=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('manager.ts',source,ts.ScriptTarget.Latest,true),owner=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert.ok(owner);
+ const methods=['#check','checkReceivedWow'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(tree)===name);assert.ok(method);return method.getText(tree);});
+ const code=ts.transpileModule(`class RouteOwner{
+ #wallet=wallet;#walletSignal=signal;#walletGeneration=1;#provider=provider;#providerEpoch=1;#providerBinding=binding;#backend={url:'http://127.0.0.1:9000/api/v1',current:()=>true};#backendGeneration=1;#style='namespaced';
+ #controller=new AbortController();#lastWall=Date.now();#lastMono=0;#monoUntil=Infinity;#walletExpiry=undefined;#closing=undefined;#revision=0;
+ #maker=undefined;#taker=undefined;#followerRecovery=undefined;#settlement=undefined;#fundedRecovery=undefined;#fundedRecoveryView=null;
+ #recoveries={state:'ready',summaries:[{id:'1'.repeat(64),phase:'Ready',backendIdentity32:'backend'}]};
+ #revoked=()=>{this.#closing=Promise.resolve();};#hasReverse(){return false;}#emit(){return ++this.#revision;}#run(work){return work();}async #retire(handle){await handle.close();}
+ view(){return this.#fundedRecoveryView;}
+ ${methods.join('\n')}
+ }`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const scopes=new WeakMap(),signal=new AbortController().signal,wallet={seed:new Uint8Array(64)},provider={},api={getBackendGeneration:()=>1,getWalletApiStyle:()=> 'namespaced'},binding={client:api};
+ const calls:string[]=[];let available=false,current=true,retired=0,revokeOnOpen=false;
+ const handle=()=>({async close(){retired++;}});
+ const env={wallet,signal,provider,binding,api,syntheticHistoricalSessions:scopes,walletKeystore:{assertUnlockedWallet(){},captureSessionGeneration:()=>1,captureSessionSignal:()=>signal},chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>1,smirkBackendBinding:()=>binding,
+ readNativeSwapSourcePolicy:()=>({historicalRecovery:available?'available':'unavailable'}),settlementBackendIdentity:()=> 'backend',nativeMakerRelaySelection:(value:readonly string[])=>value,
+ openNativeFundedSettlement:async()=>{calls.push('ordinary');return handle();},openSyntheticFundedSettlementQualification:async()=>{calls.push('synthetic');if(revokeOnOpen)current=false;return handle();},observeOwnedHistoricalRecipient:async()=>({state:'waiting'}),NativeSwapSessionRefusal:class extends Error{constructor(readonly cause:string){super(cause);}},refuse:(cause:string)=>{throw Error(cause);}};
+ const names=Object.keys(env),Session=new Function(...names,code+';return RouteOwner;')(...Object.values(env));
+ return{Session,calls,register(instance:object){scopes.set(instance,{id:'1'.repeat(64),check(){if(!current)throw Error('source revoked');}});},ordinaryAvailable(){available=true;},revoke(){current=false;},revokeOnOpen(){revokeOnOpen=true;},retired:()=>retired};
+}
+test('exact registered manager uses only synthetic opener; ordinary manager retains ordinary routing',async()=>{
+ const m=await syntheticManagerRoutingModel(),synthetic=new m.Session();m.register(synthetic);
+ await synthetic.checkReceivedWow('1'.repeat(64),['ws://127.0.0.1:9000/relay']);assert.deepEqual(m.calls,['synthetic']);assert.equal(synthetic.view().result.state,'waiting');
+ const ordinary=new m.Session();await assert.rejects(ordinary.checkReceivedWow('1'.repeat(64),[]));assert.deepEqual(m.calls,['synthetic']);
+ m.ordinaryAvailable();await ordinary.checkReceivedWow('1'.repeat(64),[]);assert.deepEqual(m.calls,['synthetic','ordinary']);
+});
+test('wrong case or revoked manager scope opens no handle and cannot borrow another registration',async()=>{
+ for(const kind of ['wrong-case','revoked','unregistered']){
+  const m=await syntheticManagerRoutingModel(),owned=new m.Session();m.register(owned);const target=kind==='unregistered'?new m.Session():owned;
+  if(kind==='revoked')m.revoke();await assert.rejects(async()=>target.checkReceivedWow(kind==='wrong-case'?'2'.repeat(64):'1'.repeat(64),[]));assert.deepEqual(m.calls,[]);
+ }
+});
+test('source revocation during manager open retires the actual acquired handle without a verified view',async()=>{
+ const m=await syntheticManagerRoutingModel(),session=new m.Session();m.register(session);m.revokeOnOpen();
+ await assert.rejects(session.checkReceivedWow('1'.repeat(64),[]));assert.equal(m.retired(),1);assert.notEqual(session.view()?.result.state,'verified');
 });
