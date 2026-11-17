@@ -13,6 +13,7 @@ import { storage } from '../singletons';
 import { COMMUNITY_SERVERS } from '../server-directory';
 import { DEFAULT_BACKEND } from '../../backend-boot';
 import { rememberBackendAccount } from '../../backend-accounts';
+import { TorSettings } from './tor-settings';
 
 /**
  * The wallet may hold an account at the backend it is leaving, signed in
@@ -127,6 +128,7 @@ export function BackendRoute({
         onResetDefault={onResetDefault}
         onBack={onBack}
       />
+      <TorSettings />
     </div>
   );
 }

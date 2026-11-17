@@ -1,5 +1,5 @@
 /** Keep untrusted exception strings and private runtime state out of the UI. */
-export type StartupStage = 'native HTTP' | 'browser services' | 'wallet interface';
+export type StartupStage = 'native HTTP' | 'browser services' | 'private transport' | 'wallet interface';
 
 export function showStartupError(root: HTMLElement, stage: StartupStage): void {
   const panel = root.ownerDocument.createElement('div');

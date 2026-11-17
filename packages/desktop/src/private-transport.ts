@@ -143,3 +143,148 @@ export function torTransport(
     });
   };
 }
+
+/** What the user chose. Mirrors the popup's `TorChoice`. */
+export type TorChoice = { mode: 'managed' } | { mode: 'adopt'; port: number };
+
+/** Where the choice is remembered (the desktop's chrome.storage shim). */
+export interface ChoiceStore {
+  get(): Promise<TorChoice | null>;
+  set(choice: TorChoice | null): Promise<void>;
+}
+
+/** The part of `ApiClient` this needs. */
+export interface TransportTarget {
+  getBaseUrl(): string;
+  setTransport(transport: ((url: string, init: RequestInit) => Promise<Response>) | null): void;
+  subscribeBackendChanges(listener: () => void): () => void;
+}
+
+/**
+ * Installs the controller the popup reads from
+ * `globalThis.__smirk_private_transport__`, and turns Tor back on when the
+ * user had chosen it. Call before the popup boots, so that no backend
+ * request leaves before the transport is in place.
+ *
+ * Returns without installing anything when the native plugin is absent
+ * (a desktop build without the `private-transport` feature).
+ */
+export async function installPrivateTransport(
+  target: TransportTarget,
+  store: ChoiceStore,
+  invoke: Invoke = tauriInvoke as Invoke,
+): Promise<'absent' | 'off' | 'on' | 'failed'> {
+  const commands = torCommands(invoke);
+  try {
+    await commands.status();
+  } catch {
+    return 'absent';
+  }
+
+  let unsubscribe: (() => void) | null = null;
+  // The backend's routes, and the transport, follow the selected backend.
+  const route = async () => {
+    const canonical = target.getBaseUrl();
+    await commands.setRoutes([new URL(canonical).origin]);
+    target.setTransport(torTransport({ canonical }, 'backend', invoke));
+  };
+  /** Starts Tor. Requests made meanwhile wait for it, then go over Tor;
+   *  if it fails they fail. None goes out directly. */
+  const start = async (choice: TorChoice): Promise<TorStatus> => {
+    const startup = (async () => {
+      const status =
+        choice.mode === 'managed' ? await commands.enableManaged() : await commands.adopt(choice.port);
+      await route();
+      return status;
+    })();
+    target.setTransport(async (url, init) => {
+      await startup;
+      return torTransport({ canonical: target.getBaseUrl() }, 'backend', invoke)(url, init);
+    });
+    try {
+      const status = await startup;
+      unsubscribe?.();
+      unsubscribe = target.subscribeBackendChanges(() => {
+        // A route that cannot be registered leaves requests refused; never
+        // a direct connection.
+        void route().catch(() => target.setTransport(refuseAll));
+      });
+      return status;
+    } catch (error) {
+      target.setTransport(refuseAll);
+      throw error;
+    }
+  };
+
+  const controller = {
+    status: () => commands.status(),
+    probeLocal: () => commands.probeLocal(),
+    choice: () => store.get(),
+    async enable(choice: TorChoice) {
+      try {
+        const status = await start(choice);
+        await store.set(choice);
+        return status;
+      } catch (error) {
+        // Turning Tor on failed and nothing was remembered: the wallet is
+        // back where it was, on direct connections.
+        target.setTransport(null);
+        throw error;
+      }
+    },
+    async disable() {
+      unsubscribe?.();
+      unsubscribe = null;
+      target.setTransport(null);
+      await store.set(null);
+      return commands.disable();
+    },
+  };
+  (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = controller;
+
+  const remembered = await store.get().catch(() => null);
+  if (!remembered) return 'off';
+  // The user chose Tor before: if it does not start now, requests stay
+  // refused (start leaves refuseAll in place) and the wallet shows why.
+  try {
+    await start(remembered);
+    return 'on';
+  } catch {
+    return 'failed';
+  }
+}
+
+const refuseAll = async (): Promise<Response> => {
+  throw new Error('private-transport: Tor is unavailable; the request was not sent');
+};
+
+const CHOICE_KEY = 'smirkPrivateTransport';
+
+function validChoice(value: unknown): TorChoice | null {
+  if (!value || typeof value !== 'object') return null;
+  const choice = value as { mode?: unknown; port?: unknown };
+  if (choice.mode === 'managed') return { mode: 'managed' };
+  if (choice.mode === 'adopt' && (choice.port === 9050 || choice.port === 9150)) {
+    return { mode: 'adopt', port: choice.port };
+  }
+  return null;
+}
+
+/** The choice in the desktop's `chrome.storage.local` shim. A stored value
+ *  that does not parse counts as no choice. */
+export function chromeChoiceStore(): ChoiceStore {
+  const local = (globalThis as { chrome?: { storage?: { local?: chrome.storage.LocalStorageArea } } }).chrome
+    ?.storage?.local;
+  return {
+    async get() {
+      if (!local) return null;
+      const stored = (await local.get(CHOICE_KEY)) as Record<string, unknown>;
+      return validChoice(stored[CHOICE_KEY]);
+    },
+    async set(choice) {
+      if (!local) throw new Error('private-transport: storage unavailable');
+      if (choice) await local.set({ [CHOICE_KEY]: choice });
+      else await local.remove(CHOICE_KEY);
+    },
+  };
+}
