@@ -1,3 +1,4 @@
+import { nativeSwapLayoutCss } from '../native-swap-layout';
 import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
@@ -220,9 +221,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const field = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
   <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
    onInput={event => edit(key, event.currentTarget.value)} style={inputStyle} /></label>;
- return <section data-testid="native-swap-route" data-native-swap-case={captureCase}
+ return <section class="native-swap-page" data-testid="native-swap-route" data-native-swap-case={captureCase}
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
+  <style>{nativeSwapLayoutCss}</style>
   <h1>Peer-to-peer swaps</h1>
   <NativePrechargeIdentityPanel manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
@@ -267,19 +269,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
    onSettings={()=>{invalidatePublicOffer();void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'saved' ? <div>
-   <p>Saved records remain yours. Keep your recovery file. If this build cannot resume its swap generation, use a verified compatible recovery build. Opening this page does not migrate records.</p>
-   <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
-    onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
-    onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
-    onClaimCredit={()=>{if(view)report(invoke(manager=>manager.observeFollowerRecoveryClaim({scopeKey:view.scopeKey,revision:view.revision})));}}
-    onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
-    onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
-    onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
-    onClose={()=>{if(view)report(invoke(manager=>manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}} />
+  : section === 'saved' ? <div class="native-swap-stack">
+   <p class="native-swap-description">Resume a saved swap on this device, or open an encrypted recovery file. Keep your original wallet data and recovery file.</p>
    {view&&reverseActive?<Button testid="native-close-reverse" variant="secondary" disabled={view.busy||Boolean(view.taker?.busy||view.reverseMaker?.busy||view.reverseRequester?.busy||view.reverseLeader?.busy)} onClick={()=>{if(!view.busy)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>
     :view?.taker&&<Button testid="native-close-taker" variant="secondary" disabled={view.busy||view.taker.busy} onClick={()=>{if(!view.busy&&!view.taker?.busy)report(invoke(manager=>manager.closeTaker({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>}
-   <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={startUnlock}>Unlock fully to open a record</Button>}
    {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
    <NativeSwapRecovery canRefresh={!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)} result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && !view?.fundedRecovery && !reverseActive && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery||view?.fundedRecovery||reverseActive|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
@@ -290,6 +283,18 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      if (props.availability.state === 'needs-full-unlock') { startUnlock(); return; }
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
+   <details class="native-swap-card native-swap-file-recovery" data-testid="native-recovery-file-section" open={view?.followerRecovery ? true : undefined}>
+    <summary>Restore from a recovery file</summary>
+   <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
+    onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
+    onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
+    onClaimCredit={()=>{if(view)report(invoke(manager=>manager.observeFollowerRecoveryClaim({scopeKey:view.scopeKey,revision:view.revision})));}}
+    onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
+    onClose={()=>{if(view)report(invoke(manager=>manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}} />
+   </details>
+   <p class="native-swap-description">Opening this page does not migrate records. Earlier unsigned input holds may require their original recovery path.</p>
    {view?.fundedRecovery && <NativeSwapReceivedWow result={view.fundedRecovery.result} backendLabel={view.backendLabel} busy={view.busy}
     onCheck={()=>report(invoke(manager=>manager.checkReceivedWow(view.fundedRecovery!.id,props.draft.relays)))} onClose={()=>report(invoke(manager=>manager.closeFundedRecovery()))} />}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}

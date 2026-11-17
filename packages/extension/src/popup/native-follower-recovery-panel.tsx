@@ -19,11 +19,11 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
  const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
   onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
-  <h2>Restore a WOW for LTC swap</h2>
+  <h2>WOW for LTC recovery</h2>
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
    :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
   {!props.available&&<p role="status">Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.</p>}
-  {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.ready===false||props.busy||props.activeSession}
+  {!view&&<label class="native-swap-file-field">Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.ready===false||props.busy||props.activeSession}
    onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&props.ready!==false&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
   {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}

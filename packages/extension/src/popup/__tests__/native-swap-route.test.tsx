@@ -246,6 +246,28 @@ test('Saved recovery stays local on mount and a forced disabled file input canno
  for(const listener of file.listeners.get('change')??[])listener.call(file,{type:'change',currentTarget:file,target:file,defaultPrevented:false,preventDefault(){},stopPropagation(){}});
  await flush();assert.equal(opens,0);
 });
+
+test('saved records precede the optional file restore without starting recovery work', async () => {
+ await router.navigate('swap/native/saved'); let reads=0, opens=0;
+ show({...base(),onLoadRecoveries:async()=>{reads++;},onOpenFollowerRecovery:async()=>{opens++;}}); await flush();
+ const fileSection=byTestId(root,'native-recovery-file-section')!;
+ assert(fileSection); assert.equal(fileSection.getAttribute('open'),null);
+ const text=root.textContent;
+ assert(text.indexOf('Saved swaps on this device')<text.indexOf('Restore from a recovery file'));
+ assert.equal(reads,0); assert.equal(opens,0);
+ assert.ok(byTestId(root,'native-recovery-refresh'));
+});
+
+test('an active file recovery stays expanded with its guarded actions available', async () => {
+ await router.navigate('swap/native/saved'); const actual=presentation();
+ Object.assign(actual.view,{maker:null,followerRecovery:{closed:false,busy:false,foregroundSuspended:false,phase:'restored',
+  metadata:{signedDeposit:{transaction32:hash(50)}},effect:null,messages:[],listening:false}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'},followerRecoveryAvailable:true}); await flush();
+ assert.notEqual(byTestId(root,'native-recovery-file-section')!.getAttribute('open'),null);
+ assert.ok(byTestId(root,'native-saved-dispatch-claim'));
+ assert(!isDisabled(byTestId(root,'native-saved-close')!));
+ assert.deepEqual(actual.calls,['subscribe']);
+});
 test('Saved opens only the explicitly selected file and cancels pending custody acquisition on route exit',async()=>{
  await router.navigate('swap/native/saved');const selected=new File([new Uint8Array(40)],'synthetic-recovery.bin');let signal:AbortSignal|undefined,opens=0;
  show({...base(),availability:{state:'ready'},followerRecoveryAvailable:true,onOpenFollowerRecovery:async(file,cancel)=>{assert.equal(file,selected);signal=cancel;opens++;}});await flush();
