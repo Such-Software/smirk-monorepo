@@ -1588,6 +1588,7 @@ async fn a_data_directory_is_driven_by_one_process_at_a_time() {
         .await;
     // A busy directory is a wait, not a failure.
     assert_eq!(code, 2, "{out}");
+    assert_eq!(out["outcome"], "waiting", "{out}");
     assert!(
         out["error"].as_str().expect("text").contains("in use"),
         "{out}"
@@ -2246,9 +2247,10 @@ async fn a_fresh_resume_reaches_the_refund_while_the_monero_daemon_is_down() {
     drop(live);
     captured.rig.monero.lock().expect("not poisoned").down = true;
 
-    // `status` reports instead of refusing.
+    // `status` reports instead of refusing, and says the daemon went unread.
     let (code, out) = captured.rig.cli("status", &[]).await;
     assert_ne!(code, 3, "status is not a guard refusal: {out}");
+    assert!(out["swap"]["chain"]["monero_error"].is_string(), "{out}");
 
     captured.rig.mine(record.profile().cancel_timelock);
     let (states, out) = captured.rig.resume_to_completion(&[], 20).await;

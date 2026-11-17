@@ -461,11 +461,21 @@ pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSw
 #[must_use]
 pub fn fee_warning(fee: u64, input_amount: u64) -> Option<String> {
     let share = u128::from(input_amount) * u128::from(SWEEP_FEE_WARNING_BASIS_POINTS) / 10_000;
-    (fee > SWEEP_FEE_WARNING || u128::from(fee) > share).then(|| {
-        format!(
-            "RVW-10: the sweep fee of {fee} piconero is above {SWEEP_FEE_WARNING} piconero or {SWEEP_FEE_WARNING_BASIS_POINTS} basis points of the {input_amount} piconero input"
-        )
-    })
+    let over_absolute = fee > SWEEP_FEE_WARNING;
+    let over_share = u128::from(fee) > share;
+    let which = match (over_absolute, over_share) {
+        (false, false) => return None,
+        (true, false) => format!("above {SWEEP_FEE_WARNING} piconero"),
+        (false, true) => format!(
+            "above {SWEEP_FEE_WARNING_BASIS_POINTS} basis points of the {input_amount} piconero input"
+        ),
+        (true, true) => format!(
+            "above {SWEEP_FEE_WARNING} piconero and above {SWEEP_FEE_WARNING_BASIS_POINTS} basis points of the {input_amount} piconero input"
+        ),
+    };
+    Some(format!(
+        "RVW-10: the sweep fee of {fee} piconero is {which}"
+    ))
 }
 
 /// The fee rate for the sweep: the daemon's estimate at priority 2,

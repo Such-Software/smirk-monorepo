@@ -648,7 +648,7 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                         )));
                     }
                     (
-                        format!("{:?}-{}", record.swap_id(), kebab(&state)),
+                        format!("{}-{}", hex::encode(record.swap_id().as_bytes()), kebab(&state)),
                         Some((state, position.state.is_terminal())),
                     )
                 };
@@ -685,7 +685,8 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                     "command": parsed.command, "ok": false, "exit_code": error.exit_code(),
                     "error": error.to_string(),
                     "regtest_guard_refusal": matches!(&error, HarnessError::Guard(refusal) if refusal.exit_code() == 3),
-                    "outcome": if matches!(error, HarnessError::Waiting(_)) { "waiting" } else { "failed" },
+                    // Exit 2 is a wait in every case, a busy data directory included.
+                    "outcome": if error.exit_code() == 2 { "waiting" } else { "failed" },
                 }),
             )
         }

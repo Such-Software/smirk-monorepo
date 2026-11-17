@@ -901,7 +901,9 @@ impl Live {
         let mut monero_height = self.snapshot.monero_height;
         let mut monero_lock_confirmations = 0;
         let mut sweep_confirmations = 0;
-        let mut monero_error = None;
+        // RVW-18: a daemon the guard could not check is reported on every
+        // observation, whether or not this one would have asked it.
+        let mut monero_error = self.env.monero_unavailable.clone();
         let sweep_txid = match &position.state {
             State::SweepBuilt { sweep, .. } | State::SweepPublished { sweep, .. } => {
                 sweep::transaction_hash(sweep)

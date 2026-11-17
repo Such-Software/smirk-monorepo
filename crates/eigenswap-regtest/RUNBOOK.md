@@ -1,6 +1,6 @@
 # Runbook: the regtest taker harness against the reference maker
 
-> Status: every section ran live at bd2bd769 (`regtest-maker/live-swap-3/`); the second-review changes of 17083b96 and later have not · Updated 2026-11-16 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
+> Status: every section ran live at bd2bd769 (`regtest-maker/live-swap-3/`), and the changed behavior again at 536c1594 (`live-swap-4/`) · Updated 2026-11-17 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
 
 `eigenswap-regtest` is a test tool. It runs BTC to XMR swaps as the taker
 against the reference maker of the regtest environment, including the paths
