@@ -36,7 +36,16 @@ test('synthetic leader projection closes only both source data rows and preserve
  assert.throws(()=>closed.ordinaryLeaderProposal({}));assert.throws(()=>original.ordinaryLeaderProposal({}));
  assert.equal((await readFile(path,'utf8')),source);
  const already=projectSettlementClosedLeader(project.source,path);assert.equal(already.source,project.source);
- for(const bad of [source.replace(/reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission\|null\s*=\s*\{/, 'reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = acquire('),source+'\nexport const reviewedOrdinaryLeaderAdmission=null;'])assert.throws(()=>projectSettlementClosedLeader(bad,path));
+ const tree=ts.createSourceFile(path,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ for(const name of ['reviewedOrdinaryLeaderAdmission','reviewedHistoricalLeaderSupport']){
+  const declarations=tree.statements.filter(ts.isVariableStatement).flatMap(row=>[...row.declarationList.declarations]);
+  const declaration=declarations.find(row=>ts.isIdentifier(row.name)&&row.name.text===name);assert.ok(declaration?.initializer);
+  const start=declaration.initializer.getStart(tree),end=declaration.initializer.end;
+  for(const literal of ['null','{}'])assert.doesNotThrow(()=>projectSettlementClosedLeader(source.slice(0,start)+literal+source.slice(end),path));
+  const executable=source.slice(0,start)+'acquire()'+source.slice(end);assert.notEqual(executable,source);
+  assert.throws(()=>projectSettlementClosedLeader(executable,path));
+  assert.throws(()=>projectSettlementClosedLeader(source+'\nexport const '+name+'=null;',path));
+ }
 });
 test('synthetic LTC selector projection changes only the literal and rejects foreign forms',async()=>{
  const path=new URL('../../core/src/payments/utxo-spend-ledger.ts',import.meta.url).pathname,source=await readFile(path,'utf8'),ts=(await import('typescript')).default;
