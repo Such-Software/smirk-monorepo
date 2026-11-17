@@ -1,6 +1,6 @@
 # Outbound streams to swap counterparties
 
-> Status: draft, nothing implemented · Updated 2026-11-16 · Applies to: Smirk desktop and extension clients
+> Status: draft; provider 1's connector exists on branch `feat/smirk-connector-20261117`, not yet wired into the app · Updated 2026-11-17 · Applies to: Smirk desktop and extension clients
 
 This document owns one thing: how wallet code obtains a byte stream to a swap
 counterparty that only listens on TCP or a Tor onion service. Its first
@@ -77,7 +77,16 @@ interface.
 Notes:
 
 - **`desktop-tor`.** A native libp2p stack dials through the connector's
-  SOCKS5 port. The connector is the same component the linking design uses to
+  SOCKS5 port. `crates/smirk-connector` (its own Cargo workspace, branch
+  `feat/smirk-connector-20261117`) is that connector:
+  - arti-client 0.48.0, pinned exactly, with rustls, bundled SQLite, the
+    onion-service client and vanguards;
+  - a random loopback SOCKS5 port, where credentials name isolation groups,
+    so `eigenswap-net`'s per-swap credentials get separate circuits;
+  - no local name resolution, no local addresses through Tor, and no
+    clearnet dialer;
+  - `socks::probe` checks a Tor the user already runs before the app adopts
+    it. The connector is the same component the linking design uses to
   reach a Deck's onion address, so there is one Tor client per desktop app.
 - **`desktop-bridge`.** Browser native messaging reaches only the installed
   extension, which a loopback socket does not. The linking design notes that
