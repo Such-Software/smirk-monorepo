@@ -9,6 +9,24 @@ use tauri::utils::config::Config;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+/// Recognize only the bundled entry document, including Tauri's custom-scheme
+/// root URL, whose parsed path is empty rather than a slash.
+pub fn is_bundled_main_document(url: &url::Url) -> bool {
+    let local = matches!(
+        (url.scheme(), url.host_str()),
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+    );
+    let entry = matches!(url.path(), "/" | "/index.html")
+        || (url.scheme() == "tauri" && url.path().is_empty());
+    local
+        && entry
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// Construct embedded configuration and assets only. This does not create an
 /// application, window, storage directory, Keychain query or network client.
 pub fn context() -> tauri::Context<tauri::Wry> {
@@ -235,6 +253,43 @@ pub(crate) fn keychain_service() -> std::result::Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_document_accepts_framework_root_without_admitting_other_documents() {
+        let framework_root = url::Url::parse("tauri://localhost").unwrap();
+        assert!(framework_root.path().is_empty());
+        assert!(super::is_bundled_main_document(&framework_root));
+        for value in [
+            "tauri://localhost/",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+        ] {
+            assert!(super::is_bundled_main_document(
+                &url::Url::parse(value).unwrap()
+            ));
+        }
+        for value in [
+            "tauri://other",
+            "custom://localhost",
+            "tauri://localhost/other",
+            "tauri://localhost?x=1",
+            "tauri://localhost#x",
+            "tauri://user@localhost",
+            "tauri://user:synthetic@localhost",
+            "tauri://localhost:8080",
+            "http://localhost:1420/",
+            "https://tauri.localhost/other",
+            "https://tauri.localhost/?x=1",
+            "https://tauri.localhost/#x",
+            "http://tauri.localhost:8080/",
+            "https://example.com/",
+        ] {
+            assert!(!super::is_bundled_main_document(
+                &url::Url::parse(value).unwrap()
+            ));
+        }
+    }
+
     use super::*;
 
     fn base() -> Config {

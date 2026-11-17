@@ -393,6 +393,7 @@ fn fresh_owned_ancestors_are_private_and_caller_origins_stay_fixed() {
         );
     }
     for value in [
+        "tauri://localhost",
         "tauri://localhost/",
         "http://tauri.localhost/index.html",
         "https://tauri.localhost/",
@@ -405,10 +406,21 @@ fn fresh_owned_ancestors_are_private_and_caller_origins_stay_fixed() {
         "tauri://localhost/#secret",
         "http://tauri.localhost:8080/",
         "tauri://localhost/other",
+        "tauri://localhost?x=1",
+        "tauri://localhost#x",
+        "tauri://user@localhost",
+        "tauri://localhost:8080",
+        "tauri://other",
     ] {
         let url = url::Url::parse(value).unwrap();
         assert!(origin("main", "main", &url).is_err());
     }
+    assert!(origin(
+        "main",
+        "other",
+        &url::Url::parse("tauri://localhost").unwrap()
+    )
+    .is_err());
     assert!(origin(
         "browser-tab",
         "main",
