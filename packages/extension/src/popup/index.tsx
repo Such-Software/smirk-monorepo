@@ -705,8 +705,25 @@ function allAttemptedBalancesFailed(
 // freshly-fetched BigInt throws "Cannot mix BigInt and other types" deep in the
 // fiat-aggregation and comparison paths (`b.pending > 0n`).
 
+function walletStartupFailure(error: unknown): string {
+  try {
+    const message = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'message')?.value : undefined;
+    if (message === 'Native wallet storage is unavailable. No replacement store was opened.') {
+      return 'Native wallet storage is unavailable.';
+    }
+    const match = typeof message === 'string' ? /^Wallet storage refused: ([a-z0-9-]+)\.$/.exec(message) : null;
+    const known = ['wallet-store-bundled-main-required', 'wallet-store-caller-url', 'wallet-store-profile-changed',
+      'wallet-store-owner-refused', 'wallet-store-external-change', 'wallet-store-resolver',
+      'wallet-store-existing-json-invalid', 'wallet-store-existing-map-required', 'wallet-store-file-custody',
+      'wallet-store-ipc-acl-denied', 'wallet-store-ipc-command-not-found'];
+    if (match && known.includes(match[1]!)) return `Wallet storage refused (${match[1]}).`;
+  } catch { /* Unreadable failures stay unknown. */ }
+  return 'Wallet startup could not finish.';
+}
+
 function App() {
   const [walletState, setWalletState] = useState<WalletState | null>(null);
+  const [walletStartupError, setWalletStartupError] = useState<string | null>(null);
   // True when a legacy v0.2 walletState exists but no v0.3 keystore yet; the
   // MigrationWizard shows instead of onboarding. Resolved in refresh().
   const [needsMigration, setNeedsMigration] = useState(false);
@@ -1293,11 +1310,10 @@ function App() {
       sessionStartEpoch.current++;
       clearRestoreContext();
     }
+    // Do not expose onboarding until legacy-wallet detection has completed.
+    const legacy = ks.kind === 'empty' ? await detectLegacyWallet(storage) : false;
+    setNeedsMigration(legacy);
     setWalletState(ks);
-    // Legacy-wallet detection only matters while there's no v0.3 keystore.
-    setNeedsMigration(
-      ks.kind === 'empty' ? await detectLegacyWallet(storage) : false,
-    );
   };
 
   /**
@@ -1695,8 +1711,11 @@ function App() {
     const launchSettled = settlePopupForLaunch(store).catch((e) => {
       console.warn('[popup] could not settle finished flows at launch:', e);
     });
+    let mounted = true;
     const unsubscribe = subscribeWalletLock(walletKeystore, sessionStorage, refresh);
-    void refresh();
+    void refresh().catch((error: unknown) => {
+      if (mounted) setWalletStartupError(walletStartupFailure(error));
+    });
     // Kick off WASM load in the background. Grin inbox actions (sign /
     // pay / finalize) all call into wasmGrin synchronously; if the
     // user clicks an Inbox row before this resolves they get
@@ -1715,7 +1734,7 @@ function App() {
     // Runs after the launch settle, which must see a finished flow's state
     // to send its route Home before the sweep ages that state out.
     void launchSettled.then(() => sweepStaleGrinWizards());
-    return unsubscribe;
+    return () => { mounted = false; unsubscribe(); };
   }, []);
 
   // Bind the Grin display journal and pending overlay to THIS wallet. Both were
@@ -2087,6 +2106,15 @@ function App() {
       void clearDappPublicCache();
     }
   }, [walletState]);
+
+  if (!walletState && walletStartupError) {
+    return (
+      <div role="alert" style={{ padding: '40px 16px', textAlign: 'center' }}>
+        <p>{walletStartupError}</p>
+        <p>Close and reopen Smirk. If this continues, contact support.</p>
+      </div>
+    );
+  }
 
   if (!walletState) {
     return (

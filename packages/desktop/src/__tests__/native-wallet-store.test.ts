@@ -6,9 +6,10 @@ let serial=0;
 async function fixture() {
   const key=`__syntheticStorage${serial++}`,calls:Array<{command:string;args:any}>=[];
   const values=Object.fromEntries([['null',null],['__proto__',{synthetic:true}],['preserved',7]]);
-  let gate:Promise<void>|undefined,refused=false;
+  let gate:Promise<void>|undefined,refused=false,readRefused=false,readFailure:unknown;
   const callback=async(command:string,args:any)=>{
     calls.push({command,args});
+    if(command==='smirk_wallet_store_read' && readRefused) throw readFailure;
     if(command==='smirk_wallet_store_read') return Object.fromEntries((args.keys??Object.keys(values)).filter((k:string)=>Object.hasOwn(values,k)).map((k:string)=>[k,values[k]]));
     if(command!=='smirk_wallet_store_mutate')throw Error('Unexpected command');
     await gate;if(refused)throw {cause:'wallet-store-directory-sync',outcome_unknown:true};
@@ -27,7 +28,7 @@ async function fixture() {
   }}]});
   const api=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0]!.contents).toString('base64')+'#'+serial);
   const previous=(globalThis as any).chrome;delete (globalThis as any).chrome;api.installChromeShim();const chrome=(globalThis as any).chrome;
-  return {chrome,calls,values,hold(){let release!:()=>void;gate=new Promise<void>(r=>{release=r;});return release;},refuse(){refused=true;},close(){(globalThis as any).chrome=previous;delete (globalThis as any)[key];}};
+  return {chrome,calls,values,hold(){let release!:()=>void;gate=new Promise<void>(r=>{release=r;});return release;},refuse(){refused=true;},refuseRead(value:unknown){readRefused=true;readFailure=value;},close(){(globalThis as any).chrome=previous;delete (globalThis as any)[key];}};
 }
 test('actual desktop storage uses one fixed native snapshot for keyed/default reads',async()=>{
   const f=await fixture();try{
@@ -51,4 +52,17 @@ test('uncertain native commit refuses without events, fallback or a second mutat
     await assert.rejects(f.chrome.storage.local.set({preserved:9}),/outcome is unknown/);
     assert.equal(changed,false);assert.equal(f.values.preserved,7);assert.equal(f.calls.length,1);
   }finally{f.close();}
+});
+
+test('actual desktop shim classifies only fixed release-mode native read IPC refusals',async()=>{
+  for(const [value,expected] of [
+    ['Command smirk_wallet_store_read not allowed by ACL','wallet-store-ipc-acl-denied'],
+    ['Command smirk_wallet_store_read not found','wallet-store-ipc-command-not-found'],
+    [{cause:'wallet-store-bundled-main-required'},'wallet-store-bundled-main-required'],
+  ] as const){
+    const f=await fixture();try{f.refuseRead(value);await assert.rejects(f.chrome.storage.local.get('key'),(error:unknown)=>error instanceof Error && error.message===`Wallet storage refused: ${expected}.`);assert.equal(f.calls.length,1);}finally{f.close();}
+  }
+  for(const value of ['Command smirk_wallet_store_read not found PRIVATE_CANARY','Command smirk_wallet_store_mutate not found','PRIVATE_CANARY']){
+    const f=await fixture();try{f.refuseRead(value);await assert.rejects(f.chrome.storage.local.get('key'),(error:unknown)=>error instanceof Error && error.message==='Native wallet storage is unavailable. No replacement store was opened.');assert.equal(f.calls.length,1);}finally{f.close();}
+  }
 });

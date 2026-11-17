@@ -306,17 +306,9 @@ fn caller(webview: &tauri::Webview) -> ResultIpc<()> {
 }
 
 fn origin(label: &str, window_label: &str, url: &url::Url) -> ResultIpc<()> {
-    let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
     if label != "main"
         || window_label != "main"
-        || !bundled
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "/" | "/index.html")
+        || !crate::application::is_bundled_main_document(url)
     {
         return Err(fail("bundled-main-required"));
     }
@@ -508,6 +500,10 @@ mod tests {
 
     #[test]
     fn only_bundled_main_can_call() {
+        let root = url::Url::parse("tauri://localhost").unwrap();
+        assert!(origin("main", "main", &root).is_ok());
+        assert!(origin("other", "main", &root).is_err());
+        assert!(origin("main", "other", &root).is_err());
         let local = url::Url::parse("tauri://localhost/index.html").unwrap();
         let remote = url::Url::parse("https://localhost:1420/index.html").unwrap();
         let replaced = url::Url::parse("https://tauri.localhost/elsewhere").unwrap();

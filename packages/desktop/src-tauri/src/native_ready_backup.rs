@@ -35,17 +35,9 @@ fn io_fail(stage: &'static str, error: std::io::Error) -> Failure {
 }
 type Result<T> = std::result::Result<T, Failure>;
 fn origin(label: &str, window_label: &str, url: &url::Url) -> Result<()> {
-    let built = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
     if label != "main"
         || window_label != "main"
-        || !built
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "/" | "/index.html")
+        || !crate::application::is_bundled_main_document(url)
     {
         return Err(fail("bundled-main-required"));
     }
@@ -550,6 +542,7 @@ mod tests {
     #[test]
     fn actual_bundled_main_only_never_debug_or_embedded_origin() {
         for url in [
+            "tauri://localhost",
             "tauri://localhost/",
             "tauri://localhost/index.html",
             "https://tauri.localhost/index.html",

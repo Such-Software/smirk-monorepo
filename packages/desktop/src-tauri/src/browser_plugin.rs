@@ -863,17 +863,9 @@ pub async fn smirk_browser_page_request<R: Runtime>(
     }
 }
 fn bundled_main_origin(label: &str, url: &Url) -> bool {
-    let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
-        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
-    label == MAIN_WINDOW_LABEL
-        && local
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && matches!(url.path(), "/" | "/index.html")
+    label == MAIN_WINDOW_LABEL && smirk_desktop::application::is_bundled_main_document(url)
 }
+
 fn bundled_main<R: Runtime>(webview: &WebviewWindow<R>) -> Result<(), String> {
     let url = webview.url().map_err(|_| "wallet origin")?;
     if !bundled_main_origin(webview.label(), &url) {
@@ -1211,6 +1203,9 @@ fn _wry_marker(_: &AppHandle<Wry>) {}
 mod tests {
     #[test]
     fn privileged_request_commands_require_bundled_main() {
+        let root = url::Url::parse("tauri://localhost").unwrap();
+        assert!(super::bundled_main_origin("main", &root));
+        assert!(!super::bundled_main_origin("smirk-browser-tab-1", &root));
         assert!(super::bundled_main_origin(
             "main",
             &url::Url::parse("tauri://localhost/index.html").unwrap()

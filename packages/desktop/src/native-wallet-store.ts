@@ -9,6 +9,10 @@ function record(value: unknown): Record<string, unknown> {
 async function call(command: 'smirk_wallet_store_read' | 'smirk_wallet_store_mutate', args: Record<string, unknown>): Promise<Record<string, unknown>> {
   try { return record(await invoke<unknown>(command, args)); }
   catch (error) {
+    if (command === 'smirk_wallet_store_read' && typeof error === 'string') {
+      if (error === 'Command smirk_wallet_store_read not allowed by ACL') throw new Error('Wallet storage refused: wallet-store-ipc-acl-denied.');
+      if (error === 'Command smirk_wallet_store_read not found') throw new Error('Wallet storage refused: wallet-store-ipc-command-not-found.');
+    }
     const failure = error && typeof error === 'object' ? error as Record<string, unknown> : undefined;
     if (typeof failure?.cause === 'string' && /^[a-z0-9-]{1,100}$/.test(failure.cause)) {
       throw new Error(`Wallet storage refused: ${failure.cause}${failure.outcome_unknown === true ? '. The commit outcome is unknown; reopen the app before continuing.' : '.'}`);

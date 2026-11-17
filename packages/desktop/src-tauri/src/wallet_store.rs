@@ -343,21 +343,13 @@ fn caller(webview: &tauri::Webview) -> Result<()> {
 fn origin(label: &str, window_label: &str, url: &url::Url) -> Result<()> {
     if label != "main"
         || window_label != "main"
-        || !matches!(
-            (url.scheme(), url.host_str()),
-            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
-        )
-        || !matches!(url.path(), "/" | "/index.html")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
+        || !crate::application::is_bundled_main_document(url)
     {
         return Err(fail("wallet-store-bundled-main-required"));
     }
     Ok(())
 }
+
 #[tauri::command]
 pub fn smirk_wallet_store_read(
     webview: tauri::Webview,
