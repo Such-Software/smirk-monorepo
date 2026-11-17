@@ -4166,7 +4166,7 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
     const retired=await Promise.allSettled([Promise.resolve().then(()=>{if(proof)closeNativeOriginalChildProof(proof);}),Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
       Promise.resolve().then(()=>store?.close()),Promise.resolve().then(()=>session?.dispose()),Promise.resolve().then(()=>session?.drain())]);
     const cleanup=retired.flatMap(value=>value.status==='rejected'?[value.reason]:[]);
-    try{native?.free();}catch(error){cleanup.push(error);}
+    if(retired[1].status==='fulfilled')try{native?.free();}catch(error){cleanup.push(error);}
     if(cleanup.length){failure=new AggregateError([...(failed?[failure]:[]),...cleanup],'Native historical probe or retirement failed.');failed=true;}
     if(failed)throw failure;
     if(!result)return fail('storage');
