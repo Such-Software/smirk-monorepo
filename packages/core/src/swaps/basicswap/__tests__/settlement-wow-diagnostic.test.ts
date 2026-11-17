@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { nativePairFromAssets } from '../chain-pair';
 import { SmirkApi } from '../../../api/index';
 import { createWalletLwsMethods } from '../../../api/wallet-lws';
 import { readSettlementWowEvidence, settlementWowEvidenceFailure, type SettlementTransportScope } from '../settlement-transport';
@@ -18,16 +19,16 @@ async function fetching(body: typeof fetch, run: () => Promise<void>) {
   const old = globalThis.fetch; globalThis.fetch = body;
   try { await run(); } finally { globalThis.fetch = old; }
 }
-test('actual WOW SDK and bounded transport preserve HTTP categories while withholding response bodies', async () => {
-  for (const status of [401, 429, 503]) {
-    const f=fixture();
+test('actual WOW and XMR SDK and bounded transport preserve HTTP categories while withholding response bodies', async () => {
+  for (const asset of ['wow', 'xmr'] as const) for (const status of [401, 429, 503]) {
+    const f=fixture(), scope={...f.scope, pair:nativePairFromAssets('ltc', asset)};
     await fetching(async (_url, init) => {
-      assert.equal(new URL(String(_url)).pathname, '/wallet/lws/wow_evidence');
+      assert.equal(new URL(String(_url)).pathname, `/wallet/lws/${asset}_evidence`);
       assert.equal(init?.method,'POST'); assert.equal(init?.redirect,'error');
       assert.deepEqual(JSON.parse(String(init?.body)),{transaction,ring_indices:[]});
       return new Response(JSON.stringify({code:'NODE_UNAVAILABLE',message:'private-untrusted-detail'}),{status});
     },async()=>{
-      const result=await readSettlementWowEvidence(f.scope,{transaction});
+      const result=await readSettlementWowEvidence(scope,{transaction});
       assert.equal(settlementWowEvidenceFailure(result),`wow-evidence-http-${status}`);
       assert.equal(result.data,undefined);assert.ok(!JSON.stringify(result).includes('private-untrusted-detail'));
       assert.equal(settlementWowEvidenceFailure({...result}),undefined);

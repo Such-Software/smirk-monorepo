@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { nativePairFromAssets } from '../chain-pair';
 import { SmirkApi } from '../../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../../api/client';
 import { broadcastSettlementLtc, broadcastSettlementWow, dispatchSettlementWire, readSettlementLtcEvidence,
@@ -13,6 +14,7 @@ class Client extends SmirkApi {
   calls: Array<{ path: string; body: Record<string, unknown>; read: BoundedReadOptions }> = [];
   reply: unknown; error: string | undefined; terminal = deferred(); track = true;
   afterRequest = () => {};
+  allowLwsApiCacheDefault = false;
   constructor() { super('https://selected.invalid/api/v1'); this.setWalletApiStyle('namespaced'); }
   override async request<T>(path: string, options: RequestInit & { boundedRead?: BoundedReadOptions } = {}): Promise<ApiResponse<T>> {
     const read = options.boundedRead!;
@@ -242,4 +244,96 @@ test('unknown source and real-input disagreement stop without fishing for anothe
   assert.equal(f.client.calls.filter(c=>c.path==='/wallet/lws/random_outs').length,1);f.client.terminal.resolve();
  }
  const f=sampledSweep();f.setChange(v=>{f.revoke();return v;});assert.ok((await f.read()).error);assert.ok(f.client.calls.length<=2);f.client.terminal.resolve();
+});
+
+
+test('BTC native evidence validates its asset and preserves the exact strict DTO without the envelope marker', async () => {
+  const f = fixture(), r = ltcRequest(), body = source(r);
+  const scope = {...f.scope, pair: nativePairFromAssets('btc', 'xmr')};
+  try {
+    const envelope = {...body, asset: 'btc'}; f.client.reply = envelope;
+    const result = await readSettlementLtcEvidence(scope, r);
+    assert.deepEqual(result.data, body);
+    assert.equal(Object.hasOwn(result.data!, 'asset'), false);
+    assert.equal(envelope.asset, 'btc');
+    assert.equal(f.client.calls.at(-1)?.path, '/wallet/utxo/btc_evidence');
+    for (const asset of [undefined, 'ltc', 'xmr']) {
+      f.client.reply = {...body, ...(asset === undefined ? {} : {asset})};
+      assert.ok((await readSettlementLtcEvidence(scope, r)).error);
+    }
+    f.client.reply = {...body, asset: 'btc', unexpected: true};
+    assert.ok((await readSettlementLtcEvidence(scope, r)).error);
+    f.client.reply = envelope;
+    assert.ok((await readSettlementLtcEvidence(f.scope, r)).error);
+    f.client.reply = body;
+    assert.equal((await readSettlementLtcEvidence(f.scope, r)).data, body);
+  } finally { f.client.terminal.resolve(); }
+});
+
+function privacySource(transaction: string) {
+  return {schema_version: 1, transaction, transaction_blob: '00', inclusion_height: 10,
+    output_indices: [1], tip_height: 20, tip_hash: hash('privacy-tip'),
+    blocks: [{height: 10, hash: hash('privacy-block'), blob: '00'}],
+    outputs: [{global_index: 1, key: hash('public-key'), commitment: hash('commitment'),
+      transaction, height: 10, unlocked_report: true}], ring: []};
+}
+test('XMR native evidence projects only the validated asset marker while raw API evidence retains it', async () => {
+  const f = fixture(), request = {transaction: hash('privacy-tx')}, body = privacySource(request.transaction);
+  const scope = {...f.scope, pair: nativePairFromAssets('btc', 'xmr')};
+  f.client.allowLwsApiCacheDefault = true;
+  try {
+    const envelope = {...body, asset: 'xmr'}; f.client.reply = envelope;
+    const result = await readSettlementWowEvidence(scope, request);
+    assert.deepEqual(result.data, body);
+    assert.equal(Object.hasOwn(result.data!, 'asset'), false);
+    assert.equal(envelope.asset, 'xmr');
+    assert.equal(f.client.calls.at(-1)?.path, '/wallet/lws/xmr_evidence');
+    const raw = await f.client.getPrivacyEvidence('xmr', request, f.client.calls.at(-1)!.read);
+    assert.equal(raw.data, envelope);
+    f.client.reply = {...envelope, unexpected: true};
+    const extra = await readSettlementWowEvidence(scope, request);
+    assert.deepEqual(extra.data, {...body, unexpected: true});
+    for (const asset of [undefined, 'wow', 'btc']) {
+      f.client.reply = {...body, ...(asset === undefined ? {} : {asset})};
+      assert.ok((await readSettlementWowEvidence(scope, request)).error);
+    }
+    f.client.reply = envelope;
+    assert.ok((await readSettlementWowEvidence(f.scope, request)).error);
+    f.client.reply = body;
+    assert.equal((await readSettlementWowEvidence(f.scope, request)).data, body);
+    f.client.reply = envelope; f.client.track = false;
+    assert.ok((await readSettlementWowEvidence(scope, request)).error);
+    await assert.rejects(Promise.all(f.terminals));
+  } finally { f.client.terminal.resolve(); }
+});
+
+test('XMR native Watch strips only its validated marker, keeps raw API acknowledgement and wipes caller buffers', async () => {
+  const f = fixture(), request = {preparation_digest: hash('preparation'), address: '4'.repeat(95), restore_origin: 10};
+  const body = {...request, start_height: 10, scanned_height: 20, tip_height: 20, tip_hash: hash('tip'), registration_id: hash('registration')};
+  const scope = {...f.scope, pair: nativePairFromAssets('ltc', 'xmr')};
+  f.client.allowLwsApiCacheDefault = true;
+  const watch = async (selected: SettlementTransportScope) => {
+    const view = randomBytes(32);
+    const result = await registerSettlementWowWatch(selected, {...request, joint_view_key: view});
+    assert.ok(view.every(byte => byte === 0)); return result;
+  };
+  try {
+    const envelope = {...body, asset: 'xmr'}; f.client.reply = envelope;
+    const result = await watch(scope);
+    assert.deepEqual(result.data, body);
+    assert.equal(Object.hasOwn(result.data!, 'asset'), false);
+    assert.equal(envelope.asset, 'xmr');
+    assert.equal(f.client.calls.at(-1)?.path, '/wallet/lws/xmr_watch');
+    const raw = await f.client.registerPrivacySwapWatch('xmr', {...request, joint_view_key: '01'.repeat(32)}, f.client.calls.at(-1)!.read);
+    assert.equal(raw.data, envelope);
+    for (const asset of [undefined, 'wow', 'btc']) {
+      f.client.reply = {...body, ...(asset === undefined ? {} : {asset})};
+      assert.ok((await watch(scope)).error);
+    }
+    f.client.reply = {...envelope, scanned_height: 9}; assert.ok((await watch(scope)).error);
+    f.client.reply = envelope; assert.ok((await watch(f.scope)).error);
+    f.client.reply = body; assert.equal((await watch(f.scope)).data, body);
+    f.client.reply = envelope; f.client.afterRequest = f.revoke;
+    assert.ok((await watch(scope)).error);
+  } finally { f.client.terminal.resolve(); }
 });

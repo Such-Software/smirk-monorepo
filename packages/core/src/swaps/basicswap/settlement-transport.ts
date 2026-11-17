@@ -138,7 +138,7 @@ export async function readSettlementLtcEvidence(scope: SettlementTransportScope,
       (r.prior_tip_height !== undefined && !decimal(r.prior_tip_height)) || (r.prior_tip_hash !== undefined && !hash(r.prior_tip_hash))) return failure();
   const asset=selectedPair(scope).utxoAsset;
   const response = await post<unknown>(scope, asset==='ltc'?'/wallet/utxo/ltc_evidence':'/wallet/utxo/btc_evidence', r, MAX_SOURCE);
-  if(asset==='btc'){const data=response.data as Record<string,unknown>|undefined;if(!data||data.asset!=='btc')return failure();const {asset:_asset,...legacy}=data;try{check(scope);return ltcResponse(legacy,r)?{data:{...legacy,asset:'btc'} as LtcChainEvidence}:failure();}catch{return failure();}}
+  if(asset==='btc'){const data=response.data as Record<string,unknown>|undefined;if(!data||data.asset!=='btc')return failure();const {asset:_asset,...legacy}=data;try{check(scope);return ltcResponse(legacy,r)?{data:legacy}:failure();}catch{return failure();}}
   try { check(scope); return ltcResponse(response.data, r) ? { data: response.data } : failure(); } catch { return failure(); }
 }
 export async function registerSettlementWowWatch(scope: SettlementTransportScope, request: SettlementWowWatchRequest): Promise<ApiResponse<WowSwapWatchAcknowledgement>> {
@@ -159,6 +159,10 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
     if (!read.wasTracked() || response.error || !a || (asset==='xmr'&&a.asset!=='xmr') || (asset==='wow'&&a.asset!==undefined) || a.preparation_digest !== r.preparation_digest || a.address !== r.address || a.restore_origin !== r.restore_origin ||
         !integer(a.start_height) || !integer(a.scanned_height) || !integer(a.tip_height) || a.start_height > r.restore_origin ||
         a.scanned_height < r.restore_origin || a.scanned_height > a.tip_height || !hash(a.tip_hash)) return failure();
+    if (asset === 'xmr') {
+      const {asset: _asset, ...nativeAcknowledgement} = a;
+      return {...response, data: nativeAcknowledgement};
+    }
     return response;
   } catch { return failure(); }
   finally { read?.finish();if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
@@ -181,11 +185,16 @@ export async function readSettlementWowEvidence(scope: SettlementTransportScope,
     await refreshSettlementTransportNative(scope);check(scope);
     read = limits(scope, MAX_SOURCE);
     const result = asset==='wow'?await api.getWowEvidence(r, read):await api.getPrivacyEvidence!('xmr',r,read);
-    if(asset==='xmr'&&result.data?.asset!=='xmr')return wowFailure('wow-evidence-schema');
     if (result.error) return wowFailure(wowEvidenceResponseDiagnostic(result));
+    if (asset === 'xmr' ? result.data?.asset !== 'xmr' : result.data?.asset !== undefined) return wowFailure('wow-evidence-schema');
     check(scope);
     if (!read.wasTracked()) return wowFailure('wow-evidence-untracked-io');
-    return result.data?.transaction !== r.transaction ? wowFailure('wow-evidence-schema') : result;
+    if (result.data?.transaction !== r.transaction) return wowFailure('wow-evidence-schema');
+    if (asset === 'xmr') {
+      const {asset: _asset, ...nativeEvidence} = result.data;
+      return {...result, data: nativeEvidence};
+    }
+    return result;
   } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); } finally {read?.finish();}
 }
 /** Existing weighted LWS sampling, only before native durable sweep preparation. */
