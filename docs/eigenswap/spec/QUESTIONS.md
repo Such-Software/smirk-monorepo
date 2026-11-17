@@ -1037,14 +1037,21 @@ sweep, early refund, and withhold followed by mercy.
   is now fetched before the ring is selected.
 - **RVW-12.** The output distribution must be cumulative and, over more than
   ten blocks, grow by at least a ring's worth of outputs. The vendored
-  selection has an inner sampling loop with no bound and no await point: a
-  flat distribution makes it spin for ever, and an async timeout cannot
-  interrupt it. The harness runs selection on a thread of its own with a
-  120 s deadline and starts no second selection in a process whose first one
-  was abandoned. **Open:** the shipped wallet uses the same vendored
-  selection for ordinary sends. Bounding that loop in the vendored crate is
-  the real fix, and it touches the wallet's money path, so it needs the
-  owner's decision.
+  selection had an inner sampling loop with no bound and no await point: a
+  distribution whose outputs all sit in its first block, or one with no
+  outputs in the last year, made it spin for ever where no timeout could
+  interrupt it. It is fixed in the vendored crate
+  (`wallet/src/decoys.rs`): at most 250,000 candidate draws per selection,
+  a refusal when the distribution shows no recent outputs, and errors in
+  place of its three panics. Successful selections sample exactly as before;
+  a fixed-seed test pins this. Selection also takes the chain's constants
+  (`DecoyParameters::MONERO`, `DecoyParameters::WOWNERO`, from each chain's
+  `cryptonote_config.h`: 120 s or 300 s blocks, 10 or 4 block spendable age,
+  60 or 288 block coinbase unlock); `OutputWithDecoys::new` stays Monero.
+  The harness now selects inline under its 120 s deadline. The shipped
+  wallet does not run this selection: its XMR and WOW sends take decoys from
+  the light wallet server's `random_outs`, whose picker is compiled with the
+  chain's own constants, and assemble rings in `packages/core/src/decoy-ring.ts`.
 - **RVW-13.** The destination is in `meta.json`, written and read back with
   the record before the lock is broadcast, and a resumed swap never takes it
   from the command line. The signed sweep is now checked against the

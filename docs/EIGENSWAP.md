@@ -141,8 +141,8 @@ observes on the wire.
    items 1, 3 to 5, 7, 12 to 17; the record is
    `eigenswap/spec/QUESTIONS.md`, round seven. Open: bumping a slow lock
    (item 2), the chain scan (item 6), two independent sources per chain
-   (items 10 and 11), the refund fee bump (item 18), and bounding the
-   vendored decoy selection loop.
+   (items 10 and 11) and the refund fee bump (item 18). The vendored decoy
+   selection is now bounded and takes Monero's or Wownero's chain constants.
 6. Rerun every path against the reference maker, a second independent review
    of the key and money paths, then one capped mainnet swap, then reviewed
    activation. Default closed until then.

@@ -17,7 +17,6 @@ use std::{
     future::Future,
     ops::{Bound, RangeBounds},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -38,7 +37,7 @@ use monero_wallet::{
     ringct::RctType,
     send::{Change, Eventuality, SignableTransaction},
     transaction::{Input, NotPruned, Pruned, Timelock, Transaction, TransactionPrefix},
-    OutputWithDecoys, Scanner, ViewPair, WalletOutput,
+    DecoyParameters, OutputWithDecoys, Scanner, ViewPair, WalletOutput,
 };
 use rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
@@ -61,10 +60,6 @@ pub const MAX_QUANTIZATION_MASK: u64 = 1_000_000;
 pub const RING_SELECTION_TIMEOUT: Duration = Duration::from_secs(120);
 /// RVW-11: the file in the swap directory that holds the ring.
 pub const RING_FILE: &str = "sweep-ring.bin";
-
-/// RVW-12: set when a ring selection outlived its deadline. Its thread may
-/// still be running; no second one is started in this process.
-static SELECTION_ABANDONED: AtomicBool = AtomicBool::new(false);
 
 /// Why no sweep was produced.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -646,49 +641,31 @@ pub fn load_ring(
     Ok(Some(input))
 }
 
-/// RVW-12: ring selection, bounded in time. The vendored selection loops
-/// on data the daemon supplies without a bound of its own, and it does not
-/// yield while it does, so it runs on a thread of its own, and a selection
-/// that outlives [`RING_SELECTION_TIMEOUT`] is abandoned for the rest of
-/// the process.
+/// RVW-12: ring selection, bounded in time. The vendored selection bounds
+/// its own sampling (`MAX_CANDIDATE_DRAWS`) and every daemon call is bounded
+/// by the client, so the whole selection runs under one deadline here.
 async fn select_ring(
     monerod: Monerod,
     top_block: usize,
     output: WalletOutput,
 ) -> Result<OutputWithDecoys, SweepError> {
-    if SELECTION_ABANDONED.load(Ordering::Acquire) {
-        return Err(refused(
-            "RVW-12: an earlier ring selection in this process never finished; check the Monero daemon, then run resume again",
-        ));
-    }
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new()
-        .name("ring-selection".into())
-        .spawn(move || {
-            let selected = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(retry)
-                .and_then(|runtime| {
-                    runtime
-                        .block_on(OutputWithDecoys::new(
-                            &mut OsRng, &monerod, RING_SIZE, top_block, output,
-                        ))
-                        .map_err(|error| retry(format!("ring selection failed: {error:?}")))
-                });
-            let _ = sender.send(selected);
-        })
-        .map_err(retry)?;
-    match tokio::time::timeout(RING_SELECTION_TIMEOUT, receiver).await {
-        Ok(Ok(selected)) => selected,
-        Ok(Err(_)) => Err(retry("ring selection ended without an answer")),
-        Err(_elapsed) => {
-            SELECTION_ABANDONED.store(true, Ordering::Release);
-            Err(refused(format!(
-                "RVW-12: ring selection did not finish within {} s; the daemon's data may be hostile",
-                RING_SELECTION_TIMEOUT.as_secs()
-            )))
+    let mut rng = OsRng;
+    let selection = OutputWithDecoys::new_for_chain(
+        &mut rng,
+        &monerod,
+        DecoyParameters::MONERO,
+        RING_SIZE,
+        top_block,
+        output,
+    );
+    match tokio::time::timeout(RING_SELECTION_TIMEOUT, selection).await {
+        Ok(selected) => {
+            selected.map_err(|error| retry(format!("ring selection failed: {error:?}")))
         }
+        Err(_elapsed) => Err(retry(format!(
+            "RVW-12: ring selection did not finish within {} s",
+            RING_SELECTION_TIMEOUT.as_secs()
+        ))),
     }
 }
 

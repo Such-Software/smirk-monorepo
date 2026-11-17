@@ -2864,7 +2864,7 @@ async fn a_punished_taker_gets_the_share_from_the_maker_and_sweeps() {
 #[tokio::test]
 async fn a_hostile_output_distribution_is_refused_before_ring_selection() {
     // RVW-12: data a daemon supplies for ring selection is checked before
-    // use. A flat distribution would make the vendored selection spin.
+    // use, at the RPC boundary, as well as inside the vendored selection.
     use monero_wallet::interface::ProvidesUnvalidatedDecoys;
     let rig = Rig::new("hostile", Behavior::default(), REGTEST_GENESIS_HEADER).await;
     let env = Environment::open(rig.endpoints).await.expect("regtest");
