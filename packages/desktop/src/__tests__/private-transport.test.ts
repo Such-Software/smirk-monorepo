@@ -171,6 +171,10 @@ test('if a remembered Tor fails to start, requests are refused, not sent directl
   assert.equal(await installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke), 'failed');
   assert.ok(target.transport, 'a refusing transport stays installed');
   await assert.rejects(target.transport!('https://api.example.org/api/v1/prices', {}), /not sent/);
+  // Sockets too: a new one fails, it never opens directly.
+  const socket = new WebSocket('wss://relay.example.org/');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(socket.readyState, 3);
 });
 
 test('enable remembers the choice; disable forgets it and returns to direct', async () => {

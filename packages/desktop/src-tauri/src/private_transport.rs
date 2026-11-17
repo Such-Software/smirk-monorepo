@@ -67,6 +67,9 @@ async fn probe(address: SocketAddr, within: Duration) -> bool {
     matches!(tokio::time::timeout(within, attempt).await, Ok(Ok(true)))
 }
 
+#[path = "private_transport_ws.rs"]
+mod ws;
+
 type Result<T> = std::result::Result<T, String>;
 
 fn fail(reason: impl Into<String>) -> String {
@@ -279,17 +282,37 @@ async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result
 /// An origin the wallet may reach: `https://host[:port]` anywhere, or
 /// `http://<v3>.onion[:port]`. Plain http is only for onions, which carry
 /// their own encryption and authentication.
-pub fn route_origin(text: &str) -> Result<String> {
-    let url = url::Url::parse(text).map_err(|_| fail("route-not-a-url"))?;
-    let host = url.host_str().ok_or_else(|| fail("route-without-host"))?;
-    let onion = host.len() == 62
+/// A v3 onion host: 56 base32 characters and `.onion`, nothing in front.
+fn is_onion_host(host: &str) -> bool {
+    host.len() == 62
         && host.ends_with(".onion")
         && host[..56]
             .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'));
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
+}
+
+/// The SOCKS port requests go through now, or why there is none. Never a
+/// direct route.
+async fn socks_address(owner: &Owner) -> Result<SocketAddr> {
+    let inner = owner.0.lock().await;
+    match &inner.mode {
+        Mode::Off => Err(fail("tor-off")),
+        Mode::Adopted(address) => Ok(*address),
+        Mode::Managed(sidecar) => {
+            if let StatusView::Failed { reason } = view(&inner.mode) {
+                return Err(fail(format!("tor-failed: {reason}")));
+            }
+            Ok(sidecar.socks)
+        }
+    }
+}
+
+pub fn route_origin(text: &str) -> Result<String> {
+    let url = url::Url::parse(text).map_err(|_| fail("route-not-a-url"))?;
+    let host = url.host_str().ok_or_else(|| fail("route-without-host"))?;
     let scheme_ok = match url.scheme() {
         "https" => true,
-        "http" => onion,
+        "http" => is_onion_host(host),
         _ => false,
     };
     if !scheme_ok || !url.username().is_empty() || url.password().is_some() {
@@ -360,8 +383,13 @@ async fn adopt(
 }
 
 #[tauri::command]
-async fn disable(webview: tauri::Webview, state: tauri::State<'_, Owner>) -> Result<StatusView> {
+async fn disable(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    sockets: tauri::State<'_, ws::Sockets>,
+) -> Result<StatusView> {
     caller(&webview)?;
+    ws::close_all(&sockets).await;
     let mut inner = state.0.lock().await;
     inner.mode = Mode::Off;
     Ok(view(&inner.mode))
@@ -446,22 +474,10 @@ async fn fetch(
     {
         return Err(fail("fetch-isolation-refused"));
     }
-    let socks = {
-        let inner = state.0.lock().await;
-        if !inner.routes.contains(&origin) {
-            return Err(fail("fetch-route-not-registered"));
-        }
-        match &inner.mode {
-            Mode::Off => return Err(fail("tor-off")),
-            Mode::Adopted(address) => *address,
-            Mode::Managed(sidecar) => {
-                if let StatusView::Failed { reason } = view(&inner.mode) {
-                    return Err(fail(format!("tor-failed: {reason}")));
-                }
-                sidecar.socks
-            }
-        }
-    };
+    if !state.0.lock().await.routes.contains(&origin) {
+        return Err(fail("fetch-route-not-registered"));
+    }
+    let socks = socks_address(&state).await?;
     let method = match request.method.to_ascii_uppercase().as_str() {
         method @ ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") => {
             reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| fail("fetch-method"))?
@@ -526,6 +542,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("private-transport")
         .setup(|app, _| {
             app.manage(Owner::default());
+            app.manage(ws::Sockets::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -535,7 +552,10 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             adopt,
             disable,
             set_routes,
-            fetch
+            fetch,
+            ws::ws_open,
+            ws::ws_send,
+            ws::ws_close
         ])
         .build()
 }

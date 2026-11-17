@@ -10,6 +10,9 @@
     "private-transport:allow-adopt",
     "private-transport:allow-disable",
     "private-transport:allow-set-routes",
-    "private-transport:allow-fetch"
+    "private-transport:allow-fetch",
+    "private-transport:allow-ws-open",
+    "private-transport:allow-ws-send",
+    "private-transport:allow-ws-close"
   ]
 }

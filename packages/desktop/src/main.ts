@@ -21,6 +21,9 @@
  * reader can follow the hand-off in one read.
  */
 
+// FIRST: libraries read the global WebSocket when their modules load, so
+// the switchable one must be in place before anything else is imported.
+import './websocket-switch';
 import { getPageApiInjectionScript } from '@such-software/smirk-dapp-api';
 import {
   IframeBrowserController,

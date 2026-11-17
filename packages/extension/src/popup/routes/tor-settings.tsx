@@ -74,9 +74,9 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
     <section data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
       <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: 0 }}>
-        Send this wallet’s requests to its backend through Tor, so the backend sees a Tor exit instead of your IP
-        address. Nothing falls back to a direct connection while Tor is on. Messaging and swaps still connect
-        directly for now.
+        Send this wallet’s backend requests and its connections to Nostr and swap relays through Tor, so they see a Tor
+        exit or an onion instead of your IP address. Nothing falls back to a direct connection while Tor is on. Price
+        quotes from outside swap providers still connect directly for now.
       </p>
       <p data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
         {status ? describe(status, choice) : 'Checking…'}

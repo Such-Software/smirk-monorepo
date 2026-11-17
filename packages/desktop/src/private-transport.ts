@@ -14,6 +14,8 @@
  * Tor fails.
  */
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { isolationFor, refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private-transport-ws';
+import { setWebSocketRoute } from './websocket-switch';
 
 export type TorStatus =
   | { state: 'off' }
@@ -173,6 +175,7 @@ export async function installPrivateTransport(
   target: TransportTarget,
   store: ChoiceStore,
   invoke: Invoke = tauriInvoke as Invoke,
+  socketDeps: Pick<TorWebSocketDeps, 'channel'> = {},
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
   try {
@@ -201,6 +204,12 @@ export async function installPrivateTransport(
       await startup;
       return torTransport({ canonical: target.getBaseUrl() }, 'backend', invoke)(url, init);
     });
+    // Sockets too: every new one goes through Tor, each host in its own
+    // isolation group, and waits for Tor like the requests do.
+    setWebSocketRoute(
+      (url) =>
+        new TorWebSocket(url, isolationFor(url), { ...socketDeps, invoke, ready: startup }) as unknown as WebSocket,
+    );
     try {
       const status = await startup;
       unsubscribe?.();
@@ -212,6 +221,7 @@ export async function installPrivateTransport(
       return status;
     } catch (error) {
       target.setTransport(refuseAll);
+      setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
       throw error;
     }
   };
@@ -229,6 +239,7 @@ export async function installPrivateTransport(
         // Turning Tor on failed and nothing was remembered: the wallet is
         // back where it was, on direct connections.
         target.setTransport(null);
+        setWebSocketRoute(null);
         throw error;
       }
     },
@@ -236,6 +247,7 @@ export async function installPrivateTransport(
       unsubscribe?.();
       unsubscribe = null;
       target.setTransport(null);
+      setWebSocketRoute(null);
       await store.set(null);
       return commands.disable();
     },
