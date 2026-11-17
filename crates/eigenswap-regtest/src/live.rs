@@ -86,6 +86,9 @@ pub struct Snapshot {
     pub monero_lock_confirmations: u64,
     /// Confirmations of the Monero sweep.
     pub sweep_confirmations: u64,
+    /// Which Monero transaction this observation asked about, so that a
+    /// figure that was not looked at is reported as unknown, not as zero.
+    pub monero_tracked: Option<&'static str>,
     /// Why the Monero daemon could not be read in this observation; the
     /// Monero figures above are then zero, which is no evidence (RVW-18).
     pub monero_error: Option<String>,
@@ -116,8 +119,8 @@ impl Snapshot {
             }).collect::<serde_json::Map<_, _>>(),
             // Zero means the daemon was not asked in this observation.
             "monero_height": (self.monero_height > 0).then_some(self.monero_height),
-            "monero_lock_confirmations": self.monero_lock_confirmations,
-            "sweep_confirmations": self.sweep_confirmations,
+            "monero_lock_confirmations": (self.monero_tracked == Some("lock")).then_some(self.monero_lock_confirmations),
+            "sweep_confirmations": (self.monero_tracked == Some("sweep")).then_some(self.sweep_confirmations),
             "monero_error": self.monero_error,
         })
     }
@@ -909,6 +912,13 @@ impl Live {
                 .and_then(|summary| summary["txid"].as_str().and_then(hex::decode_array::<32>)),
             _ => None,
         };
+        let monero_tracked = if candidate(position).is_some() {
+            Some("lock")
+        } else if sweep_txid.is_some() {
+            Some("sweep")
+        } else {
+            None
+        };
         if let Some(hash) = candidate(position).or(sweep_txid) {
             let read = async {
                 let info = self.env.monerod.info().await?;
@@ -933,7 +943,7 @@ impl Live {
                     if let Some(found) = found {
                         let depth =
                             confirmations(info.height.saturating_sub(1), found.block_height);
-                        if sweep_txid.is_some() {
+                        if monero_tracked == Some("sweep") {
                             sweep_confirmations = depth;
                         } else {
                             monero_lock_confirmations = depth;
@@ -954,6 +964,7 @@ impl Live {
             monero_height,
             monero_lock_confirmations,
             sweep_confirmations,
+            monero_tracked,
             monero_error,
         };
         // Logged when it changes, so a transcript shows what the machine saw.

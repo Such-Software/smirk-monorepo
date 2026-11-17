@@ -23,8 +23,7 @@ pub mod swap;
 pub mod sweep;
 pub mod wallet;
 
-/// Why a command failed. The exit code is 3 for the regtest guard and 1
-/// for everything else.
+/// Why a command failed. See [`HarnessError::exit_code`] for the codes.
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
     /// The regtest guard refused.
@@ -78,7 +77,9 @@ impl HarnessError {
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Guard(refusal) => refusal.exit_code(),
-            Self::Waiting(_) => 2,
+            // RVW-22: another process drives this data directory; nothing
+            // is wrong, try again once it has finished.
+            Self::Waiting(_) | Self::Store(store::StoreError::InUse(_)) => 2,
             // RVW-23: a source that cannot be read is not a failure of the
             // swap and not an ordinary wait.
             Self::Electrum(_) | Self::Monerod(_) => 4,

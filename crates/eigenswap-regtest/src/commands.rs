@@ -555,6 +555,14 @@ async fn status(
     report["timelocks"] = json!({"cancel": profile.cancel_timelock, "punish": profile.punish_timelock, "reclaim": profile.reclaim_timelock});
     report["waiting_for"] = json!(waiting_for(&live, &position, false));
     report["refund"] = returned(&live, &wallet);
+    // RVW-23: what the swap's standing is now, as `resume` would name it;
+    // `status` itself exits 0, or 4 when the sources cannot be read.
+    let now = if position.state.is_terminal() {
+        Outcome::Completed
+    } else {
+        Outcome::Waiting
+    };
+    report["standing"] = json!(live.standing(&position, now).name());
     // RVW-23: unreadable sources are not an ordinary answer.
     let code = if observed.is_err() { 4 } else { 0 };
     Ok((code, json!({"swap": report, "wallet": wallet_view})))

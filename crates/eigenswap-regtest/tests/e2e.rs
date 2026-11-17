@@ -1586,7 +1586,8 @@ async fn a_data_directory_is_driven_by_one_process_at_a_time() {
             &["--amount-sat", "1000000", "--xmr-address", XMR_ADDRESS],
         )
         .await;
-    assert_eq!(code, 1, "{out}");
+    // A busy directory is a wait, not a failure.
+    assert_eq!(code, 2, "{out}");
     assert!(
         out["error"].as_str().expect("text").contains("in use"),
         "{out}"
@@ -2665,6 +2666,19 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
     );
     assert_eq!(out["swap"]["sweep"]["txid"], txid.as_str(), "{out}");
     assert_eq!(out["swap"]["refund"], Value::Null, "{out}");
+    // Only the sweep is watched now: the lock's depth is unknown, not zero.
+    assert_eq!(
+        out["swap"]["chain"]["monero_lock_confirmations"],
+        Value::Null,
+        "{out}"
+    );
+    assert!(
+        out["swap"]["chain"]["sweep_confirmations"]
+            .as_u64()
+            .is_some(),
+        "{out}"
+    );
+    assert_eq!(out["swap"]["standing"], "done", "{out}");
     let (code, out) = captured.rig.cli("resume", &["--wait-secs", "0"]).await;
     assert_eq!(
         (code, out["outcome"].as_str(), out["refund"].is_null()),

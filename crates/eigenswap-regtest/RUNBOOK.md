@@ -1,6 +1,6 @@
 # Runbook: the regtest taker harness against the reference maker
 
-> Status: every section ran live at ec355bc1 (`regtest-maker/live-swap-2/`); the review fixes since then have not · Updated 2026-11-16 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
+> Status: every section ran live at bd2bd769 (`regtest-maker/live-swap-3/`); the second-review changes of 17083b96 and later have not · Updated 2026-11-16 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
 
 `eigenswap-regtest` is a test tool. It runs BTC to XMR swaps as the taker
 against the reference maker of the regtest environment, including the paths
@@ -44,7 +44,9 @@ system's temporary directory.
 
 - One JSON object on stdout, at the end. Diagnostics on stderr and in
   `<data-dir>/harness.log`.
-- Exit codes (RVW-23), also named in `standing`:
+- Exit codes (RVW-23). `swap` and `resume` name theirs in `standing`;
+  `status` reports the swap's `standing` as `resume` would, while `status`
+  itself exits 0, or 4 when the sources cannot be read:
   - `0` done: finished, or stopped where asked.
   - `1` failed. The `error` names the cause.
   - `2` waiting, with nothing at stake in the wait: do what `waiting_for` or
@@ -65,11 +67,16 @@ system's temporary directory.
 - `return_by` is in every swap report while a timelock runs, and `null`
   otherwise. Without a fresh observation it says so instead of giving a height.
 - One process at a time drives a data directory (RVW-22). A second `swap`,
-  `resume`, `init` or `archive` on the same directory is refused at once;
+  `resume`, `init` or `archive` on the same directory is refused at once
+  with exit 2 (a wait: try again when the other has finished);
   `status`, `balance` and `quote` only read and need no lock.
 - A stored swap whose record or state log cannot be read is a hard stop that
   names the file and the cause (RVW-21). It is never archived or replaced; a
   torn last write is the only damage repaired, by cutting it off.
+- `swap` without `--max-price-sat-per-xmr` or `--min-xmr-piconero` logs "no
+  price limit was given; using the quoted price plus five percent". That is
+  expected in these runs; the limit protects a real user against a worse
+  price at setup (RVW-15).
 - Every command is safe to repeat. One `resume` does everything the chain
   allows at that moment, so a step needs one call, not several.
 - `waiting_for` names a block only when a transaction is actually waiting for
@@ -299,10 +306,13 @@ which; if not, mercy stays covered by stub tests only.
 | 2 | `ER swap ... --stop-after btc-locked`, `ctl.sh mine-btc 1`, wait about 30 s, `ctl.sh mine-xmr 12` | `BtcLocked`, maker has locked (see section 5, step 3, for the wait) |
 | 3 | `ctl.sh mine-btc 105`, then `R` | `CancelPublished` |
 | 4 | `ctl.sh mine-btc 1`, then `R` | `PartialRefundPublished` |
-| 5 | `ctl.sh mine-btc 1`, `ctl.sh mine-xmr 1`, wait about 10 s for the maker | the maker's log shows a withhold transaction published. The maker publishes it only after a Monero block has confirmed its own Monero refund |
+| 5 | `ctl.sh mine-btc 1`, wait about 10 s, `ctl.sh mine-xmr 1`, wait about 10 s for the maker | the maker's log shows a withhold transaction published. The maker publishes its own Monero refund about 6 s after it sees the partial refund, and withholds only after a Monero block confirms that refund, so the Monero block must come after the wait (live-swap-3: mined back to back, no withhold followed) |
 | 6 | `ctl.sh mine-btc 1`, then `R` | exit 6, `Withheld`, `outcome` `waiting`: the withhold is provisional until it has 3 confirmations (RVW-6); `refund.by_transaction.partial_refund` about 949638, `not_returned_sat` about 50000 |
 | 7 | `ctl.sh mine-btc 2`, then `R` | exit 6, `needs-maker`, `Withheld` |
 | 8 | if the maker grants mercy: `ctl.sh mine-btc 3`, then `R` | exit 0, `MercyDone` (at 3 confirmations), `refund.by_transaction.mercy` |
+
+Mercy: `ctl.sh grant-mercy SWAP_ID` with the maker's UUID for the swap, as
+in `regtest-maker/README.md`.
 
 If the maker's withhold is not published within the 5 blocks of the reclaim
 timelock, the harness reclaims the deposit as in section 4; that is the
