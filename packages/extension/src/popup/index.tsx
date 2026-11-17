@@ -203,6 +203,7 @@ import {
   prepareGrinInvoiceWizard,
   grinRecoveryTarget,
   canonicalGrinSlatepackAddress,
+  validateGrinRecipientAddress,
   calcGrinFee,
   resolveGrinSpendable,
   grinRewindHashFromMnemonic,
@@ -938,7 +939,8 @@ function App() {
     }
     const manager = new NativeSwapSession(wallet); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
   };
-  const openNativeView = async () => { await ensureNativeManager(); await router.navigate('swap/native/my-offers'); };
+  // Entry only navigates. Recovery or authoring acquires an owner after its explicit action.
+  const openNativeView = async () => { await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers'); };
   const unlockNativeWallet = async (password: string) => {
     const origin = walletStateRef.current;
     if (!backendSelectionResolved || !origin || origin.kind === 'empty') throw new Error('Resolve this wallet and saved backend before the native full unlock.');
@@ -1007,21 +1009,27 @@ function App() {
   const openNativePersistent = async () => {
     if (!ACTION_POPUP) return;
     const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
-    if (nativeManagerRef.current?.view().maker) throw new Error('An original native actor cannot be transferred to another surface.');
-    const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
-    const chosenAt = await readNativeBackendChoice(); assertNativeDraft(captured);
+    if (nativeManagerRef.current) throw new Error('Close the current swap view before opening another surface.');
+    const captured = captureNativeDraft(), route = await router.get(), saved = route.current === 'swap/native/saved';
+    const currentTransfer = async () => {
+      assertNativeDraft(captured); const next = await router.get(); assertNativeDraft(captured);
+      if (nativeManagerRef.current || next.current !== route.current || nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style)
+        throw new Error('The wallet, swap view or backend changed before opening the persistent surface.');
+    };
+    await currentTransfer();
+    const draft = saved ? initialNativeDraftState().draft : nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
+    const chosenAt = await readNativeBackendChoice(); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
     const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
-      backendChosenAt: chosenAt, expiresAtMs, action: 'draft', savedId: null, draft }, Date.now());
+      backendChosenAt: chosenAt, expiresAtMs, action: saved ? 'saved' : 'draft', savedId: null, draft }, Date.now());
     const id = crypto.randomUUID();
-    await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); assertNativeDraft(captured);
+    await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The wallet or backend changed before opening the persistent surface.'); }
     // Native entry transfers public preferences only, never the scoped signing handoff.
-    const confirmedChoice = await readNativeBackendChoice(); assertNativeDraft(captured);
+    const confirmedChoice = await readNativeBackendChoice(); await currentTransfer();
     if (confirmedChoice !== chosenAt || nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The saved backend changed before opening the public draft.'); }
     await chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html?ctx=tab&nativeIntent=${id}`) });
-    assertNativeDraft(captured);
-    if (nativeCurrentWallet() !== wallet || !selected.current()) throw Error('The source context changed while opening the persistent surface. Review the target independently.');
+    await currentTransfer();
     window.close();
   };
   useEffect(() => {
@@ -1043,8 +1051,9 @@ function App() {
       const intent = readNativeSwapIntent(text, { fingerprint: nativeWallet.fingerprint, backendUrl: selected.url, apiStyle: style, backendChosenAt: chosenAt }, Date.now());
       const confirmedChoice = await readNativeBackendChoice();
       if (canceled || !currentDraft() || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
-      const adopted = replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft);
-      writeNativeDraft(adopted); await router.navigate('swap/native/my-offers');
+      const adopted = intent.action === 'draft' ? replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft) : nativeDraftRef.current;
+      if (intent.action === 'draft') writeNativeDraft(adopted);
+      await router.navigate(intent.action === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers');
       const scope = nativeScopeNow();
       if (canceled || !scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, adopted, scope) || nativeCurrentWallet() !== nativeWallet || !selected.current()) return;
       if (new URL(window.location.href).searchParams.get('nativeIntent') !== id) return;
@@ -1771,20 +1780,10 @@ function App() {
     })();
   }, [walletState, session?.bootstrap?.userId]);
 
-  // Re-register the wallet's CANONICAL grin slatepack address
-  // (grin-wallet/Grim-compatible derivation, via wasm) once the wallet
-  // is unlocked AND wasm is up. The bootstrap registered
-  // `wallet.addresses.grin` which comes from @smirk/core's
-  // `deriveGrinKey`: a custom SHA256 path that doesn't match what
-  // wasm's `slatepack_address_secret` produces, so senders encrypted
-  // to one pubkey and receivers decrypted with another. Every
-  // Smirk→Smirk encrypted Grin send was failing at age decrypt with
-  // "No matching keys found" because of this mismatch.
-  //
-  // Idempotent on the backend (UPSERT): runs once per unlocked
-  // session as a cheap fixup. Address compatibility for existing
-  // pending slatepacks is not preserved; users with rows pending
-  // against the LEGACY address must cancel + re-send.
+  // Register canonical slatepack address metadata after unlock. This address
+  // uses a different derivation from the primary signing key. POST /keys does
+  // not prove its ownership and must not grant address-to-identity routing.
+  // Existing pending exchanges retain their original destinations and records.
   useEffect(() => {
     if (walletState?.kind !== 'unlocked' || (!walletState.wallet.mnemonic && !walletState.wallet.sessionSecrets?.grin)) return;
     // Wait until bootstrap auth has set the API token. Firing before
@@ -3414,7 +3413,6 @@ function HomeRouter({
             return { ok: false, error: 'Wallet not unlocked' };
           }
           await ensureWasmInit();
-          let recipientUserId: string | undefined;
           // If the recipient field is a Nostr npub OR a NIP-05 name
           // (alice@goblin.st: federation), route the send over the gift-wrap
           // channel instead of a grin slatepack address. npub/hex resolve
@@ -3456,19 +3454,11 @@ function HomeRouter({
             assertGrinSession();
             recipientPubkeyHex = res.resolution.pubkeyHex;
           }
-          // Bare grin1 slatepack address: look up its registered owner so we can
-          // route over a channel (finding #1 fix: address→npub/user bridge).
-          // Prefer the owner's npub (Nostr, Goblin-interoperable); else their
-          // backend user_id (same-instance relay); else fall through to manual.
-          if (!recipientPubkeyHex && !isNip05Name(toAddress)) {
-            const owner = await api.getGrinAddressUser(toAddress).catch(() => null);
-            if (owner?.data?.registered) {
-              const ownerNpubHex = owner.data.npub ? recipientNpubToHex(owner.data.npub) : null;
-              if (ownerNpubHex) recipientPubkeyHex = ownerNpubHex;
-              else if (owner.data.user_id) recipientUserId = owner.data.user_id;
-            }
-          }
           try {
+            // A typed slatepack address owns its encryption destination. Backend
+            // registration is not proof of that key and must not replace it.
+            const recipientSlatepackAddress = recipientPubkeyHex
+              ? undefined : validateGrinRecipientAddress(toAddress);
             // Build both transports under the ACTIVE identity (from the vault), so a
             // send from a burner/imported identity is gift-wrapped by IT, not always
             // account 0. selectSendChannel inside startGrinSend picks Nostr vs backend.
@@ -3483,8 +3473,7 @@ function HomeRouter({
             const channels = buildSlatepackChannels({ grin: api, userId: grinUserId, identity });
             const result = await (await getGrinController()).startSend({
               ...(recipientPubkeyHex ? { recipientPubkeyHex } : {}),
-              ...(recipientUserId ? { recipientUserId } : {}),
-              ...(recipientPubkeyHex ? {} : { recipientSlatepackAddress: toAddress }),
+              ...(recipientSlatepackAddress ? { recipientSlatepackAddress } : {}),
               channels, amount: Number(amountAtomic), ...(restoreContext ? { restoreContext } : {}),
             });
             return {

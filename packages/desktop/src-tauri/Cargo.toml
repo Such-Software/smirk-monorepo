@@ -17,13 +17,13 @@ default-run = "smirk-desktop"
 [features]
 default = []
 # Purpose-only native encrypted backup save/readback; no default installation.
-native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures", "dep:windows-sys"]
+native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures"]
 # Fixed first desktop case boundary. The compiled admission is currently empty.
-native-first-leader = ["dep:sha2", "dep:hex", "dep:rand_core"]
+native-first-leader = ["dep:sha2", "dep:hex"]
 # Independent opt-ins. Building the offline enrollment tool does not enable IPC.
 local-swap-native = ["dep:basicswap-desktop-engine", "dep:hex", "dep:sha2", "dep:zeroize", "dep:security-framework"]
 local-swap-engine = ["local-swap-native", "dep:futures", "dep:cc"]
-local-swap-enrollment = ["local-swap-native", "dep:rand_core", "dep:core-foundation", "dep:security-framework-sys"]
+local-swap-enrollment = ["local-swap-native", "dep:core-foundation", "dep:security-framework-sys"]
 # Explicit operator mode in the same enrollment executable. No default activation.
 local-swap-operator = ["local-swap-engine", "local-swap-enrollment"]
 
@@ -50,7 +50,6 @@ cc = { version = "1", optional = true }
 # positioned over the main wallet window — works across platforms
 # with stable API only.
 tauri = { version = "2", features = [] }
-tauri-plugin-store = "2"
 tauri-plugin-shell = "2"
 # Native HTTP, so Trocador calls bypass the webview's CORS. See main.rs.
 tauri-plugin-http = "2"
@@ -58,6 +57,7 @@ tauri-plugin-updater = "2"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
 url = "2"
 dirs = "6"
 basicswap-desktop-engine = { path = "../../../crates/basicswap-desktop-engine", optional = true, features = ["engine-control"] }
@@ -65,7 +65,7 @@ futures = { version = "0.3", optional = true }
 hex = { version = "0.4", optional = true }
 sha2 = { version = "0.10", optional = true }
 zeroize = { version = "1.8", optional = true }
-rand_core = { version = "0.6", features = ["getrandom"], optional = true }
+rand_core = { version = "0.6", features = ["getrandom"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -73,7 +73,7 @@ tauri-plugin-dialog = { version = "=2.7.3", default-features = false, features =
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-dialog = { version = "=2.7.3", default-features = false, optional = true }
-windows-sys = { version = "=0.61.2", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "=3.7.0", optional = true }

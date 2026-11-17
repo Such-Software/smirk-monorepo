@@ -6,6 +6,7 @@ browseroutbox_discard_draft browseroutbox_initialize browseroutbox_messaging_pub
 browseroutbox_next_delivery browseroutbox_prune_expired browseroutbox_relay_accepted browseroutbox_sessions
 __wbg_platformleadersettlement_free platformleadersettlement_admitObservedWowDeposit
 platformleadersettlement_assertFundingWindow platformleadersettlement_close platformleadersettlement_dispatchPreparedRecovery
+__wbg_platformsettledsources_free platformsettledsources_inspect platformleadersettlement_sweepInclusionRequest platformleadersettlement_observeSettledSources platformleadersettlement_originalChildIdentity
 platformleadersettlement_retainedWowSweep platformleadersettlement_ltcEvidenceRequest platformleadersettlement_metadata platformleadersettlement_observeClaimAndPrepareWowSweep platformleadersettlement_open
 platformleadersettlement_previewAction platformleadersettlement_previewExactFundingRetry platformleadersettlement_publishCachedMsg4
 platformleadersettlement_registerWowWatch platformleadersettlement_releaseCachedMsg5 platformleadersettlement_takeFundingBinding
@@ -76,7 +77,7 @@ export const nativeFollowerRecoveryExports:Readonly<Record<string,WebAssembly.Im
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
   'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
-  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close',
 ].map(name=>[name,'function' as const])));
@@ -96,7 +97,7 @@ export const nativeReverseExports:Readonly<Record<string,WebAssembly.ImportExpor
 ].map(name=>[name,'function' as const])));
 export function nativeProductModuleNames(selector:NativeProductSelector):readonly string[]{
   if(selector!=='browser-funded-leader'&&selector!==FOLLOWER_PRODUCT_SELECTOR&&selector!==FOLLOWER_RECOVERY_PRODUCT_SELECTOR&&selector!==REVERSE_PRODUCT_SELECTOR)policyRefusal('selector');
-  return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','initSync','default',
+  return ['BrowserOutbox','PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement','PlatformSettledSources','initSync','default',
     ...(selector!=='browser-funded-leader'?['PlatformOwnedFollower']:[]),
     ...((selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||selector===REVERSE_PRODUCT_SELECTOR)?['PlatformFollowerFundingOrigin','PlatformFollowerRecoveryIssued','PlatformFollowerRecovery']:[]),
     ...(selector===REVERSE_PRODUCT_SELECTOR?['PlatformReverseMaker', 'PlatformReverseRequester', 'PlatformReverseLeader', 'PlatformReverseFollowerFundingOrigin', 'PlatformReverseLeaderFundingOrigin']:[])];

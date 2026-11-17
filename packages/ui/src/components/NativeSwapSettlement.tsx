@@ -1,3 +1,5 @@
+import type {NativeSwapDeadlineObservation} from '@smirk/core';
+import {NativeSwapDeadlines} from './NativeSwapDeadlines';
 import {useLayoutEffect,useRef,useState} from 'preact/hooks';
 import {Button} from './Button';
 import type {NativeSwapNotice} from './NativeSwapMaker';
@@ -9,6 +11,7 @@ export interface NativeSwapSettlementMetadata {
  readonly capsuleDigest32:string;readonly checkpointDigest32:string;readonly unsignedLockTxid:string;readonly checkpointRevision:string;
  readonly fundingReady:false;readonly fundingObserved:boolean;readonly watchAcknowledged:boolean;
  readonly messageExpiresAt:Readonly<{msg4:string;msg5:string}>;readonly fundingValidUntil:string;readonly wowWatchAddress:string;readonly wowRestoreOrigin:string;
+ readonly deadlines?:NativeSwapDeadlineObservation|null;
  readonly effects:readonly Readonly<{kind:NativeSwapEffectKind;digest32:string;attempts:number;state:NativeSwapEffectState}>[];
 }
 export type NativeSwapSettlementReason=NativeSwapNotice|'not-admitted'|'historical-only'|'source-unknown'|'backup-required'|'monitor-required'|'not-prepared';
@@ -121,6 +124,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
     <dt>MSG4 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg4}</dd><dt>MSG5 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg5}</dd>
     <dt>Swap WOW watch address</dt><dd>{metadata.wowWatchAddress}</dd><dt>WOW restore height</dt><dd>{metadata.wowRestoreOrigin}</dd></dl>
    <details><summary>Recovery identifiers</summary><dl><dt>Session</dt><dd>{metadata.session32}</dd><dt>Graph</dt><dd>{metadata.graphDigest32}</dd><dt>Checkpoint</dt><dd>{metadata.checkpointDigest32}</dd><dt>Revision</dt><dd>{metadata.checkpointRevision}</dd></dl></details>
+   <NativeSwapDeadlines observation={metadata.deadlines??null}/>
    <h3>Recorded effects</h3><p>Submitted is not confirmed. An unknown result may already have reached its destination; retry only the exact saved bytes.</p>
    <ul>{metadata.effects.map(value=><li key={value.kind}>{value.kind}: {states[value.state]}. Attempts: {value.attempts}. <details><summary>Effect details</summary><code>{value.digest32}</code></details></li>)}</ul>
   </div>}

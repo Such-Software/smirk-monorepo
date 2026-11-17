@@ -12,14 +12,14 @@ import { ensureWasmInit } from '../popup/wasm-init';
 import initializeProduct from '../popup/native-swap-product-loader';
 import { configuration } from '@smirk/internal/native-swap-product-config';
 import { nativeBackupArtifactSource } from '../popup/native-settlement-backup-export';
-import { probeNativeSettlementRestart } from '../popup/protocol-owner';
+import { probeNativeSettlementRestart,probeNativeSettlementMultiRestart } from '../popup/protocol-owner';
 
 const MAX_ARCHIVE = 32 * 1024 * 1024;
 let attempted = false;
 type RecoveryPhase = 'import' | 'verify' | 'unavailable';
 type RecoveryStage = 'input' | 'environment' | 'platform' | 'target-inventory' | 'wallet-initialize' | 'product-initialize'
   | 'artifact-association' | 'backend-context' | 'saved-backend' | 'header-stage' | 'unlock-admission' | 'unlock'
-  | 'prepare-restore' | 'import' | 'import-result' | 'import-backend' | 'capture-restart' | 'verify' | 'verify-result'
+  | 'archive-version' | 'prepare-restore' | 'import' | 'import-result' | 'import-backend' | 'capture-restart' | 'verify' | 'verify-result'
   | 'cleanup-abort' | 'cleanup-restart' | 'cleanup-target' | 'cleanup-wallet' | 'cleanup-pending' | 'cleanup-bytes'
   | 'cleanup-observers' | 'final-exposure' | 'result';
 interface RecoveryDiagnostic {
@@ -147,8 +147,10 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
     if(phase==='import') {stage='header-stage';target=await run(()=>walletKeystore.stageNativeSettlementRestoreHeader(archive,digest,abort.signal));routeCurrent();}
     stage='unlock-admission';const admission=walletKeystore.captureNativeUnlockAdmission(abort.signal);routeCurrent();
     stage='unlock';const wallet=await run(()=>walletKeystore.unlockForNative(password,admission));password='';routeCurrent();walletKeystore.assertUnlockedWallet(wallet);
+    stage='archive-version';const codec=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));routeCurrent();let version:1|2;
+    try{version=codec.identifyVersion(archive);routeCurrent();}finally{codec.close();}
     if(phase==='import') {
-      stage='prepare-restore';const ref=await run(()=>walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();
+      stage='prepare-restore';const ref=await run(()=>version===2?walletKeystore.prepareNativeSettlementMultiRestore(wallet,target!,expected):walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();
       stage='import';const imported=await run(()=>restoreNativeSettlement(walletKeystore,wallet,ref));routeCurrent();
       stage='import-result';const value=data(imported,['schema','state','caseId','archiveDigest32','backendIdentity32']);
       check(value.schema===1 && value.state==='imported-awaiting-historical-verification' && value.caseId===expected.caseId
@@ -156,8 +158,8 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
       stage='import-backend';const saved=await run(()=>readBackendConfig(storage));routeCurrent();check(saved?.url===expected.backendUrl && saved.apiStyle===expected.apiStyle,'import-backend');
       importCompleted=true;result=Object.freeze({...value,kind:'native-settlement-ready-archive-recovery',phase,metadataDigest32:expected.metadataDigest32,resourcesRetired:true});
     } else {
-      stage='capture-restart';restart=await run(()=>walletKeystore.captureNativeSettlementRestart(wallet,archive,digest,expected,abort.signal));routeCurrent();
-      stage='verify';const verified=await run(()=>probeNativeSettlementRestart(restart!));routeCurrent();
+      stage='capture-restart';restart=await run(()=>version===2?walletKeystore.captureNativeSettlementMultiRestart(wallet,archive,digest,expected,abort.signal):walletKeystore.captureNativeSettlementRestart(wallet,archive,digest,expected,abort.signal));routeCurrent();
+      stage='verify';const verified=await run(()=>version===2?probeNativeSettlementMultiRestart(restart!):probeNativeSettlementRestart(restart!));routeCurrent();
       stage='verify-result';const value=data(verified,['schema','state','caseId','archiveDigest32','metadataDigest32','initialFundingBindingRefused','fundingWindowRefused','resourcesRetired']);
       check(value.schema===1 && value.state==='historical-readonly-verified' && value.caseId===expected.caseId && value.archiveDigest32===digest
         && value.metadataDigest32===expected.metadataDigest32 && value.initialFundingBindingRefused===true && value.fundingWindowRefused===true && value.resourcesRetired===true,'verify-result');

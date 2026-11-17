@@ -16,12 +16,13 @@ import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
 import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
 import {promptOperationPassword} from './operation-password-dialog';
+import {operationCanceled,isOperationCanceled} from './operation-cancellation';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
  readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
- readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'completed'|'closed';
+ readonly phase:'restored'|'deposit-verified'|'claim-ready'|'swipe-ready'|'refund-ready'|'sweep-prepared'|'sweep-signed'|'broadcast'|'completed'|'closed';
  readonly metadata:NativeFollowerRecoveryMetadata;
- readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+ readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep'|'refund';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
  readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
@@ -31,6 +32,8 @@ const labels:Readonly<Record<FollowerEconomicAction,string>>=Object.freeze({
  'prepare-swipe':'Check refund conditions and prepare Litecoin recovery','prepare-sweep':'Verify refund conditions and prepare WOW recovery',
  'sign-sweep':'Sign the exact WOW recovery transaction','dispatch-claim':'Broadcast the retained Litecoin claim',
  'dispatch-swipe':'Broadcast the retained Litecoin recovery transaction','dispatch-wow-sweep':'Broadcast the retained WOW recovery transaction',
+ 'prepare-refund':'Verify the first timelock and retain the original Litecoin refund','dispatch-refund':'Broadcast the original retained Litecoin refund',
+ 'retry-claim':'Rebroadcast the exact retained Litecoin claim','retry-swipe':'Rebroadcast the exact retained Litecoin recovery','retry-wow-sweep':'Rebroadcast the exact retained WOW recovery','retry-refund':'Rebroadcast the exact retained Litecoin refund',
 });
 const hash=(wire:Uint8Array)=>bytesToHex(sha256(wire));
 const fail=(cause:string):never=>{throw new Error(`Native swap recovery refused: ${cause}.`);};
@@ -118,7 +121,7 @@ export class NativeFollowerRecoveryController {
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
   this.#check();epoch.assertCurrent();const host=document.createElement('div');document.body.appendChild(host);
   return new Promise<void>((resolve,reject)=>{let done=false;const finish=(yes:boolean)=>{if(done)return;done=true;render(null,host);host.remove();epoch.signal.removeEventListener('abort',cancel);
-   if(yes){try{this.#check();epoch.assertCurrent();resolve();}catch(error){reject(error);}}else reject(new Error('Swap recovery approval canceled.'));};
+   if(yes){try{this.#check();epoch.assertCurrent();resolve();}catch(error){reject(error);}}else reject(operationCanceled('Swap recovery approval canceled.'));};
    const cancel=()=>finish(false);epoch.signal.addEventListener('abort',cancel,{once:true});if(epoch.signal.aborted){cancel();return;}
    render(<section role="dialog" aria-modal="true" aria-label="Approve swap recovery" style={{position:'fixed',inset:16,zIndex:100001,background:'var(--smirk-bg)',color:'var(--smirk-fg)',padding:20,overflow:'auto'}}>
     <h2>{labels[action]}</h2><p>Recovery uses this swap's recorded destinations and fee limits.</p>
@@ -130,18 +133,18 @@ export class NativeFollowerRecoveryController {
  }
  #decode(action:FollowerEconomicAction,raw:string,preview:ReturnType<typeof captureFollowerRecoveryAction>['preview']):void {
   let metadata:NativeFollowerRecoveryMetadata,effect:NativeFollowerRecoveryView['effect']=null;
-  if(action.startsWith('dispatch-')){
+  if(action.startsWith('dispatch-')||action.startsWith('retry-')){
    const value=json(raw,64*1024),keys=['schema','kind','wireDigest32','localId','outcome','metadataJson'];
-   if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))||value.schema!==1||value.kind!==action.slice(9)
+   if(Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key))||value.schema!==1||value.kind!==(action.startsWith('retry-')?action.slice(6):action.slice(9))
     ||value.wireDigest32!==preview.wireDigest32||value.localId!==preview.localId||!['submitted','unknown'].includes(String(value.outcome)))return fail('effect association');
    metadata=nativeFollowerRecoveryMetadata(json(value.metadataJson as string,16*1024));
-   effect=Object.freeze({kind:value.kind as 'claim'|'swipe'|'wow-sweep',wireDigest32:value.wireDigest32 as string,localId:value.localId as string,outcome:value.outcome as 'submitted'|'unknown'});
+   effect=Object.freeze({kind:value.kind as 'claim'|'swipe'|'wow-sweep'|'refund',wireDigest32:value.wireDigest32 as string,localId:value.localId as string,outcome:value.outcome as 'submitted'|'unknown'});
   }else metadata=nativeFollowerRecoveryMetadata(json(raw,16*1024));
   if(!this.#metadata)return fail('not opened');
   for(const key of ['wallet32','session32','graph32','source32','artifact32','v4Digest32','v4Revision','msg4Receipt32','baseCapsuleDigest32','policyDigest32','watchReceiptDigest32','targetDigest32','originalLtcProof32'] as const)if(metadata[key]!==this.#metadata[key])return fail('metadata association');
   if(BigInt(metadata.revision)<BigInt(this.#metadata.revision)||JSON.stringify(metadata.c1)!==JSON.stringify(this.#metadata.c1)||JSON.stringify(metadata.signedDeposit)!==JSON.stringify(this.#metadata.signedDeposit))return fail('checkpoint association');
   this.#metadata=metadata;this.#effect=effect;
-  this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
+  this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-refund'?'refund-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
  }
  request(action:FollowerEconomicAction,digest32?:string):Promise<void>{
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));
@@ -151,7 +154,7 @@ export class NativeFollowerRecoveryController {
   const frame=action==='prepare-claim'?new Uint8Array(this.#messages.get(digest32!)!):undefined;
   let prepared:ReturnType<typeof captureFollowerRecoveryAction>|undefined;
   if(host){try{prepared=captureFollowerRecoveryAction(host,action,frame);}finally{frame?.fill(0);}}
-  if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);
+  let entered=false;
   this.#busy=true;
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture();
@@ -172,13 +175,19 @@ export class NativeFollowerRecoveryController {
      const current=startAction(),held=frame?new Uint8Array(frame):undefined;
      let historicalPrepared:ReturnType<PortableFollowerHistoricalHandle['prepare']>;
      try{historicalPrepared=this.#historical!.prepare(action,held);}finally{held?.fill(0);}
+     current.assertCurrent();entered=true;if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);
      const raw=await this.#historical!.execute(historicalPrepared.reference,password);current.assertCurrent();
      this.#decode(action,raw,historicalPrepared.preview as unknown as ReturnType<typeof captureFollowerRecoveryAction>['preview']);current.assertCurrent();
     },epoch.signal,false);
-   }else if(host&&prepared){const current=startAction();const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();}
+   }else if(host&&prepared){const current=startAction();current.assertCurrent();entered=true;if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);const raw=await executeFollowerRecoveryAction(host,prepared.reference);current.assertCurrent();this.#decode(action,raw,prepared.preview);current.assertCurrent();}
   });
   this.#track(work);
-  const result=work.catch(async primary=>{try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery action and retirement failed');}throw primary;})
+  const result=work.catch(async primary=>{
+   if(action.startsWith('dispatch-')&&!entered&&isOperationCanceled(primary)){
+    let current=false;try{this.#check();this.#foreground.assertCurrent();current=true;}catch{/* A stale owner must retire. */}
+    if(current)throw primary;
+   }
+   try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery action and retirement failed');}throw primary;})
    .finally(()=>{frame?.fill(0);clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();}).then(()=>{this.#check();});
   this.#emit();return result;
  }

@@ -15,7 +15,7 @@ this command over its existing public SSH connection, using the same fixed canon
 Linux checkout that contains the Node owner:
 
 ```text
-/home/jw/src/such-fleet/.venv/bin/python -I -B /ABS_CANONICAL_CHECKOUT/scripts/controlled-browser-stock-funding-remote-controller.py --run --review ABS --expect-review SHA
+ADMITTED_FLEET_PYTHON -I -B /ABS_CANONICAL_CHECKOUT/scripts/controlled-browser-stock-funding-remote-controller.py --run --review ABS --expect-review SHA
 ```
 
 The parent checks source, tools, the original enrollment metadata, the remote review,
@@ -31,10 +31,14 @@ and browser work remains at most five minutes; no review lifetime is extended.
 Only after READY, the operator runs the matching command in a **local Linux terminal**:
 
 ```text
-/home/jw/src/such-fleet/.venv/bin/python -I -B /ABS_CANONICAL_CHECKOUT/scripts/controlled-browser-stock-funding-remote-controller.py --unlock-local --review ABS --expect-review SHA
+ADMITTED_FLEET_PYTHON -I -B /ABS_CANONICAL_CHECKOUT/scripts/controlled-browser-stock-funding-remote-controller.py --unlock-local --review ABS --expect-review SHA
 ```
 
-`/ABS_CANONICAL_CHECKOUT` is the admitted absolute checkout, not a caller-selected source.
+These commands show the owning procedure's syntax. `ADMITTED_FLEET_PYTHON` denotes
+its exact admitted interpreter and image, not an environment variable, PATH lookup
+or caller-selected executable. `/ABS_CANONICAL_CHECKOUT` is the admitted absolute
+checkout, not a caller-selected source. These labels do not change the fixed runtime,
+source, profile or custody assertions enforced by the owner.
 `ABS` and `SHA` are the exact same reviewed artifact and digest. They are public
 operational references, not credential values. This command must not run through the
 public JSON SSH pipe. It forks one owned session, confirms the live parent and Node

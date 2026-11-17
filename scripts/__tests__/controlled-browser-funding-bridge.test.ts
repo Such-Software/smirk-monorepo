@@ -32,13 +32,14 @@ function fixture(t: { after(callback: () => void): void }) {
  t.after(() => { bridge.retired(); outbox.close(); budget.close(); key.fill(0); rmSync(directory, { recursive: true, force: true }); });
  return { directory, budget, outbox, bridge, source, admitted, operation, policy, sink, key, navigate(value: string) { url = value; }, revokeOwner() { current = false; } };
 }
-function statement(f: ReturnType<typeof fixture>) {
+async function statement(f: ReturnType<typeof fixture>) {
+ await f.admitted.authorizeFeePlan({asset:'wow',sourceAddress:f.operation.sourceAddress,destination:f.operation.destination,amountAtomic:'1000',maxFeeAtomic:'10',inputIds:[hash('fictional input')],sweep:false});
  return preparedSend(f.admitted, { asset: 'wow', walletFingerprint: f.policy.walletFingerprint, sourceAddress: f.operation.sourceAddress,
    destination: f.operation.destination, amountAtomic: '1000', feeAtomic: '10', inputIds: [hash('fictional input')],
    signedWire: 'deadbeef', txid: hash('fictional transaction') });
 }
 test('private bridge retains existing cumulative book and exact encrypted prepare before one synthetic POST', async t => {
- const f = fixture(t); await f.admitted.admit(); const prepared = statement(f); let posts = 0;
+ const f = fixture(t); await f.admitted.admit(); const prepared = await statement(f); let posts = 0;
  const result = await submitControlled(f.admitted, prepared, async () => {
   const observed = f.outbox.inspect().operations[0]!; assert.equal(observed.phase, 'prepared');
   assert.equal(observed.wireSha256, prepared.wireSha256); assert.equal(posts++, 0); return true;
@@ -62,13 +63,13 @@ test('private bridge rejects every foreign frame page route and operation before
  assert.equal(f.budget.snapshot().cumulativeReserved.WOW, '0');
 });
 test('bridge revocation after admission denies prepare while preserving original reservation', async t => {
- const f = fixture(t); await f.admitted.admit(); f.bridge.revoke();
- const result = await f.bridge.dispatch(f.source, fundingBridgeCanonical({ schema: 1, operation: 'prepare', payload: statement(f) }));
+ const f = fixture(t); await f.admitted.admit(); const prepared=await statement(f); f.bridge.revoke();
+ const result = await f.bridge.dispatch(f.source, fundingBridgeCanonical({ schema: 1, operation: 'prepare', payload: prepared }));
  assert.equal(result.ok, false); assert.equal(f.outbox.inspect().operations[0]!.phase, 'admitted');
  assert.equal(f.budget.snapshot().cumulativeReserved.WOW, '1100');
 });
 test('immutable outcome recording can finish after revocation but never grants another prepare', async t => {
- const f = fixture(t); await f.admitted.admit(); const prepared = statement(f); await f.sink.prepare(prepared);
+ const f = fixture(t); await f.admitted.admit(); const prepared = await statement(f); await f.sink.prepare(prepared);
  f.bridge.revoke(); await f.sink.recordOutcome(prepared, 'unknown');
  assert.equal(f.outbox.inspect().operations[0]!.reportedOutcome, 'unknown');
  await assert.rejects(f.sink.prepare(prepared)); assert.equal(f.budget.snapshot().cumulativeReserved.WOW, '1100');

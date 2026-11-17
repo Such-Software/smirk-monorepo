@@ -22,6 +22,10 @@
 #   scripts/pack-release.sh 0.3.0 --verify   # rebuild into a temp dir and
 #                                            # compare against the recorded sums
 set -euo pipefail
+# This command creates public extension/source archives. Private normal-app
+# qualification uses its separate Tauri recipe, never this release packer.
+[ "${SMIRK_PUBLIC_RELEASE:-}" = 1 ] || { echo 'pack-release: explicit public release mode is required.' >&2; exit 1; }
+[ -z "${SMIRK_PRIVATE_DESKTOP_CANDIDATE:-}" ] || { echo 'pack-release: public packing refuses a private desktop selector.' >&2; exit 1; }
 
 VERSION="${1:-}"
 [ -n "$VERSION" ] || { echo "usage: $0 <version> [--verify]" >&2; exit 2; }
@@ -30,6 +34,7 @@ VERIFY=0
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+node --input-type=module -e 'import {publicNativeEnvironment} from "./scripts/check-public-native-product.mjs";publicNativeEnvironment(process.cwd());'
 OUT="$ROOT/packages/extension/releases"
 DIST="$ROOT/packages/extension/dist"
 mkdir -p "$OUT"
@@ -55,15 +60,26 @@ pack() {                    # pack <output.zip>
 build_variant() {           # build_variant <chrome|firefox>
   local variant="$1"
   make "ext-$variant" >/dev/null
+  node scripts/check-public-native-product.mjs "$DIST"
+  cp "$DIST/native-swap/provenance.json" "$OUT/PUBLIC-NATIVE-PROVENANCE-$variant.json"
   pack "$OUT/smirk-wallet-$variant-v$VERSION.zip"
 }
 
+# Validate the public source ZIP before either expensive extension build. The
+# verifier joins every retained byte to HEAD and emits separate truthful archive
+# provenance. It never supplies Git identity to an extracted native producer.
+SOURCE_STAGE="$(mktemp -d)"
+trap 'rm -rf "$SOURCE_STAGE"' EXIT
+git archive --format=zip --output="$SOURCE_STAGE/source.zip" HEAD
+python3 -B scripts/verify-source-archive.py --root "$ROOT" \
+  --archive "$SOURCE_STAGE/source.zip" --receipt "$SOURCE_STAGE/provenance.json"
+
 if [ "$VERIFY" -eq 1 ]; then
-  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp" "$SOURCE_STAGE"' EXIT
   echo "rebuilding into $tmp to compare against the recorded sums"
   build_variant chrome; cp "$OUT/smirk-wallet-chrome-v$VERSION.zip" "$tmp/"
   build_variant firefox; cp "$OUT/smirk-wallet-firefox-v$VERSION.zip" "$tmp/"
-  git archive --format=zip --output="$tmp/smirk-wallet-source-v$VERSION.zip" HEAD
+  cp "$SOURCE_STAGE/source.zip" "$tmp/smirk-wallet-source-v$VERSION.zip"
   ( cd "$tmp" && sha256sum -c <(grep -F -f <(ls) "$OUT/SHA256SUMS-v$VERSION.txt") )
   exit $?
 fi
@@ -71,7 +87,8 @@ fi
 build_variant chrome
 build_variant firefox
 # Deterministic already: git archive derives mtimes from the commit.
-git archive --format=zip --output="$OUT/smirk-wallet-source-v$VERSION.zip" HEAD
+cp "$SOURCE_STAGE/source.zip" "$OUT/smirk-wallet-source-v$VERSION.zip"
+cp "$SOURCE_STAGE/provenance.json" "$OUT/SOURCE-ARCHIVE-PROVENANCE-v$VERSION.json"
 
 # The source archive is deliberately NOT in the committed sums file.
 #

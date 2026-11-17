@@ -1,0 +1,38 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {SwapReminderOwner,trustedSwapReminderSender,type SwapReminderPlatform} from '../swap-reminders';
+const session='44'.repeat(32),observation={schema:1 as const,source32:'11'.repeat(32),anchorHeight:'100',anchorHash32:'22'.repeat(32),chainMedianTime:'100000',observedAt:'100000',refundMaturesAtMtp:'115360',releaseBeforeMtp:'111760',peerRecoveryMaturesAtMtp:null,refundSpendMaturesAtHeight:null,trust:'selected-backend-node' as const,financialAuthority:false as const};
+function fixture(){let data:unknown,wall=100000000,mono=1000,allowed=true,offline=false,armed=false;const notices:string[]=[];
+ const platform:SwapReminderPlatform={async read(){return data;},async write(rows){data=structuredClone(rows);},async arm(){armed=true;},async disarm(){armed=false;},async isArmed(){return armed;},async permission(){return allowed;},async notify(_id,state){notices.push(state);},clock(){return{wall,monotonic:mono};},offline(){return offline;}};
+ return{platform,owner:new SwapReminderOwner(platform),notices,get data(){return data;},get armed(){return armed;},tick(ms:number){wall+=ms;mono+=ms;},rollback(){wall--;},deny(){allowed=false;},offline(){offline=true;},corrupt(){data=[{seed:'fixture'}];}};
+}
+test('no opt-in means no reminder; locked or closed wallet cannot be needed by the public owner',async()=>{
+ const f=fixture();await f.owner.poll();assert.equal(f.armed,false);assert.deepEqual(f.notices,[]);
+ await f.owner.set(session,observation);assert.equal(f.armed,true);f.tick(121000);await f.owner.poll();assert.deepEqual(f.notices,['stale']);
+ await f.owner.poll();assert.deepEqual(f.notices,['stale']);assert.equal((await f.owner.get(session))?.state,'stale');
+ await f.owner.stop(session);assert.equal(f.armed,false);assert.equal(await f.owner.get(session),null);
+});
+test('restart is reconciled as suspended and notifications are permission checked',async()=>{
+ const f=fixture();await f.owner.set(session,observation);const restarted=new SwapReminderOwner(f.platform);await restarted.poll(true);
+ assert.equal((await restarted.get(session))?.state,'suspended');assert.deepEqual(f.notices,['suspended']);
+ f.deny();await assert.rejects(restarted.set(session,observation));await restarted.poll();assert.equal((await restarted.get(session))?.state,'notifications-unavailable');
+});
+test('reorg, offline, rollback, capacity and corrupt storage never become healthy',async()=>{
+ const f=fixture();await f.owner.set(session,observation);await f.owner.set(session,{...observation,anchorHash32:'55'.repeat(32)});assert.equal((await f.owner.get(session))?.state,'reorg');
+ f.offline();await f.owner.poll();assert.equal((await f.owner.get(session))?.state,'offline');f.rollback();await f.owner.poll();assert.equal((await f.owner.get(session))?.state,'clock-changed');
+ f.corrupt();await assert.rejects(f.owner.poll());await assert.rejects(f.owner.get(session));
+ const g=fixture();let admitted=0;for(let i=1;i<=100;i++){try{await g.owner.set(i.toString(16).padStart(64,'0'),observation);admitted++;}catch{break;}}assert.ok(admitted>0&&admitted<100);await assert.rejects(g.owner.set('aa'.repeat(32),observation));g.tick(24*60*60*1000);await g.owner.set('bb'.repeat(32),observation);assert.equal((g.data as unknown[]).length,1);
+});
+test('content scripts and lookalike documents cannot opt in through runtime messages',()=>{
+ const url='chrome-extension://owner/popup.html';
+ assert.equal(trustedSwapReminderSender({url:url+'?ctx=tab'},url),true);
+ for(const candidate of ['https://hostile.invalid/popup.html','chrome-extension://other/popup.html',url+'.evil','chrome-extension://owner/content.js'])assert.equal(trustedSwapReminderSender({url:candidate},url),false);
+});
+
+test('expiry disarms delivery and notification failure never reports health',async()=>{
+ const f=fixture();await f.owner.set(session,observation);f.tick(24*60*60*1000);await f.owner.poll();assert.equal((await f.owner.get(session))?.state,'expired');assert.equal(f.armed,false);
+ const g=fixture();g.platform.notify=async()=>{throw Error('delivery refused');};await g.owner.set(session,observation);g.tick(121000);await g.owner.poll();assert.equal((await g.owner.get(session))?.state,'notifications-unavailable');
+});
+
+test('failed alarm admission cannot leave a healthy-looking reminder',async()=>{
+ const f=fixture();f.platform.arm=async()=>{throw Error('alarm scheduling failure');};await assert.rejects(f.owner.set(session,observation));assert.equal((await f.owner.get(session))?.state,'notifications-unavailable');assert.equal(f.armed,false);
+});

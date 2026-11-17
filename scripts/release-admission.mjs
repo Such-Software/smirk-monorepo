@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 const fullCommit = /^[0-9a-f]{40}$/;
 
+/** Public release admission must precede builds and any credential-bearing work. */
+export function assertPublicReleaseEnvironment(env) {
+  if (env.SMIRK_PUBLIC_RELEASE !== '1') throw new Error('Public release mode must be explicit');
+  if (env.SMIRK_PRIVATE_DESKTOP_CANDIDATE) throw new Error('Public release refuses a private desktop selector');
+}
+
 export function admitDispatch(context) {
   if (context.event !== 'workflow_dispatch') throw new Error('Candidate builds require an explicit workflow dispatch');
   if (context.repository !== 'Builds/smirk-monorepo') throw new Error('Candidate builds require the declared Builds repository');
@@ -54,6 +60,7 @@ export function inspectBuildIdentity(directory, expectedCommit) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
+    assertPublicReleaseEnvironment(process.env);
     admitDispatch({
       event: process.env.GITHUB_EVENT_NAME, repository: process.env.GITHUB_REPOSITORY,
       ref: process.env.GITHUB_REF, sha: process.env.GITHUB_SHA,

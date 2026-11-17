@@ -7,6 +7,8 @@ import {tmpdir} from 'node:os';
 import {dirname,join,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {crc32} from 'node:zlib';
+import {publicProvenance} from './public-native-fixture.mjs';
+import {recordArtifacts} from '../release-artifacts.mjs';
 
 const ENTRY=fileURLToPath(new URL('../../packages/e2e/scripts/ordinary-artifact-placement.mjs',import.meta.url));
 const ROOT=resolve(dirname(ENTRY),'../../..');
@@ -184,19 +186,25 @@ function zip(files){
 }
 async function staged(f){
  const staged=join(f.root,'smirk-release/v0.3.2-run-123/staged');await mkdir(staged,{recursive:true,mode:0o700});
- const wrapper='6'.repeat(40),source=BASE_SOURCE,base='5'.repeat(40),bindings={approved_source_commit:source,ingress_base_commit:base};
- const provenancePath=join(f.review.candidateDirectory,'native-swap/provenance.json'),provenance=JSON.parse(await readFile(provenancePath));provenance.clientSourceCommit40=wrapper;await writeFile(provenancePath,JSON.stringify(provenance),{mode:0o600});
+ const wrapper='6'.repeat(40),source=BASE_SOURCE,base='5'.repeat(40);
+ const provenancePath=join(f.review.candidateDirectory,'native-swap/provenance.json'),provenance={...publicProvenance(wrapper),...JSON.parse(await readFile(provenancePath)),clientSourceCommit40:wrapper,buildSourceCommit:wrapper,walletWasmSha256:f.review.native.walletWasmDigest32,walletJavascriptSha256:f.review.native.walletJavascriptDigest32};await writeFile(provenancePath,JSON.stringify(provenance),{mode:0o600});
  f.review.candidateClientCommit=wrapper;f.next=await f.h.inventory(f.review.candidateDirectory);f.review.newArtifactSha256=f.next.sha256;
  const files=Object.fromEntries([...f.next.bytes].map(([name,b])=>[name,b]));
  const chrome=await put(join(staged,'smirk-wallet-chrome-v0.3.2.zip'),zip(files));
+ await put(join(staged,'PUBLIC-NATIVE-PROVENANCE-chrome.json'),files['native-swap/provenance.json']);
  files['manifest.json']=Buffer.from(JSON.stringify({manifest_version:3,version:'0.3.2',name:'Firefox fixture'}));
+ files['popup.js']=Buffer.from('export const build="fictional Firefox variant";');
+ const firefoxProvenance={...provenance,bundledJavaScript:provenance.bundledJavaScript.map(row=>row.fileName==='popup.js'?{...row,sha256:hash(files['popup.js'])}:row)};
+ files['native-swap/provenance.json']=Buffer.from(JSON.stringify(firefoxProvenance));
  const firefox=await put(join(staged,'smirk-wallet-firefox-v0.3.2.zip'),zip(files));
+ await put(join(staged,'PUBLIC-NATIVE-PROVENANCE-firefox.json'),files['native-swap/provenance.json']);
  await put(join(staged,'smirk-wallet-source-v0.3.2.zip'),'fictional source archive');
  await put(join(staged,'TOOLCHAIN-v0.3.2.txt'),'# commit: '+wrapper+'\n');
  for(const [platform,names]of [['extension',['smirk-wallet-chrome-v0.3.2.zip','smirk-wallet-firefox-v0.3.2.zip','smirk-wallet-source-v0.3.2.zip','TOOLCHAIN-v0.3.2.txt']],['macos',['test.dmg','test.app.tar.gz']],['linux',['test.AppImage','test.deb']],['windows',['test-setup.exe','test-portable.exe','test-setup-unsigned.exe','test-portable-unsigned.exe']]]){
-  const dir=platform==='extension'?staged:join(staged,platform);await mkdir(dir,{recursive:true,mode:0o700});const artifacts=[];
-  for(const name of names){if(platform!=='extension')await put(join(dir,name),'fictional platform, never executed');artifacts.push({name,sha256:hash(await readFile(join(dir,name)))});}
-  await put(join(dir,'RELEASE-PROVENANCE-'+platform+'-v0.3.2.json'),{schema:'smirk-release-artifacts-v2',version:'0.3.2',platform,source_commit:wrapper,source_tree:TREE,...bindings,artifacts});
+  const dir=platform==='extension'?staged:join(staged,platform);await mkdir(dir,{recursive:true,mode:0o700});
+  for(const name of names){if(platform!=='extension')await put(join(dir,name),'fictional platform, never executed');}
+  if(platform!=='extension')await put(join(dir,'PUBLIC-NATIVE-PROVENANCE.json'),provenance);
+  recordArtifacts(dir,platform,'0.3.2',wrapper,TREE,{approvedSourceCommit:source,ingressBaseCommit:base});
  }
  const stagingReceipt=await put(join(staged,'STAGING-RECEIPT.json'),{schema:1,kind:'staged-smirk-schema2-candidate',version:'0.3.2',run:123,source,wrapper,sourceTree:TREE,ingressBaseCommit:base,state:'staged-and-provenance-verified',signaturesVerified:false,releaseQualified:false,published:false});
  const platformTrustEvidence=await put(join(f.root,'independent-trust-reference.json'),{fictionalPublicReference:true,realSignaturesVerified:false});
@@ -387,4 +395,13 @@ test('new operation parent fsync failure precedes intent and every graph effect'
  assert.equal(await present(join(f.review.out,'intent.json')),false);assert.equal(await present(join(f.review.out,'attempts')),false);
  assert(await present(f.lock));const names=await readdir(f.review.out),r=JSON.parse(await readFile(join(f.review.out,names.find(name=>name.startsWith('refusal-')))));
  assert.equal(r.cause,'placement_io_eio');assert.equal(r.attributionRecorded,false);
+}));
+
+for(const fault of ['missing','wrong-variant','foreign-source','initial-authority'])test('staged public native '+fault+' refuses before placement ownership',()=>using(async f=>{
+ const s=await staged(f),path=join(s.staged,'PUBLIC-NATIVE-PROVENANCE-chrome.json');
+ if(fault==='missing')await unlink(path);
+ else if(fault==='wrong-variant')await writeFile(path,await readFile(join(s.staged,'PUBLIC-NATIVE-PROVENANCE-firefox.json')));
+ else {const value=JSON.parse(await readFile(path));if(fault==='foreign-source')value.clientSourceCommit40='9'.repeat(40);else value.publicRoles.initial=['requester'];await writeFile(path,JSON.stringify(value));}
+ await assert.rejects(()=>prepare(f));assert.equal(await present(f.lock),false);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
 }));

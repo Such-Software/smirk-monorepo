@@ -26,7 +26,7 @@ Start with [the documentation map](docs/README.md), [build instructions](docs/BU
 | `packages/dapp-browser/` | Working: `@smirk/dapp-browser` embedded-browser shell abstraction. Platform-agnostic `DappBrowserController` + `MockController`; UI consumers (`BrowserShell`, `BrowserUrlBar`, `BrowserTabStrip`) live in `@smirk/ui`. |
 | `packages/keymap/` | Working: `@smirk/keymap` cross-platform keyboard-shortcut registry (per-platform bindings, action enum, runtime dispatcher). |
 | `packages/swap/` | Working: `@smirk/swap` swap orchestration. `TrocadorSwap` quote/start/status implementation; `ThorchainSwap` and native atomic swaps remain unimplemented. |
-| `packages/desktop/` | Working: `@smirk/desktop` Tauri 2.x wallet shell + embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by tauri-plugin-store). Each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot. |
+| `packages/desktop/` | Working: `@smirk/desktop` Tauri 2.x wallet shell + embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by the fixed native snapshot owner). Each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot. |
 | `packages/mobile/` | Not yet populated: Capacitor planned v0.4 |
 
 The legacy browser extension at [Such-Software/smirk-extension](https://github.com/Such-Software/smirk-extension) is frozen at v0.2.x; `packages/extension/` here is the canonical v0.3+ client.
@@ -72,7 +72,8 @@ smirk-monorepo/
 Requires:
 - A recent stable Rust toolchain with the `wasm32-unknown-unknown` target
 - A `wasm-bindgen-cli` version matching `Cargo.lock`
-- Node.js 22+ (the package test scripts pass globs to `node --test`, which only expands them from 22)
+- Node.js 22+ and npm for builds and typechecks.
+- Node.js 24.5+ for the full unit suite, including the actual `worker_threads.locks` regression. CI uses 24.19.0 for that required step and restores Node22 afterward.
 
 ```bash
 # Cargo workspace
@@ -118,3 +119,11 @@ MIT. See [LICENSE](LICENSE).
 - [ ] Verification and failure conditions are described.
 - [ ] Planned work is distinguished from available features.
 - [ ] No private operational evidence or credential values are included.
+
+### Native peer-to-peer candidate status
+
+Public native swap authoring is closed. Separately admitted private tests are
+experimental and do not establish public release readiness. A swap needs its
+recovery file in addition to the seed and timely chain observation through the
+refund and swipe deadlines; no unattended background recovery is promised. See
+[settlement scope and qualification](docs/SWAP_SETTLEMENT.md) before any test.

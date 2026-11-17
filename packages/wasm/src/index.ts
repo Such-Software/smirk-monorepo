@@ -176,6 +176,23 @@ export const grinExtVersion = (): string => wasm.grin_ext_version();
 // Monero / Wownero
 // =============================================================================
 
+export class FeeLimitedWalletApiError extends Error {}
+/** This checks API compatibility only; reviewed artifact evidence owns activation. */
+export function feeLimitedMoneroOperations(module: Record<string, unknown>) {
+  return {
+    quoteTransaction(paramsJson:string):string {
+      if(typeof module.quote_transaction!=='function')throw new FeeLimitedWalletApiError('This wallet library cannot quote an exact fee. Update before sending.');
+      return module.quote_transaction(paramsJson);
+    },
+    signTransaction(paramsJson:string):string {
+      if(typeof module.quote_transaction!=='function'||typeof module.sign_transaction!=='function')throw new FeeLimitedWalletApiError('This wallet library cannot enforce an approved fee. Update before sending.');
+      const params=JSON.parse(paramsJson);
+      if(typeof params.max_fee!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(params.max_fee)||BigInt(params.max_fee)>0xffff_ffff_ffff_ffffn)throw new FeeLimitedWalletApiError('The exact approved maximum fee is required.');
+      return module.sign_transaction(paramsJson);
+    },
+  };
+}
+const feeLimitedMonero=feeLimitedMoneroOperations(wasm);
 export const monero = {
   validateAddress: (address: string): string => wasm.validate_address(address),
   parseTx: (hexData: string): string => wasm.parse_tx(hexData),
@@ -196,7 +213,8 @@ export const monero = {
    * the subaddress spend secret into the key offset so the output is spendable.
    * send-handler.ts passes this per input.
    */
-  signTransaction: (paramsJson: string): string => wasm.sign_transaction(paramsJson),
+  quoteTransaction:feeLimitedMonero.quoteTransaction,
+  signTransaction:feeLimitedMonero.signTransaction,
   deriveKeyImage: (
     outputPublicKeyHex: string,
     spendKeyHex: string,

@@ -219,14 +219,15 @@ async function sweepTip(
   tipKey: Uint8Array,
   tipAddress: string,
   wallet: UnlockedWallet,
+  documentScope?: Readonly<{signal:AbortSignal;current():void}>,
 ): Promise<SweepOutcome> {
   switch (asset) {
     case 'btc':
     case 'ltc':
-      return sweepUtxoKey(asset, tipKey, tipAddress, wallet);
+      return sweepUtxoKey(asset, tipKey, tipAddress, wallet,{...(documentScope?{documentScope}:{})});
     case 'xmr':
     case 'wow':
-      return sweepCryptonoteKeys(asset, tipKey, deriveTipViewKey(tipKey), tipAddress, wallet);
+      return sweepCryptonoteKeys(asset, tipKey, deriveTipViewKey(tipKey), tipAddress, wallet,{...(documentScope?{documentScope}:{})});
     default:
       return { ok: false, error: 'Grin tips from the old server cannot be claimed in this version of Smirk.' };
   }
@@ -262,7 +263,7 @@ async function confirmLegacySweep(
 export async function claimLegacyTip(
   wallet: UnlockedWallet,
   tipId: string,
-  opts: { fragmentKey?: string; fetchImpl?: typeof fetch; alreadyAuthorized?: boolean } = {},
+  opts: { fragmentKey?: string; fetchImpl?: typeof fetch; alreadyAuthorized?: boolean; beforeEffect?: () => Promise<void>; documentScope?: Readonly<{signal:AbortSignal;current():void}> } = {},
 ): Promise<ClaimOutcome> {
   if (!opts.alreadyAuthorized) {
     try {
@@ -273,6 +274,9 @@ export async function claimLegacyTip(
   }
   const isLink = !!opts.fragmentKey;
 
+  opts.documentScope?.current();
+  if(opts.beforeEffect){await opts.beforeEffect();assertOperationSession(wallet);}
+  opts.documentScope?.current();
   const session = await legacySignIn(wallet, opts.fetchImpl);
   const token = session.data && (isLink || !session.data.isNew) ? session.data.token : undefined;
   if (!isLink && !token) {
@@ -345,7 +349,7 @@ export async function claimLegacyTip(
   }
   let sweep: SweepOutcome;
   try {
-    sweep = await sweepTip(asset as ClaimAsset, tipKey, tipAddress, wallet);
+    sweep = await sweepTip(asset as ClaimAsset, tipKey, tipAddress, wallet,opts.documentScope);
   } finally {
     tipKey.fill(0);
   }

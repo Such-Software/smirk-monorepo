@@ -87,6 +87,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     observeClaimCredit(raw:string):string;
     observeDeposit(capability:unknown):Promise<string>;
     prepareClaim(capability:unknown,frame:Uint8Array):Promise<string>;
+    prepareRefund(capability:unknown):Promise<string>;
     prepareSwipe(capability:unknown):Promise<string>;
     prepareSweep(capability:unknown):Promise<string>;
     signSweep(capability:unknown):Promise<string>;
@@ -124,6 +125,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     close(): Promise<unknown>;
     free(): void;
   }
+  export class PlatformSettledSources { inspect():string; free():void; }
   export class PlatformLeaderSettlement {
     static open(capability:object):Promise<PlatformLeaderSettlement>;
     assertFundingWindow():string;
@@ -131,6 +133,9 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     metadata():string;
     ltcEvidenceRequest():string;
     retainedWowSweep():string;
+    sweepInclusionRequest():string;
+    originalChildIdentity(host:object):string;
+    observeSettledSources(host:object,ltc:string,wow:string):PlatformSettledSources;
     previewAction(action:string,input32?:string):string;
     takeFundingBinding():object;
     registerWowWatch(capability:object):Promise<string>;

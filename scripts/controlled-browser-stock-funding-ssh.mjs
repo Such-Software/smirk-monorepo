@@ -84,9 +84,9 @@ export async function startFundingRemote({ review, sourceCommit, signal, remoteR
     && typeof value.request === 'string' && Buffer.byteLength(value.request) <= MAX - 4096, 'funding_ssh_request_envelope');
    // Transport scope only. Financial admission remains with the actual Mac outbox owner.
    const request = decode(Buffer.from(value.request));
-   need(request?.schema === 1 && ['admit', 'prepare', 'outcome'].includes(request.operation)
+   need(request?.schema === 1 && ['admit', 'fee-plan', 'prepare', 'outcome'].includes(request.operation)
     && request.payload && typeof request.payload === 'object' && !Array.isArray(request.payload)
-    && exact(request, request.operation === 'outcome' ? ['schema', 'operation', 'payload', 'outcome'] : ['schema', 'operation', 'payload'])
+    && exact(request, request.operation === 'outcome' ? ['schema', 'operation', 'payload', 'outcome'] : request.operation === 'fee-plan' ? ['schema','operation','payload','plan'] : ['schema', 'operation', 'payload'])
     && (request.operation !== 'outcome' || ['submitted', 'unknown'].includes(request.outcome)), 'funding_ssh_request_scope');
   } else {
    need(exact(value, ['schema', 'kind', 'mode', 'purpose', 'sourceCommit', 'reviewSha256', 'ok', 'cause', 'reports', 'retirement', 'settlementVerified', 'financialAuthority'])

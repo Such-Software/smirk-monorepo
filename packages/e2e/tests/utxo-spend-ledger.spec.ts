@@ -51,8 +51,14 @@ const { dispatchSocialTip } = await import('./packages/extension/src/popup/tip-h
 const { sweepLegacyBtcLtc } = await import('./packages/core/src/migration');
 let wallet, provider, posts = 0, candidate = '11'.repeat(32), response = 'success', fault, pendingLegacy, releaseLegacy, installed = false;
 let signs = 0, bookFailure, bookReads = 0;
+let tipDrafts = 0, tipAttachments = 0, tipCancels = 0, tipDestination;
+let ledgerRequests = 0, ledgerGrants = 0, heldInputObserved = false, holdBroadcast = false, broadcastReady = false, releaseBroadcast;
+const originalBeginLtcSpend = owner.beginLtcSpend.bind(owner);
+owner.beginLtcSpend = async (...args) => { ledgerRequests++; const lease = await originalBeginLtcSpend(...args); ledgerGrants++; heldInputObserved = lease.excludedInputs().has(candidate + ':0'); return lease; };
 const originalSign = bitcoin.signPsbt;
 bitcoin.signPsbt = (...args) => { signs++; return originalSign(...args); };
+const originalScopedSign = Transaction.prototype.signIdx;
+Transaction.prototype.signIdx = function (...args) { signs++; return originalScopedSign.apply(this, args); };
 let observedIntent = false, faultRelease, delayedFault, faultReady = false, pendingSpend, pendingClose, closeDone = false, installerDone = false, installerWork;
 const originalTransaction = IDBDatabase.prototype.transaction;
 IDBDatabase.prototype.transaction = function (...args) { const tx = originalTransaction.apply(this, args); if (delayedFault && this.name === LTC_LEDGER_DB && tx.mode === 'readwrite' && --delayedFault === 0) {
@@ -84,6 +90,10 @@ async function boot(password, create) {
  await ensureSessionSecrets(wallet);
  installed = (await storage.readPresence(ltcLedgerLatchKey(wallet.fingerprint))).present;
  api.setBaseUrl('https://public-fixture.invalid/api/v1');
+ // Synthetic draft transport only. Actual tip backup, send, fee UI and ledger remain real.
+ api.createSocialTip = async request => { tipDrafts++; tipDestination = request.tip_address; return {data:{tip_id:'public-fixture-tip'}}; };
+ api.cancelSocialTip = async () => { tipCancels++; return {data:{ok:true}}; };
+ api.attachSocialTipFunding = async () => { tipAttachments++; return {data:{ok:true}}; };
  provider = new SmirkUtxoProvider('ltc', api);
  provider.listOutputs = async (address) => { if (pendingLegacy) {
   pendingLegacy();
@@ -107,7 +117,7 @@ async function boot(password, create) {
   const s = await state();
   const op = s.operations.find(o => o.wire === wire);
   observedIntent = !!op && op.attempted && op.state === 'ExactBroadcastIntent';
- } if (response === 'throw')
+ } if (holdBroadcast) { broadcastReady = true; await new Promise(resolve => { releaseBroadcast = resolve; }); holdBroadcast = false; } if (response === 'throw')
   throw new Error('fixture transport refusal'); const tx = Transaction.fromRaw(Uint8Array.from(wire.match(/../g), b => parseInt(b, 16)), { allowUnknownOutputs: true }); return { data: { asset: 'ltc', txid: response === 'mismatch' ? '44'.repeat(32) : tx.id } }; };
  chainProviders.setUtxo('ltc', provider);
  return true;
@@ -144,6 +154,41 @@ async function reserve(release) { const lease = await owner.beginLtcSpend(wallet
 finally {
  await lease.close();
 } }
+/** Synthetic authenticated history seed. No chain confirmation is claimed. */
+async function seedPagedHistory() {
+ const current = await state();
+ const original = current.operations.find(row => row.state === 'Submitted' && !row.protocol);
+ if (!original || current.history?.length) throw new Error('fixture history precondition');
+ const prefix = original.id.startsWith('ff') ? '00' : 'ff';
+ const released = Array.from({ length: 2048 }, (_, index) => ({
+  authority: structuredClone(original.authority), id: prefix + (index + 1).toString(16).padStart(62, '0'),
+  state: 'ReleasedBeforeIntent', plan: structuredClone(original.plan), planDigest: original.planDigest,
+  attempted: false, wire: null, txid: null, wireDigest: null,
+ }));
+ const observed = { ...original, observation: { transaction32: original.txid, inclusionHeight: 1,
+  tipHeight: 6, observedAt: Date.now(), url: original.authority.url, dialect: original.authority.dialect } };
+ const page = { schema: 1, namespace: current.namespace, genesis: current.genesis,
+  revision: current.revision, fence: current.fence };
+ const codec = await owner.captureLtcLedgerCodec(wallet);
+ const encrypted = codec.seal({ ...current, schema: 2, revision: current.revision + 2, operations: [],
+  history: [{ ...page, operations: released }, { ...page, revision: page.revision + 1, operations: [observed] }] });
+ const db = await new Promise((resolve, reject) => { const q = indexedDB.open(LTC_LEDGER_DB, 1);
+  q.onsuccess = () => resolve(q.result); q.onerror = q.onblocked = () => reject(new Error('fixture history open')); });
+ try { await new Promise((resolve, reject) => { const tx = db.transaction('wallets', 'readwrite', { durability: 'strict' });
+  tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(new Error('fixture history write'));
+  tx.objectStore('wallets').put(encrypted, codec.namespace);
+ }); } finally { db.close(); }
+ return historySummary();
+}
+async function historySummary() {
+ const snapshot = await state(), history = (snapshot.history ?? []).flatMap(page => page.operations);
+ const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(snapshot.history ?? [])));
+ const historyDigest = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+ return { schema: snapshot.schema, historyRows: history.length, historyDigest,
+  retainedSigned: history.filter(row => row.attempted && row.wire && row.state === 'Submitted').length,
+  active: snapshot.operations.length,
+  held: [...snapshot.operations, ...history].filter(row => row.state !== 'ReleasedBeforeIntent').length };
+}
 async function summary() { const s = await state(); return { operations: s.operations.length, held: s.operations.filter(o => o.state !== 'ReleasedBeforeIntent').length, intents: s.operations.filter(o => o.attempted).length, unknown: s.operations.some(o => o.state === 'Unknown'), submitted: s.operations.some(o => o.state === 'Submitted'), posts, observedIntent }; }
 async function migrate() { const lease = await owner.beginLtcSpend(wallet); try {
  const result = await sweepLegacyBtcLtc('ltc', wallet, storage, { ltcSpend: lease, async authorize() { }, assertActive() { owner.assertUnlockedWallet(wallet); } });
@@ -197,8 +242,13 @@ globalThis.ledgerFixture = {
   const barrelAbsent=['prepareLtcBookInstallation','snapshotLtcBookForBackup'].every(key=>!Object.hasOwn(core,key));
   return {refused,absent,barrelAbsent,oldExports};
  },
- boot, install, spend, tip, reserve, summary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
- fault(mode, remaining) { fault = { mode, remaining }; return true; }, counts() { return { posts, observedIntent }; },
+ boot, install, spend, tip, reserve, summary, seedPagedHistory, historySummary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
+ fault(mode, remaining) { fault = { mode, remaining }; return true; },
+ counts() { return { posts, signs, observedIntent, ledgerRequests, ledgerGrants, heldInputObserved, tipDrafts, tipAttachments, tipCancels }; },
+ publicFeeFacts(method) { return {destination:method==='tip'?tipDestination:wallet.addresses.ltc,amountAtomic:'80000',inputAtomic:'100000'}; },
+ armBroadcast() { holdBroadcast = true; return true; },
+ broadcastPending() { return broadcastReady; },
+ releaseBroadcastGate() { releaseBroadcast?.(); return true; },
  async forgetDisplay() { await storage.remove('smirk_session_v1'); return true; },
  async stale() { const lease = await owner.beginLtcSpend(wallet); api.setBaseUrl('https://other-fixture.invalid'); api.setBaseUrl('https://public-fixture.invalid/api/v1'); try {
   lease.assertCurrent();
@@ -265,9 +315,54 @@ test.afterAll(async () => {
   if (server?.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
 async function call<T = unknown>(page: Page, method: string, ...args: unknown[]): Promise<T> {
+  noteStep(method === 'boot' ? 'ledger wallet boot' : method === 'spend' ? 'ledger send action'
+    : method === 'tip' ? 'ledger tip funding' : method === 'releaseScan' ? 'ledger legacy send completion' : 'ledger fixture operation');
   return page.evaluate(async ({ method, args }) => { const fixture = (window as unknown as {
     ledgerFixture: Record<string, (...args: unknown[]) => unknown>;
   }).ledgerFixture; return await fixture[method]!(...args); }, { method, args }) as Promise<T>;
+}
+const feeReviews = new WeakMap<Page, number>();
+/** Explicit synthetic owner decision through the actual self-mounted product dialog. */
+async function feeCall<T = unknown>(page: Page, method: string, decision: 'continue' | 'cancel', args: unknown[] = [], beforeDecision?: () => Promise<void>): Promise<T> {
+  if (!['spend', 'tip', 'releaseScan'].includes(method)) throw new Error('Unreviewed fixture payment entry');
+  await page.bringToFront();
+  let done = false, value: T | undefined, failure: unknown;
+  const pending = call<T>(page, method, ...args).then(result => { value = result; done = true; }, error => { failure = error; done = true; });
+  try {
+    const dialog = page.getByTestId('action-dialog');
+    await expect.poll(async () => done || await dialog.isVisible(), { timeout: 30000, message: 'Ledger action must complete or request real fee consent' }).toBe(true);
+    if (!done) {
+      noteStep('ledger exact fee confirmation');
+      await page.bringToFront();
+      expect(await page.evaluate(() => document.visibilityState === 'visible')).toBe(true);
+      const facts = await page.evaluate(method => (window as any).ledgerFixture.publicFeeFacts(method), method);
+      // Only booleans leave this check; no address or displayed payment facts enter diagnostics.
+      const exact = await dialog.locator('#action-dialog-message').evaluate((node, facts) => {
+        const text = node.textContent ?? '';
+        const amounts = [...text.matchAll(/(?:^|\n)[^\n]*?([0-9][0-9.,]*) LTC(?=\s|$)/g)].map(match => match[1]!);
+        const atomic = (text: string) => { const parts = text.replaceAll(',', '').split('.'); return parts.length <= 2 && (parts[1]?.length ?? 0) <= 8 ? BigInt(parts[0]!) * 100000000n + BigInt((parts[1] ?? '').padEnd(8, '0')) : -1n; };
+        return typeof facts.destination === 'string' && text.includes(facts.destination) && amounts.length === 3
+          && atomic(amounts[0]!) === BigInt(facts.amountAtomic) && atomic(amounts[1]!) > 0n
+          && atomic(amounts[2]!) === atomic(amounts[0]!) + atomic(amounts[1]!) && atomic(amounts[2]!) <= BigInt(facts.inputAtomic);
+      }, facts);
+      expect(exact).toBe(true);
+      expect(await page.getByTestId('action-dialog-continue').count()).toBe(1);
+      expect(await page.getByTestId('action-dialog-cancel').count()).toBe(1);
+      await beforeDecision?.();
+      await page.getByTestId('action-dialog-' + decision).click();
+      feeReviews.set(page, (feeReviews.get(page) ?? 0) + 1);
+    }
+    await pending;
+    if (failure) throw failure;
+    return value as T;
+  } catch (error) {
+    // This fixture owns the page. Retire its pending evaluation before another operation.
+    if (!done) { await page.close(); await pending; }
+    throw error;
+  }
+}
+function approvedCall<T = unknown>(page: Page, method: string, ...args: unknown[]): Promise<T> {
+  return feeCall<T>(page, method, 'continue', args);
 }
 /** Only module initialization runs here; wallet boot follows successful readiness. */
 async function loadModule(page: Page, url: string) {
@@ -327,7 +422,26 @@ test('the shared storage host commits atomically and unsupported custodians cann
 test('unmodified installer is closed and never-enrolled common sends preserve legacy behavior', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true, true);
   expect(await call(page, 'install')).toBe(false);
-  expect(await call(page, 'spend')).toMatchObject({ ok: true, posts: 1 });
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: true, posts: 1 });
+});
+test('actual fee consent can cancel before native signing and broadcast', async ({ page }) => {
+  await load(page, randomBytes(24).toString('hex'), true);
+  expect(await call(page, 'install')).toBe(true);
+  const canceled = await feeCall<{ok:boolean;posts:number}>(page, 'spend', 'cancel', [], async () => {
+    expect(await call(page, 'counts')).toMatchObject({signs:0,posts:0});
+  });
+  expect(canceled).toMatchObject({ok:false,posts:0});
+  expect(feeReviews.get(page)).toBe(1);
+  expect(await call(page, 'counts')).toMatchObject({signs:0,posts:0});
+  expect(await call(page, 'summary')).toMatchObject({operations:0,held:0});
+  expect(await page.getByTestId('action-dialog').count()).toBe(0);
+});
+test('tip funding reviews the real fee dialog and records intent before broadcast', async ({ page }) => {
+  await load(page, randomBytes(24).toString('hex'), true);
+  expect(await call(page, 'install')).toBe(true);
+  expect(await approvedCall(page, 'tip')).toMatchObject({ok:true,posts:1,observedIntent:true});
+  expect(feeReviews.get(page)).toBe(1);
+  expect(await call(page, 'counts')).toMatchObject({ledgerRequests:1,ledgerGrants:1,signs:1,tipDrafts:1,tipAttachments:1,tipCancels:0});
 });
 test('two windows share held inputs, disjoint spends proceed and reload never rebroadcasts', async ({ page, context }) => {
   const password = randomBytes(24).toString('hex');
@@ -335,14 +449,20 @@ test('two windows share held inputs, disjoint spends proceed and reload never re
   expect(await call(page, 'install')).toBe(true);
   const second = await context.newPage();
   await load(second, password, false);
-  const results = await Promise.all([call<{
-      ok: boolean;
-    }>(page, 'spend'), call<{
-      ok: boolean;
-    }>(second, 'tip')]);
-  expect(results.filter(result => result.ok).length).toBe(1);
+  expect(await call(page, 'armBroadcast')).toBe(true);
+  const sending = approvedCall<{ok: boolean}>(page, 'spend');
+  await expect.poll(() => call(page, 'broadcastPending')).toBe(true);
+  const tipping = approvedCall<{ok: boolean; posts: number}>(second, 'tip');
+  await expect.poll(async () => (await call<{ledgerRequests: number; tipDrafts: number}>(second, 'counts')).ledgerRequests).toBeGreaterThan(0);
+  expect(await call<{tipDrafts: number}>(second, 'counts')).toMatchObject({tipDrafts:1});
+  expect(await call(page, 'releaseBroadcastGate')).toBe(true);
+  const [sent, tipped] = await Promise.all([sending, tipping]);
+  expect(sent.ok).toBe(true);
+  expect(tipped).toMatchObject({ok:false,posts:0});
+  expect(await call(second, 'counts')).toMatchObject({ledgerRequests:1,ledgerGrants:1,heldInputObserved:true,signs:0,tipDrafts:1,tipCancels:1,tipAttachments:0});
+  expect(feeReviews.get(page)).toBe(1); expect(feeReviews.get(second) ?? 0).toBe(0);
   expect(await call(page, 'summary')).toMatchObject({ held: 1, intents: 1, submitted: true });
-  const disjoint = await call<{
+  const disjoint = await approvedCall<{
     ok: boolean;
     refusal: string;
     observedIntent: boolean;
@@ -353,26 +473,49 @@ test('two windows share held inputs, disjoint spends proceed and reload never re
   await loadModule(page, `${base}/synthetic-activated.js`);
   await call(page, 'boot', password, false);
   expect(await call(page, 'counts')).toMatchObject({ posts: 0 });
-  expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
+});
+test('paged history survives real IndexedDB mutation, another window and reload without forgetting spent inputs', async ({ page, context }) => {
+  const password = randomBytes(24).toString('hex');
+  await load(page, password, true);
+  expect(await call(page, 'install')).toBe(true);
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: true, posts: 1 });
+  const seeded = await call<{ schema: number; historyRows: number; retainedSigned: number; historyDigest: string }>(page, 'seedPagedHistory');
+  expect(seeded.schema).toBe(2);
+  expect(seeded.historyRows).toBeGreaterThan(2048);
+  expect(seeded.retainedSigned).toBe(1);
+  const second = await context.newPage();
+  await load(second, password, false);
+  expect(await approvedCall(second, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(second, 'spend', { candidate: '22'.repeat(32), memo: true })).toMatchObject({ ok: true, posts: 1 });
+  expect(await call(second, 'historySummary')).toMatchObject({ schema: 2, historyRows: seeded.historyRows, historyDigest: seeded.historyDigest,
+    retainedSigned: 1, active: 1, held: 2 });
+  await second.reload();
+  await loadModule(second, `${base}/synthetic-activated.js`);
+  expect(await call(second, 'boot', password, false)).toBe(true);
+  expect(await call(second, 'counts')).toMatchObject({ posts: 0 });
+  expect(await approvedCall(second, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await call(second, 'historySummary')).toMatchObject({ schema: 2, historyRows: seeded.historyRows, historyDigest: seeded.historyDigest,
+    retainedSigned: 1, active: 1, held: 2 });
 });
 for (const [phase, mode, remaining, intents, posts] of [['reservation commit', 'readwrite', 2, 0, 0], ['intent commit', 'readwrite', 3, 1, 0], ['intent readback', 'readonly', 4, 1, 0], ['outcome commit', 'readwrite', 4, 1, 1]] as const) {
   test(`lost ${phase} acknowledgement retains committed holds and refuses unsafe continuation`, async ({ page }) => {
     await load(page, randomBytes(24).toString('hex'), true);
     expect(await call(page, 'install')).toBe(true);
     await call(page, 'fault', mode, remaining);
-    expect(await call(page, 'spend')).toMatchObject({ ok: false, posts });
+    expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts });
     expect(await call(page, 'summary')).toMatchObject({ held: 1, intents });
     await call(page, 'forgetDisplay');
-    expect(await call(page, 'spend')).toMatchObject({ ok: false, posts });
+    expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts });
   });
 }
 test('uncertain POST remains held; a positive pre-intent cancellation releases only unsigned work', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true);
   expect(await call(page, 'install')).toBe(true);
   expect(await call(page, 'reserve', true)).toBe(true);
-  expect(await call(page, 'spend', { response: 'throw' })).toMatchObject({ ok: false, posts: 1, observedIntent: true });
+  expect(await approvedCall(page, 'spend', { response: 'throw' })).toMatchObject({ ok: false, posts: 1, observedIntent: true });
   expect(await call(page, 'summary')).toMatchObject({ held: 1, intents: 1, unknown: true });
-  expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 1 });
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts: 1 });
 });
 test('migration uses exact intent and rejects a missing custody lease', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true);
@@ -392,7 +535,7 @@ test('fresh indices are monotonic across windows and a queued installer cannot d
   expect(new Set(indices).size).toBe(indices.length);
   expect(indices.every(index => index > 0)).toBe(true);
   noteStep('ledger fresh change send');
-  expect(await call(page, 'spend', { fresh: true })).toMatchObject({ ok: true, posts: 1, observedIntent: true });
+  expect(await approvedCall(page, 'spend', { fresh: true })).toMatchObject({ ok: true, posts: 1, observedIntent: true });
   noteStep('ledger final change advancement');
   expect(await call(page, 'bookReserve')).toBeGreaterThan(Math.max(...indices) + 1);
 });
@@ -401,7 +544,7 @@ test('client A-to-B-to-A invalidates original authority and absent required lock
   expect(await call(page, 'install')).toBe(true);
   expect(await call(page, 'stale')).toBe(true);
   await page.evaluate(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
-  expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
 });
 test('synthetic transaction error ordering retains the profile lease until actual abort', async ({ page, context }) => {
   const password = randomBytes(24).toString('hex');
@@ -420,15 +563,15 @@ test('required strict durability cannot fall back to a relaxed transaction', asy
   await load(page, randomBytes(24).toString('hex'), true);
   expect(await call(page, 'install')).toBe(true);
   await page.evaluate(() => Object.defineProperty(IDBTransaction.prototype, 'durability', { configurable: true, get: () => 'relaxed' }));
-  expect(await call(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(page, 'spend')).toMatchObject({ ok: false, posts: 0 });
 });
 
 test('existing Rust and scoped signers preserve nonpalindromic displayed input txids', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true); expect(await call(page, 'install')).toBe(true);
   const candidate = Array.from({ length: 32 }, (_, index) => index.toString(16).padStart(2, '0')).join('');
-  expect(await call(page, 'spend', { candidate, mnemonic: true })).toMatchObject({ ok: true, observedIntent: true });
+  expect(await approvedCall(page, 'spend', { candidate, mnemonic: true })).toMatchObject({ ok: true, observedIntent: true });
   const scoped = Array.from({ length: 32 }, (_, index) => (index + 32).toString(16).padStart(2, '0')).join('');
-  expect(await call(page, 'spend', { candidate: scoped })).toMatchObject({ ok: true, observedIntent: true });
+  expect(await approvedCall(page, 'spend', { candidate: scoped })).toMatchObject({ ok: true, observedIntent: true });
 });
 
 for (const cause of ['corrupt', 'write', 'readback'] as const) {
@@ -446,7 +589,7 @@ test('post-grant synchronous setup failure releases the profile transition for i
 test('raw labels cannot repair a missing enrolled book and the installer helper stays off the public barrel', async ({ page }) => {
   await load(page, randomBytes(24).toString('hex'), true); expect(await call(page, 'install')).toBe(true);
   expect(await call(page, 'rawBookRepairRefused')).toMatchObject({ refused: true, absent: true, barrelAbsent: true, oldExports: true });
-  expect(await call(page, 'spend', {fresh:true,sweep:true})).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(page, 'spend', {fresh:true,sweep:true})).toMatchObject({ ok: false, posts: 0 });
 });
 
 test('actual common legacy send drains before the queued exclusive installer', async ({ page, context }) => {
@@ -462,7 +605,7 @@ test('actual common legacy send drains before the queued exclusive installer', a
     return snapshot.pending?.some(lock => lock.name === 'smirk-wallet-ltc-spend-profile-transition-v1' && lock.mode === 'exclusive') === true;
   })).toBe(true);
   expect(await call(second, 'installerDone')).toBe(false);
-  expect(await call(page, 'releaseScan')).toMatchObject({ ok: true, posts: 1 });
+  expect(await approvedCall(page, 'releaseScan')).toMatchObject({ ok: true, posts: 1 });
   expect(await call(second, 'finishInstaller')).toBe(true);
   expect(await second.evaluate(async () => Object.entries(await chrome.storage.local.get(null))
     .some(([key, value]) => key.startsWith('smirk_ltc_spend_required_v1:') && value.state === 'Enrolled'))).toBe(true);

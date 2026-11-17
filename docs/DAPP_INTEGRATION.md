@@ -30,10 +30,10 @@ A parent frame alone does not prove that Smirk is present. A call can time out i
 the parent does not implement the wallet protocol. Handle timeout, denial, locked
 wallet, and unsupported-method errors in the page.
 
-On Linux desktop, the dapp must include this installer because the wallet cannot
-inject scripts into a cross-origin iframe. On macOS and Windows, the native
-webview injects the core page API. Sites that block framing through CSP or
-`X-Frame-Options` cannot load in the Linux iframe browser.
+Linux desktop is browsing only: an opaque iframe exposes no wallet provider or
+request transport. Installing the page adapter does not enable wallet access.
+On macOS and Windows, the native webview injects the core page API. Sites that
+block framing through CSP or `X-Frame-Options` cannot load in the Linux browser.
 
 `mode: 'never'` skips iframe installation. `mode: 'force'` installs it even at
 the top level for transport testing; it does not create a wallet. An existing API
@@ -46,8 +46,8 @@ This table describes checked-in source, not store availability.
 
 | Method or capability | Browser extension | Desktop macOS / Windows | Desktop Linux |
 | --- | --- | --- | --- |
-| Core connect, keys, addresses, message signing, payment, tip claim | Installed | Injected | Dapp installs iframe adapter |
-| `disconnect`, `isConnected` | Installed | Absent | Installed by iframe adapter |
+| Core connect, keys, addresses, message signing, payment, tip claim | Installed | Injected | Unavailable |
+| `disconnect`, `isConnected` | Installed | Absent | Unavailable |
 | `getBackend` | Installed | Absent | Absent |
 | Nostr identity and event signing | Installed | Injected | Absent |
 | App encryption methods | Installed | Absent | Absent |
@@ -164,7 +164,8 @@ unlocked, connected origin. It is absent from the current embedded page adapters
 
 ## Wire format
 
-The iframe adapter posts a request to its parent:
+On hosts that explicitly support the iframe adapter, it posts a request to its
+parent. Linux desktop does not listen for or dispatch this transport:
 
 ```jsonc
 {
@@ -213,7 +214,8 @@ guarantee that no network request occurs. Describe the actual operation to users
 
 ## Reusable integration checklist
 
-- [ ] Bundled the iframe adapter when supporting Linux desktop.
+- [ ] Disclosed that Linux desktop browsing has no wallet provider.
+- [ ] Used the iframe adapter only with an explicitly supported host.
 - [ ] Feature-detected every optional method and handled denial, lock, and timeout.
 - [ ] Tested only the platforms and methods claimed by the integration.
 - [ ] Kept public connection scopes separate from approval to sign or send.

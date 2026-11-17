@@ -1,3 +1,4 @@
+import {captureSendFeeScope,approveExactFee} from './send-fee-consent';
 import {
   SESSION_CACHE_KEY, parseSessionCache, reviveForSessionCache, serializeForSessionCache,
   derivedKeysUsable, restoreUnlockedFromCache, hasCompleteSigningMaterial,
@@ -181,12 +182,17 @@ export async function convergeLegacySweep(
     // it; the sweep then retries after a full password unlock.
     if (!wallet.mnemonic) return out;
     for (const asset of ['btc', 'ltc'] as const) {
+      const feeScope=captureSendFeeScope(wallet,asset);
       const ltcSpend = asset === 'ltc' ? await ltcSpendLedger.begin(wallet) : undefined;
       try {
       const r = await sweepLegacyBtcLtc(asset, wallet, storage, {
         ...(ltcSpend ? { ltcSpend } : {}),
-        authorize: () => authorizeOperation('send', wallet, `Move legacy ${asset.toUpperCase()} funds to your current wallet address`),
-        assertActive: () => assertOperationSession(wallet),
+        authorize: async plan => {
+          const internal=JSON.stringify(plan);const approval=await approveExactFee(feeScope,{asset,destination:plan.destination,amountAtomic:plan.amountAtomic,maxFeeAtomic:plan.maxFeeAtomic},internal);
+          await authorizeOperation('send',wallet,`Move legacy ${asset.toUpperCase()} funds to your current wallet address`);
+          approval.consume(internal);
+        },
+        assertActive: () => {assertOperationSession(wallet);feeScope.current();},
       });
       out[asset] = r;
       if (r.status === 'swept') {

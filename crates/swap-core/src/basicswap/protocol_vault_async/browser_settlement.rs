@@ -519,6 +519,28 @@ impl Actor {
         Ok(text)
     }
 }
+/// Opaque, owner-bound observation. It is not a ledger or financial permit.
+#[wasm_bindgen]
+pub struct PlatformSettledSources {
+    actor: std::rc::Weak<Actor>,
+    proof: state::SettledSources,
+}
+#[wasm_bindgen]
+impl PlatformSettledSources {
+    pub fn inspect(&self) -> std::result::Result<String, JsValue> {
+        let actor = self.actor.upgrade().ok_or_else(|| leader_failure(native::Failure::Revoked))?;
+        actor.store.check_live().map_err(leader_failure)?;
+        if actor.closed.get() || actor.abort.borrow().is_some() {
+            return Err(leader_failure(native::Failure::Busy));
+        }
+        let text = self.proof.inspect(actor.record.borrow().as_ref()
+            .ok_or_else(|| leader_failure(native::Failure::NotInitialized))?, actor.checkpoint.get())
+            .map_err(leader_failure)?;
+        actor.store.check_live().map_err(leader_failure)?;
+        Ok(text)
+    }
+}
+
 #[wasm_bindgen]
 pub struct PlatformLeaderSettlement {
     inner: Rc<Actor>,
@@ -533,6 +555,51 @@ impl PlatformLeaderSettlement {
     pub fn ltc_evidence_request(&self) -> std::result::Result<String, JsValue> {
         self.inner.ltc_evidence_request().map_err(leader_failure)
     }
+    /// Fixed request for the retained signed sweep, with its retained prior anchor.
+    #[wasm_bindgen(js_name=sweepInclusionRequest)]
+    pub fn sweep_inclusion_request(&self) -> std::result::Result<String, JsValue> {
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() {
+            return Err(leader_failure(native::Failure::Busy));
+        }
+        let request = self.inner.record.borrow().as_ref()
+            .ok_or_else(|| leader_failure(native::Failure::NotInitialized))?
+            .sweep_inclusion_request().map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;
+        serde_json::to_string(&request).map_err(|_| leader_failure(native::Failure::Encoding))
+    }
+    /// Authenticate positive source observations, without granting ledger authority.
+    #[wasm_bindgen(js_name=observeSettledSources)]
+    pub fn observe_settled_sources(&self, host: &JsValue, ltc: &str, wow: &str) -> std::result::Result<PlatformSettledSources, JsValue> {
+        if !js_sys::Object::is(host, &self.inner.store.host) {
+            return Err(leader_failure(native::Failure::Identity));
+        }
+        if ltc.is_empty() || ltc.len() > 2 * 1024 * 1024 || wow.is_empty() || wow.len() > 8 * 1024 * 1024 {
+            return Err(leader_failure(native::Failure::Encoding));
+        }
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() {
+            return Err(leader_failure(native::Failure::Busy));
+        }
+        let proof = self.inner.record.borrow().as_ref()
+            .ok_or_else(|| leader_failure(native::Failure::NotInitialized))?
+            .observe_settled_sources(self.inner.checkpoint.get(), ltc.as_bytes(), wow.as_bytes())
+            .map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;
+        Ok(PlatformSettledSources { actor: Rc::downgrade(&self.inner), proof })
+    }
+
+    /// Identity of the exact original child inside this live historical actor.
+    #[wasm_bindgen(js_name=originalChildIdentity)]
+    pub fn original_child_identity(&self,host:&JsValue)->std::result::Result<String,JsValue> {
+        if !js_sys::Object::is(host,&self.inner.store.host){return Err(leader_failure(native::Failure::Identity));}
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get()||self.inner.abort.borrow().is_some(){return Err(leader_failure(native::Failure::Busy));}
+        let identity=self.inner.record.borrow().as_ref().ok_or_else(||leader_failure(native::Failure::NotInitialized))?
+            .original_child_identity(self.inner.checkpoint.get()).map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;Ok(identity)
+    }
+
     /// Authenticated submitted transaction identity; never signed bytes or retry authority.
     #[wasm_bindgen(js_name=retainedWowSweep)]
     pub fn retained_wow_sweep(&self) -> std::result::Result<String, JsValue> {
@@ -551,6 +618,18 @@ impl PlatformLeaderSettlement {
                 .synthetic_evidence(ring)
         };
         self.inner.store.check_live().map_err(leader_failure)?;
+        Ok(bytes)
+    }
+    /// Fixture-only selected-source data for the exact retained submitted sweep.
+    #[cfg(feature = "browser-funded-leader-fixtures")]
+    #[wasm_bindgen(js_name=fixtureSweepInclusion)]
+    pub fn fixture_sweep_inclusion(&self) -> std::result::Result<Vec<u8>, JsValue> {
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() { return Err(leader_failure(native::Failure::Busy)); }
+        let bytes = self.inner.record.borrow().as_ref().ok_or_else(|| refused("fixture case unavailable", None))?
+            .fixture_sweep_inclusion(self.inner.checkpoint.get()).map_err(leader_failure)?;
+        self.inner.store.check_live().map_err(leader_failure)?;
+        if self.inner.closed.get() || self.inner.abort.borrow().is_some() { return Err(leader_failure(native::Failure::Busy)); }
         Ok(bytes)
     }
     /// Public transaction bytes only. The normal native deposit admission remains mandatory.
@@ -889,6 +968,7 @@ impl Actor {
                                 }
                                 _ => unreachable!(),
                             }
+                            record.mark_deadline_observation_time(actor.store.now()?);
                         }
                         let (digest, local) = if retry {
                             record.retry_exact(kind)?
@@ -971,6 +1051,7 @@ impl Actor {
                             .await?;
                             actor.store.check_live()?;
                             record.retain_claim(&ltc)?;
+                            record.mark_deadline_observation_time(actor.store.now()?);
                             let transaction = record.deposit_transaction()?;
                             let wow = source_text(
                                 wow_evidence(

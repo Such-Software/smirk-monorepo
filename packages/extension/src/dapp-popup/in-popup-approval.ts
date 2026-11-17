@@ -27,9 +27,13 @@ import type {
   ApprovalResult,
 } from '@such-software/smirk-dapp-api';
 
+export type RequestEffectGuard = Readonly<{signal:AbortSignal;commit():Promise<void>}>;
 export interface InPopupApprovalQueue {
   /** ApprovalHandler implementation: pass to `createWalletHandler`. */
   readonly handler: ApprovalHandler;
+  handlerFor(guard:RequestEffectGuard): ApprovalHandler;
+  guardFor(request:ApprovalRequest):RequestEffectGuard | null;
+  claimExecution(request:ApprovalRequest):boolean;
 
   /**
    * Subscribe to pending-request changes. The listener is invoked
@@ -44,11 +48,15 @@ export interface InPopupApprovalQueue {
    * approve twice; first click already resolved it).
    */
   resolveCurrent(result: ApprovalResult): void;
+  resolveRequest(request: ApprovalRequest, result: ApprovalResult): void;
 }
 
 interface QueueEntry {
   request: ApprovalRequest;
   resolve: (result: ApprovalResult) => void;
+  guard?: RequestEffectGuard;
+  cancel?: () => void;
+  executing?: boolean;
 }
 
 export function createInPopupApprovalQueue(): InPopupApprovalQueue {
@@ -66,20 +74,28 @@ export function createInPopupApprovalQueue(): InPopupApprovalQueue {
     }
   };
 
-  const handler: ApprovalHandler = (req) => {
+  const handlerFor = (guard?: RequestEffectGuard): ApprovalHandler => (req) => {
+    if (guard?.signal.aborted) return Promise.resolve({approved:false} as ApprovalResult);
     if (current) {
       // Concurrent approvals would force the user to context-switch
       // and risk approving the wrong request. Reject the newcomer.
       return Promise.resolve({ approved: false } as ApprovalResult);
     }
     return new Promise<ApprovalResult>((resolve) => {
-      current = { request: req, resolve };
-      notify();
+      const freeze=(value:any):any=>{if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;};
+      const entry:QueueEntry = { request:freeze(structuredClone(req)), resolve, ...(guard?{guard}:{}) };
+      const cancel=()=>{if(current!==entry)return;current=null;resolve({approved:false} as ApprovalResult);notify();};
+      entry.cancel=cancel;current=entry;guard?.signal.addEventListener('abort',cancel,{once:true});
+      if(guard?.signal.aborted)cancel();else notify();
     });
   };
 
+  const resolveCurrent=(result:ApprovalResult)=>{const c=current;if(!c)return;current=null;if(c.cancel)c.guard?.signal.removeEventListener('abort',c.cancel);c.resolve(result);notify();};
   return {
-    handler,
+    handler:handlerFor(),
+    handlerFor,
+    guardFor:(request)=>current?.request===request?current.guard ?? null:null,
+    claimExecution(request){if(!current || current.request!==request || current.executing || current.guard?.signal.aborted)return false;current.executing=true;return true;},
     subscribe(listener) {
       listeners.add(listener);
       listener(current?.request ?? null);
@@ -87,12 +103,7 @@ export function createInPopupApprovalQueue(): InPopupApprovalQueue {
         listeners.delete(listener);
       };
     },
-    resolveCurrent(result) {
-      const c = current;
-      if (!c) return;
-      current = null;
-      c.resolve(result);
-      notify();
-    },
+    resolveCurrent,
+    resolveRequest(request,result) { if(current?.request===request)resolveCurrent(result); },
   };
 }

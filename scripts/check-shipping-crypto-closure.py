@@ -192,6 +192,9 @@ def selections(root: Path) -> tuple[Selection, ...]:
         follower_recovery = "browser-owned-follower-recovery" if target == WASM else "basicswap-owned-follower-recovery"
         member("swap-" + target + "-follower-recovery-product", "swap-core", "crates/swap-core/Cargo.toml", target,
                (funded, follower_recovery), CURVES | {"wownero-wallet"})
+        reverse = "browser-owned-reverse" if target == WASM else "basicswap-owned-reverse"
+        member("swap-" + target + "-reverse-product", "swap-core", "crates/swap-core/Cargo.toml", target,
+               (funded, follower_recovery, reverse), CURVES | {"wownero-wallet"})
     actual = {path.parent.name for path in (root / "crates/swap-core/tests").glob("wasm-*/Cargo.toml")}
     if actual != set(FIXTURES):
         raise Refusal("standalone WASM fixture inventory is missing or unadmitted")

@@ -35,7 +35,7 @@ export function nativeSwapIntent(value: unknown, now: number): NativeSwapIntent 
   || typeof row.backendUrl !== 'string' || row.backendUrl.length > 2048 || !['flat', 'namespaced'].includes(row.apiStyle as string)
   || row.backendChosenAt !== null && (!Number.isSafeInteger(row.backendChosenAt) || (row.backendChosenAt as number) < 0)
   || !Number.isSafeInteger(row.expiresAtMs) || (row.expiresAtMs as number) <= now || (row.expiresAtMs as number) > now + 300000
-  || !['draft', 'saved'].includes(row.action as string) || (row.action === 'draft' ? row.savedId !== null : typeof row.savedId !== 'string' || !/^[0-9a-f]{64}$/.test(row.savedId))) throw Error('Public swap intent expired or malformed.');
+  || !['draft', 'saved'].includes(row.action as string) || (row.action === 'draft' ? row.savedId !== null : row.savedId !== null && (typeof row.savedId !== 'string' || !/^[0-9a-f]{64}$/.test(row.savedId)))) throw Error('Public swap intent expired or malformed.');
  const url = new URL(row.backendUrl); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.href !== row.backendUrl) throw Error('Public swap backend is invalid.');
  return Object.freeze({ schema: 1, fingerprint: row.fingerprint, backendUrl: row.backendUrl, apiStyle: row.apiStyle,
   backendChosenAt: row.backendChosenAt, expiresAtMs: row.expiresAtMs, action: row.action, savedId: row.savedId, draft: nativeSwapDraft(row.draft) }) as NativeSwapIntent;

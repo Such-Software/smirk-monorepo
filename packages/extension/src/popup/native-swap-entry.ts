@@ -11,8 +11,9 @@ export function readNativeSwapEntry(input: {
   fullUnlock: boolean;
   hasRetainedSession: boolean;
 }): NativeSwapEntry | null {
-  const retained = input.hasRetainedSession ? 'saved' : null;
-  if (!input.persistent || !input.fullUnlock) return retained;
+  // Navigation is not evidence that a saved record exists or that a role is open.
+  const retained = 'saved';
+  if (!input.persistent || !input.fullUnlock || input.hasRetainedSession) return retained;
   try {
     const source = readNativeSwapSourcePolicy(), reverse = readNativeReverseSourcePolicy();
     if (!source.productAvailable) return retained;

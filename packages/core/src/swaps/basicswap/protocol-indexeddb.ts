@@ -1,5 +1,5 @@
-import { readNativeRestartChild, assertNativeRestartCurrent, nativeRestartSignal, type NativeSettlementRestartRef } from './settlement-restore';
-import { claimNativeRestoreChild, readNativeRestoreChild, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
+import { readNativeRestartChild, readNativeRestartChildren, assertNativeRestartCurrent, nativeRestartSignal, type NativeSettlementRestartRef } from './settlement-restore';
+import { claimNativeRestoreChild, readNativeRestoreChild, claimNativeRestoreChildren, readNativeRestoreChildren, assertNativeRestoreCurrent, type NativeSettlementRestoreRef } from './settlement-restore';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { WalletKeystore, type PortableFollowerRestoreRef } from '../../keystore';
@@ -519,6 +519,88 @@ export class ProtocolDatabase {
         current();
       });
     } finally { signal.removeEventListener('abort', abort); }
+  }
+
+  /** V2 only: install the complete fixed child set atomically under all namespace locks. */
+  async restoreReleasedManyFromNativeBackup(ref:NativeSettlementRestoreRef,signal:AbortSignal):Promise<void> {
+    this.current();const expected=claimNativeRestoreChildren(ref),op={id:0n,submitted:false};
+    if(!(signal instanceof AbortSignal)||signal.aborted||!globalThis.navigator?.locks||!expected.length||expected.length>256
+      ||expected.some((row,i)=>! /^[0-9a-f]{64}$/.test(row.namespace32)||(i>0&&expected[i-1]!.namespace32>=row.namespace32))
+      ||expected[0]!.namespace32!==this.key)throw new ProtocolStoreError('ConfirmedNotWritten',op.id,'arguments','NotSubmitted');
+    const abort=()=>this.revoke();signal.addEventListener('abort',abort,{once:true});
+    const lock=async(index:number,work:()=>Promise<void>):Promise<void>=>{
+      if(index===expected.length)return work();
+      await navigator.locks.request(`${PROTOCOL_DB}:${expected[index]!.namespace32}`,{mode:'exclusive',ifAvailable:true},async grant=>{
+        if(!grant)throw new ProtocolStoreError('Conflict',op.id,'busy');
+        assertNativeRestoreCurrent(ref);if(signal.aborted)throw new ProtocolStoreError('LeaseLost',op.id,'revoked');
+        await lock(index+1,work);
+      });
+    };
+    try {
+      await lock(0,async()=>{
+        assertNativeRestoreCurrent(ref);await this.open(true,op);assertNativeRestoreCurrent(ref);
+        await this.transact<void>(op,'readwrite',(tx,done,fail)=>{
+          for(const name of [FENCES,RECORDS]){const store=tx.objectStore(name);if(store.keyPath!==null||store.autoIncrement||store.indexNames.length)throw new ProtocolStoreError('Conflict',op.id,'schema');}
+          let left=2;
+          const empty=(request:IDBRequest<number>)=>()=>{try{
+            assertNativeRestoreCurrent(ref);if(request.result!==0)throw new ProtocolStoreError('Conflict',op.id,'orphan');
+            if(--left)return;
+            for(const child of expected){
+              tx.objectStore(FENCES).add({version:1,token:hexToBytes(child.fence.value.token32),state:'released'} satisfies Fence,child.namespace32);
+              tx.objectStore(RECORDS).add(hexToBytes(child.record.ciphertextHex),child.namespace32);
+            }
+            done(undefined);
+          }catch(error){fail(error instanceof ProtocolStoreError?error:new ProtocolStoreError('LeaseLost',op.id,'revoked'));}};
+          for(const name of [FENCES,RECORDS]){const request=tx.objectStore(name).count();request.onsuccess=empty(request);}
+        });
+        assertNativeRestoreCurrent(ref);
+      });
+      await this.verifyReleasedManyFromNativeBackup(ref,signal);
+    } finally {signal.removeEventListener('abort',abort);}
+  }
+  /** V2 readback proves the entire key set, not just the selected child. */
+  async verifyReleasedManyFromNativeBackup(ref:NativeSettlementRestoreRef,signal:AbortSignal):Promise<void> {
+    return this.verifyReleasedMany(readNativeRestoreChildren(ref),()=>assertNativeRestoreCurrent(ref),signal);
+  }
+  async verifyReleasedManyFromNativeRestart(ref:NativeSettlementRestartRef):Promise<void> {
+    return this.verifyReleasedMany(readNativeRestartChildren(ref),()=>assertNativeRestartCurrent(ref),nativeRestartSignal(ref));
+  }
+  private async verifyReleasedMany(expected:ReturnType<typeof readNativeRestoreChildren>,current:()=>void,signal:AbortSignal):Promise<void> {
+    this.current();const op={id:0n,submitted:false};
+    if(!(signal instanceof AbortSignal)||signal.aborted||!globalThis.navigator?.locks||!expected.length||expected.length>256
+      ||expected.some((row,i)=>! /^[0-9a-f]{64}$/.test(row.namespace32)||(i>0&&expected[i-1]!.namespace32>=row.namespace32))
+      ||expected[0]!.namespace32!==this.key)throw new ProtocolStoreError('ConfirmedNotWritten',op.id,'arguments','NotSubmitted');
+    const abort=()=>this.revoke();signal.addEventListener('abort',abort,{once:true});
+    const lock=async(index:number,work:()=>Promise<void>):Promise<void>=>{
+      if(index===expected.length)return work();
+      await navigator.locks.request(`${PROTOCOL_DB}:${expected[index]!.namespace32}`,{mode:'exclusive',ifAvailable:true},async grant=>{
+        if(!grant)throw new ProtocolStoreError('Conflict',op.id,'busy');
+        current();if(signal.aborted)throw new ProtocolStoreError('LeaseLost',op.id,'revoked');
+        await lock(index+1,work);
+      });
+    };
+    try {
+      await lock(0,async()=>{
+        current();await this.open(false,op);current();
+        await this.transact<void>(op,'readonly',(tx,done,fail)=>{
+          for(const name of [FENCES,RECORDS]){const store=tx.objectStore(name);if(store.keyPath!==null||store.autoIncrement||store.indexNames.length)throw new ProtocolStoreError('Conflict',op.id,'schema');}
+          const keys=[tx.objectStore(FENCES).getAllKeys(),tx.objectStore(RECORDS).getAllKeys()];
+          const reads=expected.map(child=>({child,fence:tx.objectStore(FENCES).get(child.namespace32),record:tx.objectStore(RECORDS).get(child.namespace32)}));
+          let left=keys.length+reads.length*2;
+          const ready=()=>{if(--left)return;try{
+            current();const wanted=expected.map(row=>row.namespace32);
+            if(keys.some(request=>request.result.length!==wanted.length||request.result.some((key,i)=>key!==wanted[i])))throw new ProtocolStoreError('Conflict',op.id,'orphan');
+            for(const row of reads){const actualFence=fence(row.fence.result,op),actualRecord=record(row.record.result,op);
+              if(!actualFence||!actualRecord||actualFence.state!=='released'||!sameBytes(actualFence.token,hexToBytes(row.child.fence.value.token32))
+                ||!sameBytes(actualRecord,hexToBytes(row.child.record.ciphertextHex)))throw new ProtocolStoreError('Conflict',op.id,'schema');}
+            done(undefined);
+          }catch(error){fail(error instanceof ProtocolStoreError?error:new ProtocolStoreError('LeaseLost',op.id,'revoked'));}};
+          for(const request of keys)request.onsuccess=ready;
+          for(const row of reads){row.fence.onsuccess=ready;row.record.onsuccess=ready;}
+        });
+        current();
+      });
+    } finally {signal.removeEventListener('abort',abort);}
   }
 
   /** The fixed recovery supervisor retains the actual namespace lock. */

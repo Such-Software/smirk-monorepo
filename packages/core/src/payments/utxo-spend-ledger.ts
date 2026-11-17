@@ -1,3 +1,4 @@
+import { decodeSpendLedgerBackup, assertLedgerHistoryBudget, assertOrdinaryLedgerBudget } from './spend-ledger-backup';
 import { sameNativeBackupStorageRecord } from '../swaps/basicswap/settlement-backup-format';
 import { readNativeRestartLtc, assertNativeRestartCurrent, assertNativeRestartStorage, nativeRestartSignal, type NativeSettlementRestartRef } from '../swaps/basicswap/settlement-restore';
 import { claimNativeRestoreLtc, readNativeRestoreLtc, assertNativeRestoreCurrent, assertNativeRestoreStorage, nativeRestoreSignal, type NativeSettlementRestoreRef } from '../swaps/basicswap/settlement-restore';
@@ -14,7 +15,7 @@ import { api } from '../api';
 import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
 import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
-import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
+import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, type NativeSettledSourceProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;
@@ -42,6 +43,7 @@ const hex = (value: unknown, max: number): value is string => typeof value === '
 function plain(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || ![Object.prototype, null].includes(Object.getPrototypeOf(value)))
     return fail('invalid_record');
+  if (Object.values(Object.getOwnPropertyDescriptors(value)).some(field => !Object.hasOwn(field,'value'))) return fail('invalid_record');
   return value as Record<string, unknown>;
 }
 export function ltcLedgerNamespace(fingerprint: string): string {
@@ -223,7 +225,12 @@ interface StoredProtocolReservation {
   association: ProtocolReservationAssociation;
   adoptions: RoutingAuthority[];
 }
+export interface LtcOrdinaryObservation {
+  readonly transaction32: string; readonly inclusionHeight: number; readonly tipHeight: number;
+  readonly observedAt: number; readonly url: string; readonly dialect: 'flat' | 'namespaced';
+}
 interface StoredOperation {
+  observation?: LtcOrdinaryObservation;
   authority: RoutingAuthority;
   protocol?: StoredProtocolReservation;
   funding?: Readonly<{ capsuleDigest32: string; authorityHistory32: string; unsignedLockTxid: string }>;
@@ -237,20 +244,23 @@ interface StoredOperation {
   wireDigest: string | null;
 }
 export interface WalletLtcLedgerSnapshot {
-  schema: 1;
+  schema: 1 | 2;
   namespace: string;
   genesis: string;
   revision: number;
   fence: string;
   operations: StoredOperation[];
+  /** Each history page keeps the original bounded, authenticated rows. */
+  history?: WalletLtcLedgerSnapshot[];
 }
 export interface WalletLtcLedgerEnvelope {
-  schema: 1;
+  schema: 1 | 2;
   namespace: string;
   genesis: string;
   revision: number;
   fence: string;
   ciphertext: Uint8Array;
+  history?: readonly WalletLtcLedgerEnvelope[];
 }
 function validateAuthority(value: unknown, revision: number): RoutingAuthority {
   const a = plain(value);
@@ -271,7 +281,7 @@ function validateProtocolAssociation(value: unknown): ProtocolReservationAssocia
 }
 export function validateLtcLedgerSnapshot(value: unknown, namespace: string): WalletLtcLedgerSnapshot {
   const s = plain(value);
-  if (s.schema !== 1 || s.namespace !== namespace || typeof s.genesis !== 'string' || !HEX32.test(s.genesis) || !integer(s.revision)
+  if ((s.schema !== 1 && s.schema !== 2) || s.namespace !== namespace || typeof s.genesis !== 'string' || !HEX32.test(s.genesis) || !integer(s.revision)
     || typeof s.fence !== 'string' || !HEX32.test(s.fence) || !Array.isArray(s.operations) || s.operations.length > MAX_OPS)
     return fail('invalid_record');
   const ids = new Set<string>(), holds = new Set<string>();
@@ -322,29 +332,79 @@ export function validateLtcLedgerSnapshot(value: unknown, namespace: string): Wa
           return fail('conflicting_holds');
         holds.add(id);
       }
+    let observation: LtcOrdinaryObservation | undefined;
+    if (Object.hasOwn(o, 'observation')) {
+      const v = plain(o.observation);
+      if (Object.keys(v).length !== 6 || protocol || o.state !== 'Submitted' || v.transaction32 !== o.txid
+        || !integer(v.inclusionHeight) || v.inclusionHeight < 1 || !integer(v.tipHeight) || v.tipHeight - v.inclusionHeight + 1 < 6
+        || !integer(v.observedAt) || v.url !== a.url || v.dialect !== a.dialect) return fail('ordinary_observation_binding');
+      observation = { transaction32: v.transaction32 as string, inclusionHeight: v.inclusionHeight, tipHeight: v.tipHeight,
+        observedAt: v.observedAt, url: v.url as string, dialect: v.dialect as LtcOrdinaryObservation['dialect'] };
+    }
     return {
-      authority: retainedAuthority, ...(protocol ? { protocol } : {}), ...(funding ? { funding } : {}), id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
+      ...(observation ? { observation } : {}), authority: retainedAuthority, ...(protocol ? { protocol } : {}), ...(funding ? { funding } : {}), id: o.id, state: o.state as LedgerOperationState, plan, planDigest: o.planDigest as string, attempted: o.attempted, wire: o.wire as string | null, txid: o.txid as string | null, wireDigest: o.wireDigest as string | null
     };
   });
+  let history: WalletLtcLedgerSnapshot[] | undefined;
+  if (s.schema === 2) {
+    if (!Array.isArray(s.history)) return fail('history_schema');
+    history = [];
+    assertLedgerHistoryBudget(s.history, raw => {
+      if (plain(raw).schema !== 1 || Object.hasOwn(plain(raw), 'history')) return fail('history_schema');
+      const page = validateLtcLedgerSnapshot(raw, namespace);
+      if (page.genesis !== s.genesis || page.revision >= Number(s.revision) || !page.operations.length || page.operations.some(row => !ltcHistoryEligible(row))) return fail('history_binding');
+      history!.push(page); return encode(page).length;
+    }, fail);
+  } else if (Object.hasOwn(s, 'history')) return fail('history_schema');
+  for (const page of history ?? []) for (const row of page.operations) {
+    if (ids.has(row.id)) return fail('duplicate_operation'); ids.add(row.id);
+    if (row.state !== 'ReleasedBeforeIntent') for (const input of row.plan.inputs) {
+      const id = `${input.txid}:${input.vout}`; if (holds.has(id)) return fail('conflicting_holds'); holds.add(id);
+    }
+  }
   const result: WalletLtcLedgerSnapshot = {
-    schema: 1, namespace, genesis: s.genesis, revision: s.revision, fence: s.fence, operations
+    schema: s.schema as 1 | 2, namespace, genesis: s.genesis, revision: s.revision, fence: s.fence, operations, ...(history ? { history } : {})
   };
-  if (encode(result).length > MAX_BYTES)
+  if (encode({ ...result, ...(history ? { history: [] } : {}) }).length > MAX_BYTES)
     return fail('ledger_capacity');
   return result;
 }
+export const ltcHistoryEligible = (row: StoredOperation): boolean => !row.protocol &&
+  (row.state === 'ReleasedBeforeIntent' || row.state === 'Submitted' && row.observation !== undefined);
+export const allLtcLedgerRows = (state: WalletLtcLedgerSnapshot): readonly StoredOperation[] =>
+  [...state.operations, ...(state.history ?? []).flatMap(page => page.operations)];
+export function archiveLtcLedgerRows(state: WalletLtcLedgerSnapshot, freshlyConfirmed: ReadonlySet<string> = new Set()): WalletLtcLedgerSnapshot {
+  const selected = (row: StoredOperation) => ltcHistoryEligible(row) && (row.state === 'ReleasedBeforeIntent' || freshlyConfirmed.has(row.id));
+  const rows = state.operations.filter(selected);
+  if (!rows.length) return state;
+  const page: WalletLtcLedgerSnapshot = { schema: 1, namespace: state.namespace, genesis: state.genesis,
+    revision: state.revision, fence: state.fence, operations: rows };
+  return validateLtcLedgerSnapshot({ ...state, schema: 2, revision: state.revision + 1,
+    operations: state.operations.filter(row => !selected(row)), history: [...(state.history ?? []), page] }, state.namespace);
+}
 function envelope(value: unknown, namespace: string): WalletLtcLedgerEnvelope {
   const e = plain(value);
-  if (e.schema !== 1 || e.namespace !== namespace || typeof e.genesis !== 'string' || !HEX32.test(e.genesis) || !integer(e.revision)
+  if ((e.schema !== 1 && e.schema !== 2) || e.namespace !== namespace || typeof e.genesis !== 'string' || !HEX32.test(e.genesis) || !integer(e.revision)
     || typeof e.fence !== 'string' || !HEX32.test(e.fence) || !(e.ciphertext instanceof Uint8Array) || e.ciphertext.length < 40 || e.ciphertext.length > MAX_BYTES + 40)
     return fail('invalid_envelope');
-  return {
-    schema: 1, namespace, genesis: e.genesis, revision: e.revision, fence: e.fence, ciphertext: new Uint8Array(e.ciphertext)
-  };
+  let history: WalletLtcLedgerEnvelope[] | undefined;
+  if (e.schema === 2) {
+    if (!Array.isArray(e.history)) return fail('history_schema');
+    assertLedgerHistoryBudget(e.history, page => (plain(page).ciphertext as Uint8Array)?.byteLength ?? NaN, fail);
+    history = e.history.map(raw => {
+      if (plain(raw).schema !== 1) return fail('history_schema');
+      const page = envelope(raw, namespace);
+      if (page.genesis !== e.genesis || page.revision >= Number(e.revision)) return fail('history_binding');
+      return page;
+    });
+  } else if (Object.hasOwn(e, 'history')) return fail('history_schema');
+  return { schema: e.schema as 1 | 2, namespace, genesis: e.genesis, revision: e.revision, fence: e.fence,
+    ciphertext: new Uint8Array(e.ciphertext), ...(history ? { history } : {}) };
+
 }
 export function validateLtcLedgerEnvelope(value: unknown, namespace: string): WalletLtcLedgerEnvelope { return envelope(value, namespace); }
 export function ltcLedgerAad(e: Omit<WalletLtcLedgerEnvelope, 'ciphertext'>): Uint8Array {
-  return encode(['Smirk/wallet/LTC/mainnet/spend-ledger-envelope/v1', e.schema, e.namespace, e.genesis, e.revision, e.fence]);
+  return encode(['Smirk/wallet/LTC/mainnet/spend-ledger-envelope/v1', e.schema, e.namespace, e.genesis, e.revision, e.fence, ...(e.schema === 2 ? [(e.history ?? []).map(envelopeDigest)] : [])]);
 }
 const envelopeDigest = (e: WalletLtcLedgerEnvelope) => digest(concatBytes(ltcLedgerAad(e), e.ciphertext));
 interface LockLease {
@@ -788,6 +848,7 @@ interface FundingLedgerCursor {
   dead: boolean; signingUsed: boolean; mutating: boolean;
   recordDigest32: string;
   snapshot: WalletLtcLedgerSnapshot;
+  readonly assertPriorProofs?:()=>void;
 }
 /** Relative Core identity only. Its public label never grants a signer or a reservation. */
 export interface LtcFundingLeaseContinuity { readonly type: 'ltc-funding-lease-continuity' }
@@ -798,17 +859,29 @@ class Session {
   private fundingCursor?: FundingLedgerCursor;
   private readonly fundingAbort = new AbortController();
   private readonly fundingIo = new Set<Promise<void>>();
+  private ordinaryIoRetirementFailed = false;
+  get hasUnknownIoRetirement(): boolean { return this.ordinaryIoRetirementFailed; }
+  private trackOrdinaryIo(terminal: Promise<void>): void {
+    this.fundingIo.add(terminal);
+    void terminal.then(() => this.fundingIo.delete(terminal), () => {
+      this.ordinaryIoRetirementFailed = true; this.fundingIo.delete(terminal); this.stopFunding();
+    });
+  }
   private readonly stopFunding = () => this.fundingAbort.abort();
   constructor(readonly codec: WalletLtcLedgerCodec, readonly database: Database, private record: WalletLtcLedgerEnvelope,
     private state: WalletLtcLedgerSnapshot, private current: () => void,
     private readonly fundingRoute: { url: string; dialect: 'flat' | 'namespaced'; signal: AbortSignal;
       broadcast: (wire: string, read: BoundedReadOptions) => ReturnType<LtcSpendLease['provider']['broadcast']> },
-    private readonly acquisition?: LtcLedgerAcquisition) {
+    private readonly acquisition?: LtcLedgerAcquisition,
+    private readonly observeOrdinary?: (row: StoredOperation, track: (terminal: Promise<void>) => void, signal: AbortSignal) => Promise<LtcOrdinaryObservation | null>) {
+    const ownerCurrent = this.current;
+    this.current = () => { ownerCurrent(); if (this.hasUnknownIoRetirement) return fail('io_terminal_unobserved'); };
     fundingRoute.signal.addEventListener('abort', this.stopFunding, { once: true });
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
-  excluded(): Set<string> { return new Set(this.state.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
-  claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor): FundingLedgerCursor {
+  excluded(): Set<string> { return new Set(allLtcLedgerRows(this.state).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
+  claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor,
+    multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativeSettledSourceProof[]}>): FundingLedgerCursor {
     this.current();const acquired=this.acquisition;
     if(!acquired||this.fundingCursor||this.mutations||!HEX32.test(predecessorDigest32)
       ||predecessorDigest32!==acquired.predecessorDigest32||envelopeDigest(this.record)!==acquired.successorDigest32
@@ -816,17 +889,19 @@ class Session {
     const expected=copyLedgerState(acquired.predecessor);expected.fence=acquired.successor.fence;
     if(!Number.isSafeInteger(expected.revision+1))return fail('ledger_capacity');expected.revision++;
     if(ledgerStateIdentity(expected)!==ledgerStateIdentity(acquired.successor))return fail('funding_acquisition_differs');
-    assertNativeBackupReservation(acquired.predecessor,descriptor);
+    const assertPriorProofs=multi?()=>assertLtcMultiSnapshotUnfunded(acquired.predecessor,descriptor,multi.wallet,multi.proofs):undefined;
+    if(assertPriorProofs)assertPriorProofs();else assertNativeBackupReservation(acquired.predecessor,descriptor);
     const operation=acquired.predecessor.operations.find(row=>row.id===descriptor.reservationOperation32);
     if(!operation)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(operation);
     const cursor:FundingLedgerCursor={proof,operationId:descriptor.reservationOperation32,phase:'acquired',dead:false,signingUsed:false,mutating:false,
-      recordDigest32:acquired.successorDigest32,snapshot:copyLedgerState(acquired.successor)};
+      recordDigest32:acquired.successorDigest32,snapshot:copyLedgerState(acquired.successor),...(assertPriorProofs?{assertPriorProofs}:{})};
     this.fundingCursor=cursor;this.assertFundingContinuity(cursor);return cursor;
   }
   assertFundingContinuity(cursor:FundingLedgerCursor):void {
     this.current();
     if(cursor!==this.fundingCursor||cursor.dead||this.fundingAbort.signal.aborted||this.mutations!==(cursor.mutating?1:0)
       ||envelopeDigest(this.record)!==cursor.recordDigest32||ledgerStateIdentity(this.state)!==ledgerStateIdentity(cursor.snapshot))return fail('funding_continuity_changed');
+    try{cursor.assertPriorProofs?.();this.current();}catch(error){cursor.dead=true;throw error;}
   }
   async readFundingInventory(storage:PlatformStorage,fingerprint:string,cursor:FundingLedgerCursor):Promise<LtcBackupInventory> {
     this.assertFundingContinuity(cursor);if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_changed');
@@ -839,7 +914,7 @@ class Session {
     this.assertFundingContinuity(cursor);
     if(cursor.phase!=='acquired'||cursor.mutating)return fail('funding_continuity_used');cursor.phase='consumed';
   }
-  private mutate(change: (s: WalletLtcLedgerSnapshot) => void, funding?:Readonly<{cursor:FundingLedgerCursor;expected:WalletLtcLedgerSnapshot;phase:'intent'|'outcome'}>): Promise<void> {
+  private mutate(change: (s: WalletLtcLedgerSnapshot) => void | Promise<void>, funding?:Readonly<{cursor:FundingLedgerCursor;expected:WalletLtcLedgerSnapshot;phase:'intent'|'outcome'}>): Promise<void> {
     const cursor=this.fundingCursor;
     if(cursor){
       if(!funding||funding.cursor!==cursor){cursor.dead=true;return fail('funding_continuity_changed');}
@@ -850,7 +925,9 @@ class Session {
       this.current();if(cursor)this.assertFundingContinuity(cursor);
       const next = copyLedgerState(this.state);
       if (!Number.isSafeInteger(next.revision + 1)) return fail('ledger_capacity');
-      next.revision++;change(next);
+      next.revision++;await change(next);this.current();
+      const oldPages = this.state.history ?? [], newPages = next.history ?? [];
+      if (newPages.length < oldPages.length || oldPages.some((page, index) => digest(encode(page)) !== digest(encode(newPages[index])))) return fail('history_changed');
       if(funding&&ledgerStateIdentity(next)!==ledgerStateIdentity(funding.expected))return fail('funding_successor_differs');
       const sealed = this.codec.seal(next);this.current();if(cursor)this.assertFundingContinuity(cursor);
       await this.database.write(this.codec.namespace, this.record, sealed);this.current();
@@ -892,7 +969,7 @@ class Session {
     const committed = this.mutate(s => {
       identity.assertAction();
       if (s.operations.length >= MAX_OPS) return fail('ledger_capacity');
-      const held = new Set(s.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
+      const held = new Set(allLtcLedgerRows(s).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
       if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`))) return fail('input_reserved');
       s.operations.push({ authority: { ...authority, fence: s.fence, reservationRevision: s.revision },
         protocol: { association, adoptions: [] }, id, state: 'ReservedUnsigned', plan, planDigest,
@@ -1033,12 +1110,29 @@ class Session {
   }
   async reserve(input: LtcSpendPlan, broadcast: (wire: string) => ReturnType<LtcSpendLease['provider']['broadcast']>, authority: Omit<RoutingAuthority, 'fence' | 'reservationRevision'>): Promise<LtcSpendOperation> {
     const plan = validateLtcSpendPlan(input), id = randomID(), planDigest = digest(encode(plan));
-    await this.mutate(s => {
-      if (s.operations.length >= MAX_OPS)
-        return fail('ledger_capacity');
-      const held = new Set(s.operations.filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
+    await this.mutate(async s => {
+      const pendingWireBytes = (s.operations.filter(row => row.state === 'ReservedUnsigned').length + 1) * (2*1024*1024 + 4096);
+      if (s.operations.length >= MAX_OPS || encode({...s,history:[]}).length + encode(plan).length + pendingWireBytes > MAX_BYTES) {
+        const freshlyConfirmed = new Set<string>();
+        // Unknown/intent/protocol rows never become history through acknowledgement or absence.
+        if (!s.operations.some(row => row.state === 'ReleasedBeforeIntent' && !row.protocol) && this.observeOrdinary) {
+          for (const row of s.operations) {
+            if (row.protocol || row.state !== 'Submitted') continue;
+            const evidence = await this.observeOrdinary(row, terminal => this.trackOrdinaryIo(terminal), this.fundingAbort.signal); this.current();
+            if (evidence) { row.observation = evidence; freshlyConfirmed.add(row.id); break; }
+          }
+        }
+        const next = archiveLtcLedgerRows(s, freshlyConfirmed);
+        if (next.operations.length >= MAX_OPS) return fail('ledger_capacity');
+        Object.assign(s, next);
+      }
+      const held = new Set(allLtcLedgerRows(s).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
       if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`)))
         return fail('input_reserved');
+      if (encode({...s,history:[]}).length + encode(plan).length + pendingWireBytes > MAX_BYTES) return fail('ledger_capacity');
+      // Reserve the largest admitted exact wire for every still-unsigned operation.
+      const unsigned = s.operations.filter(row => row.state === 'ReservedUnsigned').length + 1;
+      assertOrdinaryLedgerBudget(encode(s).length + encode(plan).length + 2048, unsigned * (2 * 1024 * 1024 + 4096), (s.history ?? []).length, fail);
       s.operations.push({
         authority: {
           ...authority, fence: s.fence, reservationRevision: s.revision
@@ -1105,6 +1199,7 @@ class Session {
     this.stopFunding();
     await this.tail.catch(() => { });
     while (this.fundingIo.size > 0) await Promise.allSettled([...this.fundingIo]);
+    if (this.hasUnknownIoRetirement) return fail('io_terminal_unobserved');
     this.fundingRoute.signal.removeEventListener('abort', this.stopFunding);
     await this.database.close();
   }
@@ -1183,6 +1278,39 @@ export function assertLtcBackupInventoryUnfunded(inventory: LtcBackupInventory, 
   assertNativeBackupUnsignedOperation(operation); value.current();
 }
 
+/** V2 inspection only: every additional protocol hold needs its own live branded source proof.
+ * This does not alter the v1 reservation or funding gates and does not release inputs.
+ */
+export function assertLtcMultiBackupInventoryUnfunded(inventory:LtcBackupInventory,descriptor:SettlementDescriptor,
+  wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+  const value=backupInventories.get(inventory);
+  if(!value||wallet.fingerprint!==inventory.fingerprint||!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
+  value.current();assertLtcMultiSnapshotUnfunded(value.state,descriptor,wallet,proofs);value.current();
+}
+/** Internal fixed predecessor check, usable without reacquiring the profile lock. */
+function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor:SettlementDescriptor,
+ wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+  if(!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
+  const descriptors=Object.getOwnPropertyDescriptors(proofs);
+  if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!, 'value')))return fail('backup_inventory_required');
+  const copied=Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof);
+  authenticateNativeBackupAssociation(state,descriptor);
+  const selected=state.operations.find(row=>row.id===descriptor.reservationOperation32);
+  if(!selected)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(selected);
+  const additional=state.operations.filter(row=>row.protocol&&row.id!==selected.id&&row.state!=='ReleasedBeforeIntent');
+  if(additional.length!==copied.length||new Set(copied).size!==copied.length)return fail('backup_additional_protocol_hold');
+  const used=new Set<NativeSettledSourceProof>();
+  for(const row of additional){
+    if(!row.protocol||!row.funding||!row.txid||!row.wireDigest)return fail('backup_additional_protocol_hold');
+    const a=row.protocol.association,expected={operation32:row.id,planDigest32:row.planDigest,
+      authorityHistory32:row.funding.authorityHistory32,session32:a.session,graphDigest32:a.graph,
+      protocolNamespace32:a.namespace,fundingTxid32:row.txid,fundingWireDigest32:row.wireDigest};
+    const matches=copied.filter(proof=>{try{assertNativeSettledSourceProof(proof,wallet,expected);return true;}catch{return false;}});
+    if(matches.length!==1||used.has(matches[0]!))return fail('backup_additional_protocol_hold');
+    used.add(matches[0]!);
+  }
+}
+
 async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint: string, codec: WalletLtcLedgerCodec, database: Database, current: () => void): Promise<LtcBackupInventory> {
         current();
         const marker = await presence(storage, ltcLedgerLatchKey(fingerprint)); current();
@@ -1209,6 +1337,18 @@ export function claimLtcFundingLeaseContinuity(lease:LtcSpendLease,wallet:Unlock
   if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent')return fail('funding_lease_required');
   const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
   const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor);
+  fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
+}
+/** Fixed multicase held-lease lane. Every prior proof remains live through each cursor check. */
+export function claimLtcMultiFundingLeaseContinuity(lease:LtcSpendLease,wallet:UnlockedWallet,predecessorDigest32:string,
+ descriptor:SettlementDescriptor,proofs:readonly NativeSettledSourceProof[]):LtcFundingLeaseContinuity {
+  assertLtcSpendLease(lease,wallet);const held=leases.get(lease);
+  if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent'||!Array.isArray(proofs)||proofs.length>256)return fail('funding_lease_required');
+  const descriptors=Object.getOwnPropertyDescriptors(proofs);
+  if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!,'value')))return fail('funding_lease_required');
+  const owned=Object.freeze(Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof));
+  const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
+  const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor,{wallet,proofs:owned});
   fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
 }
 function fundingLease(proof:LtcFundingLeaseContinuity,lease?:LtcSpendLease) {
@@ -1311,8 +1451,7 @@ export class WalletLtcSpendGate {
     if (WalletKeystore.ltcSpendGateFor(wallet) !== this || storageAuthority(this.storage) !== 'persistent') return fail('restore_wallet_authority');
     const expected = claimNativeRestoreLtc(ref, this.owner, wallet); assertNativeRestoreStorage(ref, this.storage, wallet);
     const codec = await this.owner.captureLtcLedgerCodec(wallet); assertNativeRestoreCurrent(ref);
-    const { ciphertextHex, ...header } = expected.ledger;
-    const encrypted = validateLtcLedgerEnvelope({ ...header, ciphertext: hexToBytes(ciphertextHex) }, codec.namespace);
+    const encrypted = validateLtcLedgerEnvelope(decodeSpendLedgerBackup(expected.ledger), codec.namespace);
     codec.open(encrypted);
     const signal = nativeRestoreSignal(ref), held = await backupLock(`smirk-ltc-ledger-owner:${codec.namespace}`, signal);
     let database: Database | undefined, failure: unknown;
@@ -1345,8 +1484,7 @@ export class WalletLtcSpendGate {
       database = await Database.open(signal, true, true); current();
       await database.assertExactBackupKey(codec.namespace); current();
       const actual = await database.readBackup(codec.namespace); current(); codec.open(actual);
-      if (envelopeDigest(actual) !== envelopeDigest(validateLtcLedgerEnvelope({ schema: expected.ledger.schema, namespace: expected.ledger.namespace,
-        genesis: expected.ledger.genesis, revision: expected.ledger.revision, fence: expected.ledger.fence, ciphertext: hexToBytes(expected.ledger.ciphertextHex) }, codec.namespace))) return fail('restore_ledger_readback');
+      if (envelopeDigest(actual) !== envelopeDigest(validateLtcLedgerEnvelope(decodeSpendLedgerBackup(expected.ledger), codec.namespace))) return fail('restore_ledger_readback');
       const marker = await presence(this.storage, ltcLedgerLatchKey(wallet.fingerprint)); current();
       if (!marker.present || !sameNativeBackupStorageRecord(marker.value, expected.latch.value)) return fail('restore_latch_readback');
       const book = await snapshotLtcBookForBackup(this.storage, wallet.fingerprint); current();
@@ -1394,6 +1532,49 @@ export class WalletLtcSpendGate {
           throw error;
         }
       };
+      const historyMethod = provider.getHistory, heightMethod = provider.getHeight;
+      const observeOrdinary = async (row: StoredOperation, track: (terminal: Promise<void>) => void, ownedSignal = signal): Promise<LtcOrdinaryObservation | null> => {
+        const check = () => { current(); if (provider.getHistory !== historyMethod || provider.getHeight !== heightMethod) return fail('routing_changed'); };
+        check(); if (row.protocol || row.state !== 'Submitted' || !row.attempted || !row.wire || !row.txid
+          || row.authority.url !== url || row.authority.dialect !== dialect) return null;
+        const signed = validateSignedLtcPlan(row.plan, row.wire);
+        if (signed.txid !== row.txid || signed.wireDigest !== row.wireDigest) return fail('invalid_record');
+        const request = async <T>(invoke: (read: BoundedReadOptions) => Promise<T>): Promise<T> => {
+          check();
+          const terminals: Promise<void>[] = [];
+          let release!: () => void, rejectRetirement!: (error: unknown) => void;
+          const ownership = new Promise<void>((resolve, reject) => { release = resolve; rejectRetirement = reject; });
+          void ownership.catch(() => {}); track(ownership);
+          try {
+            return await invoke({ signal: ownedSignal, timeoutMs: 5000, maxResponseBytes: 1024 * 1024, assertCurrent: check,
+              trackTerminal(terminal) { terminals.push(terminal); void terminal.catch(() => {}); } });
+          } finally {
+            const results = await Promise.allSettled(terminals);
+            if (!terminals.length || results.some(result => result.status === 'rejected')) {
+              const error = new LtcLedgerRefusal('io_terminal_unobserved'); rejectRetirement(error); throw error;
+            }
+            release(); check();
+          }
+        };
+        try {
+          const before = await request(read => heightMethod.call(provider, read)); check();
+          const height = before.data?.height;
+          if (before.error || !integer(height) || height < 1) return null;
+          let inclusion: number | undefined;
+          const addresses = new Set(row.plan.inputs.map(input => Address(LTC).encode(OutScript.decode(hexToBytes(input.ownerScript)))));
+          for (const address of addresses) {
+            const result = await request(read => historyMethod.call(provider, address, read)); check();
+            if (result.error || !result.data || result.data.asset !== 'ltc' || result.data.address !== address || !Array.isArray(result.data.transactions)) return null;
+            const matches = result.data.transactions.filter(item => item.txid === row.txid);
+            if (matches.length !== 1 || !integer(matches[0]!.height) || matches[0]!.height < 1 || height - matches[0]!.height + 1 < 6
+              || inclusion !== undefined && inclusion !== matches[0]!.height) return null;
+            inclusion = matches[0]!.height;
+          }
+          const after = await request(read => heightMethod.call(provider, read)); check();
+          if (after.error || after.data?.height !== height || inclusion === undefined) return null;
+          return { transaction32: row.txid, inclusionHeight: inclusion, tipHeight: height, observedAt: Date.now(), url: url!, dialect: dialect! };
+        } catch (error) { check(); if (error instanceof LtcLedgerRefusal && error.cause === 'io_terminal_unobserved') throw error; return null; }
+      };
       current();
       const key = ltcLedgerLatchKey(fingerprint), p = await presence(this.storage, key);
       current();
@@ -1434,7 +1615,7 @@ export class WalletLtcSpendGate {
         if (ledgerStateIdentity(successor) !== ledgerStateIdentity(state)) return fail('exact_readback_required');
         session = new Session(codec, database, readback, successor, current, { url: url!, dialect: dialect!, signal,
           broadcast: (wire, read) => fundingMethod!.call(client!, 'ltc', wire, read) },
-          {predecessorDigest32:envelopeDigest(stored),predecessor,successorDigest32:envelopeDigest(readback),successor:copyLedgerState(successor)});
+          {predecessorDigest32:envelopeDigest(stored),predecessor,successorDigest32:envelopeDigest(readback),successor:copyLedgerState(successor)}, observeOrdinary);
       }
       const lease: LtcSpendLease = Object.freeze({
         mode: required ? 'ledger' : 'legacy', walletFingerprint: fingerprint, provider, assertCurrent: current,
@@ -1478,8 +1659,11 @@ export class WalletLtcSpendGate {
                 await database?.close();
             }
             finally {
-              await walletLock?.close();
-              await profile.close();
+              // Unknown transport retirement is a finite failure, not successful custody release.
+              if (!session?.hasUnknownIoRetirement) {
+                await walletLock?.close();
+                await profile.close();
+              }
             }
           })();
           closing = cleanup;
@@ -1609,6 +1793,10 @@ function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, des
   for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
   if (bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
+}
+/** Read-only binding check for an archived case; never grants backup or spend admission. */
+export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+  authenticateNativeBackupAssociation(state, descriptor);
 }
 export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
   authenticateNativeBackupAssociation(state, descriptor);

@@ -7,6 +7,7 @@ import { assertNativeProductExports, nativeProductModuleNames, FOLLOWER_PRODUCT_
 export let PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
 export let PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
 export let PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
+export let PlatformSettledSources: typeof import('@smirk/internal/protocol-owner-wasm').PlatformSettledSources;
 export let PlatformOwnedFollower: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedFollower | undefined;
 export let PlatformFollowerRecovery: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery | undefined;
 export let PlatformReverseMaker: typeof import('@smirk/internal/protocol-owner-wasm').PlatformReverseMaker | undefined;
@@ -19,7 +20,7 @@ let originFree: (()=>void) | undefined;
 let issuedClass:typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecoveryIssued|undefined;
 const ownerMethods=['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'] as const;
 const issuedMethods=['locator','create','free','__destroy_into_raw'] as const;
-const recoveryMethods=['close','free','__destroy_into_raw','metadata','authenticateArchive','archive','fundingLtcRequest','recheckFunding','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','previewAction','ltcRequest','observeClaimCredit','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
+const recoveryMethods=['close','free','__destroy_into_raw','metadata','authenticateArchive','archive','fundingLtcRequest','recheckFunding','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','previewAction','ltcRequest','observeClaimCredit','observeDeposit','prepareClaim','prepareRefund','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery'] as const;
 function assertSealedInstance(value:unknown,cls:Function|undefined,methods:readonly string[]):void{
   if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype)||!value||typeof value!=='object'||Object.getPrototypeOf(value)!==cls.prototype
     ||methods.some(name=>Object.hasOwn(value,name)||typeof Object.getOwnPropertyDescriptor(cls.prototype,name)?.value!=='function'))throw new Error('Native follower class identity refused.');
@@ -105,10 +106,12 @@ async function initializeProduct(): Promise<void> {
     const allowed = new Set(nativeProductModuleNames(expected.selector));
     if (Object.keys(product).some(name => !allowed.has(name)) || typeof product.default !== 'function'
         || typeof product.PlatformOwnedJournal !== 'function' || typeof product.PlatformHistoricalPrepared !== 'function'
-        || typeof product.PlatformLeaderSettlement !== 'function'
+        || typeof product.PlatformLeaderSettlement !== 'function' || typeof product.PlatformSettledSources !== 'function'
         || (expected.selector===FOLLOWER_PRODUCT_SELECTOR||expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR) && typeof product.PlatformOwnedFollower!=='function'
         || (expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR) && (typeof product.PlatformFollowerFundingOrigin!=='function'||typeof product.PlatformFollowerRecoveryIssued!=='function'||typeof product.PlatformFollowerRecovery!=='function')) throw new Error('Native swap bindings differ from the admitted ABI.');
     await product.default({ module_or_path: module }); check();
+    for(const cls of [product.PlatformLeaderSettlement,product.PlatformSettledSources])
+      if(!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype))throw new Error('Native settlement class is unavailable.');
     if(expected.selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||expected.selector===REVERSE_PRODUCT_SELECTOR){
       const cls=product.PlatformFollowerFundingOrigin;if(!cls||!Object.isFrozen(cls)||!Object.isFrozen(cls.prototype)||!product.PlatformFollowerRecoveryIssued||!Object.isFrozen(product.PlatformFollowerRecoveryIssued)||!Object.isFrozen(product.PlatformFollowerRecoveryIssued.prototype)||!product.PlatformFollowerRecovery||!Object.isFrozen(product.PlatformFollowerRecovery)||!Object.isFrozen(product.PlatformFollowerRecovery.prototype)||!product.PlatformOwnedFollower||!Object.isFrozen(product.PlatformOwnedFollower)||!Object.isFrozen(product.PlatformOwnedFollower.prototype))throw new Error('Native follower origin class is unavailable.');
       const consume=Object.getOwnPropertyDescriptor(cls.prototype,'consumeWithActor')?.value,free=Object.getOwnPropertyDescriptor(cls.prototype,'free')?.value;
@@ -126,6 +129,7 @@ async function initializeProduct(): Promise<void> {
     PlatformOwnedJournal = product.PlatformOwnedJournal;
     PlatformHistoricalPrepared = product.PlatformHistoricalPrepared;
     PlatformLeaderSettlement = product.PlatformLeaderSettlement;
+    PlatformSettledSources = product.PlatformSettledSources;
     PlatformOwnedFollower = product.PlatformOwnedFollower;
     PlatformFollowerRecovery = product.PlatformFollowerRecovery;
   })();

@@ -197,7 +197,7 @@ console.log(JSON.stringify({ok:true,scope:'controlled actual private cleanup fun
     for(const path of inputs.filter(path=>/[/\\]packages[/\\](core|wasm)[/\\](src|dist)[/\\]/.test(path)))
       assert(path.startsWith(root+sep)&&!/[/\\](core|wasm)[/\\]src[/\\]/.test(path),'Foreign/source authority entered the cleanup fixture');
     const path=join(directory,'retirement.mjs');await writeFile(path,bundle.outputFiles[0]!.contents);
-    const result=spawnSync(process.execPath,[path],{encoding:'utf8',timeout:15000,maxBuffer:65536});
+    const result=spawnSync(process.execPath,['--import','tsx','--import',resolve(root,'packages/extension/src/popup/__tests__/browser-platform-loader.mjs'),path],{cwd:root,encoding:'utf8',timeout:15000,maxBuffer:65536});
     assert.equal(result.status,0,'Controlled actual retirement function refused');
     assert.equal(JSON.parse(result.stdout).ok,true);
     assert.deepEqual(await readFile(source),before,'Test-only access changed product source');

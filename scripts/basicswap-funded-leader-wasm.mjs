@@ -22,7 +22,7 @@ const RECOVERY=['__wbg_platformfollowerfundingorigin_free','platformfollowerfund
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
   'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
-  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close'];
 const REVERSE=[
@@ -46,6 +46,7 @@ const PRIOR=[null,'browser-interop','browser-protocol-owner','browser-protocol-o
 const FUNDED=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_assertFundingWindow',
   'platformleadersettlement_close','platformleadersettlement_dispatchPreparedRecovery',
+  '__wbg_platformsettledsources_free','platformsettledsources_inspect','platformleadersettlement_sweepInclusionRequest','platformleadersettlement_observeSettledSources','platformleadersettlement_originalChildIdentity',
   'platformleadersettlement_retainedWowSweep','platformleadersettlement_ltcEvidenceRequest','platformleadersettlement_metadata','platformleadersettlement_observeClaimAndPrepareWowSweep',
   'platformleadersettlement_open','platformleadersettlement_previewAction',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
@@ -53,7 +54,7 @@ const FUNDED=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];
-const FIXTURE=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence',
+const FIXTURE=['platformleadersettlement_fixtureSweepInclusion','platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence',
   'owned_leader_funded_peer_claim'];
 export class FundedGuardRefusal extends Error {}
 const requireThat=(value,cause)=>{if(!value)throw new FundedGuardRefusal(cause);};
@@ -90,7 +91,7 @@ export function validateExports(mode,names){
   for(const name of RECOVERY)requireThat(has(name)===recovery,'Recovery API differs from the selected boundary');
   for(const name of REVERSE)requireThat(has(name)===reverse,'Reverse API differs from the selected boundary');
   const allowed=new Set(mode==='prior-product'?[]:[...FUNDED,...(fixture?FIXTURE:[]),...(follower?FOLLOWER:[]),...(recovery?RECOVERY:[]),...(reverse?REVERSE:[])]);
-  const governed=name=>/^(?:__wbg_)?platformreverse/i.test(name)||/^(?:__wbg_)?platform(?:ownedfollower|followerfundingorigin|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
+  const governed=name=>/^(?:__wbg_)?platformreverse/i.test(name)||/^(?:__wbg_)?platform(?:ownedfollower|followerfundingorigin|followerrecoveryissued|followerrecovery)_/i.test(name)||/^(?:__wbg_)?platformleadersettlement_/i.test(name)||/^(?:__wbg_)?platformsettledsources_/i.test(name)||/^platformownedjournal_(?:.*funded|inspect)/i.test(name)||/^owned_leader_funded_/i.test(name);
   requireThat(!names.some(name=>governed(name)&&!allowed.has(name)),'Artifact exposes an unadmitted funded entry');
   // Legacy public fixture constructors must also stay out of a funded product build.
   if(mode==='product'||mode==='f1-product'||mode==='recovery-product'||mode==='reverse-product')requireThat(!names.some(v=>v.startsWith('owned_leader_')||v.startsWith('owned_messaging_')||v.startsWith('protocol_owner_')||v.startsWith('owned_follower_')),'Product exposes a legacy fixture constructor');

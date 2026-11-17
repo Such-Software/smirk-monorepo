@@ -4,9 +4,11 @@
 
 This document owns the settlement implementation sequence and admission criteria. [P2P
 interaction and recovery](P2P_SWAPS.md) owns wallet behavior; [swap-core](swap-core.md)
-owns implemented protocol scope. Native settlement remains disabled until the relevant
-pair, protocol revision and platform pass their complete qualification. Release numbers
-do not establish readiness.
+owns implemented protocol scope. Public initial settlement authoring remains closed until the relevant
+pair, protocol revision and platform pass their complete qualification. Historical
+recovery retains its separate qualified source rows. An explicitly selected private
+requester test does not enable the public desktop cohort. Release numbers and
+compiled settlement WASM do not establish readiness.
 
 ## Target and reference
 
@@ -22,9 +24,9 @@ the browser extension. The local BasicSwap engine is an interoperability and
 qualification harness, not a substitute release implementation.
 
 The first complete target is WOW/LTC against an unmodified BasicSwap peer, including
-both offer directions and both Smirk participant roles. Initial settlement qualification
-targets adaptor protocol version 7; observing a version 6 offer does not admit
-settlement with it. Use ordinary Litecoin SegWit outputs and current Wownero consensus.
+both offer directions and both Smirk participant roles. The current target is adaptor protocol version 8. The earlier protocol 7
+settlement remains historical evidence; observing either offer version does not
+admit a new settlement operation. Use ordinary Litecoin SegWit outputs and current Wownero consensus.
 No Wownero `unlock_time`, FCMP++, Grin NRD, sidechain or new consensus predicate is
 required by this target. This does not establish a direct WOW/Grin or WOW/XMR protocol.
 
@@ -107,9 +109,10 @@ successor. No profile lock is reacquired inside that funding lease.
 Initial consumption spends this file-associated path before one signer invocation.
 The private ledger cursor can follow only this exact signed intent and its Submitted
 or Unknown outcome after authenticated readback. Unrelated mutations, uncertain
-writes or submission cannot rearm it. The independent Core source/platform release
-table is empty, the maker funding policy still refuses, and source action admission
-remains closed. These source checks do not establish an activated funding path. They neither rewrite
+writes or submission cannot rearm it. The independent Core source/platform release table separates closed initial
+public authoring from qualified historical recovery. The private test requester
+requires its own exact build selection. No policy row is inferred from this file
+association. These source checks do not establish an activated funding path. They neither rewrite
 the saved archive nor qualify later MSG5, WOW sweep or refund-state backup barriers.
 Unknown funding outcomes permit only the retained exact intent retry.
 Complete backup is not required merely to publish ACCEPT in the normal stock flow: stock sends MSG3, then waits for authenticated
@@ -122,8 +125,10 @@ funding binding. No ordinary-wallet WOW signer is introduced by this maker path.
 ### Ordinary browser and desktop custody
 
 Ordinary maker/leader funding uses separate source-owned initial and historical
-support selectors for the browser extension and desktop application. All selectors
-remain closed. Parsing a policy or presenting runtime metadata grants no financial
+support selectors for the browser extension and desktop application. Public
+initial authoring selectors are closed. Browser historical support retains its
+reviewed source and identity; ordinary desktop historical rows remain closed.
+The private desktop requester has a separately selected initial/historical pair. Parsing a policy or presenting runtime metadata grants no financial
 authority. Initial policy limits apply to new intent; fixed historical recovery
 must remain available independently of those new-trade limits.
 
@@ -143,7 +148,8 @@ signed desktop artifact. Each platform still requires actual packaged lifecycle,
 backup, cold recovery and complete role/direction qualification before activation.
 
 The forward WOW-paying follower has distinct browser and desktop initial and
-historical source selectors, all closed. Core accepts funding only after its
+historical source selectors. Public initial authoring is closed; qualified browser
+historical support remains separate. Core accepts funding only after its
 actual native requester consumes a one-use origin tied to that exact actor and
 protocol parent. Core rechecks the retained wallet, backend, artifact and initial
 limits before new signing. The original owner's continuation uses separately
@@ -1660,3 +1666,36 @@ funding admission. Full cold-process recovery qualifies the reviewed release tup
 current-case durable backup checks remain mandatory on the live original controller.
 Installed-app recovery, physical crash durability, profile rollback, funded settlement
 and production recovery remain unqualified.
+
+## Public release and private qualification boundary
+
+The release workflow explicitly selects public mode and clears inherited
+`SMIRK_PRIVATE_DESKTOP_CANDIDATE`. Admission and the product plugin reject a
+private selection in public mode before expensive build work. The staged frontend
+must have public provenance, no initial authoring roles or private candidate
+fields, and matching JavaScript/WASM digests. The artifact receipt hashes that
+public provenance; collected-candidate staging checks it again. The public packer
+requires explicit public mode and refuses ambient private selection before builds.
+Provenance must name the actual selected Builds wrapper, not merely its canonical
+source parent or a prior public build, and must match the selected sealed native
+product and wallet tuple. Chrome and Firefox each carry their own internal public
+provenance, checked against a separate variant sidecar and the archive's actual
+JavaScript/WASM bytes. A last-built sibling does not attest the other archive.
+
+These checks bind build inputs and artifact bytes. They are not independent role
+activation, native binary consensus verification or a completed swap. When a
+standalone artifact verification has no selected native bundle, it checks source
+identity and cross-platform tuple consistency; collected-candidate qualification
+requires and validates the selected native transport before staging.
+
+The full reverse-settlement ABI includes leader, follower and recovery code.
+Its dependency closure is checked independently of role authority. Historical
+browser tuples must match the sealed product; retaining history is not permission
+to open initial authoring. The private cohort currently retains its existing
+application identity. A future distinct private identity needs a reviewed custody
+and recovery migration plan, not a packaging-only substitution.
+
+CI checks immutable 0.19.0 and 0.19.2 stock message codecs using their actual
+upstream classes and the native Rust codec. These are fundless codec comparisons,
+not complete stock state-machine, proof, settlement, refund or swipe tests. No
+completed protocol 8 settlement in either participant role is claimed here.

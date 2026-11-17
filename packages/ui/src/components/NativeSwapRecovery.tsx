@@ -13,6 +13,7 @@ export type NativeSwapRecoveryResult =
   | Readonly<{ state: 'unknown'; reason: 'unavailable' | 'conflict' | 'corrupt' | 'locked' }>;
 export interface NativeSwapRecoveryProps {
   readonly result: NativeSwapRecoveryResult;
+  readonly canRefresh?: boolean;
   readonly currentBackendIdentity32: string | null;
   readonly canOpen?: boolean;
   readonly openingReason?: 'unavailable' | 'full-unlock' | 'persistent-window' | 'active-session';
@@ -31,7 +32,7 @@ const unavailable = {
   corrupt: 'Recovery records could not be authenticated. Keep the wallet data available for recovery.',
 };
 /** Controlled presentation only. Loading and opening require explicit user actions. */
-export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen, onInspectFunded }: NativeSwapRecoveryProps) {
+export function NativeSwapRecovery({ result, canRefresh = true, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen, onInspectFunded }: NativeSwapRecoveryProps) {
   const rows = result.state === 'ready' ? result.summaries : null;
   const malformed = rows !== null && (rows.some(row => !valid(row)) || new Set(rows.map(row => row.id)).size !== rows.length);
   return <section data-testid="native-swap-recovery" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -60,7 +61,7 @@ export function NativeSwapRecovery({ result, currentBackendIdentity32, canOpen: 
           {onInspectFunded && <Button testid={`native-recovery-credit-${row.id}`} variant="secondary" disabled={!canOpen} onClick={() => { if(canOpen)onInspectFunded(row.id); }}>Check received WOW</Button>}
         </li>;
       })}</ul>)}
-    <Button testid="native-recovery-refresh" variant="secondary" disabled={result.state === 'loading'} onClick={() => { if (result.state !== 'loading') onRefresh(); }}>
+    <Button testid="native-recovery-refresh" variant="secondary" disabled={!canRefresh || result.state === 'loading'} onClick={() => { if (canRefresh && result.state !== 'loading') onRefresh(); }}>
       {result.state === 'not-loaded' ? 'Load recovery records' : 'Refresh recovery records'}
     </Button>
   </section>;

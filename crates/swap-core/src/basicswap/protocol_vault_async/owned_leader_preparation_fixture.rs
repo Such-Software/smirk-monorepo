@@ -252,13 +252,18 @@ type Setup = (
 fn setup() -> Setup { setup_policy(false) }
 fn setup_policy(trade: bool) -> Setup { setup_counted(trade).0 }
 fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock(trade, None) }
-fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) {
+fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock_variant(trade, lock_value, 0) }
+fn setup_counted_lock_variant(trade: bool, lock_value: Option<&str>, variant: u8) -> (Setup, Rc<Cell<usize>>) {
     let binding = if trade {
         #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
             claim["mode"] = "create-trade".into();
+            if variant != 0 {
+                claim["session32"] = hex::encode(hash(&[b"synthetic-session-".as_slice(), &[variant]].concat())).into();
+                claim["approvalId32"] = hex::encode(hash(&[b"synthetic-approval-".as_slice(), &[variant]].concat())).into();
+            }
             if let Some(lock_value) = lock_value { claim["proposal"]["lock_value"] = lock_value.into(); }
             OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
-        #[cfg(not(test))] { let _ = lock_value; panic!("initial trade scheduler is native test only") }
+        #[cfg(not(test))] { let _ = (lock_value,variant); panic!("initial trade scheduler is native test only") }
     } else { binding() };
     let backend = Rc::new(RefCell::new(Backend::new()));
     let store = OutboxStore::new(FakeStore(backend.clone()), &binding);
@@ -279,6 +284,13 @@ fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<
     let mut rng = Rng::new(calls.clone());
     let mut root = Zeroizing::new([0; 32]);
     rng.fill_bytes(root.as_mut());
+    #[cfg(test)]
+    if variant != 0 {
+        let mut expected = Zeroizing::new([0u8; 32]);
+        Rng::new(Rc::new(Cell::new(0))).fill_bytes(expected.as_mut());
+        assert!(hash(&root[..]) == hash(&expected[..]), "synthetic wallet root must remain the same");
+    }
+    rng.counter += u64::from(variant) * 100_000;
     let sibling = life.binding.protocol_sibling(&root);
     let protector = life.binding.protector(&root);
     assert!(*sibling != *protector);
@@ -301,9 +313,10 @@ fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<
     ), calls)
 }
 fn template() -> TemplateClaim { template_deadline(130) }
-fn template_deadline(deadline: u64) -> TemplateClaim {
+fn template_deadline(deadline: u64) -> TemplateClaim { template_deadline_variant(deadline, 0) }
+fn template_deadline_variant(deadline: u64, variant: u8) -> TemplateClaim {
     let txid = hex::encode(std::array::from_fn::<_, 32, _>(|i| {
-        u8::try_from(i).expect("bounded public vector")
+        u8::try_from(i).expect("bounded public vector").wrapping_add(variant)
     }));
     serde_json::from_value(serde_json::json!({"approvalId32":hex::encode(hash(b"fixed-leader-template")),"destination20":hex::encode(&hash(b"fixed-leader-destination")[..20]),
         "inputs":[{"txid":txid,"vout":300,"sequence":4294967293u32,"value":"151500"}],
@@ -319,10 +332,11 @@ type ActorSetup = (
 fn actor() -> ActorSetup { actor_policy(false) }
 fn actor_policy(trade: bool) -> ActorSetup { actor_with_peer(trade, false) }
 fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup { actor_with_peer_lock(trade, live_peer, None) }
-fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup {
+fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup { actor_with_peer_lock_variant(trade, live_peer, lock_value, 0) }
+fn actor_with_peer_lock_variant(trade: bool, live_peer: bool, lock_value: Option<&str>, variant: u8) -> ActorSetup {
     #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
     if live_peer { continuation::reset_independent_test(); }
-    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock(true, lock_value).0 } else { setup() };
+    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock_variant(true, lock_value, variant).0 } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let request = if live_peer { continuation::connect(&offer.wire, 100).unwrap() } else { request(&offer.wire, 100).unwrap() };
@@ -335,7 +349,7 @@ fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) 
         .expect("same retained owner");
     assert!(!bridge.retained());
     assert!(bridge.take_retained_for_leader().is_err());
-    let template = template().approval(&maker).expect("typed template");
+    let template = template_deadline_variant(130, variant).approval(&maker).expect("typed template");
     life.plan.set(template.commitment());
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let frames = if live_peer { continuation::bid(&ack.wire, 100).unwrap() } else { bid_frames(&offer.wire, &ack.wire, 100).unwrap() };
@@ -1232,6 +1246,25 @@ mod continuation {
             drop(borrowed);peer.claim=Some((hash(msg4),hash(msg5),Zeroizing::new(claim.clone())));Ok(claim)
         })
     }
+    #[cfg(all(test, feature="basicswap-funded-leader"))]
+    pub(super) fn resign_observed_peer(raw: &[u8], parent: &[u8], member: usize, flag: u8) -> Vec<u8> {
+        use bitcoin::consensus::{deserialize, serialize};
+        let mut tx: bitcoin::Transaction = deserialize(raw).unwrap();
+        let parent: bitcoin::Transaction = deserialize(parent).unwrap();
+        let id = tx.compute_txid(); let witness_id = tx.compute_wtxid();
+        let mut witness = tx.input[0].witness.to_vec();
+        let script = bitcoin::ScriptBuf::from_bytes(witness.last().unwrap().clone());
+        let prevout = &parent.output[tx.input[0].previous_output.vout as usize];
+        witness[member] = PEER.with(|slot| {
+            let peer = slot.borrow(); let peer = peer.as_ref().unwrap();
+            let engine = peer.vault.0.engine.borrow();
+            let StateEngine::FollowerRefundV4(v) = &engine.as_ref().unwrap().flavor else { panic!("V4") };
+            v.state.own.test_observed_signature(&tx, &script, prevout, flag)
+        });
+        tx.input[0].witness = bitcoin::Witness::from_slice(&witness);
+        assert_eq!(tx.compute_txid(), id); assert_ne!(tx.compute_wtxid(), witness_id);
+        serialize(&tx)
+    }
     #[cfg(all(target_arch = "wasm32", feature = "browser-owned-leader-continuation-fixtures"))]
     mod browser {
         use super::*;
@@ -1365,8 +1398,10 @@ mod funded_tests {
     type FundedFlow = (ActorSetup, settlement::Association, Zeroizing<[u8; 32]>, String);
     fn flow() -> FundedFlow { flow_lock("172800") }
     fn flow_lock(lock_value: &str) -> FundedFlow { flow_lock_recipient(lock_value, None) }
-    fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow {
-        let setup = actor_with_peer_lock(true, true, Some(lock_value));
+    fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow { flow_lock_recipient_variant(lock_value, view, 0) }
+    fn flow_lock_recipient_variant(lock_value: &str, view: Option<[u8; 32]>, variant: u8) -> FundedFlow {
+        let varied = |label: &[u8]| if variant == 0 { hash(label) } else { hash(&[label, &[variant]].concat()) };
+        let setup = actor_with_peer_lock_variant(true, true, Some(lock_value), variant);
         let (actor, life, backend, _) = &setup;
         run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let created = {
@@ -1402,9 +1437,9 @@ mod funded_tests {
                 created.0,
                 created.1,
                 owned_leader_recovery::Reservation {
-                    operation_id: hex::encode(hash(b"owned-settlement-operation")),
-                    plan_digest: hex::encode(hash(b"owned-settlement-plan")),
-                    authority_history: hex::encode(hash(b"owned-settlement-history")),
+                    operation_id: hex::encode(varied(b"owned-settlement-operation")),
+                    plan_digest: hex::encode(varied(b"owned-settlement-plan")),
+                    authority_history: hex::encode(varied(b"owned-settlement-history")),
                 },
                 &frame,
             )
@@ -1439,9 +1474,9 @@ mod funded_tests {
                 protocol_namespace: e.namespace().0,
                 session: e.session.digest(),
                 graph: v.state.own.graph.digest,
-                reservation: hash(b"owned-settlement-operation"),
-                plan: hash(b"owned-settlement-plan"),
-                history: hash(b"owned-settlement-history"),
+                reservation: varied(b"owned-settlement-operation"),
+                plan: varied(b"owned-settlement-plan"),
+                history: varied(b"owned-settlement-history"),
                 source_v5,
                 ready_prepared,
                 ready_ack: hash(text.as_bytes()),
@@ -1523,10 +1558,10 @@ mod funded_tests {
         assert!(CsvDelay::seconds(u32::MAX).is_err());
     }
 
-    #[test]
-    fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
-        let mut recipient_view = [0u8; 32]; recipient_view[0] = 7;
-        let ((actor, life, backend, outbox), association, key, policy) = flow_lock_recipient("172800", Some(recipient_view));
+    struct CompletedNativeOwner { store: Store, record: sealed::Record, checkpoint: [u8; 32], ltc: Vec<u8>, wow: Vec<u8> }
+    fn completed_native_owner(variant: u8) -> CompletedNativeOwner {
+        let mut recipient_view = [0u8; 32]; recipient_view[0] = 7 + variant;
+        let ((actor, life, backend, outbox), association, key, policy) = flow_lock_recipient_variant("172800", Some(recipient_view), variant);
         let store = Store::new();
         let pending = run(
             &backend,
@@ -1572,7 +1607,30 @@ mod funded_tests {
             100,
         )
         .unwrap();
-        capsule.claim(&claim).unwrap();
+        let original_share = capsule.claim(&claim).unwrap();
+        let mut changed_claims = Vec::new();
+        for flag in [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff] {
+            let changed = continuation::resign_observed_peer(&claim, capsule.unsigned_lock(), 2, flag);
+            let verified = capsule.claim(&changed).expect("valid peer witness must not obstruct adaptor extraction");
+            assert_eq!(verified.claim_txid, original_share.claim_txid);
+            assert_eq!(verified.peer_spend.as_slice(), original_share.peer_spend.as_slice());
+            changed_claims.push(changed);
+        }
+        // A valid replacement ECDSA signature on the adaptor side is NOT a
+        // valid extraction witness: it must retain the committed nonce/share.
+        let mut replaced: bitcoin::Transaction = bitcoin::consensus::deserialize(&claim).unwrap();
+        let lock: bitcoin::Transaction = bitcoin::consensus::deserialize(capsule.unsigned_lock()).unwrap();
+        let mut witness = replaced.input[0].witness.to_vec();
+        let script = bitcoin::ScriptBuf::from_bytes(witness[3].clone());
+        {
+            let engine = actor.0.engine.borrow();
+            let StateEngine::LeaderLockSpendV6(v) = &engine.as_ref().unwrap().flavor else { panic!("V6") };
+            witness[1] = v.state.previous.own.test_observed_signature(&replaced, &script,
+                &lock.output[replaced.input[0].previous_output.vout as usize], 1);
+        }
+        replaced.input[0].witness = bitcoin::Witness::from_slice(&witness);
+        assert!(capsule.claim(&bitcoin::consensus::serialize(&replaced)).is_err(),
+            "unrelated valid ALL signature must not substitute for the adaptor witness");
         let mut bad = claim.clone();
         let last = bad.len() - 1;
         bad[last] ^= 1;
@@ -1725,6 +1783,16 @@ mod funded_tests {
             source_case.authorize_frame(true, &near, None, 1500),
             Err(Failure::Clock)
         ));
+        let (mut claim_case, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+        let first_claim = claim_case.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        claim_case.retain_claim(&first_claim).unwrap();
+        let retained_claim = serde_json::to_value(&claim_case).unwrap()["observed_claim"].clone();
+        for changed in &changed_claims {
+            let fresh = claim_case.fixture_ltc_source(155, false, Some(changed)).unwrap();
+            claim_case.retain_claim(&fresh).unwrap();
+            assert_eq!(serde_json::to_value(&claim_case).unwrap()["observed_claim"], retained_claim,
+                "semantic re-observation must preserve original checkpoint bytes");
+        }
         let (mut refund_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         let early = refund_case.fixture_ltc_source(1252, false, None).unwrap();
@@ -1782,6 +1850,20 @@ mod funded_tests {
             .authorize_refund(true, &mature)
             .expect("confirmed refund plus one-block CSV");
 
+        for flag in [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff] {
+            let (mut observed, _) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
+            let original = observed.capsule.refund(false).to_vec();
+            let changed = continuation::resign_observed_peer(&original, observed.capsule.unsigned_lock(), 2, flag);
+            let mut evidence: serde_json::Value = serde_json::from_slice(&observed.fixture_ltc_source(1259, true, None).unwrap()).unwrap();
+            evidence["refund"]["raw"] = hex::encode(&changed).into();
+            observed.authorize_refund(true, &serde_json::to_vec(&evidence).unwrap())
+                .expect("valid same-txid refund re-sign must preserve the leader exit");
+            assert_eq!(observed.capsule.refund(false), original);
+            let mut invalid: bitcoin::Transaction = bitcoin::consensus::deserialize(&changed).unwrap();
+            let mut witness = invalid.input[0].witness.to_vec(); witness[2][5] ^= 1;
+            invalid.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            assert!(observed.capsule.verify_observed_refund(&invalid).is_err());
+        }
         store.unknown.set(true);
         reopened.next_revision().unwrap();
         assert!(matches!(
@@ -1836,6 +1918,8 @@ mod funded_tests {
         let changed=fresh.capsule.changed_prior_evidence();assert!(fresh.retain_deposit(&changed).is_err());
         let advanced=fresh.capsule.synthetic_evidence(false);fresh.retain_deposit(&advanced).expect("actual advancing WOW tip retains prior anchor");
         assert!(fresh.wow_prior_height().unwrap()>old_anchor);
+        let confirmed_claim = fresh.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        fresh.retain_claim(&confirmed_claim).expect("positive LTC claim and source anchor");
         fresh
             .fixture_claim_and_prepare(&claim, entropy)
             .expect("real raw capsule sweep preparation");
@@ -1896,12 +1980,40 @@ mod funded_tests {
         )
         .unwrap();
         assert!(cached.retained_sweep_identity(intent).is_err());
+        assert!(cached.fixture_sweep_inclusion(intent).is_err());
         let retained = hash(
             cached
                 .exact_wire(sealed::EffectKind::WowSweep, wire)
                 .unwrap(),
         );
         assert_eq!(wire, retained);
+        let child_identity: serde_json::Value = serde_json::from_str(&cached.original_child_identity(intent).unwrap()).unwrap();
+        assert_eq!(child_identity["originalChildDigest32"], hex::encode(cached.capsule.original_child_digest()));
+        assert_eq!(child_identity["checkpointDigest32"], hex::encode(intent));
+        assert_eq!(child_identity["financialAuthority"], false);
+        assert!(cached.original_child_identity([0; 32]).is_err());
+        let view = super::super::wow_settlement::Capsule::LeaderClaim(&cached.capsule).view();
+        let source = super::super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(
+            &view, cached.exact_wire(sealed::EffectKind::WowSweep, wire).unwrap());
+        let request = cached.sweep_inclusion_request().unwrap();
+        let supplied: serde_json::Value = serde_json::from_slice(&source).unwrap();
+        assert_eq!(request["transaction"], supplied["transaction"]);
+        assert!(request["prior_tip_height"].as_u64().unwrap() > 0);
+        assert!(cached.observe_sweep_inclusion(&source).is_ok());
+        let mut altered: serde_json::Value = serde_json::from_slice(&source).unwrap();
+        altered["transaction_blob"] = serde_json::json!("00");
+        assert!(cached.observe_sweep_inclusion(altered.to_string().as_bytes()).is_err());
+        let ltc = cached.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        let settled = cached.observe_settled_sources(intent, &ltc, &source)
+            .unwrap_or_else(|failure| panic!("synthetic join refused: {failure:?}"));
+        let facts: serde_json::Value = serde_json::from_str(&settled.inspect(&cached, intent).unwrap()).unwrap();
+        assert_eq!(facts["fundingTxid32"], serde_json::from_slice::<serde_json::Value>(&ltc).unwrap()["lock"]["transaction"]);
+        assert!(settled.inspect(&cached, [9; 32]).is_err());
+        assert!(cached.observe_settled_sources(intent, &[], &source).is_err());
+        assert!(cached.observe_settled_sources(intent, &ltc, altered.to_string().as_bytes()).is_err());
+        let mut wrong_ltc: serde_json::Value = serde_json::from_slice(&ltc).unwrap();
+        wrong_ltc["claim"] = serde_json::Value::Null;
+        assert!(cached.observe_settled_sources(intent, wrong_ltc.to_string().as_bytes(), &source).is_err());
         // Scan the actual signed native writer output, not a synthetic commitment vector.
         {
             use monero_wallet::{block::{Block, BlockHeader}, ed25519::{CompressedPoint, Scalar},
@@ -1959,6 +2071,9 @@ mod funded_tests {
         let (cold, cold_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         assert_eq!(cold_digest, submitted_digest);
         let before = cold.metadata(cold_digest).unwrap();
+        let fixture_source = cold.fixture_sweep_inclusion(cold_digest).unwrap();
+        assert!(cold.observe_sweep_inclusion(&fixture_source).is_ok());
+        assert!(cold.fixture_sweep_inclusion([0; 32]).is_err());
         let public = cold.retained_sweep_identity(cold_digest).unwrap();
         let parsed:serde_json::Value = serde_json::from_str(&public).unwrap();
         assert_eq!(parsed["transaction32"], hex::encode(local));
@@ -1972,6 +2087,48 @@ mod funded_tests {
         let (again, again_digest) = run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         assert_eq!(again_digest, cold_digest);
         assert_eq!(again.retained_sweep_identity(again_digest).unwrap(), public);
+        let ltc = cold.fixture_ltc_source(155, false, Some(&claim)).unwrap();
+        let wow = cold.fixture_sweep_inclusion(cold_digest).unwrap();
+        CompletedNativeOwner { store, record: cold, checkpoint: cold_digest, ltc, wow }
+    }
+    #[test]
+    fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
+        let _owner = completed_native_owner(0);
+    }
+    #[test]
+    fn two_completed_native_records_keep_proofs_and_store_guards_distinct() {
+        let first = completed_native_owner(0);
+        let second = completed_native_owner(1);
+        first.store.check_live().unwrap(); second.store.check_live().unwrap();
+        let first_proof = first.record.observe_settled_sources(first.checkpoint, &first.ltc, &first.wow).unwrap();
+        let second_proof = second.record.observe_settled_sources(second.checkpoint, &second.ltc, &second.wow).unwrap();
+        let first_facts:serde_json::Value=serde_json::from_str(&first_proof.inspect(&first.record,first.checkpoint).unwrap()).unwrap();
+        let second_facts:serde_json::Value=serde_json::from_str(&second_proof.inspect(&second.record,second.checkpoint).unwrap()).unwrap();
+        assert_eq!(first_facts["wallet32"],second_facts["wallet32"]);
+        assert_eq!(first_facts["ltcSource32"],second_facts["ltcSource32"]);
+        for field in ["session32","protocolNamespace32","graphDigest32","fundingTxid32","fundingWireDigest32"] {
+            assert_ne!(first_facts[field],second_facts[field],"synthetic owners must differ in {field}");
+        }
+        let first_funding:bitcoin::Transaction=bitcoin::consensus::deserialize(first.record.capsule.unsigned_lock()).unwrap();
+        let second_funding:bitcoin::Transaction=bitcoin::consensus::deserialize(second.record.capsule.unsigned_lock()).unwrap();
+        assert_ne!(first_funding.input[0].previous_output,second_funding.input[0].previous_output);
+        let original_first=first.record.capsule.unsigned_lock().to_vec();let original_second=second.record.capsule.unsigned_lock().to_vec();
+        let first_ciphertext=first.store.bytes.borrow().clone();let second_ciphertext=second.store.bytes.borrow().clone();
+        let first_sweep=first.record.retained_sweep_identity(first.checkpoint).unwrap();
+        let second_sweep=second.record.retained_sweep_identity(second.checkpoint).unwrap();
+        assert!(first_proof.inspect(&second.record,second.checkpoint).is_err());
+        assert!(second_proof.inspect(&first.record,first.checkpoint).is_err());
+        assert!(first_proof.inspect(&first.record,second.checkpoint).is_err());
+        assert!(first.record.observe_settled_sources(first.checkpoint,&second.ltc,&first.wow).is_err());
+        assert!(first.record.observe_settled_sources(first.checkpoint,&first.ltc,&second.wow).is_err());
+        let guarded=|owner:&CompletedNativeOwner,proof:&sealed::SettledSources| {
+            owner.store.check_live()?;let result=proof.inspect(&owner.record,owner.checkpoint)?;owner.store.check_live()?;Ok::<_,Failure>(result)
+        };
+        first.store.revoke();assert!(guarded(&first,&first_proof).is_err());assert!(guarded(&second,&second_proof).is_ok());
+        assert_eq!(first.record.capsule.unsigned_lock(),original_first);assert_eq!(second.record.capsule.unsigned_lock(),original_second);
+        assert_eq!(*first.store.bytes.borrow(),first_ciphertext);assert_eq!(*second.store.bytes.borrow(),second_ciphertext);
+        assert_eq!(first.record.retained_sweep_identity(first.checkpoint).unwrap(),first_sweep);
+        assert_eq!(second.record.retained_sweep_identity(second.checkpoint).unwrap(),second_sweep);
     }
 }
 

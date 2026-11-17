@@ -68,3 +68,11 @@ test('reverse maker terms keep WOW-first amounts and fees with an explicit finit
  for(const expiry of [undefined,now+11400*1000])assert.throws(()=>nativeReverseMakerProposal(draft(),now,expiry));
  assert.throws(()=>nativeReverseMakerProposal({...draft(),feeWow:'0'},now,now+14400*1000));
 });
+
+
+test('a saved-index handoff carries no record identity and still binds wallet and backend', () => {
+ const saved = nativeSwapIntent({ ...intent(), action: 'saved', savedId: null }, now);
+ assert.equal(readNativeSwapIntent(JSON.stringify(saved), context, now).action, 'saved');
+ assert.throws(() => readNativeSwapIntent(JSON.stringify(saved), { ...context, fingerprint: 'other' }, now));
+ assert.throws(() => readNativeSwapIntent(JSON.stringify(saved), { ...context, backendChosenAt: now - 1 }, now));
+});

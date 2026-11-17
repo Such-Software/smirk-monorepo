@@ -82,12 +82,13 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2,
+  type NativeSettlementBackupBundle, type NativeSettlementBackupBundleV2 } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
   authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
-import { captureNativeSettlementRestore, nativeRestoreCompletion, assertNativeRestoreImported,
-  authenticateNativeSettlementRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
+import { captureNativeSettlementRestore, captureNativeSettlementMultiRestore, nativeRestoreCompletion, assertNativeRestoreImported,
+  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage, capturedChromeLocalStorageMatches } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
@@ -135,6 +136,78 @@ export interface WalletWowLedgerCodec {
   seal(value: WalletWowLedgerSnapshot): WalletWowLedgerEnvelope;
   open(value: WalletWowLedgerEnvelope): WalletWowLedgerSnapshot;
 }
+/** Each encrypted page retains the previous byte bound; the head authenticates their exact order. */
+function sealWowLedgerPages(input: WalletWowLedgerSnapshot, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletWowLedgerEnvelope>): WalletWowLedgerEnvelope {
+  current(); const state = validateWowLedgerSnapshot(input, input.namespace);
+  const history = state.history?.map(page => {
+    current(); const id = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(page))));
+    let encrypted = pages.get(id);
+    if (!encrypted) { encrypted = sealWowLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
+    return encrypted;
+  });
+  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+    revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
+  try { current(); return validateWowLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }, state.namespace); }
+  finally { bytes.fill(0); }
+}
+function openWowLedgerPages(input: WalletWowLedgerEnvelope, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletWowLedgerEnvelope>): WalletWowLedgerSnapshot {
+  current(); const envelope = validateWowLedgerEnvelope(input, input.namespace);
+  const bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope));
+  try {
+    const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (envelope.schema === 2) {
+      if (raw.schema !== 3 || !Array.isArray(raw.history) || raw.history.length !== 0) throw new WowLedgerRefusal('history_header');
+      raw.history = envelope.history!.map(page => {
+        current(); const state = openWowLedgerPages(page, key, current, pages);
+        pages.set(bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(state)))), page);
+        return state;
+      });
+    } else if (raw.schema === 3) throw new WowLedgerRefusal('history_header');
+    const state = validateWowLedgerSnapshot(raw, envelope.namespace);
+    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+      throw new WowLedgerRefusal('ledger_header');
+    current(); return state;
+  } finally { bytes.fill(0); }
+}
+/** Each encrypted page retains the previous byte bound; the head authenticates their exact order. */
+function sealLtcLedgerPages(input: WalletLtcLedgerSnapshot, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletLtcLedgerEnvelope>): WalletLtcLedgerEnvelope {
+  current(); const state = validateLtcLedgerSnapshot(input, input.namespace);
+  const history = state.history?.map(page => {
+    current(); const id = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(page))));
+    let encrypted = pages.get(id);
+    if (!encrypted) { encrypted = sealLtcLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
+    return encrypted;
+  });
+  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+    revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
+  try { current(); return validateLtcLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) }, state.namespace); }
+  finally { bytes.fill(0); }
+}
+function openLtcLedgerPages(input: WalletLtcLedgerEnvelope, key: Uint8Array, current: () => void,
+  pages: Map<string, WalletLtcLedgerEnvelope>): WalletLtcLedgerSnapshot {
+  current(); const envelope = validateLtcLedgerEnvelope(input, input.namespace);
+  const bytes = decryptWithAad(envelope.ciphertext, key, ltcLedgerAad(envelope));
+  try {
+    const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (envelope.schema === 2) {
+      if (raw.schema !== 2 || !Array.isArray(raw.history) || raw.history.length !== 0) throw new LtcLedgerRefusal('history_header');
+      raw.history = envelope.history!.map(page => {
+        current(); const state = openLtcLedgerPages(page, key, current, pages);
+        pages.set(bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(state)))), page);
+        return state;
+      });
+    } else if (raw.schema === 2) throw new LtcLedgerRefusal('history_header');
+    const state = validateLtcLedgerSnapshot(raw, envelope.namespace);
+    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+      throw new LtcLedgerRefusal('ledger_header');
+    current(); return state;
+  } finally { bytes.fill(0); }
+}
 const wowLedgerCodecs = new WeakMap<WalletWowLedgerCodec, UnlockedWallet>();
 const ltcWalletOwners=new WeakMap<UnlockedWallet,WalletKeystore>();
 interface ForwardCampaignEnrollment {readonly owner:WalletKeystore;readonly storage:PlatformStorage;readonly wallet:UnlockedWallet;readonly current:()=>void;readonly signal:AbortSignal;readonly used:Set<'ltc'|'wow'>}
@@ -157,6 +230,11 @@ export interface NativeSettlementBackupCodec {
   assertCurrent(): void;
   seal(bundle: NativeSettlementBackupBundle): Uint8Array;
   open(archive: Uint8Array): NativeSettlementBackupBundle;
+  identifyVersion(archive:Uint8Array):1|2;
+  /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
+  sealMulti(bundle:NativeSettlementBackupBundleV2):Uint8Array;
+  openMulti(archive:Uint8Array):NativeSettlementBackupBundleV2;
+  inspectMulti(bundle:NativeSettlementBackupBundleV2):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
   close(): void;
 }
 // Only the actual capture below registers a codec. Consumers never trust copied methods.
@@ -229,16 +307,8 @@ async function authenticatePortableFollowerArchive(password: string, archive: Ui
       seal() { return followerBackupFail('restore_read_only'); },
       open: input => use('\0Smirk/internal/wallet-ledger/v1', 'WOW/mainnet', hexToBytes(namespace),
         'Smirk/wallet/WOW/mainnet/spend-ledger-key/v1\0', key => {
-          const envelope = validateWowLedgerEnvelope(input, namespace);
-          let bytes: Uint8Array;
-          try { bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope)); }
+          try { return openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, () => {}, new Map()); }
           catch { return followerBackupFail('ledger_authentication'); }
-          try {
-            const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-            if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
-              return followerBackupFail('ledger_header');
-            return state;
-          } finally { bytes.fill(0); }
         }),
     });
     accepted = true;
@@ -306,6 +376,38 @@ export interface EncryptedKeystore {
   fingerprint: string;
   /** Wallet creation timestamp (ms since epoch). */
   createdAt: number;
+}
+
+/** Retained legacy ciphertext stays inside password encryption, never in session objects. */
+const retainedLegacyCiphertexts = new WeakMap<UnlockedWallet, string>();
+const LEGACY_SEED_FIELDS = ['encryptedSeed', 'encryptedBip39Seed', 'seedSalt', 'pbkdf2Iterations', 'derivationVersion'] as const;
+function legacyCiphertextCapsule(value: unknown): string | undefined {
+  if (value === null || value === undefined) return;
+  if (typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype)
+    throw new Error('Retained legacy wallet could not be read.');
+  const row = value as Record<string, unknown>;
+  if (!Object.hasOwn(row, 'encryptedSeed') && !Object.hasOwn(row, 'encryptedBip39Seed')) return;
+  const capsule: Record<string, unknown> = {};
+  for (const field of LEGACY_SEED_FIELDS) if (Object.hasOwn(row, field)) {
+    const descriptor = Object.getOwnPropertyDescriptor(row, field);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) throw new Error('Retained legacy wallet field is unreadable.');
+    capsule[field] = descriptor.value;
+  }
+  for (const field of ['encryptedSeed', 'encryptedBip39Seed', 'seedSalt'])
+    if (Object.hasOwn(capsule, field) && (typeof capsule[field] !== 'string' || !/^(?:[0-9a-f]{2})+$/.test(capsule[field] as string)))
+      throw new Error('Retained legacy ciphertext is malformed.');
+  if (Object.hasOwn(capsule, 'pbkdf2Iterations') && (typeof capsule.pbkdf2Iterations !== 'number' || !Number.isSafeInteger(capsule.pbkdf2Iterations) || capsule.pbkdf2Iterations < 1)
+    || Object.hasOwn(capsule, 'derivationVersion') && (typeof capsule.derivationVersion !== 'number' || ![1, 2, 3].includes(capsule.derivationVersion)))
+    throw new Error('Retained legacy derivation metadata is malformed.');
+  return canonicalJson(capsule);
+}
+function checkedLegacyCapsule(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length > 2008) throw new Error('Retained legacy ciphertext exceeds the backup envelope.');
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Retained legacy ciphertext is malformed.'); }
+  const checked = legacyCiphertextCapsule(parsed);
+  if (checked !== raw) throw new Error('Retained legacy ciphertext changed.');
+  return checked;
 }
 
 /** Per-asset address strings derived from the unlocked seed. */
@@ -394,6 +496,9 @@ export async function createKeystore(
   password: string,
   iterations: number = PBKDF2_ITERATIONS,
 ): Promise<EncryptedKeystore> {
+  return createKeystoreMaterial(mnemonic, password, iterations);
+}
+async function createKeystoreMaterial(mnemonic: string, password: string, iterations: number, legacyCiphertext?: string): Promise<EncryptedKeystore> {
   if (!isValidMnemonic(mnemonic)) {
     throw new Error('Invalid mnemonic');
   }
@@ -404,8 +509,12 @@ export async function createKeystore(
   const salt = randomBytes(16);
   const key = await deriveKeyFromPassword(password, salt, iterations);
   try {
-    const mnemonicBytes = new TextEncoder().encode(mnemonic);
+    const plain = legacyCiphertext === undefined ? mnemonic : canonicalJson({ kind: 'smirk-wallet-secrets-v1', mnemonic, legacyCiphertext: checkedLegacyCapsule(legacyCiphertext) });
+    const mnemonicBytes = new TextEncoder().encode(plain);
+    if (legacyCiphertext !== undefined && (mnemonicBytes.length + 40) * 2 > 4096)
+      throw new Error('Retained legacy ciphertext exceeds the backup envelope.');
     const ciphertext = encrypt(mnemonicBytes, key);
+    mnemonicBytes.fill(0);
     return {
       version: KEYSTORE_VERSION,
       encryptedMnemonic: bytesToHex(ciphertext),
@@ -449,17 +558,23 @@ export async function unlockKeystore(
       throw new InvalidPasswordError();
     }
     try {
-      const mnemonic = new TextDecoder().decode(mnemonicBytes);
+      const plain = new TextDecoder().decode(mnemonicBytes);
+      let mnemonic = plain, legacyCiphertext: string | undefined;
+      if (plain.startsWith('{')) {
+        let payload: Record<string, unknown>;
+        try { payload = JSON.parse(plain); } catch { throw new Error('Encrypted wallet payload is malformed.'); }
+        if (!payload || Object.keys(payload).sort().join('|') !== 'kind|legacyCiphertext|mnemonic' || payload.kind !== 'smirk-wallet-secrets-v1' || typeof payload.mnemonic !== 'string')
+          throw new Error('Encrypted wallet payload is unsupported.');
+        mnemonic = payload.mnemonic; legacyCiphertext = checkedLegacyCapsule(payload.legacyCiphertext);
+      }
+      if (!isValidMnemonic(mnemonic) || computeSeedFingerprint(mnemonic) !== keystore.fingerprint)
+        throw new Error('Encrypted wallet identity does not match.');
       const seed = mnemonicToSeed(mnemonic);
       const keys = deriveAllKeys(mnemonic, '', 3);
       const addresses = deriveAddresses(keys);
-      return {
-        mnemonic,
-        seed,
-        keys,
-        addresses,
-        fingerprint: keystore.fingerprint,
-      };
+      const wallet: UnlockedWallet = {mnemonic, seed, keys, addresses, fingerprint: keystore.fingerprint};
+      if (legacyCiphertext !== undefined) retainedLegacyCiphertexts.set(wallet, legacyCiphertext);
+      return wallet;
     } finally {
       mnemonicBytes.fill(0);
     }
@@ -1194,24 +1309,10 @@ export class WalletKeystore {
         const result = operation(key); check(); return result;
       } finally { key?.fill(0); app.privateKey.fill(0); }
     };
+    const pages = new Map<string, WalletWowLedgerEnvelope>();
     const codec: WalletWowLedgerCodec = Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletWowLedgerSnapshot) => use(key => {
-        const state = validateWowLedgerSnapshot(input, namespace);
-        const header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
-        const bytes = new TextEncoder().encode(JSON.stringify(state));
-        try { return { ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }; }
-        finally { bytes.fill(0); }
-      }),
-      open: (input: WalletWowLedgerEnvelope) => use(key => {
-        const envelope = validateWowLedgerEnvelope(input, namespace);
-        const bytes = decryptWithAad(envelope.ciphertext, key, wowLedgerAad(envelope));
-        try {
-          const state = validateWowLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-          if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
-            throw new WowLedgerRefusal('ledger_header');
-          return state;
-        } finally { bytes.fill(0); }
-      }),
+      seal: (input: WalletWowLedgerSnapshot) => use(key => sealWowLedgerPages(validateWowLedgerSnapshot(input, namespace), key, check, pages)),
+      open: (input: WalletWowLedgerEnvelope) => use(key => openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, check, pages)),
     });
     wowLedgerCodecs.set(codec, wallet);
     return codec;
@@ -1284,30 +1385,10 @@ export class WalletKeystore {
         app.privateKey.fill(0);
       }
     };
+    const pages = new Map<string, WalletLtcLedgerEnvelope>();
     return Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletLtcLedgerSnapshot) => use(key => {
-        const state = validateLtcLedgerSnapshot(input, namespace), header = { schema: 1 as const, namespace, genesis: state.genesis, revision: state.revision, fence: state.fence };
-        const bytes = new TextEncoder().encode(JSON.stringify(state));
-        try {
-          return { ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) };
-        }
-        finally {
-          bytes.fill(0);
-        }
-      }),
-      open: (input: WalletLtcLedgerEnvelope) => use(key => {
-        const value = validateLtcLedgerEnvelope(input, namespace);
-        const bytes = decryptWithAad(value.ciphertext, key, ltcLedgerAad(value));
-        try {
-          const state = validateLtcLedgerSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), namespace);
-          if (state.genesis !== value.genesis || state.revision !== value.revision || state.fence !== value.fence)
-            throw new LtcLedgerRefusal('ledger_header');
-          return state;
-        }
-        finally {
-          bytes.fill(0);
-        }
-      }),
+      seal: (input: WalletLtcLedgerSnapshot) => use(key => sealLtcLedgerPages(validateLtcLedgerSnapshot(input, namespace), key, check, pages)),
+      open: (input: WalletLtcLedgerEnvelope) => use(key => openLtcLedgerPages(validateLtcLedgerEnvelope(input, namespace), key, check, pages)),
     });
   }
 
@@ -1456,6 +1537,20 @@ export class WalletKeystore {
       throw error;
     } finally { state.pending.delete(job); }
   }
+  /** V2 import remains quarantined pending historical verification of every case. */
+  async prepareNativeSettlementMultiRestore(wallet:UnlockedWallet,target:NativeSettlementRestoreTarget,expected:NativeSettlementRestoreExpected):Promise<NativeSettlementRestoreRef> {
+    const state=nativeRestoreTargets.get(target);
+    if(!state||state.owner!==this)return backupFail('restore_target_identity');
+    WalletKeystore.assertNativeSettlementRestoreTarget(this,wallet,target,state.archiveDigest);
+    if(state.prepareUsed)return backupFail('restore_prepare_repeated');
+    state.prepareUsed=true;const token=Object.freeze({});state.captureToken=token;
+    const job=Promise.resolve().then(()=>captureNativeSettlementMultiRestore(this,wallet,target,state.archive,expected,token));
+    state.pending.add(job);
+    try{return await job;}catch(error){state.pending.delete(job);
+      try{await state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Native restore authentication or retirement failed.');}
+      throw error;
+    }finally{state.pending.delete(job);}
+  }
   async completeNativeSettlementRestoreTarget(target: NativeSettlementRestoreTarget, ref: NativeSettlementRestoreRef): Promise<void> {
     const state = nativeRestoreTargets.get(target); if (!state || state.owner !== this) return backupFail('restore_target_identity'); state.current();
     const value = nativeRestoreCompletion(ref, this, target);
@@ -1479,8 +1574,16 @@ export class WalletKeystore {
   }
 
   /** New read-only lifetime over a previously imported quarantine. Never an R0 import ref. */
-  async captureNativeSettlementRestart(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
-    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal): Promise<NativeSettlementRestartRef> {
+  captureNativeSettlementRestart(wallet:UnlockedWallet,input:Uint8Array,diskDigest32:string,
+    expectedInput:NativeSettlementRestoreExpected,signal:AbortSignal):Promise<NativeSettlementRestartRef> {
+    return this.captureNativeSettlementRestartVersion(wallet,input,diskDigest32,expectedInput,signal,false);
+  }
+  captureNativeSettlementMultiRestart(wallet:UnlockedWallet,input:Uint8Array,diskDigest32:string,
+    expectedInput:NativeSettlementRestoreExpected,signal:AbortSignal):Promise<NativeSettlementRestartRef> {
+    return this.captureNativeSettlementRestartVersion(wallet,input,diskDigest32,expectedInput,signal,true);
+  }
+  private async captureNativeSettlementRestartVersion(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
+    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean): Promise<NativeSettlementRestartRef> {
     this.assertUnlockedWallet(wallet);
     if (this.nativeRestartActive || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
       || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== wallet.fingerprint
@@ -1600,7 +1703,7 @@ export class WalletKeystore {
       void lockTerminal.catch(refuse); await run(() => granted);
       await run(state.readLocal);
       const nonce = Object.freeze({}); state.nonce = nonce;
-      const ref = await run(() => authenticateNativeSettlementRestart(this, wallet, lease, archive, expected, nonce));
+      const ref = await run(() => (multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this, wallet, lease, archive, expected, nonce));
       state.current(); return ref;
     } catch (error) {
       pending.delete(setup); finishSetup();
@@ -1713,6 +1816,50 @@ export class WalletKeystore {
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
             return use(key => encodeNativeBackup(header, encryptWithAad(body, key, aad)));
           } finally { body.fill(0); }
+        },
+        identifyVersion: (archive:Uint8Array) => {
+          check();const {header,ciphertext}=decodeNativeBackup(archive);
+          if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+          return use(key=>{
+            let bytes:Uint8Array;
+            try{bytes=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+            try{
+              let raw:unknown;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return backupFail('encoding');}
+              const version=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {schema?:unknown}).schema:undefined;
+              if(version===1){const bundle=decodeBackupBody(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                authenticateNativeBackupBundle(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 1 as const;}
+              if(version===2){const bundle=decodeBackupBodyV2(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 2 as const;}
+              return backupFail('schema');
+            }finally{bytes.fill(0);}
+          });
+        },
+        inspectMulti: (bundle:NativeSettlementBackupBundleV2) => {check();const result=inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();return result;},
+        sealMulti: (input:NativeSettlementBackupBundleV2) => {
+          check();const body=encodeBackupBodyV2(input);
+          try {
+            const bundle=decodeBackupBodyV2(body);
+            if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+            inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();
+            const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(bundle)),aad=backupAad(header);
+            if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+            return use(key=>encodeNativeBackup(header,encryptWithAad(body,key,aad)));
+          } finally {body.fill(0);}
+        },
+        openMulti: (archive:Uint8Array) => {
+          check();const {header,ciphertext}=decodeNativeBackup(archive);
+          if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+          return use(key=>{
+            let bytes:Uint8Array;
+            try{bytes=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+            try{
+              const bundle=decodeBackupBodyV2(bytes);
+              if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+              inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);
+              if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
+              check();return bundle;
+            }finally{bytes.fill(0);}
+          });
         },
         open: (archive: Uint8Array) => {
           check();
@@ -2822,6 +2969,16 @@ export class WalletKeystore {
   async destroy(): Promise<void> {
     if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
       return followerBackupFail('follower_recovery_only');
+    if (Object.getPrototypeOf(this.storage) === ChromeLocalStorage.prototype) {
+      if (!globalThis.navigator?.locks) throw new Error('Forgetting this wallet requires the wallet profile lock.');
+      return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, {mode:'exclusive',ifAvailable:true}, async lock => {
+        if (!lock) throw new Error('The wallet profile is busy. Try forgetting the wallet again.');
+        if (this.followerOnly || (await this.storage.readPresence?.(FOLLOWER_ONLY_MARKER))?.present)
+          return followerBackupFail('follower_recovery_only');
+        await this.lock();
+        await this.storage.remove(KEYSTORE_KEY);
+      });
+    }
     await this.lock();
     await this.storage.remove(KEYSTORE_KEY);
   }
@@ -2836,12 +2993,12 @@ export class WalletKeystore {
    * as `unlock`), so callers can render the same "wrong password"
    * UX. Throws if no wallet exists.
    *
-   * Atomicity: we compute the new ciphertext fully before writing,
-   * so a thrown error mid-flight leaves the old keystore untouched.
-   * If the storage write itself fails after we've computed the new
-   * bytes, the on-disk state is the OLD ciphertext + the user's
-   * OLD password, recoverable by retrying. There is no "half-
-   * rotated" state on disk.
+   * Before the keystore write, failures leave the old envelope intact.
+   * A write/readback failure may mean the new password already took effect;
+   * retain both passwords until a fresh unlock confirms the durable envelope.
+   * Legacy ciphertext is retired only after the new encrypted capsule is read
+   * back and unlocked. A later retirement failure preserves recoverable v3
+   * custody and can be retried without discarding the legacy beacon.
    *
    * Leaves the in-memory cached wallet alone: the unlocked
    * `UnlockedWallet` doesn't depend on the encryption key, only on
@@ -2858,7 +3015,19 @@ export class WalletKeystore {
     newPassword: string;
     iterations?: number;
   }): Promise<void> {
-    const keystore = await this.loadKeystore();
+    if (Object.getPrototypeOf(this.storage) === ChromeLocalStorage.prototype) {
+      if (!globalThis.navigator?.locks) throw new Error('Password rotation requires the wallet profile lock.');
+      return navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, {mode: 'exclusive', ifAvailable: true}, lock => {
+        if (!lock) throw new Error('The wallet profile is busy. Try password rotation again.');
+        return this.changePasswordMaterial(args);
+      });
+    }
+    return this.changePasswordMaterial(args);
+  }
+  private async changePasswordMaterial(args: {currentPassword: string; newPassword: string; iterations?: number}): Promise<void> {
+    const generation = this.lockGeneration, cached = this.cached;
+    const current = () => {if (generation !== this.lockGeneration || cached !== this.cached) throw new WalletLockedError();};
+    const keystore = await this.loadKeystore(); current();
     if (!keystore) {
       throw new Error('No wallet to change password on — create one first.');
     }
@@ -2868,7 +3037,12 @@ export class WalletKeystore {
     // Verify current password by decrypting (throws InvalidPasswordError
     // on AEAD mismatch). We discard the decrypted wallet: the caller
     // doesn't need it; in-memory state stays whatever it was.
+    const legacy = await this.storage.get<Record<string, unknown>>('walletState'); current();
+    const legacyBefore = canonicalJson(legacy);
     const unlocked = await unlockKeystore(keystore, args.currentPassword);
+    let writeAttempted = false;
+    try {
+    current();
     // Sanity: `unlockKeystore` is the fresh-unlock path and must
     // populate `mnemonic` + `seed`. The optional-on-the-type marker
     // exists for the session-cache restore path; we never hit that
@@ -2879,12 +3053,11 @@ export class WalletKeystore {
         'changePassword: unlockKeystore returned a wallet without mnemonic/seed (invariant violation)',
       );
     }
-    try {
-      const next = await createKeystore(
-        unlocked.mnemonic,
-        args.newPassword,
-        args.iterations ?? PBKDF2_ITERATIONS,
-      );
+      const savedCapsule = retainedLegacyCiphertexts.get(unlocked), topCapsule = legacyCiphertextCapsule(legacy);
+      if (savedCapsule !== undefined && topCapsule !== undefined && savedCapsule !== topCapsule)
+        throw new Error('A different retained legacy ciphertext needs separate recovery. Nothing was replaced.');
+      const capsule = savedCapsule ?? topCapsule;
+      const next = await createKeystoreMaterial(unlocked.mnemonic, args.newPassword, args.iterations ?? PBKDF2_ITERATIONS, capsule); current();
       // Preserve creation timestamp + fingerprint so backend dedupe
       // and birthday-restore behaviour don't shift just because the
       // user rotated their password. Only the encryption envelope
@@ -2894,13 +3067,34 @@ export class WalletKeystore {
         fingerprint: keystore.fingerprint,
         createdAt: keystore.createdAt,
       };
-      await this.storage.set(KEYSTORE_KEY, preserved);
+      if (canonicalJson(await this.loadKeystore()) !== canonicalJson(keystore) || canonicalJson(await this.storage.get('walletState')) !== legacyBefore)
+        throw new Error('Wallet storage changed before password rotation.');
+      current(); writeAttempted = true; await this.storage.set(KEYSTORE_KEY, preserved); current();
+      const back = await this.loadKeystore(); current();
+      if (canonicalJson(back) !== canonicalJson(preserved)) throw new Error('Password rotation needs an exact encrypted-wallet readback.');
+      const proof = await unlockKeystore(back!, args.newPassword);
+      try {
+        current();
+        if (proof.mnemonic !== unlocked.mnemonic || proof.fingerprint !== unlocked.fingerprint || retainedLegacyCiphertexts.get(proof) !== capsule)
+          throw new Error('Password rotation did not retain the exact wallet and legacy ciphertext.');
+        if (topCapsule !== undefined) {
+          if (canonicalJson(await this.loadKeystore()) !== canonicalJson(preserved) || canonicalJson(await this.storage.get('walletState')) !== legacyBefore)
+            throw new Error('Wallet storage changed before legacy ciphertext retirement.');
+          current(); const beacon = {...legacy}; delete beacon.encryptedSeed; delete beacon.encryptedBip39Seed;
+          await this.storage.set('walletState', beacon); current();
+          if (canonicalJson(await this.storage.get('walletState')) !== canonicalJson(beacon) || canonicalJson(await this.loadKeystore()) !== canonicalJson(preserved))
+            throw new Error('Legacy ciphertext retirement needs an exact readback.');
+          current();
+        }
+      } finally { clearUnlockedWallet(proof); }
+    } catch (error) {
+      if (writeAttempted) throw new Error('The wallet write or readback could not be confirmed. Keep both your current and new passwords until a fresh unlock confirms which password works. Do not remove your legacy recovery data.', {cause: error});
+      throw error;
     } finally {
       // Zero the temporarily-decrypted seed bytes even on the
       // success path: we held a plaintext seed for the duration
       // of the rotation, and it should not outlive this call.
-      unlocked.seed.fill(0);
-      zeroKeysIfPossible(unlocked.keys);
+      clearUnlockedWallet(unlocked);
     }
   }
 
@@ -2985,6 +3179,7 @@ export function sessionSecretsUsable(raw: unknown, fingerprint: string): raw is 
 
 /** Revoke shared wallet references as well as the keystore's own reference. */
 function clearUnlockedWallet(wallet: UnlockedWallet): void {
+  retainedLegacyCiphertexts.delete(wallet);
   validatedWalletMnemonics.delete(wallet);
   wallet.seed?.fill(0);
   delete wallet.seed;

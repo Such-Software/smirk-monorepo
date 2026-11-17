@@ -53,7 +53,6 @@ fn main() {
         }
     }
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         // Native HTTP. The swap provider (api.trocador.app) sends no CORS header
         // for a tauri:// origin, so a webview fetch is refused outright and the
@@ -61,13 +60,25 @@ fn main() {
         // holds <all_urls> host permissions and bypasses CORS entirely. Requests
         // routed through this plugin leave the webview and are not subject to it.
         .plugin(tauri_plugin_http::init());
+    #[cfg(feature = "native-first-leader")]
+    {
+        builder = builder.plugin(smirk_desktop::wallet_store::plugin(Some(
+            native_first_leader.store(),
+        )));
+    }
+    #[cfg(not(feature = "native-first-leader"))]
+    {
+        builder = builder.plugin(smirk_desktop::wallet_store::plugin(None));
+    }
     #[cfg(not(feature = "native-first-leader"))]
     if !qualification {
         builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
     }
     #[cfg(feature = "native-first-leader")]
     {
-        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(native_first_leader));
+        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(
+            native_first_leader,
+        ));
     }
     #[cfg(feature = "native-ready-backup-file")]
     {
@@ -91,6 +102,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            smirk_desktop::wallet_store::smirk_wallet_store_read,
+            smirk_desktop::wallet_store::smirk_wallet_store_mutate,
             browser_plugin::smirk_browser_open,
             browser_plugin::smirk_browser_close,
             browser_plugin::smirk_browser_set_init_scripts,
@@ -103,6 +116,9 @@ fn main() {
             browser_plugin::smirk_browser_reload,
             browser_plugin::smirk_browser_set_frame_rect,
             browser_plugin::smirk_browser_hide_frame,
+            browser_plugin::smirk_browser_page_request,
+            browser_plugin::smirk_browser_claim_page_request,
+            browser_plugin::smirk_browser_commit_page_request,
             browser_plugin::smirk_browser_respond_page_request,
             local_swap::smirk_local_swap_available,
             local_swap::smirk_local_swap_open,

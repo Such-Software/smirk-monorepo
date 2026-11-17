@@ -81,7 +81,7 @@ pub use grin::{
     grin_create_grin_voucher, grin_sweep_grin_voucher,
 };
 pub use keys::derive_key_image;
-pub use signing::{compute_key_image, derive_output_key_image, estimate_fee, sign_transaction};
+pub use signing::{compute_key_image, derive_output_key_image, estimate_fee, quote_transaction, sign_transaction};
 pub use tip_proof::prove_tip_key_image;
 pub use transaction::parse_tx;
 

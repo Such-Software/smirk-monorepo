@@ -8,6 +8,7 @@ import {FundedGuardRefusal,inspectArtifact,main,metadataArgs,validateFeatures,va
 const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_admitObservedWowDeposit','platformleadersettlement_assertFundingWindow',
   'platformleadersettlement_close','platformleadersettlement_dispatchPreparedRecovery',
+  '__wbg_platformsettledsources_free','platformsettledsources_inspect','platformleadersettlement_sweepInclusionRequest','platformleadersettlement_observeSettledSources','platformleadersettlement_originalChildIdentity',
   'platformleadersettlement_retainedWowSweep','platformleadersettlement_ltcEvidenceRequest','platformleadersettlement_metadata','platformleadersettlement_observeClaimAndPrepareWowSweep',
   'platformleadersettlement_open','platformleadersettlement_previewAction',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
@@ -15,7 +16,7 @@ const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];
-const fixture=['platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
+const fixture=['platformleadersettlement_fixtureSweepInclusion','platformleadersettlement_fixtureWowEvidence','platformleadersettlement_fixtureWowTransactionEvidence','platformleadersettlement_fixtureLtcEvidence','owned_leader_funded_peer_claim'];
 const uint=value=>{const bytes=[];do{let part=value&127;value=Math.floor(value/128);if(value)part|=128;bytes.push(part);}while(value);return bytes;};
 const section=(kind,body)=>[kind,...uint(body.length),...body];
 function wasm(names){
@@ -44,6 +45,8 @@ test('compiled inspection accepts an explicitly selected product without executi
 test('compiled product rejects a fixture constructor and a missing fixed settlement entry',async t=>{
   for(const name of fixture)await assert.rejects(inspectArtifact('product',await artifact(t,[...funded,name])),FundedGuardRefusal);
   await assert.rejects(inspectArtifact('product',await artifact(t,funded.filter(v=>v!=='platformleadersettlement_open'))),FundedGuardRefusal);
+  for(const name of ['platformleadersettlement_observeSettledSources','platformleadersettlement_sweepInclusionRequest','platformsettledsources_inspect','__wbg_platformsettledsources_free'])
+    await assert.rejects(inspectArtifact('product',await artifact(t,funded.filter(v=>v!==name))),FundedGuardRefusal);
 });
 test('prior products stay closed while synthetic fixtures require their fixed public helpers',async t=>{
   await inspectArtifact('prior-product',await artifact(t,[]));
@@ -114,7 +117,7 @@ test('recovery profile excludes raw custody and cannot enter a previous follower
   '__wbg_platformfollowerrecovery_free','platformfollowerrecovery_metadata','platformfollowerrecovery_archive','platformfollowerrecovery_authenticateArchive',
   'platformfollowerrecovery_fundingLtcRequest','platformfollowerrecovery_fundingCurrent','platformfollowerrecovery_fundingMetadata','platformfollowerrecovery_recheckFunding',
   'platformfollowerrecovery_restore','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
-  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+  'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
   'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery',
   'platformfollowerrecovery_reserveOnce','platformfollowerrecovery_signedDepositOnce','platformfollowerrecovery_close'];
  const names=[...funded,...follower,...recovery];
@@ -122,7 +125,7 @@ test('recovery profile excludes raw custody and cannot enter a previous follower
  await inspectArtifact('recovery-fixture',await artifact(t,[...names,...fixture]));
  await assert.rejects(inspectArtifact('f1-product',await artifact(t,names)),FundedGuardRefusal);
  for(const required of ['__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_restore','platformfollowerrecovery_close','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit',
-   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
+   'platformfollowerrecovery_prepareClaim','platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep',
    'platformfollowerrecovery_signSweep','platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata'])
    await assert.rejects(inspectArtifact('recovery-product',await artifact(t,names.filter(name=>name!==required))),FundedGuardRefusal);
  for(const extra of ['platformfollowerrecovery_exportKeys','platformfollowerrecoveryissued_forge','platformfollowerrecovery_resetIntent'])

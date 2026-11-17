@@ -52,6 +52,8 @@ export interface WalletHandlerDeps {
   provider: WalletProvider;
   permissions: OriginPermissionStore;
   approval: ApprovalHandler;
+  /** Platform-owned document effect gate, required by desktop adapters. */
+  commitEffect?: () => Promise<void>;
 }
 
 /** Entry point. Platform adapter wires the transport to call this. */
@@ -72,6 +74,7 @@ export function createWalletHandler(
     }
     try {
       const result = await dispatchInner(req, origin, deps);
+      await deps.commitEffect?.();
       return okResp(req, result as SmirkWireResponse<M>['result']);
     } catch (e) {
       if (e instanceof HandlerError) {

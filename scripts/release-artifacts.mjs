@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectBuildIdentity } from './release-admission.mjs';
+import {assertPublicNativeProvenance,checkPublicNativeArchive,publicNativeEnvironment,provenanceNativeTuple,selectedPublicNativeTuple} from './check-public-native-product.mjs';
 
 const platforms = ['extension', 'macos', 'linux', 'windows'];
 const commitPattern = /^[a-f0-9]{40}$/;
@@ -38,7 +39,7 @@ function requiredArtifacts(platform, version) {
 }
 
 function artifact(name) {
-  return /(?:\.zip|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm|\.msi|\.exe)(?:\.sig)?$/.test(name)
+  return /^PUBLIC-NATIVE-PROVENANCE(?:-(?:chrome|firefox))?\.json$/.test(name) || /(?:\.zip|\.dmg|\.app\.tar\.gz|\.AppImage|\.deb|\.rpm|\.msi|\.exe)(?:\.sig)?$/.test(name)
     || /^TOOLCHAIN-v[^/]+\.txt$/.test(name);
 }
 
@@ -47,6 +48,9 @@ function filesIn(directory) {
 }
 
 function assertRequired(names, platform, version) {
+  const wanted=platform==='extension'?['chrome','firefox'].map(variant=>`PUBLIC-NATIVE-PROVENANCE-${variant}.json`):['PUBLIC-NATIVE-PROVENANCE.json'];
+  for(const name of wanted)if(!names.includes(name))fail('public native product provenance is missing');
+  for(const name of names.filter(name=>name.startsWith('PUBLIC-NATIVE-PROVENANCE')))if(!wanted.includes(name))fail('public provenance belongs to another platform/variant');
   for (const requirement of requiredArtifacts(platform, version)) {
     const hits = names.filter(requirement.matches);
     if (hits.length !== 1) fail(`${requirement.label}: expected one artifact, found ${hits.length}`);
@@ -61,8 +65,25 @@ function assertRegularFile(path) {
   if (!stat.isFile() || stat.isSymbolicLink()) fail(`release input is not a regular file: ${basename(path)}`);
 }
 
+/** Each extension archive carries its own checked internal provenance. */
+function assertPublicArtifacts(directory,platform,version,buildCommit,nativeTuple) {
+ const variants=platform==='extension'?['chrome','firefox']:[null];let selected=nativeTuple;
+ for(const variant of variants){
+  const name='PUBLIC-NATIVE-PROVENANCE'+(variant?'-'+variant:'')+'.json',path=join(directory,name);
+  assertRegularFile(path);const raw=readFileSync(path),expected={buildCommit,nativeTuple:selected};
+  const value=assertPublicNativeProvenance(JSON.parse(raw),expected);
+  if(variant){
+   const archive=join(directory,`smirk-wallet-${variant}-v${version}.zip`);
+   if(!existsSync(archive))fail(`${variant} extension archive is missing`);assertRegularFile(archive);
+   checkPublicNativeArchive(archive,expected,raw);
+  }
+  selected??=provenanceNativeTuple(value);
+ }
+ return selected;
+}
+
 /** Record only build output. Signing and the combined checksum list come later. */
-export function recordArtifacts(directory, platform, version, sourceCommit, sourceTree, binding) {
+export function recordArtifacts(directory, platform, version, sourceCommit, sourceTree, binding, nativeTuple) {
   if (!versionPattern.test(version)) fail('invalid release version');
   if (!commitPattern.test(sourceCommit) || !commitPattern.test(sourceTree)) fail('invalid source identity');
   if (!commitPattern.test(binding?.approvedSourceCommit ?? '') || !commitPattern.test(binding?.ingressBaseCommit ?? '')
@@ -70,6 +91,7 @@ export function recordArtifacts(directory, platform, version, sourceCommit, sour
       || binding.approvedSourceCommit === binding.ingressBaseCommit) fail('invalid ingress source binding');
   const names = filesIn(directory);
   assertRequired(names, platform, version);
+  assertPublicArtifacts(directory,platform,version,sourceCommit,nativeTuple);
   const artifacts = names.map((name) => {
     const path = join(directory, name);
     assertRegularFile(path);
@@ -86,9 +108,14 @@ export function recordArtifacts(directory, platform, version, sourceCommit, sour
 }
 
 /** Refuse mixed builds, incomplete platforms, changed bytes, or extra artifacts. */
-export function verifyArtifacts(directory, version, expectedCommit, expectedBinding) {
+export function verifyArtifacts(directory, version, expectedCommit, expectedBinding, nativeTuple) {
   if (!versionPattern.test(version)) fail('invalid release version');
   if (!commitPattern.test(expectedCommit)) fail('--expect-commit must be a full source commit');
+  if(existsSync(join(directory,'native-bundle'))) {
+    const transport=selectedPublicNativeTuple(join(directory,'native-bundle'),expectedCommit);
+    if(nativeTuple&&JSON.stringify(nativeTuple)!==JSON.stringify(transport))fail('selected native transports differ');
+    nativeTuple=transport;
+  }
   let sourceTree;
   let approvedSourceCommit;
   let ingressBaseCommit;
@@ -119,6 +146,7 @@ export function verifyArtifacts(directory, version, expectedCommit, expectedBind
       fail(`${platform} ingress source binding differs from the verified workflow commit`);
     }
     if (!Array.isArray(receipt.artifacts)) fail(`${platform} artifact evidence is missing`);
+    nativeTuple=assertPublicArtifacts(platformDir,platform,version,expectedCommit,nativeTuple);
     const recorded = new Set();
     for (const entry of receipt.artifacts) {
       if (!entry || typeof entry.name !== 'string' || entry.name !== basename(entry.name)
@@ -168,7 +196,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const dirty = git('status', '--porcelain', '--', ':!packages/extension/releases');
       if (dirty) fail(`release source is dirty: ${dirty.split('\n').slice(0, 8).map((line) => line.replace(/^\s*\S+\s+/, '')).join(', ')}`);
       const binding = inspectBuildIdentity(root, git('rev-parse', 'HEAD'));
-      const receipt = recordArtifacts(directory, options['--platform'], version, binding.sourceCommit, binding.sourceTree, binding);
+      const receipt = recordArtifacts(directory, options['--platform'], version, binding.sourceCommit, binding.sourceTree, binding, publicNativeEnvironment(root).nativeTuple);
       console.log(`Recorded ${receipt.platform} artifact evidence at source ${receipt.source_commit}`);
     } else if (command === 'verify') {
       const result = verifyArtifacts(directory, version, options['--expect-commit']);

@@ -1,5 +1,7 @@
 /// <reference path="../../../core/src/internal/native-ordinary-leader-platform.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import {currentNativeHistoricalProduct} from '../../../core/dist/internal/native-historical-product.js';
+import {nativeHistoricalProductSource} from './native-swap-policy';
 /** Presentation gates only; native owners independently enforce genuine source and custody. */
 import {configuration} from '@smirk/internal/native-swap-product-config';
 import {readOrdinaryLeaderPlatform} from '@smirk/internal/native-ordinary-leader-platform';
@@ -28,7 +30,7 @@ export function readNativeReverseSourcePolicy():Readonly<{maker:boolean;requeste
  try{const product=configuration.enabled&&configuration.metadata.selector===selector;
   const makerHistory=product?currentHistoricalReverseMakerSupport(ORDINARY_LEADER_BUILD_SURFACE):null;
   const requesterHistory=product?currentHistoricalReverseRequesterSupport(ORDINARY_LEADER_BUILD_SURFACE):null;
-  historicalMaker=product&&matchesRuntime(makerHistory);historicalRequester=product&&matchesRuntime(requesterHistory);
+  historicalMaker=product&&matchesRuntime(makerHistory)&&currentNativeHistoricalProduct('reverse-maker',ORDINARY_LEADER_BUILD_SURFACE,nativeHistoricalProductSource());historicalRequester=product&&matchesRuntime(requesterHistory)&&currentNativeHistoricalProduct('reverse-requester',ORDINARY_LEADER_BUILD_SURFACE,nativeHistoricalProductSource());
   const installed=product&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED;
   const makerInitial=installed&&historicalMaker?currentOrdinaryReverseMakerAdmission(ORDINARY_LEADER_BUILD_SURFACE):null;
   const requesterInitial=installed&&historicalRequester?currentOrdinaryReverseRequesterAdmission(ORDINARY_LEADER_BUILD_SURFACE):null;

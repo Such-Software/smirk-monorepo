@@ -46,7 +46,49 @@ pub(super) struct Record {
     deposit_transaction: Option<[u8; 32]>,
     deposit_global_index: Option<u64>,
     ltc_anchor: Option<LtcAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deadline_observation: Option<super::deadline_observation::DeadlineObservation>,
 }
+/// Native source-relative settlement evidence; this alone is not a ledger permit.
+/// No caller constructor or serialization is provided.
+#[allow(dead_code)]
+pub(super) struct SettledSources {
+    wallet: [u8; 32], namespace: [u8; 32], session: [u8; 32], graph: [u8; 32],
+    operation: [u8; 32], plan: [u8; 32], history: [u8; 32], capsule: [u8; 32],
+    checkpoint: [u8; 32], revision: u64, original_child: [u8; 32], funding_wire: [u8; 32], funding_txid: [u8; 32],
+    claim_txid: [u8; 32], ltc_source: [u8; 32], ltc_height: u64, ltc_tip: [u8; 32],
+    ltc_evidence: [u8; 32], wow: super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion,
+}
+
+impl SettledSources {
+    /// Owner revalidation only. The host must also revalidate both source scopes.
+    pub(super) fn inspect(&self, record: &Record, checkpoint: [u8; 32]) -> Result<String> {
+        let a = &record.capsule.association;
+        if checkpoint != self.checkpoint || record.revision != self.revision
+            || record.capsule.digest() != self.capsule || a.wallet != self.wallet
+            || a.protocol_namespace != self.namespace || a.session != self.session || a.graph != self.graph
+            || a.reservation != self.operation || a.plan != self.plan || a.history != self.history
+            || record.capsule.original_child_digest() != self.original_child {
+            return Err(Failure::Identity);
+        }
+        use bitcoin::hashes::Hash;
+        serde_json::to_string(&serde_json::json!({"schema":1,"kind":"native-settled-sources",
+            "wallet32":hex::encode(self.wallet),"protocolNamespace32":hex::encode(self.namespace),
+            "session32":hex::encode(self.session),"graphDigest32":hex::encode(self.graph),
+            "reservationOperation32":hex::encode(self.operation),"planDigest32":hex::encode(self.plan),
+            "authorityHistory32":hex::encode(self.history),"capsuleDigest32":hex::encode(self.capsule),
+            "checkpointDigest32":hex::encode(self.checkpoint),"checkpointRevision":self.revision.to_string(),
+            "originalChildDigest32":hex::encode(self.original_child),
+            "fundingWireDigest32":hex::encode(self.funding_wire),"fundingTxid32":bitcoin::Txid::from_byte_array(self.funding_txid).to_string(),
+            "claimTxid32":bitcoin::Txid::from_byte_array(self.claim_txid).to_string(),"ltcSource32":hex::encode(self.ltc_source),
+            "ltcTipHeight":self.ltc_height.to_string(),"ltcTipHash32":bitcoin::BlockHash::from_byte_array(self.ltc_tip).to_string(),
+            "ltcEvidenceDigest32":hex::encode(self.ltc_evidence),"wowTransaction32":hex::encode(self.wow.transaction),
+            "wowEvidenceDigest32":hex::encode(self.wow.source_digest),"wowTipHeight":self.wow.tip_height.to_string(),
+            "wowTipHash32":hex::encode(self.wow.tip_hash),"chainTrust":"selected-backend-node",
+            "chainworkVerified":false,"financialAuthority":false})).map_err(|_| Failure::Encoding)
+    }
+}
+
 pub(super) enum Phase {
     Pending,
     Ready,
@@ -91,6 +133,7 @@ impl Record {
             deposit_transaction: None,
             deposit_global_index: None,
             ltc_anchor: None,
+            deadline_observation: None,
         };
         for kind in [
             EffectKind::Msg4,
@@ -396,9 +439,92 @@ impl Record {
     }
     pub(super) fn metadata(&self, checkpoint: [u8; 32]) -> Result<String> {
         let details = self.capsule.public_funding_details()?;
+        if let Some(value)=&self.deadline_observation { value.check(self.ltc_anchor.as_ref().ok_or(Failure::Identity)?)?; }
         let effects:Vec<_>=self.effects.iter().map(|v|serde_json::json!({"kind":v.kind.name(),"digest32":hex::encode(v.digest),"attempts":v.attempts,"state":v.phase.name()})).collect();
-        serde_json::to_string(&serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects})).map_err(|_|Failure::Encoding)
+        serde_json::to_string(&super::deadline_observation::metadata(serde_json::json!({"schema":1,"tag":"leader-settlement","session32":hex::encode(self.capsule.association.session),"graphDigest32":hex::encode(self.capsule.association.graph),"preparationDigest32":hex::encode(self.capsule.preparation_digest()),"capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":self.revision.to_string(),"fundingReady":false,"fundingObserved":self.funding_seen,"watchAcknowledged":self.capsule.has_watch(),"messageExpiresAt":{"msg4":details.msg4,"msg5":details.msg5},"fundingValidUntil":details.funding_until,"wowWatchAddress":details.wow_address,"wowRestoreOrigin":details.wow_origin,"unsignedLockTxid":details.lock_txid,"effects":effects}), self.deadline_observation.as_ref())?).map_err(|_|Failure::Encoding)
     }
+    /// Fixed read-only request; the caller must hold the live settlement owner.
+    #[allow(dead_code)]
+    pub(super) fn sweep_inclusion_request(&self) -> Result<serde_json::Value> {
+        let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        if hash(&effect.bytes) != effect.digest { return Err(Failure::Identity); }
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::retained_sweep_request(&view, &effect.bytes)?)
+    }
+
+    /// Verify inclusion of the retained exact sweep. The live settlement owner must
+    /// separately bind its current checkpoint, fence and selected transport.
+    #[allow(dead_code)]
+    pub(super) fn observe_sweep_inclusion(&self, raw: &[u8]) -> Result<super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion> {
+        let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        if hash(&effect.bytes) != effect.digest { return Err(Failure::Identity); }
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::verify_retained_sweep_inclusion(&view, &effect.bytes, raw)?)
+    }
+
+    /// Fixture-only source for this owner's retained submitted sweep, never a signer or dispatcher.
+    #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+    pub(super) fn fixture_sweep_inclusion(&self, checkpoint: [u8; 32]) -> Result<Vec<u8>> {
+        if checkpoint == [0; 32] { return Err(Failure::Identity); }
+        self.validate()?;
+        self.retained_sweep_identity(checkpoint)?;
+        let effect = self.effects.iter().find(|row| row.kind == EffectKind::WowSweep)
+            .ok_or(Failure::NotInitialized)?;
+        let view = super::wow_settlement::Capsule::LeaderClaim(&self.capsule).view();
+        Ok(super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(&view, &effect.bytes))
+    }
+
+    /// Authenticate both positive settlement branches against this sealed record.
+    /// The caller must still bind the live storage fence and selected transports.
+    #[allow(dead_code)]
+    pub(super) fn observe_settled_sources(&self, checkpoint: [u8; 32], ltc: &[u8], wow: &[u8]) -> Result<SettledSources> {
+        use bitcoin::hashes::Hash;
+        if checkpoint == [0; 32] { return Err(Failure::Identity); }
+        let prior = self.ltc_anchor.as_ref().ok_or(Failure::Reserved)?;
+        let (source, anchor, mtp) = inspect_ltc_source(ltc, Some(prior))?;
+        if source.refund.is_some() { return Err(Failure::Reserved); }
+        let lock = raw_transaction(source.lock.as_ref().ok_or(Failure::Reserved)?, anchor.height, true)?;
+        let lock_tx = source_transaction(&lock)?;
+        let mut body = lock_tx.clone();
+        for input in &mut body.input {
+            if !input.script_sig.is_empty() { return Err(Failure::Identity); }
+            input.witness = bitcoin::Witness::new();
+        }
+        if bitcoin::consensus::serialize(&body) != self.capsule.unsigned_lock() { return Err(Failure::Identity); }
+        let claim = raw_transaction(source.claim.as_ref().ok_or(Failure::Reserved)?, anchor.height, false)?;
+        let tip = LtcTip { height: anchor.height.to_string(), median_time: mtp.to_string() };
+        let (lock_height, _) = confirmed(&lock, &tip, 6)?;
+        let (claim_height, _) = confirmed(&claim, &tip, 6)?;
+        if claim_height <= lock_height { return Err(Failure::Clock); }
+        let claim_tx = source_transaction(&claim)?;
+        let current = self.capsule.claim(&bitcoin::consensus::serialize(&claim_tx))?;
+        let retained = self.capsule.claim(self.observed_claim.as_ref().ok_or(Failure::Reserved)?)?;
+        if current.capsule != retained.capsule || current.claim_txid != retained.claim_txid
+            || current.peer_spend.as_slice() != retained.peer_spend.as_slice() { return Err(Failure::Identity); }
+        let wow = self.observe_sweep_inclusion(wow)?;
+        let a = &self.capsule.association;
+        Ok(SettledSources { wallet:a.wallet, namespace:a.protocol_namespace, session:a.session, graph:a.graph,
+            operation:a.reservation, plan:a.plan, history:a.history, capsule:self.capsule.digest(),
+            checkpoint, revision:self.revision, original_child:self.capsule.original_child_digest(),
+            funding_wire:hash(&bitcoin::consensus::serialize(&lock_tx)),
+            funding_txid:lock_tx.compute_txid().to_byte_array(), claim_txid:claim_tx.compute_txid().to_byte_array(),
+            ltc_source:anchor.source, ltc_height:anchor.height, ltc_tip:anchor.hash, ltc_evidence:hash(ltc), wow })
+    }
+
+    /// Fixed original child identity from this authenticated capsule, not a restore permit.
+    pub(super) fn original_child_identity(&self,checkpoint:[u8;32])->Result<String> {
+        if checkpoint==[0;32] {return Err(Failure::Identity);}
+        serde_json::to_string(&serde_json::json!({"schema":1,"kind":"native-original-child",
+            "wallet32":hex::encode(self.capsule.association.wallet),
+            "session32":hex::encode(self.capsule.association.session),
+            "protocolNamespace32":hex::encode(self.capsule.association.protocol_namespace),
+            "capsuleDigest32":hex::encode(self.capsule.digest()),"checkpointDigest32":hex::encode(checkpoint),
+            "checkpointRevision":self.revision.to_string(),"originalChildDigest32":hex::encode(self.capsule.original_child_digest()),
+            "financialAuthority":false})).map_err(|_|Failure::Encoding)
+    }
+
     /// Public identity only, from the authenticated cached transaction. No retry or dispatch.
     pub(super) fn retained_sweep_identity(&self, checkpoint: [u8; 32]) -> Result<String> {
         let effect = self.effects.iter().find(|v| v.kind == EffectKind::WowSweep)
@@ -416,6 +542,9 @@ impl Record {
             "transaction32":hex::encode(effect.local_id),"wireDigest32":hex::encode(effect.digest),
             "state":effect.phase.name(),"attempts":effect.attempts
         })).map_err(|_| Failure::Encoding)
+    }
+    pub(super) fn mark_deadline_observation_time(&mut self, now: u64) {
+        if let Some(value) = &mut self.deadline_observation { value.observed_at(now); }
     }
     pub(super) fn next_revision(&mut self) -> Result<()> {
         self.revision = self.revision.checked_add(1).ok_or(Failure::Revision)?;
@@ -532,6 +661,16 @@ impl Record {
                 return Err(Failure::Identity);
             }
         }
+        // Display extraction cannot add a financial refusal or invent unsupported units.
+        self.deadline_observation = (|| {
+            let refund_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(false)).ok()?;
+            let spend_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(self.capsule.refund(true)).ok()?;
+            let delay = csv_seconds(refund_tx.input.first()?.sequence).ok()?;
+            if spend_tx.input.first()?.sequence.to_consensus_u32()!=1 { return None; }
+            let tip = LtcTip { height: height.to_string(), median_time: mtp.to_string() };
+            Some(super::deadline_observation::DeadlineObservation::capture(&anchor, &tip, &lock, refund.as_ref(), delay,
+                super::deadline_observation::SecondDelay::Blocks(1), None))
+        })();
         self.ltc_anchor = Some(anchor);
         self.funding_seen = true;
         Ok(LtcObservation {
@@ -607,12 +746,7 @@ impl Record {
                 return Err(Failure::Reserved);
             }
             let tx = source_transaction(parent)?;
-            let expected: bitcoin::Transaction =
-                bitcoin::consensus::deserialize(self.capsule.refund(false))
-                    .map_err(|_| Failure::Identity)?;
-            if bitcoin::consensus::serialize(&tx) != bitcoin::consensus::serialize(&expected) {
-                return Err(Failure::Identity);
-            }
+            self.capsule.verify_observed_refund(&tx)?;
             let (height, _) = confirmed(parent, &o.tip, 6)?;
             let spendtx: bitcoin::Transaction =
                 bitcoin::consensus::deserialize(self.capsule.refund(true))
@@ -647,13 +781,16 @@ impl Record {
         confirmed(claim, &o.tip, 6)?;
         let tx = source_transaction(claim)?;
         let raw = bitcoin::consensus::serialize(&tx);
-        self.capsule.claim(&raw)?;
-        if self
-            .observed_claim
-            .as_ref()
-            .is_some_and(|prior| prior.as_slice() != raw)
-        {
-            return Err(Failure::Identity);
+        let fresh = self.capsule.claim(&raw)?;
+        if let Some(prior) = &self.observed_claim {
+            let retained = self.capsule.claim(prior)?;
+            if retained.capsule != fresh.capsule || retained.claim_txid != fresh.claim_txid
+                || retained.peer_spend.as_slice() != fresh.peer_spend.as_slice() {
+                return Err(Failure::Identity);
+            }
+            // The checkpoint and sweep preparation bind the original evidence
+            // bytes. A fresh valid witness must not rewrite that history.
+            return Ok(());
         }
         self.observed_claim = Some(Zeroizing::new(raw));
         Ok(())
@@ -982,6 +1119,7 @@ impl Record {
                 lock_maturity = Some(parent_mtp.checked_add(delay).ok_or(Failure::Clock)?);
             }
         } else {
+            self.deadline_observation = None;
             // Null means unknown, never a proof that the transaction was not published.
             if source.refund.is_some() || source.claim.is_some() {
                 return Err(Failure::Reserved);
@@ -1011,6 +1149,7 @@ impl Record {
             }
         }
         self.ltc_anchor = Some(anchor);
+        self.mark_deadline_observation_time(now);
         self.funding_preflight = Some(FundingPreflight {
             digest: hash(raw),
             now,

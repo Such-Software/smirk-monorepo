@@ -13,13 +13,14 @@ import {
   createWalletHandler,
   type ApprovalRequest as DappApprovalRequest,
 } from '@such-software/smirk-dapp-api';
-import { store } from '../singletons';
+import { store, walletKeystore } from '../singletons';
 import { normalizePaymentAmount } from '../format';
 import { ensureWasmInit } from '../wasm-init';
 import { send } from '../send-handler';
 import { claimPublicTip } from '../tip-claim-handler';
 import { readBootstrapCache } from '../bootstrap-cache';
 import { rememberedBackendAccounts } from '../../backend-accounts';
+import { bindDocumentEffect, documentPermissions } from '../../dapp-popup/document-permissions';
 import type { BrowserControllerGlobal, IframeBrowserController } from '../browser-controller';
 import { chromeStoragePermissionStore } from '../../background/dapp/permissions';
 import { nip05HomeDomain } from '../nip05';
@@ -55,7 +56,7 @@ import {
  *
  * The provider + permission store are reused verbatim from the
  * extension's chrome-shim-backed factories; the chrome-shim turns
- * `chrome.storage.*` into Tauri's `plugin-store`, so the same code
+ * `chrome.storage.*` into the fixed native snapshot owner, so the same code
  * persists per-origin permissions on desktop.
  *
  * `walletStateRef` lets the approval handler read the latest unlock
@@ -70,6 +71,7 @@ export function BrowseTab({
   controller: BrowserControllerGlobal;
   walletStateRef: { current: WalletState | null };
 }) {
+  const requiresEffectGuard=(controller as typeof controller & {requiresEffectGuard?:boolean}).requiresEffectGuard===true || !!(window as Window & {__TAURI_INTERNALS__?:unknown}).__TAURI_INTERNALS__;
   const [opened, setOpened] = useState(false);
   const [pending, setPending] = useState<DappApprovalRequest | null>(null);
 
@@ -98,15 +100,13 @@ export function BrowseTab({
       return ws && ws.kind === 'unlocked' ? ws.wallet : null;
     });
     const permissions = chromeStoragePermissionStore();
-    const dispatch = createWalletHandler({
-      provider,
-      permissions,
-      approval: queue.handler,
-    });
-    const bridge = createPageRequestBridge(dispatch);
     void controller.setPageRequestHandler(async (req) => {
-      const resp = await bridge(req);
-      return resp;
+      const nativeEffect=(req as typeof req & {effect?:Readonly<{signal:AbortSignal;commit():Promise<void>}>}).effect;
+      if (requiresEffectGuard && !nativeEffect) throw Error('Desktop request authority unavailable.');
+      const effect=nativeEffect?bindDocumentEffect(nativeEffect,()=>({url:api.getBaseUrl(),generation:api.getBackendGeneration(),style:api.getWalletApiStyle(),wallet:walletStateRef.current?.kind==='unlocked'?walletStateRef.current.wallet:null,walletGeneration:walletStateRef.current?.kind==='unlocked'?walletKeystore.captureSessionGeneration():null})):undefined;
+      const guardedPermissions = effect ? documentPermissions(permissions,()=>effect.commit()) : permissions;
+      const dispatch=createWalletHandler({provider,permissions:guardedPermissions,approval:effect?queue.handlerFor(effect):queue.handler,...(effect?{commitEffect:()=>effect.commit()}:{})});
+      return createPageRequestBridge(dispatch)(req);
     });
 
     let cancelled = false;
@@ -145,17 +145,22 @@ export function BrowseTab({
     // per-asset decimals). A malformed amount surfaces on the ApprovalScreen.
     const { request, amountError } = normalizePaymentAmount(pending);
     if (amountError) throw new Error(amountError);
+    if (!queue.claimExecution(pending)) return;
     const ws = walletStateRef.current;
     if (!ws || ws.kind !== 'unlocked') {
       // Wallet locked between request arrival and approve click.
       // Resolve as denied so the page sees USER_REJECTED rather
       // than hanging on the modal that just disappeared.
-      queue.resolveCurrent({ approved: false });
+      queue.resolveRequest(pending,{ approved: false });
       return;
     }
     try {
-      const result = await executeApproval(request, approval, {
+      const effect=queue.guardFor(pending);
+      if (requiresEffectGuard && !effect) throw Error('Desktop request authority unavailable.');
+      const freeze=(value:any):any=>{if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value);}return value;};
+      const result = await executeApproval(freeze(request), freeze(structuredClone(approval)), {
         wallet: ws.wallet,
+        ...(effect?{commitEffect:()=>effect.commit(),effectSignal:effect.signal}:{}),
         authorizeOperation,
         assertOperationSession,
         ensureWasmInit,
@@ -169,15 +174,15 @@ export function BrowseTab({
         updateState: (m) => store.update(m),
       });
       if (approval.kind !== 'requestPayment' && approval.kind !== 'claimPublicTip') assertOperationSession(ws.wallet);
-      queue.resolveCurrent(result);
+      queue.resolveRequest(pending,result);
     } catch (e) {
       console.error('[BrowseTab] executeApproval threw:', e);
-      queue.resolveCurrent({ approved: false });
+      queue.resolveRequest(pending,{ approved: false });
     }
   };
 
   const handleDeny = () => {
-    queue.resolveCurrent({ approved: false });
+    if(pending)queue.resolveRequest(pending,{ approved: false });
   };
 
   // BrowserShell must render UNWRAPPED so its content-frame

@@ -256,7 +256,7 @@ export function fundingTransport(fetcher: typeof fetch, operations: FundingNetwo
     };
     return { fetch: wrapped, requests: () => count, close() { closed = true; permit = undefined; for (const c of controllers)
             c.abort(); }, wrapSink(sink: DurableSendSink): DurableSendSink {
-            return { admit: (context) => sink.admit(context), recordOutcome: (statement, outcome) => sink.recordOutcome(statement, outcome), async prepare(statement: PreparedSend) {
+            return { admit: (context) => sink.admit(context), authorizeFeePlan: (context,plan) => {assertCurrent();return sink.authorizeFeePlan(context,plan);}, recordOutcome: (statement, outcome) => sink.recordOutcome(statement, outcome), async prepare(statement: PreparedSend) {
                     assertCurrent();
                     need(!permit && !prepared, 'wire_permit_already_issued');
                     const ack = await sink.prepare(statement);

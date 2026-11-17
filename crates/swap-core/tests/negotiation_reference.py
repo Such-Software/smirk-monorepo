@@ -16,7 +16,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-REFERENCE = '277b46b0278f1cc76199f7e847988647a1b36e38'
+REFERENCES = {'legacy-0190': '277b46b0278f1cc76199f7e847988647a1b36e38',
+              'modern-0192': 'd9313b20fc131251b50a4cf1cbcabeefbb006656'}
 # Deliberately outside the Edwards scalar range. This is a public codec marker,
 # never a usable view share or semantic-key-validation fixture.
 NON_KEY_VIEW_MARKER = bytes([255]) * 32
@@ -42,6 +43,7 @@ def require(value, code):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference', required=True, type=Path)
+    parser.add_argument('--reference-id', choices=tuple(REFERENCES), default='legacy-0190')
     parser.add_argument('--binary', required=True, type=Path)
     args = parser.parse_args()
     reference = args.reference.resolve()
@@ -52,7 +54,7 @@ def main():
         dirty = subprocess.check_output(['git', '-C', str(reference), 'status', '--porcelain'], text=True)
     except (OSError, subprocess.SubprocessError):
         raise OracleFailure('reference_authority_unavailable') from None
-    require(head == REFERENCE and not dirty, 'reference_must_be_clean_at_pinned_commit')
+    require(head == REFERENCES[args.reference_id] and not dirty, 'reference_must_be_clean_at_pinned_commit')
 
     def audit(event, _arguments):
         if event in ('socket.connect', 'socket.bind'):
@@ -307,7 +309,7 @@ def main():
     check(upstream_roundtrip(truncated) is not None, 'upstream_truncated_length_behavior_changed')
     refused(truncated, divergence=True)
 
-    print(json.dumps(dict(reference=REFERENCE, **stats,
+    print(json.dumps(dict(reference=REFERENCES[args.reference_id], reference_id=args.reference_id, **stats,
                           private_view_material='invalid_public_marker_only',
                           scope='actual_message_classes_and_public_slicing_no_full_handlers_or_crypto'), sort_keys=True))
 

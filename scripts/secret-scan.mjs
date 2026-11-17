@@ -2,6 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+const args = process.argv.slice(2);
+if (args.some(arg => arg !== '--require-project-patterns')) throw new Error('Unknown secret scan option.');
+const requireProjectPatterns = args.includes('--require-project-patterns');
+
 const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
   cwd: root, encoding: 'utf8',
@@ -15,15 +19,19 @@ const patterns = [
 const patternsFile = resolve(root, process.env.SECRET_SCAN_PATTERNS_FILE || 'scripts/secret-scan.local.txt');
 let projectPatterns = false;
 if (existsSync(patternsFile)) {
-  projectPatterns = true;
   for (const line of readFileSync(patternsFile, 'utf8').split(/\r?\n/)) {
     if (!line.trim() || line.startsWith('#')) continue;
     const tab = line.indexOf('\t');
     if (tab < 1) throw new Error('Project secret pattern has no label or tab separator.');
-    try { patterns.push(['project-specific pattern', new RegExp(line.slice(tab + 1))]); }
+    if (!line.slice(tab + 1).trim()) throw new Error('Project secret pattern is empty; its value is withheld.');
+    try { patterns.push(['project-specific pattern', new RegExp(line.slice(tab + 1))]); projectPatterns = true; }
     catch { throw new Error('Project secret pattern is invalid; its value is withheld.'); }
   }
-} else {
+}
+if (!projectPatterns) {
+  if (requireProjectPatterns || process.env.SECRET_SCAN_PATTERNS_FILE) {
+    throw new Error('Project secret patterns are missing or contain no usable patterns. The required scan did not run.');
+  }
   console.warn('secret-scan: project-specific patterns unavailable; only generic patterns are checked.');
 }
 let failed = false;

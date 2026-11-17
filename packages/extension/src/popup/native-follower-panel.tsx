@@ -43,7 +43,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {reason==='needs-duration'&&<div><p>This swap needs more than three hours and ten minutes remaining in a finite wallet unlock. Choose at least four hours in Auto-lock, then lock and unlock again. Existing sessions keep their original deadline.</p><Button variant="secondary" onClick={props.onSettings}>Auto-lock settings</Button></div>}
    {reason==='needs-full-unlock'&&<Button variant="secondary" onClick={props.onUnlock}>Unlock fully</Button>}
    {reason==='needs-persistent-window'&&<Button variant="secondary" onClick={props.onPersistent}>Open persistent wallet</Button>}
-   <label>Maximum fee per WOW transaction<input data-testid="native-taker-fee" inputMode="decimal" maxLength={32} value={props.maxFee} disabled={busy}
+   <label>Maximum fee per WOW transaction<input data-testid="native-taker-fee" style={{boxSizing:'border-box',display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}} inputMode="decimal" maxLength={32} value={props.maxFee} disabled={busy}
     onInput={event=>{if(!busy)props.onMaxFee(event.currentTarget.value);}}/></label>
    {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
     <p>Receive {atomicToText(offer.proposal.amount_from,'ltc')} LTC for {atomicToText(offer.proposal.amount_to,'wow')} WOW.</p>

@@ -20,8 +20,9 @@ const compile=(text:string)=>ts.transpileModule(text,{compilerOptions:{target:ts
 
 async function sessionModel(){
   const tree=await source('native-swap-session.ts'),node=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(node);
+  const registry=tree.statements.find(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='syntheticHistoricalSessions'));assert(registry);
   const body=node.getText(tree).replace(/^export /,'');
-  const code=compile(body.slice(0,-1)+`
+  const code=compile(registry.getText(tree)+'\n'+body.slice(0,-1)+`
     fixtureHandle(handle){this.#settlement=handle;this.#settlementView={state:'ready',value:JSON.parse(handle.metadata())};}
     fixtureOwner(owner){this.#maker=owner;}
     fixtureRevision(){this.#emit();}

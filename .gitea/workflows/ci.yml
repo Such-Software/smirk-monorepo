@@ -394,7 +394,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-reference"
+          git init "$RUNNER_TEMP/basicswap-reference"
+          git -C "$RUNNER_TEMP/basicswap-reference" fetch --depth 1 https://github.com/basicswap/basicswap.git 277b46b0278f1cc76199f7e847988647a1b36e38
+          git -C "$RUNNER_TEMP/basicswap-reference" checkout --detach 277b46b0278f1cc76199f7e847988647a1b36e38
+          test "$(git -C "$RUNNER_TEMP/basicswap-reference" rev-parse HEAD)" = '277b46b0278f1cc76199f7e847988647a1b36e38'
           python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
           python3 -m venv "$RUNNER_TEMP/basicswap-fixtures"
           "$RUNNER_TEMP/basicswap-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
@@ -449,6 +452,18 @@ jobs:
             --reference "$RUNNER_TEMP/basicswap-reference"
           "$RUNNER_TEMP/basicswap-fixtures/bin/python" scripts/tests/test_basicswap_quiet_inventory.py \
             --reference "$RUNNER_TEMP/basicswap-reference"
+
+      - name: Protocol 8 stock negotiation differential (fundless)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          git init "$RUNNER_TEMP/basicswap-modern-reference"
+          git -C "$RUNNER_TEMP/basicswap-modern-reference" fetch --depth 1 https://github.com/basicswap/basicswap.git d9313b20fc131251b50a4cf1cbcabeefbb006656
+          git -C "$RUNNER_TEMP/basicswap-modern-reference" checkout --detach d9313b20fc131251b50a4cf1cbcabeefbb006656
+          test "$(git -C "$RUNNER_TEMP/basicswap-modern-reference" rev-parse HEAD)" = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
+          "$RUNNER_TEMP/basicswap-fixtures/bin/python" crates/swap-core/tests/negotiation_reference.py \
+            --reference-id modern-0192 --reference "$RUNNER_TEMP/basicswap-modern-reference" \
+            --binary target/debug/examples/basicswap_negotiation_fixture
 
       - name: Actual BasicSwap LTCInterface public graph differential (fundless)
         env:
@@ -582,6 +597,23 @@ jobs:
       - name: Grin wallet WASM ceremonies (fundless)
         run: node scripts/grin-wallet-flows-wasm.mjs --pkg crates/smirk-wasm/pkg
 
+      # The UI unit suite launches Chromium for the real opaque-frame isolation
+      # regression. Install once before that consumer and reuse it for E2E.
+      - name: Install browser test dependencies
+        run: |
+          bash scripts/ci/with-apt-lock.sh bash -euc '
+            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
+            npx playwright install-deps chromium firefox
+          '
+          npx playwright install chromium firefox
+
+      # The actual Web Locks regression uses worker_threads.locks (Node24.5+).
+      # Keep the build/typecheck and later browser lanes on their Node22 runtime.
+      - name: Use Node.js 24 for required real Web Locks unit tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+
       - name: Test workspace (unit)
         run: |
           for pkg in @smirk/assets @smirk/core @such-software/smirk-dapp-api \
@@ -592,11 +624,17 @@ jobs:
           done
           node --import tsx --test --test-timeout=120000 scripts/__tests__/*.test.mjs
 
+      - name: Restore Node.js 22 for subsequent checks
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Native swap recovery and budget unit tests
         timeout-minutes: 5
         run: |
           node --import tsx --test --test-timeout=120000 \
             packages/e2e/scripts/basicswap-native-ready-backup.test.mjs \
+            packages/e2e/scripts/prior-settlement-relay-context.test.mjs \
             packages/e2e/scripts/synthetic-wow-installation.test.mjs \
             packages/e2e/scripts/ordinary-current-session-profile.test.mjs \
             packages/e2e/scripts/ordinary-current-artifact-transport.test.mjs \
@@ -632,13 +670,7 @@ jobs:
       # funded wallets and stay out of CI; their guards need neither, so CI
       # enforces them. test:e-swaps-guards is part of this suite.
       - name: E2E lane guards (all live areas)
-        run: |
-          bash scripts/ci/with-apt-lock.sh bash -euc '
-            sudo apt-get -o DPkg::Lock::Timeout=300 install -y ffmpeg
-            npx playwright install-deps chromium firefox
-          '
-          npx playwright install chromium firefox
-          npm run test:live-v031-guards -w @smirk/e2e
+        run: npm run test:live-v031-guards -w @smirk/e2e
 
       - name: Grin initiator persistence (fundless browsers)
         run: E2E_MIN_EXECUTED=selected npx playwright test -c packages/e2e/playwright.grin-session.config.ts
@@ -704,7 +736,10 @@ jobs:
       - name: Prepare pinned BasicSwap browser reference
         run: |
           python3 -c 'import sys; (3, 11) <= sys.version_info < (3, 14) or sys.exit("BasicSwap fixtures require Python 3.11 through 3.13")'
-          git clone --depth 1 --branch v0.19.0 https://github.com/basicswap/basicswap.git "$RUNNER_TEMP/basicswap-browser-reference"
+          git init "$RUNNER_TEMP/basicswap-browser-reference"
+          git -C "$RUNNER_TEMP/basicswap-browser-reference" fetch --depth 1 https://github.com/basicswap/basicswap.git 277b46b0278f1cc76199f7e847988647a1b36e38
+          git -C "$RUNNER_TEMP/basicswap-browser-reference" checkout --detach 277b46b0278f1cc76199f7e847988647a1b36e38
+          test "$(git -C "$RUNNER_TEMP/basicswap-browser-reference" rev-parse HEAD)" = '277b46b0278f1cc76199f7e847988647a1b36e38'
           python3 -m venv "$RUNNER_TEMP/basicswap-browser-fixtures"
           "$RUNNER_TEMP/basicswap-browser-fixtures/bin/pip" install --only-binary=:all: -r crates/swap-core/tests/reference-requirements.txt
           python3 -m venv "$RUNNER_TEMP/basicswap-owned-messaging-fixtures"
@@ -884,17 +919,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The project-specific known-bad literals (infra IPs, funded test-wallet
-      # address) live in a git-ignored file; CI reconstitutes it from a secret so
-      # the full scan runs. Without the secret the scanner runs generic-only.
-      - name: Reconstitute project-literal patterns (if provided)
+      - name: Secret scanner regressions
+        run: node --test scripts/__tests__/secret-scan.test.mjs
+      # Keep private patterns outside the checkout. Missing or empty configuration
+      # refuses instead of claiming a complete scan after generic checks alone.
+      - name: Scan generic and required project patterns
         env:
           SECRET_SCAN_PATTERNS: ${{ secrets.SECRET_SCAN_PATTERNS }}
         run: |
-          if [ -n "$SECRET_SCAN_PATTERNS" ]; then
-            printf '%s\n' "$SECRET_SCAN_PATTERNS" > scripts/secret-scan.local.txt
-          fi
-      - run: bash scripts/secret-scan.sh
+          set -eu
+          umask 077
+          patterns_file=$(mktemp "${RUNNER_TEMP:?}/smirk-secret-patterns.XXXXXX")
+          trap 'rm -f "$patterns_file"' EXIT
+          printf '%s\n' "$SECRET_SCAN_PATTERNS" > "$patterns_file"
+          unset SECRET_SCAN_PATTERNS
+          SECRET_SCAN_PATTERNS_FILE="$patterns_file" bash scripts/secret-scan.sh --require-project-patterns
 
   supply-chain:
     # Isolated toolchain homes, one per job. These runners execute several jobs

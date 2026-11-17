@@ -1,3 +1,7 @@
+import {PaymentFeeRefusal} from './fee-plan-refusal';
+import {assertUnsignedUtxoFeePlan,assertSignedUtxoFeePlan} from './utxo-fee-plan';
+import {captureSendFeeScope,approveExactFee,approveFeeOrMandate,type SendFeeScope,type FeeAsset} from './send-fee-consent';
+import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
 /**
  * Send handler: turns SendWizard's `onSubmit({ assetId, atomic, recipient })`
  * into a real network transaction.
@@ -284,7 +288,10 @@ async function sendBtcLtc(
   memo?: string,
   controlled?: AdmittedSend,
   ltcLease?: LtcSpendLease,
+  feeScope?: SendFeeScope,
 ): Promise<SendSubmitResult> {
+  if (!feeScope) throw Error('Exact fee consent scope is required.');
+  feeScope.current();
   const recipientBytes = utxoRecipientOutputBytes(asset, toAddress);
   if (recipientBytes === null) return { ok: false, error: `Not a valid ${asset.toUpperCase()} address` };
   if (memo !== undefined && sweep) {
@@ -420,6 +427,13 @@ async function sendBtcLtc(
     }
   }
 
+  // Detach selected public inputs from a mutable provider response before review.
+  selection = JSON.parse(JSON.stringify(selection));
+  if (![selection.recipientSat,selection.changeSat,selection.feeSat,...selection.inputs.map(input=>input.value)].every(value=>Number.isSafeInteger(value)&&value>=0)) throw new PaymentFeeRefusal('The selected payment amounts exceed the supported range.');
+  const exactPlan = JSON.stringify({asset,selection,toAddress,changeAddress,memo,feeRateSatPerVb});
+  const feeApproval = await approveFeeOrMandate(feeScope,{asset,destination:toAddress,amountAtomic:String(selection.recipientSat),maxFeeAtomic:String(selection.feeSat)},
+    exactPlan,fromAddress,selection.inputs.map(input=>`${input.txid}:${input.vout}`),sweep,controlled);
+  feeApproval.assertCurrent(JSON.stringify({asset,selection,toAddress,changeAddress,memo,feeRateSatPerVb}));
   if (controlled) {
     try { controlled.assertCurrent(); } catch (error) { return controlledFailure(error); }
   }
@@ -439,6 +453,7 @@ async function sendBtcLtc(
   let txHex: string;
   if (wallet.sessionSecrets?.[asset]) {
     try {
+      feeApproval.consume(exactPlan);
       txHex = signUtxoSessionTransaction({
         wallet, asset,
         inputs: selection.inputs.map((input) => ({
@@ -491,6 +506,9 @@ async function sendBtcLtc(
   //    in during build.
   let signedJson: string;
   try {
+    assertUnsignedUtxoFeePlan(unsignedPsbt,{asset,inputs:selection.inputs.map(input=>({...input,ownerAddress:tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress??fromAddress})),
+      destination:toAddress,amount:selection.recipientSat,changeAddress,change:selection.changeSat,fee:selection.feeSat,...memo!==undefined?{memo}:{}});
+    feeApproval.consume(exactPlan);
     signedJson = wasmBitcoin.signPsbt(
       wallet.mnemonic!,
       '',
@@ -522,6 +540,9 @@ async function sendBtcLtc(
 
   }
 
+  feeApproval.assertCurrent(exactPlan);
+  assertSignedUtxoFeePlan(txHex,{asset,inputs:selection.inputs.map(input=>({...input,ownerAddress:tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress??fromAddress})),
+    destination:toAddress,amount:selection.recipientSat,changeAddress,change:selection.changeSat,fee:selection.feeSat,...memo!==undefined?{memo}:{}});
   let txid: string;
   if (controlled) {
     try {
@@ -632,17 +653,24 @@ async function sendBtcLtc(
  */
 async function sendXmrWow(
   wallet: UnlockedWallet, asset: 'xmr' | 'wow', amountAtomic: bigint, toAddress: string,
-  excludeInputs: Set<string>, sweep: boolean, memo?: string, controlled?: AdmittedSend,
+  excludeInputs: Set<string>, sweep: boolean, memo?: string, controlled?: AdmittedSend, feeScope?: SendFeeScope,
 ): Promise<SendSubmitResult> {
-  if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled);
+  if (!feeScope) throw Error('Exact fee consent scope is required.');
+  feeScope.current();
+  if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled, undefined, feeScope);
   const admission = await enterOrdinaryWowSpend(wallet);
   try {
     if (admission.mode === 'ledger') {
       if (memo !== undefined) return { ok: false, error: 'WOW payments with a swap memo are unavailable.' };
       const gate = WalletKeystore.wowSpendGateFor(wallet);
       const reserved = await gate.reserveOrdinaryWalletSend(admission, { recipient: toAddress, amountAtomic: amountAtomic.toString(), sweep,
-        excludedKeyImages: new Set(excludeInputs) }, controlled);
+        excludedKeyImages: new Set(excludeInputs), authorizeFee:async(planJson:string)=>{
+          const plan=JSON.parse(planJson);const approval=await approveExactFee(feeScope,{asset:'wow',destination:plan.recipient.address,amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee},planJson);
+          approval.consume(planJson);
+        } }, controlled);
+      feeScope.current();
       const signed = await gate.prepareAndSignExact(admission, reserved.reference);
+      feeScope.current();
       if (signed.phase !== 'Signed' || !signed.feeAtoms || !signed.txid32) throw new WowLedgerRefusal('signed_missing');
       let txid: string;
       if (controlled) {
@@ -663,7 +691,7 @@ async function sendXmrWow(
     }
     admission.assertLegacySpend();
     const excluded = new Set([...excludeInputs, ...admission.excludedKeyImages()]);
-    return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission);
+    return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission, feeScope);
   } catch (error) {
     if (controlled) return controlledFailure(error);
     throw error;
@@ -700,7 +728,10 @@ async function sendXmrWowLegacy(
   memo?: string,
   controlled?: AdmittedSend,
   wowAdmission?: WowSpendAdmission,
+  feeScope?: SendFeeScope,
 ): Promise<SendSubmitResult> {
+  if (!feeScope) throw Error('Exact fee consent scope is required.');
+  feeScope.current();
   if (asset === 'wow' && !wowAdmission) throw new Error('WOW send admission required.');
   wowAdmission?.assertLegacySpend();
   const fromAddress = wallet.addresses[asset];
@@ -939,6 +970,10 @@ async function sendXmrWowLegacy(
     ...(memo !== undefined ? { memo } : {}),
   };
 
+  const quoted=exactCryptonoteFeePlan(params,sweep);
+  effectiveAmount=BigInt(quoted.amountAtomic);
+  const feeApproval=await approveFeeOrMandate(feeScope,{asset,destination:toAddress,amountAtomic:quoted.amountAtomic,maxFeeAtomic:quoted.feeAtomic},
+    quoted.parametersJson,fromAddress,selected.map(input=>input.keyImage),sweep,controlled);
   // 5. Sign. `wasm.sign_transaction` generates a fresh outgoing_view_key
   //    from OsRng internally (see signing.rs::fresh_outgoing_view_key).
   let signed: {
@@ -952,7 +987,8 @@ async function sendXmrWowLegacy(
     controlled?.assertCurrent();
     assertOperationSession(wallet);
     wowAdmission?.assertLegacySpend();
-    const signedJson = wasmMonero.signTransaction(JSON.stringify(params));
+    feeApproval.consume(quoted.parametersJson);
+    const signedJson = wasmMonero.signTransaction(quoted.parametersJson);
     signed = parseWasmResult<{
       tx_hex: string;
       tx_hash: string;
@@ -964,6 +1000,8 @@ async function sendXmrWowLegacy(
     return { ok: false, error: `Sign tx failed: ${e instanceof Error ? e.message : String(e)}` };
   }
 
+  feeApproval.assertCurrent(quoted.parametersJson);
+  if (!Number.isSafeInteger(signed.fee) || signed.fee < 0 || BigInt(signed.fee)>BigInt(quoted.feeAtomic)) throw Error('The signed fee differs from the approved native plan.');
   if (controlled) {
     try {
       if (!Number.isSafeInteger(signed.fee) || signed.fee < 0) throw new Error('unsafe atomic fee');
@@ -1081,7 +1119,11 @@ export async function send(
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
+  beforeEffect?: Readonly<{commit():Promise<void>;signal:AbortSignal}>,
 ): Promise<SendSubmitResult> {
+  if (beforeEffect && control) throw Error('Controlled send cannot use a page effect.');
+  fields=Object.freeze({...fields});
+  if (beforeEffect && !(beforeEffect.signal instanceof AbortSignal)) throw Error('Payment document cancellation scope required.');
   if ((fields.fromAssetId === 'btc' || fields.fromAssetId === 'ltc')
     && utxoRecipientOutputBytes(fields.fromAssetId, fields.toAddress) === null)
     return { ok: false, error: `Not a valid ${fields.fromAssetId.toUpperCase()} address` };
@@ -1090,10 +1132,13 @@ export async function send(
     return { ok: false, error: 'Transaction fee rate must be finite and positive.' };
   let lease: LtcSpendLease | undefined;
   try {
+    const feeScope=['btc','ltc','xmr','wow'].includes(fields.fromAssetId)?captureSendFeeScope(wallet,fields.fromAssetId as FeeAsset,beforeEffect?.signal):undefined;
     if (fields.fromAssetId === 'wow') await preflightWowBackendSelection(wallet);
+    if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
     if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
-    return await sendAuthorized(wallet, fields, excludeInputs, control, lease);
+    return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);
   } catch (error) {
+    if (error instanceof PaymentFeeRefusal) return control?controlledFailure(error):{ok:false,error:error.message};
     if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
       ? 'In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending WOW.'
       : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'
@@ -1124,6 +1169,8 @@ async function sendAuthorized(
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
   ltcLease?: LtcSpendLease,
+  alreadyAuthorized = false,
+  feeScope?: SendFeeScope,
 ): Promise<SendSubmitResult> {
   const asset = mustGetAsset(fields.fromAssetId);
   let controlled: AdmittedSend | undefined;
@@ -1150,7 +1197,7 @@ async function sendAuthorized(
   }
 
   try {
-    await authorizeOperation('send', wallet, `Send ${asset.ticker} to ${fields.toAddress}`);
+    if (!alreadyAuthorized) await authorizeOperation('send', wallet, `Send ${asset.ticker} to ${fields.toAddress}`);
   } catch (error) {
     if (controlled) return controlledFailure(new CheckpointRefusal('authorization_refused'));
     return { ok: false, error: error instanceof Error ? error.message : 'Send confirmation failed.' };
@@ -1176,6 +1223,7 @@ async function sendAuthorized(
       fields.memo,
       controlled,
       ltcLease,
+      feeScope,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }
@@ -1201,6 +1249,7 @@ async function sendAuthorized(
       fields.sweep,
       fields.memo,
       controlled,
+      feeScope,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }

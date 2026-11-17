@@ -1,3 +1,4 @@
+import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
@@ -45,8 +46,9 @@ const choiceStyle = (selected:boolean) => ({
  color: selected ? 'var(--smirk-accent-fg)' : 'var(--smirk-fg)', font: 'inherit', fontWeight: 600,
  cursor: 'pointer',
 });
-const relayStyle = {boxSizing:'border-box' as const,display:'block',width:'100%',minWidth:0,padding:10,marginTop:4,
- border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit',resize:'vertical' as const};
+const inputStyle = {boxSizing:'border-box' as const,display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,
+ border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'};
+const relayStyle = {...inputStyle,resize:'vertical' as const};
 type PublicOfferDetails = Readonly<{
  manager: NativeSwapSession; scopeKey: string; case32: string; revision: number; epoch: number;
  expiresAt: number; text: string;
@@ -217,7 +219,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const edit = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
  const field = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
   <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
-   onInput={event => edit(key, event.currentTarget.value)} style={{ boxSizing: 'border-box', width: '100%', minWidth: 0, padding: 10 }} /></label>;
+   onInput={event => edit(key, event.currentTarget.value)} style={inputStyle} /></label>;
  return <section data-testid="native-swap-route" data-native-swap-case={captureCase}
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -249,11 +251,12 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      {view?.reverseOffers.map(offer=><article key={offer.digest32}><p>Receive {atomicToText(offer.proposal.amount_from,'wow')} WOW and pay {atomicToText(offer.proposal.amount_to,'ltc')} LTC.</p>
       <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}.</p><Button disabled={!view.reverseAvailability.requester||view.busy} onClick={()=>{if(view.reverseAvailability.requester&&!view.busy)report(invoke(manager=>manager.takeReverseOffer(offer.digest32,{scopeKey:view.scopeKey,revision:view.revision})));}}>Review and take offer</Button></article>)}
     </div>}
-   {view?.reverseLeader?.phase==='recovery-prepared'&&<label>Maximum total WOW sweep fee<input data-testid="reverse-leader-sweep-fee" value={sweepFee} inputMode="decimal" maxLength={32} onInput={event=>setSweepFee(event.currentTarget.value)} /></label>}
+   {view?.reverseLeader?.phase==='recovery-prepared'&&<label>Maximum total WOW sweep fee<input data-testid="reverse-leader-sweep-fee" style={inputStyle} value={sweepFee} inputMode="decimal" maxLength={32} onInput={event=>setSweepFee(event.currentTarget.value)} /></label>}
    {view?.settlement.state==='ready'&&<NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.reverseLeader?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager=>manager.resumeForeground())} onRefresh={invoke(manager=>manager.refreshSettlement())} onCloseView={closeView}/>}
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
@@ -265,6 +268,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onSettings={()=>{invalidatePublicOffer();void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div>
+   <p>Saved records remain yours. Keep your recovery file. If this build cannot resume its swap generation, use a verified compatible recovery build. Opening this page does not migrate records.</p>
    <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
     onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
     onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
@@ -278,7 +282,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={startUnlock}>Unlock fully to open a record</Button>}
    {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
-   <NativeSwapRecovery result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && !view?.fundedRecovery && !reverseActive && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery||view?.fundedRecovery||reverseActive|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
+   <NativeSwapRecovery canRefresh={!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)} result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && !view?.fundedRecovery && !reverseActive && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery||view?.fundedRecovery||reverseActive|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
     onInspectFunded={id=>report(invoke(manager=>manager.checkReceivedWow(id,props.draft.relays)))}
     onRefresh={() => report(props.onLoadRecoveries)}
     onOpen={id => {
@@ -291,6 +295,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
    {!view?.reverseMaker&&<><h2>Draft a WOW for LTC offer</h2><p>Enter the amount of WOW to give and LTC to receive. Drafting does not reserve funds.</p>
@@ -303,7 +308,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={()=>{void navigate('settings');}}>Auto-lock settings</Button>}
     <Button testid="reverse-maker-initialize" disabled={!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
    </>}
-   {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per WOW transaction<input data-testid="reverse-maker-max-fee" value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,'wow'):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
+   {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per WOW transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,'wow'):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
     <NativeReverseMakerPanel view={view.reverseMaker} sourceAvailable={view.reverseAvailability.maker} canAcceptIntent={validWowFee(takerFee)} canHandoff={Boolean(view.reverseMakerMaxFeeAtoms&&/^[1-9][0-9]{0,19}$/.test(view.reverseMakerMaxFeeAtoms)&&BigInt(view.reverseMakerMaxFeeAtoms)<=0xffffffffffffffffn)} onAction={(action,id)=>{if(!view)return;
     const fee=action==='accept-intent'?parseAmount('wow',takerFee)?.toString():action==='take-handoff'?view.reverseMakerMaxFeeAtoms:undefined;
     if((action==='accept-intent'||action==='take-handoff')&&(!fee||!/^[1-9][0-9]{0,19}$/.test(fee)||BigInt(fee)>0xffffffffffffffffn))return;
@@ -353,7 +358,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />}
    {view?.maker?.phase === 'recovery-prepared' && <div>
     {firstMaker?.active?<p>Maximum total WOW sweep fee: {atomicToText(firstMaker.terms.wowSweepFeeAtoms,'wow')} WOW</p>:<label>Maximum total WOW sweep fee
-     <input data-testid="native-maker-sweep-fee" inputMode="decimal" maxLength={32} value={sweepFee} disabled={view.busy}
+     <input data-testid="native-maker-sweep-fee" style={inputStyle} inputMode="decimal" maxLength={32} value={sweepFee} disabled={view.busy}
       onInput={event=>setSweepFee(event.currentTarget.value)} />
     </label>}
     <p>This cap is separate from the offer fee rate. Preparing reads the selected WOW service with the wallet's view credential; no ordinary WOW inputs are selected.</p>
@@ -364,6 +369,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.maker?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager => manager.resumeForeground())} onRefresh={invoke(manager => manager.refreshSettlement())} onCloseView={closeView} />}
+   {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
   </div>}
  </section>;
 }

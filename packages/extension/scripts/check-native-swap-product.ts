@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { nativeSwapProductPlugin, readNativeProductAdmission } from '../native-swap-product-plugin';
+import {FOLLOWER_PRODUCT_SELECTOR,FOLLOWER_RECOVERY_PRODUCT_SELECTOR,REVERSE_PRODUCT_SELECTOR} from '../src/popup/native-swap-product-policy';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const options = new Map<string, string>();
@@ -83,15 +84,21 @@ else{const first=loaded.initialize(),second=loaded.initialize();assert.equal(fir
 const product=await import(pathToFileURL(join(base,'native-swap/swap_core.js')).href);for(const name of ['PlatformOwnedJournal','PlatformHistoricalPrepared','PlatformLeaderSettlement'])assert.equal(loaded[name],product[name]);
 if(follower){assert.equal(loaded.PlatformOwnedFollower,product.PlatformOwnedFollower);for(const name of ['observe','prepareConnectOnce','inspectAck','acceptAckOnce','materializeBid','inspectLeaderMessage','inspectAcceptCandidate','prepareRefundOnce','retainLockSpend','ltcLockEvidenceRequest','retainLtcLockEvidenceOnce','close'])assert.equal(typeof loaded.PlatformOwnedFollower.prototype[name],'function');assert.equal(typeof loaded.PlatformOwnedFollower.inspectOffer,'function');assert.equal(typeof loaded.PlatformOwnedFollower.createInitialActive,'function');}else assert.equal(loaded.PlatformOwnedFollower,undefined);
 if(recovery){assert.equal(loaded.PlatformFollowerRecovery,product.PlatformFollowerRecovery);assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);
-for(const name of ['metadata','archive','authenticateArchive','fundingLtcRequest','fundingCurrent','fundingMetadata','recheckFunding','reserveOnce','signedDepositOnce','ltcRequest','previewAction','observeDeposit','prepareClaim','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery','close'])assert.equal(typeof loaded.PlatformFollowerRecovery.prototype[name],'function');
+for(const name of ['metadata','archive','authenticateArchive','fundingLtcRequest','fundingCurrent','fundingMetadata','recheckFunding','reserveOnce','signedDepositOnce','ltcRequest','previewAction','observeDeposit','prepareClaim','prepareRefund','prepareSwipe','prepareSweep','signSweep','dispatchPreparedRecovery','close'])assert.equal(typeof loaded.PlatformFollowerRecovery.prototype[name],'function');
 assert.equal(typeof loaded.PlatformFollowerRecovery.restore,'function');assert.equal(typeof product.PlatformFollowerRecoveryIssued.prototype.create,'function');}
 else{assert.equal(loaded.PlatformFollowerRecoveryIssued,undefined);assert.equal(loaded.PlatformFollowerRecovery,undefined);}
 assert.equal(typeof loaded.PlatformOwnedJournal.prototype.prepareFundedLeader,'function');assert.equal(typeof loaded.PlatformHistoricalPrepared.open,'function');assert.equal(typeof loaded.PlatformLeaderSettlement.prototype.previewExactFundingRetry,'function');
 assert(!('BrowserOutbox'in loaded));assert(!('initSync'in loaded));assert.equal(values.size,0);await loaded.initialize();}
 assert.equal(fetches,1);console.log(JSON.stringify({schema:1,status:'passed',mode:stalled?'bounded-local-read-refusal':tampered?'tamper-refusal':'actual-product-initialization',startupFetches:0,localArtifactReads:fetches,actorsCreated:0,walletsCreatedOrUnlocked:0,financialCalls:0}));
 `, { flag: 'wx', mode: 0o600 });
+function recoveryProbeMode(selector:string):'leader'|'follower'|'recovery' {
+  if(selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR||selector===REVERSE_PRODUCT_SELECTOR)return 'recovery';
+  if(selector===FOLLOWER_PRODUCT_SELECTOR)return 'follower';
+  if(selector==='browser-funded-leader')return 'leader';
+  throw new Error('Native product probe selector is not admitted.');
+}
 function execute(base: string, mode: 'normal'|'tampered'|'stalled' = 'normal'): unknown {
-  const run = spawnSync(process.execPath, [probe, base, mode, admitted.metadata.selector==='browser-funded-leader,browser-owned-follower-recovery'?'recovery':admitted.metadata.selector==='browser-funded-leader,browser-owned-follower'?'follower':'leader'], { encoding: 'utf8', timeout: 20000, maxBuffer: 128 * 1024, env: {PATH:process.env.PATH, LANG:'C', LC_ALL:'C'} });
+  const run = spawnSync(process.execPath, [probe, base, mode, recoveryProbeMode(admitted.metadata.selector)], { encoding: 'utf8', timeout: 20000, maxBuffer: 128 * 1024, env: {PATH:process.env.PATH, LANG:'C', LC_ALL:'C'} });
   if(run.status!==0){const codes=String(run.stderr).match(/\b(?:ReferenceError|TypeError|SyntaxError|ERR_[A-Z_]+)\b/g)??[];
     throw new Error('Bundled product execution refused: '+(run.error&&'code'in run.error&&typeof run.error.code==='string'?run.error.code:codes[0]??'unknown runtime refusal'));}
 

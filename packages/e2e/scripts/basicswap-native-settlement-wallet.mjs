@@ -54,14 +54,25 @@ export function admit(args, env=process.env) {
   return Object.freeze({pkg:args[1],walletPkg:args[3],out:args[5],browser:args[7],admission:args[9],admissionSha:args[11]});
 }
 /** Replace only this named default-closed qualification initializer in the disposable bundle. */
-export function activateSettlementQualification(source,configuration,server){
+const historicalQualificationBindings=new WeakMap();
+export function activateSettlementQualification(source,configuration,server,historicalToken){
  assert.equal(configuration.purpose,'synthetic-native-settlement-wallet');assert.equal(configuration.origin,settlementQualificationOrigin(server));assert.equal(configuration.schema,1);
- assert.deepEqual(Object.keys(configuration).sort(),['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].sort());
+ const baseKeys=['schema','purpose','origin','clientSourceCommit40','nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'];
+ if(Object.hasOwn(configuration,'nativeBuildSourceCommit40')){baseKeys.push('nativeBuildSourceCommit40');assert.match(configuration.nativeBuildSourceCommit40,/^[0-9a-f]{40}$/);}
+ assert.deepEqual(Object.keys(configuration).sort(),baseKeys.sort());
  assert.match(configuration.clientSourceCommit40,/^[0-9a-f]{40}$/);for(const key of ['nativeSourceDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'])assert.match(configuration[key],/^[0-9a-f]{64}$/);
+ let selected=configuration;
+ if(historicalToken!==undefined){
+  const binding=historicalQualificationBindings.get(historicalToken);assert.ok(binding&&binding.server===server&&binding.configuration===configuration,'Historical qualification token is not owned');
+  historicalQualificationBindings.delete(historicalToken);
+  assert.match(configuration.nativeBuildSourceCommit40,/^[0-9a-f]{40}$/);
+  for(const key of ['id','session32','graphDigest32'])assert.match(binding.original[key],/^[0-9a-f]{64}$/);
+  selected={...configuration,historicalId32:binding.original.id,historicalSession32:binding.original.session32,historicalGraphDigest32:binding.original.graphDigest32};
+ }
  const require=createRequire(import.meta.url),ts=require('typescript'),tree=ts.createSourceFile('qualification.ts',source,ts.ScriptTarget.Latest,true),nodes=[];
  const visit=node=>{if(ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='nativeLeaderFundingQualification')nodes.push(node.initializer);ts.forEachChild(node,visit)};visit(tree);assert.equal(nodes.length,1);const node=nodes[0];assert.equal(node.kind,ts.SyntaxKind.NullKeyword);
- const start=node.getStart(tree),end=node.end,replacement='Object.freeze('+JSON.stringify(configuration)+')',projected=source.slice(0,start)+replacement+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
- return {source:projected,provenance:{syntheticOnly:true,sourceSha256:hash(source),projectedSha256:hash(projected),configuration,initializer:{start,end}}};
+ const start=node.getStart(tree),end=node.end,replacement='Object.freeze('+JSON.stringify(selected)+')',projected=source.slice(0,start)+replacement+source.slice(end),hash=value=>createHash('sha256').update(value).digest('hex');
+ return {source:projected,provenance:{syntheticOnly:true,sourceSha256:hash(source),projectedSha256:hash(projected),configuration:selected,initializer:{start,end}}};
 }
 /** Real browser download and exact saved-file reopen; no plaintext or injected readback. */
 async function settlementSavedFileInteraction(page,context,directory,progress,deadline,origin){
@@ -113,7 +124,7 @@ const qualification=JSON.parse(await readFile(JSON.parse(await readFile(options.
 const fixtureRow=qualification.artifacts?.find(row=>row.mode==='fixture');
 for(const [name,bytes]of [['swap_core.js',admitted.js],['swap_core_bg.wasm',admitted.wasm]])assert.ok(fixtureRow?.files?.some(row=>row.path===join(pkg,name)&&row.sha256===hash(bytes)&&row.bytes===bytes.length),'Fixture must belong to admitted native build');
 const clientSourceCommit40=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8',timeout:5000}).trim();assert.match(clientSourceCommit40,/^[0-9a-f]{40}$/);
-const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)};
+const configuration={schema:1,purpose:'synthetic-native-settlement-wallet',origin,clientSourceCommit40,nativeBuildSourceCommit40:native.metadata.buildSourceCommit,nativeSourceDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256,walletWasmDigest32:hash(admitted.walletWasm)};
 const qualificationPath=join(root,'packages/core/src/internal/native-leader-funding-qualification.ts'),qualificationSource=await readFile(qualificationPath,'utf8');
 const activation=activateSettlementQualification(qualificationSource,configuration,server);
 const exports=WebAssembly.Module.exports(await WebAssembly.compile(admitted.wasm)).map(v=>v.name);
@@ -121,8 +132,10 @@ admitExports(exports);
 
 const driver=join(root,'packages/e2e/fixtures/native-settlement-wallet.ts');
 let fixtureProjection,ltcProjection;
-const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,reopen,verifySubmittedContinuation,currentPhase,currentFundedPreparationDiagnostic}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()},stageDiagnostic=${boundedFundedPreparationDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);failure.fundedPreparation=stageDiagnostic(currentFundedPreparationDiagnostic(error));if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing|cold_funded_[a-z_]+)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),verifySubmittedContinuation:input=>perform(()=>verifySubmittedContinuation(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
- jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"'},
+const buildFixture=async activation=>{
+fixtureProjection=undefined;ltcProjection=undefined;
+const candidate=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`import{run,reopen,verifySubmittedContinuation,currentPhase,currentFundedPreparationDiagnostic}from${JSON.stringify(driver)};const normalize=${common.boundedOwnerRefusal.toString()},stageDiagnostic=${boundedFundedPreparationDiagnostic.toString()};let failure;const perform=async work=>{const start=performance.now();try{return await work();}catch(error){failure=normalize(error,performance.now()-start);failure.fundedPreparation=stageDiagnostic(currentFundedPreparationDiagnostic(error));if(error instanceof Error&&/^(msg4_not_submitted|msg5_not_submitted|msg4_physical_relay_missing|msg5_physical_relay_missing|refund_unknown_missing|refund_retry_not_submitted|cold_case_changed|unknown_exact_wire_missing|funding_post_duplicated|unknown_funding_acknowledged|control_missing|password_control_missing|cold_funded_[a-z_]+)$/.test(error.message))failure.cause=error.message;throw new Error('Closed settlement fixture refusal');}};globalThis.settlementFixture={run:input=>perform(()=>run(input)),reopen:input=>perform(()=>reopen(input)),verifySubmittedContinuation:input=>perform(()=>verifySubmittedContinuation(input)),phase:currentPhase,failure:()=>failure};`,loader:'ts',resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,
+ jsx:'automatic',jsxImportSource:'preact',define:{'import.meta.env':'{}','process.env.NODE_ENV':'"test"','import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__':JSON.stringify(clientSourceCommit40),'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__':JSON.stringify({surface:'browser',sourceCommit40:native.metadata.buildSourceCommit,nativeInputsDigest32:native.metadata.sourceManifestSha256,productWasmDigest32:native.metadata.wasmSha256,productGlueDigest32:native.metadata.moduleSha256})},
  alias:{'@smirk/core/internal/wallet-authority':join(root,'packages/core/src/internal/wallet-authority.ts'),'@smirk/core':join(root,'packages/core/src/index.ts'),'@smirk/wasm':join(root,'packages/wasm/src/index.ts'),'@smirk/assets':join(root,'packages/assets/src/index.ts'),
  '@smirk/internal/protocol-bridge-host':join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'),'@smirk/internal/protocol-owner':join(root,'packages/extension/src/popup/protocol-owner.tsx')},
  plugins:[nativeSettlementPrivateBindings(root),{name:'exact-fundless-artifacts',setup(builder){
@@ -137,7 +150,10 @@ const built=await nativeWalletBundle(root,{absWorkingDir:root,stdin:{contents:`i
   builder.onLoad({filter:/^(owner|wallet)$/,namespace:'admitted'},args=>({contents:args.path==='owner'?admitted.js:admitted.walletJs,loader:'js',resolveDir:args.path==='owner'?pkg:walletPkg}));
  }}]});
 assert.ok(fixtureProjection&&ltcProjection,'Synthetic fixture projections missing');
-assert.ok(!Object.keys(built.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
+assert.ok(!Object.keys(candidate.metafile.inputs).some(path=>path.includes('/core/dist/')),'Duplicate Core cohort refused');
+return candidate;
+};
+const originalBuilt=await buildFixture(activation);let built=originalBuilt;
 const source=[];for(const name of Object.keys(built.metafile.inputs)){if(name.startsWith('admitted:')||name.startsWith('<'))continue;const path=resolve(root,name);if(path.startsWith(root+'/packages/'))source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['basicswap-native-settlement-wallet.mjs','basicswap-protocol-owner.mjs','basicswap-runner-diagnostics.mjs','basicswap-owned-peer-worker.mjs','basicswap-continuation-peer-worker.mjs','basicswap-ordinary-leader-projection.mjs','synthetic-literal-data.mjs']){const path=join(root,'packages/e2e/scripts',name);source.push({path,sha256:hash(await readFile(path))});}
 for(const name of ['packages/e2e/fixtures/native-settlement-wallet.ts','packages/extension/src/popup/protocol-owner.tsx','packages/extension/src/popup/utxo-session-signing.ts',
@@ -185,7 +201,7 @@ assert.equal(settlementQualificationOrigin(server),origin);
 const results=[];
 try{
  for(const mode of CASES){
-  reset();let password=randomBytes(32).toString('hex'),activePage,closedResult;let blocked=0;const started=performance.now();
+  built=originalBuilt;reset();let password=randomBytes(32).toString('hex'),activePage,closedResult;let blocked=0;const started=performance.now();
   try{
    const peer=await common.createPublicPeer(admitted,true);
    const result=await common.withPublicPeerFinalization(peer,()=>withProfile(options.browser==='chromium'?chromium:firefox,async(context,restart)=>{
@@ -197,7 +213,19 @@ try{
     let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await bounded(running,'genuine funded create',remainingCaseTime(deadline));
     else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await bounded(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;},deadline,origin)]).then(([value])=>value),'genuine saved-file funded create',remainingCaseTime(deadline));}
     assert.equal(expected.schema,1);assert.match(expected.id,/^[0-9a-f]{64}$/);assert.equal(expected.mode,mode);
-    let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
+    let reopened=[];if(!mode.startsWith('watch-')&&mode!=='late-acquisition'&&mode!=='late-wrapper-expiry'){
+     assert.equal(expected.mode,mode);for(const key of ['id','session32','graphDigest32'])assert.match(expected[key],/^[0-9a-f]{64}$/);
+     const token=Object.freeze({});historicalQualificationBindings.set(token,Object.freeze({server,configuration,original:Object.freeze({id:expected.id,session32:expected.session32,graphDigest32:expected.graphDigest32})}));
+     const coldActivation=activateSettlementQualification(qualificationSource,configuration,server,token);
+     native.check();assert.deepEqual((await common.artifacts(pkg,walletPkg)).manifest,admitted.manifest);
+     built=await buildFixture(coldActivation);
+     const originalInputs=new Map(Object.keys(originalBuilt.metafile.inputs).filter(name=>!name.startsWith('admitted:')&&!name.startsWith('<')).map(name=>resolve(root,name)).filter(path=>path.startsWith(root+'/packages/')).map(path=>[path,source.find(row=>row.path===path)?.sha256]));
+     const coldInputs=Object.keys(built.metafile.inputs).filter(name=>!name.startsWith('admitted:')&&!name.startsWith('<')).map(name=>resolve(root,name)).filter(path=>path.startsWith(root+'/packages/')).sort();
+     assert.deepEqual(coldInputs,[...originalInputs.keys()].sort(),'Cold source closure changed');
+     const coldSource=[];for(const row of source){const sha256=hash(await readFile(row.path));assert.equal(sha256,row.sha256,'Cold source input changed');coldSource.push({path:row.path,sha256});}
+     for(const path of coldInputs)assert.equal(hash(await readFile(path)),originalInputs.get(path),'Cold bundle input changed');
+     await writeReport(q+'/'+mode+'-historical-bundle.json',JSON.stringify({activation:coldActivation.provenance,bundleSha256:hash(built.outputFiles[0].contents),source:coldSource,scope:'Exact original case only; synthetic HTTP custody, never persistent extension or initial funding.'},null,2)+'\n');
+     page=await pageAt(await restart());reopened=await bounded(page.evaluate(input=>settlementFixture.reopen(input),{password,expected,relay}),'genuine cold settlement reopen',90000);}
     if(mode==='complete-sweep'){page=await pageAt(await restart());reopened.push(...await bounded(page.evaluate(input=>settlementFixture.verifySubmittedContinuation(input),{password,expected,relay}),'genuine submitted historical recipient observation',90000));}
     assert.equal(blocked,0);return{ok:true,mode,platform:process.platform,engine:'headless ephemeral '+options.browser,node:process.version,browser,actualWalletKeystore:true,actualChromeLocalStorage:true,actualIndexedDB:true,actualNativeReadyCapsule:true,actualRootController:true,loopbackOnly:true,blocked,properties:[...expected.properties,...reopened],fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,wowPosts:state.wowPosts,elapsedMonotonicMs:Math.floor(performance.now()-started)};
     }catch(error){const ownerFailure=common.ownerFailureProjection(error);let phase='before_fixture',failure;try{const value=await bounded(activePage.evaluate(()=>({phase:globalThis.settlementFixture?.phase()??'before_fixture',failure:globalThis.settlementFixture?.failure()})),'closed phase',1000);phase=value.phase;failure=value.failure;}catch{}return {ok:false,mode,phase,pageError,filePhase,failure,ownerFailure,blocked,fundingPosts:state.fundingPosts,refundPosts:state.refundPosts,watchPosts:state.watchPosts,relayConnections:state.relayConnections,eventsCount:state.events.length,elapsedMonotonicMs:Math.floor(performance.now()-started)};}

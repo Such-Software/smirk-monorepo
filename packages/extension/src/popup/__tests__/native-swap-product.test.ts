@@ -21,7 +21,7 @@ test('the admitted ABI refuses fixture constructors, secret getters and missing 
     assertNativeProductExports([...full(), { name, kind: 'function' }]);
     assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'memory' }]));
   }
-  for (const name of ['owned_leader_funded_peer_claim', 'platformleadersettlement_fixtureWowEvidence',
+  for (const name of ['owned_leader_funded_peer_claim', 'platformleadersettlement_fixtureWowEvidence', 'platformleadersettlement_fixtureSweepInclusion',
     'platformleadersettlement_exportSpendKey', 'platformownedjournal_exportRoot'])
     assert.throws(() => assertNativeProductExports([...full(), { name, kind: 'function' }]));
   assert.throws(() => assertNativeProductExports(full().filter(value => value.name !== 'platformleadersettlement_previewExactFundingRetry')));
@@ -136,7 +136,7 @@ async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): numbe
   // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
   const diagnostic = `import {createHash} from 'node:crypto';
     const ordinaryProductIdentity=metadata=>JSON.stringify(metadata);const ORDINARY_PRODUCT_DEFINE='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:JSON.stringify({schema:1,scope:'inert-build-metadata-only'})}};
-    let checked=0;const candidateDefine='null',candidateEvidenceSha256=undefined;function checkCandidate(){}const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
+    let checked=0;const surface='browser';const publicRelease=undefined,candidateDefine='null',candidateEvidenceSha256=undefined;function checkCandidate(){}const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     function need(value,cause){if(!value)throw new Error(cause);}
     export const plugin={name:'actual-source-provenance-hook',${hooks[0]!.getText(tree)}};
@@ -328,7 +328,7 @@ test('fixed config hook alone binds identical Core and readonly client identitie
     const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
     const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
     const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity',
-      'let admitted,clientSource,command,resolvedConfiguration,candidateDefine="null";const candidatePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
+      'let runtimeWalletSha256,admitted,clientSource,command,resolvedConfiguration,candidateDefine="null";const publicRelease=undefined,candidatePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
     const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify);
     assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
     const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
@@ -401,10 +401,13 @@ test('recovery ABI requires its separate explicit profile and complete custody l
  const recovery=Object.entries(nativeFollowerRecoveryExports).map(([name,kind])=>({name,kind}));
  const entries=[...full(),...follower,...recovery];
  assertNativeProductExports(entries,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
+ const reverse=[...entries,...Object.entries(nativeReverseExports).map(([name,kind])=>({name,kind}))];
+ assertNativeProductExports(reverse,REVERSE_PRODUCT_SELECTOR);
+ assert.throws(()=>assertNativeProductExports(reverse.filter(row=>row.name!=='platformfollowerrecovery_prepareRefund'),REVERSE_PRODUCT_SELECTOR));
  for(const selector of ['browser-funded-leader',FOLLOWER_PRODUCT_SELECTOR] as const)assert.throws(()=>assertNativeProductExports(entries,selector));
  for(const name of ['__wbg_platformfollowerfundingorigin_free','platformfollowerfundingorigin_consumeWithActor','platformfollowerrecovery_authenticateArchive','platformfollowerrecovery_close','platformfollowerrecoveryissued_create',
    'platformfollowerrecovery_restore','platformfollowerrecovery_previewAction','platformfollowerrecovery_observeClaimCredit','platformfollowerrecovery_observeDeposit','platformfollowerrecovery_prepareClaim',
-   'platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
+   'platformfollowerrecovery_prepareRefund','platformfollowerrecovery_prepareSwipe','platformfollowerrecovery_prepareSweep','platformfollowerrecovery_signSweep',
    'platformfollowerrecovery_dispatchPreparedRecovery','platformfollowerrecovery_ltcRequest','platformfollowerrecovery_fundingMetadata']){
    assert(recovery.some(row=>row.name===name));
    assert.throws(()=>assertNativeProductExports(entries.filter(row=>row.name!==name),FOLLOWER_RECOVERY_PRODUCT_SELECTOR));
@@ -419,10 +422,10 @@ test('recovery ABI requires its separate explicit profile and complete custody l
 
 
 test('fixed product module seals the follower classes before any importer can substitute methods or wrappers',async()=>{
- const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw']};
+ const classes={PlatformLeaderSettlement:['metadata','ltcEvidenceRequest','sweepInclusionRequest','observeSettledSources','originalChildIdentity','free','__destroy_into_raw'],PlatformSettledSources:['inspect','free','__destroy_into_raw'],PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw']};
  const original=Object.entries(classes).map(([name,methods])=>`export class ${name} { static __wrap(){} ${methods.map(method=>`${method}(){return "original"}`).join(' ')} }`).join('\n');
  const transformed=freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR);
- assert.notEqual(transformed,original);assert.equal(freezeFollowerOriginModule(original,FOLLOWER_PRODUCT_SELECTOR),original);
+ assert.notEqual(transformed,original);assert.notEqual(freezeFollowerOriginModule(original,FOLLOWER_PRODUCT_SELECTOR),original);
  const product=await import('data:text/javascript;base64,'+Buffer.from(transformed).toString('base64'));
  for(const [name,methods] of Object.entries(classes)){
   const cls=product[name],proto=cls.prototype;assert(Object.isFrozen(cls));assert(Object.isFrozen(proto));
@@ -461,7 +464,7 @@ test('reverse ABI is an exact new profile preserving forward recovery and exclud
 });
 
 test('combined product seals distinct reverse origins and all retained follower classes before import',async()=>{
- const classes={PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
+ const classes={PlatformLeaderSettlement:['metadata','ltcEvidenceRequest','sweepInclusionRequest','observeSettledSources','originalChildIdentity','free','__destroy_into_raw'],PlatformSettledSources:['inspect','free','__destroy_into_raw'],PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
  PlatformReverseMaker:['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'],
  PlatformReverseRequester:['observe','transportBinding','prepareConnectOnce','inspectAck','acceptAckOnce','prepareIntentOnce','inspectReverseAcceptFrame','acceptReverseOnce','close','free','__destroy_into_raw'],
  PlatformReverseLeader:['preview','completeInitialLeader','materializeLeader','inspectLeaderRecovery','prepareLeaderRecovery','previewFundedLeader','prepareFundedLeader','recoveryCatalogSupported','close','free','__destroy_into_raw'],

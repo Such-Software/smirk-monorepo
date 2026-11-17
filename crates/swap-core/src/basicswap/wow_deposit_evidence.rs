@@ -533,6 +533,71 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
     found.ok_or(EvidenceError::Ownership)
 }
 
+/// Fixed read-only request for the exact retained sweep and its deposit anchor.
+pub(in crate::basicswap::protocol_vault_async) fn retained_sweep_request(
+    capsule: &SettlementCapsule, signed: &[u8],
+) -> Result<serde_json::Value> {
+    capsule.validate().map_err(|_| EvidenceError::Binding)?;
+    let anchor = capsule.wow_anchor.as_ref().ok_or(EvidenceError::Unknown)?;
+    if anchor.height == 0 || anchor.height > 9_007_199_254_740_991 {
+        return Err(EvidenceError::Bounds);
+    }
+    let transaction = parse_transaction(signed)?.hash();
+    Ok(serde_json::json!({"transaction":hex::encode(transaction),"prior_tip_height":anchor.height}))
+}
+
+/// Positive inclusion of a previously validated exact sweep, relative to the selected node.
+/// This is not a cross-chain terminal permit and makes no chainwork claim.
+pub(in crate::basicswap::protocol_vault_async) struct VerifiedSweepInclusion {
+    pub(in crate::basicswap::protocol_vault_async) transaction: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) source_digest: [u8; 32],
+    pub(in crate::basicswap::protocol_vault_async) tip_height: u64,
+    pub(in crate::basicswap::protocol_vault_async) tip_hash: [u8; 32],
+}
+
+pub(in crate::basicswap::protocol_vault_async) fn verify_retained_sweep_inclusion(
+    capsule: &SettlementCapsule, signed: &[u8], raw: &[u8],
+) -> Result<VerifiedSweepInclusion> {
+    capsule.validate().map_err(|_| EvidenceError::Binding)?;
+    if signed.is_empty() || raw.is_empty() || raw.len() > MAX_FRAME {
+        return Err(EvidenceError::Bounds);
+    }
+    let source: SourceEvidence = serde_json::from_slice(raw).map_err(|_| EvidenceError::Malformed)?;
+    if source.schema_version != 1 || source.inclusion_height == 0
+        || source.inclusion_height < capsule.wow_restore_origin
+        || source.tip_height < source.inclusion_height || source.blocks.0.is_empty()
+        || source.blocks.0.windows(2).any(|p| p[0].height >= p[1].height)
+    { return Err(EvidenceError::Malformed); }
+    let confirmations = source.tip_height.checked_sub(source.inclusion_height)
+        .and_then(|n| n.checked_add(1)).ok_or(EvidenceError::Bounds)?;
+    if confirmations < u64::from(capsule.wow_min_confirmations.max(10)) {
+        return Err(EvidenceError::DepositConfirmations);
+    }
+    let wire = decode_hex(&source.transaction_blob, MAX_TX)?;
+    if wire != signed { return Err(EvidenceError::Binding); }
+    let tx = parse_transaction(&wire)?;
+    if tx.hash() != hash32(&source.transaction)? { return Err(EvidenceError::Binding); }
+    let blocks: Vec<_> = source.blocks.0.iter().map(parse_block).collect::<Result<_>>()?;
+    let find = |height| source.blocks.0.iter().position(|b| b.height == height).ok_or(EvidenceError::Unknown);
+    let inclusion = find(source.inclusion_height)?;
+    let tip = find(source.tip_height)?;
+    let tip_hash = blocks[tip].hash().map_err(|_| EvidenceError::Malformed)?;
+    if tip_hash != hash32(&source.tip_hash)? { return Err(EvidenceError::Binding); }
+    let parent = find(source.tip_height.checked_sub(1).ok_or(EvidenceError::Bounds)?)?;
+    if blocks[tip].block.header.previous != blocks[parent].hash().map_err(|_| EvidenceError::Malformed)? {
+        return Err(EvidenceError::Reorg);
+    }
+    let anchor = capsule.wow_anchor.as_ref().ok_or(EvidenceError::Unknown)?;
+    if source.tip_height < anchor.height || blocks[find(anchor.height)?].hash().map_err(|_| EvidenceError::Malformed)? != anchor.hash {
+        return Err(EvidenceError::Reorg);
+    }
+    if blocks[inclusion].block.transactions.iter().filter(|id| **id == tx.hash()).count() != 1 {
+        return Err(EvidenceError::Binding);
+    }
+    Ok(VerifiedSweepInclusion { transaction: tx.hash(), source_digest: Sha256::digest(raw).into(),
+        tip_height: source.tip_height, tip_hash })
+}
+
 /// Accept only the exact source frame which minted this native proof.
 pub(in crate::basicswap::protocol_vault_async) fn ring_for_sweep(
     deposit: &VerifiedWowDeposit,
@@ -1171,6 +1236,25 @@ fn synthetic_capsule_evidence_inner(
     )
     .unwrap();
     synthetic_transaction_evidence(capsule, ring, changed_prior, tx)
+}
+
+/// Fixture-only inclusion source for an exact retained sweep. The remaining source
+/// fields are unused by the inclusion verifier and do not attest recipient ownership.
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+pub(in crate::basicswap::protocol_vault_async) fn synthetic_sweep_inclusion(
+    capsule: &SettlementCapsule, signed: &[u8],
+) -> Vec<u8> {
+    let tx = parse_transaction(signed).unwrap();
+    let mut source: serde_json::Value = serde_json::from_slice(&synthetic_capsule_evidence(capsule, false)).unwrap();
+    let row = &mut source["blocks"][0];
+    let block_source: SourceBlock = serde_json::from_value(row.clone()).unwrap();
+    let mut block = parse_block(&block_source).unwrap();
+    block.block.transactions = vec![tx.hash()];
+    row["hash"] = hex::encode(block.hash().unwrap()).into();
+    row["blob"] = hex::encode(block.serialize().unwrap()).into();
+    source["transaction"] = hex::encode(tx.hash()).into();
+    source["transaction_blob"] = hex::encode(signed).into();
+    serde_json::to_vec(&source).unwrap()
 }
 
 /// Synthetic selected-node evidence for an already-public exact transaction.

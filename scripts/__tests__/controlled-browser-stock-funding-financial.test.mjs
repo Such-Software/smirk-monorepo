@@ -91,7 +91,7 @@ test('inverse owner-attested pair binds stock LTC and Smirk WOW only',()=>{
  const excessive=copy(f.publicReview);excessive.policy.operations.push(copy(excessive.policy.operations[0]));assert.throws(()=>reviewedFundingOperations(excessive,f.review,f.assessment,receipt,()=>sha,now));
 });
 
-test('fixed three-operation dispatcher joins durable outcomes after revocation and refuses new admission',async()=>{
+test('fixed dispatcher joins durable outcomes after revocation and refuses new admission',async()=>{
  const {fixedRemoteDispatcher}=await import('../controlled-browser-stock-funding-financial.mjs');
  const events=[];let release;const gate=new Promise(resolve=>{release=resolve;});
  const outbox={inspect:()=>({policySha256:sha}),async admit(value){events.push('admit');await gate;return{admissionId:'one'};},
@@ -106,6 +106,32 @@ test('fixed three-operation dispatcher joins durable outcomes after revocation a
  assert.equal((await bridge.dispatch(request('outcome'))).ok,true);
  assert.ok(events.includes('unknown'));bridge.retired();assert.equal((await bridge.dispatch(request('outcome'))).ok,false);
  assert.equal(events.filter(value=>value==='admit').length,1);
+});
+test('actual dispatcher routes an exact fee plan only to its authorizer and refuses unknown operations',async()=>{
+ const {fixedRemoteDispatcher}=await import('../controlled-browser-stock-funding-financial.mjs');
+ const calls=[],ack={status:'authorized',admissionId:'synthetic-admission',operationId:'campaign:ltc-1',planSha256:sha};
+ const outbox={inspect:()=>({policySha256:sha}),async admit(payload){calls.push({method:'admit',payload});return ack;},
+ async authorizeFeePlan(payload,plan){calls.push({method:'fee-plan',payload,plan});return ack;},
+ async prepare(payload){calls.push({method:'prepare',payload});return ack;},
+ async recordOutcome(payload,outcome){calls.push({method:'outcome',payload,outcome});return ack;}};
+ const bridge=fixedRemoteDispatcher(outbox,sha,['campaign:ltc-1'],()=>{},JSON.parse);
+ const payload={review:{operationId:'campaign:ltc-1'}},plan={asset:'ltc',sourceAddress:'source',destination:'destination',amountAtomic:'1000',maxFeeAtomic:'100',inputIds:['1'.repeat(64)+':0'],sweep:false};
+ for(const operation of ['admit','fee-plan','prepare','outcome']){
+  const request={operation,payload,...operation==='fee-plan'?{plan}:{},...operation==='outcome'?{outcome:'unknown'}:{}};
+  const before=calls.length,reply=await bridge.dispatch(JSON.stringify(request));assert.equal(reply.ok,true);assert.equal(reply.value,ack);
+  assert.deepEqual(calls.slice(before),[{method:operation,payload,...operation==='fee-plan'?{plan}:{},...operation==='outcome'?{outcome:'unknown'}:{}}]);
+ }
+ for(const operation of ['other','',null,undefined]){const before=calls.length;assert.equal((await bridge.dispatch(JSON.stringify({operation,payload}))).ok,false);assert.equal(calls.length,before);}
+ bridge.revoke();const before=calls.length;assert.equal((await bridge.dispatch(JSON.stringify({operation:'fee-plan',payload,plan}))).ok,false);assert.equal(calls.length,before);
+ assert.equal((await bridge.dispatch(JSON.stringify({operation:'outcome',payload,outcome:'unknown'}))).ok,true);
+ bridge.retired();assert.equal((await bridge.dispatch(JSON.stringify({operation:'outcome',payload,outcome:'unknown'}))).ok,false);
+});
+test('pending fee authorization is single flight and a late acknowledgment cannot outlive revocation',async()=>{
+ const {fixedRemoteDispatcher}=await import('../controlled-browser-stock-funding-financial.mjs');let release,authorizations=0,outcomes=0;
+ const gate=new Promise(resolve=>{release=resolve;}),outbox={inspect:()=>({policySha256:sha}),async authorizeFeePlan(){authorizations++;await gate;return {status:'authorized'};},async recordOutcome(){outcomes++;return {status:'durable'};}};
+ const bridge=fixedRemoteDispatcher(outbox,sha,['campaign:ltc-1'],()=>{},JSON.parse),raw=JSON.stringify({operation:'fee-plan',payload:{review:{operationId:'campaign:ltc-1'}},plan:{}});
+ const first=bridge.dispatch(raw);assert.equal((await bridge.dispatch(raw)).ok,false);bridge.revoke();release();assert.equal((await first).ok,false);
+ assert.equal(authorizations,1);assert.equal(outcomes,0);
 });
 test('reported submission must agree with authoritative retained Outbox outcome and complete browser retirement',async()=>{
  const {assertOutboxReports,assertFundingReports,knownRemoteRetirement}=await import('../controlled-browser-stock-funding-financial.mjs');

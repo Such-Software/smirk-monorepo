@@ -1120,6 +1120,10 @@ impl SettlementCapsule {
             &self.refund
         }
     }
+    /// Digest of the exact authenticated original child checkpoint, never its contents.
+    pub(in crate::basicswap::protocol_vault_async) fn original_child_digest(&self) -> [u8; 32] {
+        self.source_v6
+    }
     pub(in crate::basicswap::protocol_vault_async) fn unsigned_lock(&self) -> &[u8] {
         &self.lock
     }
@@ -1148,6 +1152,22 @@ impl SettlementCapsule {
             "ltcPreflightDigest32":hex::encode(preflight),
             "capsuleDigest32":hex::encode(self.digest()),"checkpointDigest32":hex::encode(checkpoint),"checkpointRevision":revision.to_string(),"unsignedLockTxid":lock.compute_txid().to_string()
         })).map_err(|_|Failure::Encoding)
+    }
+    /// The parent txid commits the graph body, not the peer's signature nonce.
+    pub(in crate::basicswap::protocol_vault_async) fn verify_observed_refund(&self, tx: &Transaction) -> Result<()> {
+        let expected: Transaction = deserialize(&self.refund).map_err(|_| Failure::Identity)?;
+        let lock: Transaction = deserialize(&self.lock).map_err(|_| Failure::Identity)?;
+        if tx.input.len() != 1 || !super::observed_witness::same_body(tx, &expected) {
+            return Err(Failure::Identity);
+        }
+        let witness = tx.input[0].witness.to_vec();
+        if witness.len() != 4 || !witness[0].is_empty() || witness[3] != self.lock_script {
+            return Err(Failure::Identity);
+        }
+        let prevout = lock.output.get(usize::try_from(tx.input[0].previous_output.vout).map_err(|_| Failure::Identity)?).ok_or(Failure::Identity)?;
+        let script = ScriptBuf::from_bytes(self.lock_script.clone());
+        super::observed_witness::verify_peer(tx, &script, prevout, &self.leader_key, &witness[1])?;
+        super::observed_witness::verify_peer(tx, &script, prevout, &self.follower_key, &witness[2])
     }
     pub(in crate::basicswap::protocol_vault_async) fn claim(
         &self,
@@ -1189,18 +1209,10 @@ impl SettlementCapsule {
             )
             .map_err(|_| Failure::Identity)?
             .to_byte_array();
-        {
-            use k256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
-            let der = witness[2].strip_suffix(&[1]).ok_or(Failure::Identity)?;
-            let signature = Signature::from_der(der).map_err(|_| Failure::Identity)?;
-            if signature.to_der().as_bytes() != der {
-                return Err(Failure::Identity);
-            }
-            VerifyingKey::from_sec1_bytes(&self.follower_key)
-                .map_err(|_| Failure::Identity)?
-                .verify_prehash(&message, &signature.normalize_s())
-                .map_err(|_| Failure::Identity)?;
-        }
+        super::observed_witness::verify_peer(
+            &claim, &ScriptBuf::from_bytes(self.lock_script.clone()), output,
+            &self.follower_key, &witness[2],
+        )?;
         let statement = ClaimExtraction {
             capsule: self.digest(),
             transaction: claim.compute_txid().to_byte_array(),

@@ -1,3 +1,5 @@
+import {currentNativeHistoricalProduct} from '../../../../core/src/internal/native-historical-product';
+import {currentHistoricalFollowerSupport} from '../../../../core/src/internal/native-ordinary-follower-admission';
 /** Actual presentation policy body with modeled compile-time inputs, never runtime activation. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +10,8 @@ test('taker presentation requires the exact recovery product and every actual so
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeSwapSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery';
- const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean,initial=true,historical=true,campaign=false)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentForwardFollowerCampaign',code+';return readNativeSwapSourcePolicy;')(configuration,ltc,wow,follower,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',()=>({}),()=>({}),()=>initial?{}:null,()=>historical?{}:null,()=>campaign?{}:null);
+ const tuple=currentHistoricalFollowerSupport('browser')!.source;
+ const read=(configuration:any,ltc:boolean,wow:boolean,follower:boolean,initial=true,historical=true,campaign=false)=>new Function('currentNativeHistoricalProduct','nativeHistoricalProductSource','ORDINARY_LEADER_BUILD_SURFACE','configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentForwardFollowerCampaign',code+';return readNativeSwapSourcePolicy;')(currentNativeHistoricalProduct,()=>tuple,'browser',configuration,ltc,wow,follower,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',()=>({}),()=>({}),()=>initial?{}:null,()=>historical?{}:null,()=>campaign?{}:null);
  assert.equal(read({enabled:true,metadata:{selector}},true,true,true)().takerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,true,false)().makerAuthoring,'available');
  assert.equal(read({enabled:true,metadata:{selector}},true,false,false)().makerAuthoring,'unavailable');
@@ -27,7 +30,8 @@ test('existing follower recovery requires the fixed recovery product but cannot 
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeSwapSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery';
- const read=(configuration:any)=>new Function('configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy();')(configuration,false,false,false,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse');
+ const tuple=currentHistoricalFollowerSupport('browser')!.source;
+ const read=(configuration:any)=>new Function('currentNativeHistoricalProduct','nativeHistoricalProductSource','ORDINARY_LEADER_BUILD_SURFACE','configuration','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','INITIAL_ACTIVE_FOLLOWER_ENABLED','FOLLOWER_RECOVERY_PRODUCT_SELECTOR','REVERSE_PRODUCT_SELECTOR',code+';return readNativeSwapSourcePolicy();')(currentNativeHistoricalProduct,()=>tuple,'browser',configuration,false,false,false,selector,'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse');
  assert.equal(read({enabled:true,metadata:{selector}}).followerRecovery,'available');
  assert.equal(read({enabled:true,metadata:{selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse'}}).followerRecovery,'available');
  assert.equal(read({enabled:true,metadata:{selector}}).takerAuthoring,'unavailable');

@@ -7,7 +7,6 @@
   ],
   "permissions": [
     "core:default",
-    "store:default",
     "shell:default",
     "updater:default",
     "http:default",
@@ -27,6 +26,27 @@
           "url": "https://backend.smirk.cash/api/v1/*"
         }
       ]
-    }
+    },
+    "allow-smirk-browser-open",
+    "allow-smirk-browser-close",
+    "allow-smirk-browser-set-init-scripts",
+    "allow-smirk-browser-new-tab",
+    "allow-smirk-browser-close-tab",
+    "allow-smirk-browser-switch-tab",
+    "allow-smirk-browser-navigate",
+    "allow-smirk-browser-go-back",
+    "allow-smirk-browser-go-forward",
+    "allow-smirk-browser-reload",
+    "allow-smirk-browser-set-frame-rect",
+    "allow-smirk-browser-hide-frame",
+    "allow-smirk-browser-claim-page-request",
+    "allow-smirk-browser-commit-page-request",
+    "allow-smirk-browser-respond-page-request",
+    "allow-smirk-local-swap-available",
+    "allow-smirk-local-swap-open",
+    "allow-smirk-local-swap-command",
+    "allow-smirk-local-swap-refresh",
+    "allow-smirk-wallet-store-read",
+    "allow-smirk-wallet-store-mutate"
   ]
 }

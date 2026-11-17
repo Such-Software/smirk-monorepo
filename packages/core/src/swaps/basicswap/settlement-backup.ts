@@ -1,3 +1,5 @@
+import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from './deadline-observation';
+import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -8,7 +10,7 @@ import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryName
   type NativeRecoveryCatalogCodec } from './protocol-recovery';
 import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
   settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
-import { ltcLedgerNamespace, validateLtcLedgerEnvelope, assertNativeBackupReservation,
+import { ltcLedgerNamespace, validateLtcLedgerEnvelope, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
 
@@ -78,7 +80,7 @@ function prewalk(input: unknown): void {
 }
 export type BackupCipherEnvelope = Readonly<{ schema: 1; kind: string; namespace: string; genesis: string;
   id: string; revision: number; ciphertextHex: string }>;
-export type BackupLedgerEnvelope = Readonly<{ schema: 1; namespace: string; genesis: string; revision: number; fence: string; ciphertextHex: string }>;
+export type BackupLedgerEnvelope = SpendLedgerBackupEnvelope;
 export interface NativeSettlementBackupComponents {
   readonly ltc: Readonly<{ namespace32: string; ledger: BackupLedgerEnvelope;
     latch: Readonly<{ present: true; value: Readonly<{ schema: 1; fingerprint: string; namespace: string; genesis: string; state: 'Enrolled' }>; digest32: string }>;
@@ -90,6 +92,7 @@ export interface NativeSettlementBackupComponents {
     record: Readonly<{ present: true; ciphertextHex: string; digest32: string }> }>;
 }
 export interface NativeSettlementBackupMetadata {
+  readonly deadlines?: NativeSwapDeadlineObservation | null;
   readonly schema: 1; readonly tag: 'leader-settlement'; readonly session32: string; readonly graphDigest32: string;
   readonly preparationDigest32: string; readonly capsuleDigest32: string; readonly checkpointDigest32: string;
   readonly checkpointRevision: string; readonly unsignedLockTxid: string; readonly fundingReady: false;
@@ -107,9 +110,12 @@ export interface NativeSettlementBackupBundle {
   readonly components: NativeSettlementBackupComponents;
 }
 export function backupMetadata(input: unknown): NativeSettlementBackupMetadata {
+  const hasDeadlines=Boolean(input&&typeof input==='object'&&Object.hasOwn(input,'deadlines'));
   const value = object(input, ['schema', 'tag', 'session32', 'graphDigest32', 'preparationDigest32', 'capsuleDigest32',
     'checkpointDigest32', 'checkpointRevision', 'unsignedLockTxid', 'fundingReady', 'fundingObserved', 'watchAcknowledged',
-    'messageExpiresAt', 'fundingValidUntil', 'wowWatchAddress', 'wowRestoreOrigin', 'effects']);
+    'messageExpiresAt', 'fundingValidUntil', 'wowWatchAddress', 'wowRestoreOrigin', 'effects',...(hasDeadlines?['deadlines']:[])]);
+  let deadlines:NativeSwapDeadlineObservation|null=null;
+  if(hasDeadlines){try{if(value.deadlines===undefined)return backupFail('metadata');deadlines=nativeSwapDeadlineObservation(value.deadlines);}catch{return backupFail('metadata');}}
   if (value.schema !== 1 || value.tag !== 'leader-settlement' || value.fundingReady !== false
     || typeof value.fundingObserved !== 'boolean' || typeof value.watchAcknowledged !== 'boolean') return backupFail('metadata');
   const expiry = object(value.messageExpiresAt, ['msg4', 'msg5']);
@@ -123,7 +129,7 @@ export function backupMetadata(input: unknown): NativeSettlementBackupMetadata {
   });
   if (['msg4', 'msg5', 'refund', 'refund-spend'].some(kind => !seen.has(kind))) return backupFail('effects');
   const address = text(value.wowWatchAddress, 256); if (!/^[A-Za-z0-9]+$/.test(address)) return backupFail('metadata');
-  return Object.freeze({ schema: 1, tag: 'leader-settlement', session32: digest(value.session32), graphDigest32: digest(value.graphDigest32),
+  return Object.freeze({ schema: 1, tag: 'leader-settlement', ...(hasDeadlines?{deadlines}:{}), session32: digest(value.session32), graphDigest32: digest(value.graphDigest32),
     preparationDigest32: digest(value.preparationDigest32), capsuleDigest32: digest(value.capsuleDigest32), checkpointDigest32: digest(value.checkpointDigest32),
     checkpointRevision: u64(value.checkpointRevision), unsignedLockTxid: digest(value.unsignedLockTxid), fundingReady: false,
     fundingObserved: value.fundingObserved, watchAcknowledged: value.watchAcknowledged,
@@ -149,10 +155,7 @@ export function backupComponents(input: unknown, fingerprint: string): NativeSet
   const all = object(input, ['ltc', 'catalog', 'settlement', 'child']);
   const ltc = object(all.ltc, ['namespace32', 'ledger', 'latch', 'addressBook']), ns = ltcLedgerNamespace(fingerprint);
   if (ltc.namespace32 !== ns) return backupFail('wallet_identity');
-  const rawLedger = object(ltc.ledger, ['schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex']);
-  if (rawLedger.schema !== 1 || rawLedger.namespace !== ns) return backupFail('ledger');
-  const ledger: BackupLedgerEnvelope = Object.freeze({ schema: 1, namespace: ns, genesis: digest(rawLedger.genesis), revision: integer(rawLedger.revision, 0),
-    fence: digest(rawLedger.fence), ciphertextHex: ciphertext(rawLedger.ciphertextHex, 4 * 1024 * 1024 + 40) });
+  const ledger = validateSpendLedgerBackup(ltc.ledger, ns, 4 * 1024 * 1024 + 40, backupFail);
   const marker = object(ltc.latch, ['present', 'value', 'digest32']), latch = object(marker.value, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
   if (marker.present !== true || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== ns
     || latch.genesis !== ledger.genesis || latch.state !== 'Enrolled' || hash(encoder.encode(canonicalJson(latch))) !== marker.digest32) return backupFail('latch');
@@ -218,6 +221,45 @@ export function validateNativeSettlementBackupBundle(input: unknown): NativeSett
       productWasmDigest32: digest(source.productWasmDigest32), productGlueDigest32: digest(source.productGlueDigest32),
       walletWasmDigest32: digest(source.walletWasmDigest32), algorithmId: NATIVE_SETTLEMENT_BACKUP_ALGORITHM }), nativeMetadata: metadata, components });
 }
+/** Version 2 retains every released child beside the complete encrypted indexes.
+ * Structural validation is not source-V6 authentication or restore admission.
+ */
+export interface NativeSettlementBackupBundleV2 {
+  readonly schema:2; readonly kind:'ready-maker-multicase-backup';
+  readonly fingerprint:string; readonly selected:NativeSettlementBackupBundle['selected'];
+  readonly source:NativeSettlementBackupBundle['source']; readonly nativeMetadata:NativeSettlementBackupMetadata;
+  readonly components:NativeSettlementBackupComponents;
+  readonly children:readonly Readonly<{child:NativeSettlementBackupComponents['child'];originalChildDigest32:string}>[];
+}
+export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSettlementBackupBundleV2 {
+  prewalk(input);
+  const value=object(input,['schema','kind','fingerprint','selected','source','nativeMetadata','components','children']);
+  if(value.schema!==2||value.kind!=='ready-maker-multicase-backup')return backupFail('schema');
+  const fingerprint=digest(value.fingerprint),selected=object(value.selected,['caseId','descriptorJson','descriptorDigest32','locatorId','protocolNamespace32']);
+  const components=backupComponents(value.components,fingerprint);
+  const selectedLocators=components.catalog.locators.filter(row=>row.id===selected.locatorId);
+  const selectedCases=components.settlement.cases.filter(row=>row.id===selected.caseId);
+  if(selectedLocators.length!==1||selectedCases.length!==1||!Array.isArray(value.children)
+    ||value.children.length!==components.settlement.cases.length||value.children.length!==components.catalog.locators.length
+    ||value.children.length<1||value.children.length>256)return backupFail('association');
+  // Reuse the unmodified v1 selected-case contract. Full indexes are authenticated separately.
+  const selectedV1=validateNativeSettlementBackupBundle({schema:1,kind:'ready-maker-backup',fingerprint,
+    selected:value.selected,source:value.source,nativeMetadata:value.nativeMetadata,
+    components:{...components,catalog:{...components.catalog,locators:selectedLocators},settlement:{...components.settlement,cases:selectedCases}}});
+  const seen=new Set<string>();let previous='';
+  const children=value.children.map(raw=>{
+    const row=object(raw,['child','originalChildDigest32']);
+    const child=backupComponents({...components,child:row.child},fingerprint).child;
+    const originalChildDigest32=digest(row.originalChildDigest32);
+    if(seen.has(child.namespace32)||child.namespace32<=previous||child.record.digest32!==originalChildDigest32)return backupFail('child_association');
+    previous=child.namespace32;seen.add(child.namespace32);return Object.freeze({child,originalChildDigest32});
+  });
+  const selectedChildren=children.filter(row=>row.child.namespace32===selectedV1.selected.protocolNamespace32);
+  if(selectedChildren.length!==1||canonicalJson(selectedChildren[0]!.child)!==canonicalJson(components.child))return backupFail('child_association');
+  return Object.freeze({schema:2,kind:'ready-maker-multicase-backup',fingerprint,selected:selectedV1.selected,
+    source:selectedV1.source,nativeMetadata:selectedV1.nativeMetadata,components,children:Object.freeze(children)});
+}
+
 export function serializeBackupEnvelope(value: NativeRecoveryEnvelope | SettlementEnvelope): BackupCipherEnvelope {
   return Object.freeze({ schema: 1, kind: value.kind, namespace: value.namespace, genesis: value.genesis,
     id: value.id, revision: value.revision, ciphertextHex: bytesToHex(value.ciphertext) });
@@ -232,8 +274,7 @@ function settlementEnvelope(value: BackupCipherEnvelope): SettlementEnvelope {
 export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBundle, ledgerCodec: WalletLtcLedgerCodec,
   catalogCodec: NativeRecoveryCatalogCodec, settlementCodec: SettlementCodec): void {
   const c = bundle.components, descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
-  const ledgerValue = c.ltc.ledger, { ciphertextHex, ...ledgerHeader } = ledgerValue;
-  const ledger: WalletLtcLedgerEnvelope = validateLtcLedgerEnvelope({ ...ledgerHeader, ciphertext: hexToBytes(ciphertextHex) }, c.ltc.namespace32);
+  const ledger: WalletLtcLedgerEnvelope = validateLtcLedgerEnvelope(decodeSpendLedgerBackup(c.ltc.ledger), c.ltc.namespace32);
   const state = ledgerCodec.open(ledger);
   assertNativeBackupReservation(state, descriptor);
   const ca = catalogCodec.open(recoveryEnvelope(c.catalog.anchor)), ci = catalogCodec.open(recoveryEnvelope(c.catalog.index));
@@ -260,9 +301,62 @@ export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBun
   // Core binds opaque child bytes to the retained original V6 readback. Later historical opening validates
   // capsule/effects; it does not independently authenticate the unused released child.
 }
+/** Authenticate every stored index and case without granting restore or funding.
+ * Child-to-capsule identity still requires the corresponding live native owner.
+ */
+export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBackupBundleV2,ledgerCodec:WalletLtcLedgerCodec,
+  catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec):readonly Readonly<{
+    caseId:string;locatorId:string;namespace32:string;checkpointDigest32:string;originalChildDigest32:string;
+  }>[] {
+  const checked=validateNativeSettlementBackupBundleV2(bundle),c=checked.components;
+  const ledger=validateLtcLedgerEnvelope(decodeSpendLedgerBackup(c.ltc.ledger),c.ltc.namespace32);
+  const ledgerState=ledgerCodec.open(ledger);
+  const ca=catalogCodec.open(recoveryEnvelope(c.catalog.anchor)),ci=catalogCodec.open(recoveryEnvelope(c.catalog.index));
+  if(ca.kind!=='anchor'||ci.kind!=='index'||ca.fingerprint!==checked.fingerprint||ca.genesis!==ci.genesis
+    ||ci.entries.length!==c.catalog.locators.length)return backupFail('catalog_index');
+  const locators=new Map<string,Extract<ReturnType<NativeRecoveryCatalogCodec['open']>,{kind:'locator'}>>();
+  for(let n=0;n<c.catalog.locators.length;n++){
+    const envelope=recoveryEnvelope(c.catalog.locators[n]!),value=catalogCodec.open(envelope),entry=ci.entries[n]!;
+    if(value.kind!=='locator'||value.phase!=='Ready'||!value.prepared||value.genesis!==ca.genesis
+      ||value.id!==entry.id||value.revision!==entry.revision||value.descriptorDigest32!==entry.descriptorDigest32
+      ||nativeRecoveryEnvelopeDigest(envelope)!==entry.envelopeDigest32||locators.has(value.id))return backupFail('catalog_association');
+    locators.set(value.id,value);
+  }
+  const sa=settlementCodec.open(settlementEnvelope(c.settlement.anchor)),si=settlementCodec.open(settlementEnvelope(c.settlement.index));
+  if(sa.kind!=='anchor'||si.kind!=='index'||sa.fingerprint!==checked.fingerprint||sa.genesis!==si.genesis
+    ||si.entries.length!==c.settlement.cases.length)return backupFail('settlement_index');
+  const usedLocators=new Set<string>(),usedChildren=new Set<string>(),rows=[];
+  const walletScope=hash(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(checked.fingerprint),new Uint8Array([1])));
+  for(let n=0;n<c.settlement.cases.length;n++){
+    const envelope=settlementEnvelope(c.settlement.cases[n]!),value=settlementCodec.open(envelope),entry=si.entries[n]!;
+    if(value.kind!=='case'||value.phase!=='Ready'||!value.capsule||value.genesis!==sa.genesis||value.id!==entry.id
+      ||envelope.ciphertext.length!==entry.byteLength||settlementEnvelopeDigest(envelope)!==entry.envelopeDigest32)return backupFail('settlement_association');
+    const descriptor=validateSettlementDescriptor(value.descriptor),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+    const original=JSON.parse(recovery.ownerDescriptorJson) as {backendIdentity32:string};
+    if(recovery.session.walletScope32!==walletScope||descriptor.backendIdentity32!==original.backendIdentity32
+      ||descriptor.session32!==recovery.session32||descriptor.graphDigest32!==recovery.graphDigest32
+      ||descriptor.reservationOperation32!==recovery.reservation.operationId||descriptor.planDigest32!==recovery.reservation.planDigest
+      ||descriptor.authorityHistory32!==recovery.reservation.authorityHistory||settlementCaseId(c.settlement.namespace32,value.descriptor)!==value.id
+      ||nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)!==descriptor.readyLocatorId)return backupFail('association');
+    assertNativeBackupAssociationForInspection(ledgerState,descriptor);
+    const locator=locators.get(descriptor.readyLocatorId),prepared=locator?.prepared;
+    if(!locator||!prepared||usedLocators.has(locator.id)||locator.descriptor!==descriptor.recoveryDescriptorJson
+      ||prepared.checkpointDigest32!==descriptor.sourceV5Digest32||prepared.preparedDigest32!==descriptor.readyPreparedDigest32
+      ||hash(encoder.encode(JSON.stringify(prepared)))!==descriptor.readyAcknowledgementDigest32)return backupFail('catalog_association');
+    const children=checked.children.filter(row=>row.child.namespace32===recovery.protocolNamespace32);
+    if(children.length!==1||usedChildren.has(recovery.protocolNamespace32))return backupFail('child_association');
+    if(value.id===checked.selected.caseId&&(value.descriptor!==checked.selected.descriptorJson||value.capsule.digest32!==checked.nativeMetadata.checkpointDigest32))return backupFail('settlement_association');
+    usedLocators.add(locator.id);usedChildren.add(recovery.protocolNamespace32);
+    rows.push(Object.freeze({caseId:value.id,locatorId:locator.id,namespace32:recovery.protocolNamespace32,
+      checkpointDigest32:value.capsule.digest32,originalChildDigest32:children[0]!.originalChildDigest32}));
+  }
+  if(usedLocators.size!==locators.size||usedChildren.size!==checked.children.length)return backupFail('association');
+  return Object.freeze(rows);
+}
+
 export type NativeSettlementDirection = 'ltc-for-wow' | 'wow-for-ltc';
 /** A public header projection, never a funding admission. Seal/open callers authenticate the bundle first. */
-export function nativeSettlementBackupDirection(bundle:NativeSettlementBackupBundle):NativeSettlementDirection {
+export function nativeSettlementBackupDirection(bundle:Pick<NativeSettlementBackupBundle,'selected'>):NativeSettlementDirection {
   const descriptor=validateSettlementDescriptor(bundle.selected.descriptorJson),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
   return recovery.schema===2?'wow-for-ltc':'ltc-for-wow';
 }
@@ -326,4 +420,20 @@ export function decodeBackupBody(input: Uint8Array): NativeSettlementBackupBundl
   catch { return backupFail('encoding'); }
   const bundle = validateNativeSettlementBackupBundle(value);
   if (canonicalJson(bundle) !== text) return backupFail('encoding'); return bundle;
+}
+
+/** Version 2 body encoding is explicit; v1 readers continue to reject it. */
+export function encodeBackupBodyV2(input:unknown):Uint8Array {
+  const value=validateNativeSettlementBackupBundleV2(input),text=canonicalJson(value);
+  if(text.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+  const bytes=encoder.encode(text);if(bytes.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+  return bytes;
+}
+export function decodeBackupBodyV2(input:Uint8Array):NativeSettlementBackupBundleV2 {
+  if(!(input instanceof Uint8Array)||input.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+  let value:unknown,text:string;
+  try{text=new TextDecoder('utf-8',{fatal:true}).decode(input);value=JSON.parse(text);}catch{return backupFail('encoding');}
+  const bundle=validateNativeSettlementBackupBundleV2(value);
+  if(canonicalJson(bundle)!==text)return backupFail('encoding');
+  return bundle;
 }

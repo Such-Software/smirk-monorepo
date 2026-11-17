@@ -79,10 +79,13 @@ const CMD_GO_FORWARD = 'smirk_browser_go_forward';
 const CMD_RELOAD = 'smirk_browser_reload';
 const CMD_SET_FRAME_RECT = 'smirk_browser_set_frame_rect';
 const CMD_HIDE_FRAME = 'smirk_browser_hide_frame';
+const CMD_COMMIT_PAGE_REQUEST = 'smirk_browser_commit_page_request';
+const CMD_CLAIM_PAGE_REQUEST = 'smirk_browser_claim_page_request';
 const CMD_RESPOND_PAGE_REQUEST = 'smirk_browser_respond_page_request';
 
 const EVT_SNAPSHOT = 'smirk:browser:snapshot';
 const EVT_PAGE_REQUEST = 'smirk:browser:page-request';
+const EVT_PAGE_CANCEL = 'smirk:browser:page-cancel';
 
 // The init-script transport name. Must match the value passed to
 // `getPageApiInjectionScript({ transport: { kind: 'tauri', event } })`.
@@ -97,6 +100,7 @@ export const TAURI_DAPP_RPC_EVENT = 'smirk:dapp:rpc';
  * for architecture notes.
  */
 export class TauriBrowserController implements DappBrowserController {
+  readonly requiresEffectGuard = true;
   private opened = false;
   private lifecycleRequest: 'open' | 'close' = 'close';
   private lifecycleResult: Promise<void> = Promise.resolve();
@@ -106,6 +110,8 @@ export class TauriBrowserController implements DappBrowserController {
   private pageRequestHandler: PageRequestHandler | null = null;
   private snapshotUnlisten: (() => void) | null = null;
   private pageRequestUnlisten: (() => void) | null = null;
+  private pageCancelUnlisten: (() => void) | null = null;
+  private readonly requestControllers = new Map<number,AbortController>();
   private latestSnapshot: BrowserSnapshot | null = null;
   private setRectTimer: number | null = null;
   private pendingRect: BrowserFrameRect | null = null;
@@ -299,42 +305,34 @@ export class TauriBrowserController implements DappBrowserController {
       for (const sub of this.subscribers) sub(e.payload);
     });
 
-    this.pageRequestUnlisten = await listen<{
-      requestId: number;
-      origin: string;
-      tab: TabId;
-      payload: unknown;
-    }>(EVT_PAGE_REQUEST, async (event) => {
+    this.pageCancelUnlisten = await listen<{requestId:number}>(EVT_PAGE_CANCEL, event => {
+      this.requestControllers.get(event.payload?.requestId)?.abort();
+    });
+    this.pageRequestUnlisten = await listen<{ requestId: number }>(EVT_PAGE_REQUEST, async (event) => {
       const handler = this.pageRequestHandler;
-      if (!handler) return;
-      const pageReq: PageRequest = {
-        origin: event.payload.origin,
-        tab: event.payload.tab,
-        request: event.payload.payload,
-      };
+      if (!handler || !Number.isSafeInteger(event.payload?.requestId)) return;
+      const requestId = event.payload.requestId;
+      const controller = new AbortController();this.requestControllers.set(requestId,controller);
+      let claimed: { origin: string; tab: TabId; payload: unknown };
+      try { claimed = await invoke(CMD_CLAIM_PAGE_REQUEST, { requestId }); } catch { this.requestControllers.delete(requestId); return; }
+      if (controller.signal.aborted) { this.requestControllers.delete(requestId); return; }
+      const freeze = (v:unknown):unknown => { if(v && typeof v==='object'){for(const child of Object.values(v))freeze(child);Object.freeze(v);}return v; };
+      const payload=freeze(structuredClone(claimed.payload));
+      let committed:Promise<void>|undefined;
+      const effect=Object.freeze({signal:controller.signal,commit:()=>committed ??= invoke<void>(CMD_COMMIT_PAGE_REQUEST,{requestId})});
+      const pageReq: PageRequest = Object.freeze({ origin: claimed.origin, tab: claimed.tab, request: payload, effect });
       let response: unknown;
-      try {
-        response = await handler(pageReq);
-      } catch (e) {
-        response = {
-          type: 'SMIRK_RESPONSE',
-          v: 1,
-          id: (event.payload.payload as { id?: number }).id ?? 0,
-          error: {
-            code: 'INTERNAL',
-            message: e instanceof Error ? e.message : String(e),
-          },
-        };
-      }
-      // Route the response back to the originating tab via Rust.
-      await invoke(CMD_RESPOND_PAGE_REQUEST, {
-        requestId: event.payload.requestId,
-        response,
-      });
+      try { response = await handler(pageReq); }
+      catch { response = { type: 'SMIRK_RESPONSE', v: 1, id: (claimed.payload as { id?: number }).id ?? 0, error: { code: 'INTERNAL', message: 'Wallet request failed.' } }; }
+      try { await invoke(CMD_RESPOND_PAGE_REQUEST, { requestId, response }); } catch { /* Navigation or close retired the request. */ } finally { this.requestControllers.delete(requestId); }
     });
   }
 
   private detachListeners(): void {
+    for (const controller of this.requestControllers.values()) controller.abort();
+    this.requestControllers.clear();
+    this.pageCancelUnlisten?.();
+    this.pageCancelUnlisten = null;
     this.snapshotUnlisten?.();
     this.snapshotUnlisten = null;
     this.pageRequestUnlisten?.();

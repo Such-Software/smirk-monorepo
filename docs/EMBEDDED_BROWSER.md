@@ -1,8 +1,8 @@
 # Embedded browser architecture
 
-> Status: stable · Updated 2026-09-27 · Applies to: desktop embedded browser contributors
+> Status: stable · Updated 2026-11-15 · Applies to: desktop embedded browser contributors
 
-The v0.3.0 desktop source embeds dapp pages through native Tauri webviews on macOS
+The desktop source embeds dapp pages through native Tauri webviews on macOS
 and Windows, and DOM iframes on Linux. The browser extension uses the user's
 browser and does not mount this embedded browser. A Capacitor transport shape
 exists in the dapp API package, but no mobile wallet shell or native mobile
@@ -66,8 +66,8 @@ The interface also supplies initialization scripts and a page-request handler,
 but platform constraints determine what a controller can implement.
 
 The Linux controller cannot inject JavaScript into a cross-origin document or
-inspect that document's native history. Dapps install the iframe page adapter
-themselves, and the controller tracks navigation initiated through the wallet.
+inspect that document's native history. It offers browsing only, without a
+wallet provider, and tracks navigation initiated through the wallet.
 A site can also refuse framing. Native and iframe controllers therefore do not
 promise identical browser behavior.
 
@@ -109,22 +109,32 @@ the extension's Nostr provider, app-encryption methods, `getBackend`,
 `disconnect`, or `isConnected`. Shared dispatcher support does not expand that
 page surface automatically.
 
-## Linux iframe bridge
+## Linux browsing-only sandbox
 
-`IframeBrowserContent` renders the controller's tabs as iframes. Inactive tabs
-remain mounted and hidden. Reloading or navigating changes the frame key so a
-new document loads.
+The desktop entry selects the controller's immutable `browsingOnly` policy.
+`IframeBrowserContent` renders its tabs with `sandbox="allow-scripts allow-forms"`.
+Pages have opaque origins and cannot access the wallet DOM or its origin's
+storage. Same-origin access, popups, top navigation, downloads, and clipboard
+permissions are not granted. Referrers are suppressed. Inactive tabs stay
+mounted and hidden; reloading or navigating remounts a fresh frame.
 
-The page calls `installSmirkPageApi()` and sends requests to its parent through
-`postMessage`. The wallet matches the browser-provided `event.source` to a
-frame it owns and uses `event.origin` as the requesting origin. Replies target
-the same source and origin. The page adapter accepts responses only from its
-parent and, if configured, the expected wallet origin.
+Host navigation accepts remote HTTPS pages and inert `about:blank` only.
+Credential-bearing URLs, local app origins, loopback destinations, and other
+schemes refuse before changing tab state. Embedded page navigation remains
+subject to the browser's opaque sandbox. Sites may refuse framing, and sites
+requiring cookies, origin storage, downloads, or popups may not work.
 
-The iframe is not a sandbox for untrusted scripts. Pages retain their own script,
-cookie, and navigation behavior. The wallet's origin permissions and operation
-approvals control access to wallet operations. Do not grant wallet authority
-based on a page-supplied origin or on a frame merely being present.
+No page-message listener is installed for this policy. The controller also
+refuses to retain or dispatch a wallet handler, independent of the component.
+The visible notice says that connections and signing are unavailable on Linux
+desktop. Installing a page-side adapter cannot create a wallet provider.
+
+Synthetic Chromium checks exercise the actual component with a same-origin
+attacker fixture, and source tests exercise controller and desktop selection.
+These do not qualify WebKitGTK sandbox behavior. Actual Linux host validation
+remains required before claiming the platform's runtime security behavior.
+Other explicitly configured iframe hosts retain their existing policy; this
+change does not grant them new wallet authority or change D1's native bridge.
 
 ## Frame placement and approvals
 

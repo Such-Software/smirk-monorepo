@@ -1,6 +1,7 @@
 /** Recovery presentation carries public metadata and explicit choices only. */
 import {useState} from 'preact/hooks';
-import {Button} from '@smirk/ui';
+import {Button,NativeSwapDeadlines,type NativeSwapSettlementMetadata} from '@smirk/ui';
+import {NativeSwapReminderPanel} from './native-swap-reminder-panel';
 import {atomicToText} from './format';
 import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -13,6 +14,7 @@ export interface NativeFollowerRecoveryPanelProps {
 }
 export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
  const [text,setText]=useState('');const view=props.view;
+ const timing=(view?.metadata as (NativeFollowerRecoveryView['metadata']&Pick<NativeSwapSettlementMetadata,'deadlines'>)|undefined)?.deadlines??null;
  const live=props.available&&props.ready!==false&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
  const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
   onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
@@ -20,13 +22,15 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   <h2>Restore a WOW for LTC swap</h2>
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
    :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
-  {!props.available&&<p role="status">Follower recovery is unavailable in this build.</p>}
+  {!props.available&&<p role="status">Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.</p>}
   {!view&&<label>Encrypted recovery file<input data-testid="native-saved-open" type="file" disabled={!props.available||props.ready===false||props.busy||props.activeSession}
    onChange={event=>{const file=event.currentTarget.files?.[0];event.currentTarget.value='';if(props.available&&props.ready!==false&&!props.busy&&!props.activeSession&&file)props.onOpen(file);}}/></label>}
   {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
   {view&&<>
    <p role="status">Recovery: {view.phase}. {view.busy?'Action pending.':''}</p>
+   <NativeSwapDeadlines observation={timing}/>
+   <NativeSwapReminderPanel metadata={view.metadata} busy={props.busy||view.busy}/>
    <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
@@ -40,6 +44,12 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    </details>
    {action('dispatch-claim','Review and broadcast retained LTC claim')}
    <details><summary>Refund and recovery</summary><p>Preparation verifies current chain conditions. Each broadcast requires separate approval. These controls cannot fund a new swap.</p>
+    {action('prepare-refund','Check first timelock and retain the original Litecoin refund')}
+    {action('dispatch-refund','Review and broadcast original Litecoin refund')}
+    {action('retry-refund','Rebroadcast exact saved Litecoin refund')}
+    {action('retry-claim','Rebroadcast exact saved Litecoin claim')}
+    {action('retry-swipe','Rebroadcast exact saved Litecoin recovery')}
+    {action('retry-wow-sweep','Rebroadcast exact saved WOW recovery')}
     {action('prepare-swipe','Check LTC refund conditions')}
     {action('dispatch-swipe','Review and broadcast retained LTC recovery')}
     {action('prepare-sweep','Check WOW refund conditions')}

@@ -15,7 +15,6 @@ SPEC.loader.exec_module(OBSERVER)
 BID = 'ab' * 28
 OFFER = 'cd' * 28
 CANARY = 'PUBLIC_PRIVATE_COLUMN_CANARY'
-REFERENCE = Path('/Users/jw/src/basicswap-reference')
 
 
 class PublicSnapshotTests(unittest.TestCase):
@@ -23,6 +22,7 @@ class PublicSnapshotTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix='basicswap-public-snapshot-', dir='/private/tmp' if Path('/private/tmp').exists() else None)
         self.addCleanup(self.temporary.cleanup)
         self.path = Path(self.temporary.name) / 'synthetic.sqlite'
+        self.reference = Path(self.temporary.name) / 'synthetic-reference'
         self.create()
 
     def connect(self):
@@ -48,7 +48,7 @@ class PublicSnapshotTests(unittest.TestCase):
         self.path.chmod(0o600)
 
     def observe(self, **options):
-        args = dict(reference=REFERENCE, bid_id=BID, offer_id=OFFER, coin_from='LTC', coin_to='WOW')
+        args = dict(reference=self.reference, bid_id=BID, offer_id=OFFER, coin_from='LTC', coin_to='WOW')
         args.update(options)
         # Source authority is tested separately. Portable synthetic tests do not
         # require a developer-specific checkout or execute upstream modules.
@@ -170,7 +170,7 @@ class PublicSnapshotTests(unittest.TestCase):
         link = self.path.with_name('link.sqlite');link.symlink_to(self.path)
         with patch.object(OBSERVER, 'verify_reference'):
             with self.assertRaises(OBSERVER.ObservationRefusal):
-                OBSERVER.observe_transactions(link, reference=REFERENCE,bid_id=BID,offer_id=OFFER,coin_from='LTC',coin_to='WOW')
+                OBSERVER.observe_transactions(link, reference=self.reference,bid_id=BID,offer_id=OFFER,coin_from='LTC',coin_to='WOW')
         link.unlink();os.link(self.path,link);self.refusal('unsafe_snapshot');link.unlink()
         sidecar=Path(str(self.path)+'-wal');sidecar.write_text(CANARY);self.refusal('snapshot_sidecars_present');sidecar.unlink()
         with patch.object(OBSERVER.os,'getuid',return_value=os.getuid()+1):
@@ -195,7 +195,7 @@ class PublicSnapshotTests(unittest.TestCase):
             OBSERVER.verify_reference(Path(self.temporary.name)/'not-a-checkout')
         with patch.object(OBSERVER.subprocess,'check_output',side_effect=[b'not-the-pin',b'']):
             with self.assertRaises(OBSERVER.ObservationRefusal) as caught:
-                OBSERVER.verify_reference(REFERENCE)
+                OBSERVER.verify_reference(self.reference)
         self.assertEqual(caught.exception.code,'source_not_pinned')
 
 

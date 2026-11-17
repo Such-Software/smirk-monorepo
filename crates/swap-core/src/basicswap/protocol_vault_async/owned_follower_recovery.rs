@@ -17,6 +17,16 @@ pub(super) struct Archive {
     pub(super) checkpoint: Vec<u8>,
     pub(super) metadata_json: String,
 }
+/// Owner-bound positive WOW inclusion only. It cannot retire a cross-chain association.
+/// No serialization or caller constructor is provided.
+#[allow(dead_code)]
+pub(super) struct SweepInclusionObservation {
+    wallet: [u8; 32], scope: [u8; 32], session: [u8; 32], graph: [u8; 32], capsule: [u8; 32], namespace: [u8; 32],
+    checkpoint: [u8; 32], revision: u64, fence: [u8; 32],
+    original_checkpoint: [u8; 32], original_ltc_proof: [u8; 32], checked_at: u64,
+    wire: [u8; 32], transaction: [u8; 32], source: [u8; 32],
+    tip_height: u64, tip_hash: [u8; 32],
+}
 pub(super) struct Owner<S: AsyncFencedStore, C, R> {
     store: S,
     context: C,
@@ -306,6 +316,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         } else {
             self.retain_initial_deposit(wow)?;
             self.state.claim = Some(candidate);
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await?;
         }
@@ -337,6 +348,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         if self.state.swipe_prepared.is_empty() {
             self.retain_initial_deposit(wow)?;
             self.state.swipe_prepared = candidate;
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await?;
         }
@@ -384,6 +396,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             self.state.deposit = deposit;
             self.state.sweep_prepared = preparation;
             self.state.sweep_started = true;
+            self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
             self.state.anchor = chain.anchor;
             self.save().await
         }
@@ -423,12 +436,37 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.state.sweep_signed = wire;
         self.save().await
     }
+    /// Retain only the original capsule's fully signed first-CSV refund.
+    pub(super) async fn prepare_refund(&mut self, ltc: &[u8], wow: &[u8]) -> Result<()> {
+        self.current()?;
+        self.check_deposit(wow)?;
+        let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
+        let wire = self.state.capsule.mature_refund(&chain)?;
+        if !self.state.refund_signed.is_empty() {
+            if self.state.refund_signed != wire { return Err(Failure::Identity); }
+            return Ok(());
+        }
+        self.retain_initial_deposit(wow)?;
+        self.state.migrate_v2()?;
+        self.state.refund_signed = wire;
+        self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
+        self.state.anchor = chain.anchor;
+        self.save().await
+    }
     pub(super) async fn begin_effect(
         &mut self,
         kind: state::EffectKind,
         ltc: &[u8],
         wow: &[u8],
     ) -> Result<[u8; 32]> {
+        self.begin_effect_inner(kind, ltc, wow, false).await
+    }
+    /// Explicit owner-authorized retry of exactly the retained signed bytes.
+    pub(super) async fn retry_effect(&mut self, kind: state::EffectKind, ltc: &[u8], wow: &[u8]) -> Result<[u8; 32]> {
+        self.begin_effect_inner(kind, ltc, wow, true).await
+    }
+    async fn begin_effect_inner(&mut self, kind: state::EffectKind, ltc: &[u8], wow: &[u8], retry: bool) -> Result<[u8; 32]> {
+        if self.ready_effect.is_some() { return Err(Failure::Reserved); }
         let checked = self.current()?;
         self.check_deposit(wow)?;
         let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
@@ -443,14 +481,25 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
                     return Err(Failure::Identity);
                 }
             }
-            state::EffectKind::WowSweep => {
-                if self.state.capsule.refund_spend_body(&chain)? != self.state.refund_spend {
+            state::EffectKind::Refund => {
+                if self.state.capsule.mature_refund(&chain)? != self.state.refund_signed {
                     return Err(Failure::Identity);
                 }
             }
+            state::EffectKind::WowSweep => {
+                let fresh = self.state.capsule.refund_spend(&chain)?;
+                let retained = self.state.capsule.refund_spend_wire(&self.state.refund_spend)?;
+                if fresh.capsule != retained.capsule || fresh.claim_txid != retained.claim_txid
+                    || fresh.peer_spend.as_slice() != retained.peer_spend.as_slice() {
+                    return Err(Failure::Identity);
+                }
+                // Keep the original witness digest used by the durable sweep
+                // preparation; re-observation validates without replacing it.
+            }
         }
         self.current()?;
-        let digest = self.state.begin_effect(kind)?;
+        let digest = if retry { self.state.retry_effect(kind)? } else { self.state.begin_effect(kind)? };
+        self.state.deadline_observation = self.state.capsule.deadline_observation(&chain, self.now).ok();
         self.state.anchor = chain.anchor;
         self.save().await?;
         self.current()?;
@@ -1188,6 +1237,57 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
 }
 
 impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
+    /// Construct only the fixed source request for the retained sweep.
+    #[allow(dead_code)]
+    pub(super) fn sweep_inclusion_request(&mut self) -> Result<serde_json::Value> {
+        self.current()?;
+        let signed = self.state.wire(state::EffectKind::WowSweep)?;
+        let view = super::wow_settlement::Capsule::FollowerRefundSpend(&self.state.capsule).view();
+        let request = super::wow_settlement::wow_deposit_evidence::retained_sweep_request(&view, signed)?;
+        self.current()?;
+        Ok(request)
+    }
+
+    /// Verify the already retained sweep against a fresh selected-source frame.
+    /// This proves neither the other chain's outcome nor consensus finality.
+    #[allow(dead_code)]
+    pub(super) fn observe_sweep_inclusion(&mut self, raw: &[u8]) -> Result<SweepInclusionObservation> {
+        let checked_at = self.current()?;
+        let signed = self.state.wire(state::EffectKind::WowSweep)?;
+        let view = super::wow_settlement::Capsule::FollowerRefundSpend(&self.state.capsule).view();
+        let proof = super::wow_settlement::wow_deposit_evidence::verify_retained_sweep_inclusion(&view, signed, raw)?;
+        let locator = self.state.capsule.locator();
+        let observation = SweepInclusionObservation {
+            wallet: locator.wallet, scope: locator.scope, session: locator.session, graph: self.state.capsule.graph, capsule: locator.capsule,
+            namespace: locator.namespace, checkpoint: self.digest, revision: self.state.revision,
+            fence: self.grant.fence(), original_checkpoint: self.state.capsule.parent_digest,
+            original_ltc_proof: self.state.capsule.original_ltc_proof, checked_at,
+            wire: hash(signed), transaction: proof.transaction,
+            source: proof.source_digest, tip_height: proof.tip_height, tip_hash: proof.tip_hash,
+        };
+        self.current()?;
+        Ok(observation)
+    }
+
+    /// Reject an observation once its owner or authenticated checkpoint changes.
+    /// Source freshness and the other chain still require independent checks.
+    #[allow(dead_code)]
+    pub(super) fn check_sweep_owner_binding(&mut self, observation: &SweepInclusionObservation) -> Result<()> {
+        self.current()?;
+        let locator = self.state.capsule.locator();
+        if observation.wallet != locator.wallet || observation.scope != locator.scope
+            || observation.session != locator.session || observation.graph != self.state.capsule.graph
+            || observation.capsule != locator.capsule || observation.namespace != locator.namespace
+            || observation.checkpoint != self.digest || observation.revision != self.state.revision
+            || observation.fence != self.grant.fence()
+            || observation.original_checkpoint != self.state.capsule.parent_digest
+            || observation.original_ltc_proof != self.state.capsule.original_ltc_proof
+            || observation.wire != hash(self.state.wire(state::EffectKind::WowSweep)?)
+        { return Err(Failure::Identity); }
+        self.current()?;
+        Ok(())
+    }
+
     /// Read-only selected-source observation of the exact retained signed LTC claim.
     pub(super) fn observe_claim_credit(&mut self, raw: &[u8]) -> Result<serde_json::Value> {
         self.current()?;

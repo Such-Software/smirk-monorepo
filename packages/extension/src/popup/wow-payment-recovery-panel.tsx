@@ -8,10 +8,11 @@ import { confirmAction } from './action-dialog';
 /** An explicit read and one explicit action at a time; it never submits on load. */
 export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
   const [snapshot,setSnapshot]=useState<{wallet:UnlockedWallet;rows:readonly WowRecoveryRow[]}|null>(null),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[confirming,setConfirming]=useState(false);
+  const [page,setPage]=useState(0);
   const rows=snapshot?.wallet===wallet?snapshot.rows:null;
   const active=useRef<AbortController|null>(null),consent=useRef<AbortController|null>(null),generation=useRef(0),mounted=useRef(false),currentWallet=useRef(wallet),currentRows=useRef(rows);currentWallet.current=wallet;currentRows.current=rows;
   const retirePending=()=>{active.current?.abort();consent.current?.abort();active.current=null;consent.current=null;};
-  useEffect(()=>{mounted.current=true;generation.current++;setSnapshot(null);setMessage('');setBusy(false);setConfirming(false);return()=>{mounted.current=false;generation.current++;retirePending();};},[wallet]);
+  useEffect(()=>{mounted.current=true;generation.current++;setPage(0);setSnapshot(null);setMessage('');setBusy(false);setConfirming(false);return()=>{mounted.current=false;generation.current++;retirePending();};},[wallet]);
   useEffect(()=>{const hidden=()=>{if(document.visibilityState!=='visible'){generation.current++;retirePending();setSnapshot(null);setBusy(false);setConfirming(false);}};document.addEventListener('visibilitychange',hidden);return()=>document.removeEventListener('visibilitychange',hidden);},[]);
   const run=async (work:(signal:AbortSignal)=>Promise<readonly WowRecoveryRow[]>)=>{
     if(!mounted.current||currentWallet.current!==wallet||active.current||consent.current||document.visibilityState!=='visible')return;
@@ -29,24 +30,30 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
       const agreed=await confirmAction(`${label}\n\n${formatAmountWithTicker(BigInt(row.amountAtomic),'wow')} to ${row.recipient}\nMaximum fee: ${formatAmountWithTicker(BigInt(row.maxFeeAtomic),'wow')}`,controller.signal);
       if(!agreed||controller.signal.aborted||!mounted.current||currentWallet.current!==wallet||epoch!==generation.current||!currentRows.current?.includes(row)||document.visibilityState!=='visible')return;
       consent.current=null;setConfirming(false);
-      await run(async signal=>{const status=await actOnWowRecovery(wallet,row,kind,signal);const result=await readWowRecovery(wallet,signal);
-        if(!signal.aborted&&mounted.current&&currentWallet.current===wallet&&epoch===generation.current&&kind==='check')setMessage(status==='confirmed'?'The selected server reported this payment in a block. Network chainwork is not independently checked.':status==='conflicted'?'The selected server reported another transaction spending an input from this payment. Network chainwork is not independently checked.':'The selected server could not confirm this payment yet.');return result;});
+      await run(async signal=>{const status=await actOnWowRecovery(wallet,row,kind,signal);const result=await readWowRecovery(wallet,signal,page);
+        if(!signal.aborted&&mounted.current&&currentWallet.current===wallet&&epoch===generation.current){
+          if(kind==='check')setMessage(status==='confirmed'?'The selected server reported this payment in a block. Network chainwork is not independently checked.':status==='conflicted'?'The selected server reported another transaction spending an input from this payment. Network chainwork is not independently checked.':'The selected server could not confirm this payment yet.');
+          else if(kind==='retry'||kind==='broadcast')setMessage(status==='submitted'?'The selected server accepted the saved transaction. Confirmation is still required.':'The submission outcome is unknown. The same signed payment remains saved.');
+        }return result;});
     } catch {
       if(mounted.current&&currentWallet.current===wallet&&epoch===generation.current)setMessage('Payment recovery confirmation is unavailable. Close this screen and try again.');
     } finally {
       if(consent.current===controller){consent.current=null;if(mounted.current&&currentWallet.current===wallet)setConfirming(false);}
     }
   };
-  return <details data-testid="wow-payment-recovery"><summary>Review an unfinished WOW payment</summary>
+  return <details data-testid="wow-payment-recovery"><summary>Review saved WOW payments</summary>
     <p>Review saved payment details before continuing.</p>
-    <button type="button" data-testid="wow-recovery-read" disabled={busy||confirming} onClick={()=>void run(signal=>readWowRecovery(wallet,signal))}>Check saved payments</button>
+    <button type="button" data-testid="wow-recovery-read" disabled={busy||confirming} onClick={()=>void run(signal=>readWowRecovery(wallet,signal,page))}>Check saved payments</button>
+    <button type="button" disabled={busy||confirming||page===0} onClick={()=>{const next=page-1;setPage(next);void run(signal=>readWowRecovery(wallet,signal,next));}}>Newer records</button>
+    <button type="button" disabled={busy||confirming} onClick={()=>{const next=page+1;setPage(next);void run(signal=>readWowRecovery(wallet,signal,next));}}>Older records</button>
     {message&&<p role="status">{message}</p>}
-    {rows&&rows.length===0&&<p>No unfinished ordinary WOW payments were found.</p>}
+    {rows&&rows.length===0&&<p>No ordinary WOW payments were found on this page.</p>}
     {rows?.map(row=><section key={row.operation32}>
       <p>{formatAmountWithTicker(BigInt(row.amountAtomic),'wow')} to {row.recipient}</p>
       {row.feeAtomic!==null?<p>Fee: {formatAmountWithTicker(BigInt(row.feeAtomic),'wow')}</p>:<p>Maximum fee: {formatAmountWithTicker(BigInt(row.maxFeeAtomic),'wow')}</p>}
       {row.transaction32&&<p>Transaction: {row.transaction32}</p>}
       {row.kind==='ControlledWow'?<p>This payment requires its original authorization.</p>:
+       row.phase==='Signed'&&row.attempt==='submitted'?<p>The server accepted this payment. Check its current block inclusion below.</p>:
        row.phase==='Signed'&&row.attempt!=='none'?<p>Submission status is unknown. Check the transaction before sending again.</p>:
        row.phase==='PreparingStarted'?<p>Preparation was interrupted before signing.</p>:
        row.phase==='SigningStarted'?<p>Signing was interrupted. You can continue this saved payment.</p>:
@@ -54,7 +61,8 @@ export function WowPaymentRecoveryPanel({wallet}:{wallet:UnlockedWallet}) {
       {row.kind==='OrdinaryWow'&&['Reserved','PreparingStarted'].includes(row.phase)&&<button type="button" data-testid="wow-recovery-release" disabled={busy||confirming} onClick={()=>void action(row,'release','Release this unsigned payment?')}>Release unsigned payment</button>}
       {row.kind==='OrdinaryWow'&&['Reserved','Prepared','SigningStarted'].includes(row.phase)&&<button type="button" data-testid="wow-recovery-sign" disabled={busy||confirming} onClick={()=>void action(row,'prepare-sign','Prepare and sign this saved payment?')}>Prepare and sign</button>}
       {row.kind==='OrdinaryWow'&&row.phase==='Signed'&&row.attempt==='none'&&<button type="button" data-testid="wow-recovery-broadcast" disabled={busy||confirming} onClick={()=>void action(row,'broadcast','Submit this signed payment?')}>Submit signed payment</button>}
-      {row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid="wow-recovery-check" disabled={busy||confirming} onClick={()=>void action(row,'check','Check this payment with the selected server?')}>Check payment</button>}
+      {row.kind==='OrdinaryWow'&&row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid="wow-recovery-retry" disabled={busy||confirming} onClick={()=>void action(row,'retry','Resubmit the exact saved signed payment?')}>Resubmit exact payment</button>}
+      {row.phase==='Signed'&&['intent','unknown','submitted'].includes(row.attempt)&&<button type="button" data-testid="wow-recovery-check" disabled={busy||confirming} onClick={()=>void action(row,'check','Check this payment with the selected server?')}>Check payment</button>}
     </section>)}
   </details>;
 }

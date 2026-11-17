@@ -5,8 +5,11 @@
 This document owns the proposed P2P interaction and recovery contract.
 [Native settlement](SWAP_SETTLEMENT.md) owns the implementation sequence and
 pair-specific qualification. The [protocol implementation](swap-core.md) provides disabled messaging, public
-verification, transaction graph and persistence primitives. No P2P wallet
-settlement capability is enabled.
+verification, transaction graph and persistence primitives. Public initial
+settlement authoring is closed. Qualified historical recovery is selected
+separately and must remain reachable from persisted saved-swap state. The
+explicitly selected private desktop requester is a capped test cohort, not public
+release authority. Compiled settlement WASM does not activate a role.
 The initial design supports both taking and publishing offers. Browse offers
 and My offers share the same settlement, progress and recovery contract.
 

@@ -3,6 +3,7 @@ declare module '@smirk/internal/native-swap-product-config' {
     enabled: true;
     clientSourceCommit40: string;
     metadata: import('./native-swap-product-policy').NativeProductMetadata;
+    walletWasmSha256?: string;
     wasmUrl: string;
   }>;
   export function loadProduct(): Promise<{
@@ -18,6 +19,7 @@ declare module '@smirk/internal/native-swap-product-config' {
     PlatformFollowerRecovery?: typeof import('@smirk/internal/protocol-owner-wasm').PlatformFollowerRecovery;
     PlatformOwnedJournal: typeof import('@smirk/internal/protocol-owner-wasm').PlatformOwnedJournal;
     PlatformHistoricalPrepared: typeof import('@smirk/internal/protocol-owner-wasm').PlatformHistoricalPrepared;
+    PlatformSettledSources: typeof import('@smirk/internal/protocol-owner-wasm').PlatformSettledSources;
     PlatformLeaderSettlement: typeof import('@smirk/internal/protocol-owner-wasm').PlatformLeaderSettlement;
   }>;
 }

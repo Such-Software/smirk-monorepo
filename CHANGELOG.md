@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-03 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-16 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -10,18 +10,67 @@ This monorepo packages the Smirk Wallet browser extension (Chrome MV3
 UI / asset / swap libraries that power both. Version numbers refer to
 the public wallet build.
 
-Backend changes that don't affect wallet behaviour land separately in
+Backend changes that don't affect wallet behavior land separately in
 the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
+## [0.3.2] - unreleased candidate
+
+### Release status and swap safety
+
+- This is an unreleased candidate. Source checks do not establish signing,
+  notarization, distribution or a completed protocol 8 swap.
+- New native peer-to-peer authoring is closed in public builds. Qualified saved
+  swap recovery remains separate from new-trade admission. A private capped
+  requester test is explicitly selected and is not a public release capability.
+- Public release builds clear inherited private cohort selection, refuse private
+  authority at admission, and verify the staged product and artifact provenance.
+- The native settlement implementation targets BasicSwap 0.19.2, protocol 8.
+  Legacy 0.19.0 compatibility remains a separate immutable reference. Fundless
+  message-codec tests do not establish settlement, refund or swipe readiness.
+- Keep the recovery file as well as the wallet seed for an admitted test swap.
+  A swap requires chain observation and recovery through its timelock window;
+  closing or locking the wallet can prevent required actions. Do not assume a
+  background recovery service is running.
+
+### Changed
+
+- Swap choices show configured, usable providers. Retired providers cannot start
+  new swaps; saved records remain available for status. The native engine uses
+  the Peer-to-peer label and keeps its independent source admission checks.
+- The account selector and refresh/lock actions share a compact, responsive
+  sidebar toolbar.
+
+
 ### Added
+
+- Admitted saved swaps show chain-relative recovery timing and optional local
+  reminders. Reminder status reports stale snapshots, suspension, offline state,
+  clock changes and delivery failures; fresh chain checks still govern recovery.
 
 - Older-address reminders: dismiss a reminder or snooze it until tomorrow for
   each address. Findings remain in Settings with their Move action and a
   Restore reminder button, including balances too small to cover a network fee.
 
 ### Fixed
+
+- Retain older LTC and WOW payment records without counting safely released or
+  freshly verified payments against the active payment limit. Signed history and
+  spent-input exclusions remain authenticated and included in recovery backups.
+- Saved WOW payments remain available for current inclusion checks after they
+  move into history. An uncertain submission can retry its exact saved signed
+  transaction after fresh authorization.
+- Saved swaps remain reachable after reopening a popup or unlocking through the
+  grace period, with guidance to open the persistent wallet for recovery.
+- Bind desktop embedded-browser approval requests to the actual native document
+  and its current navigation state.
+- Grin sends retain encryption to the typed recipient address; an unverified
+  server registration cannot substitute a different recipient identity.
+- Canceling a sweep fee approval leaves the payment unsigned and allows another
+  attempt without treating cancellation as a submitted or successful payment.
+- Swap recovery verifies valid replacement peer signatures against the agreed
+  transaction body while preserving strict local and adaptor-signature checks.
 
 - Monero and Wownero sends and sweeps: replenish duplicate-heavy decoy samples
   within a bounded number of requests, keeping every ring full and unique.

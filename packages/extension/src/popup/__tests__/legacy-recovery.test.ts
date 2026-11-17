@@ -1,4 +1,6 @@
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
+import {buttonsByText, click} from '../../../../ui/src/components/__tests__/mini-dom';
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -129,7 +131,9 @@ test('waiting tips are listed: pending and stuck claims, not finished ones', asy
   assert.equal(server.calls.find((c) => c.path === '/tips/social/received')?.auth, 'Bearer t');
 });
 
-test('a targeted old tip is opened with the old key, swept to this wallet, and confirmed', async () => {
+test('a targeted old tip is opened with the old key, swept to this wallet, and confirmed', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   // The tip as a v0.2.x sender made it: a random key, sealed to the recipient's
   // BTC key at the time (m/44'), ephemeral pubkey || ciphertext.
   const tipPriv = secp256k1.utils.randomPrivateKey();
@@ -146,7 +150,9 @@ test('a targeted old tip is opened with the old key, swept to this wallet, and c
     'POST /tips/social/tip1/confirm-sweep': () => ({ json: {} }),
   });
   try {
+    feeUi.beforeContinue(() => { approvals++; assert.equal(chain.broadcasts.length, 0); assert.ok(document.body.textContent?.includes(OUR_BTC)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
     const r = await withUnlockedSession(() => claimLegacyTip(wallet, 'tip1', { fetchImpl: server.impl }));
+    assert.equal(approvals, 1);
     assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.equal(chain.broadcasts.length, 1);
     const tx = Transaction.fromRaw(hex.decode(chain.broadcasts[0]!));
@@ -162,6 +168,69 @@ test('a targeted old tip is opened with the old key, swept to this wallet, and c
     assert.deepEqual(confirm?.body, { sweep_txid: 'f'.repeat(64) });
   } finally {
     chainProviders.setUtxo('btc', restore);
+  }
+});
+
+test('canceling an old tip fee returns a refusal without a sweep report and permits a later confirmed retry', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  const tipPriv = secp256k1.utils.randomPrivateKey();
+  const tipAddr = btcAddress(secp256k1.getPublicKey(tipPriv, true));
+  const sealed = createEncryptedTipPayload(tipPriv, legacyBtcLtcKey(MNEMONIC, 'btc').publicKey);
+  const encryptedKey = sealed.ephemeralPubkey + sealed.encryptedKey;
+  const chain = fakeBtc(tipAddr, [{ value: 50_000, height: 100 }]);
+  const restore = chainProviders.utxo('btc');
+  chainProviders.setUtxo('btc', chain.provider);
+  let signs = 0;
+  const sign = Transaction.prototype.sign;
+  t.mock.method(Transaction.prototype, 'sign', function(this: Transaction, ...args: Parameters<typeof sign>) {
+    signs++;
+    return sign.apply(this, args);
+  });
+  const server = fakeServer({
+    'POST /auth/extension': () => ({ json: { access_token: 't', user: { id: 'u', is_new: false } } }),
+    'POST /tips/social/cancel-tip/claim': () => ({ json: { success: true, encrypted_key: encryptedKey, tip_address: tipAddr } }),
+    'GET /tips/social/cancel-tip': () => ({ json: { asset: 'btc', amount: 50_000 } }),
+    'POST /tips/social/cancel-tip/confirm-sweep': () => ({ json: {} }),
+  });
+  const reports = () => server.calls.filter(c => c.path.endsWith('/confirm-sweep'));
+  try {
+    let canceledPrompts = 0;
+    feeUi.beforeContinue(() => {
+      canceledPrompts++;
+      // Authentication and claim metadata precede fee consent legitimately.
+      assert.ok(server.calls.some(c => c.path === '/auth/extension'));
+      assert.ok(server.calls.some(c => c.path.endsWith('/claim')));
+      assert.equal(signs, 0);
+      assert.equal(chain.broadcasts.length, 0);
+      assert.equal(reports().length, 0);
+      click(buttonsByText(document.body as never, /^Cancel$/)[0]!);
+    });
+    const refused = await withUnlockedSession(() => claimLegacyTip(wallet, 'cancel-tip', { fetchImpl: server.impl }));
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.match(refused.error, /confirmation was canceled/);
+    assert.equal(canceledPrompts, 1);
+    assert.equal(signs, 0);
+    assert.equal(chain.broadcasts.length, 0);
+    assert.equal(reports().length, 0);
+
+    // Re-fetch the same sealed claim and confirm through the real fee dialog.
+    // This proves local retry remains usable, not a live server idempotency claim.
+    let confirmedPrompts = 0;
+    feeUi.beforeContinue(() => {
+      confirmedPrompts++;
+      assert.equal(signs, 0);
+      assert.equal(chain.broadcasts.length, 0);
+      assert.equal(reports().length, 0);
+    });
+    const retried = await withUnlockedSession(() => claimLegacyTip(wallet, 'cancel-tip', { fetchImpl: server.impl }));
+    assert.equal(retried.ok, true, retried.ok ? '' : retried.error);
+    assert.equal(confirmedPrompts, 1);
+    assert.equal(signs, 1);
+    assert.equal(chain.broadcasts.length, 1);
+    assert.deepEqual(reports().map(c => c.body), [{ sweep_txid: 'f'.repeat(64) }]);
+  } finally {
+    chainProviders.setUtxo('btc', restore);
+    tipPriv.fill(0);
   }
 });
 
@@ -182,7 +251,9 @@ test('a targeted tip is refused for a seed with no old account: no claim, no swe
   }
 });
 
-test('a link tip still sweeps from its public description when the old server will not sign us in', async () => {
+test('a link tip still sweeps from its public description when the old server will not sign us in', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   const tipPriv = secp256k1.utils.randomPrivateKey();
   const tipAddr = btcAddress(secp256k1.getPublicKey(tipPriv, true));
   const frag = generateUrlFragmentKey();
@@ -204,11 +275,13 @@ test('a link tip still sweeps from its public description when the old server wi
     }),
   });
   try {
+    feeUi.beforeContinue(() => { approvals++; assert.equal(chain.broadcasts.length, 0); assert.ok(document.body.textContent?.includes(OUR_BTC)); });
     const r = await withUnlockedSession(() =>
       claimLegacyTip(wallet, 'tip2', { fragmentKey: frag.encoded, fetchImpl: server.impl }),
     );
     assert.equal(r.ok, true, r.ok ? '' : r.error);
     assert.equal(chain.broadcasts.length, 1);
+    assert.equal(approvals, 1);
     assert.equal(server.calls.some((c) => c.path.endsWith('/confirm-sweep')), false);
   } finally {
     chainProviders.setUtxo('btc', restore);

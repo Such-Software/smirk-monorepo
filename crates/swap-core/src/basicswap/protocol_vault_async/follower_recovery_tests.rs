@@ -119,7 +119,7 @@ fn chain_times(
             version: block::Version::ONE,
             prev_blockhash: prev,
             merkle_root: TxMerkleNode::from_byte_array(root),
-            time: if height > 105 && tip_time.is_some() {
+            time: if height > (if refund.is_some() { 215 } else { 105 }) && tip_time.is_some() {
                 tip_time.unwrap()
             } else if height < 200 {
                 10000 + height as u32 * 150
@@ -162,12 +162,22 @@ fn original_follower_recovery_claim_refund_share_sweep_and_swipe() {
 fn v8_follower_recovery_claim_refund_share_sweep_and_swipe() {
     original_follower_chain_version(60, true, 8);
 }
+#[test]
+fn original_follower_observed_refund_spend_selectors() {
+    original_follower_chain(71, true);
+}
+#[test]
+fn v8_follower_observed_refund_spend_selectors() {
+    original_follower_chain_version(71, true, 8);
+}
+
 pub(super) fn exercise(
     setup: &Setup,
     release: &[u8],
     refund: &[u8],
     refund_spend: &[u8],
     mode: u8,
+    peer_variants: &[(Vec<u8>, Vec<u8>)],
 ) {
     let graph = setup.owner.test_ltc_graph();
     let initial = chain(&graph, None, None, 105, None, false);
@@ -234,6 +244,66 @@ pub(super) fn exercise(
         ),
     )
     .unwrap();
+    if mode == 71 {
+        let native = original.test_capsule();
+        let original_tx: Transaction = deserialize(refund_spend).unwrap();
+        assert_eq!(original_tx.input[0].witness.iter().nth(3).unwrap(), &[1],
+            "locally prepared refund-spend must keep its canonical selector");
+        let canonical = native.refund_spend_wire(refund_spend).unwrap();
+        let swipe_chain = chain(&graph, Some(refund), None, 240, Some(&initial), true);
+        let prior = ltc_evidence::LtcAnchor {
+            height: 240,
+            hash: bitcoin::BlockHash::from_str(swipe_chain["tip"]["hash"].as_str().unwrap()).unwrap().to_byte_array(),
+            source: hash(b"synthetic-selected-Fulcrum-source"),
+        };
+        for (selector, accepted) in [
+            (vec![2], true), (vec![1, 0], true), (vec![0x80, 0], true),
+            (vec![1, 0x80], true), (vec![1; 520], true),
+            ([vec![0; 519], vec![1]].concat(), true),
+            (vec![0x80], false), (vec![], false), (vec![0], false),
+            (vec![0, 0x80], false), ([vec![0; 519], vec![0x80]].concat(), false),
+            (vec![1; 521], false),
+        ] {
+            let mut observed = original_tx.clone();
+            let mut witness = observed.input[0].witness.to_vec();
+            witness[3] = selector;
+            observed.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            assert_eq!(observed.compute_txid(), original_tx.compute_txid());
+            assert_ne!(observed.compute_wtxid(), original_tx.compute_wtxid());
+            let wire = serialize(&observed);
+            let evidence = chain(&graph, Some(refund), Some(&wire), 250, Some(&swipe_chain), false);
+            let parsed = native.chain(evidence.to_string().as_bytes(), &prior).unwrap();
+            let fresh = native.refund_spend(&parsed);
+            let stored = native.refund_spend_wire(&wire);
+            assert_eq!(fresh.is_ok(), accepted, "fresh observed branch selection differs");
+            assert_eq!(stored.is_ok(), accepted, "stored observed branch selection differs");
+            if accepted {
+                for proof in [fresh.unwrap(), stored.unwrap()] {
+                    assert_eq!(proof.claim_txid, canonical.claim_txid);
+                    assert_eq!(proof.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+                }
+            }
+        }
+        for tamper in 0..5 {
+            let mut observed = original_tx.clone();
+            let mut witness = observed.input[0].witness.to_vec();
+            witness[3] = vec![2];
+            match tamper {
+                0 => witness[0] = vec![1],
+                1 => witness[4][0] ^= 1,
+                2 => observed.output[0].value = bitcoin::Amount::from_sat(1),
+                3 => *witness[2].last_mut().unwrap() = 2,
+                _ => witness[1][3] ^= 1,
+            }
+            observed.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            let wire = serialize(&observed);
+            let evidence = chain(&graph, Some(refund), Some(&wire), 250, Some(&swipe_chain), false);
+            let parsed = native.chain(evidence.to_string().as_bytes(), &prior).unwrap();
+            assert!(native.refund_spend(&parsed).is_err(), "true selector must not bypass the fresh body/dummy/script/signature/adaptor gates");
+            assert!(native.refund_spend_wire(&wire).is_err(), "true selector must not bypass the stored body/dummy/script/signature/adaptor gates");
+        }
+        return;
+    }
     if mode == 69 {
         let expected = original.metadata().unwrap();
         recovery::original_open_calls(true);
@@ -749,8 +819,42 @@ pub(super) fn exercise(
             6,
         )
         .unwrap();
-        let cutoff = birth + ltc_evidence::csv_seconds(graph.refund.input[0].sequence).unwrap()
-            - ltc_evidence::RELEASE_MARGIN_SECONDS;
+        let maturity = birth + ltc_evidence::csv_seconds(graph.refund.input[0].sequence).unwrap();
+        if mode == 73 {
+            let before = chain_times(&graph, None, None, 116, Some(&initial), false, Some((maturity-1) as u32));
+            let at = chain_times(&graph, None, None, 116, Some(&initial), false, Some(maturity as u32));
+            let earlier = native.chain(before.to_string().as_bytes(), &prior).unwrap();
+            assert!(native.mature_refund(&earlier).is_err());
+            let mature = native.chain(at.to_string().as_bytes(), &prior).unwrap();
+            assert_eq!(native.mature_refund(&mature).unwrap(), refund);
+            let mut no_unspent=at.clone();no_unspent["unspent"]["lock"]["rows"]=json!([]);
+            let parsed=native.chain(no_unspent.to_string().as_bytes(),&prior).unwrap();assert!(native.mature_refund(&parsed).is_err());
+            let mut competing=at.clone();competing["claim"]=competing["lock"].clone();
+            let parsed=native.chain(competing.to_string().as_bytes(),&prior).unwrap();assert!(native.mature_refund(&parsed).is_err());
+            let mut reorg=at.clone();reorg["prior_anchor"]["hash"]=json!("22".repeat(32));assert!(native.chain(reorg.to_string().as_bytes(),&prior).is_err());
+            let refund_source=chain(&graph,Some(refund),None,240,Some(&initial),true);
+            let parsed=native.chain(refund_source.to_string().as_bytes(),&prior).unwrap();
+            let raw=parsed.source.refund.as_ref().unwrap();let checked=ltc_evidence::raw_transaction(raw,parsed.anchor.height,true).unwrap();
+            let (_,refund_birth)=ltc_evidence::confirmed(&checked,&ltc_evidence::LtcTip{height:parsed.anchor.height.to_string(),median_time:parsed.mtp.to_string()},6).unwrap();
+            let (admitted,original)=native.open_original().unwrap();
+            let (_,_,canonical)=follower_claim::canonical_graph(&original,&admitted).unwrap();
+            let swipe_maturity=refund_birth+ltc_evidence::csv_seconds(canonical.swipe.input[0].sequence).unwrap();
+            for offset in [1,0] {let source=chain_times(&graph,Some(refund),None,240,Some(&initial),true,Some((swipe_maturity-offset) as u32));let parsed=native.chain(source.to_string().as_bytes(),&prior).unwrap();assert_eq!(native.swipe_recipe(&parsed).is_ok(),offset==0);}
+            assert!(advance(&backend, recovered.prepare_refund(before.to_string().as_bytes(), &wow)).is_err());
+            advance(&backend, recovered.prepare_refund(at.to_string().as_bytes(), &wow)).unwrap();
+            let mut again = at.clone(); again["prior_anchor"] = anchor(&at);
+            let digest = advance(&backend, recovered.begin_effect(durable::EffectKind::Refund, again.to_string().as_bytes(), &wow)).unwrap();
+            let first = recovered.take_effect(durable::EffectKind::Refund, digest).unwrap().into_wire();
+            assert_eq!(first, refund);
+            advance(&backend, recovered.finish_effect(durable::EffectKind::Refund, durable::Outcome::Unknown)).unwrap();
+            let second_digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Refund, again.to_string().as_bytes(), &wow)).unwrap();
+            assert_eq!(second_digest, digest);
+            let second = recovered.take_effect(durable::EffectKind::Refund, second_digest).unwrap().into_wire();
+            assert_eq!(second, first);
+            advance(&backend, recovered.close()).unwrap();
+            return;
+        }
+        let cutoff = maturity - ltc_evidence::RELEASE_MARGIN_SECONDS;
         for offset in [0, 1] {
             let raw = chain_times(
                 &graph,
@@ -952,6 +1056,103 @@ pub(super) fn exercise(
         drive_all(&backends, recovered.close()).unwrap();
         return;
     }
+    if mode == 72 || mode == 74 || mode == 75 {
+        let before_latch=backend.borrow().record.clone();
+        assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,claim_chain.to_string().as_bytes(),&wow)).is_err());
+        assert_eq!(backend.borrow().record,before_latch);
+        let first = recovered.take_effect(durable::EffectKind::Claim, claim_intent).unwrap().into_wire();
+        advance(&backend, recovered.finish_effect(durable::EffectKind::Claim, durable::Outcome::Unknown)).unwrap();
+        let mut again = claim_chain.clone(); again["prior_anchor"] = anchor(&claim_chain);
+        if mode == 74 {
+            let key = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+            let current_raw=backend.borrow().record.clone().unwrap();
+            let current=durable::State::decode(&current_raw,&key,&locator).unwrap();
+            // A current V1-version write can include the newer optional deadline;
+            // the preserved old decoder must refuse that unknown field.
+            let mut legacy_json=serde_json::to_value(&current).unwrap();
+            assert!(legacy_json.as_object_mut().unwrap().remove("deadline_observation").is_some());
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&current_raw,&key,&locator).is_err());
+            assert_eq!(legacy_json["version"],1);
+            assert!(legacy_json["effects"].as_array().unwrap().iter().all(|row|row.get("attempts").is_none()));
+            // Construct actual old-format ciphertext with the retained V1 encoder.
+            let mut legacy:crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State=serde_json::from_value(legacy_json.clone()).unwrap();
+            let mut legacy_rng=Rng::new(Rc::new(Cell::new(0)));legacy_rng.counter=97000;
+            let legacy_raw=legacy.encode(&key,&mut legacy_rng).unwrap();
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&legacy_raw,&key,&locator).is_ok());
+            assert_eq!(durable::State::decode(&legacy_raw,&key,&locator).unwrap().wire(durable::EffectKind::Claim).unwrap(),first);
+            // Install the old wire only in the released synthetic store, then
+            // restore the real owner so its expected digest binds those bytes.
+            drive_all(&backends,recovered.close()).unwrap();
+            backends=backends.each_ref().map(|b|Rc::new(RefCell::new(b.borrow_mut().restart_after_known_release().unwrap())));
+            backend=Rc::clone(&backends[2]);backend.borrow_mut().record=Some(legacy_raw.clone());
+            recovery_ctx=lease(locator.clone(),200000);recovery_draws=Rc::new(Cell::new(0));
+            let mut restore_rng=Rng::new(Rc::clone(&recovery_draws));restore_rng.counter=98000;
+            recovered=drive_all(&backends,owner::Owner::restore(backends.each_ref().map(|b|FakeStore(Rc::clone(b))),
+                Rc::clone(&recovery_ctx),setup.root.clone(),locator.clone(),restore_rng)).unwrap();
+            assert_eq!(backend.borrow().record.as_ref().unwrap(),&legacy_raw);
+            backend.borrow_mut().fault=Fault::UnknownAfterCommit;
+            assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,again.to_string().as_bytes(),&wow)).is_err());
+            assert!(recovered.take_effect(durable::EffectKind::Claim,claim_intent).is_err());
+            let migrated_raw=backend.borrow().record.clone().unwrap();
+            let stored=durable::State::decode(&migrated_raw,&key,&locator).unwrap();
+            assert!(crate::basicswap::protocol_vault_async::state_follower_recovery_v1_fixture::State::decode(&migrated_raw,&key,&locator).is_err());
+            // Exercise the owning fenced-store CAS against the stale V1 digest,
+            // even granting the synthetic attacker the currently held fence.
+            let (namespace,fence)={let b=backend.borrow();(b.namespace.unwrap(),b.fence)};
+            let mut stale=command(Kind::Commit,namespace,fence,OperationId(987654));
+            stale.expected=Some(hash(&legacy_raw));stale.next=Some(NextRecord::new(legacy_raw.clone()).unwrap());
+            assert!(matches!(backend.borrow_mut().apply(&mut stale),Err(StoreError::Conflict)));
+            assert_eq!(backend.borrow().record.as_ref().unwrap(),&migrated_raw);
+            let migrated_json=serde_json::to_value(&stored).unwrap();
+            assert_eq!(migrated_json["version"],2);
+            // The previous V1 effect schema denied every unknown field.  This
+            // synthetic mirror checks the actual encoded V2 effect is refused.
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct V1Effect { #[allow(dead_code)] kind: Value, #[allow(dead_code)] digest: Value, #[allow(dead_code)] outcome: Value }
+            let original_effect=legacy_json["effects"].as_array().unwrap()[0].clone();
+            let migrated_effect=migrated_json["effects"].as_array().unwrap()[0].clone();
+            assert!(serde_json::from_value::<V1Effect>(original_effect).is_ok());
+            assert!(serde_json::from_value::<V1Effect>(migrated_effect).is_err());
+            assert_eq!(stored.wire(durable::EffectKind::Claim).unwrap(),first);
+            drive_all(&backends,recovered.close()).unwrap();
+            assert!(backend.borrow_mut().restart_after_known_release().is_err(), "uncertain storage fence must not be treated as retired");
+            return;
+        }
+        if mode == 75 {
+            let writes=backend.borrow().writes.len();let watched=Rc::clone(&backend);
+            recovery_ctx.hook.replace(Some(Box::new(move||{let b=watched.borrow();b.writes.len()>writes && b.trace.last()==Some(&(Kind::Readback,Phase::Delivered)) && b.jobs.is_empty()})));
+            assert!(advance(&backend,recovered.retry_effect(durable::EffectKind::Claim,again.to_string().as_bytes(),&wow)).is_err());
+            assert!(recovered.take_effect(durable::EffectKind::Claim,claim_intent).is_err());
+            let key=requester_owner_keys::recovery_protector(&setup.root,locator.wallet,locator.scope,locator.session);
+            let stored=durable::State::decode(&backend.borrow().record.clone().unwrap(),&key,&locator).unwrap();
+            assert_eq!(stored.wire(durable::EffectKind::Claim).unwrap(),first);
+            drive_all(&backends,recovered.close()).unwrap();return;
+        }
+        let before_computations = follower_claim::recovery_completions().len();
+        for _ in 0..10 {
+            let digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), &wow)).unwrap();
+            assert_eq!(digest, claim_intent);
+            assert_eq!(recovered.take_effect(durable::EffectKind::Claim, digest).unwrap().into_wire(), first);
+            advance(&backend, recovered.finish_effect(durable::EffectKind::Claim, durable::Outcome::Unknown)).unwrap();
+        }
+        assert_eq!(follower_claim::recovery_completions().len(), before_computations);
+        let saved = backend.borrow().record.clone();
+        let mut reorg = again.clone(); reorg["prior_anchor"]["hash"] = json!("22".repeat(32));
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, reorg.to_string().as_bytes(), &wow)).is_err());
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), b"{}" )).is_err());
+        assert_eq!(backend.borrow().record, saved);
+        let key = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+        let raw=backend.borrow().record.clone().unwrap();
+        let actual=durable::State::decode(&raw,&key,&locator).unwrap();
+        assert_eq!(serde_json::to_value(&actual).unwrap()["version"],2);
+        assert_eq!(actual.wire(durable::EffectKind::Claim).unwrap(),first);
+        recovery_ctx.active.set(false);
+        assert!(advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), &wow)).is_err());
+        assert_eq!(backend.borrow().record, saved);
+        advance(&backend, recovered.close()).unwrap();
+        return;
+    }
     recovery_ctx.now.set(recovery_ctx.now.get() + 30);
     assert!(
         recovered
@@ -994,6 +1195,13 @@ pub(super) fn exercise(
             .is_err(),
         "Unknown outcome retained a dispatch latch"
     );
+    let protector=requester_owner_keys::recovery_protector(&setup.root,locator.wallet,locator.scope,locator.session);
+    let saved=backend.borrow().record.clone().unwrap();let stored=durable::State::decode(&saved,&protector,&locator).unwrap();
+    let swipe_wire=stored.wire(durable::EffectKind::Swipe).unwrap().to_vec();
+    let swipe_again=advance(&backend,recovered.retry_effect(durable::EffectKind::Swipe,swipe_retry.to_string().as_bytes(),&wow)).unwrap();
+    assert_eq!(swipe_again,swipe_intent);
+    assert_eq!(recovered.take_effect(durable::EffectKind::Swipe,swipe_again).unwrap().into_wire(),swipe_wire);
+    advance(&backend,recovered.finish_effect(durable::EffectKind::Swipe,durable::Outcome::Unknown)).unwrap();
     let spend_chain = chain(
         &graph,
         Some(refund),
@@ -1010,6 +1218,19 @@ pub(super) fn exercise(
         source: hash(b"synthetic-selected-Fulcrum-source"),
     };
     let native = recovered.test_capsule();
+    let canonical = native.refund_spend_wire(refund_spend).unwrap();
+    for (changed_refund, changed_spend) in peer_variants {
+        let changed = chain(&graph, Some(changed_refund), Some(changed_spend), 250, Some(&swipe_chain), false);
+        let parsed = native.chain(changed.to_string().as_bytes(), &prior).unwrap();
+        let fresh = native.refund_spend(&parsed).expect("valid same-txid peer witnesses preserve recovery");
+        let restored = native.refund_spend_wire(changed_spend).expect("stored history uses the same observed-signature rules");
+        assert_eq!(fresh.claim_txid, canonical.claim_txid);
+        assert_eq!(fresh.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+        assert_eq!(restored.peer_spend.as_slice(), canonical.peer_spend.as_slice());
+        let changed = chain(&graph, Some(changed_refund), None, 250, Some(&swipe_chain), true);
+        let parsed = native.chain(changed.to_string().as_bytes(), &prior).unwrap();
+        native.swipe_recipe(&parsed).expect("valid re-signed refund preserves the timeout branch");
+    }
     let mut contradiction = spend_chain.clone();
     contradiction["claim"] = contradiction["refund"].clone();
     let actual = native
@@ -1049,6 +1270,7 @@ pub(super) fn exercise(
             native.refund_spend(&parsed).is_err(),
             "foreign canonical refund-spend/witness accepted"
         );
+        assert!(native.refund_spend_wire(&serialize(&tx)).is_err(), "stored validator must reject the same invalid witness/body");
     }
     let saved = backend.borrow().record.clone();
     let writes = backend.borrow().writes.len();
@@ -1140,8 +1362,40 @@ pub(super) fn exercise(
     let signed = backend.borrow().record.clone();
     advance(&backend, recovered.sign_sweep()).unwrap();
     assert!(backend.borrow().record == signed);
+    // Inclusion must bind the live owner and exact retained wire; it is not terminal authority.
+    let protector = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+    let signed_state = durable::State::decode(signed.as_ref().unwrap(), &protector, &locator).unwrap();
+    let sweep_wire = signed_state.wire(durable::EffectKind::WowSweep).unwrap();
+    let view = super::wow_settlement::Capsule::FollowerRefundSpend(recovered.test_capsule()).view();
+    let sweep_source = super::wow_settlement::wow_deposit_evidence::synthetic_sweep_inclusion(&view, sweep_wire);
+    let request = recovered.sweep_inclusion_request().unwrap();
+    let supplied: Value = serde_json::from_slice(&sweep_source).unwrap();
+    assert_eq!(request["transaction"], supplied["transaction"]);
+    assert!(request["prior_tip_height"].as_u64().unwrap() > 0);
+    let inclusion = recovered.observe_sweep_inclusion(&sweep_source).unwrap();
+    recovered.check_sweep_owner_binding(&inclusion).unwrap();
+    let mut wrong: Value = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["transaction_blob"] = json!("00");
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["tip_hash"] = json!("ff".repeat(32));
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["transaction"] = json!("11".repeat(32));
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["inclusion_height"] = wrong["tip_height"].clone();
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    wrong = serde_json::from_slice(&sweep_source).unwrap();
+    wrong["blocks"] = json!([]);
+    assert!(recovered.observe_sweep_inclusion(wrong.to_string().as_bytes()).is_err());
+    assert_eq!(backend.borrow().record, signed);
     let mut renewed = spend_chain.clone();
     renewed["prior_anchor"] = json!({"height":spend_chain["tip"]["height"],"hash":spend_chain["tip"]["hash"],"hex":spend_chain["tip"]["headers"].as_array().unwrap().last().unwrap()["hex"]});
+    if let Some((changed_refund, changed_spend)) = peer_variants.last() {
+        renewed["refund"]["raw"] = hex::encode(changed_refund).into();
+        renewed["refund_spend"]["raw"] = hex::encode(changed_spend).into();
+    }
     let first = advance(
         &backend,
         recovered.begin_effect(
@@ -1152,11 +1406,17 @@ pub(super) fn exercise(
     )
     .unwrap();
     assert_ne!(first, [0; 32]);
+    assert!(recovered.check_sweep_owner_binding(&inclusion).is_err());
+    let protector = requester_owner_keys::recovery_protector(&setup.root, locator.wallet, locator.scope, locator.session);
+    let checkpoint = backend.borrow().record.clone().unwrap();
+    let retained = durable::State::decode(&checkpoint, &protector, &locator).unwrap();
+    assert_eq!(retained.refund_spend, refund_spend, "fresh peer witness must not rewrite the signed sweep's original proof");
     let dispatched = recovered
         .take_effect(durable::EffectKind::WowSweep, first)
         .unwrap();
     assert_eq!(dispatched.digest, first);
-    assert!(!dispatched.into_wire().is_empty());
+    let first_wire=dispatched.into_wire();
+    assert!(!first_wire.is_empty());
     assert!(recovered
         .take_effect(durable::EffectKind::WowSweep, first)
         .is_err());
@@ -1183,6 +1443,10 @@ pub(super) fn exercise(
         )
     )
     .is_err());
+    let retry=advance(&backend,recovered.retry_effect(durable::EffectKind::WowSweep,renewed.to_string().as_bytes(),&wow)).unwrap();
+    assert_eq!(retry,first);
+    assert_eq!(recovered.take_effect(durable::EffectKind::WowSweep,retry).unwrap().into_wire(),first_wire);
+    advance(&backend,recovered.finish_effect(durable::EffectKind::WowSweep,durable::Outcome::Unknown)).unwrap();
     recovery_ctx.now.set(recovery_ctx.until.get());
     assert!(recovered.archive().is_err());
     advance(&backend, recovered.close()).unwrap();
@@ -1347,3 +1611,17 @@ fn mutate_metadata_input(value: &mut Value) -> bool {
         Value::Null => false,
     }
 }
+
+#[test]
+fn follower_retains_exact_claim_across_retries() { original_follower_chain(72, true); }
+#[test]
+fn follower_refund_requires_first_csv_and_retries_exact_wire() { original_follower_chain(73, true); }
+
+#[test]
+fn follower_retry_unknown_commit_retains_wire_and_refuses_uncertain_fence() { original_follower_chain(74, true); }
+
+#[test]
+fn follower_retry_post_readback_stale_owner_releases_no_wire() { original_follower_chain(75, true); }
+
+#[test]
+fn follower_exact_swipe_and_wow_sweep_retries() { original_follower_chain(76, true); }

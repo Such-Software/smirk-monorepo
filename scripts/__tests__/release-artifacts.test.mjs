@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {publicProvenance,writePublicNativeArchive} from './public-native-fixture.mjs';
 import { recordArtifacts as recordPlatform, verifyArtifacts } from '../release-artifacts.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -29,6 +30,8 @@ function release(t) {
     mkdirSync(destination, { recursive: true });
     for (const name of names) writeFileSync(join(destination, name), `test artifact ${name}`);
     if (platform === 'extension') writeFileSync(join(destination, `TOOLCHAIN-v${version}.txt`), `# commit: ${source}\n`);
+    if(platform==='extension')for(const variant of ['chrome','firefox'])writePublicNativeArchive(destination,variant,version,source);
+    else writeFileSync(join(destination,'PUBLIC-NATIVE-PROVENANCE.json'),JSON.stringify(publicProvenance(source)));
     recordArtifacts(destination, platform, version, source, tree);
   }
   return directory;
@@ -177,4 +180,21 @@ test('short or absent signing selectors refuse before output mutation', (t) => {
     assert.match(checked.stderr, /full.+fingerprint/);
     assert.equal(existsSync(join(directory, `SHA256SUMS-v${version}.txt`)), false);
   }
+});
+
+test('public staging refuses private cohort provenance even when marked financially inactive',t=>{
+ const directory=release(t),file=join(directory,'linux/PUBLIC-NATIVE-PROVENANCE.json');
+ const value=JSON.parse(readFileSync(file,'utf8'));value.candidateEnabled=true;value.financialActivation=false;writeFileSync(file,JSON.stringify(value));
+ assert.throws(()=>recordArtifacts(join(directory,'linux'),'linux',version,source,tree),/private cohort/);
+ assert.throws(()=>verifyArtifacts(directory,version,source),/private cohort/);
+});
+
+test('a public sidecar cannot borrow the old or canonical source identity instead of the selected build',t=>{
+ const directory=release(t),file=join(directory,'linux/PUBLIC-NATIVE-PROVENANCE.json');
+ const value=JSON.parse(readFileSync(file,'utf8'));value.clientSourceCommit40=binding.approvedSourceCommit;writeFileSync(file,JSON.stringify(value));
+ assert.throws(()=>recordArtifacts(join(directory,'linux'),'linux',version,source,tree),/another source/);assert.throws(()=>verifyArtifacts(directory,version,source),/another source/);
+});
+test('Chrome cannot borrow the Firefox sidecar even when both share one selected build',t=>{
+ const directory=release(t);writeFileSync(join(directory,'PUBLIC-NATIVE-PROVENANCE-chrome.json'),readFileSync(join(directory,'PUBLIC-NATIVE-PROVENANCE-firefox.json')));
+ assert.throws(()=>recordArtifacts(directory,'extension',version,source,tree),/variant sidecar/);assert.throws(()=>verifyArtifacts(directory,version,source),/variant sidecar/);
 });

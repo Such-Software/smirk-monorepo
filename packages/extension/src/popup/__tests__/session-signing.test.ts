@@ -1,4 +1,5 @@
 import './_chrome-stub';
+import {installFeeConsentDom} from './fee-consent-dom';
 import { generateMnemonicPhrase } from '@smirk/core';
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -103,6 +104,8 @@ test('session subtrees exclude the BIP32 master root and BIP39 seed', async () =
 });
 
 test('the actual Litecoin send dispatcher succeeds after popup restore without a mnemonic', async (t) => {
+  const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
+  let approvals = 0;
   await walletKeystore.destroy();
   await clearSessionCache();
   const fresh = await walletKeystore.createWallet({ mnemonic: MNEMONIC, password: 'test-only', iterations: 1_000 });
@@ -122,12 +125,14 @@ test('the actual Litecoin send dispatcher succeeds after popup restore without a
     broadcast = true;
     return { data: { txid: 'cd'.repeat(32) }, status: 200 };
   });
+  feeUi.beforeContinue(() => { approvals++; assert.equal(broadcast, false); assert.ok(document.body.textContent?.includes(wallet.addresses.ltc)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
   const result = await send(wallet, {
     fromAssetId: 'ltc', amountAtomic: 10_000n, toAddress: wallet.addresses.ltc,
     feeRateSatPerVb: 2, sweep: false,
   });
   assert.ok(result.ok, result.ok ? undefined : result.error);
   assert.ok(broadcast);
+  assert.equal(approvals, 1);
   assert.equal(wallet.sessionExpiresAtMs, expiry);
   await walletKeystore.destroy();
   await clearSessionCache();

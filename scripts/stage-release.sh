@@ -84,7 +84,7 @@ for z in ${zips[@]+"${zips[@]}"}; do
 
   # Extension artifact: zips + checksums land at the top level, where
   # sign-release.sh looks for them.
-  for f in "$ex"/*.zip "$ex"/SHA256SUMS-*.txt "$ex"/TOOLCHAIN-*.txt "$ex"/RELEASE-PROVENANCE-*.json; do
+  for f in "$ex"/*.zip "$ex"/SHA256SUMS-*.txt "$ex"/TOOLCHAIN-*.txt "$ex"/RELEASE-PROVENANCE-*.json "$ex"/PUBLIC-NATIVE-PROVENANCE*.json; do
     [ -e "$f" ] || continue
     cp -f "$f" "$DEST/"
     echo "    -> $(basename "$f")"

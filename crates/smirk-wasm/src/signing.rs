@@ -752,11 +752,27 @@ pub fn sign_transaction(params_json: &str) -> String {
     }
 }
 
-fn sign_transaction_inner(params_json: &str) -> Result<SignedTx, String> {
-    // Parse parameters
-    let params: TxParams = serde_json::from_str(params_json)
-        .map_err(|e| format!("Failed to parse params: {}", e))?;
-
+#[derive(Deserialize)]
+struct LimitedTxParams {
+    #[serde(flatten)]
+    transaction: TxParams,
+    /// Required owner-approved absolute fee, checked before any signature.
+    #[serde(deserialize_with = "de_u64_flex")]
+    max_fee: u64,
+}
+#[derive(Serialize)]
+struct TransactionQuote {
+    fee_atomic: String,
+    recipient_atomic: String,
+    input_atomic: String,
+}
+struct UnsignedTransaction {
+    signable: SignableTransaction,
+    spend_scalar: Zeroizing<Scalar>,
+    tx_key_seed: Zeroizing<[u8; 32]>,
+    input_keys_and_commitments: Vec<(Point, Point)>,
+}
+fn build_unsigned_transaction(params: &TxParams) -> Result<UnsignedTransaction, String> {
     // Validate inputs
     if params.inputs.is_empty() {
         return Err("No inputs provided".to_string());
@@ -773,11 +789,8 @@ fn sign_transaction_inner(params_json: &str) -> Result<SignedTx, String> {
     let view_key = parse_hex_32(&params.view_key)?;
     let spend_key_bytes = parse_hex_32(&params.spend_key)?;
 
-    let spend_scalar = Scalar::from(
-        subtle::CtOption::<curve25519_dalek::Scalar>::from(
-            curve25519_dalek::Scalar::from_canonical_bytes(spend_key_bytes)
-        ).unwrap()
-    );
+    let spend_scalar = Zeroizing::new(Scalar::from(Option::<curve25519_dalek::Scalar>::from(curve25519_dalek::Scalar::from_canonical_bytes(spend_key_bytes))
+        .ok_or("Invalid canonical spend key")?));
 
     // Check ring size:
     // - XMR: 16 (15 decoys + 1 real)
@@ -824,13 +837,16 @@ fn sign_transaction_inner(params_json: &str) -> Result<SignedTx, String> {
         .map_err(|e| format!("Invalid change address '{}': {}", params.change_address, e))?;
 
     // Create fee rate
-    let fee_rate = FeeRate::new(params.fee_per_byte, params.fee_mask)
-        .ok_or("Invalid fee rate")?;
+    let fee_rate = FeeRate::new(params.fee_per_byte, params.fee_mask).ok_or("Invalid fee rate")?;
+    // A conservative serialized-size bound for each fixed 16/22-member input,
+    // output and proof bounds multiplication before the vendored constructor.
+    // This is an arithmetic guard, not an economic fee ceiling or input cap.
+    let items = params.inputs.len().checked_add(params.destinations.len()).and_then(|v| v.checked_add(1)).ok_or("Fee arithmetic overflow")?;
+    let weight_bound = u64::try_from(items).ok().and_then(|v| v.checked_mul(10_000)).ok_or("Fee arithmetic overflow")?;
+    params.fee_per_byte.checked_mul(weight_bound).and_then(|v| v.checked_add(params.fee_mask - 1))
+        .ok_or("Fee arithmetic overflow")?;
 
     let outgoing_view_key = fresh_outgoing_view_key();
-    // Capture it before the builder consumes it: this is the only moment the
-    // value exists, and it is what makes a later payment proof possible.
-    let outgoing_view_key_hex = hex::encode(*outgoing_view_key);
     // The tx key is seeded from the outgoing view key AND the spent outputs, in
     // the order the builder receives them; capture both before it consumes them.
     let tx_key_seed = outgoing_view_key.clone();
@@ -860,12 +876,36 @@ fn sign_transaction_inner(params_json: &str) -> Result<SignedTx, String> {
         fee_rate,
     ).map_err(|e| format!("Failed to create signable tx: {:?}", e))?;
 
+    Ok(UnsignedTransaction {signable, spend_scalar, tx_key_seed, input_keys_and_commitments})
+}
+/// Construct the same unsigned transaction used by signing, without persisting
+/// a recipe or producing a signature. Secret-bearing input JSON never escapes.
+#[wasm_bindgen]
+pub fn quote_transaction(params_json: &str) -> String {
+    let quoted = (|| -> Result<TransactionQuote, String> {
+        let params: TxParams = serde_json::from_str(params_json).map_err(|_| "Failed to parse quote params")?;
+        let built = build_unsigned_transaction(&params)?;
+        let total = params.inputs.iter().try_fold(0u64, |sum, input| sum.checked_add(input.output.amount).ok_or("Input amount overflow"))?;
+        let recipients = params.destinations.iter().try_fold(0u64, |sum, dest| sum.checked_add(dest.amount).ok_or("Recipient amount overflow"))?;
+        Ok(TransactionQuote {fee_atomic: built.signable.necessary_fee().to_string(), recipient_atomic: recipients.to_string(), input_atomic: total.to_string()})
+    })();
+    match quoted {Ok(quote) => WasmResult::ok_json(&quote), Err(error) => WasmResult::err(&error)}
+}
+#[cfg(test)]
+pub(crate) static SIGNATURE_ATTEMPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+fn sign_transaction_inner(params_json: &str) -> Result<SignedTx, String> {
+    let limited: LimitedTxParams = serde_json::from_str(params_json).map_err(|_| "Failed to parse fee-limited params")?;
+    let UnsignedTransaction {signable, spend_scalar, tx_key_seed, input_keys_and_commitments} = build_unsigned_transaction(&limited.transaction)?;
+    let outgoing_view_key_hex = hex::encode(*tx_key_seed);
     // Get the fee before signing (sign consumes the transaction)
     let fee = signable.necessary_fee();
+    if fee > limited.max_fee { return Err("Constructed fee exceeds approved maximum".into()); }
 
     // Sign the transaction
     let mut rng = rand_core::OsRng;
-    let spend_key_zeroizing = Zeroizing::new(spend_scalar);
+    let spend_key_zeroizing = spend_scalar;
+    #[cfg(test)]
+    SIGNATURE_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tx: Transaction = signable.sign(&mut rng, &spend_key_zeroizing)
         .map_err(|e| format!("Failed to sign: {:?}", e))?;
 
@@ -939,16 +979,9 @@ pub fn estimate_fee(
         + (num_outputs as u64 * per_output)
         + bp_size;
 
-    let fee = estimated_size * fee_per_byte;
-
-    // Round up to fee_mask
-    let rounded_fee = if fee_mask > 0 {
-        ((fee + fee_mask - 1) / fee_mask) * fee_mask
-    } else {
-        fee
-    };
-
-    WasmResult::ok(rounded_fee)
+    if fee_per_byte == 0 || fee_mask == 0 {return WasmResult::err("Invalid fee rate or mask");}
+    let rounded_fee = estimated_size.checked_mul(fee_per_byte).and_then(|fee| fee.div_ceil(fee_mask).checked_mul(fee_mask));
+    match rounded_fee {Some(fee) => WasmResult::ok(fee), None => WasmResult::err("Fee arithmetic overflow") }
 }
 
 /// Derive key image for an output (useful for spend detection).

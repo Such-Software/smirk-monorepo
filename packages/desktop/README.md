@@ -14,7 +14,7 @@ extension API equivalents:
 
 | Extension API | Desktop behavior |
 | --- | --- |
-| `chrome.storage.local` | Tauri filesystem store; writes flush before returning |
+| `chrome.storage.local` | Fixed native snapshot owner; durable batch/readback before success |
 | `chrome.storage.session` | Process memory; cleared when the window closes |
 | `chrome.storage.onChanged` | Change events from both storage adapters |
 | `chrome.runtime.getURL` | Paths served from the packaged frontend |
@@ -34,7 +34,9 @@ uses `VITE_TROCADOR_API_KEY`; an absent value keeps swaps disabled. A missing
 setting and a failed transport are separate failures.
 
 The embedded browser uses native webviews on macOS and Windows and an iframe
-controller on Linux. See [embedded browser design](../../docs/EMBEDDED_BROWSER.md).
+controller on Linux. Linux browsing uses an opaque sandbox and exposes no wallet
+provider, signing, or connection methods. The browser shows this limitation.
+See [embedded browser design](../../docs/EMBEDDED_BROWSER.md).
 
 ### Native first leader enrollment foundation
 
@@ -55,8 +57,9 @@ WebKit store identifier, and an updater disabled for that case. On macOS, the
 admitted startup first proves the OS account home, opens its private app-data
 directory without following symlinks, and retains a nonblocking profile lock
 through the process lifetime. It also checks any existing fixed wallet store
-file without following symlinks before Tauri Store or any webview. A newly
-provisioned store must be private and retain the same inode while leased.
+file without following symlinks before any webview. The fixed snapshot owner
+replaces complete maps atomically. Enrollment binds its committed generation
+and encrypted-header epoch, not an inode that every legitimate commit replaces.
 Windows and Linux admission remain unavailable pending platform ownership
 proof. The lock inode remains in place after normal retirement.
 
@@ -64,9 +67,11 @@ The private `@smirk/internal/native-first-leader-platform` adapter exposes only
 begin, check, and close references. Native IPC checks the bundled main caller,
 the compiled public binding, the held profile lock, and the actual already
 loaded `smirk-storage.json` header. The opaque lease stays inside the adapter;
-navigation, window destruction, a header write, a malformed or foreign store
-event, or an unknown lease revokes it. Well-formed non-header writes to the
-owning store preserve the lease; Core owns their meanings.
+navigation, window destruction, a header write, external file drift, or an
+unknown lease revokes it. Owner-committed non-header writes preserve the lease;
+renderer events are not authority. Core owns the stored values' meanings.
+See [snapshot ownership](STORAGE.md) for atomicity, legacy permissions,
+platform checks, and the remaining runtime qualification limits.
 No command accepts a path, key, password, or encrypted header. The exact native
 binary digest belongs to later external release evidence.
 

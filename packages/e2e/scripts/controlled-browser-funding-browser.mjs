@@ -1,5 +1,5 @@
 /** Retained-profile browser lifetime. No profile creation, password, keys or budget. */
-import { spawn,execFile } from 'node:child_process';
+import { spawn,execFile,spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -69,6 +69,38 @@ export async function fundingBrowserProcessIdentity(pid) {
  need(match&&Number(match[1])===process.getuid()&&Number(match[2])===process.pid&&Number(match[3])===pid,'funding_browser_process_metadata');
  return Object.freeze({uid:Number(match[1]),startKind:'darwin-ps-lstart',start:match[4]});
 }
+/** Darwin can return EPERM for a group containing only unreaped zombies.
+ * Positive metadata means PRESENT, never absent. Only signal-0 ESRCH proves absence.
+ * ps -g selects process-group leaders in the explicit non-legacy command mode.
+ */
+export function ownedZombieFundingGroup(raw,processGroup,uid) {
+ need(Number.isSafeInteger(processGroup)&&processGroup>1&&Number.isSafeInteger(uid)&&uid>=0,'funding_browser_group_metadata_binding');
+ need(typeof raw==='string'&&Buffer.byteLength(raw)>0&&Buffer.byteLength(raw)<=8192&&raw.endsWith('\n'),'funding_browser_group_metadata');
+ const rows=raw.trim().split('\n'),seen=new Set();
+ need(rows.length>0&&rows.length<=128,'funding_browser_group_metadata');
+ for(const row of rows){
+  const match=/^[ \t]*(0|[1-9][0-9]*)[ \t]+([1-9][0-9]*)[ \t]+([1-9][0-9]*)[ \t]+(Z[+<>AELNSsVWX]*)[ \t]*$/.exec(row);
+  need(match&&Number.isSafeInteger(Number(match[2]))&&Number(match[2])>1&&Number(match[1])===uid&&Number(match[3])===processGroup&&!seen.has(match[2]),'funding_browser_group_not_proven_owned_zombies');
+  seen.add(match[2]);
+ }
+ return true;
+}
+export function probeFundingBrowserGroup(processGroup,{platform=process.platform,uid=process.getuid(),kill=process.kill,readMetadata=spawnSync}={}) {
+ need(Number.isSafeInteger(processGroup)&&processGroup>1,'funding_browser_process_identity');
+ try{kill(-processGroup,0);return true;}catch(error){
+  if(error.code==='ESRCH')return false;
+  if(platform!=='darwin'||error.code!=='EPERM')throw error;
+  const result=readMetadata('/bin/ps',['-g',String(processGroup),'-o','uid=,pid=,pgid=,stat='],
+   {encoding:'utf8',timeout:1000,maxBuffer:8192,stdio:['ignore','pipe','pipe'],env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C',COMMAND_MODE:'unix2003'}});
+  // The last zombie can be reaped between EPERM and ps. Empty ps output is
+  // not absence: require a fresh signal-0 result on the same owned group.
+  if(result&&!result.error&&result.status===1&&result.signal===null&&result.stdout===''&&result.stderr===''){
+   try{kill(-processGroup,0);return true;}catch(current){if(current.code==='ESRCH')return false;throw error;}
+  }
+  need(result&&!result.error&&result.status===0&&result.signal===null&&result.stderr==='', 'funding_browser_group_metadata_unavailable');
+  return ownedZombieFundingGroup(result.stdout,processGroup,uid);
+ }
+}
 /** Wait only for the already owned group; unknown or reappeared observations remain refusals. */
 export async function waitForFundingBrowserGroupAbsence(group,timeoutMs) {
  const end=performance.now()+timeoutMs;
@@ -101,7 +133,7 @@ export async function withRetainedFundingBrowser({chromium,profile,extension,exp
    '--disable-extensions-except='+extension,'--load-extension='+extension,'--user-data-dir='+profile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--no-startup-window'],{detached:true,stdio:['ignore','ignore','ignore'],env});}finally{process.umask(mask);}
   closed=new Promise(resolve=>{child.once('close',(code,signal)=>{directTerminal=true;exitCode=code;exitSignal=signal;if(!retiring)cancel('funding_browser_child_lost');resolve();});child.once('error',()=>cancel('funding_browser_child_error')); });
   need(Number.isSafeInteger(child.pid)&&child.pid>1,'funding_browser_process_identity');processGroup=child.pid;
-  group=createOwnedGroupObserver(()=>{try{process.kill(-processGroup,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+  group=createOwnedGroupObserver(()=>probeFundingBrowserGroup(processGroup));
   const owned=group.observe();need(owned.known&&owned.present,'funding_browser_process_group_unknown');
   const identity=await fundingBrowserProcessIdentity(processGroup);assertCurrent();
   const processReceipt=Object.freeze({schema:1,kind:'retained-funding-browser-process',pid:child.pid,processGroup,...identity,reviewedExecutableSha256:sha256,financialAuthority:false});

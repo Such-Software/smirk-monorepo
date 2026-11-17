@@ -32,7 +32,7 @@
 //!                                              │  (hidden when     │   (hidden until
 //!                                              │  not active)      │   user switches)
 //!                                              └─────────┬─────────┘
-//!                                                        │ emits
+//!                                                        │ invokes
 //!                                                        ▼
 //!   wallet webview (main) ◄── emit smirk:browser:snapshot
 //!                          ◄── emit smirk:browser:page-request
@@ -57,13 +57,15 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
     webview::{WebviewWindow, WebviewWindowBuilder},
-    AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl,
-    Wry,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, Wry,
 };
 use url::Url;
 
 #[path = "browser_layout.rs"]
 mod layout;
+#[path = "browser_request_book.rs"]
+mod request_book;
+use rand_core::{OsRng, RngCore};
 
 /// Width of a "0×0" tab: Tauri/wry on some platforms rejects truly
 /// zero-sized windows, so we floor at 1px. Visually still invisible.
@@ -90,11 +92,7 @@ const EVT_SNAPSHOT: &str = "smirk:browser:snapshot";
 /// `smirk_browser_respond_page_request` command. Matches
 /// `EVT_PAGE_REQUEST` on the TS side.
 const EVT_PAGE_REQUEST: &str = "smirk:browser:page-request";
-
-/// The `kind: 'tauri'` event the injected `window.smirk` IIFE emits
-/// from inside the embedded webview. Matches `TAURI_DAPP_RPC_EVENT`
-/// in `tauri-browser-controller.ts`.
-const PAGE_RPC_EVENT: &str = "smirk:dapp:rpc";
+const EVT_PAGE_CANCEL: &str = "smirk:browser:page-cancel";
 
 // ======================================================================
 // Wire types (mirror the TS shapes in tauri-browser-controller.ts and
@@ -176,12 +174,7 @@ struct BrowserPluginInner {
     /// webview on switch_tab so a backgrounded tab returns to the
     /// previously-visible region.
     frame_rect: Option<BrowserFrameRect>,
-    /// Routing table for in-flight page requests. Key is the
-    /// `requestId` we mint when forwarding the page's RPC to the
-    /// wallet; value is the webview label that the response should
-    /// route back into.
-    pending_page_requests: HashMap<u64, String>,
-    next_request_id: u64,
+    requests: request_book::RequestBook,
 }
 
 // ----------------------------------------------------------------------
@@ -219,7 +212,7 @@ impl BrowserPluginInner {
         self.generation += 1;
         self.active_tab = None;
         self.frame_rect = None;
-        self.pending_page_requests.clear();
+        self.requests.clear();
         self.native_tabs.extend(self.tabs.keys().cloned());
         self.native_tabs.iter().cloned().collect()
     }
@@ -302,6 +295,7 @@ impl BrowserPluginInner {
     }
 
     fn close_tab(&mut self, id: &str) {
+        self.requests.invalidate(id);
         self.tabs.remove(id);
         if self.active_tab.as_deref() == Some(id) {
             self.active_tab = self.tabs.keys().last().cloned();
@@ -351,19 +345,6 @@ impl BrowserPluginInner {
             tabs: self.tabs.values().cloned().collect(),
             active_state: active.state.clone(),
         })
-    }
-
-    /// Mint a request id for a new in-flight page-RPC and record
-    /// the source webview label so the response can be routed back.
-    fn allocate_request_id(&mut self, source_webview_label: String) -> u64 {
-        self.next_request_id += 1;
-        let id = self.next_request_id;
-        self.pending_page_requests.insert(id, source_webview_label);
-        id
-    }
-
-    fn take_request_target(&mut self, id: u64) -> Option<String> {
-        self.pending_page_requests.remove(&id)
     }
 }
 
@@ -577,16 +558,33 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
         builder = builder.initialization_script(script.clone());
     }
 
+    let app_for_navigation = app.clone();
+    let tab_for_navigation = tab_id.clone();
+    builder = builder.on_navigation(move |_| {
+        let state: tauri::State<BrowserPluginState> = app_for_navigation.state();
+        if let Ok(mut inner) = state.inner.lock() {
+            for id in inner.requests.cancel_pending(&tab_for_navigation) {
+                let _ = app_for_navigation.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    EVT_PAGE_CANCEL,
+                    serde_json::json!({"requestId":id}),
+                );
+            }
+        }
+        true
+    });
     let app_for_load = app.clone();
     let tab_id_for_load = tab_id.clone();
-    builder = builder.on_page_load(move |_webview, payload| {
+    builder = builder.on_page_load(move |webview, payload| {
         let is_finished = matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
         let url_string = payload.url().to_string();
+        let actual_url_matches = webview.url().ok().is_some_and(|u|u.as_str()==url_string);
         let state: tauri::State<BrowserPluginState> = app_for_load.state();
         let mut inner = match state.inner.lock() {
             Ok(g) => g,
             Err(_) => return,
         };
+        if !is_finished { for id in inner.requests.invalidate(&tab_id_for_load) { let _=app_for_load.emit_to(MAIN_WINDOW_LABEL,EVT_PAGE_CANCEL,serde_json::json!({"requestId":id})); } }
         if let Some(tab) = inner.tabs.get_mut(&tab_id_for_load) {
             tab.state.url = url_string.clone();
             tab.state.origin = parse_url(&url_string)
@@ -596,8 +594,20 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
             tab.state.security_state = classify_security_state(&url_string);
             tab.state.is_loading = !is_finished;
         }
+        let mut install = None;
+        if is_finished { for id in inner.requests.invalidate(&tab_id_for_load) { let _=app_for_load.emit_to(MAIN_WINDOW_LABEL,EVT_PAGE_CANCEL,serde_json::json!({"requestId":id})); } }
+        if is_finished && inner.opened && inner.tabs.contains_key(&tab_id_for_load) && actual_url_matches {
+            let mut bytes=[0u8;32];
+            if OsRng.try_fill_bytes(&mut bytes).is_err() { return; }
+            let nonce: String=bytes.iter().map(|v|format!("{v:02x}")).collect();
+            if inner.requests.install(&tab_id_for_load,&url_string,nonce.clone()).is_ok() { install=Some(nonce); }
+        }
         push_snapshot(&app_for_load, &inner);
         drop(inner);
+        if let Some(nonce)=install {
+            let script=format!(r#"(()=>{{const n="{}";const invoke=window.__TAURI_INTERNALS__.invoke;Object.defineProperty(window,"__smirkNativeRequest",{{value:(payload)=>invoke("smirk_browser_page_request",{{nonce:n,payload}}),configurable:true,writable:false}});}})();"#, nonce);
+            if webview.eval(&script).is_err() { let state: tauri::State<BrowserPluginState>=app_for_load.state(); if let Ok(mut inner)=state.inner.lock() {inner.requests.invalidate(&tab_id_for_load);}; }
+        }
         if is_finished {
             // URL entry focuses the wallet window, which can cover a still-visible
             // native tab. Restore the active slot without stealing keyboard focus.
@@ -629,12 +639,6 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     // Only the current selection may become visible after construction.
     reconcile_tabs(&app)?;
 
-    // Per-webview RPC listener: page-side `window.smirk.X()` calls
-    // emit `smirk:dapp:rpc` from inside this webview; we forward
-    // them to the wallet UI as `smirk:browser:page-request` and
-    // track the requestId so the response routes back.
-    attach_per_webview_rpc(&app, &webview, tab_id.clone());
-
     {
         let inner = state.inner.lock().map_err(|e| e.to_string())?;
         push_snapshot(&app, &inner);
@@ -651,6 +655,13 @@ pub async fn smirk_browser_close_tab<R: Runtime>(
 ) -> Result<(), String> {
     {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        for request_id in inner.requests.invalidate(&id) {
+            let _ = app.emit_to(
+                MAIN_WINDOW_LABEL,
+                EVT_PAGE_CANCEL,
+                serde_json::json!({"requestId":request_id}),
+            );
+        }
         inner.close_tab(&id);
     }
     let result = match app.get_webview_window(&webview_label_for(&id)) {
@@ -792,21 +803,180 @@ pub async fn smirk_browser_hide_frame<R: Runtime>(
 }
 
 #[tauri::command]
+pub async fn smirk_browser_page_request<R: Runtime>(
+    webview: WebviewWindow<R>,
+    app: AppHandle<R>,
+    state: tauri::State<'_, BrowserPluginState>,
+    nonce: String,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let label = webview.label();
+    let tab = label
+        .strip_prefix("smirk-browser-")
+        .ok_or("browser caller")?
+        .to_string();
+    let url = webview.url().map_err(|_| "browser URL")?.to_string();
+    let (id, rx) = {
+        let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+        inner.require_open()?;
+        if !inner.tabs.contains_key(&tab) {
+            return Err("browser tab".into());
+        }
+        inner
+            .requests
+            .enqueue(&tab, &url, &nonce, payload)
+            .map_err(str::to_owned)?
+    };
+    if app
+        .emit_to(
+            MAIN_WINDOW_LABEL,
+            EVT_PAGE_REQUEST,
+            serde_json::json!({"requestId":id}),
+        )
+        .is_err()
+    {
+        state
+            .inner
+            .lock()
+            .map_err(|_| "browser state")?
+            .requests
+            .cancel(id);
+        return Err("wallet unavailable".into());
+    }
+    let result = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await;
+    if state
+        .inner
+        .lock()
+        .map_err(|_| "browser state")?
+        .requests
+        .cancel(id)
+    {
+        let _ = app.emit_to(
+            MAIN_WINDOW_LABEL,
+            EVT_PAGE_CANCEL,
+            serde_json::json!({"requestId":id}),
+        );
+    }
+    match result {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err("request expired".into()),
+    }
+}
+fn bundled_main_origin(label: &str, url: &Url) -> bool {
+    let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
+    label == MAIN_WINDOW_LABEL
+        && local
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(url.path(), "/" | "/index.html")
+}
+fn bundled_main<R: Runtime>(webview: &WebviewWindow<R>) -> Result<(), String> {
+    let url = webview.url().map_err(|_| "wallet origin")?;
+    if !bundled_main_origin(webview.label(), &url) {
+        return Err("wallet caller".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn smirk_browser_claim_page_request<R: Runtime>(
+    webview: WebviewWindow<R>,
+    app: AppHandle<R>,
+    state: tauri::State<'_, BrowserPluginState>,
+    request_id: u64,
+) -> Result<request_book::Claimed, String> {
+    bundled_main(&webview)?;
+    let tab = {
+        let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+        inner
+            .requests
+            .target(request_id)
+            .ok_or("request unavailable")?
+    };
+    let url = app
+        .get_webview_window(&webview_label_for(&tab))
+        .ok_or("browser tab")?
+        .url()
+        .map_err(|_| "browser URL")?
+        .to_string();
+    let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+    inner
+        .requests
+        .claim_current(request_id, &url)
+        .map_err(str::to_owned)
+}
+#[tauri::command]
+pub async fn smirk_browser_commit_page_request<R: Runtime>(
+    webview: WebviewWindow<R>,
+    app: AppHandle<R>,
+    request_id: u64,
+) -> Result<(), String> {
+    bundled_main(&webview)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let main_app = app.clone();
+    app.run_on_main_thread(move || {
+        let result = (|| -> Result<(), String> {
+            let main = main_app
+                .get_webview_window(MAIN_WINDOW_LABEL)
+                .ok_or("wallet caller")?;
+            bundled_main(&main)?;
+            let state: tauri::State<BrowserPluginState> = main_app.state();
+            let tab = {
+                let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+                inner
+                    .requests
+                    .target(request_id)
+                    .ok_or("request unavailable")?
+            };
+            // Wry performs this getter synchronously on the main event loop.
+            // No navigation callback can interleave this URL read and commit.
+            let url = main_app
+                .get_webview_window(&webview_label_for(&tab))
+                .ok_or("browser tab")?
+                .url()
+                .map_err(|_| "browser URL")?
+                .to_string();
+            let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+            inner
+                .requests
+                .commit_current(request_id, &url)
+                .map_err(str::to_owned)
+        })();
+        let _ = tx.send(result);
+    })
+    .map_err(|_| "main loop unavailable")?;
+    rx.await.map_err(|_| "main loop unavailable")?
+}
+#[tauri::command]
 pub async fn smirk_browser_respond_page_request<R: Runtime>(
+    webview: WebviewWindow<R>,
     app: AppHandle<R>,
     state: tauri::State<'_, BrowserPluginState>,
     request_id: u64,
     response: serde_json::Value,
 ) -> Result<(), String> {
-    let target_label = {
-        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
-        inner.take_request_target(request_id)
+    bundled_main(&webview)?;
+    let tab = {
+        let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+        inner
+            .requests
+            .target(request_id)
+            .ok_or("request unavailable")?
     };
-    let label = target_label.ok_or_else(|| format!("unknown requestId: {}", request_id))?;
-    let event_name = format!("{}:response", PAGE_RPC_EVENT);
-    app.emit_to(&label, &event_name, response)
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let url = app
+        .get_webview_window(&webview_label_for(&tab))
+        .ok_or("browser tab")?
+        .url()
+        .map_err(|_| "browser URL")?
+        .to_string();
+    let mut inner = state.inner.lock().map_err(|_| "browser state")?;
+    inner
+        .requests
+        .respond(request_id, &url, response)
+        .map_err(str::to_owned)
 }
 
 // ----------------------------------------------------------------------
@@ -852,70 +1022,6 @@ fn classify_security_state(url: &str) -> SecurityState {
 // Page-RPC bridge: receive the page's `window.smirk.X()` call and
 // forward to the wallet UI; route the response back.
 // ----------------------------------------------------------------------
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ForwardedPageRequest {
-    request_id: u64,
-    origin: String,
-    tab: String,
-    payload: serde_json::Value,
-}
-
-/// Attach a webview-scoped `smirk:dapp:rpc` listener to a newly-
-/// created embedded webview. Each page-RPC the listener sees gets
-/// a monotonically-increasing `requestId`; the wallet UI handles
-/// the request and calls `smirk_browser_respond_page_request(id,
-/// response)` which routes the response back to this webview's
-/// `smirk:dapp:rpc:response` channel.
-fn attach_per_webview_rpc<R: Runtime>(
-    app: &AppHandle<R>,
-    webview: &WebviewWindow<R>,
-    tab_id: String,
-) {
-    let label = webview.label().to_string();
-    let app = app.clone();
-    webview.listen(PAGE_RPC_EVENT, move |event| {
-        let payload: serde_json::Value = match serde_json::from_str(event.payload()) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("[browser_plugin] page-RPC payload not JSON: {}", e);
-                return;
-            }
-        };
-
-        let origin = app
-            .get_webview_window(&label)
-            .and_then(|w| w.url().ok())
-            .map(|u| u.origin().ascii_serialization())
-            .unwrap_or_default();
-
-        let request_id = {
-            let bound_state: tauri::State<BrowserPluginState> = app.state();
-            let mut inner = match bound_state.inner.lock() {
-                Ok(g) => g,
-                Err(e) => {
-                    eprintln!("[browser_plugin] state lock poisoned: {}", e);
-                    return;
-                }
-            };
-            if inner.require_open().is_err() || !inner.tabs.contains_key(&tab_id) {
-                return;
-            }
-            inner.allocate_request_id(label.clone())
-        };
-
-        let forward = ForwardedPageRequest {
-            request_id,
-            origin,
-            tab: tab_id.clone(),
-            payload,
-        };
-        if let Err(e) = app.emit_to(MAIN_WINDOW_LABEL, EVT_PAGE_REQUEST, forward) {
-            eprintln!("[browser_plugin] forward page-RPC failed: {}", e);
-        }
-    });
-}
 
 // ======================================================================
 // Helpers
@@ -1103,6 +1209,25 @@ fn _wry_marker(_: &AppHandle<Wry>) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn privileged_request_commands_require_bundled_main() {
+        assert!(super::bundled_main_origin(
+            "main",
+            &url::Url::parse("tauri://localhost/index.html").unwrap()
+        ));
+        for (label, url) in [
+            ("main", "https://attacker.example/"),
+            ("smirk-browser-tab-1", "tauri://localhost/"),
+            ("main", "tauri://localhost/elsewhere"),
+            ("main", "tauri://localhost/?query=1"),
+        ] {
+            assert!(!super::bundled_main_origin(
+                label,
+                &url::Url::parse(url).unwrap()
+            ));
+        }
+    }
+
     use super::*;
 
     fn fresh() -> BrowserPluginInner {

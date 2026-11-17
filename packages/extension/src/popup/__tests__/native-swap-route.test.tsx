@@ -431,3 +431,11 @@ test('view and direction choices show their current state and preserve explicit 
  click(browse);await flush();assert.equal(buttonsByText(root,/^Browse$/)[0]!.getAttribute('aria-current'),'page');
  const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/WS for loopback/);assert.equal(patches,0);
 });
+
+test('cold popup and grace-unlocked saved views guide without reading a catalog',async()=>{
+ for(const availability of ['needs-persistent-window','needs-full-unlock'] as const){
+  await router.navigate('swap/native/saved');let reads=0;show({...base(),availability:{state:availability},recoveryOpeningReason:availability==='needs-full-unlock'?'full-unlock':'persistent-window',onLoadRecoveries:async()=>{reads++;}});await flush();
+  const refresh=byTestId(root,'native-recovery-refresh')!;assert.ok(isDisabled(refresh));click(refresh);await flush();assert.equal(reads,0);
+  assert.match(root.textContent,availability==='needs-full-unlock'?/full wallet unlock/i:/persistent wallet surface/i);
+ }
+});

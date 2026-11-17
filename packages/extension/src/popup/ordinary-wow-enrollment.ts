@@ -1,7 +1,7 @@
 /** Open the current wallet's WOW admission, with explicit first-use enrollment. */
 import { api, BACKEND_CONFIG_KEY, chainProviders, smirkBackendBinding, WalletKeystore, type UnlockedWallet } from '@smirk/core';
 import { WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
-import { lwsProviderGeneration } from '../../../core/dist/chain/registry.js';
+import { lwsProviderGeneration } from '@smirk/core/internal/wallet-authority';
 import { authorizeWowLedgerEnrollment, assertOperationSession } from './operation-auth';
 import { storage, walletKeystore } from './singletons';
 

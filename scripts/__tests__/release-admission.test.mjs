@@ -94,3 +94,11 @@ test('candidate workflow requires admission before any platform or secret consum
     }
   }
 });
+
+test('public release refuses valid-looking ambient private evidence before dispatch admission', async () => {
+  const {assertPublicReleaseEnvironment}=await import('../release-admission.mjs');
+  assert.doesNotThrow(()=>assertPublicReleaseEnvironment({SMIRK_PUBLIC_RELEASE:'1',SMIRK_PRIVATE_DESKTOP_CANDIDATE:''}));
+  for(const env of [{},{SMIRK_PUBLIC_RELEASE:'0'},{SMIRK_PUBLIC_RELEASE:'1',SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/owned/reviewed-private-evidence.json'}])assert.throws(()=>assertPublicReleaseEnvironment(env));
+  const flow=yaml.load(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml',import.meta.url),'utf8'));
+  assert.equal(flow.env.SMIRK_PUBLIC_RELEASE,'1');assert.equal(flow.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE,'');
+});

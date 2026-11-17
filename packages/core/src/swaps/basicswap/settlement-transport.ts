@@ -10,7 +10,7 @@ export interface SettlementTransportScope {
   assertCurrent(): void;
   trackTerminal(terminal: Promise<void>): void;
 }
-interface TrackedRead extends BoundedReadOptions { readonly trackTerminal: (terminal: Promise<void>) => void; wasTracked(): boolean }
+interface TrackedRead extends BoundedReadOptions { readonly trackTerminal: (terminal: Promise<void>) => void; wasTracked(): boolean; finish():void }
 export interface LtcEvidenceRequest {
   lock_txid: string; lock_script_pubkey: string; refund_txid: string;
   refund_script_pubkey: string; claim_txid: string;
@@ -68,24 +68,25 @@ function check(scope: SettlementTransportScope): void {
   if (scope.signal.aborted || scope.client.getWalletApiStyle() !== 'namespaced') throw new Error('Settlement scope unavailable');
 }
 function limits(scope: SettlementTransportScope, maxResponseBytes: number): TrackedRead {
-  let tracked = false, release!: () => void;
-  // If a stale SDK silently ignores terminal tracking, quiescence stays unknown.
-  scope.trackTerminal(new Promise<void>(resolve => { release = resolve; }));
+  let tracked = false, release!: () => void, refuse!: (error:Error) => void;
+  // A missing terminal callback is a finite unknown retirement, never a successful close.
+  const terminal=new Promise<void>((resolve,reject) => { release = resolve; refuse=reject; });
+  void terminal.catch(()=>{});scope.trackTerminal(terminal);
   return { signal: scope.signal, timeoutMs: 10_000, maxResponseBytes,
-    assertCurrent: () => check(scope), wasTracked: () => tracked,
+    assertCurrent: () => check(scope), wasTracked: () => tracked, finish:()=>{if(!tracked)refuse(new Error('Settlement I/O retirement unavailable'));},
     trackTerminal: terminal => { tracked = true; scope.trackTerminal(terminal); void terminal.then(release, release); } };
 }
 function toHex(bytes: Uint8Array): string { return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''); }
 async function post<T>(scope: SettlementTransportScope, path: string, body: object, cap: number): Promise<ApiResponse<T>> {
-  try {
+  let read:TrackedRead|undefined;try {
     check(scope);
     await refreshSettlementTransportNative(scope);check(scope);
-    const read = limits(scope, cap);
+    read = limits(scope, cap);
     const response = await scope.client.request<T>(path, { method: 'POST', redirect: 'error', cache: 'no-store',
       body: JSON.stringify(body), boundedRead: read });
     check(scope);
     return response.error || !read.wasTracked() ? failure() : response;
-  } catch { return failure(); }
+  } catch { return failure(); } finally {read?.finish();}
 }
 function samples(v: unknown, count: number): v is LtcHeaderSample[] {
   return Array.isArray(v) && v.length === count && v.every(r => object(r, ['height', 'hex']) && decimal(r.height) && typeof r.hex === 'string' && r.hex.length === 160 && hex(r.hex, 80));
@@ -131,7 +132,7 @@ export async function readSettlementLtcEvidence(scope: SettlementTransportScope,
   try { check(scope); return ltcResponse(response.data, r) ? { data: response.data } : failure(); } catch { return failure(); }
 }
 export async function registerSettlementWowWatch(scope: SettlementTransportScope, request: SettlementWowWatchRequest): Promise<ApiResponse<WowSwapWatchAcknowledgement>> {
-  try {
+  let read:TrackedRead|undefined;try {
     check(scope);
     if (!(request.joint_view_key instanceof Uint8Array) || request.joint_view_key.length !== 32) return failure();
     const r = { preparation_digest: request.preparation_digest, address: request.address,
@@ -140,7 +141,7 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
     const api = scope.client as unknown as WowApi;
     if (typeof api.registerWowSwapWatch !== 'function') return failure();
     await refreshSettlementTransportNative(scope);check(scope);
-    const read = limits(scope, 4096);
+    read = limits(scope, 4096);
     const response = await api.registerWowSwapWatch(r, read);
     check(scope);
     const a = response.data;
@@ -149,7 +150,7 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
         a.scanned_height < r.restore_origin || a.scanned_height > a.tip_height || !hash(a.tip_hash)) return failure();
     return response;
   } catch { return failure(); }
-  finally { if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
+  finally { read?.finish();if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
 }
 const wowFailures = new WeakMap<object, WowEvidenceDiagnostic>();
 function wowFailure(cause: WowEvidenceDiagnostic): ApiResponse<WowChainEvidence> {
@@ -160,19 +161,19 @@ export function settlementWowEvidenceFailure(response: unknown): WowEvidenceDiag
   return response && typeof response === 'object' ? wowFailures.get(response) : undefined;
 }
 export async function readSettlementWowEvidence(scope: SettlementTransportScope, request: WowEvidenceRequest): Promise<ApiResponse<WowChainEvidence>> {
-  try {
+  let read:TrackedRead|undefined;try {
     check(scope); const api = scope.client as unknown as WowApi;
     if (typeof api.getWowEvidence !== 'function') return wowFailure('wow-evidence-api-unavailable');
     const r = { transaction: request.transaction, ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
       ...(request.ring_indices === undefined ? {} : { ring_indices: request.ring_indices.slice() }) };
     await refreshSettlementTransportNative(scope);check(scope);
-    const read = limits(scope, MAX_SOURCE);
+    read = limits(scope, MAX_SOURCE);
     const result = await api.getWowEvidence(r, read);
     if (result.error) return wowFailure(wowEvidenceResponseDiagnostic(result));
     check(scope);
     if (!read.wasTracked()) return wowFailure('wow-evidence-untracked-io');
     return result.data?.transaction !== r.transaction ? wowFailure('wow-evidence-schema') : result;
-  } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); }
+  } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); } finally {read?.finish();}
 }
 /** Existing weighted LWS sampling, only before native durable sweep preparation. */
 export async function sampleSettlementWowRingIndices(scope: SettlementTransportScope, realGlobalIndex: number): Promise<ApiResponse<{ ring_indices: number[] }>> {

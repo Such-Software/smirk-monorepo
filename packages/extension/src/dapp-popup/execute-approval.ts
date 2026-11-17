@@ -51,6 +51,8 @@ import { resolveNostrIdentityForOrigin } from '../popup/nostr-vault';
  */
 export interface ExecuteApprovalDeps {
   wallet: UnlockedWallet;
+  commitEffect?: () => Promise<void>;
+  effectSignal?: AbortSignal;
   authorizeOperation(kind: 'send' | 'sign', wallet: UnlockedWallet, description: string): Promise<void>;
   assertOperationSession(wallet: UnlockedWallet): void;
   /** Idempotent WASM init. The approval window doesn't always go
@@ -73,6 +75,8 @@ export interface ExecuteApprovalDeps {
       sweep: boolean;
     },
     excludeInputs?: Set<string>,
+    control?: undefined,
+    beforeEffect?: Readonly<{commit():Promise<void>;signal:AbortSignal}>,
   ) => Promise<
     | {
         ok: true;
@@ -89,6 +93,9 @@ export interface ExecuteApprovalDeps {
     userId: string,
     tipId: string,
     fragmentKey: string,
+    restoreContext?: undefined,
+    beforeEffect?: () => Promise<void>,
+    documentScope?: Readonly<{signal:AbortSignal;current():void}>,
   ) => Promise<{ ok: boolean; txid?: string; error?: string }>;
   /** The cached sign-in for `fingerprint` at the backend `api` points at, or
    *  null. Never another backend's: the token would be presented to `api`. */
@@ -103,6 +110,9 @@ export interface ExecuteApprovalDeps {
   knownBackends: () => Promise<readonly string[]>;
   api: {
     setAccessToken(token: string): void;
+    getBaseUrl(): string;
+    getBackendGeneration(): number;
+    getWalletApiStyle(): string;
   };
   loadState: () => Promise<SessionState>;
   /** Return type is `unknown` because callers vary: popup's
@@ -133,6 +143,14 @@ export async function executeApproval(
   approval: ApprovalApproval,
   deps: ExecuteApprovalDeps,
 ): Promise<DappApprovalResult> {
+  const effectBackend=deps.commitEffect ? {url:deps.api.getBaseUrl(),generation:deps.api.getBackendGeneration(),style:deps.api.getWalletApiStyle()} : null;
+  const commitEffect=async()=>{
+    deps.assertOperationSession(deps.wallet);
+    if(effectBackend!==null && (deps.api.getBaseUrl()!==effectBackend.url || deps.api.getBackendGeneration()!==effectBackend.generation || deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('Backend changed.');
+    await deps.commitEffect?.();
+    deps.assertOperationSession(deps.wallet);
+    if(effectBackend!==null && (deps.api.getBaseUrl()!==effectBackend.url || deps.api.getBackendGeneration()!==effectBackend.generation || deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('Backend changed.');
+  };
   // A message to sign is a non-empty string, checked before anything else
   // (the password prompt included): the stored request is whatever JSON the
   // page sent, and only text is ever signed.
@@ -153,6 +171,7 @@ export async function executeApproval(
 
   switch (approval.kind) {
     case 'connect': {
+      await commitEffect();
       return {
         kind: 'connect',
         approved: true,
@@ -170,6 +189,8 @@ export async function executeApproval(
         throw new Error('Pending request kind mismatch (expected signMessage)');
       }
       refuseForeignWebsiteChallenge(request.message, request.origin.origin);
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
       const result = signMessageWithUnlocked(
         deps.wallet,
         request.message,
@@ -183,6 +204,8 @@ export async function executeApproval(
         throw new Error('Pending request kind mismatch (expected signIn)');
       }
       refuseForeignWebsiteChallenge(request.message, request.origin.origin);
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
       const result = signMessageWithUnlocked(
         deps.wallet,
         request.message,
@@ -249,6 +272,8 @@ export async function executeApproval(
           sweep: false,
         },
         excludeInputs,
+        undefined,
+        deps.commitEffect ? {commit:commitEffect,signal:deps.effectSignal!} : undefined,
       );
 
       if (
@@ -298,6 +323,7 @@ export async function executeApproval(
       // The middle step needs the same access token the main popup
       // bootstrapped, otherwise the backend returns 401 and the user
       // sees a "Backend rejected claim" generic message.
+      const backend = deps.api.getBaseUrl();
       const cached = await deps.readBootstrapCache(deps.wallet.fingerprint);
       if (!cached) {
         return {
@@ -309,13 +335,15 @@ export async function executeApproval(
           },
         };
       }
-      deps.api.setAccessToken(cached.accessToken);
       deps.assertOperationSession(deps.wallet);
       const outcome = await deps.claimPublicTip(
         deps.wallet,
         cached.bootstrap.userId,
         req.tipId,
         req.fragmentKey,
+        undefined,
+        async()=>{if(deps.api.getBaseUrl()!==backend)throw Error('Backend changed.');await commitEffect();deps.assertOperationSession(deps.wallet);if(deps.api.getBaseUrl()!==backend)throw Error('Backend changed.');deps.api.setAccessToken(cached.accessToken);},
+        {signal:deps.effectSignal??new AbortController().signal,current(){deps.assertOperationSession(deps.wallet);if(deps.effectSignal?.aborted||deps.api.getBaseUrl()!==backend||effectBackend&&(deps.api.getBackendGeneration()!==effectBackend.generation||deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('The payment document or backend changed.');}},
       );
       return {
         kind: 'claimPublicTip',
@@ -352,6 +380,8 @@ export async function executeApproval(
         const id = await resolveNostrIdentityForOrigin(deps.wallet, request.origin.origin, undefined);
         nostrPubkey = id?.pubkeyHex;
       }
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
       return { kind: 'nostrGrant', approved: true, ...(nostrPubkey ? { nostrPubkey } : {}) };
     }
 
@@ -367,7 +397,10 @@ export async function executeApproval(
         request.identityPubkey,
       );
       deps.assertOperationSession(deps.wallet);
-      const result = signNostrEventWith(identity, request.event, await deps.knownBackends());
+      const backends=await deps.knownBackends();
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
+      const result = signNostrEventWith(identity, request.event, backends);
       // Forward a "remember for this session" grant (money-tier kinds are filtered
       // out downstream by the wallet-handler's mergeNostrSession).
       return {
@@ -382,6 +415,8 @@ export async function executeApproval(
       if (request.kind !== 'appEncKey') {
         throw new Error('Pending request kind mismatch (expected appEncKey)');
       }
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
       const publicKey = deriveAppEncKeyWithUnlocked(
         deps.wallet,
         request.domainScope,
@@ -394,6 +429,8 @@ export async function executeApproval(
       if (request.kind !== 'appSealOpen') {
         throw new Error('Pending request kind mismatch (expected appSealOpen)');
       }
+      await commitEffect();
+      deps.assertOperationSession(deps.wallet);
       const plaintext = openAppSealWithUnlocked(
         deps.wallet,
         request.domainScope,
@@ -412,6 +449,8 @@ export async function executeApproval(
         request.origin.origin,
         request.identityPubkey,
       );
+      deps.assertOperationSession(deps.wallet);
+      await commitEffect();
       deps.assertOperationSession(deps.wallet);
       const data = nostrCryptWith(
         cryptIdentity,

@@ -284,7 +284,7 @@ export async function reopen(input:{password:string;expected:PublicCase;relay:st
  phase='cold_unlock';await walletKeystore.unlock(input.password);const ids=await owner.listNativeSettlements();check(ids.includes(input.expected.id),'cold_case_missing');
  let handle:Awaited<ReturnType<typeof owner.openNativeSettlement>>|undefined;
  try{
- phase='cold_open';handle=await approved(owner.openNativeSettlement(input.expected.id,[input.relay]),input.password,'settlement-approve');
+ phase='cold_open';handle=await approved(owner.openSyntheticHistoricalSettlementQualification(input.expected.id,[input.relay]),input.password,'settlement-approve');
  const metadata=JSON.parse(handle.metadata()) as {session32:string;graphDigest32:string;capsuleDigest32:string};check(metadata.session32===input.expected.session32&&metadata.graphDigest32===input.expected.graphDigest32&&metadata.capsuleDigest32===input.expected.capsuleDigest32,'cold_case_changed');
  let denied=false;try{await handle.fundLock();}catch{denied=true;}check(denied,'cold_funding_reopened');
  const properties=['fresh browser process unlocks the genuine wallet and opens exact Ready capsule from actual IndexedDB without restoring original authoring','cold historical handle refuses initial funding before a new prompt or POST'];
@@ -347,7 +347,7 @@ export async function verifySubmittedContinuation(input:{password:string;expecte
  let removeView:(()=>void)|undefined;
  try{
    const before=await snapshot(),networkBefore=await stats();
-   phase='cold_funded_open';handle=await approved(owner.openNativeFundedSettlement(input.expected.id,[input.relay]),input.password,'settlement-approve');
+   phase='cold_funded_open';handle=await approved(owner.openSyntheticFundedSettlementQualification(input.expected.id,[input.relay]),input.password,'settlement-approve');
    const current=handle,metadata=current.metadata(),parsed=JSON.parse(metadata);let retainedSweepTransaction='';
    check(parsed.session32===input.expected.session32&&parsed.graphDigest32===input.expected.graphDigest32&&parsed.capsuleDigest32===input.expected.capsuleDigest32,'cold_funded_case_changed');
    const effect=parsed.effects.find((value:{kind:string})=>value.kind==='wow-sweep');
@@ -380,11 +380,11 @@ export async function verifySubmittedContinuation(input:{password:string;expecte
    check(!document.querySelector('[data-testid="settlement-approve"]')&&!document.querySelector('[data-testid="operation-password"]'),'cold_funded_unexpected_prompt');
    const closes=nativeCloses,frees=nativeFrees;phase='cold_funded_close';await current.close();handle=undefined;
    check(nativeCloses===closes+1&&nativeFrees===frees+1&&await snapshot()===before,'cold_funded_retirement');
-   // Reopen through the ordinary manager. The loopback source uses the actual native
+   // Reopen through the explicit synthetic manager registration; ordinary construction stays closed. The loopback source uses the actual native
    // submitted wire, with explicit synthetic inclusion; it never substitutes a signing actor.
    const sweep=await (async()=>{const response=await fetch('/fixture/last-wow');check(response.ok,'cold_funded_wire_source');return response.json() as Promise<{wire:string}>;})();
-   const {NativeSwapSession}=await import('../../extension/src/popup/native-swap-session');
-   manager=new NativeSwapSession(wallet);await manager.loadRecoveries();
+   const {createSyntheticHistoricalSettlementSession}=await import('../../extension/src/popup/native-swap-session');
+   manager=await createSyntheticHistoricalSettlementSession(wallet);await manager.loadRecoveries();
    check(manager.view().recoveries.state==='ready'&&manager.view().fundedRecovery===null,'cold_funded_manager_catalog');
    // Native metadata does not project transaction32 on every effect schema. The genuine
    // observer above supplies it, retained here before closing that owner.

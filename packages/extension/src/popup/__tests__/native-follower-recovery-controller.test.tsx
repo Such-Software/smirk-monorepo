@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {h,Fragment,render} from 'preact';
 import {NativeSwapForeground} from '../native-swap-foreground';
+import {operationCanceled,isOperationCanceled} from '../operation-cancellation';
 import {nativeFollowerRecoveryMetadata} from '../../../../core/dist/swaps/basicswap/follower-backup.js';
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
@@ -26,6 +27,7 @@ async function fixture(reverse=false){
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
+ let authCanceled=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
  let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
@@ -36,7 +38,7 @@ async function fixture(reverse=false){
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,
+ const env={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapSourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -45,21 +47,21 @@ async function fixture(reverse=false){
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;},
    async restorePortableFollowerRecovery(){calls.push('historical-import');return {async close(){calls.push('historical-import-close');}};},
    async reopenPortableFollowerRecovery(_password:string,_archive:Uint8Array,actualScope:any){calls.push('historical-reopen');portableScope=actualScope;return historical;}},
-  async promptOperationPassword(_label:string,verify:(password:string)=>Promise<void>){calls.push('historical-password');await portablePasswordGate?.promise;if(portableCanceled)throw Error('Password canceled');await verify(portablePassword);},
+  async promptOperationPassword(_label:string,verify:(password:string)=>Promise<void>){calls.push('historical-password');await portablePasswordGate?.promise;if(portableCanceled)throw operationCanceled('Password canceled');await verify(portablePassword);},
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   async observeFollowerClaimCredit(actualHost:any){assert.equal(actualHost,host);calls.push('observe-claim-credit');const action=scope.action();action.assertCurrent();await executing?.promise;action.assertCurrent();if(executionFailure)throw Error('Synthetic observation failure');return {state:'verified',transaction32:hash(22),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false};},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
   async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw Error('Synthetic native refusal');
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },
-  async authorizeOperation(){calls.push('authorize');await auth?.promise;},
+  async authorizeOperation(){calls.push('authorize');await auth?.promise;if(authCanceled)throw operationCanceled('Password canceled');},
   nativeMakerRelaySelection:(urls:any)=>{if(!urls.length)throw Error('No relay');return urls;},
   NativeMakerRelay:class{done=deferred();closed=false;constructor(){calls.push('relay');relayDone=this.done;}listen(){calls.push('listen');relayHook?.();return {done:this.done.promise.then(()=>'closed'),close:async()=>{calls.push('listener-close');this.done.resolve();}};}async close(){calls.push('relay-close');this.closed=true;this.done.resolve();}},
  };
  const Constructor=new Function(...Object.keys(env),code+';return NativeFollowerRecoveryController;')(...Object.values(env)) as typeof NativeFollowerRecoveryController;
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
-  cancelPortablePassword(){portableCanceled=true;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
+  cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
   revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
@@ -87,14 +89,27 @@ test('a dispatch attempt is single use while held and after submitted or unknown
   assert(f.calls.includes('execute-dispatch-swipe'));await controller.close();assert(f.calls.includes('native-close'));
  }
 });
-test('cancelled and failed dispatch attempts cannot recapture or execute after retirement',async()=>{
- for(const cancelled of [true,false]){
-  const f=await fixture(),controller=await f.open();if(!cancelled)f.failExecution();
+test('pre-entry approval and password cancellation preserve the initial dispatch for a later approval',async()=>{
+ for(const cancellation of ['approval','password','portable'] as const){
+  const f=await fixture(),controller=cancellation==='portable'?await f.openPortable():await f.open();
+  if(cancellation==='password')f.cancelAuth(true);if(cancellation==='portable')f.cancelPortablePassword();
   const pending=controller.request('dispatch-wow-sweep'),rejected=assert.rejects(pending);await flush();
-  if(cancelled)click(byTestId(body,'native-recovery-cancel')!);else await approve();
-  await rejected;const before=f.calls.slice();assert.throws(()=>controller.request('dispatch-wow-sweep'));assert.deepEqual(f.calls,before);
-  await controller.close();assert(f.calls.includes('native-close'));assert.equal(controller.view().closed,true);
+  await assert.rejects(controller.request('dispatch-wow-sweep'),/busy/);
+  if(cancellation==='approval')click(byTestId(body,'native-recovery-cancel')!);else await approve();
+  await rejected;assert.equal(controller.view().closed,false);assert(!f.calls.some(call=>call.includes('execute-dispatch-wow-sweep')));
+  f.cancelAuth(false);f.cancelPortablePassword(false);
+  const again=controller.request('dispatch-wow-sweep');await approve();await again;
+  assert.equal(f.calls.filter(call=>call.includes('execute-dispatch-wow-sweep')).length,1);
+  await assert.rejects(controller.request('dispatch-wow-sweep'));await controller.close();
  }
+});
+test('post-entry failure retires and stale pre-entry owner cannot reach native execution',async()=>{
+ const f=await fixture(),controller=await f.open();f.failExecution();
+ const pending=controller.request('dispatch-wow-sweep'),rejected=assert.rejects(pending);await approve();await rejected;
+ assert.equal(controller.view().closed,true);assert.equal(f.calls.filter(call=>call==='execute-dispatch-wow-sweep').length,1);
+ assert.throws(()=>controller.request('dispatch-wow-sweep'));await controller.close();
+ const g=await fixture(),other=await g.open(),gate=g.holdAuth(),stale=other.request('dispatch-claim'),failed=assert.rejects(stale);
+ await approve();g.lock();gate.resolve();await failed;assert(!g.calls.includes('execute-dispatch-claim'));await other.close();
 });
 test('portable historical action uses only the password-bound Core handle and joins retirement',async()=>{
  const f=await fixture(),controller=await f.openPortable('fresh-import');

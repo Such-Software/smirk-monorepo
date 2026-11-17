@@ -243,7 +243,7 @@ export class SettlementStore {
       const complete = guard(() => { if (--left) return; current(); if (authority.result !== 2 || rows.result !== expected.cases.length) { throw new SettlementRefusal('restore_key_set', 'Conflict'); }; done(undefined); });
       authority.onsuccess = complete; rows.onsuccess = complete;
     }));
-    const actual = await this.snapshotCiphertextsForBackup(); current();
+    const actual = expected.cases.length>1?await this.snapshotCiphertextsForMultiBackup():await this.snapshotCiphertextsForBackup(); current();
     const serialized = { namespace32: this.codec.namespace, anchor: serializeBackupEnvelope(actual.anchor),
       index: serializeBackupEnvelope(actual.index), cases: actual.cases.map(serializeBackupEnvelope) };
     if (canonicalJson(serialized) !== canonicalJson(expected)) { throw new SettlementRefusal('restore_readback', 'OutcomeUnknown'); };
@@ -251,6 +251,15 @@ export class SettlementStore {
   /** One terminal read authenticates the entire namespace, including authority key presence. */
   async snapshotCiphertextsForBackup(): Promise<Readonly<{ anchor: SettlementEnvelope;
     index: SettlementEnvelope; cases: readonly SettlementEnvelope[] }>> {
+    return this.snapshotCiphertextsBounded(1);
+  }
+  /** Bounded complete V2 ciphertext set; no restore or spending authority. */
+  async snapshotCiphertextsForMultiBackup(): Promise<Readonly<{ anchor: SettlementEnvelope;
+    index: SettlementEnvelope; cases: readonly SettlementEnvelope[] }>> {
+    return this.snapshotCiphertextsBounded(MAX_SETTLEMENT_CASES);
+  }
+  private async snapshotCiphertextsBounded(maximumCases:number):Promise<Readonly<{ anchor:SettlementEnvelope;
+    index:SettlementEnvelope;cases:readonly SettlementEnvelope[] }>> {
     return this.locked(false, db => this.transaction(db, 'readonly', (tx, done, guard) => {
       const ns = this.codec.namespace;
       let authorityDone = false, casesDone = false, bytes = 0;
@@ -297,12 +306,12 @@ export class SettlementStore {
           if (authorityStore && id === 'index' && raw !== undefined) {
             const decoded = this.codec.open(validateSettlementEnvelope(raw, ns));
             if (decoded.kind !== 'index') settlementFail('backup_index');
-            if (decoded.entries.length > 1) settlementFail('backup_additional_case');
+            if (decoded.entries.length > maximumCases) settlementFail('backup_additional_case');
           }
           target.set(id, raw); row.continue();
         });
       };
-      read(AUTHORITY, authority, 2, true); read(CASES, rows, 1, false);
+      read(AUTHORITY, authority, 2, true); read(CASES, rows, maximumCases, false);
     }));
   }
   /** Explicit creation only. No observation path creates authority or repairs missing rows. */

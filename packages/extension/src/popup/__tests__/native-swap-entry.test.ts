@@ -18,7 +18,7 @@ function entry(options: { maker?: boolean; taker?: boolean; reverseMaker?: boole
 }
 
 test('a bundled product and callback cannot advertise peer trading with closed role rows', () => {
-  assert.equal(entry()(ready), null);
+  assert.equal(entry()(ready), 'saved');
 });
 test('admitted forward and private reverse authoring keep the peer trade entry', () => {
   for (const allowed of [{ maker: true }, { taker: true }, { reverseMaker: true }, { reverseRequester: true }]) {
@@ -33,10 +33,14 @@ test('an existing manager preserves saved access even when current source is unk
 });
 test('partial unlock and popup surfaces cannot advertise new authoring', () => {
   for (const input of [{ ...ready, persistent: false }, { ...ready, fullUnlock: false }]) {
-    assert.equal(entry({ reverseRequester: true })(input), null);
+    assert.equal(entry({ reverseRequester: true })(input), 'saved');
     assert.equal(entry({ reverseRequester: true })({ ...input, hasRetainedSession: true }), 'saved');
   }
 });
-test('unknown source without retained work stays closed', () => {
-  assert.equal(entry({ unknown: true })(ready), null);
+test('unknown source exposes only the recovery entry without asserting a record exists', () => {
+  assert.equal(entry({ unknown: true })(ready), 'saved');
+});
+
+test('retained work never routes an admitted user into new authoring', () => {
+  assert.equal(entry({ reverseRequester: true })({ ...ready, hasRetainedSession: true }), 'saved');
 });

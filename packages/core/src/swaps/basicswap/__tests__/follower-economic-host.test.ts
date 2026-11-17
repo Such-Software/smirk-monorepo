@@ -34,7 +34,7 @@ function selectedBodies(source: string): string {
   }).outputText;
 }
 
-type Action = 'observe-claim-credit' | 'observe-deposit' | 'prepare-claim' | 'dispatch-claim' | 'dispatch-wow-sweep';
+type Action = 'observe-claim-credit' | 'observe-deposit' | 'prepare-claim' | 'dispatch-claim' | 'dispatch-wow-sweep' | 'retry-claim' | 'dispatch-refund' | 'prepare-refund';
 async function model(kind: Action = 'dispatch-claim') {
   const source = await readFile(sourceUrl, 'utf8'), code = selectedBodies(source);
   const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -83,13 +83,15 @@ async function model(kind: Action = 'dispatch-claim') {
     previewAction(actionName: string, frame?: Uint8Array) { const value: any = { schema: 1, action: actionName,
       bindingDigest32: hash(7), metadataDigest32: bytesToHex(sha256(new TextEncoder().encode(metadata))),
       frameDigest32: frame ? bytesToHex(sha256(frame)) : null, wowRequestJson: wowRequest,
-      wireDigest32: actionName.startsWith('dispatch-') ? wireDigest : null, localId: actionName.startsWith('dispatch-') ? localId : null }; return JSON.stringify(Object.fromEntries(previewKeys.map(key => [key, value[key]]))); },
+      wireDigest32: (actionName.startsWith('dispatch-') || actionName.startsWith('retry-')) ? wireDigest : null, localId: (actionName.startsWith('dispatch-') || actionName.startsWith('retry-')) ? localId : null }; return JSON.stringify(Object.fromEntries(previewKeys.map(key => [key, value[key]]))); },
     observeClaimCredit() { return JSON.stringify({schema:1,kind:'follower-ltc-claim-credit',status:'verified',transaction32:localId,wireDigest32:wireDigest,receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}); },
     async observeDeposit(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7));
       await api.readFollowerRecoveryWowEvidence(childHost, grant, wowRequest); return metadata; },
     async prepareClaim(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7)); return metadata; },
+    async prepareRefund(cap: object) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7)); return metadata; },
     async dispatchPreparedRecovery(cap: object, name: string) { grant = api.claimFollowerRecoveryAction(childHost, cap, kind, hash(7));
-      const result = await api.dispatchFollowerRecoveryEffect(childHost, grant, name, wire, wireDigest, localId); return JSON.stringify(result); },
+      const effectKind=name.startsWith('retry-')?name.slice(6):name;
+      const result = await api.dispatchFollowerRecoveryEffect(childHost, grant, effectKind, wire, wireDigest, localId); return JSON.stringify(result); },
   };
   const recovery: any = { original, host: childHost, native, signed: hash(3), busy: false };
   original.followerRecovery = recovery;
@@ -163,8 +165,32 @@ test('rejected and missing terminal proofs cannot report clean economic retireme
   for (const mode of ['terminal-reject', 'missing'] as const) {
     const f = await model('observe-deposit'); f.hold(mode); const pending = f.start();
     await Promise.race([f.entered.promise, pending.then(() => { throw new Error('operation ended before SDK entry'); })]); await turn();
-    if (mode === 'terminal-reject') await assert.rejects(pending, AggregateError);
-    else { let ended = false; void pending.finally(() => { ended = true; }).catch(() => {}); await turn(); assert.equal(ended, false); }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await assert.rejects(Promise.race([pending, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Operation did not return its finite refusal')), 1000);
+      })]), (error: unknown) => {
+        assert.ok(error instanceof AggregateError);
+        assert.ok(error.errors.length > 0);
+        assert.ok(error.errors.every((cause: unknown) => cause instanceof ProtocolStoreError));
+        // The synthetic evidence can also retain its primary validation refusal.
+        // Cleanup must still add UNKNOWN, never a NotWritten retirement claim.
+        const cleanup = error.errors.at(-1);
+        assert.equal(cleanup.kind, 'OutcomeUnknown');
+        assert.equal(cleanup.notWritten, undefined);
+        assert.ok(!String(error).includes('PRIVATE_TERMINAL'));
+        return true;
+      });
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+    assert.deepEqual(f.counts(), { posts: 0, reads: 1 });
+    assert.equal(f.requestSignal()?.aborted, true);
+    assert.ok(f.original.followerJobs.size > 0);
+    for (const job of f.original.followerJobs) assert.ok(f.parentTerminals.has(job));
+    // A finite outward refusal is not evidence that uncertain SDK I/O retired.
+    let retired = false;
+    void Promise.allSettled([...f.original.followerJobs]).then(() => { retired = true; });
+    f.original.stopped = true; f.actionAbort.abort();
+    await turn(); assert.equal(retired, false);
     assert.ok(f.original.followerJobs.size > 0);
   }
 });
@@ -250,4 +276,19 @@ test('claim observation refuses native identity substitution and stale owners',a
  const f=await model('observe-claim-credit');const original=f.native.observeClaimCredit;f.native.observeClaimCredit=()=>original().replace(f.localId,hash(99));
  const result=await f.api.observeFollowerClaimCredit(f.originalHost);assert.equal(result.state,'unknown');assert.equal(f.counts().posts,0);
  const g=await model('observe-claim-credit');g.final(()=>g.revokeChild());await assert.rejects(g.api.observeFollowerClaimCredit(g.originalHost));assert.equal(g.counts().posts,0);
+});
+
+test('exact follower retry passes one captured wire to its fixed transport',async()=>{
+ const f=await model('retry-claim');const result=JSON.parse(await f.start());assert.equal(result.wireDigest32,f.wireDigest);assert.equal(f.counts().posts,1);
+});
+test('refund preparation claims its fixed action without a POST',async()=>{
+ const f=await model('prepare-refund');await f.start();assert.equal(f.counts().posts,0);
+});
+test('refund broadcast accepts only the fixed captured transaction',async()=>{
+ const f=await model('dispatch-refund');const result=JSON.parse(await f.start());assert.equal(result.wireDigest32,f.wireDigest);assert.equal(f.counts().posts,1);
+});
+
+test('late retry transport completion cannot start another POST or report success after owner abort',async()=>{
+ const f=await model('retry-claim');f.hold('held');const pending=f.start();await Promise.race([f.entered.promise,pending.then(()=>{throw Error('early');})]);
+ f.actionAbort.abort();await turn();assert.equal(f.counts().posts,1);assert.ok(f.original.followerJobs.size>0);f.terminal.resolve();await assert.rejects(pending);await turn();assert.equal(f.counts().posts,1);assert.equal(f.original.followerJobs.size,0);
 });

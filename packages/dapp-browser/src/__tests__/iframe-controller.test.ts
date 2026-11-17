@@ -173,3 +173,39 @@ describe('IframeBrowserController — iframe-specific behaviour', () => {
     assert.equal(cur?.state.canGoForward, false);
   });
 });
+
+
+describe('opaque browsing-only policy', () => {
+  it('captures host policy and never dispatches a wallet request', async () => {
+    const options = { browsingOnly: true, homeUrl: 'https://example.com' };
+    const c = new IframeBrowserController(options);
+    options.browsingOnly = false;
+    await c.open();
+    let calls = 0;
+    c.setPageRequestHandler(async () => { calls++; return 'wallet data'; });
+    assert.equal(c.browsingOnly, true);
+    for (const origin of ['null', 'https://example.com', 'https://tauri.localhost']) {
+      assert.equal(await c.dispatchPageMessage(origin, await c.activeTab(), { method: 'getPublicKey' }), null);
+    }
+    assert.equal(calls, 0);
+  });
+
+  it('refuses unsafe host navigation before changing tabs or history', async () => {
+    const c = new IframeBrowserController({ browsingOnly: true });
+    await c.open();
+    const original = await c.listTabs();
+    for (const url of ['javascript:alert(1)', 'file:///tmp/page', 'data:text/html,hi', 'tauri://localhost',
+      'http://example.com', 'https://user:password@example.com', 'https://tauri.localhost',
+      'https://127.1', 'https://[::1]', 'https://[::ffff:127.0.0.1]',
+      'https://localhost.', 'https://tauri.localhost.', 'about:srcdoc']) {
+      await assert.rejects(c.newTab(url));
+      await assert.rejects(c.navigate(url));
+      assert.deepEqual(await c.listTabs(), original);
+    }
+    await c.navigate('example.com/path');
+    assert.equal((await c.listTabs())[0]!.state.url, 'https://example.com/path');
+    await c.navigate('about:blank');
+    await c.goBack();
+    assert.equal((await c.listTabs())[0]!.state.url, 'https://example.com/path');
+  });
+});

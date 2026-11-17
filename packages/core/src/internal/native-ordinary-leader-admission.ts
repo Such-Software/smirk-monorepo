@@ -15,32 +15,7 @@ export type OrdinaryLeaderAdmission = OrdinaryLeaderSupport & {
   readonly purpose:'ordinary-native-ltc-leader';
   readonly limits:Readonly<{ltcPrincipalAtoms:string;wowPrincipalAtoms:string;ltcFundingFeeAtoms:string;wowSweepFeeAtoms:string}>;
 }
-export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null = {
-  "coinFrom": "LTC",
-  "coinTo": "WOW",
-  "extensionId": "gcloijobmhcjmacnogighdjaphmimhbl",
-  "limits": {
-    "ltcFundingFeeAtoms": "10000",
-    "ltcPrincipalAtoms": "110000",
-    "wowPrincipalAtoms": "11000000000",
-    "wowSweepFeeAtoms": "2000000000"
-  },
-  "network": "mainnet",
-  "protocol": 8,
-  "purpose": "ordinary-native-ltc-leader",
-  "reviewSha256": "bf5967566fd9c2465a275edf5d819efa1aac6f36cdaecfb912dc7adc0d86f0fb",
-  "role": "leader",
-  "schema": 1,
-  "source": {
-    "algorithmId": "BasicSwap/LTC-WOW/leader-settlement/v1",
-    "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
-    "productGlueDigest32": "79019ac5460ba421fd3e8da3328f474f80eb41b1c7c2bd045c94fde4cf5d255a",
-    "productWasmDigest32": "652d9f3212d33aab9d5d406f51fb7772898201e96d4e6d02ffadc89ab17754d9",
-    "walletWasmDigest32": "4ed2ceb28e6b061b6729fabac6ca01d03c32b81deb6544c0901c252652d7c468"
-  },
-  "surface": "persistent-browser-mv3",
-  "swapType": 5
-};
+export const reviewedOrdinaryLeaderAdmission:OrdinaryLeaderAdmission|null =null;
 export const reviewedHistoricalLeaderSupport:OrdinaryLeaderSupport|null = {
   "coinFrom": "LTC",
   "coinTo": "WOW",

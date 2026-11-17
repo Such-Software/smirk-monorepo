@@ -19,7 +19,7 @@ async function sendBranch(mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unk
   const send = new Function('WalletKeystore', 'enterOrdinaryWowSpend', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', body)(
     { wowSpendGateFor: () => gate }, async (wallet: unknown) => gate.enter(wallet), async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
     () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }));
-  return { send, events, enteredWallets };
+  return { send:(...args:unknown[])=>send(...Array.from({length:8},(_,index)=>args[index]),{current(){}}), events, enteredWallets };
 }
 
 test('the extracted Send path forwards the same wallet to ordinary admission', async () => {
@@ -69,7 +69,17 @@ test('a full WOW ledger reports the history limit and preserves review of saved 
   const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
   const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   class Refusal extends Error { constructor(readonly cause:string){super(cause);} }
-  const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal,async()=>{});
+  const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
   const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
   assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
+});
+test('desktop LTC effect waits for password and refuses before lease on navigation',async()=>{
+ const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
+ const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const events:string[]=[];let resume!:()=>void;class Refusal extends Error{}
+ const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
+  ()=>1,{async begin(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'),()=>({current(){}}),class extends Error{});
+ const pending=send({}, {fromAssetId:'ltc',amountAtomic:1n,toAddress:'fictional',feeRateSatPerVb:1,sweep:false},new Set(),undefined,{signal:new AbortController().signal,async commit(){events.push('commit');throw Error('navigation');}});
+ await Promise.resolve();assert.deepEqual(events,['password']);resume();const result=await pending;assert.equal(result.ok,false);assert.deepEqual(events,['password','session','commit']);
 });

@@ -43,6 +43,7 @@ export function fixedBrowserFundingBridge(owner: FundingBridgeOwner) {
         inFlight = true;
         try {
           const result = request.operation === 'admit' ? await outbox.admit(request.payload)
+            : request.operation === 'fee-plan' ? await outbox.authorizeFeePlan(request.payload,request.plan)
             : request.operation === 'prepare' ? await outbox.prepare(request.payload)
               : await outbox.recordOutcome(request.payload, request.outcome);
           identity(source);

@@ -21,7 +21,8 @@ import path from 'node:path';
 import { createHash, createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { MainnetCampaignBudget, MainnetBudgetError, type CampaignScope, type FundingIntent } from '../packages/e2e/fixtures/basicswap-mainnet-budget.mjs';
-import type { ControlledSendReview, DurableSendSink, PreparedSend, SendAdmissionContext } from '../packages/extension/src/popup/send-broadcast-checkpoint';
+import { controlledFeePlanDigest } from '../packages/extension/src/popup/send-broadcast-checkpoint';
+import type { ControlledSendReview, DurableSendSink, PreparedSend, SendAdmissionContext, ControlledFeePlan } from '../packages/extension/src/popup/send-broadcast-checkpoint';
 
 export interface FundingOperation {
   readonly review: ControlledSendReview;
@@ -199,6 +200,7 @@ function safeError(error: unknown): FundingOutboxError {
 }
 
 export class FundingOutbox implements DurableSendSink {
+  #feePlans = new Map<string, ControlledFeePlan>();
   #options!: FundingOutboxOptions; #policy!: FundingOutboxPolicy; #policyHash!: string; #state!: State;
   #key: Buffer | undefined; #directoryFd: number | undefined; #directoryStat?: fs.Stats; #leaseFd: number | undefined; #leaseStat?: fs.Stats;
   #bytes?: Buffer; #checkpointStat?: fs.Stats; #closed = false; #poisoned = false; #authoring = false; #revoked = false;
@@ -388,10 +390,29 @@ export class FundingOutbox implements DurableSendSink {
       return { status: 'fresh' as const, admissionId: entry.admissionId, operationId: entry.operationId, contextSha256: entry.context.contextSha256 };
     });
   }
+  async authorizeFeePlan(context: SendAdmissionContext, plan: ControlledFeePlan) {
+    return this.#run(() => {
+      const op=this.#operation(context?.review?.operationId);this.#author(op);
+      const entry=this.#state.entries.find(e=>e.operationId===op.review.operationId);
+      need(entry&&!entry.prepared&&equal(context,entry.context)&&equal(context,contextFor(op)),'fresh_admission_required');
+      exact(plan,['asset','sourceAddress','destination','amountAtomic','maxFeeAtomic','inputIds','sweep']);
+      need(plan.asset===op.asset&&plan.sourceAddress===op.sourceAddress&&plan.destination===op.destination&&plan.amountAtomic===op.amountAtomic
+        &&plan.sweep===false&&atoms(plan.maxFeeAtomic)<=atoms(op.maxSourceFeeAtomic),'fee_plan_allocation');
+      need(Array.isArray(plan.inputIds)&&plan.inputIds.length>0&&plan.inputIds.length<=128&&new Set(plan.inputIds).size===plan.inputIds.length,'input_count_out_of_range');
+      const inventory=new Set(this.#state.entries.flatMap(e=>e.prepared?.asset===op.asset?e.prepared.inputIds:[]));
+      for(const input of plan.inputIds){need(typeof input==='string'&&!inventory.has(input),'retained_input_conflict');if(op.asset==='wow')hex(input);else need(/^[0-9a-f]{64}:(0|[1-9][0-9]{0,9})$/.test(input)&&BigInt(input.slice(65))<=0xffffffffn,'invalid_outpoint');}
+      need(!this.#feePlans.has(entry.operationId),'fee_plan_already_authorized');
+      const captured=Object.freeze({...plan,inputIds:Object.freeze([...plan.inputIds])});this.#feePlans.set(entry.operationId,captured);this.#author(op);
+      return {status:'authorized' as const,admissionId:entry.admissionId,operationId:entry.operationId,planSha256:controlledFeePlanDigest(captured)};
+    });
+  }
   async prepare(statement: PreparedSend) {
     return this.#run(() => {
       const op = this.#operation(statement?.review?.operationId); this.#author(op);
       const entry = this.#state.entries.find(e => e.operationId === op.review.operationId); need(entry && entry.prepared === null, 'fresh_admission_required');
+      const approved=this.#feePlans.get(entry.operationId);
+      need(approved&&statement.amountAtomic===approved.amountAtomic&&atoms(statement.feeAtomic)<=atoms(approved.maxFeeAtomic)
+        &&equal(statement.inputIds,approved.inputIds),'fee_plan_changed');
       const prepared = preparedCopy(statement, entry, op), inventory = new Set(this.#state.entries.flatMap(e => e.prepared?.asset === op.asset ? e.prepared.inputIds : []));
       need(prepared.inputIds.every(input => !inventory.has(input)), 'retained_input_conflict');
       entry.prepared = prepared; this.#persist(); this.#author(op);

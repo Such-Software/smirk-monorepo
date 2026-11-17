@@ -4,15 +4,14 @@
 # internal security docs, CI/ops details, release checksums, and the
 # real-money smoke harness in a public source submission.
 
-# Internal security docs now live in docs/private/ (git-ignored), so they are
-# neither tracked in this PUBLIC repo nor shipped in the archive — no export-ignore
-# entry is needed for them. NOTE: export-ignore is NOT a privacy control; it only
-# trims the AMO source zip. Anything that must stay private must be under a
-# git-ignored private/ directory, never merely export-ignored.
+# Canonical source is private and retains reviewed operational files and history.
+# This policy filters only the independently verified public source ZIP. It is not
+# a sanitized Git-ref projection and never authorizes publishing canonical history.
+# Untracked private inputs remain outside Git and outside this archive.
 
 # CI / ops internals (runner labels, hostnames, signing-secret names).
-.github export-ignore
-.gitea  export-ignore
+/.github export-ignore
+/.gitea  export-ignore
 
 # Release directory: the zips are git-ignored build artifacts, so the only
 # tracked file here is SHA256SUMS, which is the audit trail. It stays out of
@@ -37,3 +36,49 @@ scripts/secret-scan.sh export-ignore
 * text=auto eol=lf
 *.ps1 text eol=crlf
 packages/extension/assets/fonts/LilitaOne-LICENSE.txt -text
+
+# Private operational qualification closure. Canonical source and CI retain these
+# exact files. Public source ZIPs omit their fixed workstation/campaign bindings
+# and dependent tests, not runtime, native producers, or protocol libraries.
+# These two standalone private qualifications are not runnable from the ZIP:
+# basicswap-native-linux-identity.mjs and controlled-funding-joined-proof.mjs.
+# Native producer source remains present, but its canonical Git admission still
+# requires the canonical checkout; the ZIP does not invent Git provenance.
+# BEGIN PRIVATE SOURCE ARCHIVE EXCLUSIONS
+packages/e2e/scripts/basicswap-native-linux-identity.mjs export-ignore
+packages/e2e/scripts/basicswap-native-linux-identity.test.mjs export-ignore
+packages/e2e/scripts/controlled-browser-funding-inspect.mjs export-ignore
+packages/e2e/scripts/controlled-browser-funding-retained-proof.mjs export-ignore
+packages/e2e/scripts/controlled-funding-joined-proof.mjs export-ignore
+packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
+packages/e2e/scripts/ordinary-artifact-placement.mjs export-ignore
+scripts/__tests__/controlled-browser-funding-inspect.test.mjs export-ignore
+scripts/__tests__/controlled-browser-stock-funding-financial.test.mjs export-ignore
+scripts/__tests__/controlled-browser-stock-funding-session.test.mjs export-ignore
+scripts/__tests__/controlled-funding-assessment.test.mjs export-ignore
+scripts/__tests__/controlled-funding-assessment.test.ts export-ignore
+scripts/__tests__/controlled-funding-parent-node-arguments.test.mjs export-ignore
+scripts/__tests__/controlled-funding-public-producer.test.mjs export-ignore
+scripts/__tests__/controlled-funding-readonly-runtime-order.test.mjs export-ignore
+scripts/__tests__/controlled-funding-remote-owner.test.mjs export-ignore
+scripts/__tests__/fixtures/controlled-funding-assessment-child.mjs export-ignore
+scripts/__tests__/ordinary-artifact-placement.test.mjs export-ignore
+scripts/controlled-browser-stock-funding-controller.py export-ignore
+scripts/controlled-browser-stock-funding-financial.mjs export-ignore
+scripts/controlled-browser-stock-funding-owner.mjs export-ignore
+scripts/controlled-browser-stock-funding-remote-controller.py export-ignore
+scripts/controlled-browser-stock-funding-remote-owner.mjs export-ignore
+scripts/controlled-browser-stock-funding-ssh.mjs export-ignore
+scripts/controlled-browser-stock-funding-ssh.test.mjs export-ignore
+scripts/mac-alice-outbox-custody.py export-ignore
+scripts/reconcile-funding-inspection.py export-ignore
+scripts/test_controlled_browser_stock_funding_controller.py export-ignore
+scripts/test_controlled_browser_stock_funding_remote_controller.py export-ignore
+scripts/test_mac_alice_outbox_custody.py export-ignore
+scripts/tests/test_basicswap_modern_stock.py export-ignore
+scripts/tests/test_funding_inspection_reconciliation.py export-ignore
+# END PRIVATE SOURCE ARCHIVE EXCLUSIONS
+
+# Git otherwise retains this empty directory. The verifier requires every tracked
+# descendant to be one of the individually excluded files above.
+/scripts/__tests__/fixtures export-ignore

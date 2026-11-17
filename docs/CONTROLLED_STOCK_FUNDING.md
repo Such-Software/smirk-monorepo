@@ -1,6 +1,6 @@
 # Controlled stock funding preparation
 
-Status: closed source preparation. Owner: app operator tooling. Updated: 2026-11-09.
+Status: closed source preparation. Owner: app operator tooling. Updated: 2026-11-15.
 
 The existing renderer uses the actual original extension wallet and normal operation-password producer. The Mac owner must retain the original cumulative campaign and FundingOutbox. The renderer financial selection and the locked-inspection selection both default to `null`. This source does not admit custody or financial execution.
 
@@ -24,11 +24,14 @@ node packages/e2e/scripts/controlled-browser-funding-retained-proof.mjs --wallet
 
 This command creates a fictional wallet/profile, locks and closes it, installs the two-file addon in that same artifact, and exercises real Chrome key/database metadata and Web Locks. A deny-only value-reader assertion checks the page boundary. A distinct inert historical wallet sentinel proves that metadata inspection does not require or initialize the original wallet binary. It proves the native browser retirement and exact additive cleanup separately from the initial fixture-context close. No live Alice profile, account, custody borrow, campaign book or chain output is used. The synthetic background does not qualify normal original-extension startup.
 
-For an admitted locked diagnostic, the existing owner accepts exactly:
+For an admitted locked diagnostic, the existing owner accepts the following syntax.
+`ADMITTED_REVIEW_PATH` denotes the exact review path selected by the owning procedure,
+not a caller-selected path, environment variable or portability override. The owning
+review still binds the runtime, original profile and every referenced artifact.
 
-```sh
-node packages/e2e/scripts/controlled-browser-funding-inspect.mjs --plan --review /home/jw/Build/review.json --expect-review REVIEW_SHA256 --locked-storage-readback-v1
-node packages/e2e/scripts/controlled-browser-funding-inspect.mjs --inspect --review /home/jw/Build/review.json --expect-review REVIEW_SHA256 --locked-storage-readback-v1
+```text
+node packages/e2e/scripts/controlled-browser-funding-inspect.mjs --plan --review ADMITTED_REVIEW_PATH --expect-review REVIEW_SHA256 --locked-storage-readback-v1
+node packages/e2e/scripts/controlled-browser-funding-inspect.mjs --inspect --review ADMITTED_REVIEW_PATH --expect-review REVIEW_SHA256 --locked-storage-readback-v1
 ```
 
 The review is canonical JSON with a one-day maximum lifetime, fixed original-profile references, exact artifact/addon/runtime hashes and a fresh private output directory. Source and all referenced public receipts are checked again after awaited browser work and cleanup. No replay, profile substitution, automatic recovery, wallet initialization or financial retry is provided.

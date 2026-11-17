@@ -153,6 +153,7 @@ export interface PageRequest {
   readonly origin: string;
   readonly tab: TabId;
   readonly request: unknown;
+  readonly effect?: Readonly<{ signal: AbortSignal; commit(): Promise<void> }>;
 }
 
 /**

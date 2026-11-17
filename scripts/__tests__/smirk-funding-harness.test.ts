@@ -1,3 +1,4 @@
+import {controlledFeePlanDigest} from '../../packages/extension/src/popup/send-broadcast-checkpoint';
 import '../../packages/core/src/__tests__/closed-native-source-fixture.mjs';
 import assert from 'node:assert/strict';
 import { test, after } from 'node:test';
@@ -54,7 +55,7 @@ function permitStatement(): PreparedSend {
     return { schema: 'smirk-controlled-send-v1', submissionMayOccur: true, admissionId: 'public-admission', admissionContextSha256: '77'.repeat(32), review: p.operations[0]!.review, asset: 'ltc', network: 'mainnet', walletFingerprint: p.walletFingerprint, sourceAddress: 'PublicSource', destination: 'PublicDestination', amountAtomic: '1000', feeAtomic: '200', inputIds: ['88'.repeat(32) + ':0'], signedWire: wire, txid: '99'.repeat(32), wireSha256: createHash('sha256').update(Buffer.from(wire, 'hex')).digest('hex') };
 }
 function sink(): DurableSendSink {
-    return { async admit(c) { return { status: 'fresh', admissionId: 'public-admission', operationId: c.review.operationId, contextSha256: c.contextSha256 }; }, async prepare(s) { return { status: 'fresh', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; }, async recordOutcome(s) { return { status: 'durable', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; } };
+    return { async authorizeFeePlan(c,p){return {status:'authorized',admissionId:'public-admission',operationId:c.review.operationId,planSha256:controlledFeePlanDigest(p)};}, async admit(c) { return { status: 'fresh', admissionId: 'public-admission', operationId: c.review.operationId, contextSha256: c.contextSha256 }; }, async prepare(s) { return { status: 'fresh', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; }, async recordOutcome(s) { return { status: 'durable', admissionId: s.admissionId, txid: s.txid, wireSha256: s.wireSha256 }; } };
 }
 test('default check validates public source metadata without custody, WASM initialization, auth or durable-store creation', async () => {
     const directory = mkdtempSync(join(realpathSync(tmpdir()), 'smirk-funding-check-'));
@@ -373,7 +374,7 @@ test('real memory-backed WalletKeystore, production WASM, actual send producer a
 test('real WOW producer signs a self-consistent fictional owned output, parser accepts class/fee, corrupted ownership/commitment refuse', async (t) => {
     const { ed25519 } = await import('@noble/curves/ed25519');
     const { keccak_256 } = await import('@noble/hashes/sha3');
-    const { monero } = await import('@smirk/wasm');
+    const { monero, FeeLimitedWalletApiError } = await import('@smirk/wasm');
     const runtime = await loadMemoryProducer();
     const { api } = await import('@smirk/core');
     api.setBaseUrl(BASE);
@@ -467,8 +468,20 @@ test('real WOW producer signs a self-consistent fictional owned output, parser a
         assert.equal(result.feeAtomic, parsedFee);
         assert.deepEqual(paths, ['/wallet/lws/unspent_outs', '/wallet/lws/random_outs', '/wallet/lws/submit_tx']);
         const params = { inputs: [{ output, decoys: decoys.slice(0, 21) }], destinations: [{ address: wallet.addresses.wow, amount: '100000000000' }], change_address: wallet.addresses.wow, fee_per_byte: 1, fee_mask: 1, view_key: hex.encode(wallet.keys.wow.privateViewKey), spend_key: hex.encode(wallet.keys.wow.privateSpendKey), network: 'mainnet', coin: 'wow' };
+        // A missing approval must refuse at the wrapper; a supplied insufficient
+        // cap must reach native construction and refuse without a signed result.
+        assert.throws(() => monero.signTransaction(JSON.stringify(params)), FeeLimitedWalletApiError);
+        const quote = JSON.parse(monero.quoteTransaction(JSON.stringify(params)));
+        assert.equal(quote.success, true);
+        assert.ok(BigInt(quote.data.fee_atomic) > 0n);
+        const approvedParams = { ...params, max_fee: p.operations[0]!.maxSourceFeeAtomic };
+        assert.ok(BigInt(quote.data.fee_atomic) <= BigInt(approvedParams.max_fee));
+        const capped = JSON.parse(monero.signTransaction(JSON.stringify({ ...approvedParams, max_fee: '0' })));
+        assert.equal(capped.success, false);
+        assert.equal('data' in capped, false);
+        assert.match(capped.error, /fee.*maximum/i);
         for (const bad of [{ ...output, public_key: G.multiply(99n).toHex() }, { ...output, rct: G.add(H.multiply(amount + 1n)).toHex() }]) {
-            const refusal = JSON.parse(monero.signTransaction(JSON.stringify({ ...params, inputs: [{ output: bad, decoys: decoys.slice(0, 21) }] })));
+            const refusal = JSON.parse(monero.signTransaction(JSON.stringify({ ...approvedParams, inputs: [{ output: bad, decoys: decoys.slice(0, 21) }] })));
             assert.equal(refusal.success, false);
             assert.equal('data' in refusal, false);
         }

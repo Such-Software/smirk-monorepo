@@ -14,7 +14,7 @@ const bundle = await build({
   globalName: 'browserProbe', write: false,
   plugins: [{ name: 'inert-ipc', setup(b) {
     b.onResolve({ filter: /^@tauri-apps\/api\/(core|event)$/ }, (args) => ({ path: args.path, namespace: 'ipc' }));
-    b.onLoad({ filter: /.*/, namespace: 'ipc' }, () => ({ contents: 'export const invoke=(...args)=>globalThis.invoke(...args); export const listen=async()=>()=>{};' }));
+    b.onLoad({ filter: /.*/, namespace: 'ipc' }, () => ({ contents: 'export const invoke=(...args)=>globalThis.invoke(...args); export const listen=(...args)=>globalThis.listen(...args);' }));
     b.onResolve({ filter: /^@smirk\/dapp-browser$/ }, () => ({ path: resolve(dirname(source), '../../../dapp-browser/src/index.ts') }));
   } }],
 });
@@ -22,12 +22,14 @@ const bundle = await build({
 async function harness(invoke: (name: string, args?: any) => Promise<unknown>) {
   const timers = new Map<number, () => void>();
   let serial = 0;
-  const context = createContext({ invoke, console, setTimeout, clearTimeout });
+  const listeners = new Map<string,(event:any)=>unknown>();
+  const listen = async (name:string, callback:(event:any)=>unknown) => { listeners.set(name,callback); return () => listeners.delete(name); };
+  const context = createContext({ invoke, listen, console, setTimeout, clearTimeout, AbortController, structuredClone });
   context.window = { setTimeout: (fn: () => void) => { const id = ++serial; timers.set(id, fn); return id; }, clearTimeout: (id: number) => timers.delete(id) };
   runInContext(bundle.outputFiles[0]!.text, context);
   const controller = new context.browserProbe.TauriBrowserController();
   await controller.open();
-  return { controller, flush: async () => { const batch = [...timers.values()]; timers.clear(); batch.forEach((fn) => fn()); for (let i = 0; i < 5; i++) await Promise.resolve(); }, pending: () => timers.size };
+  return { controller, deliver: async (name:string,payload:unknown) => listeners.get(name)?.({payload}), flush: async () => { const batch = [...timers.values()]; timers.clear(); batch.forEach((fn) => fn()); for (let i = 0; i < 5; i++) await Promise.resolve(); }, pending: () => timers.size };
 }
 const slot = { x: 20, y: 95, width: 600, height: 400 };
 
@@ -147,4 +149,21 @@ test('a denied open leaves all page and layout operations closed', async () => {
   await assert.rejects(h.controller.setFrameRect(slot));
   await assert.rejects(h.controller.hideFrame());
   assert.deepEqual(calls, ['smirk_browser_open', 'smirk_browser_close', 'smirk_browser_open']);
+});
+
+test('forged event metadata cannot choose the wallet request origin or payload', async () => {
+  const calls:string[]=[];const received:any[]=[];
+  const h=await harness(async (name,args) => {calls.push(name);if(name==='smirk_browser_claim_page_request'){if(args.requestId!==7)throw Error('unknown');return {origin:'https://actual.example',tab:'tab-1',payload:{method:'actual'}};} });
+  h.controller.setPageRequestHandler(async (request:any)=>{received.push(request);return {ok:true};});
+  await h.deliver('smirk:browser:page-request',{requestId:8,origin:'https://forged.example',tab:'fake',payload:{method:'forged'}});assert.equal(received.length,0);
+  await h.deliver('smirk:browser:page-request',{requestId:7,origin:'https://forged.example',tab:'fake',payload:{method:'forged'}});
+  assert.equal(received.length,1);assert.equal(received[0].origin,'https://actual.example');assert.equal(received[0].tab,'tab-1');assert.equal(received[0].request.method,'actual');assert.ok(Object.isFrozen(received[0].request));assert.throws(()=>{received[0].request.method='mutated';});assert.ok(calls.includes('smirk_browser_respond_page_request'));
+});
+
+test('desktop command ACL grants remote tabs only the page request and retains main commands',async()=>{
+ const {readFile}=await import('node:fs/promises');const base=resolve(dirname(source),'../../src-tauri');
+ const config=JSON.parse(await readFile(join(base,'tauri.conf.json'),'utf8'));assert.equal(config.app.withGlobalTauri,false);
+ const remote=JSON.parse(await readFile(join(base,'capabilities/browser-tabs.json'),'utf8'));assert.deepEqual(remote.permissions,['allow-smirk-browser-page-request']);
+ const main=JSON.parse(await readFile(join(base,'capabilities/default.json'),'utf8'));const build=await readFile(join(base,'build.rs'),'utf8');const owner=await readFile(join(base,'src/main.rs'),'utf8');
+ for(const [,name] of owner.matchAll(/(?:browser_plugin|local_swap)::(smirk_[a-z_]+),/g)){assert.ok(build.includes(`"${name}"`));const permission='allow-'+name.replaceAll('_','-');if(name==='smirk_browser_page_request')assert.ok(!main.permissions.includes(permission));else assert.ok(main.permissions.includes(permission),name);}
 });

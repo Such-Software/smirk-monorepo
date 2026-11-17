@@ -99,7 +99,10 @@ export class SettlementRuntime {
   hasPendingIo(): boolean { return this.io.size !== 0; }
   trackTerminal(terminal: Promise<void>): void {
     this.io.add(terminal);
-    void terminal.then(() => this.io.delete(terminal), () => this.io.delete(terminal));
+    void terminal.then(() => this.io.delete(terminal), () => {
+      this.io.delete(terminal);this.cleanupFailures.push(new SettlementRefusal('io_terminal_unobserved'));
+      try{this.revoke();}catch{/* Revocation failure is retained by revoke. */}
+    });
   }
   revoke(): void {
     if (this.revokedState) return;

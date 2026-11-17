@@ -4,7 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {lstat,realpath,readdir,open,mkdir} from 'node:fs/promises';
 import {dirname,resolve,join,isAbsolute,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {inspectBuildIdentity} from './release-admission.mjs';
+import {inspectBuildIdentity,assertPublicReleaseEnvironment} from './release-admission.mjs';
 const ROOT=resolve(fileURLToPath(new URL('../',import.meta.url)));
 // Exact transport profiles only. A profile never activates wallet authority.
 const releaseSelectors = new Set([
@@ -15,6 +15,7 @@ const productNames=['swap_core.js','swap_core_bg.wasm','swap_core.d.ts','swap_co
 const walletNames=['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts'];
 const historicalFiles=['original/admission.json','original/source-manifest.json','original/qualification.json',...productNames.map(name=>'product/'+name)].sort();
 const fixedFiles=[...historicalFiles,...walletNames.map(name=>'wallet/'+name)].sort();
+export const nativeReleaseBundleFiles=Object.freeze([...fixedFiles,'manifest.json']);
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hex=(value,length=64)=>typeof value==='string'&&new RegExp('^[0-9a-f]{'+length+'}$').test(value);
 const refusals=new WeakMap();let nativeAdmissionCause;
@@ -37,14 +38,17 @@ async function newDirectory(path){await safePath(dirname(path));await mkdir(path
 export function assertBrowserReleaseTuple(tuple, modules){
  const keys=['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'];
  need(tuple && keys.every(key=>hex(tuple[key])) && Array.isArray(modules),'invalid release tuple');
- let count=0;
+ const supported=[];
  for(const module of modules)for(const [name,row] of Object.entries(module)){
   if(!name.startsWith('reviewed') || row===null)continue;
   need(row&&['browser','persistent-browser-mv3','desktop','native-desktop'].includes(row.surface),'reviewed admission surface unknown');
+  need(name.startsWith('reviewedHistorical'),'initial release authoring must remain closed');
   if(['desktop','native-desktop'].includes(row.surface))continue;
-  need(row.source && keys.every(key=>row.source[key]===tuple[key]),'release tuple differs from reviewed browser admission');count++;
+  need(row.source&&keys.every(key=>hex(row.source[key])),'retained historical tuple invalid');
+  if(keys.every(key=>row.source[key]===tuple[key]))supported.push(name);
  }
- need(count>0,'reviewed browser admissions unavailable');
+ // Retained cohorts are not claims about this newly qualified product.
+ return Object.freeze(supported.sort());
 }
 async function assertCurrentBrowserReleaseTuple(tuple){
  const paths=['native-ordinary-leader-admission.ts','native-ordinary-follower-admission.ts','native-ordinary-reverse-admission.ts'];
@@ -87,6 +91,7 @@ export function validatePortableNativeBundle(manifest,inventory,expectedCommit,s
 }
 async function checkedSource(commit){need(hex(commit,40),'expected build commit missing');const identity=inspectBuildIdentity(ROOT,commit);need(identity.sourceCommit===commit,'checked source differs');const env={PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1',GIT_GRAFT_FILE:'/dev/null',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'};const git=(...args)=>execFileSync('git',['-C',ROOT,...args],{env,timeout:10000,maxBuffer:8*1024*1024}).toString('utf8');need(!git('status','--porcelain','--untracked-files=all').trim()&&git('ls-files','-v','-z').split('\0').filter(Boolean).every(row=>row.startsWith('H ')),'checked source worktree differs');return identity;}
 export async function packNativeReleaseProduct(options){
+ assertPublicReleaseEnvironment(process.env);
  await checkedSource(options.commit);const {readNativeProductAdmission}=await nativePolicy(),admitted=readNativeProductAdmission(options.admission,options.digest);need(admitted.metadata.buildSourceCommit===options.commit&&releaseSelectors.has(admitted.metadata.selector),'producer identity differs');
  const raw=await read(options.admission,128*1024),original=JSON.parse(raw),source=await read(original.sourceManifest.path,256*1024),qualification=await read(original.qualification.path,256*1024);
  const walletDirectory=join(dirname(original.directory),'wallet');
