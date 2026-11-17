@@ -18,8 +18,9 @@ test('public handoff binds wallet, backend dialect and saved choice revision and
  for (const value of [{ ...intent(), password: 'forbidden-field' }, { ...intent(), action: 'fund-lock' }, { ...intent(), savedId: 'f'.repeat(64) }, { ...intent(), backendUrl: 'https://u:p@backend.example.invalid/api/v1' }]) assert.throws(() => nativeSwapIntent(value, now));
  assert.throws(() => readNativeSwapIntent(' '.repeat(8193), context, now));
 });
-test('manual fees and amounts use exact decimal conversions, never fixture defaults', () => {
- assert.equal(emptyNativeSwapDraft().feeLtc, ''); assert.equal(emptyNativeSwapDraft().feeWow, ''); assert.throws(() => nativeSwapProposal(emptyNativeSwapDraft(), now));
+test('editable fee suggestions leave amounts and relay authority unset; conversions remain exact', () => {
+ const initial = emptyNativeSwapDraft(); assert.ok(Number(initial.feeLtc) > 0); assert.ok(Number(initial.feeWow) > 0);
+ assert.equal(initial.sendLtc, ''); assert.equal(initial.receiveWow, ''); assert.deepEqual(initial.relays, []); assert.throws(() => nativeSwapProposal(initial, now));
  const proposal = nativeSwapProposal(draft(), now); assert.equal(proposal.protocol_version, '8'); assert.equal(proposal.amount_from, '200000'); assert.equal(proposal.amount_to, '2000000000');
  assert.equal(proposal.fee_from, '1234'); assert.equal(proposal.fee_to, '40000000'); assert.equal(proposal.lock_value, '172800'); assert.equal(proposal.deadline, String(now / 1000 + 1800));
  assert.throws(() => nativeSwapProposal({ ...draft(), feeLtc: '1.2345' }, now)); assert.throws(() => nativeSwapProposal({ ...draft(), feeWow: '0' }, now));

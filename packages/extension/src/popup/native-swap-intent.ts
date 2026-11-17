@@ -3,6 +3,7 @@ import type { PlatformStorage } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
+import { NATIVE_SWAP_DEFAULTS } from './native-swap-defaults';
 export interface NativeSwapDraft {
  readonly sendLtc: string; readonly receiveWow: string; readonly offerSeconds: string;
  readonly lockSeconds: string; readonly feeLtc: string; readonly feeWow: string; readonly relays: readonly string[];
@@ -47,8 +48,8 @@ export function readNativeSwapIntent(text: string, context: { fingerprint: strin
  return intent;
 }
 
-export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: '600',
- lockSeconds: '172800', feeLtc: '', feeWow: '', relays: Object.freeze([]) });
+export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: NATIVE_SWAP_DEFAULTS.offerSeconds,
+ lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: Object.freeze([]) });
 /** Public terms only; native authoring independently validates every field and clock. */
 export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, walletExpiryMs?: number): OwnedJournalProposal {
  return proposalWithWindow(draft,nowMs,walletExpiryMs,1800,0);

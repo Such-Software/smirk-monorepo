@@ -11,6 +11,7 @@ export interface NativeSwapDraftState {
  readonly scope: NativeSwapDraftScope | null;
  readonly revision: number;
  readonly draft: NativeSwapDraft;
+ readonly editedFields: readonly NativeSwapDraftPatch['field'][];
 }
 export type NativeSwapDraftPatch =
  | { readonly field: Exclude<keyof NativeSwapDraft, 'relays' | 'lockSeconds'>; readonly value: string }
@@ -59,19 +60,33 @@ function nextRevision(state: NativeSwapDraftState): number {
  return state.revision + 1;
 }
 export function initialNativeDraftState(scope: NativeSwapDraftScope | null = null): NativeSwapDraftState {
- return Object.freeze({ scope: copyScope(scope), revision: 0, draft: emptyNativeSwapDraft() });
+ return Object.freeze({ scope: copyScope(scope), revision: 0, draft: emptyNativeSwapDraft(), editedFields: Object.freeze([]) });
 }
 export function reconcileNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope | null): NativeSwapDraftState {
- return sameNativeDraftScope(state.scope, scope) ? state : Object.freeze({ scope: copyScope(scope), revision: nextRevision(state), draft: emptyNativeSwapDraft() });
+ return sameNativeDraftScope(state.scope, scope) ? state : Object.freeze({ scope: copyScope(scope), revision: nextRevision(state), draft: emptyNativeSwapDraft(), editedFields: Object.freeze([]) });
+}
+export function resetNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope): NativeSwapDraftState {
+ return Object.freeze({ scope: copyScope(scope), revision: nextRevision(state), draft: emptyNativeSwapDraft(), editedFields: Object.freeze([]) });
 }
 export function patchNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope, patch: NativeSwapDraftPatch): NativeSwapDraftState {
  if (!['sendLtc', 'receiveWow', 'offerSeconds', 'feeLtc', 'feeWow', 'relays'].includes(patch.field)) throw Error('Public draft field is unavailable.');
  const current = reconcileNativeDraftState(state, scope);
- return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft({ ...current.draft, [patch.field]: patch.value }) });
+ return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft({ ...current.draft, [patch.field]: patch.value }),
+  editedFields: Object.freeze([...new Set([...current.editedFields, patch.field])]) });
 }
 export function replaceNativeDraftState(state: NativeSwapDraftState, scope: NativeSwapDraftScope, draft: NativeSwapDraft): NativeSwapDraftState {
  const current = reconcileNativeDraftState(state, scope);
- return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft(draft) });
+ return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft(draft),
+  editedFields: Object.freeze(['sendLtc', 'receiveWow', 'offerSeconds', 'feeLtc', 'feeWow', 'relays'] as const) });
+}
+/** Late public suggestions cannot overwrite user edits, handoffs or another backend. */
+export function applyNativeDraftSuggestions(state: NativeSwapDraftState, scope: NativeSwapDraftScope,
+ suggestions: Readonly<{ feeLtc?: string; relays?: readonly string[] }>): NativeSwapDraftState {
+ if (!sameNativeDraftScope(state.scope, scope)) return state;
+ let draft = state.draft;
+ if (suggestions.feeLtc !== undefined && !state.editedFields.includes('feeLtc') && suggestions.feeLtc !== draft.feeLtc) draft = { ...draft, feeLtc: suggestions.feeLtc };
+ if (suggestions.relays !== undefined && !state.editedFields.includes('relays') && JSON.stringify(suggestions.relays) !== JSON.stringify(draft.relays)) draft = { ...draft, relays: suggestions.relays };
+ return draft === state.draft ? state : Object.freeze({ scope: state.scope, revision: nextRevision(state), draft: copyPartialDraft(draft), editedFields: state.editedFields });
 }
 export function nativeDraftSnapshotCurrent(state: NativeSwapDraftState, snapshot: NativeSwapDraftState, scope: NativeSwapDraftScope): boolean {
  return state.revision === snapshot.revision && sameNativeDraftScope(state.scope, snapshot.scope) && sameNativeDraftScope(snapshot.scope, scope);

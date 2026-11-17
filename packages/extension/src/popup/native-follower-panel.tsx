@@ -31,11 +31,6 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  return <section data-testid="native-follower-panel" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
   <h2>{props.reverseMaker?'Your WOW offer':'Browse peer offers'}</h2>{view?.maker&&<p>A maker session is active. Return to My offers to continue it.</p>}<p>{props.reverseMaker?'Pay WOW and receive LTC. You are the offer maker and protocol follower.':'Receive LTC and pay WOW. Scanning connects only to the relays selected below and runs for at most 30 seconds.'}</p>
   {!taker&&<>
-   <label>Selected relays, one URL per line (WSS, or WS for loopback)
-    <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
-     onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
-     rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
-   </label>
    <div><Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
     onClick={()=>{if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Scan selected relays</Button>
     <Button variant="secondary" disabled={busy||view?.offerScan!=='scanning'} onClick={()=>{if(!busy&&view?.offerScan==='scanning')props.onStopScan();}}>Stop scan</Button></div>
@@ -43,8 +38,17 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {reason==='needs-duration'&&<div><p>This swap needs more than three hours and ten minutes remaining in a finite wallet unlock. Choose at least four hours in Auto-lock, then lock and unlock again. Existing sessions keep their original deadline.</p><Button variant="secondary" onClick={props.onSettings}>Auto-lock settings</Button></div>}
    {reason==='needs-full-unlock'&&<Button variant="secondary" onClick={props.onUnlock}>Unlock fully</Button>}
    {reason==='needs-persistent-window'&&<Button variant="secondary" onClick={props.onPersistent}>Open persistent wallet</Button>}
+   <details class="native-swap-card"><summary>Advanced settings · fee limit {props.maxFee || 'not set'} WOW</summary><div class="native-swap-stack">
+   <label>Selected relays, one URL per line (WSS, or WS for loopback)
+    <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
+     onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
+     rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
+   </label>
    <label>Maximum fee per WOW transaction<input data-testid="native-taker-fee" style={{boxSizing:'border-box',display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}} inputMode="decimal" maxLength={32} value={props.maxFee} disabled={busy}
     onInput={event=>{if(!busy)props.onMaxFee(event.currentTarget.value);}}/></label>
+    <p>Fee limits are editable. The exact transaction fee is reviewed before signing.</p>
+    {!props.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
+   </div></details>
    {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
     <p>Receive {atomicToText(offer.proposal.amount_from,'ltc')} LTC for {atomicToText(offer.proposal.amount_to,'wow')} WOW.</p>
     <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}. Maker key {offer.sender33.slice(0,12)}…</p>

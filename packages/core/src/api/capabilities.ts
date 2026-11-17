@@ -142,6 +142,8 @@ export interface BackendCapabilities {
   registration?: RegistrationCapability;
   /** First-party Nostr relay details; present only when `features.nostr_relay`. */
   messaging?: MessagingCapability;
+  /** Explicit BasicSwap protocol-8 discovery relays. Absent means no default. */
+  native_swaps?: { protocol_version: 8; relay_urls: string[] };
   /** Premium relay tier (plans + pricing); present only when `features.premium_relay`. */
   premium?: PremiumCapability;
   /** Operator feed configuration; present only when `features.feed`. */

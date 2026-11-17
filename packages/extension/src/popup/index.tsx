@@ -270,7 +270,8 @@ import { readNativeSwapSourcePolicy } from './native-swap-policy';
 import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { readNativeSwapEntry } from './native-swap-entry';
-import { initialNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
+import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
+import { nativeSwapBackendRelays, nativeSwapLtcFeeSuggestion } from './native-swap-defaults';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
 import { RefreshIconButton, ScanProgressBanner } from './routes/misc';
@@ -1008,7 +1009,7 @@ function App() {
         if (ownsPresentation && new URL(window.location.href).searchParams.get('nativeIntent') === intentAtStart) {
           nativeTransferRead.current = true;
           const url = new URL(window.location.href); url.searchParams.delete('nativeIntent'); window.history.replaceState(null, '', url.href);
-          const scope = nativeScopeNow(); if (scope) writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, initialNativeDraftState().draft));
+          const scope = nativeScopeNow(); if (scope) writeNativeDraft(resetNativeDraftState(nativeDraftRef.current, scope));
         }
         throw new Error('Wallet unlock completed; the native continuation was canceled. Review the current wallet before choosing another action.');
       }
@@ -2906,6 +2907,18 @@ function App() {
           swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
             {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
             nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapSourcePolicy().historicalRecovery === 'available',
+              onLoadDefaults: async signal => {
+                reconcileNativeContext();
+                const scope = nativeScopeNow(), owner = nativeOwnerNow();
+                if (!scope || signal.aborted || nativeManagerRef.current) return;
+                const [capability, fee] = await Promise.allSettled([loadCapabilities(api), api.estimateFee('ltc')]);
+                const current = nativeScopeNow();
+                if (signal.aborted || !current || !sameNativeDraftScope(scope, current) || !sameNativeContextOwner(owner, nativeOwnerNow()) || nativeManagerRef.current) return;
+                const relays = capability.status === 'fulfilled' ? nativeSwapBackendRelays(capability.value) : [];
+                const rate = fee.status === 'fulfilled' && !fee.value.error ? nativeSwapLtcFeeSuggestion(fee.value.data?.normal) : null;
+                const next = applyNativeDraftSuggestions(nativeDraftRef.current, scope, { ...(relays.length ? { relays } : {}), ...(rate ? { feeLtc: rate } : {}) });
+                if (next !== nativeDraftRef.current) writeNativeDraft(next);
+              },
               recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, draftScope: renderedNativeScope, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
               availability: ACTION_POPUP ? { state: 'needs-persistent-window' } : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? { state: 'needs-full-unlock' }
                 : { state: readNativeSwapSourcePolicy().makerAuthoring === 'available' ? 'ready' : 'unavailable' },

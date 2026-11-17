@@ -20,6 +20,13 @@ const hash = (n: number) => n.toString(16).padStart(64, '0');
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, followerRecoveryAvailable:false,onOpenFollowerRecovery:async()=>{},takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
+test('draft shows an indicative rate while advanced terms stay editable and no owner starts',async()=>{
+ let starts=0;show({...base(),onInitialize:async()=>{starts++;}});await flush();
+ assert.match(byTestId(root,'native-draft-rate')!.textContent,/10\.0 WOW per LTC/);
+ assert.ok(byTestId(root,'native-draft-feeLtc'));assert.ok(byTestId(root,'native-draft-feeWow'));
+ assert.ok(isDisabled(byTestId(root,'native-maker-initialize')!));assert.equal(starts,0);
+ show({...base(),draft:{...draft(),sendLtc:'0'}});await flush();assert.match(byTestId(root,'native-draft-rate')!.textContent,/Enter both amounts/);
+});
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
  const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,followerRecovery:null,takerAvailability:'unavailable',offers:[],offerScan:'idle',reverseMaker:null,reverseMakerMaxFeeAtoms:null,reverseRequester:null,reverseLeader:null,reverseOffers:[],reverseAvailability:{maker:false,requester:false},captureCase32:null, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, fundedRecovery:null, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
@@ -128,6 +135,7 @@ test('reverse maker reviews the positive WOW fee before accepting intent and ret
  const actual=presentation(),digest=hash(12);let received:unknown;Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'awaiting-intent',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[{digest32:digest,bidId28:'ab'.repeat(28),validUntil:5000}],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
   economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}}});
  Object.assign(actual.manager,{async requestReverseMaker(...args:unknown[]){received=args;}});const props={...base(),manager:actual.manager};show(props);await flush();
+ assert(!isDisabled(byTestId(root,'reverse-maker-accept-intent')!));input(byTestId(root,'reverse-maker-max-fee')!,'0');await flush();
  assert(isDisabled(byTestId(root,'reverse-maker-accept-intent')!));input(byTestId(root,'reverse-maker-max-fee')!,'0.00000001');await flush();
  const accept=byTestId(root,'reverse-maker-accept-intent')!;assert(!isDisabled(accept));click(accept);await flush();assert.deepEqual(received,['accept-intent',{scopeKey:'original',revision:1},digest,'1000']);
  Object.assign(actual.view,{reverseMakerMaxFeeAtoms:'1000',reverseMaker:{...actual.view.reverseMaker!,phase:'handoff-ready'}});render(null,root as unknown as Element);show(props);await flush();
@@ -460,4 +468,14 @@ test('cold popup and grace-unlocked saved views guide without reading a catalog'
   const refresh=byTestId(root,'native-recovery-refresh')!;assert.ok(isDisabled(refresh));click(refresh);await flush();assert.equal(reads,0);
   assert.match(root.textContent,availability==='needs-full-unlock'?/full wallet unlock/i:/persistent wallet surface/i);
  }
+});
+
+
+test('public draft suggestions load once per view scope and are retired before Saved', async () => {
+ const signals:AbortSignal[]=[];
+ const props={...base(),onLoadDefaults:async(signal:AbortSignal)=>{signals.push(signal);}};
+ show(props);await flush();assert.equal(signals.length,1);assert(!signals[0]!.aborted);
+ show({...props,draft:{...props.draft,sendLtc:'0.5'}});await flush();assert.equal(signals.length,1);
+ click(buttonsByText(root,/^Saved swaps$/)[0]!);await flush();assert(signals[0]!.aborted);assert.equal(signals.length,1);
+ render(null,root as unknown as Element);show(props);await flush();assert.equal(signals.length,1);
 });

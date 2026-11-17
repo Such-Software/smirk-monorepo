@@ -74,7 +74,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
    .finally(()=>{if(close){if(interrupts.current.get(id)?.token===token)interrupts.current.delete(id);}else if(pending.current?.token===token)pending.current=null;
     if(alive.current&&latest.current.scopeKey===props.scopeKey)refresh(n=>n+1);});
  };
- const button=(id:string,label:string,callback:Action|undefined,enabled=true,close=false,resume=false)=><Button testid={`native-maker-${id}`} variant="secondary" disabled={!callback||!enabled||(!close&&busy)} onClick={()=>run(callback,enabled,close,resume,id)}>{label}</Button>;
+ const button=(id:string,label:string,callback:Action|undefined,enabled=true,close=false,resume=false)=><Button testid={`native-maker-${id}`} variant={id==='initialize'?'primary':'secondary'} disabled={!callback||!enabled||(!close&&busy)} onClick={()=>run(callback,enabled,close,resume,id)}>{label}</Button>;
  const technical=(value:string,label:string)=><details><summary>{label}: {value.slice(0,8)}…{value.slice(-6)}</summary><code>{value}</code></details>;
  const a=props.actions??{},phase=view?.phase;
  const publication=(stage:'offer'|'ack'|'accept',callback:Action|undefined)=>{
@@ -85,11 +85,11 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
  const catalog=Boolean(view)&&!view!.recoveryCatalogEnrolled&&['leader-prepared','accept-prepared','awaiting-msg3'].includes(phase!);
  const localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
  return <section data-testid="native-swap-maker" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
-  <h2>Peer-to-peer offer: LTC for WOW</h2>
-  <p>Publishing an offer does not reserve inventory. Preparing the exact lock plan reserves LTC inputs; it does not fund the swap.</p>
-  <dl><dt>Selected backend</dt><dd>{props.backendLabel||'Not selected'}</dd><dt>Selected relays</dt><dd>{props.relays.length?props.relays.join(', '):'None selected'}</dd>
-   {props.terms.map((term,index)=><div key={index}><dt>{term.label}</dt><dd>{term.value}</dd></div>)}</dl>
-  {!available&&<p role="status">{props.availability?.state==='needs-full-unlock'?'A normal full wallet unlock is required in this surface before an original swap session is created.':props.availability?.state==='needs-persistent-window'?'Open a persistent wallet tab or window before creating the swap.':'Native maker actions are unavailable on this surface. No offer is started by opening this view.'}</p>}
+  {view&&<h2>Your offer</h2>}
+  {view&&<p>Publishing does not reserve funds. A later lock-plan review reserves LTC inputs.</p>}
+  {view&&<details><summary>Offer and connection details</summary><dl><dt>Selected backend</dt><dd>{props.backendLabel||'Not selected'}</dd><dt>Selected relays</dt><dd>{props.relays.length?props.relays.join(', '):'None selected'}</dd>
+   {props.terms.map((term,index)=><div key={index}><dt>{term.label}</dt><dd>{term.value}</dd></div>)}</dl></details>}
+  {!available&&<p role="status">{props.availability?.state==='needs-full-unlock'?'Unlock the wallet fully to continue.':props.availability?.state==='needs-persistent-window'?'Open a persistent wallet window to continue.':'Offer creation is not enabled in this build.'}</p>}
   {props.availability?.state==='needs-full-unlock'&&button('unlock','Unlock wallet fully',a.onRequestFullUnlock,context)}
   {props.availability?.state==='needs-persistent-window'&&button('persistent','Open persistent wallet surface',a.onOpenPersistentSurface,context)}
   {malformed&&<p role="alert">Swap status is invalid. Its state is unknown; no action can be selected.</p>}
@@ -98,7 +98,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
   {view&&<h3>{titles[view.phase]}</h3>}
   {view?.foregroundSuspended&&<div><p role="status">Swap messaging paused. Resume explicitly when ready.</p>{button('resume','Resume swap messaging',a.onResumeForeground,available,false,true)}</div>}
   {busy&&<p role="status">An explicit action is in progress.</p>}
-  {!props.view&&button('initialize','Review terms and initialize',a.onInitialize,admitted)}
+  {!props.view&&button('initialize','Review offer',a.onInitialize,admitted)}
   {phase==='local'&&button('prepare-offer','Prepare offer locally',a.onPrepareOffer,admitted)}
   {(phase==='offer-prepared'||phase==='awaiting-connect')&&publication('offer',a.onPublishOffer)}
   {(phase==='ack-prepared'||phase==='awaiting-bid')&&publication('ack',a.onPublishAck)}
@@ -129,7 +129,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
    <ul>{view.deliveries.map(row=><li key={row.eventId}>{row.stage}: {row.outcome==='submitted'?'Relay acknowledged':'Delivery unknown'} {technical(row.eventId,'Event ID')}</li>)}</ul></div>}
   {view&&['offer-prepared','awaiting-connect'].includes(view.phase)&&a.onStopLocalOffer&&<div>{button('stop-local','Stop accepting locally',a.onStopLocalOffer,available,true)}<p>This stops local acceptance only. Relay copies may remain. It does not delete recovery records or release inputs.</p></div>}
   {phase==='closed'&&<p>Local authoring is closed. Retain recovery records and any held inputs.</p>}
-  <p>Closing this view does not cancel the swap, delete records or release inputs.</p>
-  {button('close-view','Close view',a.onCloseView,context,true)}
+  {view&&<p>Closing this view does not cancel the swap or release inputs.</p>}
+  {button('close-view','Back to swaps',a.onCloseView,context,true)}
  </section>;
 }
