@@ -1537,8 +1537,12 @@ fn on_sweep_evidence(policy: &TakerPolicy, state: &State, evidence: &SweepEviden
     match evidence.key_image {
         KeyImageEvidence::SpentByAnother { confirmations } => match confirmations {
             // FSM-40, XMR-87: an earlier sweep redeemed the output and is
-            // as deep as a spendable output must be.
-            Some(depth) if depth >= MONERO_SPENDABLE_CONFIRMATIONS => {
+            // as deep as a spendable output must be, and as deep as our own
+            // sweep would have to be before the share is dropped (RVW-8).
+            Some(depth)
+                if depth
+                    >= MONERO_SPENDABLE_CONFIRMATIONS.max(policy.sweep_final_confirmations) =>
+            {
                 Transition::to(State::Redeemed, Vec::new())
             }
             // RVW-9: never ignored and never a reason to sign again; a
@@ -3980,6 +3984,20 @@ pub(crate) mod tests {
                         if *confirmations == shallow
                 ));
             }
+        }
+        // RVW-8: under a policy deeper than ten, an earlier sweep must be as
+        // deep as our own would before the share is dropped.
+        let deeper = TakerPolicy {
+            sweep_final_confirmations: MONERO_SPENDABLE_CONFIRMATIONS + 5,
+            ..TakerPolicy::default()
+        };
+        let state = sweep_published(&record, vec![1]);
+        for (depth, closes) in [
+            (MONERO_SPENDABLE_CONFIRMATIONS, false),
+            (MONERO_SPENDABLE_CONFIRMATIONS + 5, true),
+        ] {
+            let (next, _, _) = run(&record, &deeper, &advanced(), &state, &spent(Some(depth)));
+            assert_eq!(matches!(next, State::Redeemed), closes, "depth {depth}");
         }
         // FSM-55: a restart publishes the stored sweep again, never a new one.
         let (state, effects) = apply(&record, &sweep_built(&record, vec![7, 7]), Event::Resumed);

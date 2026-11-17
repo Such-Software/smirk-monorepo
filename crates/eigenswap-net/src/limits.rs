@@ -68,11 +68,12 @@ pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// unavailable (absent evidence is not readiness).
 pub const PROVIDER_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// NET-79: the quote limit used unless a caller sets another, below the
-/// 10 MiB hard cap. A quote is a few hundred bytes; a reserve proof grows
-/// with the maker's wallet outputs (NET-61 item 6), and this leaves room
-/// for a large one.
-pub const DEFAULT_QUOTE_LIMIT: usize = 1024 * 1024;
+/// NET-79: the quote limit used unless a caller sets a lower one: the
+/// 10 MiB hard cap, as the reference taker accepts. A quote without a
+/// reserve proof is a few hundred bytes, but a whole-balance reserve proof
+/// grows by roughly 300 bytes per maker output (NET-61 item 6), so a lower
+/// default would refuse quotes from busy makers that stock takers accept.
+pub const DEFAULT_QUOTE_LIMIT: usize = eigenswap_core::params::QUOTE_MAX_RESPONSE;
 
 /// FSM-58, NET-79 "per protocol": the largest acknowledgment or cooperative
 /// redeem response the taker reads. The largest legitimate one is a few

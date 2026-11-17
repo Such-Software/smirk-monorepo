@@ -368,7 +368,9 @@ impl SwapDir {
     /// one never committed a setup (SET-72); one with it holds a swap.
     #[must_use]
     pub fn has_record(&self) -> bool {
-        self.path("record.bin").exists()
+        // A record that cannot even be looked at counts as present, so that
+        // loading it fails loudly instead of the swap being archived.
+        !matches!(self.path("record.bin").try_exists(), Ok(false))
     }
 
     /// Appends a state entry, syncs it and reads it back (FSM-10). An entry

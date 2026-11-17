@@ -39,7 +39,7 @@ use monero_wallet::{
     transaction::{Input, NotPruned, Pruned, Timelock, Transaction, TransactionPrefix},
     DecoyParameters, OutputWithDecoys, Scanner, ViewPair, WalletOutput,
 };
-use rand_core::{OsRng, RngCore};
+use rand_core::{OsRng, RngCore, SeedableRng};
 use zeroize::Zeroizing;
 
 use crate::monerod::Monerod;
@@ -48,11 +48,15 @@ use crate::monerod::Monerod;
 pub const RING_SIZE: u8 = 16;
 /// XMR-85: the largest fee rate accepted, in piconero per weight unit.
 pub const MAX_FEE_PER_WEIGHT: u64 = 10_000_000;
-/// RVW-10: the most the sweep may pay in fees, in piconero (0.01 XMR).
-pub const MAX_SWEEP_FEE: u64 = 10_000_000_000;
-/// RVW-10: the most the sweep may pay in fees as a share of its input, in
-/// basis points (1 percent).
-pub const MAX_SWEEP_FEE_BASIS_POINTS: u64 = 100;
+/// RVW-10 (amended): above this fee, in piconero (0.01 XMR), the sweep is
+/// still built but carries a warning. The hard bound is XMR-85's
+/// [`MAX_FEE_PER_WEIGHT`], as in the reference taker: nobody else can spend
+/// the lock output once the sweep is due, so a high fee is the user's call,
+/// not a reason to strand the Monero.
+pub const SWEEP_FEE_WARNING: u64 = 10_000_000_000;
+/// RVW-10 (amended): above this share of the input, in basis points
+/// (1 percent), the sweep carries a warning.
+pub const SWEEP_FEE_WARNING_BASIS_POINTS: u64 = 100;
 /// RVW-10: the largest rounding unit accepted from the daemon. The fee is
 /// rounded up to a multiple of it; mainnet's is 10^4.
 pub const MAX_QUANTIZATION_MASK: u64 = 1_000_000;
@@ -60,6 +64,12 @@ pub const MAX_QUANTIZATION_MASK: u64 = 1_000_000;
 pub const RING_SELECTION_TIMEOUT: Duration = Duration::from_secs(120);
 /// RVW-11: the file in the swap directory that holds the ring.
 pub const RING_FILE: &str = "sweep-ring.bin";
+/// RVW-11: the file that holds the ring selection's random seed and block
+/// height, written before the first request of a selection. A selection
+/// that fails partway is repeated with the same requests, so the daemon
+/// never sees two different first requests (each holds the real output)
+/// whose intersection would point at it.
+pub const RING_SEED_FILE: &str = "sweep-ring-seed.bin";
 
 /// Why no sweep was produced.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -86,6 +96,8 @@ pub struct BuiltSweep {
     pub amount: u64,
     /// The key image of its one input.
     pub key_image: [u8; 32],
+    /// RVW-10 (amended): why the fee is unusually high, when it is.
+    pub fee_warning: Option<String>,
 }
 
 fn retry(error: impl core::fmt::Display) -> SweepError {
@@ -386,9 +398,9 @@ pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSw
         fee = necessary;
     }
     let (signable, amount) = settled.ok_or_else(|| retry("the fee did not settle"))?;
-    // RVW-10: bounded in absolute terms and as a share of the input, before
-    // anything is signed.
-    check_fee(fee, plan.input_amount)?;
+    // RVW-10 (amended): the rate was bounded by XMR-85 in `fee_rate`; an
+    // unusually high total is reported, not refused.
+    let fee_warning = fee_warning(fee, plan.input_amount);
     // RVW-13: what the signed transaction must turn out to be.
     let intended = Eventuality::from(signable.clone());
 
@@ -438,19 +450,22 @@ pub fn sign(plan: &SweepPlan, spend_key: &Zeroizing<[u8; 32]>) -> Result<BuiltSw
         fee,
         amount,
         key_image: key_image.to_bytes(),
+        fee_warning,
     })
 }
 
-/// RVW-10: the sweep fee may be at most [`MAX_SWEEP_FEE`] and at most
-/// [`MAX_SWEEP_FEE_BASIS_POINTS`] of the input.
-pub fn check_fee(fee: u64, input_amount: u64) -> Result<(), SweepError> {
-    let share_cap = u128::from(input_amount) * u128::from(MAX_SWEEP_FEE_BASIS_POINTS) / 10_000;
-    if fee > MAX_SWEEP_FEE || u128::from(fee) > share_cap {
-        return Err(refused(format!(
-            "RVW-10: the sweep fee of {fee} piconero is above the cap ({MAX_SWEEP_FEE} piconero, or {MAX_SWEEP_FEE_BASIS_POINTS} basis points of the {input_amount} piconero input)"
-        )));
-    }
-    Ok(())
+/// RVW-10 (amended): a warning when the sweep fee is above
+/// [`SWEEP_FEE_WARNING`] or above [`SWEEP_FEE_WARNING_BASIS_POINTS`] of the
+/// input. The wallet asks the user to approve such a fee; this test tool
+/// reports it and goes on.
+#[must_use]
+pub fn fee_warning(fee: u64, input_amount: u64) -> Option<String> {
+    let share = u128::from(input_amount) * u128::from(SWEEP_FEE_WARNING_BASIS_POINTS) / 10_000;
+    (fee > SWEEP_FEE_WARNING || u128::from(fee) > share).then(|| {
+        format!(
+            "RVW-10: the sweep fee of {fee} piconero is above {SWEEP_FEE_WARNING} piconero or {SWEEP_FEE_WARNING_BASIS_POINTS} basis points of the {input_amount} piconero input"
+        )
+    })
 }
 
 /// The fee rate for the sweep: the daemon's estimate at priority 2,
@@ -582,8 +597,8 @@ pub async fn build(
     let input = match load_ring(ring_path, &output)? {
         Some(input) => input,
         None => {
-            let top_block = usize::try_from(top).map_err(retry)?;
-            let input = select_ring(*monerod, top_block, output).await?;
+            let (seed, top_block) = selection_seed(&ring_path.with_file_name(RING_SEED_FILE), top)?;
+            let input = select_ring(*monerod, top_block, output, &seed).await?;
             crate::store::write_atomic(ring_path, &input.serialize())
                 .map_err(|error| retry(format!("the ring could not be stored: {error}")))?;
             input
@@ -596,6 +611,46 @@ pub async fn build(
         destination,
     };
     sign(&plan, &spend_key.to_le_bytes())
+}
+
+/// RVW-11: the seed and block height of the ring selection, stored before
+/// the selection's first request and reused until the ring is stored. A
+/// stored seed that cannot be read is refused and never replaced.
+fn selection_seed(path: &Path, top: u64) -> Result<(Zeroizing<[u8; 32]>, usize), SweepError> {
+    let parse = |bytes: &[u8]| -> Option<(Zeroizing<[u8; 32]>, usize)> {
+        let seed: [u8; 32] = bytes.get(..32)?.try_into().ok()?;
+        let height: [u8; 8] = bytes.get(32..)?.try_into().ok()?;
+        Some((
+            Zeroizing::new(seed),
+            usize::try_from(u64::from_le_bytes(height)).ok()?,
+        ))
+    };
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            return parse(&bytes).ok_or_else(|| {
+                refused(format!(
+                    "RVW-11: the stored ring selection seed {} does not decode; it is not replaced",
+                    path.display()
+                ))
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(retry(format!(
+                "the stored ring selection seed {} cannot be read: {error}",
+                path.display()
+            )))
+        }
+    }
+    let mut bytes = Zeroizing::new(vec![0u8; 40]);
+    OsRng.fill_bytes(&mut bytes[..32]);
+    bytes[32..].copy_from_slice(&top.to_le_bytes());
+    crate::store::write_atomic(path, &bytes).map_err(|error| {
+        retry(format!(
+            "the ring selection seed could not be stored: {error}"
+        ))
+    })?;
+    parse(&bytes).ok_or_else(|| retry("the ring selection seed did not round-trip"))
 }
 
 /// RVW-11: the stored ring, if one was selected before. A stored ring that
@@ -641,15 +696,18 @@ pub fn load_ring(
     Ok(Some(input))
 }
 
-/// RVW-12: ring selection, bounded in time. The vendored selection bounds
+/// RVW-11, RVW-12: ring selection from the stored seed, bounded in time.
+/// The same seed, height and daemon data give the same requests. The
+/// vendored selection bounds
 /// its own sampling (`MAX_CANDIDATE_DRAWS`) and every daemon call is bounded
 /// by the client, so the whole selection runs under one deadline here.
 async fn select_ring(
     monerod: Monerod,
     top_block: usize,
     output: WalletOutput,
+    seed: &Zeroizing<[u8; 32]>,
 ) -> Result<OutputWithDecoys, SweepError> {
-    let mut rng = OsRng;
+    let mut rng = rand_chacha::ChaCha20Rng::from_seed(**seed);
     let selection = OutputWithDecoys::new_for_chain(
         &mut rng,
         &monerod,

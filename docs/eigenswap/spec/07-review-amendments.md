@@ -58,10 +58,17 @@ queried pool for a stated number of blocks, and the lock output's key image
 is unspent. A key image reported spent by another transaction is handled per
 XMR-87 and never ignored.
 
-**RVW-10** [safety] The sweep fee MUST be bounded in absolute terms and as a
-fraction of the swept amount, and it MUST have a floor at the network
-minimum. The rounding unit a daemon reports MUST be bounded: the fee is
-rounded up to a multiple of it, so an unbounded unit is an unbounded fee.
+**RVW-10** [safety] The sweep fee rate MUST be bounded as XMR-85 bounds it
+(an estimate above 10,000,000 piconero per weight unit is refused), and the
+fee MUST have a floor at the network minimum. The rounding unit a daemon
+reports MUST be bounded: the fee is rounded up to a multiple of it, so an
+unbounded unit is an unbounded fee. A fee above a stated threshold, in
+absolute terms or as a fraction of the swept amount, MUST be shown to the
+user, and the wallet MUST ask for approval before signing such a sweep; it
+MUST NOT be refused outright. *Amended 2026-11-16 by owner decision:* the
+first draft refused such fees, which strands the Monero of an honest small
+swap at a fee spike. Once the sweep is due, only the taker can spend the
+lock output, so waiting for approval costs time, never funds.
 
 **RVW-11** [safety] The ring for a sweep MUST be selected once, stored with
 the swap, and reused for every retry and rebuild. Requests that differ

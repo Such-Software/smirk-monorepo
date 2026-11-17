@@ -175,7 +175,7 @@ pub struct Live {
     log: Arc<Log>,
     identity: NetworkIdentity,
     offline: bool,
-    destination: String,
+    destination: Result<String, String>,
     request_timeout: Option<Duration>,
     client: Option<MakerClient>,
     proofs: Option<TransferProofs>,
@@ -196,6 +196,9 @@ pub struct Live {
     broadcasts: BTreeMap<&'static str, Transaction>,
     broadcast_count: u32,
     sent_at: HashMap<Txid, u32>,
+    /// RVW-20: the height at which the server last refused a transaction it
+    /// does not have, so a refusal is not repeated on every poll.
+    refused_at: HashMap<Txid, u32>,
     snapshot: Snapshot,
     /// The Bitcoin side of the last observation, for RVW-6.
     last_view: BitcoinView,
@@ -281,10 +284,17 @@ impl Live {
         identity: NetworkIdentity,
         offline: bool,
     ) -> Self {
+        // RVW-13: the destination comes only from the stored record. When it
+        // cannot be read the sweep is held back with that cause; the
+        // Bitcoin side, refunds included, does not depend on it.
         let destination = read_json(&dir.path("meta.json"))
-            .ok()
-            .and_then(|meta| meta["xmr_address"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+            .map_err(|error| error.to_string())
+            .and_then(|meta| {
+                meta["xmr_address"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "it has no xmr_address".to_owned())
+            });
         Self {
             env,
             record,
@@ -313,6 +323,7 @@ impl Live {
             broadcasts: BTreeMap::new(),
             broadcast_count: 0,
             sent_at: HashMap::new(),
+            refused_at: HashMap::new(),
             snapshot: Snapshot::default(),
             last_view: BitcoinView::default(),
             last_chain_log: String::new(),
@@ -437,6 +448,16 @@ impl Live {
         }
     }
 
+    /// Whether the next step waits on the Monero daemon and the last
+    /// observation could not read it (RVW-18, RVW-23).
+    fn monero_unreadable(&self, state: &State) -> bool {
+        self.snapshot.monero_error.is_some()
+            && matches!(
+                state,
+                State::BtcRedeemed { .. } | State::SweepBuilt { .. } | State::SweepPublished { .. }
+            )
+    }
+
     /// Whether this run has a fresh observation of the chains (RVW-23).
     #[must_use]
     pub const fn observed(&self) -> bool {
@@ -516,7 +537,16 @@ impl Live {
     #[must_use]
     pub fn standing(&self, position: &Position, outcome: Outcome) -> Standing {
         match outcome {
-            Outcome::Completed | Outcome::Stopped => return Standing::Done,
+            Outcome::Completed => return Standing::Done,
+            // RVW-23: stopping where asked is not "done" while a timelock
+            // runs on locked funds.
+            Outcome::Stopped => {
+                return if self.return_by(position).is_some() {
+                    Standing::FundsLocked
+                } else {
+                    Standing::Done
+                };
+            }
             Outcome::Waiting | Outcome::NeedsMaker => {}
         }
         if !self.observed() {
@@ -527,6 +557,10 @@ impl Live {
         }
         if self.return_by(position).is_some() {
             Standing::FundsLocked
+        } else if self.monero_unreadable(&position.state) {
+            // RVW-23: with no timelock running, the swap waits on Monero
+            // alone, and Monero could not be read.
+            Standing::SourcesUnreachable
         } else {
             Standing::Waiting
         }
@@ -590,6 +624,9 @@ impl Live {
         if self.sent_at.get(&txid) == Some(&tip) {
             return true;
         }
+        if self.refused_at.get(&txid) == Some(&tip) {
+            return false;
+        }
         let first = !self.sent_at.contains_key(&txid);
         match self.env.electrum.broadcast(&transaction).await {
             Ok(()) => {
@@ -613,6 +650,11 @@ impl Live {
                 // A refusal is normal when the transaction is already in a
                 // block or in the mempool; ask the server whether it has it.
                 let known = self.env.electrum.transaction(&txid).await.is_ok();
+                if known {
+                    self.sent_at.insert(txid, tip);
+                } else {
+                    self.refused_at.insert(txid, tip);
+                }
                 self.log.warn(format!(
                     "broadcast {name} {txid}: refused ({error}); the server {} this transaction",
                     if known {
@@ -651,6 +693,15 @@ impl Live {
         self.last_dial = Some(Instant::now());
         // NET-21, FSM-60: the identity of the setup, on every connection.
         match dial(&self.env, &self.identity).await {
+            // RVW-16, RVW-24: nothing of this swap goes to a peer other than
+            // the stored maker, whatever endpoint this run was given.
+            Ok(client) if peer_identity(client.peer()) != *self.record.maker().peer() => {
+                self.log.warn(format!(
+                    "the peer at the maker endpoint is {}, not the maker stored with this swap; nothing is sent to it",
+                    client.peer()
+                ));
+                client.close().await;
+            }
             Ok(client) => {
                 let mut client = match self.request_timeout {
                     Some(timeout) => client.with_request_timeout(timeout),
@@ -936,6 +987,15 @@ impl Live {
         if self.sweep_refused.is_some() {
             return None;
         }
+        let destination = match &self.destination {
+            Ok(destination) => destination.clone(),
+            Err(error) => {
+                self.refuse_sweep(format!(
+                    "RVW-13: the stored destination in meta.json cannot be read ({error}); the sweep waits until the file is restored, the funds stay in the lock output that only this swap can spend"
+                ));
+                return None;
+            }
+        };
         let reference = requested.or(position
             .progress
             .verified_lock
@@ -965,7 +1025,7 @@ impl Live {
             &self.record,
             maker_share,
             &verified,
-            &self.destination,
+            &destination,
             &self.dir.path(sweep::RING_FILE),
         ))
         .await
@@ -991,10 +1051,14 @@ impl Live {
                     "fee_piconero": built.fee,
                     "amount_piconero": built.amount,
                     "input_piconero": verified.amount,
-                    "destination": self.destination,
+                    "destination": destination,
                     "key_image": hex::encode(&built.key_image),
                     "bytes": built.bytes.len(),
+                    "fee_warning": built.fee_warning,
                 });
+                if let Some(warning) = &built.fee_warning {
+                    self.log.warn(format!("{warning}; the sweep goes ahead"));
+                }
                 self.log
                     .info(format!("control of the Monero lock output: {proof}"));
                 self.log.info(format!("sweep signed: {summary}"));
@@ -1298,7 +1362,13 @@ impl Live {
         };
         let txid = sweep::transaction_hash(sweep)?;
         let known = self.env.monerod.transaction(&txid).await.ok()?;
-        let height = self.env.monerod.info().await.ok()?.height;
+        let info = self.env.monerod.info().await.ok()?;
+        // XMR-114: an answer relayed from a bootstrap daemon is no evidence,
+        // here as in `observe`.
+        if info.untrusted || known.as_ref().is_some_and(|found| found.untrusted) {
+            return None;
+        }
+        let height = info.height;
         if known.is_some() {
             self.sweep_absent_since = None;
             return None;
@@ -1523,6 +1593,13 @@ pub fn waiting_for(live: &Live, position: &Position, offline: bool) -> String {
         return format!(
             "the chains could not be read in this run ({}); nothing is advised from older data. Check the Electrum server and the Monero daemon, then run resume again",
             live.observation_error.as_deref().unwrap_or("no observation was made")
+        );
+    }
+    // RVW-18: a wait on Monero is not advised from a daemon that was not read.
+    if live.monero_unreadable(&position.state) {
+        return format!(
+            "the Monero daemon, which could not be read in this run ({}); start it, then run resume again",
+            live.snapshot().monero_error.as_deref().unwrap_or("no answer")
         );
     }
     let profile = live.record().profile();

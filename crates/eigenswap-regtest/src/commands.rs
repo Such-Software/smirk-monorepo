@@ -44,7 +44,8 @@ commands:
               [--fee-estimate-sat-per-kvb N]
   resume    continue the stored swap [--stop-after STATE] [--cancel-refund]
   status    the stored swap and the chains, without changing anything
-  archive   move the stored swap aside so that a new one can start
+  archive   move the stored swap aside so that a new one can start; an
+            unfinished swap only with --unfinished
 
 options for every command:
   --data-dir DIR     where the wallet and the swap are stored (required)
@@ -92,7 +93,7 @@ const MORE_VALUE_OPTIONS: [&str; 6] = [
     "--max-price-sat-per-xmr",
     "--min-xmr-piconero",
 ];
-const FLAG_OPTIONS: [&str; 2] = ["--debug-secrets", "--cancel-refund"];
+const FLAG_OPTIONS: [&str; 3] = ["--debug-secrets", "--cancel-refund", "--unfinished"];
 
 impl Arguments {
     /// Parses the arguments after the program name. An option this tool
@@ -245,6 +246,9 @@ async fn init(
     // The guard runs before anything is created.
     let mut env = Environment::open(endpoints).await?;
     crate::store::create_private_dir(data_dir)?;
+    // RVW-22: taken here, once the directory exists, so that two `init`
+    // runs on a new directory cannot both create a key.
+    let _lock = DataDirLock::acquire(data_dir)?;
     let key_path = data_dir.join("wallet.key");
     let created = !key_path.exists();
     if created {
@@ -339,7 +343,18 @@ async fn drive(
     start: bool,
 ) -> Result<(u8, Value), HarnessError> {
     let endpoints = endpoints(arguments, data_dir)?;
-    let mut env = Environment::open(endpoints).await?;
+    // RVW-18: a new swap needs both chains; a stored one must reach its
+    // Bitcoin timelock actions even while the Monero daemon is down.
+    let mut env = if start {
+        Environment::open(endpoints).await?
+    } else {
+        Environment::open_for_resume(endpoints).await?
+    };
+    if let Some(reason) = &env.monero_unavailable {
+        log.warn(format!(
+            "the Monero daemon did not answer the regtest guard, so it is not used in this run: {reason}"
+        ));
+    }
     let wallet = load_wallet(data_dir)?;
     await_tip(&mut env, arguments, &log).await?;
     let request_timeout = arguments
@@ -519,7 +534,7 @@ async fn status(
     log: Arc<Log>,
 ) -> Result<(u8, Value), HarnessError> {
     let endpoints = endpoints(arguments, data_dir)?;
-    let mut env = Environment::open(endpoints).await?;
+    let mut env = Environment::open_for_resume(endpoints).await?;
     await_tip(&mut env, arguments, &log).await?;
     let wallet = load_wallet(data_dir)?;
     let wallet_view = wallet_json(&mut env, &wallet).await?;
@@ -571,9 +586,9 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
         // RVW-22: one process at a time drives a data directory, for as long
         // as the command runs. Commands that only read take no lock.
         let _lock = match parsed.command.as_str() {
-            // `init` creates nothing before the regtest guard has run, so a
-            // directory it is about to create is not locked.
-            "init" | "swap" | "resume" | "archive" => {
+            // `init` locks inside, after the regtest guard has run and the
+            // directory exists.
+            "swap" | "resume" | "archive" => {
                 if data_dir.is_dir() {
                     Some(DataDirLock::acquire(&data_dir)?)
                 } else {
@@ -617,6 +632,13 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                 } else {
                     let (record, _, position) = load(&dir)?;
                     let state = state_name(&position.state);
+                    // RVW-23: an unfinished swap that is archived is no longer
+                    // driven, timelocks included. Only on explicit request.
+                    if !position.state.is_terminal() && !parsed.flag("--unfinished") {
+                        return Err(HarnessError::Refused(format!(
+                            "the stored swap is unfinished ({state}); archiving it stops all driving, refunds included. Finish it with resume, or pass --unfinished to archive it anyway"
+                        )));
+                    }
                     (
                         format!("{:?}-{}", record.swap_id(), kebab(&state)),
                         Some((state, position.state.is_terminal())),
@@ -654,7 +676,7 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
                 json!({
                     "command": parsed.command, "ok": false, "exit_code": error.exit_code(),
                     "error": error.to_string(),
-                    "regtest_guard_refusal": matches!(error, HarnessError::Guard(_)),
+                    "regtest_guard_refusal": matches!(&error, HarnessError::Guard(refusal) if refusal.exit_code() == 3),
                     "outcome": if matches!(error, HarnessError::Waiting(_)) { "waiting" } else { "failed" },
                 }),
             )

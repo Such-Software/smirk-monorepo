@@ -348,6 +348,9 @@ pub struct Monero {
     pub down: bool,
     /// A hostile distribution in place of the real one (RVW-12).
     pub distribution_override: Option<Vec<u64>>,
+    /// Answers this many `/get_outs` requests, after recording them, with a
+    /// non-OK status (RVW-11).
+    pub fail_outs: u32,
 }
 
 impl Monero {
@@ -388,6 +391,7 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
         untrusted: false,
         down: false,
         distribution_override: None,
+        fail_outs: 0,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let address = listener.local_addr().expect("bound");
@@ -483,7 +487,12 @@ pub async fn monerod() -> (SocketAddr, Arc<Mutex<Monero>>) {
                                 })
                                 .collect();
                             state.requested_outs.push(indexes);
-                            json!({"status": "OK", "untrusted": false, "outs": outs})
+                            if state.fail_outs > 0 {
+                                state.fail_outs -= 1;
+                                json!({"status": "BUSY", "untrusted": false, "outs": []})
+                            } else {
+                                json!({"status": "OK", "untrusted": false, "outs": outs})
+                            }
                         }
                         ("/send_raw_transaction", _) => {
                             let raw = body["tx_as_hex"].as_str().unwrap_or_default().to_owned();

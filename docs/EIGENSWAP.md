@@ -143,6 +143,9 @@ observes on the wire.
    (item 2), the chain scan (item 6), two independent sources per chain
    (items 10 and 11) and the refund fee bump (item 18). The vendored decoy
    selection is now bounded and takes Monero's or Wownero's chain constants.
+   A second independent review of that work found no critical issue; its
+   fixes and the owner's two decisions (sweep fee warning, 10 MiB quote
+   default) are in `QUESTIONS.md` W13.
 6. Rerun every path against the reference maker, a second independent review
    of the key and money paths, then one capped mainnet swap, then reviewed
    activation. Default closed until then.

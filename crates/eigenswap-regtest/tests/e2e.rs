@@ -35,8 +35,8 @@ use eigenswap_core::{
     },
 };
 use eigenswap_regtest::sweep::{
-    check_fee, fee_rate, parse_destination, scan_transaction, SweepError, MAX_QUANTIZATION_MASK,
-    MAX_SWEEP_FEE,
+    fee_rate, fee_warning, parse_destination, scan_transaction, SweepError, MAX_QUANTIZATION_MASK,
+    SWEEP_FEE_WARNING,
 };
 use eigenswap_regtest::{
     commands::{begin, execute, load_wallet},
@@ -343,7 +343,7 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         .await;
     assert_eq!(
         (code, out["outcome"].as_str(), out["state"].as_str()),
-        (0, Some("stopped"), Some("BtcLocked")),
+        (5, Some("stopped"), Some("BtcLocked")),
         "{out}"
     );
     let lock_txid = out["broadcast_this_run"]["lock"]["txid"]
@@ -587,7 +587,7 @@ async fn partial_refund_and_reclaim_with_a_deposit() {
         .await;
     assert_eq!(
         (code, out["state"].as_str()),
-        (0, Some("BtcLocked")),
+        (5, Some("BtcLocked")),
         "{out}"
     );
     rig.mine(105);
@@ -680,7 +680,7 @@ async fn a_fee_disagreement_is_refused_and_the_window_is_not_widened() {
     let (code, out) = rig.cli("swap", &with_estimate).await;
     assert_eq!(
         (code, out["state"].as_str()),
-        (0, Some("BtcLocked")),
+        (5, Some("BtcLocked")),
         "{out}"
     );
     // The second attempt used, and recorded, another identifier.
@@ -727,7 +727,7 @@ async fn the_lock_fee_meets_the_makers_floor_at_its_own_rate() {
         .await;
     assert_eq!(
         (code, out["state"].as_str()),
-        (0, Some("BtcLocked")),
+        (5, Some("BtcLocked")),
         "{out}"
     );
     let meta: Value = serde_json::from_slice(
@@ -1009,7 +1009,7 @@ async fn an_early_refund_by_the_maker_ends_the_swap_with_the_coins_back() {
     let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
     assert_eq!(
         (code, out["state"].as_str()),
-        (0, Some("BtcLocked")),
+        (5, Some("BtcLocked")),
         "{out}"
     );
     rig.mine(1);
@@ -1066,7 +1066,7 @@ async fn withhold_then_mercy_with_the_deposit_profile() {
     let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
     assert_eq!(
         (code, out["state"].as_str()),
-        (0, Some("BtcLocked")),
+        (5, Some("BtcLocked")),
         "{out}"
     );
     let resume = ["--cancel-refund", "--wait-secs", "0"];
@@ -1445,7 +1445,7 @@ async fn everything_in_the_data_directory_is_for_the_owner_only() {
     let rig = Rig::new("modes", Behavior::default(), REGTEST_GENESIS_HEADER).await;
     rig.init_and_fund(5_000_000).await;
     let (code, out) = rig.cli("swap", &STOPPED_AT_LOCK).await;
-    assert_eq!(code, 0, "{out}");
+    assert_eq!(code, 5, "{out}");
     rig.cli("status", &[]).await;
     let mut pending = vec![rig.data_dir.clone()];
     let mut seen = Vec::new();
@@ -1490,8 +1490,13 @@ async fn everything_in_the_data_directory_is_for_the_owner_only() {
     }
     // No temporary file is left behind.
     assert!(seen.iter().all(|file| !file.ends_with(".tmp")), "{seen:?}");
-    // The archive is private too.
+    // RVW-23: an unfinished swap is archived only on explicit request,
+    // because nothing drives it afterwards.
     let (code, out) = rig.cli("archive", &[]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(!rig.data_dir.join("archive").exists(), "{out}");
+    // The archive is private too.
+    let (code, out) = rig.cli("archive", &["--unfinished"]).await;
     assert_eq!(code, 0, "{out}");
     let archive = rig.data_dir.join("archive");
     let mode = std::fs::metadata(&archive)
@@ -2223,6 +2228,37 @@ async fn a_dead_monero_daemon_never_stops_the_cancel_and_the_refund() {
 }
 
 #[tokio::test]
+async fn a_fresh_resume_reaches_the_refund_while_the_monero_daemon_is_down() {
+    // RVW-18: the daemon is already down when a new process starts, as after
+    // a reboot. The guard must not stop `resume` on the Monero side: the
+    // cancel and the refund go ahead on Bitcoin alone, and nothing is ever
+    // sent to the daemon the guard could not check.
+    let mut captured = captured("monero-down-at-start", |behavior| {
+        behavior.encsig = common::EncsigBehavior::Hang;
+    })
+    .await;
+    let (mut live, mut position, record) = captured.start().await;
+    run_for(&mut live, &mut position, 300).await;
+    captured.rig.mine(1);
+    captured.maker_locks_monero(138);
+    until_xmr_seen(&mut captured, &mut live, &mut position).await;
+    drop(live);
+    captured.rig.monero.lock().expect("not poisoned").down = true;
+
+    // `status` reports instead of refusing.
+    let (code, out) = captured.rig.cli("status", &[]).await;
+    assert_ne!(code, 3, "status is not a guard refusal: {out}");
+
+    captured.rig.mine(record.profile().cancel_timelock);
+    let (states, out) = captured.rig.resume_to_completion(&[], 20).await;
+    assert!(
+        states.iter().any(|name| name == "CancelPublished") && out["terminal"] == true,
+        "{states:?} {out}"
+    );
+    assert_eq!(out["signature_released"], false, "{out}");
+}
+
+#[tokio::test]
 async fn delivery_keeps_the_connection_alive_and_trusts_no_untrusted_daemon() {
     let mut captured = captured("keepalive", |_| {}).await;
     let (live, mut position, _record) = captured.start().await;
@@ -2449,14 +2485,32 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
 
     // The taker extracts the maker's share, checks control of the output,
     // signs the sweep and stores it. The daemon refuses every submission
-    // for now; nothing is signed again.
-    captured
-        .rig
-        .monero
-        .lock()
-        .expect("not poisoned")
-        .refuse_submissions = u32::MAX;
+    // for now; nothing is signed again. It also fails the first ring
+    // request after seeing it (RVW-11).
+    {
+        let mut monero = captured.rig.monero.lock().expect("not poisoned");
+        monero.refuse_submissions = u32::MAX;
+        monero.fail_outs = 1;
+    }
     run_until(&mut live, &mut position, "SweepBuilt", 30).await;
+    // RVW-11: the retried selection sent the same first request, the one
+    // holding the real output, so the two cannot be intersected.
+    {
+        let monero = captured.rig.monero.lock().expect("not poisoned");
+        let with_real: Vec<&Vec<u64>> = monero
+            .requested_outs
+            .iter()
+            .filter(|indexes| indexes.contains(&158))
+            .collect();
+        assert!(
+            with_real.len() >= 2,
+            "the selection was retried: {with_real:?}"
+        );
+        assert!(
+            with_real.iter().all(|indexes| *indexes == with_real[0]),
+            "every request holding the real output is the same: {with_real:?}"
+        );
+    }
     let State::SweepBuilt { sweep: stored, .. } = position.state.clone() else {
         panic!("the signed sweep is in the stored state");
     };
@@ -2915,18 +2969,15 @@ async fn the_sweep_fee_rate_and_destination_rules() {
         fee_rate(&[20_000, 80_000], MAX_QUANTIZATION_MASK + 1),
         Err(SweepError::Refused(_))
     ));
-    // RVW-10: the fee itself, absolute and as a share of the input.
-    check_fee(7_082_900_000, 1_000_000_000_000).expect("the fee of the test sweep");
-    check_fee(MAX_SWEEP_FEE, u64::MAX).expect("at the absolute cap");
-    assert!(matches!(
-        check_fee(MAX_SWEEP_FEE + 1, u64::MAX),
-        Err(SweepError::Refused(_))
-    ));
-    check_fee(100, 10_000).expect("one percent");
-    assert!(matches!(
-        check_fee(101, 10_000),
-        Err(SweepError::Refused(_))
-    ));
+    // RVW-10 (amended): a high total fee is a warning, never a refusal.
+    assert!(
+        fee_warning(7_082_900_000, 1_000_000_000_000).is_none(),
+        "the test sweep"
+    );
+    assert!(fee_warning(SWEEP_FEE_WARNING, u64::MAX).is_none());
+    assert!(fee_warning(SWEEP_FEE_WARNING + 1, u64::MAX).is_some());
+    assert!(fee_warning(100, 10_000).is_none());
+    assert!(fee_warning(101, 10_000).is_some());
 
     // XMR-84: standard addresses and subaddresses in mainnet format.
     assert!(parse_destination(XMR_ADDRESS).is_ok());

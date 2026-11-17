@@ -77,7 +77,7 @@ impl HarnessError {
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::Guard(_) => 3,
+            Self::Guard(refusal) => refusal.exit_code(),
             Self::Waiting(_) => 2,
             // RVW-23: a source that cannot be read is not a failure of the
             // swap and not an ordinary wait.

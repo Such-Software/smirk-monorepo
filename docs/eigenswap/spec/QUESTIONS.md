@@ -983,10 +983,9 @@ sweep, early refund, and withhold followed by mercy.
   explicit opt-out. One provider per swap keeps swaps on separate circuits.
 - **Size caps.** The taker reads at most 64 KiB for an acknowledgment, a
   cooperative redeem response or a transfer proof request (the maker's codec
-  allows 10 MiB and 1 MiB), and a quote defaults to 1 MiB under the 10 MiB
-  hard cap, leaving room for a large reserve proof (NET-61 item 6).
-- **Question.** Is 1 MiB the right default for a quote, given that our
-  taker does not verify reserve proofs yet?
+  allows 10 MiB and 1 MiB). A quote first defaulted to 1 MiB under the
+  10 MiB hard cap; see W13.
+- **Answered (W13).** The quote default is now the 10 MiB hard cap.
 
 ### W9. Harness: durability, one driver, exit codes, chain sources
 
@@ -1024,12 +1023,11 @@ sweep, early refund, and withhold followed by mercy.
 
 ### W10. Harness: the sweep (RVW-9 to RVW-13)
 
-- **RVW-10.** The fee is refused above 0.01 XMR or above 1 percent of the
-  input (`sweep::check_fee`), before anything is signed. The daemon's rounding
-  unit is refused above 10^6 piconero (mainnet's is 10^4). Rates that fall
-  with priority are not used, so priority 2 is never below priority 1, the
-  daemon's minimum; that is the floor. **Question:** are 0.01 XMR and
-  1 percent the intended caps?
+- **RVW-10.** The fee was refused above 0.01 XMR or above 1 percent of the
+  input; since W13 that is a warning. The daemon's rounding unit is refused
+  above 10^6 piconero (mainnet's is 10^4). Rates that fall with priority are
+  not used, so priority 2 is never below priority 1, the daemon's minimum;
+  that is the floor.
 - **RVW-11.** The ring is selected once and stored as `sweep-ring.bin` in the
   swap directory before signing, then reused for every retry and rebuild. A
   stored ring that does not decode, or is not for the verified output, is
@@ -1120,6 +1118,87 @@ of the protocol; they test the driver's decisions, not the maker.
 - **Not done.** Faults on the network path between write and broadcast on
   the happy path (the crash test covers the cancel path only), and any of
   this against the reference maker: nothing after `ec355bc1` has run live.
+
+### W13. Second review of round seven, and two owner decisions
+
+Two independent reviewers (implementer side, no upstream access) read
+`c84086aa..bd2bd769`: one the money and key paths and the vendored decoy
+selection, one networking and the harness. No critical finding. The money
+path reviewer found no way for a maker, daemon or Electrum server to take
+funds, leak a key share, or sign two sweeps over different rings. Fixed:
+
+- **RVW-18 (high).** A Monero daemon that was down when `resume` started was
+  a guard refusal (exit 3) before the swap was loaded, so cancel and refund
+  never went out. `resume` and `status` now open with
+  `Environment::open_for_resume`: a daemon that does not answer leaves its
+  client unverified, and an unverified client refuses every call, so nothing
+  reaches a daemon the guard has not checked. A daemon that answers for a
+  public network is still refused. A source that does not answer at all is
+  exit 4, not 3. The earlier test killed the daemon inside one process; a
+  new one starts a fresh process with the daemon down and reaches the refund.
+- **RVW-11 (privacy).** A ring selection that failed after its first
+  request was retried with new randomness. That request holds the real
+  output, so two different ones intersect at it. The selection's seed and
+  block height are now stored (`sweep-ring-seed.bin`) before the first
+  request, and a retry repeats the same requests; a test fails one request
+  and checks that every request holding the real output is identical.
+- **RVW-12.** A chunk size near `usize::MAX` overflowed the HTTP parser of
+  the daemon client; now an error.
+- **RVW-8.** An earlier sweep found spending the lock output now closes the
+  swap only at the policy's sweep finality, when that is above ten.
+- **RVW-23.** `--stop-after` while funds are locked exits 5 with
+  `return_by`, not 0. A swap waiting only on Monero exits 4 while Monero
+  cannot be read, and `waiting_for` names the daemon instead of a block
+  count drawn from no data. `archive` refuses an unfinished swap unless
+  `--unfinished` is given.
+- **RVW-20.** A broadcast the server refuses, for a transaction it does not
+  have, is retried once per block, not on every poll.
+- **XMR-114, RVW-9.** Sweep evidence ignores untrusted answers, and
+  `is_key_image_spent` must answer `OK` and not untrusted.
+- **RVW-16, RVW-24.** A connection whose peer is not the maker stored with
+  the swap is closed before anything is sent on it.
+- **RVW-13, RVW-21, RVW-22.** An unreadable `meta.json` holds the sweep
+  back with that cause, and nothing on the Bitcoin side. `record.bin` that
+  cannot be looked at counts as present. `init` takes the directory lock
+  once the directory exists.
+
+Owner decisions of 2026-11-16:
+
+- **RVW-10 amended.** The 0.01 XMR and 1 percent bounds are a warning
+  (`fee_warning` in the sweep summary), not a refusal; the hard bound is
+  XMR-85's per-weight cap, as upstream. The wallet will ask for approval.
+- **Quote limit.** The default is the 10 MiB hard cap, as the reference
+  taker accepts. A whole-balance reserve proof grows by roughly 300 bytes
+  per maker output, so 1 MiB could refuse quotes from busy makers. This
+  answers the question in W8.
+
+Open, for the spec side:
+
+- **RVW-11 and RVW-9: an invalid ring.** A ring built from one bad daemon
+  answer (decoys that are not on the canonical chain) is rejected by every
+  honest node and never replaced; recovery is deleting `sweep-ring.bin` by
+  hand. Funds are safe. When may a ring be given up, and what must a new
+  selection then avoid revealing?
+- **RVW-10: the floor.** The floor is the same daemon's priority 1 estimate;
+  nothing independent bounds it. Belongs with two sources per chain
+  (items 10 and 11), as does sweep finality, which rests on one daemon's
+  height.
+- **XMR-88 against W3.** Still 1 confirmation in section 04; the
+  implementation uses 10.
+- **RVW-19: history flooding.** The maker knows the shared script and can
+  pay dust to it until the Electrum server refuses its history, after which
+  no observation succeeds. The spec should say how a driver watches outpoints
+  in a way the maker cannot flood.
+- **RVW-23 on error exits.** A failure in the middle of a run (disk full,
+  read-back mismatch) is exit 1 and its report is dropped, `return_by`
+  included. Should an error exit carry the last known `return_by`?
+- **RVW-21: a corrupt last entry.** The clause allows truncating it; the
+  implementation truncates only an incomplete one and treats a complete
+  last frame with a bad checksum, or a zero-filled tail, as damage (a hard
+  stop). Which is the rule?
+- **Test fidelity.** The crash hook stops before an effect but lets the
+  rest of that tick run, so it is not exactly a killed process; the happy
+  path is still not crash-tested.
 
 ## Documentation checklist
 

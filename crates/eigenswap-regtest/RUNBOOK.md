@@ -36,7 +36,7 @@ Optional, about 40 seconds, loopback only:
 nice -n 15 cargo test --locked -j 4 --manifest-path crates/eigenswap-regtest/Cargo.toml
 ```
 
-Expected: every test passes (14 unit tests and 29 end-to-end tests at the
+Expected: every test passes (15 unit tests and 30 end-to-end tests at the
 time of writing). The tests write only under the target directory and the
 system's temporary directory.
 
@@ -49,9 +49,12 @@ system's temporary directory.
   - `1` failed. The `error` names the cause.
   - `2` waiting, with nothing at stake in the wait: do what `waiting_for` or
     `error` says, then run the command again (`resume` for a swap).
-  - `3` refused by the regtest guard.
+  - `3` refused by the regtest guard: an endpoint that is not loopback, or a
+    server that answers for another network.
   - `4` the Electrum server or the Monero daemon could not be read in this
-    run. Nothing is advised from older chain data.
+    run, including a server that does not answer the guard at all. Nothing is
+    advised from older chain data. A swap waiting only on Monero (after the
+    Bitcoin redeem) also exits 4 while the Monero daemon cannot be read.
   - `5` waiting while a timelock runs: funds are locked. Be back by
     `return_by` (a Bitcoin height and an estimate at 600 s per block).
   - `6` funds lost unless the maker cooperates: punished, or the deposit
@@ -166,8 +169,13 @@ only here, and what the log then says:
   transaction and its flags say why. The same signed bytes are submitted again
   on every poll; nothing is signed twice. Send the log and the reason.
 - `the sweep was not built: ...` with `sweep_not_built` in the output: a
-  refusal that retrying will not cure (fee estimate above the limit, the
-  destination, a key that does not control the output).
+  refusal that retrying will not cure (a fee rate above 10,000,000 piconero
+  per weight unit, an unreadable stored destination, a key that does not
+  control the output).
+- `RVW-10: the sweep fee of ... is above ...; the sweep goes ahead`, and
+  `fee_warning` in `sweep.json`: the fee is above 0.01 XMR or 1 percent of
+  the input. This is a warning, not a refusal (owner decision, 2026-11-16).
+  On this chain a sweep of less than about 0.71 XMR shows it.
 
 In all three cases the Monero is still in the joint output and nothing is
 lost. Without the block producer the run needs, in order, the `mine-btc` and
@@ -182,7 +190,7 @@ A fresh start and a new data directory. The block producer stays off.
 | Step | Command | Expect |
 | --- | --- | --- |
 | 1 | `ctl.sh start zero`, then steps 2 to 4 of section 3 with a new `D` | funded wallet |
-| 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked` | exit 0, `stopped`, `BtcLocked` |
+| 2 | `ER swap --data-dir D --amount-sat 1000000 --xmr-address <address> --stop-after btc-locked` | exit 5 (stopped where asked, funds locked), `stopped`, `BtcLocked` |
 | 3 | `ctl.sh mine-btc 1`, then `R` | exit 5, `waiting_for` "the cancel timelock: 105 more Bitcoin blocks on the lock (mine-btc 105)" |
 | 4 | `ctl.sh mine-btc 105`, then `R` | exit 5, `CancelPublished`, stderr `broadcast cancel <txid>: accepted`, `waiting_for` names the cancel and `mine-btc 1` |
 | 5 | `ctl.sh mine-btc 1`, then `R` | exit 5, `FullRefundPublished`, stderr `broadcast refund <txid>: accepted` |
@@ -268,9 +276,11 @@ neither is possible, say so; the path is then covered by stub tests only.
 | 4 | `ER resume --data-dir D --wait-secs 0` | exit 5, `EarlyRefundSeen`, `waiting_for` "the maker's early refund to confirm: mine-btc 1" |
 | 5 | `ctl.sh mine-btc 3`, then step 4 again | exit 0, `completed`, `EarlyRefunded` (at 3 confirmations, RVW-6), `refund.by_transaction.early_refund` close to 1000000 |
 
-Note for step 3: if the Monero daemon is paused, the harness's own guard
-cannot reach it and every command exits 3 until it is back. Run step 4 after
-the daemon is running again.
+Note for step 3: while the Monero daemon is paused, `resume` and `status` go
+on without it (RVW-18): the daemon is not used for the rest of that run and
+`chain.monero_error` says why. `swap`, `init`, `balance`, `quote` and
+`archive` exit 4 until it is back. Running step 4 after the daemon is back
+gives the full picture.
 
 ## 7. Withhold, and mercy (deposit profile)
 
@@ -312,15 +322,21 @@ another source: `ER swap ... --fee-estimate-sat-per-kvb 8000`.
 
 - `ER status --data-dir D`: the stored swap, the chain as the harness sees it,
   `waiting_for`, the stored control proof and sweep. Changes nothing.
-- `ER archive --data-dir D`: moves the stored swap to `D/archive/`.
+- `ER archive --data-dir D`: moves a finished swap, or a setup that never
+  committed, to `D/archive/`. An unfinished swap is refused unless
+  `--unfinished` is given, because nothing drives it afterwards, refunds
+  included.
 - `--stop-after STATE` on `swap` or `resume`: any state in lower case with
   hyphens, for example `btc-locked`, `sig-sent`, `canceled`. A run that passes
-  through a state without pausing there does not stop at it.
+  through a state without pausing there does not stop at it. Stopping while
+  funds are locked exits 5 with `return_by`, not 0.
 
 ## 10. What does not work
 
 - One Electrum server and one Monero daemon are trusted for chain data, and
   keys are stored in the clear. Acceptable on a private regtest chain only.
+- A `resume` dialed to an endpoint whose peer is not the maker stored with the
+  swap sends nothing to it and logs the peer it found.
 - The harness finds the maker's Monero lock only through the maker's transfer
   proof or its cooperative redeem answer. It does not scan the Monero chain.
 - If the lock transaction could not be broadcast in time, the harness says so

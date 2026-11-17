@@ -27,6 +27,11 @@ pub enum MonerodError {
     /// The daemon did not answer in time.
     #[error("Monero daemon did not answer {0} within 30 s")]
     Timeout(&'static str),
+    /// RVW-18: the daemon did not answer when this run started, so the
+    /// regtest guard could not check its network, and it is not used for
+    /// the rest of the run.
+    #[error("the Monero daemon was not reachable when this run started, so it is not used in this run; run the command again once it answers")]
+    NotVerified,
     /// The answer is not usable.
     #[error("Monero daemon answer to {path} is unusable: {reason}")]
     Malformed {
@@ -88,6 +93,9 @@ pub struct FeeEstimate {
 #[derive(Clone, Copy, Debug)]
 pub struct Monerod {
     address: Loopback,
+    /// Set only by the guard, once the daemon proved it is on a private
+    /// test chain. An unverified client never sends a request.
+    verified: bool,
 }
 
 /// Splits an HTTP/1.1 response into status and body, undoing chunked
@@ -134,8 +142,9 @@ fn parse_http(path: &'static str, response: &[u8]) -> Result<Vec<u8>, MonerodErr
         if size == 0 {
             return Ok(out);
         }
-        if rest.len() < size + 2 {
-            return Err(malformed("truncated chunk"));
+        // RVW-12: a hostile chunk size must not overflow or panic.
+        if size > MAX_RESPONSE || rest.len() < size.saturating_add(2) {
+            return Err(malformed("truncated or oversized chunk"));
         }
         out.extend_from_slice(&rest[..size]);
         rest = &rest[size + 2..];
@@ -143,11 +152,35 @@ fn parse_http(path: &'static str, response: &[u8]) -> Result<Vec<u8>, MonerodErr
 }
 
 impl Monerod {
-    pub(crate) const fn new(address: Loopback) -> Self {
-        Self { address }
+    /// A client that has not been checked by the guard: it may ask for the
+    /// network type and nothing else.
+    pub(crate) const fn unverified(address: Loopback) -> Self {
+        Self {
+            address,
+            verified: false,
+        }
+    }
+
+    /// The guard's mark that the daemon is on a private test chain.
+    pub(crate) const fn verified(self) -> Self {
+        Self {
+            verified: true,
+            ..self
+        }
     }
 
     async fn post(&self, path: &'static str, body: &Value) -> Result<Value, MonerodError> {
+        if !self.verified {
+            return Err(MonerodError::NotVerified);
+        }
+        self.post_unchecked(path, body).await
+    }
+
+    async fn post_unchecked(
+        &self,
+        path: &'static str,
+        body: &Value,
+    ) -> Result<Value, MonerodError> {
         let exchange = async {
             let body = body.to_string();
             let mut stream = TcpStream::connect(self.address.address()).await?;
@@ -174,8 +207,19 @@ impl Monerod {
     }
 
     async fn json_rpc(&self, method: &'static str, params: Value) -> Result<Value, MonerodError> {
+        if !self.verified {
+            return Err(MonerodError::NotVerified);
+        }
+        self.json_rpc_unchecked(method, params).await
+    }
+
+    async fn json_rpc_unchecked(
+        &self,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, MonerodError> {
         let answer = self
-            .post(
+            .post_unchecked(
                 "/json_rpc",
                 &json!({"jsonrpc": "2.0", "id": "0", "method": method, "params": params}),
             )
@@ -197,7 +241,15 @@ impl Monerod {
 
     /// Height and network type.
     pub async fn info(&self) -> Result<DaemonInfo, MonerodError> {
-        let result = self.json_rpc("get_info", json!({})).await?;
+        if !self.verified {
+            return Err(MonerodError::NotVerified);
+        }
+        self.network_info().await
+    }
+
+    /// `get_info` for the guard, the one call an unverified client makes.
+    pub(crate) async fn network_info(&self) -> Result<DaemonInfo, MonerodError> {
+        let result = self.json_rpc_unchecked("get_info", json!({})).await?;
         let flag = |name: &str| result.get(name).and_then(Value::as_bool).unwrap_or(false);
         Ok(DaemonInfo {
             height: result.get("height").and_then(Value::as_u64).ok_or(
@@ -428,6 +480,15 @@ impl Monerod {
         let answer = self
             .post(path, &json!({"key_images": [hex::encode(key_image)]}))
             .await?;
+        // XMR-114: status OK, and nothing relayed from a bootstrap daemon.
+        if answer.get("status").and_then(Value::as_str) != Some("OK")
+            || answer.get("untrusted").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(MonerodError::Malformed {
+                path,
+                reason: "status not OK, or the answer is flagged untrusted".into(),
+            });
+        }
         answer
             .get("spent_status")
             .and_then(Value::as_array)
@@ -437,5 +498,23 @@ impl Monerod {
                 path,
                 reason: "no spent_status".into(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_http;
+
+    #[test]
+    fn a_hostile_chunk_size_is_an_error_not_a_panic() {
+        // RVW-12: a daemon cannot crash the taker with its framing.
+        for size in ["ffffffffffffffff", "fffffffffffffffe", "1000001"] {
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size}\r\nab\r\n0\r\n\r\n"
+            );
+            assert!(parse_http("/test", response.as_bytes()).is_err(), "{size}");
+        }
+        let fine = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n";
+        assert_eq!(parse_http("/test", fine).expect("well formed"), b"ab");
     }
 }

@@ -5,6 +5,14 @@
 //! - the Electrum server's block 0 is Bitcoin regtest's genesis block, and
 //! - the Monero daemon says it is a private test chain.
 //!
+//! RVW-18: `resume` and `status` must reach the Bitcoin timelock actions
+//! even while the Monero daemon is down. For them
+//! [`Environment::open_for_resume`] accepts a daemon that does not answer:
+//! its client is then left unverified and refuses every call for the rest
+//! of the run, so nothing is ever sent to a daemon the guard has not
+//! checked. A daemon that answers and is on a public network is refused as
+//! always.
+//!
 //! There is no flag, environment variable or build option that relaxes any
 //! of the three. The swap parameters are the regtest profile, fixed in code.
 
@@ -19,7 +27,8 @@ use crate::{electrum::Electrum, monerod::Monerod};
 pub const REGTEST_GENESIS_HASH: &str =
     "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
 
-/// A refusal of the guard. Exit code 3.
+/// A refusal of the guard. Exit code 3, or 4 when a source did not answer
+/// at all (RVW-23).
 #[derive(Debug, thiserror::Error)]
 pub enum GuardRefusal {
     /// The endpoint is not an IP literal with a port.
@@ -110,13 +119,39 @@ pub struct Environment {
     pub monerod: Monerod,
     /// The endpoints.
     pub endpoints: Endpoints,
+    /// RVW-18: why the Monero daemon is not used in this run, when it did
+    /// not answer the guard.
+    pub monero_unavailable: Option<String>,
     passed: GuardPassed,
+}
+
+impl GuardRefusal {
+    /// RVW-23: a source that did not answer is "sources unreachable" (4),
+    /// not a refusal; every other refusal is 3.
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::GenesisUnknown(_) | Self::MoneroUnknown(_) => 4,
+            _ => 3,
+        }
+    }
 }
 
 impl Environment {
     /// Connects and runs the guard. This is the only way to obtain an
     /// environment.
     pub async fn open(endpoints: Endpoints) -> Result<Self, GuardRefusal> {
+        Self::open_with(endpoints, false).await
+    }
+
+    /// The guard for `resume` and `status` (RVW-18): a Monero daemon that
+    /// does not answer leaves Monero unused for this run instead of
+    /// stopping the Bitcoin side. See the module documentation.
+    pub async fn open_for_resume(endpoints: Endpoints) -> Result<Self, GuardRefusal> {
+        Self::open_with(endpoints, true).await
+    }
+
+    async fn open_with(endpoints: Endpoints, monero_optional: bool) -> Result<Self, GuardRefusal> {
         let mut electrum = Electrum::connect(endpoints.electrum);
         let found = electrum
             .genesis_hash()
@@ -125,20 +160,24 @@ impl Environment {
         if found != REGTEST_GENESIS_HASH {
             return Err(GuardRefusal::NotRegtest { found });
         }
-        let monerod = Monerod::new(endpoints.monerod);
-        let info = monerod
-            .info()
-            .await
-            .map_err(|error| GuardRefusal::MoneroUnknown(error.to_string()))?;
-        if info.nettype != "fakechain" || info.public_network {
-            return Err(GuardRefusal::MoneroNotPrivate {
-                found: info.nettype,
-            });
-        }
+        let unverified = Monerod::unverified(endpoints.monerod);
+        let (monerod, monero_unavailable) = match unverified.network_info().await {
+            Ok(info) => {
+                if info.nettype != "fakechain" || info.public_network {
+                    return Err(GuardRefusal::MoneroNotPrivate {
+                        found: info.nettype,
+                    });
+                }
+                (unverified.verified(), None)
+            }
+            Err(error) if monero_optional => (unverified, Some(error.to_string())),
+            Err(error) => return Err(GuardRefusal::MoneroUnknown(error.to_string())),
+        };
         Ok(Self {
             electrum,
             monerod,
             endpoints,
+            monero_unavailable,
             passed: GuardPassed(()),
         })
     }
