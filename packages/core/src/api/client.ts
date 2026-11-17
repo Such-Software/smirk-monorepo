@@ -78,14 +78,40 @@ const RETRY_BASE_MS = 500;
  *  (`/wallet/utxo/balance`). LWS and Grin routes are identical across both. */
 export type WalletApiStyle = 'flat' | 'namespaced';
 
+/**
+ * A route below `fetch` (linking design W4). The client always builds the
+ * canonical URL, and everything bound to it (NIP-98 `u` tags, rotation and
+ * erasure proofs) stays bound to it. A transport only changes how the bytes
+ * travel: through Tor, to the backend's onion, over a LAN pin. It must not
+ * fall back to a route the user did not choose; failing is correct.
+ */
+export type BackendTransport = (url: string, init: RequestInit) => Promise<Response>;
+
 export class ApiClient {
   protected baseUrl: string;
   private backendGeneration = 0;
   private readonly backendListeners = new Set<() => void>();
   protected walletApiStyle: WalletApiStyle = 'flat';
+  private transport: BackendTransport | null = null;
 
   constructor(baseUrl: string = DEFAULT_API_BASE) {
     this.baseUrl = baseUrl;
+  }
+
+  /** Install a route below `fetch` (see {@link BackendTransport}), or `null`
+   *  for the platform's own `fetch`. The URL, the session and every signed
+   *  binding are unchanged, so switching routes needs no re-authentication. */
+  setTransport(transport: BackendTransport | null): void {
+    this.transport = transport;
+  }
+
+  /** Whether a transport other than the platform's `fetch` is installed. */
+  hasTransport(): boolean {
+    return this.transport !== null;
+  }
+
+  private send(url: string, init: RequestInit): Promise<Response> {
+    return this.transport ? this.transport(url, init) : fetch(url, init);
   }
 
   /** Point the client at a different backend. Call once at shell startup via
@@ -204,7 +230,7 @@ export class ApiClient {
         options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       );
 
-      const response = await fetch(url, {
+      const response = await this.send(url, {
         ...options,
         headers,
         signal: controller.signal,
@@ -325,7 +351,7 @@ export class ApiClient {
       read.trackTerminal?.(terminal);
       if (read.signal.aborted) onCallerAbort();
       check();
-      const pending = fetch(`${this.baseUrl}${endpoint}`, { ...options, headers, signal: controller.signal });
+      const pending = this.send(`${this.baseUrl}${endpoint}`, { ...options, headers, signal: controller.signal });
       // A fetch implementation may settle after cancellation. Its body is cleanup only.
       own(pending.then((response) => {
         if (controller.signal.aborted && response.body) {
