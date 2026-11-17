@@ -12,6 +12,7 @@ const project = new Function(js)() as (value: unknown) => string;
 
 test('startup refusal reports only safe known storage causes', () => {
   assert.match(project(new Error('Wallet storage refused: wallet-store-bundled-main-required.')), /wallet-store-bundled-main-required/);
+  for (const cause of ['wallet-store-ipc-acl-denied','wallet-store-ipc-command-not-found']) assert.match(project(new Error(`Wallet storage refused: ${cause}.`)), new RegExp(cause));
   assert.equal(project(new Error('Native wallet storage is unavailable. No replacement store was opened.')), 'Native wallet storage is unavailable.');
   for (const value of [new Error('PRIVATE_CANARY'), new Error('Wallet storage refused: wallet-store-private-canary.'), {message:'PRIVATE_CANARY'}, null]) {
     assert.equal(project(value), 'Wallet startup could not finish.');

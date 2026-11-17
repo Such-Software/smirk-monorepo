@@ -714,7 +714,8 @@ function walletStartupFailure(error: unknown): string {
     const match = typeof message === 'string' ? /^Wallet storage refused: ([a-z0-9-]+)\.$/.exec(message) : null;
     const known = ['wallet-store-bundled-main-required', 'wallet-store-caller-url', 'wallet-store-profile-changed',
       'wallet-store-owner-refused', 'wallet-store-external-change', 'wallet-store-resolver',
-      'wallet-store-existing-json-invalid', 'wallet-store-existing-map-required', 'wallet-store-file-custody'];
+      'wallet-store-existing-json-invalid', 'wallet-store-existing-map-required', 'wallet-store-file-custody',
+      'wallet-store-ipc-acl-denied', 'wallet-store-ipc-command-not-found'];
     if (match && known.includes(match[1]!)) return `Wallet storage refused (${match[1]}).`;
   } catch { /* Unreadable failures stay unknown. */ }
   return 'Wallet startup could not finish.';
