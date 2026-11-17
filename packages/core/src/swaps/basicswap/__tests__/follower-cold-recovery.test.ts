@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm,nativePairFromAlgorithm} from '../chain-pair';
 import {settlementObject} from '../settlement-record';
 import {assertNativeHistoricalProduct} from '../../../internal/native-historical-product';
 import {currentHistoricalFollowerSupport} from '../../../internal/native-ordinary-follower-admission';
@@ -47,8 +48,8 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   if(mode==='missing-store')throw Error('one ciphertext missing');
   for(const state of states){state.claimed=true;state.grant={};state.readbackDigest=checkpoint;state.committedDigest=checkpoint;}
   if(mode==='held-native'){enteredNative();await nativeGate;}if(mode==='late-wallet')abort.abort();return native;}};
- const deps={settlementObject,assertNativeHistoricalProduct,ordinaryBuiltProduct:loadedIdentity,walletWasmArtifactDigest:()=>({state:'ready',digest32:walletDigest}),__fixedNativeModule:async()=>{moduleLoads++;return {default:async()=>{},PlatformFollowerRecovery:factory};},sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
-  WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},wowSpendGateFor(w:unknown){assert.equal(w,wallet);return {captureFollowerBackupSnapshot:async()=>({})};}},
+ const deps={LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm,nativePairFromAlgorithm,settlementObject,assertNativeHistoricalProduct,ordinaryBuiltProduct:loadedIdentity,walletWasmArtifactDigest:()=>({state:'ready',digest32:walletDigest}),__fixedNativeModule:async()=>{moduleLoads++;return {default:async()=>{},PlatformFollowerRecovery:factory};},sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
+  WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},privacySpendGateFor(w:unknown,asset:unknown){assert.equal(w,wallet);assert.equal(asset,'wow');return {captureFollowerBackupSnapshot:async()=>({})};}},
   nativeFollowerRecoveryLocator,nativeFollowerOriginalNamespace,nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,
   validateCurrentFollowerCheckpointBundle:(archived:any,current:any,wow:any)=>({schema:1,kind:'native-follower-backup',fingerprint:archived.fingerprint,source:archived.source,native:current,wow}),
   canonicalJson:JSON.stringify,

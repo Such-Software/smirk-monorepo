@@ -1,3 +1,4 @@
+import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
 import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
@@ -82,8 +83,8 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2,
-  type NativeSettlementBackupBundle, type NativeSettlementBackupBundleV2 } from './swaps/basicswap/settlement-backup';
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, type NativeSettlementMultiBackupBundle,
+  type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
   authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
@@ -102,7 +103,7 @@ import { hkdf } from '@noble/hashes/hkdf';
 import { requireNostrKeySource } from './nostr/session-roots';
 import { deriveAppEncryptionKey } from './nostr/app-enc';
 import { encryptWithAad, decryptWithAad } from './crypto';
-import { WalletLtcSpendGate, LtcLedgerRefusal, ltcLedgerNamespace, ltcLedgerAad, validateLtcLedgerEnvelope, validateLtcLedgerSnapshot,
+import { WalletLtcSpendGate, LtcLedgerRefusal, utxoLedgerNamespace, utxoLedgerAsset, utxoRecordAsset, utxoAssetHeader, ltcLedgerAad, validateLtcLedgerEnvelope, validateLtcLedgerSnapshot,
   type LtcSpendLease, type WalletLtcLedgerSnapshot, type WalletLtcLedgerEnvelope } from './payments/utxo-spend-ledger';
 
 import { GrinSessionRefusal, grinSessionNamespace, grinSessionAad, grinAuthorityAad, validateGrinAuthority, validateGrinAuthorityEnvelope, type GrinReservationAuthority, type GrinAuthorityEnvelope, validateGrinSessionRecord, validateGrinSessionEnvelope, type GrinSessionCodec, type GrinSessionRecord, type GrinSessionEnvelope } from './payments/grin-session';
@@ -117,6 +118,7 @@ import { readBackendConfig, BACKEND_CONFIG_KEY } from './api/backend-config';
 import { api } from './api';
 
 export interface WalletLtcLedgerCodec {
+  readonly asset?: NativeUtxoAsset;
   readonly fingerprint:string; readonly namespace:string;
   assertCurrent():void;
   seal(value:WalletLtcLedgerSnapshot):WalletLtcLedgerEnvelope;
@@ -127,9 +129,10 @@ import { restorePortableFollowerWow } from './payments/wow-spend-ledger';
 import { ProtocolDatabase } from './swaps/basicswap/protocol-indexeddb';
 import type { RestoredFollowerScope, ProtocolBridgeHost, FollowerEconomicAction, FollowerRecoveryPreparedAction } from './swaps/basicswap/protocol-bridge-host';
 import type { NativeFollowerRecoveryMetadata } from './swaps/basicswap/follower-backup';
-import { WowLedgerRefusal, wowLedgerNamespace, wowLedgerAad, validateWowLedgerEnvelope, validateWowLedgerSnapshot,
+import { WowLedgerRefusal, wowLedgerNamespace, privacyLedgerNamespace, privacyLedgerAsset, privacyRecordAsset, privacyAssetHeader, wowLedgerAad, validateWowLedgerEnvelope, validateWowLedgerSnapshot,
   type WalletWowLedgerEnvelope, type WalletWowLedgerSnapshot } from './payments/wow-spend-ledger-record';
 export interface WalletWowLedgerCodec {
+  readonly asset?: NativePrivacyAsset;
   readonly fingerprint: string;
   readonly namespace: string;
   assertCurrent(): void;
@@ -146,7 +149,7 @@ function sealWowLedgerPages(input: WalletWowLedgerSnapshot, key: Uint8Array, cur
     if (!encrypted) { encrypted = sealWowLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
     return encrypted;
   });
-  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+  const header = { ...privacyAssetHeader(privacyRecordAsset(state)), schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
     revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
   const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
   try { current(); return validateWowLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, wowLedgerAad(header)) }, state.namespace); }
@@ -167,7 +170,7 @@ function openWowLedgerPages(input: WalletWowLedgerEnvelope, key: Uint8Array, cur
       });
     } else if (raw.schema === 3) throw new WowLedgerRefusal('history_header');
     const state = validateWowLedgerSnapshot(raw, envelope.namespace);
-    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+    if (privacyRecordAsset(state)!==privacyRecordAsset(envelope) || state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
       throw new WowLedgerRefusal('ledger_header');
     current(); return state;
   } finally { bytes.fill(0); }
@@ -182,7 +185,7 @@ function sealLtcLedgerPages(input: WalletLtcLedgerSnapshot, key: Uint8Array, cur
     if (!encrypted) { encrypted = sealLtcLedgerPages(page, key, current, pages); pages.set(id, encrypted); }
     return encrypted;
   });
-  const header = { schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
+  const header = { ...utxoAssetHeader(utxoRecordAsset(state)), schema: (history ? 2 : 1) as 1 | 2, namespace: state.namespace, genesis: state.genesis,
     revision: state.revision, fence: state.fence, ...(history ? { history } : {}) };
   const bytes = new TextEncoder().encode(JSON.stringify({ ...state, ...(history ? { history: [] } : {}) }));
   try { current(); return validateLtcLedgerEnvelope({ ...header, ciphertext: encryptWithAad(bytes, key, ltcLedgerAad(header)) }, state.namespace); }
@@ -203,7 +206,7 @@ function openLtcLedgerPages(input: WalletLtcLedgerEnvelope, key: Uint8Array, cur
       });
     } else if (raw.schema === 2) throw new LtcLedgerRefusal('history_header');
     const state = validateLtcLedgerSnapshot(raw, envelope.namespace);
-    if (state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
+    if (utxoRecordAsset(state)!==utxoRecordAsset(envelope) || state.genesis !== envelope.genesis || state.revision !== envelope.revision || state.fence !== envelope.fence)
       throw new LtcLedgerRefusal('ledger_header');
     current(); return state;
   } finally { bytes.fill(0); }
@@ -230,11 +233,11 @@ export interface NativeSettlementBackupCodec {
   assertCurrent(): void;
   seal(bundle: NativeSettlementBackupBundle): Uint8Array;
   open(archive: Uint8Array): NativeSettlementBackupBundle;
-  identifyVersion(archive:Uint8Array):1|2;
+  identifyVersion(archive:Uint8Array):1|2|3;
   /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
-  sealMulti(bundle:NativeSettlementBackupBundleV2):Uint8Array;
-  openMulti(archive:Uint8Array):NativeSettlementBackupBundleV2;
-  inspectMulti(bundle:NativeSettlementBackupBundleV2):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
+  sealMulti(bundle:NativeSettlementMultiBackupBundle):Uint8Array;
+  openMulti(archive:Uint8Array):NativeSettlementMultiBackupBundle;
+  inspectMulti(bundle:NativeSettlementMultiBackupBundle):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
   close(): void;
 }
 // Only the actual capture below registers a codec. Consumers never trust copied methods.
@@ -893,7 +896,9 @@ export class WalletKeystore {
   private lockGeneration = 0;
   private sessionResources = new AbortController();
   private ltcLedger: WalletLtcSpendGate | undefined;
+  private btcLedger: WalletLtcSpendGate | undefined;
   private wowLedger: WalletWowSpendGate | undefined;
+  private xmrLedger: WalletWowSpendGate | undefined;
   private nativeRestoreTarget: NativeSettlementRestoreTarget | undefined;
   private nativeRestartActive = false;
   private followerOnly = false;
@@ -1171,11 +1176,13 @@ export class WalletKeystore {
     return Object.freeze({ storage: state.storage, bundle: state.bundle, current: state.current });
   }
 
-  static wowSpendGateFor(wallet: UnlockedWallet): WalletWowSpendGate {
+  static wowSpendGateFor(wallet: UnlockedWallet): WalletWowSpendGate { return this.privacySpendGateFor(wallet,'wow'); }
+  static privacySpendGateFor(wallet: UnlockedWallet, asset:NativePrivacyAsset): WalletWowSpendGate {
+    privacyLedgerAsset(asset);
     const owner = ltcWalletOwners.get(wallet);
     if (!owner) throw new WowLedgerRefusal('custodian_admission_required');
     owner.assertUnlockedWallet(wallet);
-    return owner.wowLedger ??= new WalletWowSpendGate(owner, owner.storage);
+    return asset==='wow' ? owner.wowLedger ??= new WalletWowSpendGate(owner, owner.storage,asset) : owner.xmrLedger ??= new WalletWowSpendGate(owner, owner.storage,asset);
   }
 
   static assertWowLedgerCodec(codec: WalletWowLedgerCodec, wallet: UnlockedWallet): void {
@@ -1258,23 +1265,29 @@ export class WalletKeystore {
     if(!state||state.owner!==owner||state.storage!==storage||!state.used.has(chain))throw new Error('Forward campaign installation revoked.');state.current();
   }
 
-  beginWowSpend(wallet: UnlockedWallet, cancelSignal?:AbortSignal): Promise<WowSpendAdmission> {
+  beginWowSpend(wallet: UnlockedWallet, cancelSignal?:AbortSignal): Promise<WowSpendAdmission> { return this.beginPrivacySpend(wallet,'wow',cancelSignal); }
+  beginPrivacySpend(wallet: UnlockedWallet,asset:NativePrivacyAsset,cancelSignal?:AbortSignal): Promise<WowSpendAdmission> {
+    privacyLedgerAsset(asset);
     if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this) throw new WowLedgerRefusal('custodian_admission_required');
-    return WalletKeystore.wowSpendGateFor(wallet).enter(wallet,cancelSignal);
+    return WalletKeystore.privacySpendGateFor(wallet,asset).enter(wallet,cancelSignal);
   }
 
-  installWowSpendLedger(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<void> {
+  installWowSpendLedger(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<void> { return this.installPrivacySpendLedger(wallet,'wow',cancelSignal); }
+  installPrivacySpendLedger(wallet: UnlockedWallet,asset:NativePrivacyAsset,cancelSignal?:AbortSignal): Promise<void> {
+    privacyLedgerAsset(asset);
     if (this.followerOnly) return Promise.reject(new WowLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
-    return WalletKeystore.wowSpendGateFor(wallet).install(wallet, cancelSignal);
+    return WalletKeystore.privacySpendGateFor(wallet,asset).install(wallet, cancelSignal);
   }
 
   /** Wallet-bound WOW encryption. Prepared recipes remain inside the sealed ledger. */
-  async captureWowLedgerCodec(wallet: UnlockedWallet): Promise<WalletWowLedgerCodec> {
+  captureWowLedgerCodec(wallet: UnlockedWallet): Promise<WalletWowLedgerCodec> { return this.capturePrivacyLedgerCodec(wallet,'wow'); }
+  async capturePrivacyLedgerCodec(wallet:UnlockedWallet,asset:NativePrivacyAsset):Promise<WalletWowLedgerCodec> {
+    privacyLedgerAsset(asset);
     this.assertUnlockedWallet(wallet);
-    const fingerprint = wallet.fingerprint, namespace = wowLedgerNamespace(fingerprint);
+    const fingerprint = wallet.fingerprint, namespace = privacyLedgerNamespace(fingerprint,asset);
     const generation = this.lockGeneration, signal = this.captureSessionSignal(wallet), expiry = wallet.sessionExpiresAtMs;
     const started = Date.now(), startedMono = performance.now();
     let last = started, lastMono = startedMono, revoked = false;
@@ -1302,48 +1315,56 @@ export class WalletKeystore {
     } else if (wallet.sessionSecrets?.nostr.fingerprint !== fingerprint) throw new WowLedgerRefusal('wallet_identity');
     const use = <T>(operation: (key: Uint8Array) => T): T => {
       check();
-      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', 'WOW/mainnet');
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', `${asset.toUpperCase()}/mainnet`);
       let key: Uint8Array | undefined;
       try {
-        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode('Smirk/wallet/WOW/mainnet/spend-ledger-key/v1\0'), 32);
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode(`Smirk/wallet/${asset.toUpperCase()}/mainnet/spend-ledger-key/v1\0`), 32);
         const result = operation(key); check(); return result;
       } finally { key?.fill(0); app.privateKey.fill(0); }
     };
     const pages = new Map<string, WalletWowLedgerEnvelope>();
-    const codec: WalletWowLedgerCodec = Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletWowLedgerSnapshot) => use(key => sealWowLedgerPages(validateWowLedgerSnapshot(input, namespace), key, check, pages)),
-      open: (input: WalletWowLedgerEnvelope) => use(key => openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, check, pages)),
+    const codec: WalletWowLedgerCodec = Object.freeze({ asset, fingerprint, namespace, assertCurrent: check,
+      seal: (input: WalletWowLedgerSnapshot) => { if(privacyRecordAsset(input)!==asset)throw new WowLedgerRefusal('asset_scope'); return use(key => sealWowLedgerPages(validateWowLedgerSnapshot(input, namespace), key, check, pages)); },
+      open: (input: WalletWowLedgerEnvelope) => { if(privacyRecordAsset(input)!==asset)throw new WowLedgerRefusal('asset_scope'); return use(key => openWowLedgerPages(validateWowLedgerEnvelope(input, namespace), key, check, pages)); },
     });
     wowLedgerCodecs.set(codec, wallet);
     return codec;
   }
 
-  static ltcSpendGateFor(wallet: UnlockedWallet): WalletLtcSpendGate {
+  static ltcSpendGateFor(wallet: UnlockedWallet): WalletLtcSpendGate { return this.utxoSpendGateFor(wallet,'ltc'); }
+  static utxoSpendGateFor(wallet: UnlockedWallet,asset:NativeUtxoAsset): WalletLtcSpendGate {
+    utxoLedgerAsset(asset);
     const owner = ltcWalletOwners.get(wallet);
     if (!owner)
       throw new LtcLedgerRefusal('custodian_admission_required');
     owner.assertUnlockedWallet(wallet);
-    return owner.ltcLedger ??= (new WalletLtcSpendGate(owner, owner.storage));
+    return asset==='ltc' ? owner.ltcLedger ??= new WalletLtcSpendGate(owner,owner.storage,asset) : owner.btcLedger ??= new WalletLtcSpendGate(owner,owner.storage,asset);
   }
 
-  beginLtcSpend(wallet: UnlockedWallet, cancelSignal?:AbortSignal): Promise<LtcSpendLease> {
+  beginLtcSpend(wallet: UnlockedWallet,cancelSignal?:AbortSignal):Promise<LtcSpendLease> { return this.beginUtxoSpend(wallet,'ltc',cancelSignal); }
+  beginUtxoSpend(wallet:UnlockedWallet,asset:NativeUtxoAsset,cancelSignal?:AbortSignal):Promise<LtcSpendLease> {
+    utxoLedgerAsset(asset);
     if (this.followerOnly) return Promise.reject(new LtcLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
     if (ltcWalletOwners.get(wallet) !== this)
       throw new LtcLedgerRefusal('custodian_admission_required');
-    return WalletKeystore.ltcSpendGateFor(wallet).enter(wallet,cancelSignal);
+    return WalletKeystore.utxoSpendGateFor(wallet,asset).enter(wallet,cancelSignal);
   }
 
-  installLtcSpendLedger(wallet: UnlockedWallet): Promise<void> {
+  installLtcSpendLedger(wallet:UnlockedWallet):Promise<void> { return this.installUtxoSpendLedger(wallet,'ltc'); }
+  installUtxoSpendLedger(wallet:UnlockedWallet,asset:NativeUtxoAsset):Promise<void> {
+    utxoLedgerAsset(asset);
     if (this.followerOnly) return Promise.reject(new LtcLedgerRefusal('follower_recovery_only'));
     this.assertUnlockedWallet(wallet);
-    return WalletKeystore.ltcSpendGateFor(wallet).install(wallet);
+    return WalletKeystore.utxoSpendGateFor(wallet,asset).install(wallet);
   }
 
   /** Fixed-purpose seal/open only. Neither raw roots nor symmetric keys escape. */
-  async captureLtcLedgerCodec(wallet: UnlockedWallet): Promise<WalletLtcLedgerCodec> {
+  captureLtcLedgerCodec(wallet:UnlockedWallet):Promise<WalletLtcLedgerCodec> { return this.captureUtxoLedgerCodec(wallet,'ltc'); }
+  async captureUtxoLedgerCodec(wallet:UnlockedWallet,asset:NativeUtxoAsset):Promise<WalletLtcLedgerCodec> {
+    utxoLedgerAsset(asset);
     this.assertUnlockedWallet(wallet);
-    const fingerprint = wallet.fingerprint, namespace = ltcLedgerNamespace(fingerprint), generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
+    const fingerprint = wallet.fingerprint, namespace = utxoLedgerNamespace(fingerprint,asset), generation = this.lockGeneration, signal = this.captureSessionSignal(wallet);
     const check = () => {
       this.assertUnlockedWallet(wallet);
       if (signal.aborted || this.sessionResources.signal !== signal || this.lockGeneration !== generation || wallet.fingerprint !== fingerprint) {
@@ -1372,10 +1393,10 @@ export class WalletKeystore {
       throw new LtcLedgerRefusal('wallet_identity');
     const use = <T>(operation: (key: Uint8Array) => T): T => {
       check();
-      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', 'LTC/mainnet');
+      const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/wallet-ledger/v1', `${asset.toUpperCase()}/mainnet`);
       let key: Uint8Array | undefined;
       try {
-        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode('Smirk/wallet/LTC/mainnet/spend-ledger-key/v1\0'), 32);
+        key = hkdf(sha256, app.privateKey, hexToBytes(namespace), new TextEncoder().encode(`Smirk/wallet/${asset.toUpperCase()}/mainnet/spend-ledger-key/v1\0`), 32);
         const result = operation(key);
         check();
         return result;
@@ -1386,9 +1407,9 @@ export class WalletKeystore {
       }
     };
     const pages = new Map<string, WalletLtcLedgerEnvelope>();
-    return Object.freeze({ fingerprint, namespace, assertCurrent: check,
-      seal: (input: WalletLtcLedgerSnapshot) => use(key => sealLtcLedgerPages(validateLtcLedgerSnapshot(input, namespace), key, check, pages)),
-      open: (input: WalletLtcLedgerEnvelope) => use(key => openLtcLedgerPages(validateLtcLedgerEnvelope(input, namespace), key, check, pages)),
+    return Object.freeze({ asset, fingerprint, namespace, assertCurrent: check,
+      seal: (input: WalletLtcLedgerSnapshot) => { if(utxoRecordAsset(input)!==asset)throw new LtcLedgerRefusal('asset_scope'); return use(key => sealLtcLedgerPages(validateLtcLedgerSnapshot(input, namespace), key, check, pages)); },
+      open: (input: WalletLtcLedgerEnvelope) => { if(utxoRecordAsset(input)!==asset)throw new LtcLedgerRefusal('asset_scope'); return use(key => openLtcLedgerPages(validateLtcLedgerEnvelope(input, namespace), key, check, pages)); },
     });
   }
 
@@ -1790,9 +1811,18 @@ export class WalletKeystore {
       if (!Object.hasOwn(presence, 'value') || presence.value === undefined) return backupFail('keystore_undefined');
       const encryptedKeystoreJson = backupEncryptedKeystore(presence.value);
       if ((presence.value as EncryptedKeystore).fingerprint !== fingerprint) return backupFail('wallet_identity');
-      const ledger = await this.captureLtcLedgerCodec(wallet); check();
+      const ltc = await this.captureUtxoLedgerCodec(wallet,'ltc'); check();
+      const btc = await this.captureUtxoLedgerCodec(wallet,'btc'); check();
+      const ledgerFor = (bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle) => nativePairFromAlgorithm(bundle.source.algorithmId,'leader-settlement').utxoAsset==='ltc'?ltc:btc;
       const catalog = await this.captureNativeRecoveryCatalogCodec(wallet); check();
       const settlement = await this.captureSettlementCodec(wallet); check();
+      const inspectMulti=(bundle:NativeSettlementMultiBackupBundle)=>bundle.schema===3
+        ?inspectNativeSettlementBackupBundleV3(bundle,{ltc,btc},catalog,settlement)
+        :inspectNativeSettlementBackupBundleV2(bundle,ledgerFor(bundle),catalog,settlement);
+      const decodeMulti=(bytes:Uint8Array):NativeSettlementMultiBackupBundle=>{
+        let schema:unknown;try{schema=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)).schema;}catch{return backupFail('encoding');}
+        return schema===3?decodeBackupBodyV3(bytes):decodeBackupBodyV2(bytes);
+      };
       const use = <T>(operation: (key: Uint8Array) => T): T => {
         check();
         const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-settlement-backup/v1', 'BasicSwap/LTC-WOW/mainnet/leader');
@@ -1810,7 +1840,7 @@ export class WalletKeystore {
           try {
             const bundle = decodeBackupBody(body);
             if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
-            authenticateNativeBackupBundle(bundle, ledger, catalog, settlement); check();
+            authenticateNativeBackupBundle(bundle, ledgerFor(bundle), catalog, settlement); check();
             // Header always comes from the actual captured encrypted wallet record, never caller data.
             const header = backupHeader(fingerprint, encryptedKeystoreJson, body.length + 40,nativeSettlementBackupDirection(bundle)), aad = backupAad(header);
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return backupFail('capacity');
@@ -1827,20 +1857,22 @@ export class WalletKeystore {
               let raw:unknown;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{return backupFail('encoding');}
               const version=raw&&typeof raw==='object'&&!Array.isArray(raw)?(raw as {schema?:unknown}).schema:undefined;
               if(version===1){const bundle=decodeBackupBody(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
-                authenticateNativeBackupBundle(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 1 as const;}
+                authenticateNativeBackupBundle(bundle,ledgerFor(bundle),catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 1 as const;}
               if(version===2){const bundle=decodeBackupBodyV2(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
-                inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 2 as const;}
+                inspectNativeSettlementBackupBundleV2(bundle,ledgerFor(bundle),catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 2 as const;}
+              if(version===3){const bundle=decodeBackupBodyV3(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                inspectMulti(bundle);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 3 as const;}
               return backupFail('schema');
             }finally{bytes.fill(0);}
           });
         },
-        inspectMulti: (bundle:NativeSettlementBackupBundleV2) => {check();const result=inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();return result;},
-        sealMulti: (input:NativeSettlementBackupBundleV2) => {
-          check();const body=encodeBackupBodyV2(input);
+        inspectMulti: (bundle:NativeSettlementMultiBackupBundle) => {check();const result=inspectMulti(bundle);check();return result;},
+        sealMulti: (input:NativeSettlementMultiBackupBundle) => {
+          check();const body=input.schema===3?encodeBackupBodyV3(input):encodeBackupBodyV2(input);
           try {
-            const bundle=decodeBackupBodyV2(body);
+            const bundle=decodeMulti(body);
             if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
-            inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);check();
+            inspectMulti(bundle);check();
             const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(bundle)),aad=backupAad(header);
             if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
             return use(key=>encodeNativeBackup(header,encryptWithAad(body,key,aad)));
@@ -1853,9 +1885,9 @@ export class WalletKeystore {
             let bytes:Uint8Array;
             try{bytes=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
             try{
-              const bundle=decodeBackupBodyV2(bytes);
+              const bundle=decodeMulti(bytes);
               if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
-              inspectNativeSettlementBackupBundleV2(bundle,ledger,catalog,settlement);
+              inspectMulti(bundle);
               if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
               check();return bundle;
             }finally{bytes.fill(0);}
@@ -1872,7 +1904,7 @@ export class WalletKeystore {
             try {
               const bundle = decodeBackupBody(bytes);
               if (bundle.fingerprint !== fingerprint) return backupFail('wallet_identity');
-              authenticateNativeBackupBundle(bundle, ledger, catalog, settlement);
+              authenticateNativeBackupBundle(bundle, ledgerFor(bundle), catalog, settlement);
               if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');
               check(); return bundle;
             } finally { bytes.fill(0); }
@@ -1945,8 +1977,9 @@ export class WalletKeystore {
       if (!Object.hasOwn(presence, 'value') || presence.value === undefined) return followerBackupFail('keystore_undefined');
       const encryptedKeystoreJson = backupEncryptedKeystore(presence.value);
       if ((presence.value as EncryptedKeystore).fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
-      const ledger = await this.captureWowLedgerCodec(wallet); check();
-      WalletKeystore.assertWowLedgerCodec(ledger, wallet); check();
+      const wow = await this.capturePrivacyLedgerCodec(wallet,'wow'); check();
+      const xmr = await this.capturePrivacyLedgerCodec(wallet,'xmr'); check();
+      const ledgerFor=(bundle:NativeFollowerBackupBundle)=>nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery').privacyAsset==='wow'?wow:xmr;
       const use = <T>(operation: (key: Uint8Array) => T): T => {
         check();
         const app = deriveAppEncryptionKey(requireNostrKeySource(wallet), '\0Smirk/internal/native-follower-backup/v1', 'BasicSwap/LTC-WOW/mainnet/follower');
@@ -1958,14 +1991,14 @@ export class WalletKeystore {
         } finally { key?.fill(0); app.privateKey.fill(0); }
       };
       const codec: NativeFollowerBackupCodec = Object.freeze({ fingerprint, generation, signal, assertCurrent: check, close,
-        authenticate(bundle:NativeFollowerBackupBundle){check();authenticateNativeFollowerBackupBundle(bundle,ledger);check();},
+        authenticate(bundle:NativeFollowerBackupBundle){check();authenticateNativeFollowerBackupBundle(bundle,ledgerFor(bundle));check();},
         seal: (input: NativeFollowerBackupBundle) => {
           check();
           const body = encodeNativeFollowerBackupBody(input);
           try {
             const bundle = decodeNativeFollowerBackupBody(body);
             if (bundle.fingerprint !== fingerprint) return followerBackupFail('wallet_identity');
-            authenticateNativeFollowerBackupBundle(bundle, ledger); check();
+            authenticateNativeFollowerBackupBundle(bundle, ledgerFor(bundle)); check();
             // Header always comes from the actual captured encrypted wallet record, never caller data.
             const header = nativeFollowerBackupHeader(fingerprint, encryptedKeystoreJson, body.length + 40, bundle.schema), aad = nativeFollowerBackupAad(header);
             if (12 + aad.length + header.ciphertextBytes > MAX_NATIVE_SETTLEMENT_BACKUP_BYTES) return followerBackupFail('capacity');
@@ -1983,7 +2016,7 @@ export class WalletKeystore {
             try {
               const bundle = decodeNativeFollowerBackupBody(bytes);
               if (bundle.fingerprint !== fingerprint || bundle.schema !== header.schema) return followerBackupFail('wallet_identity');
-              authenticateNativeFollowerBackupBundle(bundle, ledger); check(); return bundle;
+              authenticateNativeFollowerBackupBundle(bundle, ledgerFor(bundle)); check(); return bundle;
             } finally { bytes.fill(0); }
           });
         },

@@ -1,10 +1,11 @@
+import { LEGACY_NATIVE_CHAIN_PAIR, nativeChainPair, nativePairAlgorithm, nativePairFromAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 import {currentPrivateDesktopCandidatePin} from './native-private-desktop-candidate';
 /** Reviewed reverse source data. Only a genuine native handoff can establish a financial owner. */
 export type OrdinaryReverseSurface='browser'|'desktop';
 export type OrdinaryReversePurpose='ordinary-reverse-maker'|'historical-reverse-maker'|'ordinary-reverse-requester'|'historical-reverse-requester';
 export interface OrdinaryReverseSource {
  readonly nativeInputsDigest32:string;readonly productWasmDigest32:string;readonly productGlueDigest32:string;readonly walletWasmDigest32:string;
- readonly algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1';
+ readonly algorithmId:string;
 }
 interface ReverseCommon {readonly schema:1;readonly purpose:OrdinaryReversePurpose;readonly reviewSha256:string;readonly source:OrdinaryReverseSource}
 export type OrdinaryReverseSupport=ReverseCommon & (
@@ -79,18 +80,18 @@ export function parseOrdinaryReverseSupport(input:unknown,purpose:OrdinaryRevers
  if(surface==='browser'){if(typeof row.extensionId!=='string'||!/^[a-p]{32}$/.test(row.extensionId))return fail('schema');target={surface,extensionId:row.extensionId};}
  else{if(row.appIdentifier!=='cash.smirk.wallet'||typeof row.appVersion!=='string'||!/^0\.[0-9]+\.[0-9]+$/.test(row.appVersion)||row.windowLabel!=='main')return fail('schema');target={surface:'desktop',appIdentifier:row.appIdentifier,appVersion:row.appVersion,windowLabel:'main',bundleTypes:bundles(row.bundleTypes)};}
  const raw=record(row.source,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId']);
- if(raw.algorithmId!=='BasicSwap/LTC-WOW/reverse-settlement/v1')return fail('schema');
- const source:OrdinaryReverseSource=Object.freeze({nativeInputsDigest32:digest(raw.nativeInputsDigest32),productWasmDigest32:digest(raw.productWasmDigest32),productGlueDigest32:digest(raw.productGlueDigest32),walletWasmDigest32:digest(raw.walletWasmDigest32),algorithmId:raw.algorithmId});
+ try{nativePairFromAlgorithm(raw.algorithmId,'reverse-settlement');}catch{return fail('schema');}
+ const source:OrdinaryReverseSource=Object.freeze({nativeInputsDigest32:digest(raw.nativeInputsDigest32),productWasmDigest32:digest(raw.productWasmDigest32),productGlueDigest32:digest(raw.productGlueDigest32),walletWasmDigest32:digest(raw.walletWasmDigest32),algorithmId:raw.algorithmId as string});
  const value:OrdinaryReverseSupport={schema:1,purpose,reviewSha256:digest(row.reviewSha256),...target,source};
  if(!initial)return Object.freeze(value);
  const limits=record(row.limits,['ltcPrincipalAtoms','wowPrincipalAtoms','ltcFundingFeeAtoms','wowDepositFeeAtoms','wowSweepFeeAtoms']);
  return Object.freeze({...value,limits:Object.freeze({ltcPrincipalAtoms:atoms(limits.ltcPrincipalAtoms),wowPrincipalAtoms:atoms(limits.wowPrincipalAtoms),ltcFundingFeeAtoms:atoms(limits.ltcFundingFeeAtoms),wowDepositFeeAtoms:atoms(limits.wowDepositFeeAtoms),wowSweepFeeAtoms:atoms(limits.wowSweepFeeAtoms)})});
 }
-function selected(surface:OrdinaryReverseSurface,row:OrdinaryReverseSupport|null,purpose:OrdinaryReversePurpose):Readonly<OrdinaryReverseSupport|OrdinaryReverseAdmission>|null{
- if(surface!=='browser'&&surface!=='desktop')return fail('surface');if(row===null)return null;const value=parseOrdinaryReverseSupport(row,purpose);if(value.surface!==surface)return fail('surface');return value;
+function selected(surface:OrdinaryReverseSurface,row:OrdinaryReverseSupport|null,purpose:OrdinaryReversePurpose,pair:NativeChainPair):Readonly<OrdinaryReverseSupport|OrdinaryReverseAdmission>|null{
+ if(surface!=='browser'&&surface!=='desktop')return fail('surface');if(row===null)return null;const value=parseOrdinaryReverseSupport(row,purpose);if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'reverse-settlement'))return null;return value;
 }
-export function currentOrdinaryReverseMakerAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseMakerAdmission:reviewedOrdinaryDesktopReverseMakerAdmission,'ordinary-reverse-maker') as Readonly<OrdinaryReverseAdmission>|null;}
-export function currentHistoricalReverseMakerSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseMakerSupport:reviewedHistoricalDesktopReverseMakerSupport,'historical-reverse-maker');}
+export function currentOrdinaryReverseMakerAdmission(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseMakerAdmission:reviewedOrdinaryDesktopReverseMakerAdmission,'ordinary-reverse-maker',pair) as Readonly<OrdinaryReverseAdmission>|null;}
+export function currentHistoricalReverseMakerSupport(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseMakerSupport:reviewedHistoricalDesktopReverseMakerSupport,'historical-reverse-maker',pair);}
 declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__?:unknown}}
 // Captured once; product builds replace this expression with a build-owned literal.
 const privateDesktopInjection=(()=>{if(!currentPrivateDesktopCandidatePin())return null;try{const value=import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__;return value?JSON.stringify(value):null;}catch{return null;}})();
@@ -104,10 +105,11 @@ function privateRequester(surface:OrdinaryReverseSurface,kind:'initial'|'histori
  if(initial.surface!=='desktop'||historical.surface!=='desktop'||initial.appIdentifier!=='cash.smirk.wallet'||historical.appIdentifier!==initial.appIdentifier||initial.appVersion!=='0.3.2'||historical.appVersion!==initial.appVersion||initial.windowLabel!=='main'||historical.windowLabel!==initial.windowLabel||JSON.stringify(initial.bundleTypes)!=='[\"app\"]'||JSON.stringify(historical.bundleTypes)!==JSON.stringify(initial.bundleTypes)||initial.reviewSha256!==historical.reviewSha256||JSON.stringify(initial.source)!==JSON.stringify(historical.source))return fail('schema');
  return kind==='initial'?initial:historical;
 }
-export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission??privateRequester(surface,'initial'),'ordinary-reverse-requester') as Readonly<OrdinaryReverseAdmission>|null;}
-export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport??privateRequester(surface,'historical'),'historical-reverse-requester');}
+export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission??privateRequester(surface,'initial'),'ordinary-reverse-requester',pair) as Readonly<OrdinaryReverseAdmission>|null;}
+export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport??privateRequester(surface,'historical'),'historical-reverse-requester',pair);}
 function terms(policy:OrdinaryReverseAdmission,value:Readonly<Record<string,unknown>>):void{
- if(value.protocol_version!=='8'||value.coin_from!=='9'||value.coin_to!=='3'||value.swap_type!=='5')return fail('terms');
+ const {pair,utxoFirst}=nativeChainPair(value.coin_from,value.coin_to);
+ if(value.protocol_version!=='8'||utxoFirst||policy.source.algorithmId!==nativePairAlgorithm(pair,'reverse-settlement')||value.swap_type!=='5')return fail('terms');
  if(BigInt(atoms(value.amount_to))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(value.amount_from))>BigInt(policy.limits.wowPrincipalAtoms))return fail('limits');
  atoms(value.fee_from);atoms(value.fee_to);
 }

@@ -1,4 +1,4 @@
-import { assertLtcSpendLease, createLtcSpendPlan, type LtcSpendLease, type LtcSpendOperation } from './payments/utxo-spend-ledger';
+import { assertUtxoSpendLease, createUtxoSpendPlan, type LtcSpendLease, type LtcSpendOperation } from './payments/utxo-spend-ledger';
 /**
  * v0.2 -> v0.3 wallet migration (FUND-CRITICAL).
  *
@@ -223,7 +223,8 @@ export interface LegacySweepFeePlan {
   readonly inputs:readonly Readonly<{txid:string;vout:number;value:number}>[];
 }
 export interface LegacySweepAuthorization {
-  /** Genuine wallet-owned profile lease, mandatory for LTC. */
+  /** Genuine selected-asset wallet lease, required before any scan or signing. */
+  readonly utxoSpend?: LtcSpendLease;
   readonly ltcSpend?: LtcSpendLease;
   /** Confirm this specific transfer after a spendable legacy balance is known. */
   authorize(plan: LegacySweepFeePlan): Promise<void>;
@@ -237,7 +238,7 @@ export async function sweepLegacyBtcLtc(
   storage: PlatformStorage,
   authorization: LegacySweepAuthorization,
 ): Promise<LegacySweepResult> {
-  const ltcSpend = asset === 'ltc' ? assertLtcSpendLease(authorization.ltcSpend, wallet) : undefined;
+  const ltcSpend = assertUtxoSpendLease(authorization.utxoSpend ?? authorization.ltcSpend, wallet,asset);
   const provider = ltcSpend?.provider ?? chainProviders.utxo(asset);
   const current = () => { authorization.assertActive(); ltcSpend?.assertCurrent(); };
   current();
@@ -322,7 +323,7 @@ export async function sweepLegacyBtcLtc(
 
     let operation: LtcSpendOperation | undefined;
     if (ltcSpend?.mode === 'ledger') {
-      operation = await ltcSpend.reserve(createLtcSpendPlan({
+      operation = await ltcSpend.reserve(createUtxoSpendPlan(asset,{
         inputs: utxos.map(input => ({ ...input, ownerAddress: legacy.address, sequence: 0xffffffff })),
         destination: recipientAddress, amount: sweepSat, fee: feeSat, feeRate,
       }));

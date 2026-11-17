@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '../chain-pair';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -27,9 +28,9 @@ async function model(){
  const proof={},saved:any={state:{id:'old',wallet,descriptorJson:old},facts:{checkpointDigest32:h(31),originalChildDigest32:oldDigest},current(){if(saved.revoked)throw Error('stale');}};
  const proofMap=new WeakMap([[proof,saved]]);let reads=0,closes=0;
  class DB{key:string;constructor(namespace:Uint8Array){this.key=bytesToHex(namespace);}async snapshotReleasedForBackup(){reads++;return {namespace32:this.key,fence:{present:true,value:{version:1,token32:h(50),state:'released'}},record:{present:true,ciphertext:this.key===h(10)?selectedBytes:oldBytes}};}revoke(){}async drain(){}close(){closes++;}}
- const collect=new Function('settledSourceProofs','validateSettlementDescriptor','validateRecoveryDescriptor','recoveryStore','settlementOwner','backupFail','sameBytes','assertLtcMultiBackupInventoryUnfunded','canonicalJson','ProtocolDatabase','hexToBytes','bytesToHex','sha256','MAX_NATIVE_SETTLEMENT_BACKUP_BYTES','spendLedgerEnvelopeBytes','backupComponents','encodeSpendLedgerBackup','serializeBackupEnvelope','assertFundingInventoryOwner','readLtcFundingLeaseInventory',js+';return collectLeaderMultiBackupPass;')(
+ const collect=new Function('settledSourceProofs','validateSettlementDescriptor','validateRecoveryDescriptor','recoveryStore','settlementOwner','backupFail','sameBytes','assertLtcMultiBackupInventoryUnfunded','canonicalJson','ProtocolDatabase','hexToBytes','bytesToHex','sha256','MAX_NATIVE_SETTLEMENT_BACKUP_BYTES','spendLedgerEnvelopeBytes','backupComponents','encodeSpendLedgerBackup','serializeBackupEnvelope','assertFundingInventoryOwner','readLtcFundingLeaseInventory','settlementPair','proofsForAsset',js+';return collectLeaderMultiBackupPass;')(
   proofMap,JSON.parse,JSON.parse,()=>catalog,(v:unknown)=>{assert.equal(v,host);return state;},(v:string)=>{throw Error(v);},same,()=>{},canonicalJson,DB,hexToBytes,bytesToHex,sha256,32*1024*1024,()=>80,(v:unknown)=>v,(v:unknown)=>v,(v:any)=>({...v,ciphertextHex:bytesToHex(v.ciphertext)}),
-  (_state:unknown,lease:unknown)=>{if(lease!==proof)throw Error('lease');},async(lease:unknown)=>{if(lease!==proof)throw Error('lease');return snapshot.read();});
+  (_state:unknown,lease:unknown)=>{if(lease!==proof)throw Error('lease');},async(lease:unknown)=>{if(lease!==proof)throw Error('lease');return snapshot.read();},()=>LEGACY_NATIVE_CHAIN_PAIR,(values:unknown[],w:unknown,asset:string)=>{assert.equal(w,wallet);assert.equal(asset,'ltc');assert.deepEqual(values,[proof]);return values;});
  return {async run(){return collect(host,state,checkpoint,originalV6,snapshot,[proof]);},async runLease(){return collect(host,state,checkpoint,originalV6,{funding:proof},[proof]);},saved,oldBytes,get reads(){return reads;},get closes(){return closes;}};
 }
 test('multi-case collector captures both exact children and refuses drift or revoked proof',async()=>{
@@ -51,10 +52,10 @@ test('multi-case capture retires every owned proof on success and changed readba
   const descriptor={recoveryDescriptorJson:'recovery',readyLocatorId:'l',sourceV5Digest32:'c',readyPreparedDigest32:'p',reservationOperation32:'o',planDigest32:'d',authorityHistory32:'h'};
   const state={wallet,original,descriptorJson:'descriptor',readback:'checkpoint',committed:'checkpoint',runtime:{hasPendingIo:()=>false}};
   let reads=0,closed=0,proofClosed=0;
-  const fn=new Function('settlementOwner','backupFail','sameBytes','validateSettlementDescriptor','validateRecoveryDescriptor','bytesToHex','WalletKeystore','collectLeaderMultiBackupPass','canonicalJson','multiBackupRefs','settledSourceProofs','closeNativeSettledSourceProof',js+';return {collect:collectLeaderSettlementMultiBackupComponents,close:closeLeaderSettlementMultiBackupRef};')(
+  const fn=new Function('settlementOwner','backupFail','sameBytes','validateSettlementDescriptor','validateRecoveryDescriptor','bytesToHex','WalletKeystore','collectLeaderMultiBackupPass','canonicalJson','multiBackupRefs','settledSourceProofs','closeNativeSettledSourceProof','settlementPair',js+';return {collect:collectLeaderSettlementMultiBackupComponents,close:closeLeaderSettlementMultiBackupRef};')(
    ()=>state,(cause:string)=>{throw Error(cause);},(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),()=>descriptor,()=>({protocolNamespace32:hash}),bytesToHex,
-   {ltcSpendGateFor:()=>({openBackupSnapshot:async()=>({async close(){closed++;}})})},async()=>({children:[],components:{value:++reads===2&&mismatch?2:1}}),canonicalJson,refs,proofs,
-   (p:object)=>{proofClosed++;proofs.delete(p);});
+   {utxoSpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'ltc');return {openBackupSnapshot:async()=>({async close(){closed++;}})};}},async()=>({children:[],components:{value:++reads===2&&mismatch?2:1}}),canonicalJson,refs,proofs,
+   (p:object)=>{proofClosed++;proofs.delete(p);},()=>LEGACY_NATIVE_CHAIN_PAIR);
   if(mismatch)await assert.rejects(fn.collect(host,[proof]),/changed_between_passes/);
   else {const ref=await fn.collect(host,[proof]);assert(refs.has(ref));assert.equal(proofClosed,0);fn.close(ref);}
   assert.equal(reads,2);assert.equal(closed,1);assert.equal(proofClosed,1);assert(!proofs.has(proof));

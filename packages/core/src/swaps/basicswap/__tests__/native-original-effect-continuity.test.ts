@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativeChainPair,nativePairAlgorithm,nativePairFromAlgorithm,nativePairFromDirection,nativePairDirectionTag} from '../chain-pair';
 /** Actual private registry and transport bodies with inert native epochs, never a native enrollment. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -18,7 +19,7 @@ async function model(){
  const state={closed:false,original:child,wallet,runtime:{client,signal:signal.signal,trackTerminal(value:Promise<void>){terminals.push(value);}}};
  const original={enrollment,wallet,parent,policy};originals.set(parent,original);hosts.set(state,original);
  const consent={state,signal:signal.signal};
- const values={firstNativeLeaderOriginals:originals,firstNativeLeaderHosts:hosts,settlementTransportOwners:scopes,
+ const values={settlementPair(value:unknown){assert.equal(value,state);return LEGACY_NATIVE_CHAIN_PAIR;},firstNativeLeaderOriginals:originals,firstNativeLeaderHosts:hosts,settlementTransportOwners:scopes,
   WalletKeystore:{assertFirstNativeLeaderEnrollment(ref:object,w:object,s:AbortSignal){current();assert.equal(ref,enrollment);assert.equal(w,wallet);assert.equal(s,signal.signal);return policy;},assertFirstNativeLeaderHost(ref:object,w:object,p:object,h:object){current();assert.equal(ref,enrollment);assert.equal(w,wallet);assert.equal(p,parent);assert.equal(h,state);return policy;},async checkFirstNativeLeaderEnrollment(){checks++;if(waiting)await waiting;if(!native)throw Error('Native epoch retired');return policy;}},
   refused:()=>Error('Original continuity refused'),settlementOwnerFromState(s:typeof state){current();if(s!==state||s.closed)throw Error('Settlement retired');},
   settlementGrant(h:object,g:object){current();if(h!==host||g!==grant)throw Error('Foreign settlement');return consent;},wallClock:()=>Date.now(),WebSocket:Socket,

@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativeChainPair,nativePairAlgorithm,nativePairFromAlgorithm,nativePairFromDirection,nativePairDirectionTag} from '../chain-pair';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -29,11 +30,12 @@ async function model(){
  relayUrls:[],runtime:{observe(){current();},client:{},signal:new AbortController().signal,trackTerminal(){}},store:{async readCase(){return record;}}};const host={},grant={};
  const current=(s=state)=>{if(s!==state||!live)throw Error('refused');};
  const owner=(h:unknown)=>{if(h!==host)throw Error('refused');current();return state;};
- const keyStore={ltcSpendGateFor(wallet:unknown){assert.equal(wallet,f.wallet);return{async openBackupSnapshot(){return{async read(){reads++;return inventory;},async close(){closes++;}};}};}};
+ const keyStore={utxoSpendGateFor(wallet:unknown,asset:unknown){assert.equal(wallet,f.wallet);assert.equal(asset,'ltc');return{async openBackupSnapshot(){return{async read(){reads++;return inventory;},async close(){closes++;}};}};}};
  const readFunding=(i:unknown)=>{assert.equal(i,inventory);return {...funding,...(mutateSecond&&reads===2?{fundingWireDigest32:'ef'.repeat(32)}:{})};};
  const scope=(h:unknown,g:unknown)=>{owner(h);if(g!==grant)throw Error('refused');return{assertCurrent:current};};
  const readsLtc:unknown[]=[];let ltcResponse:any={data:{source_id:'ac'.repeat(32),tip:{height:'100'},claim:null}};
- const api=new Function('leaderSettlementFundingPhase','settlementOwner','settlementOwnerFromState','refused','backupMetadata','validateSettlementPolicy','validateRecoveryDescriptor','WalletKeystore','historicalSettlementFunding','canonicalJson','settlementDigest','settlementHash','settlementTransport','firstNativeLeaderHosts','dispatchSettlementWire','transportLtc','fundingWatchCall','settlementGrant','Transaction','hexToBytes','refreshSettlementTransportNative',js+';return {readLeaderSettlementFundingPhase,bindHistoricalLeaderRecipient,observeHistoricalLeaderSweep,observeHistoricalLeaderFunding,observeHistoricalLeaderClaim,observeSettlementLtc,dispatchSettlementEffect};')(
+ const api=new Function('settlementPair','leaderSettlementFundingPhase','settlementOwner','settlementOwnerFromState','refused','backupMetadata','validateSettlementPolicy','validateRecoveryDescriptor','WalletKeystore','historicalSettlementFunding','canonicalJson','settlementDigest','settlementHash','settlementTransport','firstNativeLeaderHosts','dispatchSettlementWire','transportLtc','fundingWatchCall','settlementGrant','Transaction','hexToBytes','refreshSettlementTransportNative',js+';return {readLeaderSettlementFundingPhase,bindHistoricalLeaderRecipient,observeHistoricalLeaderSweep,observeHistoricalLeaderFunding,observeHistoricalLeaderClaim,observeSettlementLtc,dispatchSettlementEffect};')(
+ (value:unknown)=>{assert.equal(value,state);return LEGACY_NATIVE_CHAIN_PAIR;},
  (i:unknown)=>{const f=readFunding(i);return {state:f.fundingState,capsuleDigest32:f.capsuleDigest32};},owner,current,()=>Error('refused'),backupMetadata,validateSettlementPolicy,validateRecoveryDescriptor,keyStore,readFunding,canonicalJson,settlementDigest,settlementHash,scope,new WeakMap(),async()=>{posts++;return{schema:1,kind:'wow-sweep',localId:'aa'.repeat(32),outcome};},async(sc:any,r:unknown)=>{sc.assertCurrent();readsLtc.push(r);return ltcResponse;},()=>{},(h:unknown,g:unknown)=>{scope(h,g);return{state,action:'release-msg5'};},Transaction,hexToBytes,async(sc:any)=>sc.assertCurrent());
  return{...f,api,host,grant,state,metadata,record,funding,readsLtc,setLtc:(v:unknown)=>{ltcResponse=v;},get reads(){return reads;},get closes(){return closes;},get posts(){return posts;},unknown(){outcome='unknown';},submitted(){outcome='submitted';},changeSecond(){mutateSecond=true;},revoke(){live=false;}};
 }

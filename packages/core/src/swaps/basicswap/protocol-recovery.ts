@@ -1,3 +1,4 @@
+import { nativePairFromDirection, type NativeChainPair } from './chain-pair';
 /** Closed catalog data. Native descriptor JSON remains exact and is never an authoring grant. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -88,7 +89,8 @@ export function validateRecoveryDescriptor(text: unknown): NativeRecoveryDescrip
   const owner = recoveryObject(json(v.ownerDescriptorJson, 1024).parsed, ['schema', 'kdfVersion', 'codec', 'network', 'role', 'direction',
     'walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']);
   if (owner.schema !== 1 || owner.kdfVersion !== 1 || owner.codec !== (reverse?'owned-reverse-request-v1':'owned-offer-v2') || owner.network !== 'mainnet'
-    || owner.role !== 'leader' || owner.direction !== (reverse?'wow-for-ltc':'ltc-for-wow') || owner.walletScope32 !== session.walletScope32) return recoveryFail('identity');
+    || owner.role !== 'leader' || owner.walletScope32 !== session.walletScope32) return recoveryFail('identity');
+  try { if(nativePairFromDirection(owner.direction).utxoFirst === reverse) return recoveryFail('identity'); } catch { return recoveryFail('identity'); }
   for (const key of ['walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']) recoveryHash(owner[key]);
   const context = json(v.publicContextJson, MAX_RECOVERY_DESCRIPTOR).parsed;
   if (!context || typeof context !== 'object' || Array.isArray(context)) return recoveryFail('schema');
@@ -100,6 +102,10 @@ export function validateRecoveryDescriptor(text: unknown): NativeRecoveryDescrip
   const expected = recoveryDigest(concatBytes(encoder.encode(reverse?'Smirk/reverse-requester-leader/protocol-namespace/v1\0':'Smirk/protocol-vault/async-namespace/v3\0'), hexToBytes(v.session32 as string)));
   if (v.protocolNamespace32 !== expected) return recoveryFail('identity');
   return Object.freeze({ ...v, session: Object.freeze({ ...session }), reservation: Object.freeze({ ...reservation }) }) as unknown as NativeRecoveryDescriptor;
+}
+export function nativeRecoveryPair(descriptor: NativeRecoveryDescriptor): Readonly<NativeChainPair> {
+  const checked=validateRecoveryDescriptor(JSON.stringify(descriptor));
+  return nativePairFromDirection(JSON.parse(checked.ownerDescriptorJson).direction).pair;
 }
 export function nativeRecoveryLocatorId(text: string): string {
   const d = validateRecoveryDescriptor(text), owner = JSON.parse(d.ownerDescriptorJson) as { storeNamespace32: string };

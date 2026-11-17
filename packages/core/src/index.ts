@@ -101,7 +101,7 @@ export * from './state';
 export * from './types';
 
 // Bounded wallet LTC spend interface. Installation policy and constructors stay internal.
-export { createLtcSpendPlan, validateSignedLtcPlan, assertLtcSpendLease, LtcLedgerRefusal } from './payments/utxo-spend-ledger';
+export { createUtxoSpendPlan, createLtcSpendPlan, validateSignedLtcPlan, assertUtxoSpendLease, assertLtcSpendLease, LtcLedgerRefusal } from './payments/utxo-spend-ledger';
 export type { LtcSpendPlan, LtcSpendLease, LtcSpendOperation } from './payments/utxo-spend-ledger';
 
 // UI receives locators and public exchange summaries, never sealed record payloads.
@@ -111,4 +111,6 @@ export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } 
 export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 
 export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS} from "./swaps/basicswap/deadline-observation";
+export { nativePairCompletionBudgetSeconds, nativePairMinimumFundingCsvSeconds, nativeChainPair, nativePairFromAssets, nativePairFromDirection, nativePairAlgorithm, nativePairFromAlgorithm, LEGACY_NATIVE_CHAIN_PAIR, NativeChainPairRefusal } from './swaps/basicswap/chain-pair';
+export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId, NativePairDirection, NativePairRole } from './swaps/basicswap/chain-pair';
 export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock} from "./swaps/basicswap/deadline-observation";

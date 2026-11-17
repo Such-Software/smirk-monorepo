@@ -1,3 +1,4 @@
+import {privacySpendKind} from '../wow-spend-ledger-record';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import * as ts from 'typescript';
@@ -58,7 +59,7 @@ test('decoy collisions never introduce other real inputs, short or conflicting r
 test('fixed ordinary wallet planner holds follower inputs and builds exact ordinary and sweep plans', async () => {
  const f=fixture(),events:string[]=[];
  const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(80)),publicViewKey:hexToBytes(point(81))}},addresses:{wow:'WW'}};
- const session={wallet,excluded:new Set<string>(),current(){events.push('current');}};
+ const session={gate:{asset:'wow'},wallet,excluded:new Set<string>(),current(){events.push('current');}};
  const query=await actualLedgerFunction('queryOrdinaryPlan',{
   ordinaryQuery:async (_session:unknown,kind:string)=>{events.push(kind);return kind==='outputs'?f.source:f.random;},
   followerWowSourceOutputs: (await import('../wow-follower-plan')).followerWowSourceOutputs,
@@ -87,7 +88,7 @@ test('actual ordinary planner replenishes duplicate-heavy samples for a 30-input
  const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(800)),publicViewKey:hexToBytes(point(801))}},addresses:{wow:'WW'}};
  for(const sweep of [true,false]){
   const requests:number[]=[];let revoked=false;
-  const session={wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
+  const session={gate:{asset:'wow'},wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
   const query=await actualLedgerFunction('queryOrdinaryPlan',{
    ordinaryQuery:async (_session:unknown,kind:string,_view:string,count:number)=>{
     if(kind==='outputs')return source;requests.push(count);
@@ -112,7 +113,7 @@ test('ordinary planner never retries malformed, conflicting, unavailable or stal
  const f=fixture();
  const wallet={keys:{wow:{privateViewKey:new Uint8Array(32).fill(1),privateSpendKey:new Uint8Array(32).fill(2),publicSpendKey:hexToBytes(point(80)),publicViewKey:hexToBytes(point(81))}},addresses:{wow:'WW'}};
  for(const kind of ['malformed','conflicting','conflicting_retry','unavailable','stale','stale_retry','deficient'] as const){
-  let calls=0,revoked=false;const session={wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
+  let calls=0,revoked=false;const session={gate:{asset:'wow'},wallet,excluded:new Set<string>(),current(){if(revoked)throw new WowLedgerRefusal('routing_changed');}};
   const query=await actualLedgerFunction('queryOrdinaryPlan',{
    ordinaryQuery:async (_session:unknown,which:string)=>{
     if(which==='outputs')return f.source;calls++;
@@ -135,6 +136,7 @@ test('ordinary planner never retries malformed, conflicting, unavailable or stal
 
 
 async function actualLedgerFunction(name:string,dependencies:Record<string,unknown>={}){
+ dependencies={privacySpendKind,...dependencies};
  const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
  const node=tree.statements.find(value=>ts.isFunctionDeclaration(value)&&value.name?.text===name);
@@ -168,7 +170,7 @@ test('ordinary WOW query refuses a changed wallet or backend before using return
   let finish!:()=>void,changed=false,returned=false;
   const response=new Promise<{data:LwsUnspent}>(yes=>{finish=()=>yes({data:fixture().source});});
   const provider={};
-  const session={tasks:new Set<Promise<void>>(),deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,signal:new AbortController().signal,
+  const session={gate:{asset:'wow'},tasks:new Set<Promise<void>>(),deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,signal:new AbortController().signal,
    wallet:{addresses:{wow:'WW'}},provider,current(){if(changed)throw new WowLedgerRefusal(cause);},
    listOutputs:async (_address:string,_view:string,options:{trackTerminal:(p:Promise<void>)=>void})=>{options.trackTerminal(response.then(()=>{returned=true;}));return response;},
    getRandomOutputs:async()=>{throw Error('unexpected decoy read');}};
@@ -187,7 +189,7 @@ test('actual follower-query finalizer keeps falsy primary distinct from missing 
  const run=new (Object.getPrototypeOf(async function(){}).constructor)('io','invoked','caught','primary',js);
  const own=await actualLedgerFunction('ownWowBoundedIo',{WowLedgerRefusal});
  for(const primary of [undefined,false,new Error('synthetic first')]){
-  const session={tasks:new Set<Promise<void>>()},io=own(session);
+  const session={gate:{asset:'wow'},tasks:new Set<Promise<void>>()},io=own(session);
   await assert.rejects(run(io,true,true,primary),error=>{assert.ok(error instanceof AggregateError);assert.equal(error.errors[0],primary);assert.ok(error.errors.some((value:unknown)=>value instanceof WowLedgerRefusal));return true;});
   assert.ok(session.tasks.size>0);
  }
@@ -196,17 +198,17 @@ test('actual follower-query finalizer keeps falsy primary distinct from missing 
 
 test('actual readonly operation query rejects copied and foreign wallet/admission/ref without exposing bytes',async()=>{
  const f=fixture(),selection=selectFollowerWowInputs(f.source,f.keyImages,new Set(),f.payment),plan=buildFollowerWowPlan(selection,f.random,f.identity,f.payment).plan;
- const wallet={fingerprint:'1'.repeat(64)},foreignWallet={fingerprint:wallet.fingerprint},gate={},foreignGate={},reference={type:'wow-spend-operation'},foreignReference={...reference};
+ const wallet={fingerprint:'1'.repeat(64)},foreignWallet={fingerprint:wallet.fingerprint},gate={asset:'wow'},foreignGate={asset:'wow'},reference={type:'wow-spend-operation'},foreignReference={...reference};
  let revoked=false;const current=()=>{if(revoked)throw new WowLedgerRefusal('admission_revoked');};
  const admission={mode:'ledger',assertCurrent:current},foreignAdmission={...admission};
  const authority={session32:'2'.repeat(64),walletGeneration:1,providerGeneration:1,clientGeneration:1,backendIdentity32:'3'.repeat(64),url:'https://fixture.invalid',dialect:'namespaced',fence:'4'.repeat(64),reservationRevision:1,validUntil:'1999999999'};
  const row={id32:'5'.repeat(64),kind:'FollowerWow',purpose:{schema:1,bindingDigest32:'6'.repeat(64),targetDigest32:'7'.repeat(64),recoveryPolicyDigest32:'8'.repeat(64),baseCapsuleDigest32:'9'.repeat(64),queryDigest32:'a'.repeat(64)},phase:'Signed',plan,planDigest32:wowSpendPlanDigest(plan),signed:{wireHex:'abcd',txid:'b'.repeat(64),wireDigest32:'c'.repeat(64),attempts:[]},preparation:null};
- const session={wallet,gate,current,snapshot:{namespace:'d'.repeat(64),genesis:'e'.repeat(64),revision:1,operations:[row]},authority:()=>({...authority})};
+ const session={gate:{asset:'wow'},wallet,gate,current,snapshot:{namespace:'d'.repeat(64),genesis:'e'.repeat(64),revision:1,operations:[row]},authority:()=>({...authority})};
  const admissions=new WeakMap<object,unknown>([[admission,wallet]]),sessions=new WeakMap<object,unknown>([[admission,session]]),operationRefs=new WeakMap<object,unknown>([[reference,{session,id:row.id32}]]);
  const fail=(cause:string)=>{throw new WowLedgerRefusal(cause);};
  const assertAdmission=await actualLedgerFunction('assertWowSpendAdmission',{admissions,fail});
  const operationRow=await actualLedgerFunction('operationRow',{operationRefs,allWowLedgerRows,fail}),operationSummary=await actualLedgerFunction('operationSummary');
- const WalletKeystore={wowSpendGateFor:(value:unknown)=>value===wallet?gate:foreignGate};
+ const WalletKeystore={privacySpendGateFor:(value:unknown,asset:unknown)=>{assert.equal(asset,'wow');return value===wallet?gate:foreignGate;}};
  const query=await actualLedgerFunction('assertOwnedOperation',{assertWowSpendAdmission:assertAdmission,sessions,WalletKeystore,operationRow,operationSummary,fail});
  const view=query(wallet,admission,reference);assert.equal(view.kind,'FollowerWow');assert.equal(view.purpose.queryDigest32,row.purpose.queryDigest32);assert.equal(view.operation32,row.id32);
  assert.equal(Object.hasOwn(view,'wireHex'),false);assert.equal(Object.hasOwn(view,'recipeHex'),false);assert.ok(!JSON.stringify(view).includes('abcd'));
@@ -214,7 +216,7 @@ test('actual readonly operation query rejects copied and foreign wallet/admissio
  session.authority=()=>{revoked=true;return {...authority};};assert.throws(()=>query(wallet,admission,reference));
 });
 test('actual follower ref guard refuses copied refs/bindings before the real host consumer',async()=>{
- const session={followerBindings:new Map()},binding={type:'native-follower-wow-funding'},reference={},row={id32:'1'.repeat(64),kind:'FollowerWow'};
+ const session={followerBindings:new Map()},binding={type:'native-follower-wow-funding'},reference={},row={id32:'1'.repeat(64),kind:'FollowerWow',plan:{asset:'wow'}};
  const sentinel=Object.freeze({source:'real-host-not-yet-integrated'});let hostReached=false;
  const guard=await actualLedgerFunction('requireFollowerReference',{fail:(cause:string)=>{throw new WowLedgerRefusal(cause);},followerRow:()=>{hostReached=true;throw sentinel;}});
  session.followerBindings.set(row.id32,{binding,reference});
@@ -246,7 +248,7 @@ test('actual native operation refuses absent original association before any cus
  const native=await actualLedgerFunction('nativeOperation',{followerRow});
  let privateRead=false;const session={current(){},followerBindings:new Map(),get wallet(){privateRead=true;throw new Error('unexpected custody');}};
  for(const kind of ['prepare','sign','validate-preparation','validate-signed']){
-  assert.throws(()=>native(session,kind,{id32:'1'.repeat(64),kind:'FollowerWow',phase:kind==='validate-signed'?'Signed':'Reserved'}),error=>error instanceof WowLedgerRefusal);
+  assert.throws(()=>native(session,kind,{id32:'1'.repeat(64),kind:'FollowerWow',plan:{asset:'wow'},phase:kind==='validate-signed'?'Signed':'Reserved'}),error=>error instanceof WowLedgerRefusal);
   assert.equal(privateRead,false);
  }
 });

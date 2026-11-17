@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
-import { WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowLedgerNamespace, wowSpendPlanDigest, wowSpendPreparationDigest,
+import { XMR_SPEND_ALGORITHM32, privacyLedgerNamespace, WOW_SPEND_ALGORITHM32, wowLedgerDigest, wowLedgerNamespace, wowSpendPlanDigest, wowSpendPreparationDigest,
   type WowFollowerPurpose, assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowWalletPublicIdentity, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord, validateWowLedgerSnapshot,
   type WowSpendPlan, type WowSpendRecord, type WalletWowLedgerSnapshot } from '../wow-spend-ledger-record';
 const bytes = (value: string) => new TextEncoder().encode(value), h = (value: string) => wowLedgerDigest(bytes(value));
@@ -21,6 +21,26 @@ function fixture() {
     walletPublicIdentity32: wowWalletPublicIdentity(plan), completeContext32: h('public complete context'), preparationDigest32: wowSpendPreparationDigest(recipe), unsignedDigest32: h('public unsigned'), fee: '500', keyImages32: [plan.inputs[0]!.keyImage32] };
   return { snapshot, row, recipe, wire, summary };
 }
+test('XMR context binds its type6 ring16 algorithm and rejects WOW headers, rows, preparation and rings', () => {
+  const legacy=fixture(), plan:WowSpendPlan={...legacy.row.plan,asset:'xmr',algorithm32:XMR_SPEND_ALGORITHM32,
+    inputs:legacy.row.plan.inputs.map(input=>({...input,ring:input.ring.slice(0,16)}))};
+  const row:WowSpendRecord={...legacy.row,kind:'OrdinaryXmr',plan,planDigest32:wowSpendPlanDigest(plan)};
+  const snapshot:WalletWowLedgerSnapshot={...legacy.snapshot,asset:'xmr',namespace:privacyLedgerNamespace(h('public fingerprint'),'xmr'),operations:[row]};
+  const context=JSON.parse(wowSpendContext(snapshot,row));
+  assert.equal(context.plan.asset,'xmr'); assert.equal(context.algorithm32,XMR_SPEND_ALGORITHM32);
+  assert.equal(context.plan.inputs[0].ring.length,16);
+  assert.notEqual(row.planDigest32,legacy.row.planDigest32);
+  assert.notEqual(wowWalletPublicIdentity(plan),wowWalletPublicIdentity(legacy.row.plan));
+  assert.notEqual(wowSpendPreparationDigest(legacy.recipe,'xmr'),wowSpendPreparationDigest(legacy.recipe));
+  assert.throws(()=>validateWowLedgerSnapshot({...snapshot,asset:undefined},snapshot.namespace));
+  assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[legacy.row]},snapshot.namespace));
+  assert.throws(()=>wowSpendPlanDigest({...plan,algorithm32:WOW_SPEND_ALGORITHM32}));
+  assert.throws(()=>wowSpendPlanDigest({...plan,inputs:legacy.row.plan.inputs}));
+  const summary={...legacy.summary,algorithm32:XMR_SPEND_ALGORITHM32,namespace32:snapshot.namespace,
+    planDigest32:row.planDigest32,walletPublicIdentity32:wowWalletPublicIdentity(plan),preparationDigest32:wowSpendPreparationDigest(legacy.recipe,'xmr')};
+  assert.equal(validateWowNativeSummary(JSON.stringify(summary),snapshot,row,legacy.recipe).algorithm32,XMR_SPEND_ALGORITHM32);
+  assert.throws(()=>validateWowNativeSummary(JSON.stringify({...summary,preparationDigest32:legacy.summary.preparationDigest32}),snapshot,row,legacy.recipe));
+});
 test('Core and Rust consume the same public canonical and domain vectors', async () => {
   const vector = JSON.parse(await readFile(new URL('../../../../../crates/smirk-wasm/tests/fixtures/wow-spend-canonical-v1.json', import.meta.url), 'utf8'));
   assert.equal(canonicalJson(vector.contextInput), vector.canonicalContextUtf8);

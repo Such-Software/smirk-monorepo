@@ -15,7 +15,7 @@ async function actualBookWriteModel(){
  const helpers=['storageKey','defaultState','parseState','validState','prepareLtcBookInstallation'].map(name=>{const node=source.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(node);return node.getText(source).replace('export ','');}).join('\n');
  const code=ts.transpileModule(helpers+`\nclass Actual {chain=Promise.resolve();constructor(storage){this.storage=storage;this.fingerprint='0'.repeat(64);this.asset='ltc';}\n${members}\n}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const {sameNativeBackupStorageRecord}=await import('../swaps/basicswap/settlement-backup-format');class Refusal extends Error{}
- return new Function('KEY_PREFIX','sameNativeBackupStorageRecord','assertLtcBookInstallationPermit','withLtcBookMutation','LtcLedgerRefusal',code+';return {prepareLtcBookInstallation,Actual};')('inert-address-book:',sameNativeBackupStorageRecord,()=>{},(_storage:unknown,_fingerprint:unknown,work:(enrolled:boolean)=>unknown)=>work(true),Refusal);
+ return new Function('KEY_PREFIX','sameNativeBackupStorageRecord','assertLtcBookInstallationPermit','withUtxoBookMutation','LtcLedgerRefusal',code+';return {prepareLtcBookInstallation,Actual};')('inert-address-book:',sameNativeBackupStorageRecord,()=>{},(_storage:unknown,_fingerprint:unknown,asset:unknown,work:(enrolled:boolean)=>unknown)=>{assert.equal(asset,'ltc');return work(true);},Refusal);
 }
 test('actual address-book install and enrolled mutation accept Chrome sorted own data but reject changed inventory without getters',async()=>{
  const actual=await actualBookWriteModel();

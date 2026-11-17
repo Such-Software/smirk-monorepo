@@ -34,7 +34,7 @@ export { createSettlementActionCapability, claimSettlementAction, observeSettlem
 } from '../swaps/basicswap/protocol-bridge-host';
 export type { NativeSettlementHost, SettlementAction, SettlementActionCapability, SettlementActionGrant,
   NativePreparedFundingBinding } from '../swaps/basicswap/protocol-bridge-host';
-export { openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, registerSettlementWowWatch, observeSettlementLtc,
+export { readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, registerSettlementWowWatch, observeSettlementLtc,
   readSettlementWowEvidence, dispatchSettlementEffect } from '../swaps/basicswap/protocol-bridge-host';
 export { previewLeaderFunding } from '../swaps/basicswap/protocol-bridge-host';
 
@@ -43,7 +43,7 @@ export type {NativeExactFundingRetryBinding} from '../swaps/basicswap/protocol-b
 
 export { settlementBackendIdentity } from '../swaps/basicswap/settlement-runtime';
 
-export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, assertDistinctWowSweepSource } from '../payments/wow-spend-ledger';
+export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED, assertPrivacySpendAdmission, assertDistinctPrivacySweepSource, assertDistinctWowSweepSource } from '../payments/wow-spend-ledger';
 export type { WowSpendAdmission } from '../payments/wow-spend-ledger';
 export { WowLedgerRefusal } from '../payments/wow-spend-ledger-record';
 

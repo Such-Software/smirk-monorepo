@@ -1,3 +1,4 @@
+import {nativePairFromAssets,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair} from './chain-pair';
 import { wowEvidenceResponseDiagnostic, type WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 /** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
 import { refreshSettlementTransportNative } from './protocol-bridge-host';
@@ -5,6 +6,7 @@ import type { SmirkApi } from '../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../api/client';
 
 export interface SettlementTransportScope {
+  readonly pair?: NativeChainPair;
   readonly client: SmirkApi;
   readonly signal: AbortSignal;
   assertCurrent(): void;
@@ -22,6 +24,7 @@ interface LtcInclusion { height: string; header: string; block_hash: string; pos
 export interface LtcTransactionEvidence { transaction: string; raw: string; inclusion: LtcInclusion | null; birth_previous_headers: LtcHeaderSample[] }
 interface LtcUnspent { script_pubkey: string; rows: Array<{ transaction: string; index: string; value: string; height: string }> }
 export interface LtcChainEvidence {
+  asset?: 'btc';
   schema_version: 1; source_id: string;
   tip: { height: string; hash: string; headers: LtcHeaderSample[] };
   prior_anchor: { height: string; hash: string; hex: string } | null;
@@ -31,6 +34,7 @@ export interface LtcChainEvidence {
 }
 export interface WowEvidenceRequest { transaction: string; prior_tip_height?: number; ring_indices?: number[] }
 export interface WowChainEvidence {
+  asset?: 'xmr';
   schema_version: 1; transaction: string; transaction_blob: string; inclusion_height: number;
   output_indices: number[]; tip_height: number; tip_hash: string;
   blocks: Array<{ height: number; hash: string; blob: string }>;
@@ -38,6 +42,7 @@ export interface WowChainEvidence {
   ring: WowChainEvidence['outputs'];
 }
 export interface WowSwapWatchAcknowledgement {
+  asset?: 'xmr';
   preparation_digest: string; address: string; restore_origin: number; start_height: number;
   scanned_height: number; tip_height: number; tip_hash: string; registration_id?: string;
 }
@@ -46,6 +51,8 @@ export interface SettlementWowWatchRequest {
   restore_origin: number; restore_pow_nonce?: number;
 }
 interface WowApi {
+  getPrivacyEvidence?(asset:'wow'|'xmr',request:WowEvidenceRequest,read:TrackedRead):Promise<ApiResponse<WowChainEvidence>>;
+  registerPrivacySwapWatch?(asset:'wow'|'xmr',request: Omit<SettlementWowWatchRequest, 'joint_view_key'> & {joint_view_key:string},read:TrackedRead):Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
   registerWowSwapWatch(request: Omit<SettlementWowWatchRequest, 'joint_view_key'> & { joint_view_key: string }, read: TrackedRead): Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
   getWowEvidence(request: WowEvidenceRequest, read: TrackedRead): Promise<ApiResponse<WowChainEvidence>>;
 }
@@ -63,6 +70,7 @@ const integer = (v: unknown): v is number => Number.isSafeInteger(v) && (v as nu
 function object(v: unknown, keys: readonly string[]): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k)) && keys.every(k => Object.hasOwn(v, k));
 }
+function selectedPair(scope:SettlementTransportScope):Readonly<NativeChainPair>{const pair=scope.pair??LEGACY_NATIVE_CHAIN_PAIR;const fixed=nativePairFromAssets(pair.utxoAsset,pair.privacyAsset);if(pair.id!==fixed.id)throw new Error('Settlement pair unavailable');return fixed;}
 function check(scope: SettlementTransportScope): void {
   scope.assertCurrent();
   if (scope.signal.aborted || scope.client.getWalletApiStyle() !== 'namespaced') throw new Error('Settlement scope unavailable');
@@ -128,24 +136,27 @@ export async function readSettlementLtcEvidence(scope: SettlementTransportScope,
       ![r.lock_script_pubkey, r.refund_script_pubkey].every(s => typeof s === 'string' && s.length === 68 && s.startsWith('0020') && hex(s, 34)) ||
       r.lock_script_pubkey === r.refund_script_pubkey || (r.prior_tip_height === undefined) !== (r.prior_tip_hash === undefined) ||
       (r.prior_tip_height !== undefined && !decimal(r.prior_tip_height)) || (r.prior_tip_hash !== undefined && !hash(r.prior_tip_hash))) return failure();
-  const response = await post<unknown>(scope, '/wallet/utxo/ltc_evidence', r, MAX_SOURCE);
+  const asset=selectedPair(scope).utxoAsset;
+  const response = await post<unknown>(scope, asset==='ltc'?'/wallet/utxo/ltc_evidence':'/wallet/utxo/btc_evidence', r, MAX_SOURCE);
+  if(asset==='btc'){const data=response.data as Record<string,unknown>|undefined;if(!data||data.asset!=='btc')return failure();const {asset:_asset,...legacy}=data;try{check(scope);return ltcResponse(legacy,r)?{data:{...legacy,asset:'btc'} as LtcChainEvidence}:failure();}catch{return failure();}}
   try { check(scope); return ltcResponse(response.data, r) ? { data: response.data } : failure(); } catch { return failure(); }
 }
 export async function registerSettlementWowWatch(scope: SettlementTransportScope, request: SettlementWowWatchRequest): Promise<ApiResponse<WowSwapWatchAcknowledgement>> {
   let read:TrackedRead|undefined;try {
     check(scope);
+    const asset=selectedPair(scope).privacyAsset;
     if (!(request.joint_view_key instanceof Uint8Array) || request.joint_view_key.length !== 32) return failure();
     const r = { preparation_digest: request.preparation_digest, address: request.address,
       joint_view_key: toHex(request.joint_view_key), restore_origin: request.restore_origin,
       ...(request.restore_pow_nonce === undefined ? {} : { restore_pow_nonce: request.restore_pow_nonce }) };
     const api = scope.client as unknown as WowApi;
-    if (typeof api.registerWowSwapWatch !== 'function') return failure();
+    if (asset==='wow'?typeof api.registerWowSwapWatch !== 'function':typeof api.registerPrivacySwapWatch!=='function') return failure();
     await refreshSettlementTransportNative(scope);check(scope);
     read = limits(scope, 4096);
-    const response = await api.registerWowSwapWatch(r, read);
+    const response = asset==='wow'?await api.registerWowSwapWatch(r, read):await api.registerPrivacySwapWatch!('xmr',r,read);
     check(scope);
     const a = response.data;
-    if (!read.wasTracked() || response.error || !a || a.preparation_digest !== r.preparation_digest || a.address !== r.address || a.restore_origin !== r.restore_origin ||
+    if (!read.wasTracked() || response.error || !a || (asset==='xmr'&&a.asset!=='xmr') || (asset==='wow'&&a.asset!==undefined) || a.preparation_digest !== r.preparation_digest || a.address !== r.address || a.restore_origin !== r.restore_origin ||
         !integer(a.start_height) || !integer(a.scanned_height) || !integer(a.tip_height) || a.start_height > r.restore_origin ||
         a.scanned_height < r.restore_origin || a.scanned_height > a.tip_height || !hash(a.tip_hash)) return failure();
     return response;
@@ -163,12 +174,14 @@ export function settlementWowEvidenceFailure(response: unknown): WowEvidenceDiag
 export async function readSettlementWowEvidence(scope: SettlementTransportScope, request: WowEvidenceRequest): Promise<ApiResponse<WowChainEvidence>> {
   let read:TrackedRead|undefined;try {
     check(scope); const api = scope.client as unknown as WowApi;
-    if (typeof api.getWowEvidence !== 'function') return wowFailure('wow-evidence-api-unavailable');
+    const asset=selectedPair(scope).privacyAsset;
+    if (asset==='wow'?typeof api.getWowEvidence !== 'function':typeof api.getPrivacyEvidence!=='function') return wowFailure('wow-evidence-api-unavailable');
     const r = { transaction: request.transaction, ...(request.prior_tip_height === undefined ? {} : { prior_tip_height: request.prior_tip_height }),
       ...(request.ring_indices === undefined ? {} : { ring_indices: request.ring_indices.slice() }) };
     await refreshSettlementTransportNative(scope);check(scope);
     read = limits(scope, MAX_SOURCE);
-    const result = await api.getWowEvidence(r, read);
+    const result = asset==='wow'?await api.getWowEvidence(r, read):await api.getPrivacyEvidence!('xmr',r,read);
+    if(asset==='xmr'&&result.data?.asset!=='xmr')return wowFailure('wow-evidence-schema');
     if (result.error) return wowFailure(wowEvidenceResponseDiagnostic(result));
     check(scope);
     if (!read.wasTracked()) return wowFailure('wow-evidence-untracked-io');
@@ -178,14 +191,15 @@ export async function readSettlementWowEvidence(scope: SettlementTransportScope,
 /** Existing weighted LWS sampling, only before native durable sweep preparation. */
 export async function sampleSettlementWowRingIndices(scope: SettlementTransportScope, realGlobalIndex: number): Promise<ApiResponse<{ ring_indices: number[] }>> {
   if (!integer(realGlobalIndex)) return failure();
+  const asset=selectedPair(scope).privacyAsset,count=asset==='wow'?21:15;
   const response = await post<{ asset: string; amount_outs: Array<{ amount: string; outputs: Array<{ global_index: number }> }> }>(
-    scope, '/wallet/lws/random_outs', { asset: 'wow', count: 21, amounts: ['0'] }, 64 * 1024);
+    scope, '/wallet/lws/random_outs', { asset, count, amounts: ['0'] }, 64 * 1024);
   try {
     check(scope);
     const data = response.data;
-    if (!data || data.asset !== 'wow' || !Array.isArray(data.amount_outs) || data.amount_outs.length !== 1) return failure();
+    if (!data || data.asset !== asset || !Array.isArray(data.amount_outs) || data.amount_outs.length !== 1) return failure();
     const group = data.amount_outs[0];
-    if (!group || group.amount !== '0' || !Array.isArray(group.outputs) || group.outputs.length !== 21 ||
+    if (!group || group.amount !== '0' || !Array.isArray(group.outputs) || group.outputs.length !== count ||
         !group.outputs.every(row => row !== null && typeof row === 'object' && integer(row.global_index) && row.global_index !== realGlobalIndex)) return failure();
     const indices = group.outputs.map(row => row.global_index);
     if (new Set(indices).size !== indices.length) return failure();
@@ -239,12 +253,12 @@ export async function readSettlementWowSweepEvidence(scope: SettlementTransportS
 
 export async function broadcastSettlementLtc(scope: SettlementTransportScope, wire: Uint8Array, localId: string): Promise<ApiResponse<{ txid: string }>> {
   if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > 100_000 || !hash(localId)) return failure();
-  const result = await post<{ txid: string }>(scope, '/wallet/utxo/broadcast', { asset: 'ltc', tx_hex: toHex(wire) }, 4096);
+  const result = await post<{ txid: string }>(scope, '/wallet/utxo/broadcast', { asset: selectedPair(scope).utxoAsset, tx_hex: toHex(wire) }, 4096);
   return result.data?.txid === localId ? result : failure();
 }
 export async function broadcastSettlementWow(scope: SettlementTransportScope, wire: Uint8Array): Promise<ApiResponse<{ ok: true }>> {
   if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > 1_000_000) return failure();
-  const result = await post<{ ok: true }>(scope, '/wallet/lws/submit_tx', { asset: 'wow', tx_hex: toHex(wire) }, 4096);
+  const result = await post<{ ok: true }>(scope, '/wallet/lws/submit_tx', { asset: selectedPair(scope).privacyAsset, tx_hex: toHex(wire) }, 4096);
   return result.data?.ok === true ? result : failure();
 }
 function relayUrl(value: string): boolean {

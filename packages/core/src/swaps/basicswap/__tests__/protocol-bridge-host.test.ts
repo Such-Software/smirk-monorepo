@@ -359,7 +359,8 @@ async function privateBackupDataAndRetirement() {
     const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert(node); return node.getText(ast);
   });
-  const imports = `import {backupFail,backupMetadata,NATIVE_SETTLEMENT_BACKUP_ALGORITHM} from ${JSON.stringify(new URL('../settlement-backup.ts', import.meta.url).href)};
+  const imports = `import {nativePairFromAlgorithm} from ${JSON.stringify(new URL('../chain-pair.ts', import.meta.url).href)};
+import {backupFail,backupMetadata,NATIVE_SETTLEMENT_BACKUP_ALGORITHM} from ${JSON.stringify(new URL('../settlement-backup.ts', import.meta.url).href)};
 import {settlementObject,settlementHash,validateSettlementPolicy} from ${JSON.stringify(new URL('../settlement-record.ts', import.meta.url).href)};
 import {closeReadyBackupFileFlow} from ${JSON.stringify(new URL('../settlement-backup-file-flow.ts', import.meta.url).href)};
 import {sha256} from ${JSON.stringify(import.meta.resolve('@noble/hashes/sha256'))};

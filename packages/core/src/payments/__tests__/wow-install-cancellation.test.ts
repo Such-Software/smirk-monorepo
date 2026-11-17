@@ -14,17 +14,17 @@ async function fixture() {
   const events: string[] = [], wallet = { seed: new Uint8Array(64) }, parent = new AbortController(), caller = new AbortController();
   let release!: () => void, reached!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; }), writing = new Promise<void>(resolve => { reached = resolve; });
-  const owner = { async captureWowLedgerCodec() { return { fingerprint: 'a'.repeat(64), namespace: 'b'.repeat(64) }; }, captureSessionSignal() { return parent.signal; } };
+  const owner = { async capturePrivacyLedgerCodec(_wallet:unknown,asset:unknown) { assert.equal(asset,'wow'); return { fingerprint: 'a'.repeat(64), namespace: 'b'.repeat(64) }; }, captureSessionSignal() { return parent.signal; } };
   const storage = { async set(_key: string, value: { state: string }) { events.push('set:' + value.state); reached(); await held; } };
   const gateApi = { isPortableFollowerOnly: () => false, consumeForwardCampaignInstallation: () => false,
-    wowSpendGateFor: () => probe, assertWowLedgerCodec: () => {}, assertForwardCampaignInstallation: () => {}, forwardCampaignInstallationSignal: () => parent.signal };
+    privacySpendGateFor: (_wallet:unknown,asset:unknown) => {assert.equal(asset,'wow');return probe;}, assertWowLedgerCodec: () => {}, assertForwardCampaignInstallation: () => {}, forwardCampaignInstallationSignal: () => parent.signal };
   const Database = { async open(_signal: AbortSignal, create?: boolean) { events.push(create ? 'database:create' : 'database:probe'); return null; } };
   const Probe = new Function('WalletKeystore','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','qualifiedWallet','storageAuthority','fail','lock','WALLET_SPEND_PROFILE_LOCK',
-    'qualificationWallets','qualificationCurrent','wowLedgerLatchKey','presence','requiredProfiles','Database','randomId',code)(
+    'qualificationWallets','qualificationCurrent','privacyLedgerLatchKey','presence','requiredProfiles','Database','randomId',code)(
     gateApi, true, () => false, () => 'persistent', (cause: string) => { throw new WowLedgerRefusal(cause); },
     async (_name: string, mode: string, signal: AbortSignal) => { assert.equal(mode, 'exclusive'); assert.equal(signal.aborted, false); return { async close() { events.push('close'); } }; }, 'profile',
-    new WeakMap(), () => {}, () => 'latch', async () => ({ present: false }), new Set(), Database, () => 'c'.repeat(64));
-  const probe = new Probe(); probe.owner = owner; probe.storage = storage;
+    new WeakMap(), () => {}, (_fingerprint:unknown,asset:unknown) => {assert.equal(asset,'wow');return 'latch';}, async () => ({ present: false }), new Set(), Database, () => 'c'.repeat(64));
+  const probe = new Probe(); probe.asset='wow'; probe.owner = owner; probe.storage = storage;
   return { probe, wallet, caller, events, writing, release };
 }
 
