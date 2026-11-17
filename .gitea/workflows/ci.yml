@@ -548,7 +548,7 @@ jobs:
       - name: Native startup privacy guards (fundless)
         run: npm run test:native-startup-privacy-guards -w @smirk/e2e
       - name: Build WASM (browser target)
-        run: make wasm
+        run: make wasm WASM_WOW_SPEND_PREPARATION=1
 
       - name: Generate Node WASM bindings for observer integration tests
         run: make wasm-node-bindings

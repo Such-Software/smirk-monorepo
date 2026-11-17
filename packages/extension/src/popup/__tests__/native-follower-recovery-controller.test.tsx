@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,type NativeChainPair} from '../../../../core/src/swaps/basicswap/chain-pair';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 /** Actual controller body with modeled wallet/native ports. This does not prove native cryptography. */
 import {beforeEach,afterEach,test} from 'node:test';
@@ -19,7 +20,7 @@ beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body')
 afterEach(()=>{render(null,body as unknown as Element);restore();});
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
 function metadata(){return nativeFollowerRecoveryMetadata({schema:1,kind:'follower-recovery',wallet32:hash(1),session32:hash(2),graph32:hash(3),source32:hash(4),artifact32:hash(5),v4Digest32:hash(6),v4Revision:'1',msg4Receipt32:hash(7),baseCapsuleDigest32:hash(8),checkpointDigest32:hash(9),revision:'1',policyDigest32:hash(10),watchReceiptDigest32:hash(11),targetDigest32:hash(12),originalLtcProof32:hash(13),c1:{operation32:hash(14),planDigest32:hash(15),purposeDigest32:hash(16)},signedDeposit:{transaction32:hash(17),wireDigest32:hash(18)}});}
-async function fixture(reverse=false){
+async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIVE_CHAIN_PAIR){
  const text=await readFile(new URL('../native-follower-recovery-controller.tsx',import.meta.url),'utf8');
  const tree=ts.createSourceFile('controller.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const statements=tree.statements.filter(node=>!ts.isImportDeclaration(node)&&!ts.isInterfaceDeclaration(node));
@@ -40,10 +41,11 @@ async function fixture(reverse=false){
   },async close(){calls.push('historical-close');}};
  const env={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
   Date:class extends Date{static override now(){return clock;}},
-  readNativeSwapSourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
+  readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
   restoredFollowerOrigin(value:unknown){assert.equal(value,host);return reverse?'reverse-maker-follower-v1':'forward-requester';},
-  async captureReverseHistoricalSource(value:unknown,participant:string){assert.equal(value,wallet);assert.equal(participant,'maker');calls.push('reverse-support');if(!reverseAvailable)throw Error('Historical reverse source unavailable');return {initial:null,check(initial:boolean){assert.equal(initial,false);if(!reverseAvailable)throw Error('Historical reverse source changed');}};},
+  restoredFollowerPair(value:unknown){assert.equal(value,host);return pair;},
+  async captureReverseHistoricalSource(value:unknown,participant:string,actualPair:unknown){assert.equal(actualPair,pair);assert.equal(value,wallet);assert.equal(participant,'maker');calls.push('reverse-support');if(!reverseAvailable)throw Error('Historical reverse source unavailable');return {initial:null,check(initial:boolean){assert.equal(initial,false);if(!reverseAvailable)throw Error('Historical reverse source changed');}};},
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;},
    async restorePortableFollowerRecovery(){calls.push('historical-import');return {async close(){calls.push('historical-import-close');}};},
    async reopenPortableFollowerRecovery(_password:string,_archive:Uint8Array,actualScope:any){calls.push('historical-reopen');portableScope=actualScope;return historical;}},
@@ -161,4 +163,9 @@ test('reverse source refusal after native restore joins the retained child and c
  const f=await fixture(true);f.revokeReverse();await assert.rejects(f.open());
  assert(f.calls.includes('restore'));assert(f.calls.includes('native-close'));assert(f.calls.includes('codec-close'));
  assert(!f.calls.some(value=>value.startsWith('execute-')||value.startsWith('capture-')));
+});
+
+
+test('reverse recovery uses the authenticated restored pair for historical source selection',async()=>{
+ for(const utxo of ['btc','ltc'] as const)for(const privacy of ['xmr','wow'] as const){const f=await fixture(true,nativePairFromAssets(utxo,privacy));const controller=await f.open();assert(f.calls.includes('reverse-support'));assert(!f.calls.some(call=>call.startsWith('execute-')));await controller.close();assert(f.calls.includes('native-close'));}
 });

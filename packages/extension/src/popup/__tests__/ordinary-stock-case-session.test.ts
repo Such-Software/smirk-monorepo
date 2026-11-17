@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 /** Exercises the actual Session method and scheduler with modeled owner observations only. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +26,9 @@ function fixture(role:'forward'|'maker'|'requester'|'forwardMaker'){
 async function model(f:ReturnType<typeof fixture>){
  const source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const cls=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(cls&&ts.isClassDeclaration(cls));
- const methods=['publicOrdinaryStockCase','#run'].map(name=>{const n=cls.members.find(x=>ts.isMethodDeclaration(x)&&x.name.getText(source)===name);assert(n);return n.getText(source);});
+ const methods=['#matchesPair','#publicDirection','publicOrdinaryStockCase','#run'].map(name=>{const n=cls.members.find(x=>ts.isMethodDeclaration(x)&&x.name.getText(source)===name);assert(n);return n.getText(source);});
  const code=ts.transpileModule(`class ActualSession{
+ pair=LEGACY_NATIVE_CHAIN_PAIR;
  #maker;#taker;#forwardTakerCapture;#reverseMaker;#reverseMakerOwner;#reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#reverseLeader;
  #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#relays=Object.freeze(['relay']);#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#jobs=new Set();
  constructor(){if(f.role==='forwardMaker'){this.#maker=f.forwardMaker;}else if(f.role==='forward'){this.#taker=f.forward;this.#forwardTakerCapture={digest32:digest,eventId32:id,offer:offer(false),owner:f.forwardOwner};}else if(f.role==='maker'){this.#reverseMaker=f.reverse;this.#reverseMakerOwner=f.reverseOwner;}else{this.#reverseRequester=f.reverse;this.#reverseRequesterOwner=f.reverseOwner;this.#reverseRequesterOffer=offer(true);}}
@@ -33,7 +36,7 @@ async function model(f:ReturnType<typeof fixture>){
  changeRevision(){this.#revision++;} replaceMaker(){this.#maker={};} ${methods.join('\n')}
  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const policy=()=>({source:{nativeInputsDigest32:id,productWasmDigest32:id,productGlueDigest32:id,walletWasmDigest32:id}});
- const clsModel=new Function('f','digest','id','offer','ordinaryPublicNativeSource','readNativeSwapSourcePolicy','settlementBackendIdentity','NativeSwapSessionRefusal','refuse','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport','ORDINARY_LEADER_BUILD_SURFACE','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','exportOrdinaryMakerPublicOffer',code+';return ActualSession;')(
+ const clsModel=compileWithPair('f','digest','id','offer','ordinaryPublicNativeSource','readNativeSwapSourcePolicy','settlementBackendIdentity','NativeSwapSessionRefusal','refuse','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport','ORDINARY_LEADER_BUILD_SURFACE','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','exportOrdinaryMakerPublicOffer',code+';return ActualSession;')(
  f,digest,id,offer,async()=>{await f.sourceWait();return {source:Object.freeze({sourceCommit40:'ab'.repeat(20),...policy().source}),clientSourceCommit40:'cd'.repeat(20),assertCurrent(){if(!f.source())throw Error('source');}};},
  ()=>({takerAuthoring:'available',makerAuthoring:'available'}),()=>id,Error,()=>{throw Error('refused');},policy,policy,policy,policy,policy,policy,'browser',policy,policy,async(maker:unknown)=>{assert.equal(maker,f.forwardMaker);const value=await f.readOffer();return {offer:value,assertCurrent(){if(!f.valid())throw Error('owner');}};});
  return new clsModel();
@@ -87,7 +90,7 @@ test('actual submitted reverse offer reader rejects unknown, expired and changed
  const body=method.getText(source).replace("await import('./protocol-owner')",'await loadInspector()');assert.notEqual(body,method.getText(source));
  const code=ts.transpileModule(`class ActualReader{frames=new Map();deliveries=new Map();busy=false;receiving=false;emitting=false;now=100;check(){return this.now;} ${body}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  let inspect=async(wire:Uint8Array)=>({digest32:hash(wire),eventId32:id});
- const Reader=new Function('loadInspector','reverseHash','reverseRefuse',code+';return ActualReader;')(()=>Promise.resolve({inspectNativeReverseOffer:(wire:Uint8Array)=>inspect(wire)}),hash,()=>{throw Error('refused');});
+ const Reader=compileWithPair('loadInspector','reverseHash','reverseRefuse',code+';return ActualReader;')(()=>Promise.resolve({inspectNativeReverseOffer:(wire:Uint8Array)=>inspect(wire)}),hash,()=>{throw Error('refused');});
  const reader=new Reader(),wire=new Uint8Array([1,2,3]),frame={wire,eventId:id,expires:200,semanticDeadline:200};reader.frames.set('offer',frame);
  reader.deliveries.set('offer',{eventId:id,outcome:'unknown'});await assert.rejects(reader.publicSubmittedOffer());
  reader.deliveries.set('offer',{eventId:id,outcome:'submitted'});assert.equal((await reader.publicSubmittedOffer()).digest32,hash(wire));

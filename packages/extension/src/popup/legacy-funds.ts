@@ -165,7 +165,7 @@ export async function moveLegacyFunds(
   if (!wallet.mnemonic) {
     return { ok: false, error: 'Unlock Smirk with your password first: moving funds from an older address needs your recovery phrase.' };
   }
-  const accounts = legacyAccountsFor(wallet.mnemonic);
+  const accounts = legacyAccountsFor(wallet.mnemonic,wallet.addresses);
   try {
     const account = accounts.find((a) => a.asset === finding.asset && a.address === finding.address);
     if (!account) {

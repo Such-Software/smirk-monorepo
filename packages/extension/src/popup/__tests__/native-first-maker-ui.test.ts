@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 /** Actual private bodies with inert collaborators. Local registries grant no product authority. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -28,10 +30,10 @@ async function sessionModel(){
     fixtureRevision(){this.#emit();}
   }`);
   const selected=terms(),wallet={fingerprint:selected.walletFingerprint,seed:new Uint8Array(64)},signal=new AbortController();
-  let policy:(Omit<ReturnType<typeof terms>,'backendUrl'>&{backendUrl:string})|null=selected,epoch=0,generation=0,provider={},live=true,creates=0,closed=0,actions=0,verifications=0,filePhase='not-prepared',held:ReturnType<typeof gate>|undefined;
+  let policy:(Omit<ReturnType<typeof terms>,'backendUrl'>&{backendUrl:string})|null=selected,epoch=0,generation=0,provider={asset:'ltc'},live=true,creates=0,closed=0,actions=0,verifications=0,filePhase='not-prepared',held:ReturnType<typeof gate>|undefined;
   const owners=new WeakMap<object,object>(),handles=new WeakMap<object,object>();
   const api={getBackendGeneration:()=>epoch,getWalletApiStyle:()=>selected.backendDialect};
-  const binding={client:api},backend={url:selected.backendUrl,current:()=>true};
+  const binding={asset:'ltc',client:api},backend={url:selected.backendUrl,current:()=>true};
   const owner={view:()=>({phase:'local'}),subscribe:()=>()=>{},async close(){closed++;},async prepareSettlement(){return handle;}};
   const handle={metadata:()=>JSON.stringify(metadata()),readyBackupFileView:()=>({phase:filePhase,platform:filePhase==='not-prepared'?null:'browser'}),async verifyReadyBackupFile(){verifications++;filePhase='verified';},async fundLock(){actions++;return{ok:true};},async close(){}};
   const projection=(maker:object,settlement?:object)=>{if(!owners.has(maker)||!live||(settlement!==undefined&&handles.get(settlement)!==maker))fail('capability');return{terms:selected,settlementActions:settlement?['fund-lock']:[]};};
@@ -42,7 +44,7 @@ async function sessionModel(){
     readFirstNativeLeaderTerms:()=>policy,firstNativeLeaderMakerPresentation:projection,async createFirstNativeLeaderMaker(){creates++;if(held)await held.promise;owners.set(owner,{});return owner;},
     settlementBackendIdentity:()=>selected.backendIdentity32,NativeSwapSessionRefusal:Refusal,ProtocolOwnerRefusal:Refusal,NativeFollowerCoordinatorRefusal:Refusal,NativeMakerSettlementPolicyRefusal,
     makerSettlementRequest,makerSettlementViewContext,makerSettlementContext,assertMakerSettlementContext,nativeSwapSettlementView,refuse:fail};
-  const Actual=new Function(...Object.keys(values),code+';return NativeSwapSession;')(...Object.values(values)),manager=new Actual(wallet);
+  const Actual=compileWithPair(...Object.keys(values),code+';return NativeSwapSession;')(...Object.values(values)),manager=new Actual(wallet);
   return{manager,wallet,owner,handle,get creates(){return creates;},get closed(){return closed;},get actions(){return actions;},select(value:typeof policy){policy=value;},
     hold(){held=gate();return held;},invalidate(kind:string){if(kind==='wallet')signal.abort();else if(kind==='backend')epoch++;else if(kind==='provider')generation++;else live=false;},
     attach(){handles.set(handle,owner);manager.fixtureHandle(handle);},pendingFile(){filePhase='pending-verification';},get verifications(){return verifications;},context(){const view=manager.view();return makerSettlementContext(view.scopeKey,view.revision,metadata() as never);}};
@@ -104,7 +106,7 @@ test('actual App first-case callback never selects draft terms and rechecks acqu
     const first={seed:new Uint8Array(64)},owner={},selected={current:()=>true},held=gate();let wallet=first,epoch=0,acquired=0,initialized=0;
     const values={FIRST_ORIGINAL_LEADER_SURFACE:'browser',nativeCurrentWallet:()=>wallet,nativeOwnerNow:()=>owner,backendScope:()=>selected,api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},ACTION_POPUP:fault==='popup',
       async ensureNativeManager(){acquired++;await held.promise;return{async initializeFirstMaker(){assert.equal(arguments.length,0);initialized++;},async initializeFirstDesktopMaker(){assert.fail('Browser callback selected the desktop entry');}};},sameNativeContextOwner:(a:object,b:object)=>a===b};
-    const invoke=new Function(...Object.keys(values),code+';return invoke;')(...Object.values(values));
+    const invoke=compileWithPair(...Object.keys(values),code+';return invoke;')(...Object.values(values));
     const work=invoke();if(fault==='wallet')wallet={seed:new Uint8Array(64)};if(fault==='backend')epoch++;held.release();
     if(fault==='none')await work;else await assert.rejects(work);
     assert.equal(initialized,fault==='none'?1:0);if(fault==='popup')assert.equal(acquired,0);
@@ -129,7 +131,7 @@ test('actual projection recognizes private original associations and never promo
     WalletKeystore,api:{getBaseUrl:()=>policy.backend.url,getWalletApiStyle:()=>policy.backend.dialect},assertFirstMakerConstraints(actual:object){assert.equal(actual,policy);},
     assertFirstNativeLeaderOriginal(actualParent:object,reference:object,wallet:object){assert.equal(actualParent,parent);assert.equal(reference,enrollment);assert.equal(wallet,session.wallet);},fail,settlementMetadata:()=>metadata(),
     walletKeystore:{captureSessionSignal:()=>signal.signal,assertUnlockedWallet(){if(!live)fail('wallet');}},fundingQualificationOwners:new WeakMap(),fundingActions:new WeakMap(),backupActions:new WeakMap(),closeLeaderSettlement:async()=>{}};
-  const actual=new Function(...Object.keys(values),code+';return {readFirstNativeLeaderTerms,firstNativeLeaderMakerPresentation,ownedSettlement};')(...Object.values(values));
+  const actual=compileWithPair(...Object.keys(values),code+';return {readFirstNativeLeaderTerms,firstNativeLeaderMakerPresentation,ownedSettlement};')(...Object.values(values));
   readError=new Refusal('closed');assert.equal(actual.readFirstNativeLeaderTerms(),null);readError=new Refusal('schema');assert.throws(()=>actual.readFirstNativeLeaderTerms(),error=>error===readError);readError=undefined;
   assert.deepEqual(actual.readFirstNativeLeaderTerms(),selected);
   enrollmentPolicy={...policy};assert.throws(()=>actual.firstNativeLeaderMakerPresentation(maker),error=>error instanceof Refusal&&error.cause==='capability');enrollmentPolicy=policy;
@@ -148,7 +150,7 @@ test('actual projection recognizes private original associations and never promo
 test('browser preview requires the genuine MV3 facts and never presents a desktop shim as admitted',async()=>{
  const tree=await source('protocol-owner.tsx'),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='firstMakerBrowserSurface');assert(node);
  const code=compile(node.getText(tree));class Area{};const id='a'.repeat(32),policy={extensionId:id};
- const actual=(storage:object,location:object,chrome:object)=>new Function('ChromeLocalStorage','storage','location','chrome','FirstNativeLeaderRefusal',code+';return firstMakerBrowserSurface;')(Area,storage,location,chrome,Refusal);
+ const actual=(storage:object,location:object,chrome:object)=>compileWithPair('ChromeLocalStorage','storage','location','chrome','FirstNativeLeaderRefusal',code+';return firstMakerBrowserSurface;')(Area,storage,location,chrome,Refusal);
  const browser={protocol:'chrome-extension:',hostname:id},runtime={id,getManifest:()=>({manifest_version:3})};
  assert.equal(actual(new Area(),browser,{runtime})(policy),true);
  for(const [area,location,host] of [[{},browser,{runtime}],[new Area(),{protocol:'tauri:',hostname:id},{runtime}],[new Area(),browser,{runtime:{...runtime,id:'b'.repeat(32)}}],[new Area(),browser,{runtime:{...runtime,getManifest:()=>({manifest_version:2})}}]] as const)

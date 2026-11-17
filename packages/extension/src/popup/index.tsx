@@ -266,8 +266,8 @@ import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { NativeSwapSession } from './native-swap-session';
-import { readNativeSwapSourcePolicy } from './native-swap-policy';
-import { nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
+import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
+import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
@@ -943,19 +943,22 @@ function App() {
   };
   const ensureNativeManager = async () => {
     if (nativeUnlockAbort.current) throw new Error('Finish or cancel the pending native wallet unlock before opening a session.');
-    const wallet = nativeCurrentWallet(), owner = nativeOwnerNow(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
+    const wallet = nativeCurrentWallet(), owner = nativeOwnerNow(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle(),pair=nativeDraftPair(nativeDraftRef.current.draft);
     const existing = nativeManagerRef.current;
-    if (existing && nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !existing.view().closed) return existing;
+    if (existing && nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !existing.view().closed) {
+      if(existing.pair.id===pair.id)return existing;
+      const state=existing.view();if(state.busy||state.maker||state.taker||state.reverseMaker||state.reverseRequester||state.reverseLeader||state.fundedRecovery||state.settlement.state==='ready')throw Error('Close the current swap view before choosing another pair. Saved records remain available.');
+    }
     if (existing) await retireNativeManager(existing);
     if (nativeRetirement.current) await nativeRetirement.current;
-    if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The wallet or backend changed. Reopen the native swap view.');
+    if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style||nativeDraftPair(nativeDraftRef.current.draft).id!==pair.id) throw new Error('The wallet, backend, or pair changed. Reopen the native swap view.');
     if (nativeUnlockAbort.current) throw new Error('A native wallet unlock started while session acquisition was pending.');
     const acquired = nativeManagerRef.current;
     if (acquired && acquired !== existing) {
-      if (nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !acquired.view().closed) return acquired;
+      if (nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !acquired.view().closed&&acquired.pair.id===pair.id) return acquired;
       throw new Error('A replacement native session closed while acquisition was pending. Review the current state.');
     }
-    const manager = new NativeSwapSession(wallet); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
+    const manager = new NativeSwapSession(wallet,pair); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
   };
   // Entry only navigates. Recovery or authoring acquires an owner after its explicit action.
   const openNativeView = async () => { await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers'); };
@@ -2906,14 +2909,15 @@ function App() {
           ),
           swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
             {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
-            nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapSourcePolicy().historicalRecovery === 'available',
+            nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
               onLoadDefaults: async signal => {
                 reconcileNativeContext();
                 const scope = nativeScopeNow(), owner = nativeOwnerNow();
                 if (!scope || signal.aborted || nativeManagerRef.current) return;
-                const [capability, fee] = await Promise.allSettled([loadCapabilities(api), api.estimateFee('ltc')]);
+                const selectedPair = nativeDraftPair(nativeDraftRef.current.draft);
+                const [capability, fee] = await Promise.allSettled([loadCapabilities(api), api.estimateFee(selectedPair.utxo)]);
                 const current = nativeScopeNow();
-                if (signal.aborted || !current || !sameNativeDraftScope(scope, current) || !sameNativeContextOwner(owner, nativeOwnerNow()) || nativeManagerRef.current) return;
+                if (signal.aborted || !current || !sameNativeDraftScope(scope, current) || !sameNativeContextOwner(owner, nativeOwnerNow()) || nativeManagerRef.current || nativeDraftPair(nativeDraftRef.current.draft).id !== selectedPair.id) return;
                 const relays = capability.status === 'fulfilled' ? nativeSwapBackendRelays(capability.value) : [];
                 const rate = fee.status === 'fulfilled' && !fee.value.error ? nativeSwapLtcFeeSuggestion(fee.value.data?.normal) : null;
                 const next = applyNativeDraftSuggestions(nativeDraftRef.current, scope, { ...(relays.length ? { relays } : {}), ...(rate ? { feeLtc: rate } : {}) });
@@ -2921,31 +2925,36 @@ function App() {
               },
               recoveryOpeningReason: ACTION_POPUP ? 'persistent-window' : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? 'full-unlock' : 'unavailable', draft: nativeDraft, draftScope: renderedNativeScope, ...(walletState.wallet.sessionExpiresAtMs === undefined ? {} : { walletExpiryMs: walletState.wallet.sessionExpiresAtMs }), backendLabel: api.getBaseUrl(),
               availability: ACTION_POPUP ? { state: 'needs-persistent-window' } : !(walletState.wallet.seed instanceof Uint8Array) || walletState.wallet.seed.length !== 64 ? { state: 'needs-full-unlock' }
-                : { state: readNativeSwapSourcePolicy().makerAuthoring === 'available' ? 'ready' : 'unavailable' },
+                : { state: readNativeSwapSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).makerAuthoring === 'available' ? 'ready' : 'unavailable' },
               onDraftPatch: patchNativeDraft, onInitialize: async () => {
                 const wallet = nativeCurrentWallet(), owner = nativeOwnerNow();
                 if (ACTION_POPUP || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64) throw new Error('Open a persistent surface and unlock this wallet fully before initializing.');
-                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft), proposal = readNativeSwapSourcePolicy().takerAuthoring==='available'?nativeSwapRecoveryProposal(draft,Date.now(),wallet.sessionExpiresAtMs):nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
+                const captured = captureNativeDraft(), draft = nativeSwapDraft(captured.snapshot.draft);
+                if (readNativeSwapSourcePolicy(nativeDraftPair(draft)).makerAuthoring !== 'available') throw Error('This pair is not qualified for new swaps in this build.');
+                const proposal = readNativeSwapSourcePolicy(nativeDraftPair(draft)).takerAuthoring==='available'?nativeSwapRecoveryProposal(draft,Date.now(),wallet.sessionExpiresAtMs):nativeSwapProposal(draft, Date.now(), wallet.sessionExpiresAtMs), manager = await ensureNativeManager();
                 assertNativeDraft(captured);
                 if (nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow())) throw new Error('The wallet changed before native initialization.');
                 await manager.initializeMaker(proposal, draft.relays);
-              }, reverseMakerAvailable:readNativeReverseSourcePolicy().maker,reverseRequesterAvailable:readNativeReverseSourcePolicy().requester,
+              }, reverseMakerAvailable:readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).maker,reverseRequesterAvailable:readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).requester,
               onInitializeReverse:async()=>{
                 const wallet=nativeCurrentWallet(),owner=nativeOwnerNow();
-                if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||!readNativeReverseSourcePolicy().maker)throw Error('Reverse maker authoring is unavailable in this wallet.');
-                const captured=captureNativeDraft(),draft=nativeSwapDraft(captured.snapshot.draft),proposal=nativeReverseMakerProposal(draft,Date.now(),wallet.sessionExpiresAtMs),originalRoute=await router.get();
+                if(ACTION_POPUP||!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||!readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).maker)throw Error('Reverse maker authoring is unavailable in this wallet.');
+                const captured=captureNativeDraft(),draft=nativeSwapDraft(captured.snapshot.draft);
+                if (!readNativeReverseSourcePolicy(nativeDraftPair(draft)).maker) throw Error('This pair is not qualified for new swaps in this build.');
+                const proposal=nativeReverseMakerProposal(draft,Date.now(),wallet.sessionExpiresAtMs),originalRoute=await router.get();
                 assertNativeDraft(captured);if(originalRoute.current!=='swap/native/my-offers')throw Error('The offer drafting view changed.');
                 const manager=await ensureNativeManager(),route=await router.get();assertNativeDraft(captured);
-                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy().maker)throw Error('The wallet, source or view changed before initialization.');
+                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).maker)throw Error('The wallet, source or view changed before initialization.');
                 const state=manager.view();await manager.initializeReverseMaker(proposal,draft.relays,{scopeKey:state.scopeKey,revision:state.revision});
               }, onScanReverseOffers:async(relays,signal)=>{
-                signal.throwIfAborted();if(!readNativeReverseSourcePolicy().requester)throw Error('Reverse offer discovery is unavailable in this build.');
+                signal.throwIfAborted();if(!readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).requester)throw Error('Reverse offer discovery is unavailable in this build.');
                 const captured=captureNativeDraft(),wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=nativeSwapDraft({...captured.snapshot.draft,relays}).relays;
+                if (!readNativeReverseSourcePolicy(nativeDraftPair(captured.snapshot.draft)).requester) throw Error('This pair is not qualified for discovery in this build.');
                 if(JSON.stringify(selected)!==JSON.stringify(nativeSwapDraft(captured.snapshot.draft).relays))throw Error('The selected relay list changed. Review it again.');
                 assertNativeDraft(captured);const originalRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
                 if(originalRoute.current!=='swap/native/browse')throw Error('The offer browsing view changed.');
                 const manager=await ensureNativeManager();signal.throwIfAborted();assertNativeDraft(captured);const route=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
-                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy().requester)throw Error('The wallet, source or view changed before discovery.');
+                if(route.current!==originalRoute.current||nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!readNativeReverseSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).requester)throw Error('The wallet, source or view changed before discovery.');
                 await manager.scanReverseOffers(selected,signal);
               }, onInitializeFirst:async()=>{
                 const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
@@ -2954,11 +2963,12 @@ function App() {
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
                 if(FIRST_ORIGINAL_LEADER_SURFACE==='desktop')await manager.initializeFirstDesktopMaker();else await manager.initializeFirstMaker();
               }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
-              takerAuthoringAvailable:readNativeSwapSourcePolicy().takerAuthoring==='available',
+              takerAuthoringAvailable:readNativeSwapSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).takerAuthoring==='available',
               onScanOffers:async(relays,signal)=>{
                 signal.throwIfAborted();
-                if(readNativeSwapSourcePolicy().takerAuthoring!=='available')throw Error('Taker discovery is unavailable in this build.');
+                if(readNativeSwapSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).takerAuthoring!=='available')throw Error('Taker discovery is unavailable in this build.');
                 const captured=captureNativeDraft(),wallet=nativeCurrentWallet(),owner=nativeOwnerNow();
+                if (readNativeSwapSourcePolicy(nativeDraftPair(captured.snapshot.draft)).takerAuthoring !== 'available') throw Error('This pair is not qualified for discovery in this build.');
                 const selected=nativeSwapDraft({...captured.snapshot.draft,relays}).relays;
                 if(JSON.stringify(selected)!==JSON.stringify(nativeSwapDraft(captured.snapshot.draft).relays))throw Error('The selected relay list changed. Review it again.');
                 assertNativeDraft(captured);const originalRoute=await router.get();signal.throwIfAborted();assertNativeDraft(captured);
@@ -2969,7 +2979,7 @@ function App() {
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow()))throw Error('The wallet changed before relay discovery.');
                 await manager.scanOffers(selected,signal);
               },
-              followerRecoveryAvailable:readNativeSwapSourcePolicy().followerRecovery==='available',
+              followerRecoveryAvailable:readNativeSwapRecoverySourcePolicy().followerRecovery==='available',
               onOpenFollowerRecovery:async(file,signal)=>{
                 signal.throwIfAborted();const wallet=nativeCurrentWallet(),owner=nativeOwnerNow(),selected=backendScope(api),epoch=api.getBackendGeneration(),style=api.getWalletApiStyle();
                 const current=()=>{signal.throwIfAborted();if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before recovery opened.');};
@@ -3167,6 +3177,7 @@ function HomeRouter({
     return (
       <>
       <WowPaymentRecoveryPanel wallet={wallet} />
+      <WowPaymentRecoveryPanel wallet={wallet} asset="xmr" />
       <SendWizard
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}
         // Filter to assets that are both (a) sendable per registry AND

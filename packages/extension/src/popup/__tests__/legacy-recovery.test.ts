@@ -1,7 +1,7 @@
 import './_chrome-stub';
 import {installFeeConsentDom} from './fee-consent-dom';
 import {buttonsByText, click} from '../../../../ui/src/components/__tests__/mini-dom';
-import { test, mock } from 'node:test';
+import { test, mock, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { Transaction } from '@scure/btc-signer';
@@ -25,15 +25,11 @@ import { moveLegacyFunds } from '../legacy-funds';
 // The BIP-39 test vector. Not a funded wallet.
 const MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-// Where swept coins must land: the wallet's own current address (any valid one here).
-const OUR_BTC = btcAddress(secp256k1.getPublicKey(new Uint8Array(32).fill(7), true));
-
-const wallet = {
-  fingerprint: 'legacy-fixture',
-  mnemonic: MNEMONIC,
-  addresses: { btc: OUR_BTC },
-  keys: { btc: { privateKey: new Uint8Array(32).fill(9) } },
-} as unknown as UnlockedWallet;
+// Real Core wallet custody; the phrase is the public synthetic vector above.
+let wallet:UnlockedWallet;
+let OUR_BTC:string;
+before(async()=>{await walletKeystore.destroy();wallet=await walletKeystore.createWallet({mnemonic:MNEMONIC,password:'synthetic-only',iterations:1000});OUR_BTC=wallet.addresses.btc;});
+after(()=>walletKeystore.destroy());
 
 /** A fake legacy server: records requests, answers from a route table. */
 function fakeServer(routes: Record<string, (body: unknown) => { status?: number; json: unknown }>) {
@@ -56,6 +52,7 @@ function fakeServer(routes: Record<string, (body: unknown) => { status?: number;
 function fakeBtc(holder: string, utxos: Array<{ value: number; height: number }>) {
   const broadcasts: string[] = [];
   const provider = {
+    asset: 'btc',
     async listOutputs(address: string) {
       return {
         data: {
@@ -80,8 +77,8 @@ function fakeBtc(holder: string, utxos: Array<{ value: number; height: number }>
 }
 
 function withUnlockedSession<T>(fn: () => Promise<T>): Promise<T> {
-  const session = mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined);
-  return fn().finally(() => session.mock.restore());
+  walletKeystore.assertUnlockedWallet(wallet);
+  return fn();
 }
 
 test('sign-in uses only the old m/44\' key, never the seed fingerprint, and a valid signature', async () => {
@@ -330,4 +327,16 @@ test('moving old BTC shows the amount and fee first, leaves unconfirmed coins, a
   } finally {
     chainProviders.setUtxo('btc', restore);
   }
+});
+
+test('a stale legacy finding equal to the current address refuses before consent or chain access',async t=>{
+ const old=legacyBtcLtcKey(MNEMONIC,'btc');
+ const currentAddress=btcAddress(old.publicKey);old.privateKey.fill(0);
+ const staleWallet={...wallet,addresses:{...wallet.addresses,btc:currentAddress}};
+ let prompts=0,reads=0,posts=0;
+ const provider=chainProviders.utxo('btc');
+ t.mock.method(provider,'listOutputs',async()=>{reads++;throw Error('Unexpected source read');});
+ t.mock.method(provider,'broadcast',async()=>{posts++;throw Error('Unexpected submission');});
+ const outcome=await moveLegacyFunds(staleWallet,{asset:'btc',source:'m44',address:currentAddress,state:'funds',spendableAtomic:'100000',pendingAtomic:'0'},async()=>{prompts++;});
+ assert.equal(outcome.ok,false);assert.equal(prompts,0);assert.equal(reads,0);assert.equal(posts,0);
 });

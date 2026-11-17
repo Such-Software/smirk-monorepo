@@ -1,6 +1,7 @@
 /** Actual wallet singleton and manager in one normal-build module; no injected actor or enabled ledger. */
 import './_chrome-stub';
 import assert from 'node:assert/strict';
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
 import { after, before, test } from 'node:test';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ before(async () => {
   await writeFile(input, [
     `export { NativeSwapSession, NativeSwapSessionRefusal, createSyntheticHistoricalSettlementSession } from ${JSON.stringify(join(popup, 'native-swap-session.ts'))};`,
     `export { walletKeystore, storage } from ${JSON.stringify(join(popup, 'singletons.ts'))};`,
-    `export { generateMnemonicPhrase, api, chainProviders, createChainProviders, writeBackendConfig } from ${JSON.stringify(core)};`,
+    `export { generateMnemonicPhrase, nativePairFromAssets, nativePairCompletionBudgetSeconds, api, chainProviders, createChainProviders, writeBackendConfig } from ${JSON.stringify(core)};`,
     `export { initialize } from ${JSON.stringify(wasm)};`,
     `export { SettlementStore } from ${JSON.stringify(authority)};`,
     `export { advanceBackendGeneration } from ${JSON.stringify(join(popup, 'backend-generation.ts'))};`,
@@ -42,6 +43,8 @@ before(async () => {
       return this.#run(async revision=>{assertMakerSettlementContext({...context,revision},{...context,scopeKey:this.#scopeKey,revision:this.#revision});});
     }
     fixtureEmitRevision():void{this.#emit();}
+    fixturePairMatches(proposal:{coin_from:unknown;coin_to:unknown},forward:boolean){return this.#matchesPair(proposal,forward);}
+    fixtureDirection(proposal:{coin_from:unknown;coin_to:unknown},forward:boolean){return this.#publicDirection(proposal,forward);}
     fixtureUnknownRefusal():Promise<void>{return this.#run(async()=>{throw new NativeSwapSessionRefusal('outcome-unknown');});}
 `;
     return text.replace(marker,methods+marker);
@@ -80,7 +83,7 @@ test('normal manager construction and view subscriptions do not create an actor,
   assert.equal(first.reverseMaker,null);assert.equal(first.reverseRequester,null);assert.equal(first.reverseLeader,null);assert.deepEqual(first.reverseOffers,[]);assert.equal(first.captureCase32,null);
   assert.deepEqual(first.reverseAvailability,{maker:false,requester:false});
   await assert.rejects(manager.scanReverseOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
-  await assert.rejects(manager.initializeReverseMaker({},['wss://selected.example.invalid/'],{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
+  await assert.rejects(manager.initializeReverseMaker({coin_from:'9',coin_to:'3'},['wss://selected.example.invalid/'],{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.takeReverseOffer('11'.repeat(32),{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
   await assert.rejects(manager.scanOffers(['wss://selected.example.invalid/']),{cause:'unavailable'});
   await assert.rejects(manager.takeOffer('11'.repeat(32),'1',{scopeKey:first.scopeKey,revision:first.revision}),{cause:'unavailable'});
@@ -242,25 +245,27 @@ test('shipping closed qualification cannot register a synthetic manager or open 
 
 
 /** Routing model executes the actual check/method bodies; store/native proof remains the real browser fixture's job. */
-async function syntheticManagerRoutingModel(){
+async function syntheticManagerRoutingModel(selectedPair=LEGACY_NATIVE_CHAIN_PAIR){
  const ts=(await import('typescript')).default,source=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('manager.ts',source,ts.ScriptTarget.Latest,true),owner=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert.ok(owner);
- const methods=['#check','checkReceivedWow'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(tree)===name);assert.ok(method);return method.getText(tree);});
+ const methods=['#check','checkReceivedWow','openRecovery'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(tree)===name);assert.ok(method);return method.getText(tree);});
  const code=ts.transpileModule(`class RouteOwner{
+ pair=selectedPair;
  #wallet=wallet;#walletSignal=signal;#walletGeneration=1;#provider=provider;#providerEpoch=1;#providerBinding=binding;#backend={url:'http://127.0.0.1:9000/api/v1',current:()=>true};#backendGeneration=1;#style='namespaced';
  #controller=new AbortController();#lastWall=Date.now();#lastMono=0;#monoUntil=Infinity;#walletExpiry=undefined;#closing=undefined;#revision=0;
- #maker=undefined;#taker=undefined;#followerRecovery=undefined;#settlement=undefined;#fundedRecovery=undefined;#fundedRecoveryView=null;
+ #maker=undefined;#taker=undefined;#followerRecovery=undefined;#settlement=undefined;#settlementView;#relays;#fundedRecovery=undefined;#fundedRecoveryView=null;
  #recoveries={state:'ready',summaries:[{id:'1'.repeat(64),phase:'Ready',backendIdentity32:'backend'}]};
  #revoked=()=>{this.#closing=Promise.resolve();};#hasReverse(){return false;}#emit(){return ++this.#revision;}#run(work){return work();}async #retire(handle){await handle.close();}
+ #readBackupFile(){}
  view(){return this.#fundedRecoveryView;}
  ${methods.join('\n')}
  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const scopes=new WeakMap(),signal=new AbortController().signal,wallet={seed:new Uint8Array(64)},provider={},api={getBackendGeneration:()=>1,getWalletApiStyle:()=> 'namespaced'},binding={client:api};
+ const scopes=new WeakMap(),signal=new AbortController().signal,wallet={seed:new Uint8Array(64)},provider={asset:selectedPair.utxo},api={getBackendGeneration:()=>1,getWalletApiStyle:()=> 'namespaced'},binding={asset:selectedPair.utxo,client:api};
  const calls:string[]=[];let available=false,current=true,retired=0,revokeOnOpen=false;
  const handle=()=>({async close(){retired++;}});
- const env={wallet,signal,provider,binding,api,syntheticHistoricalSessions:scopes,walletKeystore:{assertUnlockedWallet(){},captureSessionGeneration:()=>1,captureSessionSignal:()=>signal},chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>1,smirkBackendBinding:()=>binding,
- readNativeSwapSourcePolicy:()=>({historicalRecovery:available?'available':'unavailable'}),settlementBackendIdentity:()=> 'backend',nativeMakerRelaySelection:(value:readonly string[])=>value,
- openNativeFundedSettlement:async()=>{calls.push('ordinary');return handle();},openSyntheticFundedSettlementQualification:async()=>{calls.push('synthetic');if(revokeOnOpen)current=false;return handle();},observeOwnedHistoricalRecipient:async()=>({state:'waiting'}),NativeSwapSessionRefusal:class extends Error{constructor(readonly cause:string){super(cause);}},refuse:(cause:string)=>{throw Error(cause);}};
+ const env={LEGACY_NATIVE_CHAIN_PAIR,selectedPair,wallet,signal,provider,binding,api,syntheticHistoricalSessions:scopes,walletKeystore:{assertUnlockedWallet(){},captureSessionGeneration:()=>1,captureSessionSignal:()=>signal},chainProviders:{utxo:()=>provider},utxoProviderGeneration:()=>1,smirkBackendBinding:()=>binding,
+ readNativeSwapSourcePolicy:()=>({historicalRecovery:'unavailable'}),readNativeSwapRecoverySourcePolicy:()=>({historicalRecovery:available?'available':'unavailable'}),settlementBackendIdentity:()=> 'backend',nativeMakerRelaySelection:(value:readonly string[])=>value,
+ nativeSwapSettlementView:()=>({}),openNativeSettlement:async()=>{calls.push('ready');return {...handle(),metadata:()=>({})};},openNativeFundedSettlement:async()=>{calls.push('ordinary');return handle();},openSyntheticFundedSettlementQualification:async()=>{calls.push('synthetic');if(revokeOnOpen)current=false;return handle();},observeOwnedHistoricalRecipient:async()=>({state:'waiting'}),NativeSwapSessionRefusal:class extends Error{constructor(readonly cause:string){super(cause);}},refuse:(cause:string)=>{throw Error(cause);}};
  const names=Object.keys(env),Session=new Function(...names,code+';return RouteOwner;')(...Object.values(env));
  return{Session,calls,register(instance:object){scopes.set(instance,{id:'1'.repeat(64),check(){if(!current)throw Error('source revoked');}});},ordinaryAvailable(){available=true;},revoke(){current=false;},revokeOnOpen(){revokeOnOpen=true;},retired:()=>retired};
 }
@@ -279,4 +284,34 @@ test('wrong case or revoked manager scope opens no handle and cannot borrow anot
 test('source revocation during manager open retires the actual acquired handle without a verified view',async()=>{
  const m=await syntheticManagerRoutingModel(),session=new m.Session();m.register(session);m.revokeOnOpen();
  await assert.rejects(session.checkReceivedWow('1'.repeat(64),[]));assert.equal(m.retired(),1);assert.notEqual(session.view()?.result.state,'verified');
+});
+
+test('selected-pair manager binds immutable assets, provider epochs and offer direction without opening roles',async()=>{
+ for(const [u,p] of [['btc','xmr'],['btc','wow'],['ltc','xmr'],['ltc','wow']]){
+  const actual=await wallet(),pair=module.nativePairFromAssets(u,p),input={...pair},manager=new module.NativeSwapSession(actual,input);
+  assert.equal(manager.pair,pair);assert.equal(Reflect.set(manager,'pair',module.nativePairFromAssets('ltc','wow')),false);assert.ok(Object.isFrozen(manager.pair));input.utxo=u==='btc'?'ltc':'btc';assert.equal(manager.pair.utxo,u);
+  const proposal={coin_from:pair.utxoCoinId,coin_to:pair.privacyCoinId};
+  assert.equal(manager.fixturePairMatches(proposal,true),true);assert.equal(manager.fixturePairMatches(proposal,false),false);
+  assert.equal(manager.fixturePairMatches({coin_from:'2',coin_to:'2'},true),false);
+  assert.equal(manager.fixtureDirection(proposal,true),`${u[0].toUpperCase()+u.slice(1)}For${p[0].toUpperCase()+p.slice(1)}`);
+  const opposite=module.nativePairFromAssets(u==='btc'?'ltc':'btc',p);assert.equal(manager.fixturePairMatches({coin_from:opposite.utxoCoinId,coin_to:opposite.privacyCoinId},true),false);
+  assert.equal(manager.view().availability.state,'unavailable');assert.equal(manager.view().takerAvailability,'unavailable');
+  const provider=module.chainProviders.utxo(u);module.chainProviders.setUtxo(u,Object.create(provider));module.chainProviders.setUtxo(u,provider);
+  assert.equal(manager.view().closed,true);await manager.close();
+ }
+ const actual=await wallet(),pair=module.nativePairFromAssets('btc','xmr');assert.throws(()=>new module.NativeSwapSession(actual,{...pair,utxoCoinId:'3'}));
+});
+
+test('selected manager rejects another asset provider even when it has the same genuine backend client',async()=>{
+ const actual=await wallet(),provider=module.chainProviders.utxo('btc');
+ module.chainProviders.setUtxo('btc',module.chainProviders.utxo('ltc'));
+ try{assert.throws(()=>new module.NativeSwapSession(actual,module.nativePairFromAssets('btc','xmr')));}
+ finally{module.chainProviders.setUtxo('btc',provider);}
+});
+
+test('closed BTC/XMR draft preserves ordinary Saved ready and funded recovery routing',async()=>{
+ const m=await syntheticManagerRoutingModel(module.nativePairFromAssets('btc','xmr'));m.ordinaryAvailable();
+ await new m.Session().openRecovery('1'.repeat(64),[]);
+ await new m.Session().checkReceivedWow('1'.repeat(64),[]);
+ assert.deepEqual(m.calls,['ready','ordinary']);
 });

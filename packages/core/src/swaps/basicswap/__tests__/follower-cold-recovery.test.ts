@@ -1,6 +1,6 @@
-import {LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm,nativePairFromAlgorithm} from '../chain-pair';
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,type NativeChainPair,nativePairAlgorithm,nativePairFromAlgorithm} from '../chain-pair';
 import {settlementObject} from '../settlement-record';
-import {assertNativeHistoricalProduct} from '../../../internal/native-historical-product';
+import {assertNativeHistoricalProduct,nativeHistoricalTupleMatches} from '../../../internal/native-historical-product';
 import {currentHistoricalFollowerSupport} from '../../../internal/native-ordinary-follower-admission';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -15,10 +15,10 @@ import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 
 // Actual Core factory and claim bodies. Native, codec and storage dependencies are modeled.
 // This checks authority ordering and cleanup, not ciphertext or browser qualification.
-async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'|'unsupported-source'|'missing-identity'|'copied-labels'='success',rawGeneration?:number,reverse=false){
+async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'|'unsupported-source'|'missing-identity'|'copied-labels'='success',rawGeneration?:number,reverse=false,selectedPair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=new Set(['restoreFollowerRecovery','followerProductSource','nativeProductIdentity','nativeProductSurface','nativeProductTuple','settlementObject','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction','restoredFollowerOrigin']);
+ const names=new Set(['restoreFollowerRecovery','followerProductSource','nativeProductIdentity','nativeProductSurface','nativeProductTuple','settlementObject','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction','restoredFollowerOrigin','restoredFollowerPair']);
  const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='restoredFollowerClaims'));
  const transform:ts.TransformerFactory<ts.SourceFile>=context=>root=>ts.visitNode(root,function visit(node):ts.VisitResult<ts.Node>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(node.arguments.length,1);assert.ok(ts.isStringLiteral(node.arguments[0]!));assert.equal(node.arguments[0]!.text,'@smirk/internal/protocol-owner-wasm');return ts.factory.createCallExpression(ts.factory.createIdentifier('__fixedNativeModule'),undefined,[]);}return ts.visitEachChild(node,visit,context);
@@ -31,7 +31,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
  const meta:any={schema:1,kind:'follower-recovery',wallet32,session32:h(3),graph32:h(4),source32:h(5),artifact32:h(6),v4Digest32:h(7),v4Revision:'4',msg4Receipt32:h(8),baseCapsuleDigest32:h(9),policyDigest32:h(10),watchReceiptDigest32:h(11),targetDigest32:h(12),revision:'1',checkpointDigest32:bytesToHex(checkpoint),c1:null,signedDeposit:null};
  const locator={wallet32,scope32:h(2),session32:h(3),capsule32:h(9),namespace32:h(14),...(reverse?{reverseOrigin:'reverse-maker-follower-v1'}:{})};
  const retainedSource=currentHistoricalFollowerSupport('browser')!.source;
- const bundle={fingerprint,source:{...retainedSource,sourceCommit40:'a'.repeat(40)},native:{locatorJson:JSON.stringify(locator),metadataJson:JSON.stringify(meta)}};
+ const bundle={fingerprint,source:{...retainedSource,algorithmId:nativePairAlgorithm(selectedPair,'follower-recovery'),sourceCommit40:'a'.repeat(40)},native:{locatorJson:JSON.stringify(locator),metadataJson:JSON.stringify(meta)}};
  let closes=0,frees=0,authenticated=0,opened=0,called=0,moduleLoads=0;
  let walletDigest=retainedSource.walletWasmDigest32;
  const loadedIdentity=mode==='missing-identity'?undefined:{surface:'browser',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:retainedSource.nativeInputsDigest32,productWasmDigest32:['unsupported-source','copied-labels'].includes(mode)?'f'.repeat(64):retainedSource.productWasmDigest32,productGlueDigest32:retainedSource.productGlueDigest32,...(mode==='copied-labels'?{publicRoles:{historical:['reviewedHistoricalBrowserFollowerSupport']}}:{})};
@@ -48,8 +48,8 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   if(mode==='missing-store')throw Error('one ciphertext missing');
   for(const state of states){state.claimed=true;state.grant={};state.readbackDigest=checkpoint;state.committedDigest=checkpoint;}
   if(mode==='held-native'){enteredNative();await nativeGate;}if(mode==='late-wallet')abort.abort();return native;}};
- const deps={LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm,nativePairFromAlgorithm,settlementObject,assertNativeHistoricalProduct,ordinaryBuiltProduct:loadedIdentity,walletWasmArtifactDigest:()=>({state:'ready',digest32:walletDigest}),__fixedNativeModule:async()=>{moduleLoads++;return {default:async()=>{},PlatformFollowerRecovery:factory};},sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
-  WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},privacySpendGateFor(w:unknown,asset:unknown){assert.equal(w,wallet);assert.equal(asset,'wow');return {captureFollowerBackupSnapshot:async()=>({})};}},
+ const deps={LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm,nativePairFromAlgorithm,settlementObject,assertNativeHistoricalProduct:(role:any,surface:any,expected:any,loaded:any,pair:NativeChainPair)=>{if(selectedPair===LEGACY_NATIVE_CHAIN_PAIR)return assertNativeHistoricalProduct(role,surface,expected,loaded,pair);assert.equal(pair,selectedPair);assert.equal(role,reverse?'reverse-maker':'follower');assert.equal(expected.algorithmId,nativePairAlgorithm(pair,'follower-recovery'));assert.equal(loaded.algorithmId,expected.algorithmId);assert.ok(nativeHistoricalTupleMatches({surface,source:expected},loaded,surface));},ordinaryBuiltProduct:loadedIdentity,walletWasmArtifactDigest:()=>({state:'ready',digest32:walletDigest}),__fixedNativeModule:async()=>{moduleLoads++;return {default:async()=>{},PlatformFollowerRecovery:factory};},sha256,hkdf,bytesToHex,hexToBytes,concatBytes,MAX_U64:(1n<<64n)-1n,api:client,
+  WalletKeystore:{assertNativeFollowerBackupCodec(value:unknown,w:unknown){assert.equal(value,codec);assert.equal(w,wallet);},privacySpendGateFor(w:unknown,asset:unknown){assert.equal(w,wallet);assert.equal(asset,selectedPair.privacy);return {captureFollowerBackupSnapshot:async()=>({})};}},
   nativeFollowerRecoveryLocator,nativeFollowerOriginalNamespace,nativeFollowerRecoveryMetadata:(v:unknown)=>v,validateNativeFollowerBackupBundle:(v:unknown)=>v,
   validateCurrentFollowerCheckpointBundle:(archived:any,current:any,wow:any)=>({schema:1,kind:'native-follower-backup',fingerprint:archived.fingerprint,source:archived.source,native:current,wow}),
   canonicalJson:JSON.stringify,
@@ -58,7 +58,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   stop(state:any){state.stopped=true;},async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
- api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction,restoredFollowerOrigin};')(...Object.values(deps));
+ api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction,economicTerms,restoredFollowerOrigin,restoredFollowerPair};')(...Object.values(deps));
  return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,ownerKeystore,changeWalletArtifact(){walletDigest='f'.repeat(64);},counts:()=>({closes,frees,authenticated,opened,called,moduleLoads}),archive:new Uint8Array(40),get claim(){return claimed;}};
 }
 test('fresh authenticated restore fences three stores and cannot recreate original funding custody',async()=>{
@@ -148,14 +148,14 @@ test('live recovery host accepts only the original actor namespace and refuses t
 test('restored origin is available only after authenticated native custody and stays read-only',async()=>{
  for(const reverse of [false,true]){
   const f=await model('success',undefined,reverse);
-  assert.throws(()=>f.api.restoredFollowerOrigin({}));
+  assert.throws(()=>f.api.restoredFollowerOrigin({}));assert.throws(()=>f.api.restoredFollowerPair({}));
   const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
-  assert.equal(f.api.restoredFollowerOrigin(opened.host),reverse?'reverse-maker-follower-v1':'forward-requester');
+  assert.equal(f.api.restoredFollowerOrigin(opened.host),reverse?'reverse-maker-follower-v1':'forward-requester');assert.equal(f.api.restoredFollowerPair(opened.host),LEGACY_NATIVE_CHAIN_PAIR);assert.throws(()=>f.api.restoredFollowerPair({...opened.host}));
   assert.throws(()=>f.api.restoredFollowerOrigin({...opened.host}));
   const saved=f.states[1].restoredFollower.recovery;f.states[1].restoredFollower.recovery=undefined;
   assert.throws(()=>f.api.restoredFollowerOrigin(opened.host));f.states[1].restoredFollower.recovery=saved;
   assert.throws(()=>f.api.actualRecovery(opened.host));
-  await opened.close();assert.throws(()=>f.api.restoredFollowerOrigin(opened.host));
+  await opened.close();assert.throws(()=>f.api.restoredFollowerOrigin(opened.host));assert.throws(()=>f.api.restoredFollowerPair(opened.host));
  }
 });
 
@@ -164,4 +164,21 @@ test('unsupported generation, missing identity and copied labels refuse before n
 });
 test('loaded wallet artifact drift revokes a restored economic owner before any later action',async()=>{
  const f=await model();const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);f.changeWalletArtifact();assert.throws(()=>f.api.economicRecoveryForAction(opened.host));await opened.close();assert.equal(f.counts().closes,1);
+});
+
+// Only historical selector rows are modeled here; the native/crypto backend remains an inert factory.
+for(const utxo of ['btc','ltc']as const)for(const privacy of ['xmr','wow']as const)test(`restored ${utxo}/${privacy} routes derive from the authenticated source and retain callback ownership`,async()=>{
+ const pair=nativePairFromAssets(utxo,privacy),f=await model('success',undefined,false,pair);let checks=0,terminals=0;
+ f.scope.transport.assertCurrent=function(){assert.equal(this,f.scope.transport);checks++;};
+ f.scope.transport.trackTerminal=function(){assert.equal(this,f.scope.transport);terminals++;};
+ const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+ const original=f.states[1],transport=f.api.economicTerms(original).transport;
+ assert.equal(f.api.restoredFollowerPair(opened.host),pair);assert.equal(transport.pair,pair);assert(Object.isFrozen(transport));
+ assert.notEqual(transport,f.scope.transport);transport.assertCurrent();transport.trackTerminal(Promise.resolve());assert.ok(checks>0);assert.equal(terminals,1);
+ (f.scope.transport as any).pair=nativePairFromAssets(utxo==='btc'?'ltc':'btc',privacy);assert.throws(()=>transport.assertCurrent());
+ await opened.close();
+});
+test('an explicit caller transport pair cannot replace the authenticated original pair',async()=>{
+ const f=await model();(f.scope.transport as any).pair=nativePairFromAssets('btc','xmr');
+ await assert.rejects(f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope));assert.equal(f.states.length,0);assert.equal(f.counts().called,0);
 });

@@ -181,3 +181,11 @@ test('public prebuild admission uses the selected sealed wallet before generated
   assert.throws(()=>publicNativeEnvironment(directory,{...env,SMIRK_NATIVE_SWAP_ADMISSION:path,SMIRK_NATIVE_SWAP_ADMISSION_SHA256:hash(raw)}),/differs from selected sealed transport/);
  }finally{if(f)await f.close();await rm(directory,{recursive:true,force:true});}
 });
+
+// The ordinary privacy ledger exercises the same wallet ABI shipped by desktop and extension builds.
+test('browser CI explicitly builds the shipped ordinary privacy preparation ABI',async()=>{
+ const flow=yaml.load(await readFile(join(root,'.gitea/workflows/ci.yml'),'utf8'));
+ const steps=Object.values(flow.jobs).flatMap(job=>job.steps??[]);
+ const wallet=steps.find(step=>step.name==='Build WASM (browser target)');assert.ok(wallet);
+ assert.match(wallet.run,/\bmake wasm\b/);assert.match(wallet.run,/\bWASM_WOW_SPEND_PREPARATION=1\b/);
+});

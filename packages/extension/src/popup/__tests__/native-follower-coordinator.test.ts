@@ -137,3 +137,16 @@ test('public forward claim observation uses a recent actual owner result and nev
  f.owner.observeClaimCredit=async()=>({state:'unknown',reason:'evidence-unavailable'});await f.coordinator.observeClaimCredit();assert.throws(()=>f.coordinator.publicForwardClaimObservation());
  await f.coordinator.close();assert.throws(()=>f.coordinator.publicForwardClaimObservation());
 });
+
+test('new-pair reverse handoffs retain their original coin IDs and reject legacy or crossed metadata',async()=>{
+ for(const [coinFrom,coinTo,direction] of [['6','2','xmr-for-btc'],['9','2','wow-for-btc'],['6','3','xmr-for-ltc']] as const){
+  const f=fixture(),now=f.io.assertCurrent(),presentation={tradeDeadline:now+300000,economicAmounts:{ltcAtoms:'100',wowAtoms:'200'},offerAmounts:{coinFrom,coinTo,amountFrom:'200',amountTo:'100'}};
+  const metadata={schema:1,phase:'created',origin:'reverse-maker-follower-v1',direction,protocolRole:'follower',session32:h('selected-session'),checkpointDigest32:h('selected-checkpoint'),validUntil:String(now+20000),fundingReady:false,economicAmounts:presentation.economicAmounts,offerAmounts:presentation.offerAmounts};
+  for(const change of [{direction:'wow-for-ltc'},{offerAmounts:{...presentation.offerAmounts,coinFrom:coinTo,coinTo:coinFrom}},{offerAmounts:{...presentation.offerAmounts,coinFrom:'9',coinTo:'3'}}]){
+   assert.throws(()=>NativeFollowerCoordinator.fromReverseMakerHandoff(Object.freeze({...f.owner,observe:()=>({...metadata,...change})}),f.io,presentation));
+  }
+  const next=NativeFollowerCoordinator.fromReverseMakerHandoff(Object.freeze({...f.owner,observe:()=>metadata}),f.io,presentation);
+  assert.equal(next.view().phase,'ack-accepted');assert.equal(f.calls.connect,undefined);assert.equal(f.calls.bid,undefined);
+  await next.close();await f.coordinator.close();
+ }
+});

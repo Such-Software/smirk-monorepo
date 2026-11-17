@@ -25,10 +25,11 @@ import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
 import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeControlledResult, preparedSend, submitControlled, utxoTransactionId, type AdmittedSend, type ControlledSend } from './send-broadcast-checkpoint';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
-import { enterOrdinaryWowSpend, WowEnrollmentConfirmationRefusal } from './ordinary-wow-enrollment';
+import { enterOrdinaryPrivacySpend, WowEnrollmentConfirmationRefusal } from './ordinary-wow-enrollment';
 import {
   WalletKeystore,
-  createLtcSpendPlan,
+  createUtxoSpendPlan,
+  assertUtxoSpendLease,
   utxoRecipientOutputBytes,
   estimateP2wpkhVsize,
   LtcLedgerRefusal,
@@ -47,8 +48,8 @@ import {
   type UnlockedWallet,
   fetchDecoyRings,
 } from '@smirk/core';
-import { WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
-import { storage, ltcSpendLedger } from './singletons';
+import { assertPrivacySpendAdmission, WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
+import { storage, utxoSpendLedger } from './singletons';
 import { mustGetAsset } from '@smirk/assets';
 import {
   bitcoin as wasmBitcoin,
@@ -292,6 +293,7 @@ async function sendBtcLtc(
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
+  assertUtxoSpendLease(ltcLease,wallet,asset);
   const recipientBytes = utxoRecipientOutputBytes(asset, toAddress);
   if (recipientBytes === null) return { ok: false, error: `Not a valid ${asset.toUpperCase()} address` };
   if (memo !== undefined && sweep) {
@@ -441,7 +443,7 @@ async function sendBtcLtc(
   ltcLease?.assertCurrent();
   let operation: LtcSpendOperation | undefined;
   if (ltcLease?.mode === 'ledger') {
-    operation = await ltcLease.reserve(createLtcSpendPlan({
+    operation = await ltcLease.reserve(createUtxoSpendPlan(asset,{
       inputs: selection.inputs.map(input => ({ ...input, ownerAddress: tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress ?? fromAddress })),
       destination: toAddress, amount: selection.recipientSat,
       changeAddress, change: selection.changeSat, fee: selection.feeSat, feeRate: feeRateSatPerVb,
@@ -657,15 +659,15 @@ async function sendXmrWow(
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
-  if (asset === 'xmr') return sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excludeInputs, sweep, memo, controlled, undefined, feeScope);
-  const admission = await enterOrdinaryWowSpend(wallet);
+  const admission = await enterOrdinaryPrivacySpend(wallet,asset);
   try {
+    assertPrivacySpendAdmission(admission,wallet,asset);
     if (admission.mode === 'ledger') {
-      if (memo !== undefined) return { ok: false, error: 'WOW payments with a swap memo are unavailable.' };
-      const gate = WalletKeystore.wowSpendGateFor(wallet);
+      if (memo !== undefined) return { ok: false, error: `${asset.toUpperCase()} payments with a swap memo are unavailable.` };
+      const gate = WalletKeystore.privacySpendGateFor(wallet,asset);
       const reserved = await gate.reserveOrdinaryWalletSend(admission, { recipient: toAddress, amountAtomic: amountAtomic.toString(), sweep,
         excludedKeyImages: new Set(excludeInputs), authorizeFee:async(planJson:string)=>{
-          const plan=JSON.parse(planJson);const approval=await approveExactFee(feeScope,{asset:'wow',destination:plan.recipient.address,amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee},planJson);
+          const plan=JSON.parse(planJson);const approval=await approveExactFee(feeScope,{asset,destination:plan.recipient.address,amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee},planJson);
           approval.consume(planJson);
         } }, controlled);
       feeScope.current();
@@ -681,11 +683,11 @@ async function sendXmrWow(
         const broadcast = await gate.broadcastSignedOnce(admission, reserved.reference);
         if (broadcast.state !== 'submitted') {
           await gate.reconcileSignedAttempt(admission, reserved.reference);
-          return { ok: false, error: 'WOW submission is uncertain. The signed payment remains saved; check its status before sending again.' };
+          return { ok: false, error: `${asset.toUpperCase()} submission is uncertain. The signed payment remains saved; check its status before sending again.` };
         }
         txid = broadcast.txid32;
       }
-      recordSendFor(wallet, { txid, asset: 'wow', destination: toAddress,
+      recordSendFor(wallet, { txid, asset, destination: toAddress,
         amountAtomic: reserved.amountAtomic, feeAtomic: signed.feeAtoms, createdAt: Date.now() });
       return { ok: true, txid, amountAtomic: BigInt(reserved.amountAtomic), feeAtomic: BigInt(signed.feeAtoms) };
     }
@@ -732,7 +734,8 @@ async function sendXmrWowLegacy(
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
-  if (asset === 'wow' && !wowAdmission) throw new Error('WOW send admission required.');
+  if(!wowAdmission)throw Error('Selected payment admission required.');
+  assertPrivacySpendAdmission(wowAdmission,wallet,asset);
   wowAdmission?.assertLegacySpend();
   const fromAddress = wallet.addresses[asset];
   if (!fromAddress) {
@@ -1133,21 +1136,21 @@ export async function send(
   let lease: LtcSpendLease | undefined;
   try {
     const feeScope=['btc','ltc','xmr','wow'].includes(fields.fromAssetId)?captureSendFeeScope(wallet,fields.fromAssetId as FeeAsset,beforeEffect?.signal):undefined;
-    if (fields.fromAssetId === 'wow') await preflightWowBackendSelection(wallet);
+    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightWowBackendSelection(wallet);
     if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
-    if (fields.fromAssetId === 'ltc') lease = await ltcSpendLedger.begin(wallet);
+    if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.begin(wallet,fields.fromAssetId);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);
   } catch (error) {
     if (error instanceof PaymentFeeRefusal) return control?controlledFailure(error):{ok:false,error:error.message};
-    if (fields.fromAssetId === 'wow') return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
-      ? 'In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending WOW.'
+    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
+      ? `In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending ${symbol}.`
       : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'
       ? 'Could not read your saved server selection. Check Settings > Backend and try again.'
       : error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
-      ? 'Saved WOW payment history has reached its limit. New WOW payments are unavailable; unfinished saved payments can still be reviewed.'
-      : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : 'WOW spend refused: wallet_or_storage_unavailable' };
-    if (fields.fromAssetId !== 'ltc') throw error;
-    return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : 'LTC spend refused: wallet_or_storage_unavailable' };
+      ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
+      : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : `${symbol} payment unavailable: unlock the wallet and check its saved payment records.` };}
+    if (fields.fromAssetId !== 'ltc'&&fields.fromAssetId!=='btc') throw error;
+    return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : `${fields.fromAssetId.toUpperCase()} payment unavailable: unlock the wallet and check its saved payment records.` };
   } finally { await lease?.close(); }
 }
 

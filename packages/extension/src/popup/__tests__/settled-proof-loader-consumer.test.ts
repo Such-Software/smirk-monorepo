@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -27,8 +28,8 @@ async function coreObserver(loader){
   const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const host={},binding={},state={original:false,readback:'checkpoint',committed:'checkpoint',revision:1,runtime:{signal:new AbortController().signal,client:{},hasPendingIo:()=>false,assertCurrent(){}}},funding={capsuleDigest32:'e'.repeat(64),fundingTxid32:'f'.repeat(64)},calls=[];
   const recipients=new WeakMap([[binding,{state,funding}]]),hosts=new WeakMap([[state,binding]]);
-  const observer=new Function('mockProduct','historicalRecipients','historicalRecipientHosts','settledSourceIoUnknown','settlementOwner','settlementOwnerFromState','historicalRecipientMetadata','settlementObject','transportLtc','refused',js+';return observeHistoricalSettledSources;')(
-   loader,recipients,hosts,new WeakSet(),()=>state,()=>{},(_state,text)=>JSON.parse(text),value=>value,async()=>{calls.push('ltc');throw new Error('synthetic stop');},()=>new Error('guard'));
+  const observer=new Function('settlementPair','mockProduct','historicalRecipients','historicalRecipientHosts','settledSourceIoUnknown','settlementOwner','settlementOwnerFromState','historicalRecipientMetadata','settlementObject','transportLtc','refused',js+';return observeHistoricalSettledSources;')(
+   (actual)=>{assert.equal(actual,state);return LEGACY_NATIVE_CHAIN_PAIR;},loader,recipients,hosts,new WeakSet(),()=>state,()=>{},(_state,text)=>JSON.parse(text),value=>value,async()=>{calls.push('ltc');throw new Error('synthetic stop');},()=>new Error('guard'));
   return {observer,binding,host,actor:new loader.PlatformLeaderSettlement(),calls};
 }
 

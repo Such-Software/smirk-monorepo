@@ -2,7 +2,7 @@
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
-import {restoreFollowerRecovery,restoredFollowerOrigin,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
+import {restoreFollowerRecovery,restoredFollowerOrigin,restoredFollowerPair,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
  type FollowerClaimCredit,type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
@@ -11,7 +11,7 @@ import {captureReverseHistoricalSource} from './native-reverse-historical-source
 import {authorizeOperation} from './operation-auth';
 import {NativeSwapForeground,type NativeSwapForegroundScope} from './native-swap-foreground';
 import {NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
-import {readNativeSwapSourcePolicy} from './native-swap-policy';
+import {readNativeSwapRecoverySourcePolicy} from './native-swap-policy';
 import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
 import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
@@ -61,7 +61,7 @@ export class NativeFollowerRecoveryController {
   this.#timer=setTimeout(this.#abort,Math.max(0,this.#until*1000-this.#lastWall));scope.signal.addEventListener('abort',this.#abort,{once:true});if(scope.signal.aborted)this.#abort();
  }
  static async open(wallet:UnlockedWallet,archive:Uint8Array,scope:NativeFollowerRecoveryScope):Promise<NativeFollowerRecoveryController>{
-  if(readNativeSwapSourcePolicy().followerRecovery!=='available')return fail('unavailable');
+  if(readNativeSwapRecoverySourcePolicy().followerRecovery!=='available')return fail('unavailable');
   if(!(archive instanceof Uint8Array)||archive.length<40||archive.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return fail('file bounds');
   const controller=new NativeFollowerRecoveryController(wallet,undefined,scope);
   const opening=Promise.resolve().then(async()=>{
@@ -74,7 +74,7 @@ export class NativeFollowerRecoveryController {
    });
    controller.#check();
    if(restoredFollowerOrigin(controller.#handle.host)==='reverse-maker-follower-v1'){
-    controller.#reverseSource=await captureReverseHistoricalSource(wallet,'maker');controller.#check();
+    controller.#reverseSource=await captureReverseHistoricalSource(wallet,'maker',restoredFollowerPair(controller.#handle.host));controller.#check();
    }
    controller.#metadata=controller.#handle.metadata;
   });
@@ -83,7 +83,7 @@ export class NativeFollowerRecoveryController {
   catch(primary){try{await controller.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Native recovery opening and retirement failed');}throw primary;}
  }
  static async openPortable(password:string,archive:Uint8Array,mode:'fresh-import'|'historical-reopen',scope:NativeFollowerRecoveryScope):Promise<NativeFollowerRecoveryController>{
-  if(readNativeSwapSourcePolicy().followerRecovery!=='available')return fail('unavailable');
+  if(readNativeSwapRecoverySourcePolicy().followerRecovery!=='available')return fail('unavailable');
   currentPortableFollowerImportSource();
   if(!['fresh-import','historical-reopen'].includes(mode)||typeof password!=='string'||!password||password.length>1024
    ||!(archive instanceof Uint8Array)||archive.length<52||archive.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return fail('file or password bounds');

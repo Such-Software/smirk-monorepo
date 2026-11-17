@@ -18,22 +18,29 @@ import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 
 import './_chrome-stub';
 import {installFeeConsentDom} from './fee-consent-dom';
-import { test, beforeEach, afterEach, mock } from 'node:test';
+import { test, before, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 
 import type {UnlockedWallet} from '@smirk/core';
 const {chainProviders,generateMnemonicPhrase} = await import('@smirk/core');
-const {monero:wasmMonero} = await import('@smirk/wasm');
+const {monero:wasmMonero, initialize, walletPrivacySpend} = await import('@smirk/wasm');
 
 const {send} = await import('../send-handler');
 const {walletKeystore} = await import('../singletons');
-const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
+const {prepareSyntheticPrivacySpendFixture} = await import('./_wow-spend-fixture');
 installFeeConsentDom();
+before(async () => {
+  await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
+  // The genuine XMR gate requires the complete selected-asset ABI even when
+  // this caller fixture substitutes the transaction implementation below.
+  assert.equal(typeof walletPrivacySpend.forAsset('xmr').signExact, 'function');
+});
 
 // Storage and lock adapters prove terminal absence only in this synthetic fixture.
 beforeEach(async (t) => {
   await walletKeystore.destroy();
-  await prepareSyntheticWowSpendFixture(t);
+  await prepareSyntheticPrivacySpendFixture(t, ['wow', 'xmr']);
   calls = stubWasm();
 });
 afterEach(async () => { await walletKeystore.destroy(); mock.restoreAll(); });
@@ -121,7 +128,7 @@ function stubWasm(): WasmCalls {
 }
 
 function stubLws(outputs: StubOutput[],asset:'xmr'|'wow'='wow'): void {
-  const decoysNeeded = 22 * outputs.length;
+  const decoysNeeded = (asset === 'xmr' ? 16 : 22) * outputs.length;
   const provider = chainProviders.lws(asset);
   mock.method(provider, 'listOutputs', async () => {
       return { data: { outputs, per_byte_fee: 10, fee_mask: 10000 }, status: 200 };
@@ -315,11 +322,11 @@ test('a permanently deficient WOW pool never reaches signing or broadcast', asyn
 test('ordinary XMR uses the exact native fee quote and required signing cap',async()=>{
  stubLws([out({index:0})],'xmr');const wallet=await makeWallet();
  const result=await send(wallet,{fromAssetId:'xmr',amountAtomic:1000000000n,toAddress:'4public-recipient',feeRateSatPerVb:0,sweep:false});
- assert.equal(result.ok,true);assert.equal(calls.signedParams.length,1);assert.equal(calls.signedParams[0]!.max_fee,'1000000');
+ assert.equal(result.ok,true,result.ok?'':result.error);assert.equal(calls.signedParams.length,1);assert.equal(calls.signedParams[0]!.max_fee,'1000000');
 });
 test('ordinary XMR quote source drift refuses before the real send caller reaches signing',async()=>{
- stubLws([out({index:0})],'xmr');const wallet=await makeWallet();const quote=wasmMonero.quoteTransaction;
- mock.method(wasmMonero,'quoteTransaction',json=>{wallet.addresses.xmr='changed-source';return quote(json);});
+ stubLws([out({index:0})],'xmr');const wallet=await makeWallet();const quote=wasmMonero.quoteTransaction;let quoted=false;
+ mock.method(wasmMonero,'quoteTransaction',json=>{quoted=true;wallet.addresses.xmr='changed-source';return quote(json);});
  const result=await send(wallet,{fromAssetId:'xmr',amountAtomic:1000000000n,toAddress:'4public-recipient',feeRateSatPerVb:0,sweep:false});
- assert.equal(result.ok,false);assert.equal(calls.signedParams.length,0);
+ assert.equal(result.ok,false);assert.equal(quoted,true);assert.equal(calls.signedParams.length,0);
 });

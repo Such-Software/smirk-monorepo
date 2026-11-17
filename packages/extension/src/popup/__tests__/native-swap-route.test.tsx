@@ -122,7 +122,7 @@ test('reverse direction presents WOW-first terms and closed controls do not invo
 });
 test('reverse draft initialization requires a finite wallet window and an explicit current click',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let calls=0;const props={...base(),manager:actual.manager,reverseMakerAvailable:true,onInitializeReverse:async()=>{calls++;}};
- show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/three hours and ten minutes/);
+ show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/190 minutes remaining/);
  show({...props,walletExpiryMs:Date.now()+4*60*60*1000});await flush();const initialize=byTestId(root,'reverse-maker-initialize')!;assert(!isDisabled(initialize));click(initialize);await flush();assert.equal(calls,1);
 });
 test('a remounted route displays the retained reverse owner instead of stranding it behind the default direction',async()=>{
@@ -435,7 +435,7 @@ test('stale copy clicks and late clipboard completion cannot claim or copy a cha
 test('follower completion presents verified receipt without a stale pending warning',async()=>{
  await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'completed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'signed',signedDeposit:null,depositOutcome:'submitted',economic:{effect:{kind:'claim',localId:hash(30),outcome:'submitted'}},claimCredit:{state:'verified',transaction32:hash(30),receivedAtoms:'100000000',feeAtoms:'100',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}}});
  show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
- assert.match(root.textContent,/Litecoin received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
+ assert.match(root.textContent,/LTC received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
 });
 
 test('funded forward follower recovery remains actionable when new taker authoring is closed',async()=>{

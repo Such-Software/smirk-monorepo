@@ -1,7 +1,7 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 /** Historical compatibility checks. This object cannot create or register a protocol owner. */
 import {WalletKeystore,type UnlockedWallet} from '../../../core/dist/keystore.js';
-import {api,ChromeLocalStorage} from '@smirk/core';
+import {LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,api,ChromeLocalStorage} from '@smirk/core';
 import {canonicalJson} from '@smirk/core/internal/wallet-authority';
 import {currentHistoricalReverseMakerSupport,currentHistoricalReverseRequesterSupport} from '../../../core/dist/internal/native-ordinary-reverse-admission.js';
 import {ORDINARY_LEADER_BUILD_SURFACE} from './native-ordinary-leader-source';
@@ -10,9 +10,9 @@ import {REVERSE_PRODUCT_SELECTOR} from './native-swap-product-policy';
 import {walletKeystore,storage} from './singletons';
 import {backendScope} from './backend-generation';
 
-export async function captureReverseHistoricalSource(wallet:UnlockedWallet,participant:'maker'|'requester'){
+export async function captureReverseHistoricalSource(wallet:UnlockedWallet,participant:'maker'|'requester',pair:Readonly<NativeChainPair>=LEGACY_NATIVE_CHAIN_PAIR){
  if(participant!=='maker'&&participant!=='requester')throw Error('Historical reverse participant refused.');
- const selected=()=>participant==='maker'?currentHistoricalReverseMakerSupport(ORDINARY_LEADER_BUILD_SURFACE):currentHistoricalReverseRequesterSupport(ORDINARY_LEADER_BUILD_SURFACE);
+ const selected=()=>participant==='maker'?currentHistoricalReverseMakerSupport(ORDINARY_LEADER_BUILD_SURFACE,pair):currentHistoricalReverseRequesterSupport(ORDINARY_LEADER_BUILD_SURFACE,pair);
  const policy=selected();if(!policy)throw Error('Historical reverse source is unavailable.');
  const identity=canonicalJson(policy),backend=backendScope(api),generation=api.getBackendGeneration(),signal=walletKeystore.captureSessionSignal(wallet);
  if(policy.surface==='desktop'){

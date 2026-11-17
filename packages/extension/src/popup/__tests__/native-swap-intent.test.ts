@@ -77,3 +77,35 @@ test('a saved-index handoff carries no record identity and still binds wallet an
  assert.throws(() => readNativeSwapIntent(JSON.stringify(saved), { ...context, fingerprint: 'other' }, now));
  assert.throws(() => readNativeSwapIntent(JSON.stringify(saved), { ...context, backendChosenAt: now - 1 }, now));
 });
+
+test("public pair selection uses each coin's decimal units in either offer order", () => {
+ for (const utxo of ['btc','ltc'] as const) for (const privacy of ['xmr','wow'] as const) {
+  const selected = {...draft(),pair:`${utxo}-${privacy}` as const};
+  const forward = nativeSwapProposal(selected,now), reverse = nativeReverseMakerProposal(selected,now,now+86400*1000);
+  assert.equal(forward.coin_from,utxo==='btc'?'2':'3');
+  assert.equal(forward.coin_to,privacy==='xmr'?'6':'9');
+  assert.equal(forward.amount_from,'200000');
+  assert.equal(forward.amount_to,privacy==='xmr'?'20000000000':'2000000000');
+  assert.equal(forward.fee_to,privacy==='xmr'?'400000000':'40000000');
+  assert.equal(reverse.coin_from,forward.coin_to); assert.equal(reverse.coin_to,forward.coin_from);
+  assert.equal(reverse.amount_from,forward.amount_to); assert.equal(reverse.amount_to,forward.amount_from);
+  assert.equal(reverse.fee_from,forward.fee_to); assert.equal(reverse.fee_to,forward.fee_from);
+  assert.equal(nativeSwapDraft(selected).pair,selected.pair);
+ }
+ assert.equal(Object.hasOwn(nativeSwapDraft(draft()),'pair'),false);
+ for(const pair of [null,undefined,'btc-xmr-extra','xmr-btc','btc-btc','ltc-doge'])assert.throws(()=>nativeSwapDraft({...draft(),pair}));
+ let invoked=false;const accessor={...draft()};Object.defineProperty(accessor,'pair',{enumerable:true,get(){invoked=true;return 'btc-xmr';}});
+ assert.throws(()=>nativeSwapDraft(accessor));assert.equal(invoked,false);
+});
+
+test('recovery authoring reserves the selected chain confirmation budget without changing legacy timing',()=>{
+ const budgets={'btc-wow':16800,'btc-xmr':13200,'ltc-wow':11400,'ltc-xmr':7800} as const;
+ for(const [pair,budget] of Object.entries(budgets)){
+  const selected={...draft(),pair:pair as keyof typeof budgets};
+  assert.throws(()=>nativeSwapRecoveryProposal(selected,now,now+budget*1000));
+  assert.throws(()=>nativeReverseMakerProposal(selected,now,now+budget*1000));
+  const valid=nativeSwapRecoveryProposal(selected,now,now+86400*1000);
+  assert.equal(Number(valid.deadline),now/1000+budget+3000);
+  assert.equal(Number(nativeReverseMakerProposal(selected,now,now+86400*1000).deadline),Number(valid.deadline));
+ }
+});

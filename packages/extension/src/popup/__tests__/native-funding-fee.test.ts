@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
+import {utxoLedgerNetwork} from '../../../../core/src/payments/utxo-spend-ledger';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -12,11 +14,11 @@ import {signUtxoSessionTransaction} from '../utxo-session-signing';
 const LTC={bech32:'ltc',pubKeyHash:0x30,scriptHash:0x32,wif:0xb0};
 async function declarations(file:URL,names:string[]){
  const text=await readFile(file,'utf8'),tree=ts.createSourceFile(file.pathname,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
- const selected=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.includes(n.name?.text??''));
- assert(names.every(name=>selected.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name)));
+ const selected=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.includes(n.name?.text??'')||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&names.includes(d.name.text)));
+ assert(names.every(name=>selected.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text===name))));
  return ts.transpileModule(selected.map(n=>n.getText(tree).replace(/^export\s+/,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 }
-const ownerCode=await declarations(new URL('../protocol-owner.tsx',import.meta.url),['selectLeaderTemplate','selectLtcLeaderTemplate','signSettlementFundingPlan']);
+const ownerCode=await declarations(new URL('../protocol-owner.tsx',import.meta.url),['selectLeaderTemplate','selectLtcLeaderTemplate','signSettlementFundingPlan','utxoMaximum']);
 const capCode=await declarations(new URL('../native-maker-settlement-policy.ts',import.meta.url),['positive','assertFirstMakerFundingCaps']);
 const refuse=(cause:string):never=>{throw Error(cause);};
 const caps=new Function('refuse','U64',capCode+';return assertFirstMakerFundingCaps;')(refuse,(1n<<64n)-1n);
@@ -28,12 +30,12 @@ function synthetic(count:number,rate=1000,feeCap=1000000,change=true){
  child.wipePrivateData();account.wipePrivateData();
  const value=120000,amount=count*value-(change?10000:500),proposal={amount_from:String(amount),fee_from:String(rate)};
  const policy={proposal,fees:{fundingAtoms:String(feeCap),successAtoms:'1000',refundAtoms:String(amount),refundSpendAtoms:String(amount)},ltcAllocationAtoms:String(2*amount+feeCap+1000)};
- const session={wallet,check(){},controller:new AbortController(),remainingMs:()=>10000,deadline:2000000000};
+ const session={pair:LEGACY_NATIVE_CHAIN_PAIR,wallet,check(){},controller:new AbortController(),remainingMs:()=>10000,deadline:2000000000};
  const firstMakerCases=new WeakMap([[session,{}]]);
- const bindings={OutScript,Address,LTC,Transaction,fail:refuse,uint:BigInt,MONEY:2100000000000000n,firstMakerCases,assertFirstMakerFundingCaps:caps,assertFirstMakerCase:()=>({policy}),crypto,bytesToHex,hexToBytes,estimateP2wpkhVsize,signUtxoSessionTransaction};
+ const bindings={utxoLedgerNetwork,OutScript,Address,LTC,Transaction,fail:refuse,uint:BigInt,MONEY:2100000000000000n,firstMakerCases,assertFirstMakerFundingCaps:caps,assertFirstMakerCase:()=>({policy}),crypto,bytesToHex,hexToBytes,estimateP2wpkhVsize,signUtxoSessionTransaction};
  const actual=new Function(...Object.keys(bindings),ownerCode+';return {selectLeaderTemplate,signSettlementFundingPlan};')(...Object.values(bindings));
  const inputs=Array.from({length:count},(_,i)=>({txid:(i+1).toString(16).padStart(64,'0'),vout:0,value,height:1}));
- const lease={assertCurrent(){},excludedInputs:()=>new Set(),provider:{listOutputs:async()=>({data:{asset:'ltc',address:owner.address,utxos:inputs}})}};
+ const lease={asset:'ltc',assertCurrent(){},excludedInputs:()=>new Set(),provider:{listOutputs:async()=>({data:{asset:'ltc',address:owner.address,utxos:inputs}})}};
  const select=()=>actual.selectLeaderTemplate(session,proposal,lease);
  return {select,actual,wallet,amount,owner,inputs,policy,close(){wallet.sessionSecrets.ltc.privateKey.fill(0);wallet.sessionSecrets.ltc.chainCode.fill(0);}};
 }

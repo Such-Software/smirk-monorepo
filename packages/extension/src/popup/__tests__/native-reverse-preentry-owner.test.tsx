@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
 /** Executes the actual graph dialog and owner method with synthetic dependencies only. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ async function harness(releaseFails=false){
  class Refusal extends Error{constructor(readonly cause:string){super(cause);}}
  const scope={signal:ac.signal,assertCurrent(){if(ac.signal.aborted)throw Error('scope');}};
  const lease={mode:'ledger',assertCurrent(){},reserveProtocolUnsigned(){reserves++;}};
- const s={wallet:{addresses:{ltc:'synthetic'}},foregroundEpoch:{resume(){},capture(){return scope;}},check(){},checkOwner(){},async drain(){},async acquireLedger(){return lease;},async releaseLedger(){releases++;if(releaseFails)throw Error('release failed');},endStage(){}};
+ const s={pair:LEGACY_NATIVE_CHAIN_PAIR,wallet:{addresses:{ltc:'synthetic'}},foregroundEpoch:{resume(){},capture(){return scope;}},check(){},checkOwner(){},async drain(){},async acquireLedger(){return lease;},async releaseLedger(){releases++;if(releaseFails)throw Error('release failed');},endStage(){}};
  const deps={render,foreground(){},ProtocolOwnerRefusal:Refusal,fail:(x:string)=>{throw new Refusal(x);},current(){},initialCurrent(){if(expired)throw Error('owner expired');},authorizeOperation:async()=>{throw Error('authorization refused');},wallet:{},followerParts:()=>[new Uint8Array([1]),new Uint8Array([2])],inspectPart:(_:unknown)=>({part:0,parentId28:'x'}),s,selectLtcLeaderTemplate:async()=>({template:{inputs:[],maxFee:'1',change:null,deadline:'1000'},address:'x',feeRate:1}),p:{amount_to:'1',fee_to:'1'},assertOrdinaryReverseRequesterTerms(){},selected:{initial:{}},amount:()=> '1',uint:()=>1n,throwFollowerFailure:(e:unknown)=>{throw e;},close:async()=>{},reversePreentryCanceled};
  let part=0;deps.inspectPart=()=>({part:part++,parentId28:'x'});
  const names=Object.keys(deps),handle=new Function('require','exports',...names,js)(require,{},...Object.values(deps));

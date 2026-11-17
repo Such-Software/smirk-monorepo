@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
 import {currentNativeHistoricalProduct} from '../../../../core/src/internal/native-historical-product';
 import {currentHistoricalReverseMakerSupport} from '../../../../core/src/internal/native-ordinary-reverse-admission';
 /** Presentation policy properties with modeled source inputs, never capability activation. */
@@ -11,8 +12,8 @@ test('reverse participant initial and history presentation gates remain independ
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readNativeReverseSourcePolicy');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const selector='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse';
- const run=(config:any,ltc:boolean,wow:boolean,maker:boolean,makerHistory:boolean,requester:boolean,requesterHistory:boolean,matching=true)=>new Function('currentNativeHistoricalProduct','nativeHistoricalProductSource','configuration','selector','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ORDINARY_LEADER_BUILD_SURFACE','matchesRuntime','sameSource','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport',code+';return readNativeReverseSourcePolicy();')(
-  currentNativeHistoricalProduct,()=>currentHistoricalReverseMakerSupport('browser')!.source,config,selector,ltc,wow,'browser',(policy:unknown)=>Boolean(policy),()=>matching,()=>maker?{}:null,()=>makerHistory?{}:null,()=>requester?{}:null,()=>requesterHistory?{}:null);
+ const run=(config:any,ltc:boolean,wow:boolean,maker:boolean,makerHistory:boolean,requester:boolean,requesterHistory:boolean,matching=true)=>new Function('LEGACY_NATIVE_CHAIN_PAIR','currentNativeHistoricalProduct','nativeHistoricalProductSource','configuration','selector','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ORDINARY_LEADER_BUILD_SURFACE','matchesRuntime','sameSource','currentOrdinaryReverseMakerAdmission','currentHistoricalReverseMakerSupport','currentOrdinaryReverseRequesterAdmission','currentHistoricalReverseRequesterSupport',code+';return readNativeReverseSourcePolicy();')(
+  LEGACY_NATIVE_CHAIN_PAIR,currentNativeHistoricalProduct,()=>currentHistoricalReverseMakerSupport('browser')!.source,config,selector,ltc,wow,'browser',(policy:unknown)=>Boolean(policy),()=>matching,()=>maker?{}:null,()=>makerHistory?{}:null,()=>requester?{}:null,()=>requesterHistory?{}:null);
  const product={enabled:true,metadata:{selector}};
  assert.deepEqual(run(product,true,true,true,true,true,true),{maker:true,requester:true,historicalMaker:true,historicalRequester:true});
  assert.deepEqual(run(product,true,true,true,false,true,true),{maker:false,requester:true,historicalMaker:false,historicalRequester:true});

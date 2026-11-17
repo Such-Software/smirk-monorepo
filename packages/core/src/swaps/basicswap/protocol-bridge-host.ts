@@ -3272,6 +3272,11 @@ export function restoredFollowerOrigin(host:ProtocolBridgeHost):'forward-request
   const state=owner(host),saved=state.restoredFollower;
   if(!saved?.recovery)throw refused();economicTerms(state);return saved.origin;
 }
+/** Authenticated original units for a completed restore; this grants no action authority. */
+export function restoredFollowerPair(host:ProtocolBridgeHost):Readonly<NativeChainPair> {
+  const state=owner(host);if(!state.restoredFollower?.recovery)throw refused();
+  return nativePairFromAlgorithm(economicTerms(state).source.algorithmId,'follower-recovery');
+}
 function economicRecoveryForAction(host:ProtocolBridgeHost):FollowerEconomicRecoveryState {
   const state=owner(host);
   if(state.restoredFollower?.recovery){economicTerms(state);return state.restoredFollower.recovery;}
@@ -3344,12 +3349,18 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const deadline=Math.min(scope.validUntil,Math.floor(epoch/1000)+3600,wallet.sessionExpiresAtMs===undefined?Number.MAX_SAFE_INTEGER:Math.floor(wallet.sessionExpiresAtMs/1000));
   if(!Number.isSafeInteger(epoch)||!Number.isFinite(mono)||!Number.isSafeInteger(deadline)||deadline<=Math.floor(epoch/1000))throw refused();
   const backend={generation:api.getBackendGeneration(),url:api.getBaseUrl(),style:api.getWalletApiStyle(),request:api.request},factory=nativeFactory.restore;
-  const transport=scope.transport,assertScope=scope.assertCurrent,actionScope=scope.action,assertTransport=transport.assertCurrent,trackTerminal=transport.trackTerminal,signal=scope.signal;
-  const sameScope=()=>{if(scope.transport!==transport||scope.signal!==signal||scope.assertCurrent!==assertScope||scope.action!==actionScope
-    ||transport.client!==api||transport.signal!==signal||transport.assertCurrent!==assertTransport||transport.trackTerminal!==trackTerminal
+  const callerTransport=scope.transport,assertScope=scope.assertCurrent,actionScope=scope.action,assertTransport=callerTransport.assertCurrent,trackTerminal=callerTransport.trackTerminal,signal=scope.signal;
+  const pair=nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery'),declaredPair=callerTransport.pair;
+  if(declaredPair!==undefined&&declaredPair.id!==pair.id)throw refused();
+  const sameScope=()=>{if(scope.transport!==callerTransport||scope.signal!==signal||scope.assertCurrent!==assertScope||scope.action!==actionScope
+    ||callerTransport.client!==api||callerTransport.signal!==signal||callerTransport.pair!==declaredPair||callerTransport.assertCurrent!==assertTransport||callerTransport.trackTerminal!==trackTerminal
     ||typeof factory!=='function'||typeof assertScope!=='function'||typeof actionScope!=='function'||typeof assertTransport!=='function'||typeof trackTerminal!=='function')throw refused();};
+  // Routing comes from the authenticated archive, never the current draft or a caller default.
+  const transport:SettlementTransportScope=Object.freeze({client:api,signal,pair,
+    assertCurrent(){sameScope();assertTransport.call(callerTransport);sameScope();},
+    trackTerminal(terminal:Promise<void>){sameScope();trackTerminal.call(callerTransport,terminal);sameScope();}});
   let lastWall=epoch,lastMono=mono,closed=false;
-  const check=()=>{sameScope();historicalCurrent();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();assertScope.call(scope);assertTransport.call(transport);sameScope();
+  const check=()=>{sameScope();historicalCurrent();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();assertScope.call(scope);transport.assertCurrent();sameScope();
     const wall=Date.now(),nowMono=performance.now();
     if(closed||scope.signal.aborted||codec.signal.aborted||scope.transport.signal.aborted||nativeFactory.restore!==factory
       ||api.getBackendGeneration()!==backend.generation||api.getBaseUrl()!==backend.url||api.getWalletApiStyle()!==backend.style||api.request!==backend.request

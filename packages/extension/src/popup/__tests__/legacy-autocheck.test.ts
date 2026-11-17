@@ -23,7 +23,7 @@ import {
 } from '@smirk/core';
 import { storage, store, walletKeystore } from '../singletons';
 import { maybeAutoLegacyCheck, readLegacyCheck } from '../legacy-funds';
-import { startLegacyWorkAfterSignIn } from '../legacy-after-sign-in';
+import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from '../legacy-after-sign-in';
 
 // The BIP-39 test vector. Not a funded wallet.
 const MNEMONIC =
@@ -243,7 +243,7 @@ test('the automatic check reads the older addresses only after the sweep has fin
   try {
     api.setAccessToken('live-token');
     startLegacyWorkAfterSignIn(wallet);
-    await sleep(200);
+    await until(() => reads(calls).length > 0, 'the first held sweep read');
     // Only the sweep is reading: no older address twice, and no light-wallet read.
     const early = reads(calls);
     assert.ok(early.length > 0);
@@ -254,6 +254,7 @@ test('the automatic check reads the older addresses only after the sweep has fin
     assert.deepEqual(errored(await readLegacyCheck(wallet.fingerprint)), []);
   } finally {
     release();
+    await convergeLegacySweepOnce(wallet);
     await walletKeystore.destroy();
     restore.mock.restore();
   }

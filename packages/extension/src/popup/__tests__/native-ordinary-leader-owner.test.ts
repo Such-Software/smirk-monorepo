@@ -1,3 +1,4 @@
+import {nativeChainPair} from '@smirk/core';
 /** Actual owner functions with inert registry entries. Native provenance is qualified by the browser cohort. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,16 +49,17 @@ test('raw ordinary fundLock cannot accept UI flags or copied capability labels',
 test('public ordinary maker refuses null, invalid and stale admission before prompts, enrollment, entropy or publication',async()=>{
  const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const declaration=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='createNativeMaker')!;
- const code=ts.transpileModule(declaration.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const admission=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='anyOrdinaryPairSource');assert(admission);
+ const code=ts.transpileModule(admission.getText(tree)+'\n'+declaration.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  for(const failure of ['initial-null','historical-null','invalid-selector','surface','artifact','stale-backend','terms','none']){
   const touched:string[]=[];
-  const api=new Function('currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ordinaryLeaderSurface','walletKeystore','captureOrdinarySource','proposal','assertOrdinaryLeaderTerms','fail','createNativeMakerOwned',code+';return createNativeMaker;')(
-   ()=>{if(failure==='invalid-selector')throw Error('invalid');return failure==='initial-null'?null:{surface:'persistent-browser-mv3'};},()=>failure==='historical-null'?null:{surface:'persistent-browser-mv3'},true,true,
+  const api=new Function('nativeChainPair','currentOrdinaryLeaderAdmission','currentHistoricalLeaderSupport','LTC_SPEND_LEDGER_INSTALLATION_ENABLED','WOW_SPEND_LEDGER_INSTALLATION_ENABLED','ordinaryLeaderSurface','walletKeystore','captureOrdinarySource','proposal','assertOrdinaryLeaderTerms','fail','createNativeMakerOwned',code+';return createNativeMaker;')(
+   nativeChainPair,()=>{if(failure==='invalid-selector')throw Error('invalid');return failure==='initial-null'?null:{surface:'persistent-browser-mv3'};},()=>failure==='historical-null'?null:{surface:'persistent-browser-mv3'},true,true,
    ()=>{if(failure==='surface')throw Error('surface');},{getUnlocked:()=>({})},
    async()=>{if(failure==='artifact')throw Error('artifact');return{check(){if(failure==='stale-backend')throw Error('changed');}};},
    (input:unknown)=>input,()=>{if(failure==='terms')throw Error('terms');},()=>{throw Error('closed');},
    async()=>{touched.push('prompt','enrollment','entropy','publication');return{};});
-  if(failure==='none')await api({},[],'public');else await assert.rejects(api({},[],'public'));
+  if(failure==='none')await api({coin_from:'3',coin_to:'9'},[],'public');else await assert.rejects(api({coin_from:'3',coin_to:'9'},[],'public'));
   assert.deepEqual(touched,failure==='none'?['prompt','enrollment','entropy','publication']:[]);
  }
 });

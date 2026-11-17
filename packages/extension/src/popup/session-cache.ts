@@ -5,7 +5,7 @@ import {
   clampAutoLockMinutes, sweepLegacyBtcLtc, LEGACY_WALLET_KEY,
   type SessionCachePayload, type UnlockedWallet, type LegacySweepResult,
 } from '@smirk/core';
-import { storage, walletKeystore, sessionStorage, ltcSpendLedger } from './singletons';
+import { storage, walletKeystore, sessionStorage, utxoSpendLedger } from './singletons';
 import { clearCachedActiveNostrKey } from './nostr-vault';
 import { ensureSessionSecrets } from './session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
@@ -183,7 +183,7 @@ export async function convergeLegacySweep(
     if (!wallet.mnemonic) return out;
     for (const asset of ['btc', 'ltc'] as const) {
       const feeScope=captureSendFeeScope(wallet,asset);
-      const ltcSpend = asset === 'ltc' ? await ltcSpendLedger.begin(wallet) : undefined;
+      const ltcSpend = await utxoSpendLedger.begin(wallet,asset);
       try {
       const r = await sweepLegacyBtcLtc(asset, wallet, storage, {
         ...(ltcSpend ? { ltcSpend } : {}),

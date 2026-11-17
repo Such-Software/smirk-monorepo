@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 /** Actual Session methods with modeled retained owner/source, never a funding effect. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,13 +30,14 @@ async function model(f:ReturnType<typeof fixture>){
  const extract=(name:string)=>{const member=original.members.find(node=>ts.isMethodDeclaration(node)&&node.name.getText(tree)===name);assert(member);return member.getText(tree);};
  const methods=['#run','#takerContext','#forwardFollowerHistorical','#takerAvailability','requestTaker','takerFileGesture'].map(extract).join('\n');
  const code=ts.transpileModule(`class ActualSession {
+ pair=LEGACY_NATIVE_CHAIN_PAIR;
  #taker=f.taker;#reverseMaker=undefined;#forwardTakerCapture={digest32:digest,eventId32:event,offer:{},owner:f.native,coordinator:f.taker,historicalIdentity:JSON.stringify(f.policy()),source:{source:artifact,assertCurrent(){if(!f.source())throw Error('source changed');}}};
  #scopeKey='scope';#revision=0;#closing=undefined;#busy=false;#foregroundJobs=0;#notice=null;#jobs=new Set();#wallet={seed:new Uint8Array(64)};#walletExpiry=Date.now()+20000000;
  #check(){if(!f.wallet())throw Error('wallet changed');}#hasReverse(){return f.reverse();}#reverseCurrent(){return false;}#emit(){f.emit();return ++this.#revision;}#recordFailure(){}
  context(){return {scopeKey:this.#scopeKey,revision:this.#revision};} availability(){return this.#takerAvailability();}
  dropCapture(){this.#forwardTakerCapture=undefined;}replaceFollower(){this.#taker={...f.taker};} ${methods}
  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const Session=new Function('f','digest','event','artifact','currentHistoricalFollowerSupport','readNativeSwapSourcePolicy','readNativeReverseSourcePolicy','isActionPopup','NativeSwapSessionRefusal','refuse','takerActions',code+';return ActualSession;')(
+ const Session=compileWithPair('f','digest','event','artifact','currentHistoricalFollowerSupport','readNativeSwapSourcePolicy','readNativeReverseSourcePolicy','isActionPopup','NativeSwapSessionRefusal','refuse','takerActions',code+';return ActualSession;')(
   f,digest,event,artifact,f.policy,()=>({takerAuthoring:f.initial()?'available':'unavailable',followerRecovery:f.product()?'available':'unavailable'}),()=>({historicalMaker:false}),()=>false,SessionRefusal,refuse,
   new Set(['prepare-connect','publish-connect','accept-ack','prepare-bid','publish-bid','verify-accept','prepare-msg3','publish-msg3','listen','stop-listening','retain-lock','prepare-recovery','prepare-file','verify-file','prepare-deposit','broadcast-deposit','reconcile-deposit','observe-deposit','prepare-claim','dispatch-claim','observe-claim-credit','prepare-swipe','dispatch-swipe','prepare-sweep','sign-sweep','dispatch-wow-sweep','resume']));
  return new Session();

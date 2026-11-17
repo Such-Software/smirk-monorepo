@@ -2,23 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WowLedgerRefusal } from '@smirk/core/internal/wallet-authority';
 import { ensureOrdinarySwapEnrollment } from '../ordinary-swap-enrollment';
-import type { WalletKeystore, UnlockedWallet } from '@smirk/core';
+import { nativePairFromAssets, type NativeChainPair, type WalletKeystore, type UnlockedWallet } from '@smirk/core';
 
-function model(ltcMode: 'legacy' | 'ledger', wowMode: 'legacy' | 'ledger', failure?: Error) {
+function model(ltcMode: 'legacy' | 'ledger', wowMode: 'legacy' | 'ledger', failure?: Error, pair:Readonly<NativeChainPair>=nativePairFromAssets('ltc','wow')) {
   const events: string[] = [];
+  const wallet={} as UnlockedWallet;
+  const selected=(value:unknown,asset:string,expected:string)=>{assert.equal(value,wallet);assert.equal(asset,expected);};
   let ltc = ltcMode, wow = wowMode;
   const owner = {
-    async beginLtcSpend() { events.push('open-ltc'); return { mode: ltc, assertCurrent() { events.push('check-ltc'); }, async close() { events.push('close-ltc'); } }; },
-    async beginWowSpend() {
+    async beginUtxoSpend(value:unknown,asset:string) { selected(value,asset,pair.utxo); events.push('open-ltc'); return { mode: ltc, assertCurrent() { events.push('check-ltc'); }, async close() { events.push('close-ltc'); } }; },
+    async beginPrivacySpend(value:unknown,asset:string) { selected(value,asset,pair.privacy);
       events.push('open-wow');
       if (failure) throw failure;
       if (wow === 'legacy') throw new WowLedgerRefusal('ledger_enrollment_required');
       return { mode: wow, assertCurrent() { events.push('check-wow'); }, async close() { events.push('close-wow'); } };
     },
-    async installLtcSpendLedger() { events.push('install-ltc'); ltc = 'ledger'; },
-    async installWowSpendLedger() { events.push('install-wow'); wow = 'ledger'; },
+    async installUtxoSpendLedger(value:unknown,asset:string) { selected(value,asset,pair.utxo); events.push('install-ltc'); ltc = 'ledger'; },
+    async installPrivacySpendLedger(value:unknown,asset:string) { selected(value,asset,pair.privacy); events.push('install-wow'); wow = 'ledger'; },
   } as unknown as WalletKeystore;
-  return { owner, wallet: {} as UnlockedWallet, events };
+  return { owner, wallet, events, pair };
 }
 
 test('existing ordinary ledger enrollment reopens both ledgers without installing', async () => {
@@ -44,4 +46,14 @@ test('incomplete WOW enrollment refuses before any ledger installation', async (
   await assert.rejects(ensureOrdinarySwapEnrollment(m.owner, m.wallet, () => m.events.push('current')),
     error => error instanceof WowLedgerRefusal && error.cause === 'installation_incomplete');
   assert.equal(m.events.some(event => event.startsWith('install-')), false);
+});
+
+for(const [utxo,privacy] of [['btc','xmr'],['btc','wow'],['ltc','xmr']] as const)test(`${utxo}/${privacy} enrollment inspects both selected ledgers before installing`,async()=>{
+ const pair=nativePairFromAssets(utxo,privacy),m=model('legacy','legacy',undefined,pair);
+ await ensureOrdinarySwapEnrollment(m.owner,m.wallet,()=>{},pair);
+ assert.ok(m.events.indexOf('install-ltc')>m.events.indexOf('open-wow'));
+ assert.equal(m.events.filter(value=>value==='install-ltc').length,1);assert.equal(m.events.filter(value=>value==='install-wow').length,1);
+ const canceled=model('legacy','legacy',undefined,pair);let checks=0;
+ await assert.rejects(ensureOrdinarySwapEnrollment(canceled.owner,canceled.wallet,()=>{if(++checks===4)throw Error('canceled');},pair));
+ assert.ok(!canceled.events.some(value=>value.startsWith('install-')));assert.ok(canceled.events.includes('close-ltc'));
 });

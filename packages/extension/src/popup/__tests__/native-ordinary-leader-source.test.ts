@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,...values);};
 /** Actual fixed-source routing functions; modeled metadata confers no wallet authority. */
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +11,7 @@ async function fixture(surface:'browser'|'desktop'){
  const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let selected:any=surface==='desktop'?{surface:'native-desktop',appIdentifier:'cash.smirk.wallet',appVersion:'0.3.2',windowLabel:'main',bundleTypes:['app']}:{surface:'persistent-browser-mv3',extensionId:'a'.repeat(32)},runtime:any=undefined;
  const reads:string[]=[];
- const api=new Function('ORDINARY_LEADER_BUILD_SURFACE','readOrdinaryLeaderPlatform','readInitial','readHistorical',code+';return {currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport};')(
+ const api=compileWithPair('ORDINARY_LEADER_BUILD_SURFACE','readOrdinaryLeaderPlatform','readInitial','readHistorical',code+';return {currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport};')(
  surface,()=>runtime,(actual:string)=>{reads.push(actual);return selected;},(actual:string)=>{reads.push(actual);return selected;});
  return{api,reads,setRuntime(value:unknown){runtime=value;},setPolicy(value:unknown){selected=value;}};
 }

@@ -29,8 +29,9 @@ test('popup and enrolled WOW ledger share the actual controlled-send owner', asy
   const js = ts.transpileModule(fn.getText(tree), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const check = new Function('assertAdmittedSendOwner','api','fail',js + ';return assertControlledWow')(
     core.assertAdmittedSendOwner, { getBaseUrl: () => backend }, (cause: string) => { throw Error(cause); });
-  const session = { current() {}, wallet: { fingerprint, addresses: { wow: 'source' } } };
+  const session = { gate: {asset:'wow'}, current() {}, wallet: { fingerprint, addresses: { wow: 'source' } } };
   assert.equal(check(session, owner, 'recipient', '100', false), owner);
   assert.throws(() => check(session, { ...owner }, 'recipient', '100', false));
   assert.throws(() => check(session, owner, 'another', '100', false));
+  assert.throws(() => check({...session,gate:{asset:'xmr'}}, owner, 'recipient', '100', false));
 });

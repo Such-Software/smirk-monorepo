@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -21,7 +23,7 @@ test('actual selected reader binds top-level extension runtime and expiry',async
  const input=ts.createSourceFile('identity.ts',await readFile(new URL('../native-precharge-identity.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
  const transform=ts.transform(input,[context=>source=>{const visit=(node:ts.Node):ts.VisitResult<ts.Node>=>ts.isVariableDeclaration(node)&&ts.isIdentifier(node.name)&&node.name.text==='reviewedNativePrechargeIdentityAdmission'?context.factory.updateVariableDeclaration(node,node.name,node.exclamationToken,node.type,context.factory.createIdentifier('selected')):ts.visitEachChild(node,visit,context);return ts.visitNode(source,visit) as ts.SourceFile;}]);
  const js=ts.transpileModule(ts.createPrinter().printFile(transform.transformed[0]!),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;transform.dispose();
- function make(runtimeId:string,hostname:string,top=true,selected:unknown=row()){const exports:any={},win:any={};win.top=top?win:{};new Function('exports','selected','location','chrome','window','Date',js)(exports,selected,{protocol:'chrome-extension:',hostname},{runtime:{id:runtimeId}},win,{now:()=>now});return exports;}
+ function make(runtimeId:string,hostname:string,top=true,selected:unknown=row()){const exports:any={},win:any={};win.top=top?win:{};compileWithPair('exports','selected','location','chrome','window','Date',js)(exports,selected,{protocol:'chrome-extension:',hostname},{runtime:{id:runtimeId}},win,{now:()=>now});return exports;}
  assert.equal(make('a'.repeat(32),'a'.repeat(32),true,null).currentNativePrechargeIdentityAdmission(),null);
  assert.deepEqual(make('a'.repeat(32),'a'.repeat(32)).currentNativePrechargeIdentityAdmission(),row());
  assert.throws(()=>make('b'.repeat(32),'a'.repeat(32)).currentNativePrechargeIdentityAdmission());assert.throws(()=>make('a'.repeat(32),'a'.repeat(32),false).currentNativePrechargeIdentityAdmission());
@@ -31,9 +33,10 @@ async function sessionModel(state:any){
  const source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true);
  const cls=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(cls&&ts.isClassDeclaration(cls));
  const method=cls.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(source)==='publicPrechargeIdentity');assert(method);
- const code=ts.transpileModule(`class Model{#busy;#foregroundJobs;#jobs;#maker;#taker;#followerRecovery;#firstCaseOwner;#wallet;#backend={url:'https://public.invalid/'};#style='flat';constructor(f){this.#busy=f.busy;this.#foregroundJobs=0;this.#jobs=new Set();this.#wallet=f.wallet;this.f=f;}#hasReverse(){return this.f.reverse;}#takerForeground(){this.f.checks++;if(this.f.failAt===this.f.checks)throw Error('focus');}${method.getText(source)}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const code=ts.transpileModule(`class Model{
+ pair=LEGACY_NATIVE_CHAIN_PAIR;#busy;#foregroundJobs;#jobs;#maker;#taker;#followerRecovery;#firstCaseOwner;#wallet;#backend={url:'https://public.invalid/'};#style='flat';constructor(f){this.#busy=f.busy;this.#foregroundJobs=0;this.#jobs=new Set();this.#wallet=f.wallet;this.f=f;}#hasReverse(){return this.f.reverse;}#takerForeground(){this.f.checks++;if(this.f.failAt===this.f.checks)throw Error('focus');}${method.getText(source)}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const admission=()=>{state.admissionCalls++;return state.admissionCalls===2&&state.changed?{...state.admission,reviewSha256:'c'.repeat(64)}:state.admission;};
- const Model=new Function('currentNativePrechargeIdentityAdmission','settlementBackendIdentity','refuse','sha256','bytesToHex','isActionPopup','nativeProductConfiguration',code+';return Model')(admission,()=> 'd'.repeat(64),(cause:string)=>{throw Error(cause);},sha256,bytesToHex,()=>Boolean(state.popup),state.configuration??{enabled:true,clientSourceCommit40:'a'.repeat(40)});return new Model(state);
+ const Model=compileWithPair('currentNativePrechargeIdentityAdmission','settlementBackendIdentity','refuse','sha256','bytesToHex','isActionPopup','nativeProductConfiguration',code+';return Model')(admission,()=> 'd'.repeat(64),(cause:string)=>{throw Error(cause);},sha256,bytesToHex,()=>Boolean(state.popup),state.configuration??{enabled:true,clientSourceCommit40:'a'.repeat(40)});return new Model(state);
 }
 test('actual Session metadata owner is no-argument, current and nonfinancial',async()=>{
  let reads=0;const state:any={checks:0,admissionCalls:0,admission:{...row(),reviewedAtMs:Date.now()-1000,expiresAtMs:Date.now()+60000},wallet:new Proxy({fingerprint:'e'.repeat(64),addresses:{ltc:'fixture-ltc',wow:'fixture-wow'}},{get(target,key){if(key!=='fingerprint'&&key!=='addresses')throw Error('unexpected wallet data');reads++;return target[key];}})};

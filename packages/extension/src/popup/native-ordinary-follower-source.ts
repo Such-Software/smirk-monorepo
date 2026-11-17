@@ -1,4 +1,5 @@
 /// <reference path="../../../core/src/internal/native-ordinary-leader-platform.d.ts" />
+import { LEGACY_NATIVE_CHAIN_PAIR, type NativeChainPair } from '@smirk/core';
 /** The build fixes the platform. Data and presentation cannot create a native requester. */
 import {ORDINARY_LEADER_BUILD_SURFACE} from './native-ordinary-leader-source';
 import {readOrdinaryLeaderPlatform} from '@smirk/internal/native-ordinary-leader-platform';
@@ -14,5 +15,5 @@ function available(policy:Readonly<OrdinaryFollowerSupport>|null):boolean{
   &&runtime?.id===policy.extensionId&&typeof runtime.getManifest==='function'&&runtime.getManifest().manifest_version===3
   &&typeof window!=='undefined'&&window.top===window;
 }
-export function currentOrdinaryFollowerAdmission(){const policy=initial(ORDINARY_LEADER_BUILD_SURFACE);return available(policy)?policy:null;}
-export function currentHistoricalFollowerSupport(){const policy=historical(ORDINARY_LEADER_BUILD_SURFACE);return available(policy)?policy:null;}
+export function currentOrdinaryFollowerAdmission(pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR){const policy=initial(ORDINARY_LEADER_BUILD_SURFACE,pair);return available(policy)?policy:null;}
+export function currentHistoricalFollowerSupport(pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR){const policy=historical(ORDINARY_LEADER_BUILD_SURFACE,pair);return available(policy)?policy:null;}
