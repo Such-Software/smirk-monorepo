@@ -1,0 +1,38 @@
+# Its own workspace with its own Cargo.lock, like packages/desktop/src-tauri
+# and crates/eigenswap-net: arti and its tree stay out of the root lock, the
+# wasm build and the shipping closure checks of the extension.
+[workspace]
+
+[package]
+name = "smirk-connector"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "Smirk Desktop's Tor connection: an embedded arti client behind a loopback SOCKS5 port, with per-credential circuit isolation. Linking design W7."
+repository = "https://github.com/Such-Software/smirk-monorepo"
+publish = false
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+# Pinned exactly: a Tor client is a security boundary, and a version bump is
+# a reviewed change, not a lockfile refresh. rustls and bundled SQLite keep
+# the desktop build free of system OpenSSL and SQLite. onion-service-client
+# reaches .onion backends; vanguards guard those circuits.
+arti-client = { version = "=0.48.0", default-features = false, features = [
+  "tokio",
+  "rustls",
+  "compression",
+  "static-sqlite",
+  "onion-service-client",
+  "vanguards",
+] }
+# The runtime type arti-client is built on; same release as arti-client.
+tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tokio", "rustls"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["net", "rt", "sync", "time", "io-util", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
