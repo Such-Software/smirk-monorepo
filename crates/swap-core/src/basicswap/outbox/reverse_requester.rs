@@ -168,7 +168,7 @@ impl<S:CheckpointStore,C:OwnerContext> ReverseRequester<S,C> {
         let entry=self.entry()?;let own=entry.reverse_intent.as_ref().ok_or(Error("reverse own intent missing"))?;
         let key=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("reverse messaging key invalid"))?;
         let message=negotiation::receive_negotiation(wire,&key,now)?;
-        message.check_binding(&self.route.expected_accept(own.record.id),now)?;
+        message.check_binding(&self.route.expected_accept(own.record.id)?,now)?;
         let (parent,part)=match message.payload() {
             NegotiationPayload::ReverseIntentAccept(a) if a.bid_id==own.record.id=>(*message.id(),0),
             NegotiationPayload::Split(s) if s.bid_id==own.record.id && s.subtype==1 && (1..=4).contains(&s.sequence)=>(s.parent_id,s.sequence),
@@ -191,7 +191,7 @@ impl<S:CheckpointStore,C:OwnerContext> ReverseRequester<S,C> {
         let record=e.reverse_intent.as_ref().ok_or(Error("reverse own intent missing"))?;
         let key=SecretKey::from_slice(e.messaging.as_ref()).map_err(|_|Error("reverse messaging key invalid"))?;
         let parent=negotiation::receive_negotiation(wire,&key,now)?;
-        parent.check_binding(&self.route.expected_accept(record.record.id),now)?;
+        parent.check_binding(&self.route.expected_accept(record.record.id)?,now)?;
         if !matches!(parent.payload(),NegotiationPayload::ReverseIntentAccept(_)) {
             return Err(Error("reverse requester requires intent accept"));
         }
@@ -208,7 +208,7 @@ impl<S:CheckpointStore,C:OwnerContext> ReverseRequester<S,C> {
         let parent=self.receive_accept(&frames[0])?;
         let entry=self.entry()?;
         let own=entry.reverse_intent.as_ref().ok_or(Error("reverse own intent missing"))?;
-        let context=self.route.expected_accept(own.record.id);
+        let context=self.route.expected_accept(own.record.id)?;
         let messaging=SecretKey::from_slice(entry.messaging.as_ref()).map_err(|_|Error("reverse messaging key invalid"))?;
         let mut assembly=negotiation::ProofAssembly::new(context,&parent,now)?;
         for bytes in &frames[1..] {
@@ -255,7 +255,7 @@ impl<S:CheckpointStore,C:OwnerContext> ReverseRequester<S,C> {
         let own=self.entry()?.reverse_intent.as_ref().ok_or(Error("reverse own intent missing"))?;
         if !self.admitted || !a.maker.reverse() || a.maker.commitment()!=r.approval() || a.transcript!=r.commitment()
             || a.owner_scope!=r.scope() || a.request_event!=r.connection() || a.bid_id!=own.record.id
-            || admitted.session.direction!=negotiation::Direction::WowForLtc
+            || admitted.session.direction.utxo_first()
             || admitted.session.role!=crate::basicswap::protocol_vault::SignerRole::Leader
             || admitted.session.leader_messaging!=r.local() || admitted.session.follower_messaging!=r.remote()
             || admitted.session.leader_route!=r.local_route() || admitted.session.follower_route!=r.remote_route()

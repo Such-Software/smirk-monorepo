@@ -102,11 +102,11 @@ impl PlatformReverseMaker {
             active:RefCell::new(None),closing:RefCell::new(None),abort:RefCell::new(None),activating:Cell::new(false)})})
     }
     pub fn observe(&self)->std::result::Result<String,JsValue> {
-        self.control.current()?;let c=&self.control;let e=c.binding.approval().economics();
+        self.control.current()?;let c=&self.control;let e=c.binding.approval().economics();let direction=c.binding.approval().direction().map_err(p)?;
         let phase=match &*c.phase.borrow(){Phase::Fresh=>"fresh",Phase::Offer(..)=>"offered",Phase::Responder(_)=>"acknowledged",Phase::Handed(_)=>"handed-off",Phase::Busy|Phase::Closed=>return Err(refused("reverse maker busy or closed"))};
-        project(&c.life,&serde_json::json!({"schema":1,"origin":"reverse-maker-follower-v1","direction":"wow-for-ltc","protocolRole":"follower",
+        project(&c.life,&serde_json::json!({"schema":1,"origin":"reverse-maker-follower-v1","direction":direction.name(),"protocolRole":"follower",
             "economicAmounts":{"ltcAtoms":e.ltc_amount.to_string(),"wowAtoms":e.wow_amount.to_string()},
-            "offerAmounts":{"coinFrom":"9","coinTo":"3","amountFrom":e.wow_amount.to_string(),"amountTo":e.ltc_amount.to_string()},
+            "offerAmounts":{"coinFrom":direction.pair().privacy.coin_id().to_string(),"coinTo":direction.pair().utxo.coin_id().to_string(),"amountFrom":e.wow_amount.to_string(),"amountTo":e.ltc_amount.to_string()},
             "phase":phase,"validUntil":c.binding.context().deadline().to_string()}))
     }
     #[wasm_bindgen(js_name=transportBinding)]

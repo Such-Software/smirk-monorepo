@@ -112,8 +112,8 @@ pub fn bind_statement(
         deadline: s.deadline,
     };
     let (protocol, initial_deadline, ltc_amount) = match (s.direction, initial.payload()) {
-        (Direction::LtcForWow, NegotiationPayload::Bid(b))
-            if initial.id() == follower_parent.id() =>
+        (direction, NegotiationPayload::Bid(b))
+            if direction.utxo_first() && initial.id() == follower_parent.id() =>
         {
             initial.check_binding(&context(false), now)?;
             (
@@ -122,7 +122,7 @@ pub fn bind_statement(
                 b.amount,
             )
         }
-        (Direction::WowForLtc, NegotiationPayload::ReverseIntent(b)) => {
+        (direction, NegotiationPayload::ReverseIntent(b)) if !direction.utxo_first() => {
             initial.check_binding(&context(true), now)?;
             (
                 b.protocol_version,
@@ -138,8 +138,8 @@ pub fn bind_statement(
     follower_parent.check_binding(&context(false), now)?;
     accept_parent.check_binding(&context(true), now)?;
     let (follower_key, destination) = match (s.direction, follower_parent.payload()) {
-        (Direction::LtcForWow, NegotiationPayload::Bid(b)) => (b.pkaf, &b.dest_af),
-        (Direction::WowForLtc, NegotiationPayload::ReverseIntentAccept(b)) => (b.pkaf, &b.dest_af),
+        (direction, NegotiationPayload::Bid(b)) if direction.utxo_first() => (b.pkaf, &b.dest_af),
+        (direction, NegotiationPayload::ReverseIntentAccept(b)) if !direction.utxo_first() => (b.pkaf, &b.dest_af),
         _ => return Err(Error("statement follower parent differs")),
     };
     let NegotiationPayload::Accept(a) = accept_parent.payload() else {
@@ -455,5 +455,5 @@ pub(super) fn bind_retained_leader_lock_spend(
 /// The statement itself commits the direction and every economic endpoint.
 #[cfg(any(feature="basicswap-native-refund",feature="basicswap-native-lock-spend"))]
 fn owned_economic_direction(direction:Direction)->bool {
-    direction==Direction::LtcForWow || (cfg!(feature="basicswap-owned-reverse") && direction==Direction::WowForLtc)
+    direction.utxo_first() || cfg!(feature="basicswap-owned-reverse")
 }

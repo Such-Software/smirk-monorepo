@@ -199,7 +199,7 @@ impl HistoricalReverse {
         let offer=s.offer.as_ref().ok_or(Error("reverse recovery offer missing"))?;
         let ack=s.ack.as_ref().ok_or(Error("reverse recovery ACK missing"))?;
         let key=key(&offer.messaging)?;
-        if a.reverse_bid().is_none() || session.direction!=crate::basicswap::negotiation::Direction::WowForLtc
+        if a.reverse_bid().is_none() || session.direction.utxo_first()
             || session.role!=crate::basicswap::protocol_vault::SignerRole::Follower
             || s.scope!=r.scope || Some(s.approval.commitment())!=a.reverse_owner_approval()
             || offer.record.id!=session.offer_id || offer.record.event_id!=a.offer_event || ack.record.event_id!=r.connection

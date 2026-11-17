@@ -187,7 +187,7 @@ impl RequesterBinding {
             destination,
             deadline,
             SignerRole::Follower,
-            Direction::LtcForWow,
+            Direction::from_offer_ids(terms.coin_from, terms.coin_to)?,
         )?;
         let fee_from = number(&p.fee_from)?;
         let fee_to = number(&p.fee_to)?;
@@ -229,7 +229,7 @@ impl RequesterBinding {
             codec: if active_policy.is_some(){"owned-request-active-v1"}else{"owned-request-v1"},
             network: "mainnet",
             role: "follower",
-            direction: "ltc-for-wow",
+            direction: Direction::from_offer_ids(terms.coin_from, terms.coin_to)?.name(),
             wallet_scope32: hex::encode(wallet),
             approval_id32: hex::encode(id),
             approval_commitment32: hex::encode(approval),

@@ -102,4 +102,5 @@ pub fn version() -> String {
 #[cfg(feature = "wallet-wow-spend-preparation")]
 mod wow_spend;
 #[cfg(feature = "wallet-wow-spend-preparation")]
-pub use wow_spend::{prepare_wallet_wow_spend, validate_wallet_wow_spend_preparation, sign_wallet_wow_spend_exact, validate_wallet_wow_spend_signed};
+pub use wow_spend::{prepare_wallet_wow_spend, validate_wallet_wow_spend_preparation, sign_wallet_wow_spend_exact, validate_wallet_wow_spend_signed,
+    prepare_wallet_xmr_spend, validate_wallet_xmr_spend_preparation, sign_wallet_xmr_spend_exact, validate_wallet_xmr_spend_signed};

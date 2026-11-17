@@ -97,10 +97,7 @@ impl ImmutableSession {
         })
     }
     pub(crate) fn direction_tag(&self) -> u8 {
-        match self.direction {
-            Direction::LtcForWow => 1,
-            Direction::WowForLtc => 2,
-        }
+        self.direction.tag()
     }
     pub fn digest(&self) -> [u8; 32] {
         let mut h = Sha256::new();

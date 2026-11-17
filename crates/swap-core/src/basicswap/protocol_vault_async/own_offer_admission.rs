@@ -48,7 +48,7 @@ impl MakerApproval {
             fee_to,
             deadline,
         };
-        if role != SignerRole::Leader || direction != Direction::LtcForWow {
+        if role != SignerRole::Leader || !direction.utxo_first() || direction != Direction::from_offer_ids(terms.coin_from, terms.coin_to)? {
             return Err(Error("ordinary maker approval required"));
         }
         value.validate()?;
@@ -56,12 +56,12 @@ impl MakerApproval {
     }
     pub(in crate::basicswap) fn validate(&self) -> Result<()> {
         let t = self.terms();
-        if self.wallet == [0; 32]
+        let direction = Direction::from_offer_ids(t.coin_from, t.coin_to)?;
+        if !direction.utxo_first() || (!direction.pair().is_legacy() && t.protocol_version != 8)
+            || self.wallet == [0; 32]
             || self.approval == [0; 32]
             || self.deadline == 0
             || !matches!(t.protocol_version, 7 | 8)
-            || t.coin_from != 3
-            || t.coin_to != 9
             || t.amount_from <= 100000
             || t.amount_from >= 1_000_000_000_000_000
             || t.amount_to <= 100_000_000
@@ -78,6 +78,12 @@ impl MakerApproval {
             return Err(Error("owned offer approval bounds refused"));
         }
         Ok(())
+    }
+    pub(in crate::basicswap) fn direction(&self) -> Result<Direction> {
+        let t = self.terms();
+        let value = Direction::from_offer_ids(t.coin_from, t.coin_to)?;
+        if !value.utxo_first() { return Err(Error("ordinary maker offer order refused")); }
+        Ok(value)
     }
     pub(in crate::basicswap) fn terms(&self) -> Offer {
         let n = self.numbers;

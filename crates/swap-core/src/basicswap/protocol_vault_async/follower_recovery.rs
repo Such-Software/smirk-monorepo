@@ -47,6 +47,8 @@ pub(super) struct JointCustody {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RecoveryCapsule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pair: Option<crate::basicswap::chain_pair::ChainPair>,
     version: u8,
     pub(super) wallet: [u8; 32],
     scope: [u8; 32],
@@ -133,6 +135,7 @@ pub(super) fn original_open_calls(reset: bool) -> u64 {
     })
 }
 impl RecoveryCapsule {
+    pub(super) fn chain_pair(&self) -> crate::basicswap::chain_pair::ChainPair { self.pair.unwrap_or_default() }
     fn issue(
         checkpoint: OriginalCheckpoint<'_>,
         policy: RecoveryPolicy,
@@ -174,7 +177,9 @@ impl RecoveryCapsule {
             return Err(Failure::Identity);
         }
         let keys = state.own.recovery_joint(&state.bound)?;
+        let pair = a.chain_pair();
         let out = Self {
+            pair: (!pair.is_legacy()).then_some(pair),
             version: if a.reverse_bid().is_some() {2} else {1},
             wallet: policy.wallet,
             scope,
@@ -332,7 +337,8 @@ impl RecoveryCapsule {
         {
             return Err(Failure::Identity);
         }
-        if self.version != if a.reverse_bid().is_some() {2} else {1}
+        if self.chain_pair() != a.chain_pair() || self.pair.is_some_and(crate::basicswap::chain_pair::ChainPair::is_legacy)
+            || self.version != if a.reverse_bid().is_some() {2} else {1}
             || self.scope != a.route.scope
             || self.session != a.session.digest()
             || self.graph != state.bound.graph
@@ -1084,7 +1090,7 @@ impl RecoveryCapsule {
                 prepared,
             )?;
         } else {
-            let tx = wow_deposit_evidence::parse_transaction(signed)?;
+            let tx = wow_deposit_evidence::parse_transaction_for(self.chain_pair().privacy, signed)?;
             wow_settlement::validate_cached(
                 &self.settlement_view(),
                 &proof.settlement_view(),
@@ -1249,7 +1255,7 @@ pub(super) struct CaptureRequest {
 impl RecoveryCapsule {
     pub(super) fn first_exposure_cutoff(&self) -> Result<u64> {
         self.message_until
-            .checked_sub(ltc_evidence::COMPLETION_BUDGET_SECONDS)
+            .checked_sub(ltc_evidence::completion_budget_seconds(self.chain_pair()))
             .ok_or(Failure::Clock)
     }
 }
@@ -1372,7 +1378,7 @@ impl PreparedSweepSeal {
 /// direction flag. Forward derivation and serialized records remain unchanged.
 fn recovery_key_from_protocol(key:&[u8;32],wallet:[u8;32],session:&ImmutableSession)->Zeroizing<[u8;32]> {
     #[cfg(feature="basicswap-owned-reverse")]
-    if session.direction==crate::basicswap::negotiation::Direction::WowForLtc {
+    if !session.direction.utxo_first() {
         return super::reverse_owner_keys::follower_recovery_from_protocol(key,wallet,session.digest());
     }
     requester_owner_keys::recovery_from_protocol(key,wallet,session.digest())

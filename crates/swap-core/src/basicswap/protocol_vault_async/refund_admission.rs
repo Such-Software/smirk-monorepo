@@ -23,11 +23,14 @@ impl CheckedOfferFeePolicy {
         let offer = CheckedOffer::from_received(received, now).map_err(Failure::Protocol)?;
         let from = received.message().integer(15).map_err(Failure::Protocol)?;
         let to = received.message().integer(16).map_err(Failure::Protocol)?;
-        let (from,to)=match (offer.advertisement.terms.coin_from,offer.advertisement.terms.coin_to) {
-            (3,9)=>(from,to),
+        let terms = &offer.advertisement.terms;
+        let direction = crate::basicswap::negotiation::Direction::from_offer_ids(terms.coin_from, terms.coin_to).map_err(Failure::Protocol)?;
+        if !direction.pair().is_legacy() && terms.protocol_version != 8 { return Err(Failure::Identity); }
+        let (from,to) = if direction.utxo_first() { (from,to) } else {
             #[cfg(feature = "basicswap-owned-reverse")]
-            (9,3)=>(to,from),
-            _=>return Err(Failure::Identity),
+            { (to,from) }
+            #[cfg(not(feature = "basicswap-owned-reverse"))]
+            { return Err(Failure::Identity); }
         };
         FeeRate::sat_per_kvb(from).map_err(Failure::Protocol)?;
         if from == 0 || to == 0 || to > 2_000_000_000 {
@@ -406,7 +409,7 @@ fn expected_parent(original: &admission::AdmittedPreBid, own: &CommittedFollower
 fn graph_for_accept(original:&admission::AdmittedPreBid,own:&CommittedFollowerParent,
     a:&super::super::negotiation::Accept,leader_destination:[u8;20],fee_from:u64)
     ->Result<(SuppliedLockTransaction,Terms,Graph,[u8;32])>{
-        let lock = SuppliedLockTransaction::decode(&a.lock_tx).map_err(Failure::Protocol)?;
+        let lock = SuppliedLockTransaction::decode_for_asset(original.chain_pair().utxo,&a.lock_tx).map_err(Failure::Protocol)?;
         let delay = CsvDelay::seconds(
             u32::try_from(original.terms.lock_value).map_err(|_| Failure::Identity)?,
         )
@@ -414,7 +417,7 @@ fn graph_for_accept(original:&admission::AdmittedPreBid,own:&CommittedFollowerPa
         if original.terms.lock_type != 2 {
             return Err(Failure::Identity);
         }
-        let terms = Terms::new(
+        let terms = Terms::new_for_asset(original.chain_pair().utxo,
             a.pkal,
             own.key,
             own.amount,

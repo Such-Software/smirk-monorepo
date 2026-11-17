@@ -1,7 +1,7 @@
 //! Ordinary leader admission from a committed responder and an actual verified Bid.
 use super::super::{
     ltc_graph::{CsvDelay, Destination, FeeRate, Graph, SuppliedLockTransaction, Terms},
-    negotiation::{AuthenticatedNegotiation, Direction, ExpectedContext, NegotiationPayload},
+    negotiation::{AuthenticatedNegotiation, ExpectedContext, NegotiationPayload},
     protocol_vault::{Network, SignerRole},
     verification::{NegotiatedProofRole, VerifiedNegotiatedDleag},
 };
@@ -73,6 +73,8 @@ impl LeaderTemplateApproval {
         FeeRate::sat_per_kvb(maker.script_fee()).map_err(Failure::Protocol)?;
         CsvDelay::seconds(u32::try_from(maker.terms().lock_value).map_err(|_| Failure::Identity)?)
             .map_err(Failure::Protocol)?;
+        let terms = maker.terms();
+        let max_money = crate::basicswap::chain_pair::ChainPair::from_offer_ids(terms.coin_from, terms.coin_to).map_err(Failure::Protocol)?.0.utxo.max_money();
         if self.maker != maker.commitment()
             || self.approval == [0; 32]
             || self.destination == [0; 20]
@@ -82,7 +84,7 @@ impl LeaderTemplateApproval {
             || self.inputs.len() > 256
             || self.outputs.is_empty()
             || self.outputs.len() > 256
-            || self.max_fee > 8_400_000_000_000_000
+            || self.max_fee > max_money
         {
             return Err(Failure::Identity);
         }
@@ -96,7 +98,7 @@ impl LeaderTemplateApproval {
                 .checked_add(i.asserted_value)
                 .ok_or(Failure::Identity)?;
         }
-        if total > 8_400_000_000_000_000 {
+        if total > max_money {
             return Err(Failure::Identity);
         }
         let mut swaps = 0;
@@ -175,7 +177,9 @@ impl LeaderTemplateApproval {
         let t = maker.terms();
         let delay = CsvDelay::seconds(u32::try_from(t.lock_value).map_err(|_| Failure::Identity)?)
             .map_err(Failure::Protocol)?;
-        let terms = Terms::new(
+        let asset = crate::basicswap::chain_pair::ChainPair::from_offer_ids(t.coin_from,t.coin_to).map_err(Failure::Protocol)?.0.utxo;
+        let terms = Terms::new_for_asset(
+            asset,
             kal,
             kaf,
             maker.script_amount(),
@@ -218,7 +222,7 @@ impl LeaderTemplateApproval {
         if bytes.len() > 32_768 {
             return Err(Failure::Identity);
         }
-        let lock = SuppliedLockTransaction::decode(&bytes).map_err(Failure::Protocol)?;
+        let lock = SuppliedLockTransaction::decode_for_asset(terms.asset(), &bytes).map_err(Failure::Protocol)?;
         let graph = Graph::build(&lock, &terms).map_err(Failure::Protocol)?;
         graph.validate(&lock, &terms).map_err(Failure::Protocol)?;
         let digest = super::super::otves_statement::graph_digest(&lock, &terms, &graph)
@@ -319,7 +323,7 @@ fn inspect_peer_candidate(
     };
     let expected = ExpectedContext {
         scope: route.transcript,
-        direction: Direction::LtcForWow,
+        direction: maker.direction().map_err(Failure::Protocol)?,
         offer_id: route.offer_id,
         bid_id: *parent.id(),
         expected_sender: route.taker,
@@ -378,7 +382,7 @@ impl AdmittedLeaderBid {
     pub(super) fn from_reverse(origin:super::reverse_admission::AdmittedReverseLeader,
         template:LeaderTemplateApproval,now:u64)->Result<Self> {
         template.validate(&origin.approval)?;
-        if now<origin.checked_at || origin.session.direction!=Direction::WowForLtc
+        if now<origin.checked_at || origin.session.direction.utxo_first()
             || origin.session.role!=SignerRole::Leader {return Err(Failure::Identity);}
         let deadline=origin.session.deadline.min(template.deadline);
         if now>=deadline {return Err(Failure::Clock);}
@@ -389,7 +393,7 @@ impl AdmittedLeaderBid {
         let mut h=Sha256::new();h.update(b"Smirk/reverse-requester-leader/graph-session/v1\0");
         h.update(origin.session.scope);h.update(template.commitment());
         let session=ImmutableSession::new(origin.approval.wallet(),h.finalize().into(),Network::Mainnet,
-            Direction::WowForLtc,SignerRole::Leader,origin.session.offer_id,origin.session.leader_messaging,
+            origin.session.direction,SignerRole::Leader,origin.session.offer_id,origin.session.leader_messaging,
             origin.session.follower_messaging,origin.session.leader_route,origin.session.follower_route,effective_deadline)
             .map_err(Failure::Protocol)?;
         let template_until=template.deadline;
@@ -445,7 +449,7 @@ impl AdmittedLeaderBid {
             maker.wallet,
             scope.finalize().into(),
             Network::Mainnet,
-            Direction::LtcForWow,
+            maker.direction().map_err(Failure::Protocol)?,
             SignerRole::Leader,
             route.offer_id,
             route.maker,
@@ -586,11 +590,13 @@ impl LeaderPublicContext {
                 .map_err(|_| Failure::Identity)?,
             self.destination,
         )?;
-        let lock = SuppliedLockTransaction::decode(&r.lock).map_err(Failure::Protocol)?;
         let t = self.maker.terms();
+        let asset = crate::basicswap::chain_pair::ChainPair::from_offer_ids(t.coin_from,t.coin_to).map_err(Failure::Protocol)?.0.utxo;
+        let lock = SuppliedLockTransaction::decode_for_asset(asset, &r.lock).map_err(Failure::Protocol)?;
         let delay = CsvDelay::seconds(u32::try_from(t.lock_value).map_err(|_| Failure::Identity)?)
             .map_err(Failure::Protocol)?;
-        let terms = Terms::new(
+        let terms = Terms::new_for_asset(
+            asset,
             kal,
             self.kaf
                 .as_slice()

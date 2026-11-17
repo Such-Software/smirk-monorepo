@@ -45,11 +45,11 @@ pub(super) fn revision_offset(state:&state_refund_bundle::State)->Result<u64>{
 pub(super) fn canonical_graph(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid)->Result<(SuppliedLockTransaction,Terms,Graph)> {
     let m=state.lock_spend.as_ref().ok_or(Failure::Identity)?;
     refund_materializer::verify_claim(state,original,&m.lock,&m.refund_spend,&m.claim)?;
-    let lock=SuppliedLockTransaction::decode(&m.lock).map_err(Failure::Protocol)?;
+    let lock=SuppliedLockTransaction::decode_for_asset(original.chain_pair().utxo,&m.lock).map_err(Failure::Protocol)?;
     let refund:bitcoin::Transaction=bitcoin::consensus::deserialize(&m.refund_spend).map_err(|_|Failure::Identity)?;
     let script=refund.output[0].script_pubkey.as_bytes();
     let delay=CsvDelay::seconds(u32::try_from(original.terms.lock_value).map_err(|_|Failure::Identity)?).map_err(Failure::Protocol)?;
-    let terms=Terms::new(state.bound.kal.as_slice().try_into().map_err(|_|Failure::Identity)?,state.own.public.as_slice().try_into().map_err(|_|Failure::Identity)?,original.script_amount(),delay,delay,FeeRate::sat_per_kvb(state.bound.fee_from).map_err(Failure::Protocol)?,Destination::p2wpkh(script[2..].try_into().map_err(|_|Failure::Identity)?),Destination::p2wpkh(original.destination)).map_err(Failure::Protocol)?;
+    let terms=Terms::new_for_asset(original.chain_pair().utxo,state.bound.kal.as_slice().try_into().map_err(|_|Failure::Identity)?,state.own.public.as_slice().try_into().map_err(|_|Failure::Identity)?,original.script_amount(),delay,delay,FeeRate::sat_per_kvb(state.bound.fee_from).map_err(Failure::Protocol)?,Destination::p2wpkh(script[2..].try_into().map_err(|_|Failure::Identity)?),Destination::p2wpkh(original.destination)).map_err(Failure::Protocol)?;
     let graph=Graph::build(&lock,&terms).map_err(Failure::Protocol)?;Ok((lock,terms,graph))
 }
 impl StoredClaim {

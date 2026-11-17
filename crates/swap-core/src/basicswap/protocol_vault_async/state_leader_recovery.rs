@@ -132,7 +132,7 @@ pub(super) fn upgrade(
     Ok(V5Engine { original, state })
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut bytes = if session.direction==super::super::negotiation::Direction::WowForLtc {
+    let mut bytes = if !session.direction.utxo_first() {
         b"Smirk/reverse-requester-leader/recovery-checkpoint/v1\0".to_vec()
     } else {b"Smirk/native-leader/recovery-checkpoint/v5\0".to_vec()};
     bytes.extend_from_slice(&session.digest());

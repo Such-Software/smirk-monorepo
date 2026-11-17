@@ -5,8 +5,8 @@
 //! unspentness, inclusion, change ownership, fee policy, or deadline safety.
 //! Signatures, adaptor proofs, custody, chain admission and broadcast are absent.
 
+use super::chain_pair::UtxoAsset;
 use super::{Error, Result};
-use sha2::{Digest, Sha256};
 use bitcoin::{
     absolute::LockTime,
     consensus::{deserialize, serialize},
@@ -18,7 +18,9 @@ use bitcoin::{
     transaction::Version,
     Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness,
 };
+use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 const MAX_MONEY: u64 = 84_000_000 * 100_000_000;
 const MAX_LOCK_BYTES: usize = 100_000;
 const MAX_LOCK_ITEMS: usize = 256;
@@ -101,6 +103,7 @@ impl Destination {
 /// refund-spend's fixed one-block delay has a different origin from lock1/lock2.
 #[derive(Clone, Debug)]
 pub struct Terms {
+    asset: UtxoAsset,
     leader: [u8; 33],
     follower: [u8; 33],
     amount: u64,
@@ -122,18 +125,46 @@ impl Terms {
         leader_destination: Destination,
         follower_destination: Destination,
     ) -> Result<Self> {
+        Self::new_for_asset(
+            UtxoAsset::Litecoin,
+            leader,
+            follower,
+            amount,
+            lock1,
+            lock2,
+            fee_rate,
+            leader_destination,
+            follower_destination,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_for_asset(
+        asset: UtxoAsset,
+        leader: [u8; 33],
+        follower: [u8; 33],
+        amount: u64,
+        lock1: CsvDelay,
+        lock2: CsvDelay,
+        fee_rate: FeeRate,
+        leader_destination: Destination,
+        follower_destination: Destination,
+    ) -> Result<Self> {
         PublicKey::from_slice(&leader).map_err(|_| Error("invalid leader public key"))?;
         PublicKey::from_slice(&follower).map_err(|_| Error("invalid follower public key"))?;
         if leader == follower {
             return Err(Error("role public keys must differ"));
         }
-        if !(P2WSH_DUST..=MAX_MONEY).contains(&amount) {
-            return Err(Error("swap amount outside Litecoin range or dust bound"));
+        if !(P2WSH_DUST..=asset.max_money()).contains(&amount) {
+            return Err(Error(match asset {
+                UtxoAsset::Litecoin => "swap amount outside Litecoin range or dust bound",
+                UtxoAsset::Bitcoin => "swap amount outside Bitcoin range or dust bound",
+            }));
         }
         if lock1.0 & TIME_FLAG != lock2.0 & TIME_FLAG {
             return Err(Error("negotiated CSV delays use different modes"));
         }
         Ok(Self {
+            asset,
             leader,
             follower,
             amount,
@@ -143,6 +174,9 @@ impl Terms {
             leader_destination,
             follower_destination,
         })
+    }
+    pub fn asset(&self) -> UtxoAsset {
+        self.asset
     }
     pub fn leader_key(&self) -> &[u8; 33] {
         &self.leader
@@ -192,6 +226,9 @@ impl Terms {
 pub struct SuppliedLockTransaction(Transaction);
 impl SuppliedLockTransaction {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::decode_for_asset(UtxoAsset::Litecoin, bytes)
+    }
+    pub fn decode_for_asset(asset: UtxoAsset, bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_LOCK_BYTES {
             return Err(Error("supplied lock transaction exceeds size bound"));
         }
@@ -219,15 +256,7 @@ impl SuppliedLockTransaction {
                 return Err(Error("supplied lock requires empty input scriptSig"));
             }
         }
-        let mut total = 0_u64;
-        for output in &tx.output {
-            total = total
-                .checked_add(output.value.to_sat())
-                .ok_or(Error("supplied lock output sum overflow"))?;
-            if total > MAX_MONEY {
-                return Err(Error("supplied lock outputs exceed Litecoin range"));
-            }
-        }
+        output_money_bound(&tx, asset)?;
         Ok(Self(tx))
     }
     pub fn transaction(&self) -> &Transaction {
@@ -235,9 +264,26 @@ impl SuppliedLockTransaction {
     }
 }
 
+fn output_money_bound(tx: &Transaction, asset: UtxoAsset) -> Result<()> {
+    let mut total = 0_u64;
+    for output in &tx.output {
+        total = total
+            .checked_add(output.value.to_sat())
+            .ok_or(Error("supplied lock output sum overflow"))?;
+        if total > asset.max_money() {
+            return Err(Error(match asset {
+                UtxoAsset::Litecoin => "supplied lock outputs exceed Litecoin range",
+                UtxoAsset::Bitcoin => "supplied lock outputs exceed Bitcoin range",
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// Unsigned templates. Validation compares canonical complete transaction bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Graph {
+    pub asset: UtxoAsset,
     pub refund: Transaction,
     pub refund_spend: Transaction,
     pub swipe: Transaction,
@@ -245,6 +291,8 @@ pub struct Graph {
 }
 impl Graph {
     pub fn build(lock: &SuppliedLockTransaction, terms: &Terms) -> Result<Self> {
+        // A lock decoded through the legacy wrapper still needs the selected chain bound.
+        output_money_bound(lock.transaction(), terms.asset)?;
         let expected = terms.lock_output();
         let mut matches = lock
             .0
@@ -311,11 +359,15 @@ impl Graph {
             .ok_or(Error("claim fee overflow"))?;
         subtract_fee(&mut claim, fee, P2WPKH_DUST)?;
         Ok(Self {
+            asset: terms.asset,
             refund,
             refund_spend,
             swipe,
             claim,
         })
+    }
+    pub fn asset(&self) -> UtxoAsset {
+        self.asset
     }
     pub fn validate(&self, lock: &SuppliedLockTransaction, terms: &Terms) -> Result<()> {
         if self != &Self::build(lock, terms)? {
@@ -329,7 +381,12 @@ impl Graph {
     pub fn digest(&self, lock: &SuppliedLockTransaction, terms: &Terms) -> Result<[u8; 32]> {
         self.validate(lock, terms)?;
         let mut h = Sha256::new();
-        h.update(b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/graph/v1\0");
+        match self.asset {
+            UtxoAsset::Litecoin => {
+                h.update(b"Smirk/BasicSwap/v7/ltc-wow-mainnet/stock196/graph/v1\0")
+            }
+            UtxoAsset::Bitcoin => h.update(b"Smirk/BasicSwap/bitcoin-mainnet/graph/v1\0"),
+        }
         for bytes in [
             serialize(lock.transaction()),
             serialize(&self.refund),
@@ -345,8 +402,8 @@ impl Graph {
                     .to_be_bytes(),
             );
             h.update(bytes);
-    }
-    Ok(h.finalize().into())
+        }
+        Ok(h.finalize().into())
     }
     /// BIP143 SIGHASH_ALL, in refund/refund-spend/swipe/claim order.
     pub fn sighashes(

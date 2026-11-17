@@ -75,6 +75,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let graph = if let Some(values) = request.templates {
         Graph {
+            asset: swap_core::basicswap::chain_pair::UtxoAsset::Litecoin,
             refund: transaction(&values[0])?,
             refund_spend: transaction(&values[1])?,
             swipe: transaction(&values[2])?,

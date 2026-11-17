@@ -469,7 +469,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         #[cfg(feature = "basicswap-native-follower")]
         if let StateEngine::ProtocolV2(v) = &engine.flavor {
             if engine.session.role != super::protocol_vault::SignerRole::Follower
-                || engine.session.direction != if v.admission.reverse_bid().is_some() {super::negotiation::Direction::WowForLtc} else {super::negotiation::Direction::LtcForWow}
+                || engine.session.direction.utxo_first() == v.admission.reverse_bid().is_some()
                 || engine.session != v.admission.session
             {
                 return Err(Failure::Identity);
@@ -481,7 +481,7 @@ impl<S: AsyncFencedStore, C: LiveContext, R> Authority<S, C, R> {
         #[cfg(feature = "basicswap-native-leader")]
         if let StateEngine::LeaderV3(v) = &mut engine.flavor {
             if engine.session.role != super::protocol_vault::SignerRole::Leader
-                || engine.session.direction != if v.admission.public.maker.reverse() {super::negotiation::Direction::WowForLtc} else {super::negotiation::Direction::LtcForWow}
+                || engine.session.direction.utxo_first() == v.admission.public.maker.reverse()
                 || engine.session != v.admission.session
                 || observed.now < v.admission.public.checked_at
             {

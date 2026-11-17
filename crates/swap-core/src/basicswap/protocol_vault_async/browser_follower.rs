@@ -241,6 +241,13 @@ enum OriginalBinding {
     Reverse(Rc<super::reverse_import::MakerBinding>),
 }
 impl OriginalBinding {
+    fn chain_pair(&self)->crate::basicswap::Result<crate::basicswap::chain_pair::ChainPair> {
+        match self {
+            Self::Forward(v)=>crate::basicswap::chain_pair::ChainPair::from_offer_ids(v.terms().coin_from,v.terms().coin_to).map(|v|v.0),
+            #[cfg(feature="browser-owned-reverse")]
+            Self::Reverse(v)=>Ok(v.context().descriptor().direction()?.pair()),
+        }
+    }
     // The reverse feature adds a genuinely fallible origin branch to this shared contract.
     #[cfg_attr(not(feature="browser-owned-reverse"),allow(clippy::unnecessary_wraps))]
     fn forward(&self)->crate::basicswap::Result<&Rc<RequesterBinding>> {
@@ -271,6 +278,9 @@ struct Lifetime {
     recovery_stores: RefCell<Vec<BrowserFencedStore>>,
 }
 impl Lifetime {
+    fn completion_budget_seconds(&self)->crate::basicswap::Result<u64> {
+        Ok(ltc_evidence::completion_budget_seconds(self.binding.chain_pair()?))
+    }
     fn stage_current(&self) -> crate::basicswap::Result<u64> {
         let stage = self
             .stage
@@ -422,7 +432,7 @@ type NativeOwner =
 struct Msg3Exposure { input: [u8;32], binding: [u8;32], until: u64 }
 enum Exposure { Ordinary, Msg3(Msg3Exposure), Snapshot }
 impl Exposure {
-    fn accept(&self, now: u64, until: Option<u64>, msg3: &RefCell<Option<Msg3Exposure>>, snapshot: &Cell<bool>) -> crate::basicswap::Result<()> {
+    fn accept(&self, completion_budget_seconds:u64, now: u64, until: Option<u64>, msg3: &RefCell<Option<Msg3Exposure>>, snapshot: &Cell<bool>) -> crate::basicswap::Result<()> {
         match self {
             Self::Msg3(first) if msg3.borrow().is_none() => {
                 if now >= first.until { return Err(Error("follower projection expired")); }
@@ -430,7 +440,7 @@ impl Exposure {
             }
             Self::Snapshot if !snapshot.get() => {
                 let until = until.ok_or(Error("follower projection expired"))?;
-                if now.checked_add(ltc_evidence::COMPLETION_BUDGET_SECONDS)
+                if now.checked_add(completion_budget_seconds)
                     .ok_or(Error("follower projection expired"))? >= until {
                     return Err(Error("follower projection expired"));
                 }
@@ -511,7 +521,7 @@ impl Control {
                                 if until.is_some_and(|u| now >= u) {
                                     Err(Error("follower projection expired"))
                                 } else {
-                                    exposure.accept(now, until, &c.msg3_exposed, &c.snapshot_exposed)?;
+                                    exposure.accept(c.life.completion_budget_seconds()?, now, until, &c.msg3_exposed, &c.snapshot_exposed)?;
                                     Ok(value)
                                 }
                             })

@@ -1,6 +1,7 @@
 //! Private raw WOW evidence. Only the concrete settlement capsule can call this module.
 //! Chain membership is relative to the explicitly selected honest node, not SPV/PoW.
 use super::{SettlementCapsule, WowAnchor};
+use crate::basicswap::chain_pair::PrivacyAsset;
 use curve25519_dalek::{
     constants::ED25519_BASEPOINT_POINT, edwards::CompressedEdwardsY, traits::IsIdentity,
 };
@@ -106,6 +107,7 @@ struct SourceEvidence {
 
 /// No caller constructor, Serde, Debug or Clone. Fresh admission is not restored from labels.
 pub(in crate::basicswap::protocol_vault_async) struct VerifiedWowDeposit {
+    asset: PrivacyAsset,
     capsule: [u8; 32],
     transaction: [u8; 32],
     raw_transaction: Vec<u8>,
@@ -121,7 +123,7 @@ pub(in crate::basicswap::protocol_vault_async) struct VerifiedWowDeposit {
 impl VerifiedWowDeposit {
     pub(in crate::basicswap::protocol_vault_async) fn digest(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
-        hash.update(DOMAIN);
+        hash.update(match self.asset { PrivacyAsset::Wownero => DOMAIN, PrivacyAsset::Monero => b"Smirk/native-xmr-deposit/v1\0" });
         hash.update(self.capsule);
         hash.update(self.transaction);
         hash.update(self.output_index.to_be_bytes());
@@ -182,7 +184,7 @@ impl VerifiedWowDeposit {
     /// Public source bytes and validated associations only, sealed inside the native case.
     /// Decoding this record must not mint a fresh VerifiedWowDeposit.
     pub(in crate::basicswap::protocol_vault_async) fn stored_bytes(&self) -> Vec<u8> {
-        let mut bytes = b"Smirk/stored-wow-deposit/v1\0".to_vec();
+        let mut bytes = match self.asset { PrivacyAsset::Wownero => b"Smirk/stored-wow-deposit/v1\0".as_slice(), PrivacyAsset::Monero => b"Smirk/stored-xmr-deposit/v1\0".as_slice() }.to_vec();
         bytes.extend(self.capsule);
         bytes.extend(self.transaction);
         bytes.extend(self.output_index.to_be_bytes());
@@ -226,9 +228,13 @@ pub(in crate::basicswap::protocol_vault_async) fn point(bytes: [u8; 32]) -> Resu
     }
     Ok(Point::from(value))
 }
+#[cfg(test)]
 pub(in crate::basicswap::protocol_vault_async) fn parse_transaction(
     bytes: &[u8],
 ) -> Result<Transaction> {
+    parse_transaction_for(PrivacyAsset::Wownero, bytes)
+}
+pub(in crate::basicswap::protocol_vault_async) fn parse_transaction_for(asset: PrivacyAsset, bytes: &[u8]) -> Result<Transaction> {
     if bytes.is_empty() || bytes.len() > MAX_TX {
         return Err(EvidenceError::Bounds);
     }
@@ -247,7 +253,7 @@ pub(in crate::basicswap::protocol_vault_async) fn parse_transaction(
             .prefix()
             .inputs
             .iter()
-            .any(|input| !matches!(input,Input::ToKey{key_offsets,..} if key_offsets.len()==22))
+            .any(|input| !matches!(input,Input::ToKey{key_offsets,..} if key_offsets.len()==asset.ring_len()))
     {
         return Err(EvidenceError::Unsupported);
     }
@@ -255,7 +261,7 @@ pub(in crate::basicswap::protocol_vault_async) fn parse_transaction(
         Transaction::V2 {
             proofs: Some(proofs),
             ..
-        } if proofs.rct_type() == RctType::WowneroClsagBulletproofPlus => (),
+        } if proofs.rct_type() == super::privacy_rct(asset) => (),
         _ => return Err(EvidenceError::Unsupported),
     }
     Ok(tx)
@@ -276,6 +282,31 @@ fn parse_block(source: &SourceBlock) -> Result<WowneroBlock> {
         return Err(EvidenceError::Unsupported);
     }
     Ok(block)
+}
+
+struct SelectedBlock { block: monero_wallet::block::Block, id: [u8; 32] }
+impl SelectedBlock { fn hash(&self) -> [u8; 32] { self.id } }
+fn parse_selected_block(asset: PrivacyAsset, source: &SourceBlock) -> Result<SelectedBlock> {
+    match asset {
+        PrivacyAsset::Wownero => {
+            let block = parse_block(source)?;
+            let id = block.hash().map_err(|_| EvidenceError::Malformed)?;
+            Ok(SelectedBlock { block: block.block, id })
+        }
+        PrivacyAsset::Monero => {
+            let bytes = decode_hex(&source.blob, MAX_BLOCK)?;
+            let mut reader = bytes.as_slice();
+            let block = monero_wallet::block::Block::read(&mut reader).map_err(|_| EvidenceError::Malformed)?;
+            if !reader.is_empty() || block.serialize() != bytes || block.hash() != hash32(&source.hash)?
+                || u64::try_from(block.number()).map_err(|_| EvidenceError::Bounds)? != source.height {
+                return Err(EvidenceError::Binding);
+            }
+            // The supported Monero CLSAG/Bulletproof+ mainnet generation is HF16.
+            if block.header.hardfork_version != 16 { return Err(EvidenceError::Unsupported); }
+            let id = block.hash();
+            Ok(SelectedBlock { block, id })
+        }
+    }
 }
 
 fn owned_output(
@@ -351,7 +382,7 @@ fn owned_output(
             opened[i] = amount[i] ^ amount_mask[i];
         }
         let commitment = Commitment::new(mask, u64::from_le_bytes(opened));
-        // Legacy WOWtype8 writesC/8; daemonDB/get_outs storesC. Reject torsion/identity before scaling.
+        // WOW type 8 writes C/8; Monero type 6 writes C directly.
         let wire_commitment = point(
             proofs
                 .base
@@ -360,13 +391,13 @@ fn owned_output(
                 .ok_or(EvidenceError::Malformed)?
                 .to_bytes(),
         )?;
-        if wire_commitment
-            .into()
-            .mul_by_cofactor()
-            .compress()
-            .to_bytes()
-            != commitment.commit().compress().to_bytes()
-        {
+        let expected = commitment.commit().compress().to_bytes();
+        let actual = match proofs.rct_type() {
+            RctType::WowneroClsagBulletproofPlus => wire_commitment.into().mul_by_cofactor().compress().to_bytes(),
+            RctType::ClsagBulletproofPlus => wire_commitment.compress().to_bytes(),
+            _ => return Err(EvidenceError::Unsupported),
+        };
+        if actual != expected {
             return Err(EvidenceError::Amount);
         }
         if found.is_some() {
@@ -397,7 +428,7 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
             .0
             .windows(2)
             .any(|pair| pair[0].height >= pair[1].height)
-        || (!source.ring.0.is_empty() && source.ring.0.len() != 22)
+        || (!source.ring.0.is_empty() && source.ring.0.len() != capsule.chain_pair.privacy.ring_len())
         || source.output_indices.0.is_empty()
         || source
             .output_indices
@@ -417,7 +448,7 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
     }
     let mut blocks = Vec::new();
     for block in &source.blocks.0 {
-        blocks.push(parse_block(block)?);
+        blocks.push(parse_selected_block(capsule.chain_pair.privacy, block)?);
     }
     let find = |height: u64| {
         source
@@ -429,7 +460,7 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
     };
     let inclusion = find(source.inclusion_height)?;
     let tip = find(source.tip_height)?;
-    if blocks[tip].hash().map_err(|_| EvidenceError::Malformed)? != hash32(&source.tip_hash)? {
+    if blocks[tip].hash() != hash32(&source.tip_hash)? {
         return Err(EvidenceError::Binding);
     }
     let parent = find(
@@ -439,24 +470,19 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
             .ok_or(EvidenceError::Bounds)?,
     )?;
     if blocks[tip].block.header.previous
-        != blocks[parent]
-            .hash()
-            .map_err(|_| EvidenceError::Malformed)?
+        != blocks[parent].hash()
     {
         return Err(EvidenceError::Reorg);
     }
     if let Some(anchor) = &capsule.wow_anchor {
         if source.tip_height < anchor.height
-            || blocks[find(anchor.height)?]
-                .hash()
-                .map_err(|_| EvidenceError::Malformed)?
-                != anchor.hash
+            || blocks[find(anchor.height)?].hash() != anchor.hash
         {
             return Err(EvidenceError::Reorg);
         }
     }
     let raw_transaction = decode_hex(&source.transaction_blob, MAX_TX)?;
-    let tx = parse_transaction(&raw_transaction)?;
+    let tx = parse_transaction_for(capsule.chain_pair.privacy, &raw_transaction)?;
     let transaction = tx.hash();
     if transaction != hash32(&source.transaction)?
         || blocks[inclusion]
@@ -507,6 +533,7 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
             return Err(EvidenceError::Ownership);
         }
         found = Some(VerifiedWowDeposit {
+            asset: capsule.chain_pair.privacy,
             capsule: capsule.digest(),
             transaction,
             raw_transaction: raw_transaction.clone(),
@@ -517,13 +544,11 @@ pub(in crate::basicswap::protocol_vault_async) fn admit(
             commitment,
             inclusion: WowAnchor {
                 height: source.inclusion_height,
-                hash: blocks[inclusion]
-                    .hash()
-                    .map_err(|_| EvidenceError::Malformed)?,
+                hash: blocks[inclusion].hash(),
             },
             tip: WowAnchor {
                 height: source.tip_height,
-                hash: blocks[tip].hash().map_err(|_| EvidenceError::Malformed)?,
+                hash: blocks[tip].hash(),
             },
             source_digest: Sha256::digest(raw).into(),
         });
@@ -542,7 +567,7 @@ pub(in crate::basicswap::protocol_vault_async) fn retained_sweep_request(
     if anchor.height == 0 || anchor.height > 9_007_199_254_740_991 {
         return Err(EvidenceError::Bounds);
     }
-    let transaction = parse_transaction(signed)?.hash();
+    let transaction = parse_transaction_for(capsule.chain_pair.privacy, signed)?.hash();
     Ok(serde_json::json!({"transaction":hex::encode(transaction),"prior_tip_height":anchor.height}))
 }
 
@@ -575,20 +600,20 @@ pub(in crate::basicswap::protocol_vault_async) fn verify_retained_sweep_inclusio
     }
     let wire = decode_hex(&source.transaction_blob, MAX_TX)?;
     if wire != signed { return Err(EvidenceError::Binding); }
-    let tx = parse_transaction(&wire)?;
+    let tx = parse_transaction_for(capsule.chain_pair.privacy, &wire)?;
     if tx.hash() != hash32(&source.transaction)? { return Err(EvidenceError::Binding); }
-    let blocks: Vec<_> = source.blocks.0.iter().map(parse_block).collect::<Result<_>>()?;
+    let blocks: Vec<_> = source.blocks.0.iter().map(|block| parse_selected_block(capsule.chain_pair.privacy, block)).collect::<Result<_>>()?;
     let find = |height| source.blocks.0.iter().position(|b| b.height == height).ok_or(EvidenceError::Unknown);
     let inclusion = find(source.inclusion_height)?;
     let tip = find(source.tip_height)?;
-    let tip_hash = blocks[tip].hash().map_err(|_| EvidenceError::Malformed)?;
+    let tip_hash = blocks[tip].hash();
     if tip_hash != hash32(&source.tip_hash)? { return Err(EvidenceError::Binding); }
     let parent = find(source.tip_height.checked_sub(1).ok_or(EvidenceError::Bounds)?)?;
-    if blocks[tip].block.header.previous != blocks[parent].hash().map_err(|_| EvidenceError::Malformed)? {
+    if blocks[tip].block.header.previous != blocks[parent].hash() {
         return Err(EvidenceError::Reorg);
     }
     let anchor = capsule.wow_anchor.as_ref().ok_or(EvidenceError::Unknown)?;
-    if source.tip_height < anchor.height || blocks[find(anchor.height)?].hash().map_err(|_| EvidenceError::Malformed)? != anchor.hash {
+    if source.tip_height < anchor.height || blocks[find(anchor.height)?].hash() != anchor.hash {
         return Err(EvidenceError::Reorg);
     }
     if blocks[inclusion].block.transactions.iter().filter(|id| **id == tx.hash()).count() != 1 {
@@ -608,7 +633,7 @@ pub(in crate::basicswap::protocol_vault_async) fn ring_for_sweep(
     }
     let source: SourceEvidence =
         serde_json::from_slice(raw).map_err(|_| EvidenceError::Malformed)?;
-    if source.ring.0.len() != 22
+    if source.ring.0.len() != deposit.asset.ring_len()
         || source
             .ring
             .0
@@ -631,7 +656,7 @@ pub(in crate::basicswap::protocol_vault_async) fn ring_for_sweep(
         }
         if member.height == 0
             || member.height > deposit.tip.height
-            || deposit.tip.height - member.height + 1 < WOWNERO_RING_SPENDABLE_AGE
+            || deposit.tip.height - member.height + 1 < match deposit.asset { PrivacyAsset::Wownero => WOWNERO_RING_SPENDABLE_AGE, PrivacyAsset::Monero => 10 }
         {
             return Err(EvidenceError::RingYoung);
         }
@@ -688,7 +713,7 @@ impl StoredWowInput {
         &self,
         decoys: &Decoys,
     ) -> Result<()> {
-        if decoys.len() != 22
+        if decoys.len() != self.0.asset.ring_len()
             || decoys
                 .positions()
                 .get(usize::from(decoys.signer_index()))
@@ -747,7 +772,7 @@ pub(in crate::basicswap::protocol_vault_async) fn restore_for_sweep(
     capsule: &SettlementCapsule,
     bytes: &[u8],
 ) -> Result<StoredWowInput> {
-    let prefix = b"Smirk/stored-wow-deposit/v1\0";
+    let prefix: &[u8] = match capsule.chain_pair.privacy { PrivacyAsset::Wownero => b"Smirk/stored-wow-deposit/v1\0", PrivacyAsset::Monero => b"Smirk/stored-xmr-deposit/v1\0" };
     if bytes.len() > MAX_TX + 512 || !bytes.starts_with(prefix) {
         return Err(EvidenceError::Bounds);
     }
@@ -772,7 +797,7 @@ pub(in crate::basicswap::protocol_vault_async) fn restore_for_sweep(
     {
         return Err(EvidenceError::Binding);
     }
-    let tx = parse_transaction(&raw)?;
+    let tx = parse_transaction_for(capsule.chain_pair.privacy, &raw)?;
     if tx.hash() != transaction {
         return Err(EvidenceError::Binding);
     }
@@ -790,6 +815,7 @@ pub(in crate::basicswap::protocol_vault_async) fn restore_for_sweep(
         return Err(EvidenceError::Amount);
     }
     Ok(StoredWowInput(VerifiedWowDeposit {
+        asset: capsule.chain_pair.privacy,
         capsule: binding,
         transaction,
         raw_transaction: raw,
@@ -813,6 +839,31 @@ pub(in crate::basicswap::protocol_vault_async) fn restore_for_sweep(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tracked_monero_clsag_vector_is_not_wownero() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!("../../../monero-oxide/monero-oxide/src/tests/vectors/clsag_tx.json")).unwrap();
+        let raw = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+        let tx = parse_transaction_for(PrivacyAsset::Monero, &raw).unwrap();
+        assert_eq!(tx.serialize(), raw);
+        assert!(parse_transaction_for(PrivacyAsset::Wownero, &raw).is_err());
+        let wow: SourceEvidence = serde_json::from_slice(include_bytes!("../../tests/fixtures/wownero-hf20-public-evidence.json")).unwrap();
+        let wire = decode_hex(&wow.transaction_blob, MAX_TX).unwrap();
+        assert!(parse_transaction_for(PrivacyAsset::Wownero, &wire).is_ok());
+        assert!(parse_transaction_for(PrivacyAsset::Monero, &wire).is_err());
+    }
+    #[test]
+    fn monero_block_parser_binds_format_height_hash_and_fork() {
+        use monero_wallet::{block::{Block, BlockHeader}, transaction::TransactionPrefix};
+        let block = Block::new(BlockHeader { hardfork_version:16, hardfork_signal:16, timestamp:1, previous:[0;32], nonce:0 },
+            Transaction::V2 { prefix:TransactionPrefix { additional_timelock:Timelock::None, inputs:vec![Input::Gen(1)], outputs:vec![], extra:vec![] }, proofs:None }, vec![]).unwrap();
+        let source=SourceBlock { height:1, hash:hex::encode(block.hash()), blob:hex::encode(block.serialize()) };
+        assert!(parse_selected_block(PrivacyAsset::Monero, &source).is_ok());
+        assert!(parse_selected_block(PrivacyAsset::Wownero, &source).is_err());
+        let wrong=SourceBlock {height:2,hash:source.hash.clone(),blob:source.blob.clone()};
+        assert!(parse_selected_block(PrivacyAsset::Monero, &wrong).is_err());
+        let wrong=SourceBlock {height:1,hash:hex::encode([2u8;32]),blob:source.blob.clone()};
+        assert!(parse_selected_block(PrivacyAsset::Monero, &wrong).is_err());
+    }
     use curve25519_dalek::scalar::Scalar as EdScalar;
     use monero_wallet::{
         address::{AddressType, MoneroAddress, Network},
@@ -971,7 +1022,7 @@ mod tests {
 
     // Synthetic wallet-produced full type8 bytes exercise the actual raw parser,
     // compact amount opening and legacy wireC/8 normalization independently.
-    fn synthetic_type8(entropy: &Zeroizing<[u8; 64]>) -> (Transaction, Point, Zeroizing<Scalar>) {
+    fn synthetic_privacy(asset: PrivacyAsset, entropy: &Zeroizing<[u8; 64]>) -> (Transaction, Point, Zeroizing<Scalar>) {
         let scalar = |n: u64| Scalar::from(EdScalar::from(n));
         let point = |n: u64| Point::from(ED25519_BASEPOINT_POINT * EdScalar::from(n));
         let sender = Zeroizing::new(scalar(17));
@@ -979,9 +1030,9 @@ mod tests {
         let input_key = point(36);
         let input_commitment = Commitment::new(scalar(23), 1_000_000_000_000);
         let mut members: Vec<[Point; 2]> =
-            (0..22).map(|i| [point(100 + i), point(200 + i)]).collect();
+            (0..asset.ring_len() as u64).map(|i| [point(100 + i), point(200 + i)]).collect();
         members[7] = [input_key, input_commitment.commit()];
-        let ring = Decoys::new(vec![1; 22], 7, members).unwrap();
+        let ring = Decoys::new(vec![1; asset.ring_len()], 7, members).unwrap();
         let mut input = Vec::new();
         input.extend(input_key.compress().to_bytes());
         offset.write(&mut input).unwrap();
@@ -991,7 +1042,7 @@ mod tests {
         let destination =
             MoneroAddress::new(Network::Mainnet, AddressType::Legacy, point(29), point(31));
         let intent = SignableTransaction::new(
-            RctType::WowneroClsagBulletproofPlus,
+            super::super::privacy_rct(asset),
             Zeroizing::new(entropy[..32].try_into().unwrap()),
             vec![input],
             vec![(destination, 1)],
@@ -1007,6 +1058,26 @@ mod tests {
             )
             .unwrap();
         (tx, point(29), Zeroizing::new(scalar(31)))
+    }
+    fn synthetic_type8(entropy: &Zeroizing<[u8; 64]>) -> (Transaction, Point, Zeroizing<Scalar>) {
+        synthetic_privacy(PrivacyAsset::Wownero, entropy)
+    }
+
+    #[test]
+    fn monero_native_output_opening_uses_direct_commitment_and_sixteen_member_ring() {
+        let entropy = Zeroizing::new([37; 64]);
+        let (tx, spend, view) = synthetic_privacy(PrivacyAsset::Monero, &entropy);
+        let parsed = parse_transaction_for(PrivacyAsset::Monero, &tx.serialize()).unwrap();
+        assert!(parse_transaction_for(PrivacyAsset::Wownero, &tx.serialize()).is_err());
+        let Transaction::V2 { proofs: Some(ref proofs), .. } = parsed else { panic!("missing proofs") };
+        assert_eq!(proofs.rct_type(), RctType::ClsagBulletproofPlus);
+        let mut sum = 0;
+        for i in 0..parsed.prefix().outputs.len() {
+            let (_, _, commitment) = owned_output(&parsed, i, spend, &view).unwrap().unwrap();
+            assert_eq!(proofs.base.commitments[i].to_bytes(), commitment.commit().compress().to_bytes());
+            sum += commitment.amount;
+        }
+        assert_eq!(sum + proofs.base.fee, 1_000_000_000_000);
     }
 
     #[test]
@@ -1092,7 +1163,7 @@ mod tests {
         })).collect());
         let check = |value: &serde_json::Value, tip: u64| {
             let raw = serde_json::to_vec(value).unwrap();
-            let deposit = VerifiedWowDeposit {capsule:[1;32],transaction:[7;32],raw_transaction:vec![],
+            let deposit = VerifiedWowDeposit {asset:PrivacyAsset::Wownero,capsule:[1;32],transaction:[7;32],raw_transaction:vec![],
                 output_index:0,global_index:1,key:point(100),key_offset:Zeroizing::new(Scalar::from(EdScalar::from(3u64))),
                 commitment:commitment.clone(),inclusion:WowAnchor{height:100,hash:[2;32]},tip:WowAnchor{height:tip,hash:[3;32]},
                 source_digest:Sha256::digest(&raw).into()};
@@ -1128,6 +1199,30 @@ mod tests {
         assert!(matches!(check(&changed,110),Err(EvidenceError::RingDuplicateKeys)));
         let mut changed=source.clone();changed["ring"][0]["transaction"]=hex::encode([8u8;32]).into();
         assert!(matches!(check(&changed,110),Err(EvidenceError::Binding)));
+    }
+
+    #[test]
+    fn monero_ring_requires_sixteen_members_and_ten_confirmations() {
+        let point = |n: u64| Point::from(ED25519_BASEPOINT_POINT * EdScalar::from(n));
+        let commitment = Commitment::new(Scalar::from(EdScalar::from(23u64)), 1000);
+        let mut source: serde_json::Value = serde_json::from_slice(REAL_HF20).unwrap();
+        source["ring"] = serde_json::Value::Array((0..16).map(|i| serde_json::json!({
+            "global_index":i+1,"key":hex::encode(point(100+i).compress().to_bytes()),
+            "commitment":hex::encode(if i==0 {commitment.commit()} else {point(200+i)}.compress().to_bytes()),
+            "transaction":hex::encode([7u8;32]),"height":100,"unlocked_report":true
+        })).collect());
+        let check = |value: &serde_json::Value, tip: u64| {
+            let raw = serde_json::to_vec(value).unwrap();
+            let deposit = VerifiedWowDeposit {asset:PrivacyAsset::Monero,capsule:[1;32],transaction:[7;32],raw_transaction:vec![],
+                output_index:0,global_index:1,key:point(100),key_offset:Zeroizing::new(Scalar::from(EdScalar::from(3u64))),
+                commitment:commitment.clone(),inclusion:WowAnchor{height:100,hash:[2;32]},tip:WowAnchor{height:tip,hash:[3;32]},
+                source_digest:Sha256::digest(&raw).into()};
+            ring_for_sweep(&deposit,&raw)
+        };
+        assert!(check(&source,109).is_ok());
+        assert!(matches!(check(&source,108),Err(EvidenceError::RingYoung)));
+        source["ring"].as_array_mut().unwrap().pop();
+        assert!(matches!(check(&source,109),Err(EvidenceError::Unknown)));
     }
 
     #[test]
@@ -1197,11 +1292,11 @@ fn synthetic_capsule_evidence_inner(
         scalar(23),
         capsule.wow_amount.checked_add(1_000_000_000_000).unwrap(),
     );
-    let mut members: Vec<[Point; 2]> = (0..22)
+    let mut members: Vec<[Point; 2]> = (0..capsule.chain_pair.privacy.ring_len() as u64)
         .map(|i| [pubkey(100 + i), pubkey(200 + i)])
         .collect();
     members[7] = [input_key, input_commitment.commit()];
-    let decoys = Decoys::new(vec![1; 22], 7, members).unwrap();
+    let decoys = Decoys::new(vec![1; capsule.chain_pair.privacy.ring_len()], 7, members).unwrap();
     let mut input = Vec::new();
     input.extend(input_key.compress().to_bytes());
     scalar(19).write(&mut input).unwrap();
@@ -1221,7 +1316,7 @@ fn synthetic_capsule_evidence_inner(
         pubkey(53),
     );
     let tx = SignableTransaction::new(
-        RctType::WowneroClsagBulletproofPlus,
+        super::privacy_rct(capsule.chain_pair.privacy),
         Zeroizing::new(entropy[..32].try_into().unwrap()),
         vec![input],
         vec![(destination, capsule.wow_amount)],
@@ -1238,18 +1333,43 @@ fn synthetic_capsule_evidence_inner(
     synthetic_transaction_evidence(capsule, ring, changed_prior, tx)
 }
 
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+enum FixtureBlock { Wow(WowneroBlock), Xmr(monero_wallet::block::Block) }
+#[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
+impl FixtureBlock {
+    fn read(asset: PrivacyAsset, source: &SourceBlock) -> Self {
+        match asset {
+            PrivacyAsset::Wownero => Self::Wow(parse_block(source).unwrap()),
+            PrivacyAsset::Monero => {
+                parse_selected_block(asset, source).unwrap();
+                let bytes = decode_hex(&source.blob, MAX_BLOCK).unwrap();
+                Self::Xmr(monero_wallet::block::Block::read(&mut bytes.as_slice()).unwrap())
+            }
+        }
+    }
+    fn inner_mut(&mut self) -> &mut monero_wallet::block::Block {
+        match self { Self::Wow(b) => &mut b.block, Self::Xmr(b) => b }
+    }
+    fn hash(&self) -> Result<[u8; 32]> {
+        match self { Self::Wow(b) => b.hash().map_err(|_| EvidenceError::Malformed), Self::Xmr(b) => Ok(b.hash()) }
+    }
+    fn serialize(&self) -> Result<Vec<u8>> {
+        match self { Self::Wow(b) => b.serialize().map_err(|_| EvidenceError::Malformed), Self::Xmr(b) => Ok(b.serialize()) }
+    }
+}
+
 /// Fixture-only inclusion source for an exact retained sweep. The remaining source
 /// fields are unused by the inclusion verifier and do not attest recipient ownership.
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
 pub(in crate::basicswap::protocol_vault_async) fn synthetic_sweep_inclusion(
     capsule: &SettlementCapsule, signed: &[u8],
 ) -> Vec<u8> {
-    let tx = parse_transaction(signed).unwrap();
+    let tx = parse_transaction_for(capsule.chain_pair.privacy, signed).unwrap();
     let mut source: serde_json::Value = serde_json::from_slice(&synthetic_capsule_evidence(capsule, false)).unwrap();
     let row = &mut source["blocks"][0];
     let block_source: SourceBlock = serde_json::from_value(row.clone()).unwrap();
-    let mut block = parse_block(&block_source).unwrap();
-    block.block.transactions = vec![tx.hash()];
+    let mut block = FixtureBlock::read(capsule.chain_pair.privacy, &block_source);
+    block.inner_mut().transactions = vec![tx.hash()];
     row["hash"] = hex::encode(block.hash().unwrap()).into();
     row["blob"] = hex::encode(block.serialize().unwrap()).into();
     source["transaction"] = hex::encode(tx.hash()).into();
@@ -1265,7 +1385,7 @@ pub(in crate::basicswap::protocol_vault_async) fn synthetic_public_transaction_e
     ring: bool,
 ) -> Result<Vec<u8>> {
     capsule.validate().map_err(|_| EvidenceError::Binding)?;
-    let tx = parse_transaction(raw)?;
+    let tx = parse_transaction_for(capsule.chain_pair.privacy, raw)?;
     let view = Zeroizing::new(
         Scalar::read(&mut capsule.wow_view.as_slice()).map_err(|_| EvidenceError::Malformed)?,
     );
@@ -1312,11 +1432,11 @@ fn synthetic_transaction_evidence(
         .unwrap();
     assert_eq!(owned.1 .2.amount, capsule.wow_amount);
     let block = |height: u64, previous: [u8; 32], transactions: Vec<[u8; 32]>| {
-        WowneroBlock::new(
-            Block::new(
+        let version=match capsule.chain_pair.privacy { PrivacyAsset::Wownero => 20, PrivacyAsset::Monero => 16 };
+        let common = Block::new(
                 BlockHeader {
-                    hardfork_version: 20,
-                    hardfork_signal: 20,
+                    hardfork_version: version,
+                    hardfork_signal: version,
                     timestamp: height * 120,
                     previous,
                     nonce: 0,
@@ -1331,11 +1451,11 @@ fn synthetic_transaction_evidence(
                     proofs: None,
                 },
                 transactions,
-            )
-            .unwrap(),
-            Some(([0; 64], 0)),
-        )
-        .unwrap()
+            ).unwrap();
+        match capsule.chain_pair.privacy {
+            PrivacyAsset::Wownero => FixtureBlock::Wow(WowneroBlock::new(common, Some(([0; 64], 0))).unwrap()),
+            PrivacyAsset::Monero => FixtureBlock::Xmr(common),
+        }
     };
     let inclusion_height = capsule.wow_restore_origin.checked_add(10).unwrap();
     let first_tip = inclusion_height.checked_add(20).unwrap();
@@ -1358,7 +1478,7 @@ fn synthetic_transaction_evidence(
                 .as_ref()
                 .is_some_and(|anchor| anchor.height == height)
         {
-            current.block.header.nonce = 1;
+            current.inner_mut().header.nonce = 1;
         }
         chain.push(current);
     }
@@ -1389,7 +1509,7 @@ fn synthetic_transaction_evidence(
     {
         let source: SourceBlock =
             serde_json::from_value(value.clone()).expect("synthetic block source DTO");
-        assert!(parse_block(&source).is_ok(), "{label}");
+        assert!(parse_selected_block(capsule.chain_pair.privacy, &source).is_ok(), "{label}");
     }
     let Transaction::V2 {
         proofs: Some(ref proofs),
@@ -1398,10 +1518,13 @@ fn synthetic_transaction_evidence(
     else {
         panic!("synthetic proofs unavailable")
     };
-    let outputs:Vec<_>=tx.prefix().outputs.iter().enumerate().map(|(i,o)|json!({"global_index":1007+i,"key":hex::encode(o.key.to_bytes()),
-        "commitment":hex::encode(point(proofs.base.commitments[i].to_bytes()).unwrap().into().mul_by_cofactor().compress().to_bytes()),"transaction":hex::encode(tx.hash()),"height":inclusion_height,"unlocked_report":true})).collect();
+    let outputs:Vec<_>=tx.prefix().outputs.iter().enumerate().map(|(i,o)|{
+        let point=point(proofs.base.commitments[i].to_bytes()).unwrap();
+        let commitment=match capsule.chain_pair.privacy { PrivacyAsset::Wownero => point.into().mul_by_cofactor().compress().to_bytes(), PrivacyAsset::Monero => point.compress().to_bytes() };
+        json!({"global_index":1007+i,"key":hex::encode(o.key.to_bytes()),
+        "commitment":hex::encode(commitment),"transaction":hex::encode(tx.hash()),"height":inclusion_height,"unlocked_report":true})}).collect();
     let members: Vec<_> = if ring {
-        (1000..1022).map(|index|if index==1007+owned.0 {outputs[owned.0].clone()}else{json!({"global_index":index,"key":hex::encode(pubkey(index as u64+100).compress().to_bytes()),
+        (1000..1000+capsule.chain_pair.privacy.ring_len()).map(|index|if index==1007+owned.0 {outputs[owned.0].clone()}else{json!({"global_index":index,"key":hex::encode(pubkey(index as u64+100).compress().to_bytes()),
         "commitment":hex::encode(pubkey(index as u64+200).compress().to_bytes()),"transaction":hex::encode(Sha256::digest((index as u64).to_be_bytes())),"height":10,"unlocked_report":true})}).collect()
     } else {
         Vec::new()

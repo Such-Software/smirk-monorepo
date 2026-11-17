@@ -631,18 +631,20 @@ pub(super) fn extract_follower_refund_spend(token:super::protocol_vault_async::f
 fn owned_statement_role(bytes:&[u8],role:u8,purpose:u8)->bool {
     // These callers consume a private Started token after exact checkpoint
     // readback. Direction changes no economic signer or purpose assignment.
-    bytes.len()==3 && (bytes[0]==1 || (cfg!(feature="basicswap-owned-reverse") && bytes[0]==2))
+    bytes.len()==3 && super::negotiation::Direction::from_tag(bytes[0]).is_some_and(|direction|
+        direction.utxo_first() || cfg!(feature="basicswap-owned-reverse"))
         && bytes[1]==role && bytes[2]==purpose
 }
 #[cfg(all(test,feature="basicswap-owned-reverse"))]
 #[test]
-fn reverse_statement_keeps_economic_signer_and_purpose_fixed() {
-    for direction in [1,2] {
+fn recognized_pair_statements_keep_economic_signer_and_purpose_fixed() {
+    for direction in [1,2,3,4,5,6,7,8] {
         assert!(owned_statement_role(&[direction,2,1],2,1));
         assert!(owned_statement_role(&[direction,1,2],1,2));
         assert!(!owned_statement_role(&[direction,1,1],2,1));
         assert!(!owned_statement_role(&[direction,2,2],1,2));
     }
-    assert!(!owned_statement_role(&[3,2,1],2,1));
+    assert!(!owned_statement_role(&[0,2,1],2,1));
+    assert!(!owned_statement_role(&[u8::MAX,2,1],2,1));
     assert!(!owned_statement_role(&[2,2],2,1));
 }

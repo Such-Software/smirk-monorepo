@@ -1166,14 +1166,14 @@ export const bitcoin = {
  * Private recipe/receipt bytes belong only in the authenticated wallet ledger.
  * These crypto operations do not authorize a payment or submission.
  */
-function assertWalletWowSpendInputs(context: string, view: Uint8Array, spend: Uint8Array, prepared?: Uint8Array, wire?: Uint8Array): void {
+function assertWalletWowSpendInputs(context: string, view: Uint8Array, spend: Uint8Array, prepared?: Uint8Array, wire?: Uint8Array, label: 'WOW' | 'XMR' = 'WOW'): void {
   if (typeof context !== 'string' || context.length === 0 || context.length > 1_048_576 || /[^\x00-\x7f]/.test(context))
-    throw new Error('Wallet WOW context bounds or encoding refused.');
+    throw new Error(`Wallet ${label} context bounds or encoding refused.`);
   for (const key of [view, spend]) if (!(key instanceof Uint8Array) || key.byteLength !== 32 || !(key.buffer instanceof ArrayBuffer))
-    throw new Error('Wallet WOW custody bytes refused.');
+    throw new Error(`Wallet ${label} custody bytes refused.`);
   for (const [bytes, limit] of [[prepared, 4_194_304], [wire, 1_000_000]] as const)
     if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > limit || !(bytes.buffer instanceof ArrayBuffer)))
-      throw new Error('Wallet WOW private byte bounds refused.');
+      throw new Error(`Wallet ${label} private byte bounds refused.`);
 }
 export const walletWowSpend = Object.freeze({
   prepare(contextJson: string, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; prepared: Uint8Array} {
@@ -1196,5 +1196,43 @@ export const walletWowSpend = Object.freeze({
     assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, wire);
     if (typeof txid32 !== 'string' || !/^[0-9a-f]{64}$/.test(txid32)) throw new Error('Wallet WOW transaction identity refused.');
     return wasm.validate_wallet_wow_spend_signed(contextJson, prepared, wire, txid32, viewKey, spendKey);
+  },
+});
+
+/** Separate exact XMR replay. Missing generated exports refuse closed. */
+const walletXmrSpend = Object.freeze({
+  prepare(contextJson: string, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; prepared: Uint8Array} {
+    const xmr = wasm as unknown as {prepare_wallet_xmr_spend?: typeof wasm.prepare_wallet_wow_spend};
+    if (!initialized || typeof xmr.prepare_wallet_xmr_spend !== 'function') throw new Error('Wallet XMR preparation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, undefined, undefined, 'XMR'); return xmr.prepare_wallet_xmr_spend(contextJson, viewKey, spendKey);
+  },
+  validatePreparation(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    const xmr = wasm as unknown as {validate_wallet_xmr_spend_preparation?: typeof wasm.validate_wallet_wow_spend_preparation};
+    if (!initialized || typeof xmr.validate_wallet_xmr_spend_preparation !== 'function') throw new Error('Wallet XMR preparation validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, undefined, 'XMR'); return xmr.validate_wallet_xmr_spend_preparation(contextJson, prepared, viewKey, spendKey);
+  },
+  signExact(contextJson: string, prepared: Uint8Array, viewKey: Uint8Array, spendKey: Uint8Array): {summary: string; wire: Uint8Array; paymentReceipt: Uint8Array} {
+    const xmr = wasm as unknown as {sign_wallet_xmr_spend_exact?: typeof wasm.sign_wallet_wow_spend_exact};
+    if (!initialized || typeof xmr.sign_wallet_xmr_spend_exact !== 'function') throw new Error('Wallet XMR exact signing is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, undefined, 'XMR'); return xmr.sign_wallet_xmr_spend_exact(contextJson, prepared, viewKey, spendKey);
+  },
+  validateSigned(contextJson: string, prepared: Uint8Array, wire: Uint8Array, txid32: string, viewKey: Uint8Array, spendKey: Uint8Array): string {
+    const xmr = wasm as unknown as {validate_wallet_xmr_spend_signed?: typeof wasm.validate_wallet_wow_spend_signed};
+    if (!initialized || typeof xmr.validate_wallet_xmr_spend_signed !== 'function') throw new Error('Wallet XMR signed validation is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, wire, 'XMR');
+    if (typeof txid32 !== 'string' || !/^[0-9a-f]{64}$/.test(txid32)) throw new Error('Wallet XMR transaction identity refused.');
+    return xmr.validate_wallet_xmr_spend_signed(contextJson, prepared, wire, txid32, viewKey, spendKey);
+  },
+});
+export const walletPrivacySpend = Object.freeze({
+  forAsset(asset: 'xmr' | 'wow'): typeof walletWowSpend {
+    if (asset === 'xmr') {
+      const xmr = wasm as unknown as Record<string, unknown>;
+      if (!initialized || !['prepare_wallet_xmr_spend', 'validate_wallet_xmr_spend_preparation', 'sign_wallet_xmr_spend_exact', 'validate_wallet_xmr_spend_signed'].every(name => typeof xmr[name] === 'function'))
+        throw new Error('Complete wallet XMR spend support is unavailable.');
+      return walletXmrSpend;
+    }
+    if (asset === 'wow') return walletWowSpend;
+    throw new Error('Wallet privacy asset refused.');
   },
 });

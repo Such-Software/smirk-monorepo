@@ -482,6 +482,38 @@ impl NegotiationPayload {
 pub enum Direction {
     LtcForWow,
     WowForLtc,
+    BtcForXmr,
+    XmrForBtc,
+    BtcForWow,
+    WowForBtc,
+    LtcForXmr,
+    XmrForLtc,
+}
+impl Direction {
+    pub const fn pair(self) -> super::chain_pair::ChainPair {
+        use super::chain_pair::{ChainPair, PrivacyAsset, UtxoAsset};
+        match self {
+            Self::LtcForWow | Self::WowForLtc => ChainPair::LTC_WOW,
+            Self::BtcForXmr | Self::XmrForBtc => ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Monero),
+            Self::BtcForWow | Self::WowForBtc => ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Wownero),
+            Self::LtcForXmr | Self::XmrForLtc => ChainPair::new(UtxoAsset::Litecoin, PrivacyAsset::Monero),
+        }
+    }
+    pub const fn utxo_first(self) -> bool { matches!(self, Self::LtcForWow | Self::BtcForXmr | Self::BtcForWow | Self::LtcForXmr) }
+    pub const fn tag(self) -> u8 {
+        match self { Self::LtcForWow=>1,Self::WowForLtc=>2,Self::BtcForXmr=>3,Self::XmrForBtc=>4,Self::BtcForWow=>5,Self::WowForBtc=>6,Self::LtcForXmr=>7,Self::XmrForLtc=>8 }
+    }
+    pub const fn from_tag(tag:u8) -> Option<Self> {
+        match tag {1=>Some(Self::LtcForWow),2=>Some(Self::WowForLtc),3=>Some(Self::BtcForXmr),4=>Some(Self::XmrForBtc),5=>Some(Self::BtcForWow),6=>Some(Self::WowForBtc),7=>Some(Self::LtcForXmr),8=>Some(Self::XmrForLtc),_=>None}
+    }
+    pub const fn name(self) -> &'static str {
+        match self {Self::LtcForWow=>"ltc-for-wow",Self::WowForLtc=>"wow-for-ltc",Self::BtcForXmr=>"btc-for-xmr",Self::XmrForBtc=>"xmr-for-btc",Self::BtcForWow=>"btc-for-wow",Self::WowForBtc=>"wow-for-btc",Self::LtcForXmr=>"ltc-for-xmr",Self::XmrForLtc=>"xmr-for-ltc"}
+    }
+    pub fn from_name(name:&str) -> Option<Self> { (1..=8).filter_map(Self::from_tag).find(|v|v.name()==name) }
+    pub fn from_offer_ids(from:u64,to:u64) -> Result<Self> {
+        let (pair,first)=super::chain_pair::ChainPair::from_offer_ids(from,to)?;
+        (1..=8).filter_map(Self::from_tag).find(|v|v.pair()==pair&&v.utxo_first()==first).ok_or(Error("swap direction is unsupported"))
+    }
 }
 /// Caller-retained association, not offer admission or wallet/network proof.
 /// Later kinds have no wire offer ID; their offer association comes from here.
@@ -572,18 +604,18 @@ impl AuthenticatedNegotiation {
         }
         let linked = match &self.payload {
             NegotiationPayload::Bid(b) => {
-                context.direction == Direction::LtcForWow
+                context.direction.utxo_first()
                     && b.offer_id == context.offer_id
                     && m.id == context.bid_id
             }
             NegotiationPayload::ReverseIntent(i) => {
-                context.direction == Direction::WowForLtc
+                !context.direction.utxo_first()
                     && i.offer_id == context.offer_id
                     && m.id == context.bid_id
             }
             NegotiationPayload::Accept(a) => a.bid_id == context.bid_id,
             NegotiationPayload::ReverseIntentAccept(a) => {
-                context.direction == Direction::WowForLtc && a.bid_id == context.bid_id
+                !context.direction.utxo_first() && a.bid_id == context.bid_id
             }
             NegotiationPayload::Split(s) => s.bid_id == context.bid_id,
         };

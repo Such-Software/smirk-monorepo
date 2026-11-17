@@ -16,16 +16,16 @@ impl Descriptor {
     pub(super) fn maker(approval:&ReverseMakerApproval,backend:[u8;32])->Result<Self> {
         approval.validate()?;
         Self::new(approval.wallet(),approval.approval_id(),approval.commitment(),backend,
-            approval.namespace(backend)?,false)
+            approval.namespace(backend)?,false,approval.direction()?)
     }
     pub(super) fn requester(approval:&ReverseRequesterApproval,backend:[u8;32])->Result<Self> {
         approval.validate()?;
         Self::new(approval.wallet(),approval.approval_id(),approval.commitment(),backend,
-            approval.namespace(backend)?,true)
+            approval.namespace(backend)?,true,approval.direction()?)
     }
-    fn new(wallet:[u8;32],id:[u8;32],approval:[u8;32],backend:[u8;32],namespace:[u8;32],leader:bool)->Result<Self> {
+    fn new(wallet:[u8;32],id:[u8;32],approval:[u8;32],backend:[u8;32],namespace:[u8;32],leader:bool,direction:Direction)->Result<Self> {
         let value=Self {schema:1,kdf_version:1,codec:if leader{"owned-reverse-request-v1"}else{"owned-reverse-offer-v1"}.into(),
-            network:"mainnet".into(),role:if leader{"leader"}else{"follower"}.into(),direction:"wow-for-ltc".into(),
+            network:"mainnet".into(),role:if leader{"leader"}else{"follower"}.into(),direction:direction.name().into(),
             wallet_scope32:hex::encode(wallet),approval_id32:hex::encode(id),approval_commitment32:hex::encode(approval),
             backend_identity32:hex::encode(backend),store_namespace32:hex::encode(namespace)};
         value.validate(wallet,leader)?;Ok(value)
@@ -33,7 +33,8 @@ impl Descriptor {
     fn validate(&self,wallet:[u8;32],leader:bool)->Result<()> {
         let id=hex32(&self.approval_id32)?;let approval=hex32(&self.approval_commitment32)?;
         let backend=hex32(&self.backend_identity32)?;
-        if self.schema!=1 || self.kdf_version!=1 || self.network!="mainnet" || self.direction!="wow-for-ltc"
+        let direction=Direction::from_name(&self.direction).filter(|d|!d.utxo_first()).ok_or(Error("reverse descriptor pair refused"))?;
+        if self.schema!=1 || self.kdf_version!=1 || self.network!="mainnet"
             || self.codec!=if leader{"owned-reverse-request-v1"}else{"owned-reverse-offer-v1"}
             || self.role!=if leader{"leader"}else{"follower"} || hex32(&self.wallet_scope32)?!=wallet
             || [wallet,id,approval,backend].contains(&[0;32]) {
@@ -42,6 +43,7 @@ impl Descriptor {
         let mut h=Sha256::new();h.update(if leader {b"Smirk/reverse-requester-leader/namespace/v1\0".as_slice()}
             else {b"Smirk/reverse-maker-follower/namespace/v1\0".as_slice()});
         h.update(wallet);h.update(approval);h.update(backend);
+        if direction!=Direction::WowForLtc {h.update(b"Smirk/native-pair/v1\0");h.update([direction.tag()]);}
         if <[u8;32]>::from(h.finalize())!=hex32(&self.store_namespace32)? {return Err(Error("reverse descriptor namespace differs"));}
         Ok(())
     }
@@ -54,6 +56,7 @@ impl Descriptor {
         if value.json()?!=text {return Err(Error("reverse descriptor canonical encoding differs"));}Ok(value)
     }
     pub(super) fn json(&self)->Result<String> {serde_json::to_string(self).map_err(|_|Error("reverse descriptor encoding refused"))}
+    pub(super) fn direction(&self)->Result<Direction> {Direction::from_name(&self.direction).filter(|d| !d.utxo_first()).ok_or(Error("reverse descriptor pair refused"))}
     pub(super) fn wallet(&self)->[u8;32] {hex32(&self.wallet_scope32).expect("validated reverse wallet")}
     pub(super) fn approval_id(&self)->[u8;32] {hex32(&self.approval_id32).expect("validated reverse approval ID")}
     pub(super) fn namespace(&self)->[u8;32] {hex32(&self.store_namespace32).expect("validated reverse namespace")}
@@ -66,7 +69,7 @@ impl Descriptor {
     pub(super) fn protocol_protector(&self,root:&[u8;32],session:&ImmutableSession)->Result<Zeroizing<[u8;32]>> {
         let leader=self.role=="leader";let wallet=hex32(&self.wallet_scope32)?;
         self.validate(wallet,leader)?;
-        if session.direction!=Direction::WowForLtc || session.role!=if leader{SignerRole::Leader}else{SignerRole::Follower} {
+        if Some(session.direction)!=Direction::from_name(&self.direction) || session.role!=if leader{SignerRole::Leader}else{SignerRole::Follower} {
             return Err(Error("reverse protocol protector role differs"));
         }
         let mut info=if leader {b"Smirk/reverse-requester-leader/protocol-protector/v1\0".to_vec()}
