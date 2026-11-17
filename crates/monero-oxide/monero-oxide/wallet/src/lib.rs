@@ -32,7 +32,7 @@ mod scan;
 pub use scan::{Timelocked, ScanError, Scanner, GuaranteedScanner};
 
 mod decoys;
-pub use decoys::OutputWithDecoys;
+pub use decoys::{OutputWithDecoys, DecoyParameters};
 
 /// Structs and functionality for sending transactions.
 pub mod send;
