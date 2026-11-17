@@ -15,6 +15,13 @@ publish = false
 [lib]
 crate-type = ["lib"]
 
+# The sidecar Smirk Desktop starts and supervises (v0.3.3 decision: Tor runs
+# in its own process, so arti stays out of the desktop's lock and crash
+# domain). See src/main.rs for the protocol.
+[[bin]]
+name = "smirk-connector"
+path = "src/main.rs"
+
 [dependencies]
 # Pinned exactly: a Tor client is a security boundary, and a version bump is
 # a reviewed change, not a lockfile refresh. rustls and bundled SQLite keep
@@ -38,8 +45,16 @@ tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tok
 # relay, inside which Tor's own circuit encryption runs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
+serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", default-features = false, features = ["net", "rt", "sync", "time", "io-util", "macros"] }
+tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "io-std", "macros"] }
 
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
+
+# The sidecar ships inside the desktop bundle: the same size-first profile as
+# packages/desktop/src-tauri.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
