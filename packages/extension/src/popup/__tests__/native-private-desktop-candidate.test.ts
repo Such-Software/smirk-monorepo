@@ -98,8 +98,8 @@ test('null source pin projection refuses before loading any product',async()=>{
 
 test('live source pin matches the exact independently reviewed candidate selection',()=>{
  const current=currentPrivateDesktopCandidatePin();assert.ok(current);
- assert.equal(current.evidenceSha256,'3ffc525d923f5027115c9f701d0b5cdfac40cf7cfb4a90eb56a525a27aa7ed39');
- assert.equal(current.initial.reviewSha256,'c9fe19e47b43abd2c14aff12da92733183e375ad64b254aec587a7ad254236d0');assert.equal(current.historical.reviewSha256,current.initial.reviewSha256);
+ assert.equal(current.evidenceSha256,'5842919c65174ccb643a2ee275469906021340be1c97251a5de4c1f57d3130dc');
+ assert.equal(current.initial.reviewSha256,'ae5476cd81d2d879bb54b8bf7ee8ca3445ce6954c825e9c98b61116d98794ade');assert.equal(current.historical.reviewSha256,current.initial.reviewSha256);
  const value={schema:1,kind:'private-desktop-reverse-requester-candidate',initial:current.initial,historical:current.historical};
  const data=Buffer.from(JSON.stringify(value,null,2)+'\n');assert.equal(createHash('sha256').update(data).digest('hex'),current.evidenceSha256);
  const selectedMetadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:current.initial.source.nativeInputsDigest32,wasmSha256:current.initial.source.productWasmDigest32,moduleSha256:current.initial.source.productGlueDigest32};

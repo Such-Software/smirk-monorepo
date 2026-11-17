@@ -7,7 +7,7 @@ export interface PrivateDesktopCandidatePin {
 }
 // Only this exact reviewed requester pair is eligible for a separately selected private build.
 export const reviewedPrivateDesktopCandidate:Readonly<PrivateDesktopCandidatePin>|null={
-  "evidenceSha256": "3ffc525d923f5027115c9f701d0b5cdfac40cf7cfb4a90eb56a525a27aa7ed39",
+  "evidenceSha256": "5842919c65174ccb643a2ee275469906021340be1c97251a5de4c1f57d3130dc",
   "initial": {
     "appIdentifier": "cash.smirk.wallet",
     "appVersion": "0.3.2",
@@ -22,14 +22,14 @@ export const reviewedPrivateDesktopCandidate:Readonly<PrivateDesktopCandidatePin
       "wowSweepFeeAtoms": "2000000000"
     },
     "purpose": "ordinary-reverse-requester",
-    "reviewSha256": "c9fe19e47b43abd2c14aff12da92733183e375ad64b254aec587a7ad254236d0",
+    "reviewSha256": "ae5476cd81d2d879bb54b8bf7ee8ca3445ce6954c825e9c98b61116d98794ade",
     "schema": 1,
     "source": {
       "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
-      "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
-      "productGlueDigest32": "79019ac5460ba421fd3e8da3328f474f80eb41b1c7c2bd045c94fde4cf5d255a",
-      "productWasmDigest32": "652d9f3212d33aab9d5d406f51fb7772898201e96d4e6d02ffadc89ab17754d9",
-      "walletWasmDigest32": "4ed2ceb28e6b061b6729fabac6ca01d03c32b81deb6544c0901c252652d7c468"
+      "nativeInputsDigest32": "ffcadd526eb04be2a6386f730a4c58492f37f804360a4773ce3f823bcd5910ad",
+      "productGlueDigest32": "70685fd5f491aaca9997be858ba7a62503a98d7b4ed4ac1c92a43fadce5191c7",
+      "productWasmDigest32": "e4e9474482ca6c76c8734160bff44f21b4a21a58eccb6e9474818b393d97234f",
+      "walletWasmDigest32": "b451fd48f755894d82b0762ed3a8e49c0e033283b07385dc36dffbe12ed36a72"
     },
     "surface": "desktop",
     "windowLabel": "main"
@@ -41,14 +41,14 @@ export const reviewedPrivateDesktopCandidate:Readonly<PrivateDesktopCandidatePin
       "app"
     ],
     "purpose": "historical-reverse-requester",
-    "reviewSha256": "c9fe19e47b43abd2c14aff12da92733183e375ad64b254aec587a7ad254236d0",
+    "reviewSha256": "ae5476cd81d2d879bb54b8bf7ee8ca3445ce6954c825e9c98b61116d98794ade",
     "schema": 1,
     "source": {
       "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
-      "nativeInputsDigest32": "db33426dd5edd7fab8eb55d027b84c912a97927d442d978874c1eb99cb00998e",
-      "productGlueDigest32": "79019ac5460ba421fd3e8da3328f474f80eb41b1c7c2bd045c94fde4cf5d255a",
-      "productWasmDigest32": "652d9f3212d33aab9d5d406f51fb7772898201e96d4e6d02ffadc89ab17754d9",
-      "walletWasmDigest32": "4ed2ceb28e6b061b6729fabac6ca01d03c32b81deb6544c0901c252652d7c468"
+      "nativeInputsDigest32": "ffcadd526eb04be2a6386f730a4c58492f37f804360a4773ce3f823bcd5910ad",
+      "productGlueDigest32": "70685fd5f491aaca9997be858ba7a62503a98d7b4ed4ac1c92a43fadce5191c7",
+      "productWasmDigest32": "e4e9474482ca6c76c8734160bff44f21b4a21a58eccb6e9474818b393d97234f",
+      "walletWasmDigest32": "b451fd48f755894d82b0762ed3a8e49c0e033283b07385dc36dffbe12ed36a72"
     },
     "surface": "desktop",
     "windowLabel": "main"
