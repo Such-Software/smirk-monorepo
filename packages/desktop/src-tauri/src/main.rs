@@ -67,7 +67,9 @@ fn main() {
     }
     #[cfg(feature = "native-first-leader")]
     {
-        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(native_first_leader));
+        builder = builder.plugin(smirk_desktop::native_first_leader::plugin(
+            native_first_leader,
+        ));
     }
     #[cfg(feature = "native-ready-backup-file")]
     {
@@ -76,6 +78,12 @@ fn main() {
             builder = builder.plugin(tauri_plugin_dialog::init());
         }
         builder = builder.plugin(smirk_desktop::native_ready_backup::plugin());
+    }
+    // v0.3.3 private transport: registered only in builds with the feature;
+    // nothing starts until the wallet window asks.
+    #[cfg(feature = "private-transport")]
+    {
+        builder = builder.plugin(smirk_desktop::private_transport::plugin());
     }
     builder
         // Embedded-browser plugin state. Commands registered in the

@@ -13,3 +13,6 @@ pub mod native_first_leader;
 
 #[cfg(feature = "native-ready-backup-file")]
 pub mod native_ready_backup;
+
+#[cfg(feature = "private-transport")]
+pub mod private_transport;

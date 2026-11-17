@@ -17,6 +17,18 @@ fn main() {
                 tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),
             )
             .plugin(
+                "private-transport",
+                tauri_build::InlinedPlugin::new().commands(&[
+                    "status",
+                    "probe_local",
+                    "enable_managed",
+                    "adopt",
+                    "disable",
+                    "set_routes",
+                    "fetch",
+                ]),
+            )
+            .plugin(
                 "native-first-leader",
                 tauri_build::InlinedPlugin::new().commands(&[
                     "begin_enrollment",

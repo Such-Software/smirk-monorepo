@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "private-transport",
+  "description": "v0.3.3 private transport: Tor for the wallet's own traffic. Bundled main webview only; the commands also check the caller. The plugin exists only in builds with the private-transport feature.",
+  "webviews": ["main"],
+  "permissions": [
+    "private-transport:allow-status",
+    "private-transport:allow-probe-local",
+    "private-transport:allow-enable-managed",
+    "private-transport:allow-adopt",
+    "private-transport:allow-disable",
+    "private-transport:allow-set-routes",
+    "private-transport:allow-fetch"
+  ]
+}
