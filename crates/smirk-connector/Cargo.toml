@@ -30,6 +30,13 @@ arti-client = { version = "=0.48.0", default-features = false, features = [
 ] }
 # The runtime type arti-client is built on; same release as arti-client.
 tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tokio", "rustls"] }
+# rustls 0.23 needs a process-wide crypto provider, and arti leaves the
+# choice to the application. ring: the desktop app already ships it (through
+# tauri-plugin-http), and it needs no C toolchain beyond a compiler, unlike
+# aws-lc-rs (cmake and nasm on Windows). arti prefers aws-lc-rs for speed and
+# hybrid post-quantum TLS; TLS here only protects the link to the first
+# relay, inside which Tor's own circuit encryption runs.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["net", "rt", "sync", "time", "io-util", "macros"] }

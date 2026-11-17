@@ -78,6 +78,12 @@ impl ArtiDialer {
     pub fn start(
         directories: &TorDirectories,
     ) -> Result<(Self, watch::Receiver<TorStatus>), TorError> {
+        // arti refuses to run without a rustls crypto provider. Install
+        // ring unless the application already chose one; an error here only
+        // means one is installed.
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let config =
             TorClientConfigBuilder::from_directories(&directories.state, &directories.cache)
                 .build()
