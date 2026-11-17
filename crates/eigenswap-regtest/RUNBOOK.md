@@ -1,6 +1,6 @@
 # Runbook: the regtest taker harness against the reference maker
 
-> Status: happy path to share recovery, refund and reclaim ran live at 6c870a2e; the sweep and sections 5 to 7 have not run against a real maker · Updated 2026-11-16 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
+> Status: every section ran live at ec355bc1 (`regtest-maker/live-swap-2/`); the review fixes since then have not · Updated 2026-11-16 · Applies to: `crates/eigenswap-regtest`, operator on the regtest host
 
 `eigenswap-regtest` is a test tool. It runs BTC to XMR swaps as the taker
 against the reference maker of the regtest environment, including the paths
@@ -36,7 +36,7 @@ Optional, about 40 seconds, loopback only:
 nice -n 15 cargo test --locked -j 4 --manifest-path crates/eigenswap-regtest/Cargo.toml
 ```
 
-Expected: every test passes (13 unit tests and 23 end-to-end tests at the
+Expected: every test passes (14 unit tests and 29 end-to-end tests at the
 time of writing). The tests write only under the target directory and the
 system's temporary directory.
 
