@@ -31,6 +31,7 @@ import {
 } from '../SwapTab';
 import { byTestId, click, installMiniDom, miniDocument, type MiniElement } from './mini-dom';
 import { settlePopupForLaunch } from '../../../../extension/src/popup/launch-restore';
+import { fetchTrocadorSwapStatus } from '../../../../extension/src/popup/swap-status';
 
 /** Let promise chains, store writes and their re-renders run to rest. */
 async function settle(): Promise<void> {
@@ -127,6 +128,7 @@ async function mountOnDepositStep(
   answer: (deposit: SwapInFlight) => ReturnType<OpenSendHandler>,
   providerConfirm?: () => Promise<SwapInFlight>,
   dismissedThorCheck?: () => void,
+  fetchStatus?: (id: string) => Promise<SwapInFlight>,
 ): Promise<Mounted> {
   const storage = new InMemoryStorage();
   let store = new SessionStateStore(storage);
@@ -147,6 +149,7 @@ async function mountOnDepositStep(
         parseAmount: () => null,
         onTrocadorQuote: notInThisTest,
         onTrocadorConfirm: notInThisTest,
+        ...(fetchStatus ? { onTrocadorFetchStatus: fetchStatus } : {}),
         onOpenSend: (d: SwapInFlight) => {
           handedOff.push(d);
           return answer(d);
@@ -332,6 +335,39 @@ async function mountTrocadorStatus(trade: SwapInFlight): Promise<Mounted> {
   await settle();
   return current;
 }
+
+test('pending trade polling keeps saved amounts through failure, reset and a late response', async () => {
+  let tick: (() => void) | undefined;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    confirm: () => false, setInterval: (fn: () => void) => { tick = fn; return 1; }, clearInterval: () => {},
+  } });
+  let late!: (state: SwapInFlight['state']) => void;
+  const delayed = new Promise<SwapInFlight['state']>(resolve => { late = resolve; });
+  let calls = 0;
+  const fetch = (id: string) => fetchTrocadorSwapStatus({
+    api: { getBaseUrl: () => 'https://other.example', getSwap: notInThisTest },
+    trocador: { status: async () => ++calls === 1 ? delayed : { state: 'failed', reason: 'Provider expired' } },
+  }, id, undefined);
+  const m = await mountOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, () => false, undefined, undefined, fetch);
+  await m.store.update(s => { s.wizards[TROCADOR_WIZARD_ID]!.fields.step = 3; });
+  await settle();
+  await m.reopen();
+  assert.ok(tick, 'pending restored trade starts polling');
+  tick(); tick(); await settle();
+  const failed = (await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields.inFlight as SwapInFlight;
+  assert.equal(failed.state.state, 'failed');
+  assert.equal(failed.fromAmountAtomic, TROCADOR_DEPOSIT.fromAmountAtomic);
+  assert.equal(failed.toAmountEstimateAtomic, TROCADOR_DEPOSIT.toAmountEstimateAtomic);
+  click(byTestId(m.root, 'swap-status-start-another')!); await settle();
+  late({ state: 'pending', reason: 'awaiting_deposit' }); await settle();
+  let fields = (await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.equal(fields.inFlight, undefined);
+  assert.deepEqual((fields.retainedViews as Array<{ inFlight: SwapInFlight }>).map(view => view.inFlight), [failed]);
+  await m.reopen();
+  fields = (await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.equal(fields.viewDismissed, true);
+  assert.deepEqual((fields.retainedViews as Array<{ inFlight: SwapInFlight }>).map(view => view.inFlight), [failed]);
+});
 
 test('expired Trocador Start another clears persisted resume, keeps history and stays at entry after relaunch/revisit', async () => {
   const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, state: { state: 'failed', reason: 'Quote expired or provider could not complete in time.' } };

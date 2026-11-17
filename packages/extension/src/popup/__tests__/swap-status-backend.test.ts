@@ -50,6 +50,17 @@ test('a trade recorded at another backend is not looked up at this one', async (
   const status = await fetchTrocadorSwapStatus(d, TRADE, B);
   assert.deepEqual(asked, [], 'the trade was disclosed to a backend that never recorded it');
   assert.equal(status.state.state, 'pending', 'the provider is still asked directly');
+  assert.equal(status.fromAmountAtomic, '');
+  assert.equal(status.toAmountEstimateAtomic, '');
+});
+
+test('the recording backend can report an actual zero amount', async () => {
+  const { d } = deps(A);
+  d.api.getSwap = (async () => ({ status: 200, data: { from_asset: 'btc', to_asset: 'ltc',
+    amount_from_atomic: '0', amount_to_atomic: '0', deposit_address: 'synthetic', status: 'finished' } })) as unknown as SwapStatusDeps['api']['getSwap'];
+  const status = await fetchTrocadorSwapStatus(d, TRADE, A);
+  assert.equal(status.fromAmountAtomic, '0');
+  assert.equal(status.toAmountEstimateAtomic, '0');
 });
 
 test('a trade with no recorded backend is not looked up at all', async () => {

@@ -103,8 +103,8 @@ export async function fetchTrocadorSwapStatus(
     // overwrites `state` with the values we return.
     fromAsset: '',
     toAsset: '',
-    fromAmountAtomic: '0',
-    toAmountEstimateAtomic: '0',
+    fromAmountAtomic: '',
+    toAmountEstimateAtomic: '',
     depositAddress: '',
     state: s,
   };
