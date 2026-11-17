@@ -1,6 +1,6 @@
+/// <reference path="./protocol-owner-wasm.d.ts" />
 import {nativeChainPair,nativePairDirectionTag,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair} from './chain-pair';
 import {utxoLedgerNetwork} from '../../payments/utxo-spend-ledger';
-/// <reference path="./protocol-owner-wasm.d.ts" />
 /** Fixed reverse imports. Callback claims provide liveness; only native origins establish child witnesses. */
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';

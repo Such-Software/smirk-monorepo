@@ -1,6 +1,6 @@
-import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
 import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
 import { currentFirstDesktopLeaderAdmission, firstDesktopLeaderRequiresLedger, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 import type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';

@@ -1,9 +1,9 @@
+/// <reference path="./protocol-owner-wasm.d.ts" />
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
 import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
-/// <reference path="./protocol-owner-wasm.d.ts" />
 import {walletWasmArtifactDigest} from '@smirk/wasm';
 import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission,type OrdinaryFollowerSupport,type OrdinaryFollowerSurface} from '../../internal/native-ordinary-follower-admission';

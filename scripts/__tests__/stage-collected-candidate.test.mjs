@@ -73,7 +73,7 @@ test('declared reads handle partial reads and refuse real growth or truncation w
 });
 test('schema 2 requires all exact successful roles, jobs and dispatch/source identities',t=>{
  const f=fixture(t);assert.equal(collectionPolicy(f.receipt,f.options),f.receipt);
- for(const mutate of [r=>{r.schema_version=1;},r=>{r.whole_run_success=false;},r=>{r.source_commit=wrapper;},r=>{r.job_outcomes['macos build']='failure';},r=>{r.observed_job_ids['macos build']=r.observed_job_ids['linux build'];},r=>{r.files.macos.archive='../macos.zip';},r=>{r.files.native.archive_bytes=STAGE_LIMITS.archive+1;},r=>{r.extra=true;},r=>{delete r.dispatch_selection;}]){const clone=structuredClone(f.receipt);mutate(clone);assert.throws(()=>collectionPolicy(clone,f.options),StageRefusal);}
+ for(const mutate of [r=>{r.schema_version=1;},r=>{r.whole_run_success=false;},r=>{r.source_commit=wrapper;},r=>{r.workflow_sha256='f'.repeat(64);},r=>{r.job_outcomes['macos build']='failure';},r=>{r.observed_job_ids['macos build']=r.observed_job_ids['linux build'];},r=>{r.files.macos.archive='../macos.zip';},r=>{r.files.native.archive_bytes=STAGE_LIMITS.archive+1;},r=>{r.extra=true;},r=>{delete r.dispatch_selection;}]){const clone=structuredClone(f.receipt);mutate(clone);assert.throws(()=>collectionPolicy(clone,f.options),StageRefusal);}
 });
 test('ZIP admission rejects traversal, absolute names, aliases, links, corruption and inflation bounds',()=>{
  const data=Buffer.from('public');assert.equal(zipMembers(zip([{name:'safe.zip',data}])).get('safe.zip').toString(),'public');
