@@ -562,6 +562,9 @@ jobs:
       - name: Install TS deps
         run: npm install
 
+      - name: Build asset registry for native source admission
+        run: npm run build -w @smirk/assets
+
       - name: Native maker installed dependency guards (fundless)
         run: node --test packages/e2e/scripts/basicswap-native-maker-session-dependencies.test.mjs
 

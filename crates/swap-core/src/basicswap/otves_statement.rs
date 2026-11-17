@@ -2,11 +2,13 @@
 use k256::elliptic_curve::scalar::IsHigh;
 use super::{
     ltc_graph::{Destination, Graph, SuppliedLockTransaction, Terms},
-    negotiation::{AuthenticatedNegotiation, Direction, ExpectedContext, NegotiationPayload},
+    negotiation::{AuthenticatedNegotiation, ExpectedContext, NegotiationPayload},
     protocol_vault::{SessionDescriptor, SignerRole},
     verification::{NegotiatedProofRole, VerifiedNegotiatedDleag},
     Error, Result,
 };
+#[cfg(any(feature = "basicswap-native-refund", feature = "basicswap-native-lock-spend"))]
+use super::negotiation::Direction;
 use bitcoin::consensus::serialize;
 use k256::ecdsa::{signature::hazmat::PrehashVerifier, Signature, VerifyingKey};
 use sha2::{Digest, Sha256};
