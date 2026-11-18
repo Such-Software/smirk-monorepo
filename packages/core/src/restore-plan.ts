@@ -74,10 +74,11 @@ async function retainedGrinOrigin(api: SmirkApi, pin: PinnedBackend, key: string
     || !validHeight(origin.start_height) || !validHeight(origin.scan_height)
     || !validHeight(origin.scan_generation) || !Number.isSafeInteger(origin.completed_scan_generation)
     || origin.completed_scan_generation === null || origin.completed_scan_generation < -1
-    || origin.completed_scan_generation > origin.scan_generation) {
+    || origin.completed_scan_generation > origin.scan_generation
+    || origin.completed_scan_generation === origin.scan_generation && origin.scan_height < origin.start_height) {
     throw new Error('Grin saved scan origin could not be verified. No scan was created. Retry or review restore choices.');
   }
-  if (requireCompleted && (origin.completed_scan_generation !== origin.scan_generation || origin.scan_height < origin.start_height)) {
+  if (requireCompleted && origin.completed_scan_generation !== origin.scan_generation) {
     throw new GrinHistoryPendingError();
   }
   return { startHeight: origin.start_height, scanHeight: origin.scan_height, generation: origin.scan_generation, completed: origin.completed_scan_generation };

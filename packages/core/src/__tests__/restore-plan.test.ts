@@ -474,3 +474,23 @@ test('legacy v1 retained-origin advertisement never admits unverified Grin histo
   await assert.rejects(planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind }));
   assert(f.calls.every(call => !['plan', 'scan', 'register', 'grin-origin'].includes(call.method)));
 });
+
+
+test('only incomplete Grin generations are pending when scan height is below the saved origin', async () => {
+  for (const completed of [-1, 1]) {
+    const f = retainedOnlyFixture(), prior = all(); prior.assets.grin = { kind: 'skip' };
+    const context = await planImportRestore(f.api, wallet, prior, { grinRewindHash: rewind });
+    await admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, context, rewind);
+    const saved = structuredClone(prior);
+    f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 20,
+      scan_height: 10, scan_generation: 1, completed_scan_generation: completed } });
+    await assert.rejects(preflightImport(f.api, identity, all(), { verifyRetainedGrin: true, grinRewindHash: rewind }), error => {
+      assert(error instanceof Error);
+      const pending = 'code' in error && error.code === 'GRIN_HISTORY_PENDING';
+      assert.equal(pending, completed === -1);
+      return true;
+    });
+    assert.deepEqual(prior, saved); assertRestoreAssetReady(context, f.api, 'xmr');
+    assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
+  }
+});
