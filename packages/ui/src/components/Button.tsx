@@ -69,7 +69,7 @@ export function Button({
       case 'danger':
         return {
           background: 'color-mix(in srgb, var(--smirk-negative) 15%, transparent)',
-          color: 'var(--smirk-negative)',
+          color: 'var(--smirk-fg)',
           border: '1px solid color-mix(in srgb, var(--smirk-negative) 40%, transparent)',
         };
     }
@@ -88,8 +88,10 @@ export function Button({
         alignItems: 'center',
         justifyContent: 'center',
         height: 44,
+        minHeight: 44,
+        flexShrink: 0,
         padding: '0 16px',
-        borderRadius: 10,
+        borderRadius: 'var(--smirk-radius, 10px)',
         cursor: disabled ? 'not-allowed' : 'pointer',
         opacity: disabled ? 0.45 : 1,
         fontSize: 14,

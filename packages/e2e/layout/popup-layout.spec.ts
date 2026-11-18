@@ -1,3 +1,5 @@
+import { bundledThemeFonts, expectBundledFontsReady } from './theme-layout-assertions';
+import { listThemes } from '../../ui/src/themes/registry';
 import { test, expect, type Page } from '@playwright/test';
 import { build } from 'esbuild';
 import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
@@ -28,7 +30,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const outDir = join(here, '..', 'test-results', 'layout-harness');
 const pageFile = join(outDir, 'index.html');
 
-const THEMES = ['default', 'win95', 'winxp', 'amiga', 'ios-classic', 'gameboy', 'n64'];
+const THEMES = listThemes().map(theme => theme.id);
 const HEADER_CONTROLS = ['Switch identity', 'Refresh balances', 'Open in a browser tab', 'Open in its own window', 'Lock wallet'];
 
 test.beforeAll(async () => {
@@ -45,7 +47,7 @@ test.beforeAll(async () => {
     outfile: join(outDir, 'harness.js'),
     logLevel: 'silent',
     metafile: true,
-    plugins: [closedPrivateNativeModule(join(here, '../../..'))],
+    plugins: [bundledThemeFonts(), closedPrivateNativeModule(join(here, '../../..'))],
   });
   const inputs = Object.keys(bundle.metafile!.inputs);
   expect(inputs.some(path => path.endsWith('/native-swap-product-loader.ts'))).toBe(true);
@@ -79,6 +81,7 @@ async function open(
   if (opts.surface) url.searchParams.set('surface', opts.surface);
   if (opts.identity) url.searchParams.set('identity', opts.identity);
   await page.goto(url.href);
+  await expectBundledFontsReady(page);
   await expect(page.getByTestId('app-shell-root')).toBeVisible();
 }
 

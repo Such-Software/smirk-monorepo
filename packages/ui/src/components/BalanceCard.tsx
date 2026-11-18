@@ -108,6 +108,9 @@ export function BalanceCard({
         // themes pushed wide enough to overlap the asset name.
         display: 'flex',
         flexDirection: 'column',
+        justifyContent: 'center',
+        minHeight: 44,
+        boxSizing: 'border-box',
         padding: '6px 12px',
         width: '100%',
         background: 'transparent',

@@ -13,7 +13,7 @@ export interface ImportRestorePolicy {
   }>;
 }
 
-const restoreNoticeStyle = { padding: 12, border: '1px solid var(--smirk-negative)', borderRadius: 8, fontSize: 14, lineHeight: 1.5, margin: '8px 0 0', color: 'var(--smirk-fg)' } as const;
+const restoreNoticeStyle = { padding: 12, border: '1px solid var(--smirk-negative)', borderRadius: 'var(--smirk-radius, 8px)', fontSize: 14, lineHeight: 1.5, margin: '8px 0 0', color: 'var(--smirk-fg)' } as const;
 
 const names: Record<RestoreAsset, string> = { xmr: 'Monero', wow: 'Wownero', grin: 'Grin' };
 
@@ -30,7 +30,7 @@ function policyLabel(rule: ImportRestorePolicy['assets'][number]): string {
 }
 
 export function ImportRestoreSummary({ policy }: { policy: ImportRestorePolicy | undefined }) {
-  if (!policy) return <p data-testid="import-restore-policy-pending">Check the selected server’s restore policy before continuing.</p>;
+  if (!policy) return <p role="status" data-testid="import-restore-policy-pending">Check the selected server’s restore policy before continuing.</p>;
   return <div data-testid="import-restore-policy-summary" style={{ fontSize: 12, lineHeight: 1.45 }}>
     {policy.assets.map(rule => <p key={rule.asset} data-testid={`import-policy-${rule.asset}`}>
       <strong>{names[rule.asset]}:</strong> {policyLabel(rule)}
@@ -99,14 +99,14 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
     </p>}
     {policy?.assets.map(rule => {
       const custom = policy.planningSupported && (rule.policy === 'bounded' || rule.policy === 'unlimited');
-      return <fieldset key={rule.asset} style={{ border: '1px solid var(--smirk-border)', borderRadius: 8, padding: 12, minWidth: 0 }}>
+      return <fieldset key={rule.asset} style={{ border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-elevated)', borderRadius: 'var(--smirk-radius-lg)', padding: 14, minWidth: 0, margin: 0 }}>
         <legend style={{ fontWeight: 600, padding: '0 4px' }}>{names[rule.asset]}</legend>
         <label htmlFor={`restore-mode-${rule.asset}`}>Scan source</label>
         <select id={`restore-mode-${rule.asset}`} data-testid={`restore-mode-${rule.asset}`}
           value={modes[rule.asset]} disabled={locked} onChange={event => {
             setModes(old => ({ ...old, [rule.asset]: (event.currentTarget as HTMLSelectElement).value as 'resume' | 'height' | 'skip' }));
             setError(null);
-          }} style={{ display: 'block', maxWidth: '100%', width: '100%', margin: '6px 0', padding: 8, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 6 }}>
+          }} style={{ display: 'block', maxWidth: '100%', width: '100%', minHeight: 44, height: 44, margin: '8px 0', padding: '10px 12px', background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 6px)' }}>
           <option value="resume" disabled={rule.resumeSupported === false}>Resume this server’s saved scan</option>
           <option value="skip">Do not restore this asset</option>
           <option value="height" disabled={!custom}>Choose a historical block height</option>
@@ -123,11 +123,11 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
           <input id={`restore-height-${rule.asset}`} data-testid={`restore-height-${rule.asset}`}
             type="text" inputMode="numeric" autoComplete="off" disabled={locked} value={heights[rule.asset]}
             onInput={event => { setHeights(old => ({ ...old, [rule.asset]: event.currentTarget.value })); setError(null); }}
-            style={{ width: '100%', boxSizing: 'border-box', padding: 8, marginTop: 6, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 6 }} />
-          {rule.policy === 'unlimited' && <button type="button" data-testid={`restore-genesis-${rule.asset}`}
-            disabled={locked} onClick={() => setHeights(old => ({ ...old, [rule.asset]: '0' }))} style={{ marginTop: 8 }}>
+            style={{ width: '100%', minHeight: 44, boxSizing: 'border-box', padding: '10px 12px', marginTop: 6, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 6px)' }} />
+          {rule.policy === 'unlimited' && <div style={{ marginTop: 8 }}><Button variant="secondary" testid={`restore-genesis-${rule.asset}`}
+            disabled={locked} onClick={() => setHeights(old => ({ ...old, [rule.asset]: '0' }))}>
             Scan from block 0
-          </button>}
+          </Button></div>}
           <p style={{ fontSize: 12, margin: '8px 0 0' }}>The server checks the current allowed range before admitting a scan.</p>
         </div>}
       </fieldset>;

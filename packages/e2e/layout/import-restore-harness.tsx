@@ -1,14 +1,15 @@
+import { WalletGateLayout } from '../../extension/src/popup/wallet-gate-layout';
 /** Fundless restore-policy controls, without mnemonic, authentication or chain access. */
 import { render } from 'preact';
 import type { OnboardingIntent } from '@smirk/core';
 import { ImportRestore, type ImportRestorePolicy } from '../../ui/src/components/ImportRestore';
 import { applyTheme } from '../../ui/src/themes';
-import { defaultTheme } from '../../ui/src/themes/default';
+import { defaultTheme, getTheme } from '../../ui/src/themes/registry';
 
 declare global { interface Window { __restoreIntents: OnboardingIntent[] } }
 window.__restoreIntents = [];
-applyTheme(defaultTheme);
 const params = new URLSearchParams(location.search);
+applyTheme(getTheme(params.get('theme') ?? '') ?? defaultTheme);
 const legacy = params.has('legacy');
 const policy: ImportRestorePolicy = {
   planningSupported: !legacy,
@@ -18,9 +19,9 @@ const policy: ImportRestorePolicy = {
     { asset: 'grin', policy: 'unlimited', ...(legacy ? { resumeSupported: false } : {}) },
   ],
 };
-render(<ImportRestore
+render(<WalletGateLayout recovery={null}><ImportRestore
   locked={params.has('locked')}
   policy={params.has('unresolved') ? undefined : policy}
   initial={{ kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'resume' } } }}
   onContinue={intent => { window.__restoreIntents.push(intent); }} onBack={() => {}}
-/>, document.getElementById('root')!);
+/></WalletGateLayout>, document.getElementById('root')!);

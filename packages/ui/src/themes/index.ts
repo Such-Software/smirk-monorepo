@@ -42,3 +42,5 @@ export { iosClassicTheme } from './ios-classic';
 export { gameboyTheme } from './gameboy';
 export { n64Theme } from './n64';
 export { applyTheme, colorSchemeFor, resetTheme } from './apply';
+
+export { bitcoinTheme, litecoinTheme, moneroTheme, wowneroTheme, grinTheme } from './coins';

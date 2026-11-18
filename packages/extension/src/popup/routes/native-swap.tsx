@@ -45,14 +45,14 @@ export interface NativeSwapRouteProps {
  readonly onOpenPersistent: () => Promise<void>;
 }
 const choiceStyle = (selected:boolean) => ({
- flex: '1 1 100px', minWidth: 0, minHeight: 40, padding: '8px 12px', borderRadius: 10,
+ flex: '1 1 100px', minWidth: 0, minHeight: 44, padding: '8px 12px', borderRadius: 'var(--smirk-radius, 10px)',
  border: '1px solid var(--smirk-border-strong, var(--smirk-border))',
  background: selected ? 'var(--smirk-accent)' : 'var(--smirk-bg-elevated, var(--smirk-bg))',
  color: selected ? 'var(--smirk-accent-fg)' : 'var(--smirk-fg)', font: 'inherit', fontWeight: 600,
  cursor: 'pointer',
 });
 const inputStyle = {boxSizing:'border-box' as const,display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,
- border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'};
+ border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:'var(--smirk-radius, 8px)',background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'};
 const relayStyle = {...inputStyle,resize:'vertical' as const};
 type PublicOfferDetails = Readonly<{
  manager: NativeSwapSession; scopeKey: string; case32: string; revision: number; epoch: number;

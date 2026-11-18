@@ -84,9 +84,9 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
  };
  const catalog=Boolean(view)&&!view!.recoveryCatalogEnrolled&&['leader-prepared','accept-prepared','awaiting-msg3'].includes(phase!);
  const localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
- return <section data-testid="native-swap-maker" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
+ return <section class="native-swap-card native-swap-panel" data-testid="native-swap-maker" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
   {view&&<h2>Your offer</h2>}
-  {view&&<p>Publishing does not reserve funds. A later lock-plan review reserves LTC inputs.</p>}
+  {view&&<p>Publishing does not reserve funds. A later lock-plan review reserves funding inputs.</p>}
   {view&&<details><summary>Offer and connection details</summary><dl><dt>Selected backend</dt><dd>{props.backendLabel||'Not selected'}</dd><dt>Selected relays</dt><dd>{props.relays.length?props.relays.join(', '):'None selected'}</dd>
    {props.terms.map((term,index)=><div key={index}><dt>{term.label}</dt><dd>{term.value}</dd></div>)}</dl></details>}
   {!available&&<p role="status">{props.availability?.state==='needs-full-unlock'?'Unlock the wallet fully to continue.':props.availability?.state==='needs-persistent-window'?'Open a persistent wallet window to continue.':'Offer creation is not enabled in this build.'}</p>}
@@ -114,14 +114,14 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
    {button(`verify-${bid.parentId28}`,'Verify complete bid',a.onVerifyBid?()=>a.onVerifyBid!(bid.parentId28):undefined,admitted&&bid.state==='complete-unverified')}
    {button(`select-${bid.parentId28}`,'Review and select verified bid',a.onSelectVerifiedBid?()=>a.onSelectVerifiedBid!(bid.parentId28):undefined,admitted&&bid.state==='verified')}
   </li>)}</ul>}
-  {catalog&&<div><p>Open existing recovery storage or explicitly create it. An unopened catalog is not proof that no records exist.</p>
+  {catalog&&<div class="native-swap-stack"><p>Open existing recovery storage or explicitly create it. An unopened catalog is not proof that no records exist.</p>
    {button('open-catalog','Open existing recovery catalog',a.onOpenExistingCatalog,admitted)}{button('create-catalog','Create recovery catalog',a.onCreateCatalog,admitted)}</div>}
   {phase==='leader-prepared'&&button('materialize-accept','Prepare matching Accept messages',a.onMaterializeAccept,admitted&&Boolean(view?.recoveryCatalogEnrolled))}
   {phase==='awaiting-msg3'&&<ul>{view!.recoveryReplies.map(candidate=><li key={candidate.digest32}>
    <p>Authenticated recovery reply. Valid until Unix second {candidate.validUntil}.</p>{technical(candidate.digest32,'Message ID')}
    {button(`recovery-${candidate.digest32}`,'Review and prepare recovery checkpoint',a.onPrepareRecovery?()=>a.onPrepareRecovery!(candidate.digest32):undefined,admitted&&Boolean(view?.recoveryCatalogEnrolled))}
   </li>)}</ul>}
-  {phase==='recovery-prepared'&&!view!.settlementStoreEnrolled&&<div><p>Open existing encrypted settlement storage or explicitly create it.</p>
+  {phase==='recovery-prepared'&&!view!.settlementStoreEnrolled&&<div class="native-swap-stack"><p>Open existing encrypted settlement storage or explicitly create it.</p>
    {button('open-store','Open existing settlement store',a.onOpenExistingStore,admitted)}{button('create-store','Create settlement store',a.onCreateStore,admitted)}</div>}
   {phase==='recovery-prepared'&&button('prepare-settlement','Review and prepare settlement recovery record',a.onPrepareSettlement,admitted&&Boolean(view?.recoveryCatalogEnrolled&&view?.settlementStoreEnrolled))}
   {phase==='settlement-ready'&&<p>Ready means recovery data is available. It does not prove funding or completion.</p>}

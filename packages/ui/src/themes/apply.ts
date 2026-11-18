@@ -48,19 +48,25 @@ export function applyTheme(theme: Theme): void {
   if (typeof document === 'undefined') return;
 
   const root = document.documentElement;
+  let needsResolution = !root.classList.contains(THEME_CLASS_PREFIX + theme.id);
 
   // 1. Set tokens. Fall back to default tokens for any missing values
   //    so a partial theme can override just a few fields.
   for (const key of Object.keys(defaultTheme.tokens) as Array<keyof ThemeTokens>) {
     const value = theme.tokens[key] ?? defaultTheme.tokens[key];
-    root.style.setProperty(tokenVarName(key), value);
+    const name = tokenVarName(key);
+    if (root.style.getPropertyValue(name) !== value) needsResolution = true;
+    root.style.setProperty(name, value);
   }
-  root.style.setProperty('color-scheme', colorSchemeFor(theme.tokens.bg ?? defaultTheme.tokens.bg));
+  const scheme = colorSchemeFor(theme.tokens.bg ?? defaultTheme.tokens.bg);
+  if (root.style.getPropertyValue('color-scheme') !== scheme) needsResolution = true;
+  root.style.setProperty('color-scheme', scheme);
 
   // 2. Swap the theme-id class on <html>. Lets theme CSS selectors
   //    target with `.smirk-theme-win95 button { ... }`.
   for (const cls of Array.from(root.classList)) {
     if (cls.startsWith(THEME_CLASS_PREFIX)) {
+      if (cls !== THEME_CLASS_PREFIX + theme.id) needsResolution = true;
       root.classList.remove(cls);
     }
   }
@@ -73,10 +79,21 @@ export function applyTheme(theme: Theme): void {
       styleEl = document.createElement('style');
       styleEl.id = STYLE_ELEMENT_ID;
       document.head.appendChild(styleEl);
+      needsResolution = true;
     }
+    if (styleEl.textContent !== theme.css) needsResolution = true;
     styleEl.textContent = theme.css;
   } else if (styleEl) {
+    if (styleEl.textContent) needsResolution = true;
     styleEl.textContent = '';
+  }
+
+  // Resolve the root before new surfaces mount. WebKit can otherwise cache
+  // missing inherited tokens and keep their fallback after theme application.
+  // Store notifications also reapply an unchanged theme. They must not force layout.
+  if (needsResolution) {
+    document.defaultView?.getComputedStyle(root).getPropertyValue('--smirk-radius-lg');
+    void root.offsetHeight;
   }
 }
 

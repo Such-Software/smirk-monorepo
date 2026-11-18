@@ -7,7 +7,7 @@ import { defaultTheme, getTheme } from '../../ui/src/themes/registry';
 
 const query = new URLSearchParams(location.search);
 applyTheme(getTheme(query.get('theme') ?? '') ?? defaultTheme);
-if (query.has('popup')) document.documentElement.dataset.surface = 'popup';
+document.documentElement.dataset.surface = query.has('popup') ? 'popup' : 'desktop';
 const prohibited = () => { throw new Error('Wallet operations are outside this layout fixture.'); };
 render(<WalletGateLayout recovery={<a href="popup.html?followerRecovery=1">Open a saved WOW for LTC recovery file</a>}>
   {query.has('locked') ? <LockScreen onUnlock={prohibited} /> : <OnboardingWizard

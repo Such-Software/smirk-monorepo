@@ -24,9 +24,9 @@ export const amigaTheme: Theme = {
   name: 'Workbench',
   description: 'Four colors. Hard edges. Sound chips you can hear.',
   tokens: {
-    // The blue WB background is the whole-screen color in real life.
-    bg: '#0055aa',
-    // White "window" surfaces sit on top of the blue desktop.
+    // A light Workbench blue keeps content readable with the black body ink.
+    bg: '#c5ddf5',
+    // White "window" surfaces retain the blue desktop and orange chrome accents.
     bgElevated: '#ffffff',
     bgSunken: '#ffffff',
 
@@ -44,9 +44,9 @@ export const amigaTheme: Theme = {
     border: '#000000',
     borderStrong: '#000000',
 
-    positive: '#007733',
-    negative: '#cc0000',
-    warning: '#ff8800',
+    positive: '#006000',
+    negative: '#b50000',
+    warning: '#884000',
 
     // Topaz was the Workbench system bitmap font; the extension bundles
     // Press Start 2P (OFL, /fonts/) as the closest permissively-licensed

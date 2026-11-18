@@ -5,7 +5,7 @@ import {
   withAssetVisibility,
   type UnlockedWallet,
 } from '@smirk/core';
-import { useRoute, useSessionState, listThemes, copyText } from '@smirk/ui';
+import { useRoute, useSessionState, listThemes, getTheme, copyText } from '@smirk/ui';
 import { getAsset, listAssets } from '@smirk/assets';
 import type { OriginPermission } from '@such-software/smirk-dapp-api';
 import { store, walletKeystore } from '../singletons';
@@ -1317,26 +1317,29 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
       )}
 
       <section style={{ marginTop: 20 }}>
-        <label
+        <label htmlFor="settings-theme"
           style={{
             display: 'block',
             fontSize: 12,
-            opacity: 0.8,
+            color: 'var(--smirk-fg-muted)',
             marginBottom: 6,
           }}
         >
           Theme
         </label>
-        <select
+        <select id="settings-theme"
+          aria-describedby="settings-theme-description"
           value={themeId}
           onChange={(e) => void setThemeId((e.target as HTMLSelectElement).value)}
           style={{
             width: '100%',
+            minHeight: 44,
+            height: 44,
             padding: '8px 10px',
-            background: 'rgba(255,255,255,0.04)',
-            color: 'inherit',
-            border: '1px solid rgba(255,255,255,0.12)',
-            borderRadius: 6,
+            background: 'var(--smirk-bg-sunken)',
+            color: 'var(--smirk-fg)',
+            border: '1px solid var(--smirk-border-strong)',
+            borderRadius: 'var(--smirk-radius)',
             fontFamily: 'inherit',
             fontSize: 13,
           }}
@@ -1347,6 +1350,9 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
             </option>
           ))}
         </select>
+        <p id="settings-theme-description" style={{ margin: '8px 0 0', color: 'var(--smirk-fg-muted)', fontSize: 13, lineHeight: 1.5 }}>
+          {getTheme(themeId)?.description ?? 'Choose a look for this wallet.'}
+        </p>
       </section>
 
       {/* Assets visibility: let the user curate which coins appear

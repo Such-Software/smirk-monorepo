@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-16 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-18 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -45,6 +45,9 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ### Added
 
+- Five coin themes: Bitcoin Copper, Litecoin Glacier, Monero Graphite,
+  Wownero Bloom and Grin Mint, available in both extension and desktop settings.
+
 - Admitted saved swaps show chain-relative recovery timing and optional local
   reminders. Reminder status reports stale snapshots, suspension, offline state,
   clock changes and delivery failures; fresh chain checks still govern recovery.
@@ -54,6 +57,12 @@ the public `smirk-backend-core` repo and aren't echoed here.
   Restore reminder button, including balances too small to cover a network fee.
 
 ### Fixed
+
+- Restore controls keep their full size in the popup, with one setup scroll area
+  and readable warnings in light and dark themes.
+- Peer-to-peer forms, saved records and consent screens use consistent themed
+  cards, wrapped identifiers, visible focus and comfortable desktop widths.
+  Bitcoin swaps show Bitcoin recovery timing labels.
 
 - Retain older LTC and WOW payment records without counting safely released or
   freshly verified payments against the active payment limit. Signed history and

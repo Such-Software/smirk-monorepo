@@ -250,6 +250,11 @@ export type {
 export type { Theme, ThemeTokens } from './themes';
 export {
   defaultTheme,
+  bitcoinTheme,
+  litecoinTheme,
+  moneroTheme,
+  wowneroTheme,
+  grinTheme,
   win95Theme,
   winxpTheme,
   amigaTheme,

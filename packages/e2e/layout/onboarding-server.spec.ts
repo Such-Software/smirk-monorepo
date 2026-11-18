@@ -1,3 +1,4 @@
+import { registerNativeThemeCases } from './native-theme-cases';
 import {registerWalletGateCases} from './wallet-gate-cases';
 import { test, expect, type Page, type Route } from '@playwright/test';
 import { build, type Metafile } from 'esbuild';
@@ -158,3 +159,5 @@ test('editing a successful check removes permission to use the old result', asyn
 });
 
 registerWalletGateCases();
+
+registerNativeThemeCases();

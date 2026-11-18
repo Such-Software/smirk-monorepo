@@ -43,7 +43,7 @@ export function nativeReceivedWowPublicReceipt(value:unknown):string|null {
 export function NativeSwapReceivedWow({result,backendLabel,busy,onCheck,onClose,privacyAsset='wow'}:NativeSwapReceivedWowProps){
  const receipt=result.state==='verified'?nativeReceivedWowPublicReceipt(result.receipt):null;
  const asset=result.state==='verified'?(result.receipt.asset==='xmr'?'xmr':'wow'):privacyAsset,symbol=asset.toUpperCase();
- return <section data-testid="native-received-wow">
+ return <section class="native-swap-card native-swap-panel" data-testid="native-received-wow">
   <h2>Received {symbol}</h2>
   <p>This checks a saved payment without signing or sending transactions.</p>
   {result.state==='checking'&&<p role="status">Checking the authenticated saved transaction…</p>}
@@ -55,7 +55,7 @@ export function NativeSwapReceivedWow({result,backendLabel,busy,onCheck,onClose,
    <dt>Confirmations observed</dt><dd>{result.receipt.confirmations}</dd>
    <dt>Transaction</dt><dd>{result.receipt.transaction32}</dd>
   </dl>}
-  {receipt&&<details><summary>Verified public payment receipt</summary><textarea data-testid="native-received-wow-public-json" readOnly value={receipt} rows={12}/></details>}
+  {receipt&&<details><summary>Verified public payment receipt</summary><textarea data-testid="native-received-wow-public-json" aria-label="Verified public payment receipt" readOnly value={receipt} rows={12}/></details>}
   <p>The selected backend, {backendLabel}, reports confirmations. Your wallet verifies that the matching payment belongs to you. The chain is not independently verified.</p>
   <Button testid="native-received-wow-check" disabled={busy} onClick={()=>{if(!busy)onCheck();}}>Check again</Button>
   <Button testid="native-received-wow-close" variant="secondary" disabled={busy} onClick={()=>{if(!busy)onClose();}}>Close payment check</Button>

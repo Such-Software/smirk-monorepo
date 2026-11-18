@@ -109,7 +109,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
  const effect=(kind:NativeSwapEffectKind)=>metadata?.effects.find(value=>value.kind===kind);
  const retry=(kind:NativeSwapEffectKind)=>{const value=effect(kind);return Boolean(value&&(value.state!=='prepared'||value.attempts>0));};
  const candidate=props.wowTransaction32??'',localFailure=failure?.scope===props.scopeKey&&failure.revision===props.revision;
- return <section data-testid="native-swap-settlement" data-native-session={metadata?.session32} data-native-graph={metadata?.graphDigest32} data-native-checkpoint={metadata?.checkpointDigest32} data-native-lock-txid={metadata?.unsignedLockTxid} style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
+ return <section class="native-swap-card native-swap-panel" data-testid="native-swap-settlement" data-native-session={metadata?.session32} data-native-graph={metadata?.graphDigest32} data-native-checkpoint={metadata?.checkpointDigest32} data-native-lock-txid={metadata?.unsignedLockTxid} style={{display:'flex',flexDirection:'column',gap:12,minWidth:0,maxWidth:'100%',overflowWrap:'anywhere'}}>
   <h2>Swap settlement and recovery</h2><p>Selected backend: {props.backendLabel||'Not selected'}</p>
   <p>This swap relies on the selected backend's chain view. Its observations are not independent consensus verification.</p>
   {props.metadata.state==='pending'&&<p role="status">Settlement preparation is incomplete. This record cannot authorize funding or recovery effects.</p>}
@@ -128,7 +128,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
     <dt>MSG4 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg4}</dd><dt>MSG5 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg5}</dd>
     <dt>Swap {privacySymbol} watch address</dt><dd>{metadata.wowWatchAddress}</dd><dt>{privacySymbol} restore height</dt><dd>{metadata.wowRestoreOrigin}</dd></dl>
    <details><summary>Recovery identifiers</summary><dl><dt>Session</dt><dd>{metadata.session32}</dd><dt>Graph</dt><dd>{metadata.graphDigest32}</dd><dt>Checkpoint</dt><dd>{metadata.checkpointDigest32}</dd><dt>Revision</dt><dd>{metadata.checkpointRevision}</dd></dl></details>
-   <NativeSwapDeadlines observation={metadata.deadlines??null}/>
+   <NativeSwapDeadlines observation={metadata.deadlines??null} utxoSymbol={utxoSymbol}/>
    <h3>Recorded effects</h3><p>Submitted is not confirmed. An unknown result may already have reached its destination; retry only the exact saved bytes.</p>
    <ul>{metadata.effects.map(value=><li key={value.kind} data-testid={`native-settlement-effect-${value.kind}`} data-native-state={value.state} data-native-attempts={value.attempts} data-native-digest={value.digest32}>{effectLabel(value.kind)}: {states[value.state]}. Attempts: {value.attempts}. <details><summary>Effect details</summary><code>{value.digest32}</code></details></li>)}</ul>
   </div>}
@@ -167,7 +167,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
    disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
    onClick={()=>{if(stillRendered()&&!busy&&!props.foregroundSuspended&&latest.current.wowDepositCandidates?.includes(id))props.onWowTransactionChange?.(id);}}>
    Select unverified {privacySymbol} candidate …{id.slice(-12)}</Button>)}
-  <label>Candidate {privacySymbol} transaction ID<input data-testid="native-settlement-wow-transaction" value={candidate} maxLength={64} disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
+  <label>Candidate {privacySymbol} transaction ID<input data-testid="native-settlement-wow-transaction" autoComplete="off" autoCapitalize="none" spellcheck={false} aria-invalid={candidate&&!hex(candidate)?true:undefined} value={candidate} maxLength={64} disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
    onInput={event=>{const value=event.currentTarget.value;if(stillRendered()&&!busy&&!props.foregroundSuspended&&value.length<=64)props.onWowTransactionChange?.(value);}}/></label>
   {candidate&&!hex(candidate)&&<p role="alert">Enter exactly 64 lowercase hexadecimal characters.</p>}
   <p>A transaction ID is only a candidate. Native verification must establish the original joint output and its chain conditions.</p>

@@ -4,7 +4,7 @@
  *
  * It models only what Preact's diff touches (create, insert, remove, text,
  * attributes, inline style, listeners) plus the read helpers the tests use.
- * One browser rule is modelled on purpose: a click on a disabled button does
+ * One browser rule is modeled on purpose: a click on a disabled button does
  * nothing, so a test cannot press a Send the user could not press.
  *
  * Not a general DOM. Anything outside that surface is absent rather than
@@ -78,7 +78,7 @@ export class MiniText extends MiniNode {
 
 export class MiniElement extends MiniNode {
   readonly attributes: Array<{ name: string; value: string }> = [];
-  readonly style: Record<string, string> & { setProperty(k: string, v: string): void; cssText: string };
+  readonly style: Record<string, string> & { setProperty(k: string, v: string): void; getPropertyValue(k: string): string; cssText: string };
   readonly listeners = new Map<string, Set<Listener>>();
   // Present so Preact lower-cases these handler names, as it does in a browser.
   onclick = null;
@@ -98,6 +98,7 @@ export class MiniElement extends MiniNode {
         style[k] = v;
       },
     });
+    Object.defineProperty(style, 'getPropertyValue', { value: (k: string) => style[k] ?? '' });
     Object.defineProperty(style, 'cssText', { value: '', writable: true });
     this.style = style as MiniElement['style'];
   }
