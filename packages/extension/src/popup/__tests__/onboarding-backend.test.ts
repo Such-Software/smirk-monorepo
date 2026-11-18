@@ -214,7 +214,7 @@ test('restore UI projects enabled per-asset overrides and legacy Grin restrictio
 
 test('narrow Grin retained-origin capability enables resume without enabling custom planning', () => {
   const policy = onboardingImportPolicy({ chains: { grin: { enabled: true, network: null } },
-    features: { grin_retained_origin: true }, restore: { policy: 'bounded', max_depth_days: 365 } } as unknown as import('@smirk/core').BackendCapabilities);
+    features: { grin_retained_origin_v2: true }, restore: { policy: 'bounded', max_depth_days: 365 } } as unknown as import('@smirk/core').BackendCapabilities);
   assert.equal(policy.planningSupported, false);
   assert.notEqual(policy.assets.find(asset => asset.asset === 'grin')?.resumeSupported, false);
 });

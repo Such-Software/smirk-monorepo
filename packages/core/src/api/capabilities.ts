@@ -105,7 +105,7 @@ export interface BackendCapabilities {
   >;
   features: {
     /** Existing Grin origins and resume only; no historical scan creation. */
-    grin_retained_origin?: boolean;
+    grin_retained_origin_v2?: boolean;
     grin_relay: boolean;
     prices: boolean;
     nostr_identity: boolean;

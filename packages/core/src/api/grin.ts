@@ -70,10 +70,12 @@ export interface GrinScanResponse {
 }
 
 export interface GrinRetainedOrigin {
-  version: 1;
+  version: 2;
   exists: boolean;
   start_height: number | null;
   scan_height: number | null;
+  scan_generation: number | null;
+  completed_scan_generation: number | null;
 }
 
 export interface GrinMethods {
@@ -161,7 +163,7 @@ export interface GrinMethods {
 
 export function createGrinMethods(client: ApiClient): GrinMethods {
   return {
-    getGrinRestoreOrigin: rewindHash => client.request('/wallet/grin/restore-origin', { method: 'POST', body: JSON.stringify({ rewind_hash: rewindHash }) }),
+    getGrinRestoreOrigin: rewindHash => client.request('/wallet/grin/restore-origin-v2', { method: 'POST', body: JSON.stringify({ rewind_hash: rewindHash }) }),
     // ----- Scan -----
     async scanGrin(params, readOptions) {
       if (readOptions !== undefined) return client.request<GrinScanResponse>('/wallet/grin/scan', {

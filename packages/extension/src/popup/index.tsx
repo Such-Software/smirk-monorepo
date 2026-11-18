@@ -3,7 +3,7 @@ import {loadExistingOnboardingIdentity,reserveOnboardingHandle} from './onboardi
 import { GrinSessionController } from './grin-session-controller';
 import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';
 import { WalletGateLayout } from './wallet-gate-layout';
-import { retainReviewedRestoreChoices } from './restore-review';
+import { retainReviewedRestoreChoices, restoreReviewNotice } from './restore-review';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -776,6 +776,7 @@ function App() {
   const [restoreReview, setRestoreReview] = useState<ImportIntent | null>(null);
   const [restoreReviewPolicy, setRestoreReviewPolicy] = useState<ImportRestorePolicy | undefined>(undefined);
   const [restoreReviewError, setRestoreReviewError] = useState<string | null>(null);
+  const [restoreReviewPending, setRestoreReviewPending] = useState(false);
   const [restoreReviewBusy, setRestoreReviewBusy] = useState(false);
 
   const prepareOnboarding = async (mnemonic: string, intent: OnboardingIntent): Promise<PendingCreate | null> => {
@@ -2664,6 +2665,7 @@ function App() {
 
   const openRestoreReview = async () => {
     setRestoreReviewError(null);
+    setRestoreReviewPending(false);
     if (!backendSelectionResolved) {
       setSession(previous => previous ? { ...previous, error: 'Verify the saved server selection before reviewing restore choices.' } : previous);
       return;
@@ -2693,8 +2695,8 @@ function App() {
   if (restoreReview) {
     return <div style={{ padding: 16, overflowY: 'auto', minWidth: 0, width: '100%', maxWidth: 640, margin: '0 auto', boxSizing: 'border-box' }}>
       <p style={{ fontSize: 12, overflowWrap: 'anywhere' }}>Selected server: {api.getBaseUrl()}</p>
-      {restoreReviewError && <div role="alert" style={{ padding: 12, border: '1px solid var(--smirk-negative)', borderRadius: 8, lineHeight: 1.5 }}>
-        <strong style={{ color: 'var(--smirk-negative)' }}>Restore could not be completed</strong>
+      {restoreReviewError && <div role={restoreReviewPending ? 'status' : 'alert'} style={{ padding: 12, border: `1px solid var(--smirk-${restoreReviewPending ? 'warning' : 'negative'})`, borderRadius: 8, lineHeight: 1.5 }}>
+        <strong style={{ color: `var(--smirk-${restoreReviewPending ? 'warning' : 'negative'})` }}>{restoreReviewPending ? 'Restoring Grin history' : 'Restore could not be completed'}</strong>
         <p style={{ margin: '4px 0 0' }}>{restoreReviewError}</p>
       </div>}
       {restoreReviewBusy ? <p role="status">Checking and retaining restore choices…</p> : <ImportRestore
@@ -2708,6 +2710,7 @@ function App() {
           const scope: BackendScope = { url: selected.url, current: () => selected.current() && reviewEpoch === sessionStartEpoch.current };
           setRestoreReviewBusy(true);
           setRestoreReviewError(null);
+          setRestoreReviewPending(false);
           void (async () => {
             try {
               await retainReviewedRestoreChoices({
@@ -2742,7 +2745,11 @@ function App() {
               await startSession(walletState.wallet);
               if (selected.current()) setRestoreReview(null);
             } catch (error) {
-              if (scope.current()) setRestoreReviewError(error instanceof Error ? error.message : 'Restore review failed.');
+              if (scope.current()) {
+                const notice = restoreReviewNotice(error);
+                setRestoreReviewError(notice.message);
+                setRestoreReviewPending(notice.pending);
+              }
             } finally { if (selected.current()) setRestoreReviewBusy(false); }
           })();
         }}

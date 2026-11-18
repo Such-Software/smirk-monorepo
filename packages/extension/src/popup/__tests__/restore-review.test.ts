@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { retainReviewedRestoreChoices } from '../restore-review';
+import { retainReviewedRestoreChoices, restoreReviewNotice } from '../restore-review';
 import { preflightImport } from '../../../../core/src/restore-plan';
 import { SmirkApi } from '../../../../core/src/api';
 
@@ -34,16 +34,21 @@ test('a changed backend or wallet during preflight never replaces choices or ret
 });
 test('actual Grin repair preflight rejects missing history, then retains real block zero without registration', async () => {
   const api = new SmirkApi({ baseUrl: 'https://restore.invalid/api/v1' });
-  api.getCapabilities = async () => ({ data: { contract_version: 1, features: { grin_retained_origin: true }, chains: { grin: { enabled: true } }, restore: { policy: 'existing-only' } } });
+  api.getCapabilities = async () => ({ data: { contract_version: 1, features: { grin_retained_origin_v2: true }, chains: { grin: { enabled: true } }, restore: { policy: 'existing-only' } } });
   api.checkRestore = async () => ({ data: { exists: true, keysValid: true } });
   let exists = false, scans = 0, writes = 0, retired = false;
-  api.getGrinRestoreOrigin = async () => ({ data: { version: 1, exists, start_height: exists ? 0 : null, scan_height: exists ? 100 : null } });
+  api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists, start_height: exists ? 0 : null, scan_height: exists ? 100 : null, scan_generation: exists ? 0 : null, completed_scan_generation: exists ? 0 : null } });
   api.scanGrin = async () => { scans++; throw new Error('No scan expected'); };
   const intent = { kind: 'import' as const, assets: { xmr: { kind: 'skip' as const }, wow: { kind: 'skip' as const }, grin: { kind: 'resume' as const } } };
   const run = () => retainReviewedRestoreChoices({ assertCurrent: current,
     preflight: () => preflightImport(api, { fingerprint: 'a'.repeat(64), keys: [] }, intent, { verifyRetainedGrin: true, grinRewindHash: '1'.repeat(64) }),
     persist: async () => { writes++; }, retirePrevious: () => { retired = true; },
   });
-  await assert.rejects(run()); assert.equal(writes, 0); assert.equal(retired, false);
-  exists = true; await run(); assert.equal(writes, 1); assert.equal(retired, true); assert.equal(scans, 0);
+  await assert.rejects(run(), error => { assert.equal(restoreReviewNotice(error).pending, false); return true; }); assert.equal(writes, 0); assert.equal(retired, false);
+  exists = true;
+  api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 0, scan_height: 0, scan_generation: 1, completed_scan_generation: -1 } });
+  await assert.rejects(run(), error => { assert.equal(restoreReviewNotice(error).pending, true); return true; });
+  assert.equal(writes, 0); assert.equal(retired, false);
+  api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 0, scan_height: 100, scan_generation: 1, completed_scan_generation: 1 } });
+  await run(); assert.equal(writes, 1); assert.equal(retired, true); assert.equal(scans, 0);
 });

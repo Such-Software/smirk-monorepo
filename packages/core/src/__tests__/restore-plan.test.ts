@@ -347,9 +347,9 @@ test('Create session cancellation refuses before capabilities and after an await
 
 function retainedOnlyFixture() {
   const f = fixture();
-  f.api.getCapabilities = async () => ({ data: { ...f.caps, features: { ...f.caps.features, grin_retained_origin: true },
+  f.api.getCapabilities = async () => ({ data: { ...f.caps, features: { ...f.caps.features, grin_retained_origin_v2: true },
     restore: { policy: 'bounded', max_depth_days: 365 } } });
-  f.api.getGrinRestoreOrigin = async () => { f.calls.push({ method: 'grin-origin' }); return { data: { version: 1, exists: true, start_height: 0, scan_height: 100 } }; };
+  f.api.getGrinRestoreOrigin = async () => { f.calls.push({ method: 'grin-origin' }); return { data: { version: 2, exists: true, start_height: 0, scan_height: 100, scan_generation: 0, completed_scan_generation: 0 } }; };
   f.api.getLwsBalance = async () => ({ data: { start_height: 0 } } as never);
   return f;
 }
@@ -368,17 +368,17 @@ test('narrow Grin capability restores retained zero history without planner or s
 
 test('missing, inconsistent, or changed retained Grin origins cannot create new history', async () => {
   for (const row of [
-    { version: 1, exists: false, start_height: null, scan_height: null },
-    { version: 1, exists: true, start_height: 20, scan_height: 10 },
-    { version: 1, exists: true, start_height: null, scan_height: 100 },
-    { version: 2, exists: true, start_height: 0, scan_height: 100 },
+    { version: 2, exists: false, start_height: null, scan_height: null, scan_generation: null, completed_scan_generation: null },
+    { version: 2, exists: true, start_height: 20, scan_height: 10 },
+    { version: 2, exists: true, start_height: null, scan_height: 100, scan_generation: 0, completed_scan_generation: 0 },
+    { version: 1, exists: true, start_height: 0, scan_height: 100, scan_generation: 0, completed_scan_generation: 0 },
   ]) {
     const f = retainedOnlyFixture(); f.api.getGrinRestoreOrigin = async () => ({ data: row } as never);
     await assert.rejects(planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind }));
     assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
   }
   const f = retainedOnlyFixture(); const context = await planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind });
-  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 1, exists: true, start_height: 1, scan_height: 100 } });
+  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 1, scan_height: 100, scan_generation: 0, completed_scan_generation: 0 } });
   await assert.rejects(admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, context, rewind));
   assert.throws(() => assertRestoreAssetReady(context, f.api, 'grin'));
   assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
@@ -387,7 +387,7 @@ test('missing, inconsistent, or changed retained Grin origins cannot create new 
 test('retained-only capability never enables manual history or bypasses backend lifetime', async () => {
   const f = retainedOnlyFixture();
   await assert.rejects(preflightImport(f.api, identity, explicit(0)));
-  f.api.getGrinRestoreOrigin = async () => { f.api.setBaseUrl('https://changed.invalid/api'); return { data: { version: 1, exists: true, start_height: 0, scan_height: 100 } }; };
+  f.api.getGrinRestoreOrigin = async () => { f.api.setBaseUrl('https://changed.invalid/api'); return { data: { version: 2, exists: true, start_height: 0, scan_height: 100, scan_generation: 0, completed_scan_generation: 0 } }; };
   await assert.rejects(planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind }));
   assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
 });
@@ -396,10 +396,10 @@ test('retained origin API keeps view material in authenticated request body, nev
   const api = new SmirkApi('https://selected.invalid/api'); const original = globalThis.fetch;
   const seen: Array<{ url: string; body: unknown; method: unknown }> = [];
   globalThis.fetch = async (url, init) => { seen.push({ url: String(url), body: JSON.parse(String(init?.body)), method: init?.method });
-    return new Response(JSON.stringify({ version: 1, exists: false, start_height: null, scan_height: null }), { status: 200, headers: { 'Content-Type': 'application/json' } }); };
+    return new Response(JSON.stringify({ version: 2, exists: false, start_height: null, scan_height: null, scan_generation: null, completed_scan_generation: null }), { status: 200, headers: { 'Content-Type': 'application/json' } }); };
   try { const result = await api.getGrinRestoreOrigin(rewind); assert.equal(result.data?.exists, false); }
   finally { globalThis.fetch = original; }
-  assert.equal(seen[0]?.url, 'https://selected.invalid/api/wallet/grin/restore-origin');
+  assert.equal(seen[0]?.url, 'https://selected.invalid/api/wallet/grin/restore-origin-v2');
   assert.equal(seen[0]?.method, 'POST'); assert.deepEqual(seen[0]?.body, { rewind_hash: rewind });
 });
 
@@ -409,7 +409,7 @@ test('failed Grin repair preflight preserves the prior admitted context and immu
   const old = await planImportRestore(f.api, wallet, original, { grinRewindHash: rewind });
   await admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, old, rewind);
   const saved = structuredClone(original);
-  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 1, exists: false, start_height: null, scan_height: null } });
+  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: false, start_height: null, scan_height: null, scan_generation: null, completed_scan_generation: null } });
   await assert.rejects(preflightImport(f.api, identity, all(), { verifyRetainedGrin: true, grinRewindHash: rewind }));
   assert.deepEqual(original, saved); assert.equal(old.skippedAssets.includes('grin'), true);
   assertRestoreAssetReady(old, f.api, 'xmr'); assertRestoreAssetReady(old, f.api, 'wow');
@@ -419,9 +419,58 @@ test('failed Grin repair preflight preserves the prior admitted context and immu
 
 test('deleted Grin account after planning refuses admission without replacing old scan history', async () => {
   const f = retainedOnlyFixture(); const context = await planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind });
-  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 1, exists: false, start_height: null, scan_height: null } });
+  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: false, start_height: null, scan_height: null, scan_generation: null, completed_scan_generation: null } });
   await assert.rejects(admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, context, rewind));
   assert.throws(() => assertRestoreAssetReady(context, f.api, 'grin'));
   assert.equal(context.assets.grin?.startHeight, 0);
   assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
+});
+
+
+test('pending retained Grin history preserves admitted choices and exposes its own pending cause', async () => {
+  const f = retainedOnlyFixture(), prior = all(); prior.assets.grin = { kind: 'skip' };
+  const context = await planImportRestore(f.api, wallet, prior, { grinRewindHash: rewind });
+  await admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, context, rewind);
+  const saved = structuredClone(prior);
+  f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 0, scan_height: 0, scan_generation: 3, completed_scan_generation: -1 } });
+  await assert.rejects(preflightImport(f.api, identity, all(), { verifyRetainedGrin: true, grinRewindHash: rewind }), error =>
+    error instanceof Error && 'code' in error && error.code === 'GRIN_HISTORY_PENDING');
+  assert.deepEqual(prior, saved); assertRestoreAssetReady(context, f.api, 'xmr');
+  assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
+});
+
+test('Grin admission binds generation and rejects regression while permitting forward scan progress', async () => {
+  for (const kind of ['generation', 'regression', 'advance', 'unsafe'] as const) {
+    const f = retainedOnlyFixture(); const context = await planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind });
+    f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 0,
+      scan_height: kind === 'regression' ? 99 : 101,
+      scan_generation: kind === 'generation' ? 1 : kind === 'unsafe' ? Number.MAX_SAFE_INTEGER + 1 : 0,
+      completed_scan_generation: kind === 'generation' ? 1 : kind === 'unsafe' ? Number.MAX_SAFE_INTEGER + 1 : 0 } });
+    const admit = admitImportRestore(f.api, wallet, { userId: 'fixture', isNew: false }, context, rewind);
+    if (kind === 'advance') { await admit; assertRestoreAssetReady(context, f.api, 'grin'); }
+    else { await assert.rejects(admit); assert.throws(() => assertRestoreAssetReady(context, f.api, 'grin')); }
+    assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
+  }
+});
+
+test('legacy Create accepts only an actual same-origin pending Grin registration, never syncing alone', async () => {
+  for (const known of [true, false]) {
+    const f = retainedOnlyFixture();
+    f.api.scanGrin = async () => ({ code: 'SCAN_SYNCING', error: 'public fixture pending' });
+    f.api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: known, start_height: known ? 0 : null,
+      scan_height: known ? 0 : null, scan_generation: known ? 0 : null, completed_scan_generation: known ? -1 : null } });
+    const retained = { xmr: 0, wow: 0, grin: 0 };
+    const create = admitCreatedWalletScans(f.api, wallet, { userId: 'fixture', isNew: true, creationRequested: true }, rewind,
+      { startHeights: retained, retainStartHeight: async () => { throw new Error('must retain original origin'); } });
+    if (known) await create; else await assert.rejects(create);
+    assert.deepEqual(retained, { xmr: 0, wow: 0, grin: 0 });
+  }
+});
+
+test('legacy v1 retained-origin advertisement never admits unverified Grin history', async () => {
+  const f = retainedOnlyFixture();
+  f.api.getCapabilities = async () => ({ data: { ...f.caps, features: { grin_retained_origin: true },
+    restore: { policy: 'bounded', max_depth_days: 365 } } } as never);
+  await assert.rejects(planImportRestore(f.api, wallet, all(), { grinRewindHash: rewind }));
+  assert(f.calls.every(call => !['plan', 'scan', 'register', 'grin-origin'].includes(call.method)));
 });
