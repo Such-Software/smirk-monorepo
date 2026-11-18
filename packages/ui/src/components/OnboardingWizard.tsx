@@ -590,7 +590,7 @@ function Welcome({
         <p style={{ fontSize: 13, opacity: 0.65, margin: 0, lineHeight: 1.45 }}>
           Five chains. Tip by username.
           <br />
-          Non-custodial — you hold the keys.
+          Non-custodial. You hold the keys.
         </p>
       </div>
       {backendPicker && (
@@ -996,7 +996,7 @@ function ImportMnemonic({
         Type or paste your 12-word Smirk recovery phrase.
       </p>
       <p style={{ ...bodyTextStyle, margin: '0 0 18px', opacity: 0.55, fontSize: 12 }}>
-        Tip: paste the full phrase into any box — it auto-fills the rest.
+        Tip: paste the full phrase into any box to fill the rest.
       </p>
 
       <div
@@ -1103,8 +1103,8 @@ function SetPassword({
     <div>
       <ScreenHeader title="Set a password" onBack={onBack} />
       <p style={bodyTextStyle}>
-        Encrypts your wallet on this device. There is no recovery — losing it
-        means re-importing from your phrase.
+        Encrypts your wallet on this device. If you forget this password,
+        you will need your recovery phrase to import the wallet again.
       </p>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
         <input
@@ -2096,7 +2096,7 @@ function PowSubmittingStatus({ dogeImageUrl }: { dogeImageUrl?: string }) {
         }}
       >
         Solving a proof-of-work puzzle to prove you&rsquo;re probably
-        human. Takes a second or two — bots hate it; you won&rsquo;t
+        human. Takes a second or two. Bots hate it; you won&rsquo;t
         notice it.
       </div>
 

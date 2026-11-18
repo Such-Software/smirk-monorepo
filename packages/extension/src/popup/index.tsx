@@ -1,6 +1,8 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
+import {loadExistingOnboardingIdentity,reserveOnboardingHandle} from './onboarding-identity';
 import { GrinSessionController } from './grin-session-controller';
 import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';
+import { WalletGateLayout } from './wallet-gate-layout';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -178,7 +180,6 @@ import {
   useRoute,
   useSessionState,
   type ExistingIdentity,
-  type ExistingSocial,
   type InboxItem,
   type InboxTipItem,
   type OnboardingRegistration,
@@ -1223,37 +1224,9 @@ function App() {
       });
     }
     assertOnboardingWorkScope(scope);
-    try {
-      const [nameRes, socialsRes] = await Promise.all([
-        api.getMySmirkUsername(),
-        api.getMyLinkedSocials(),
-      ]);
-      assertOnboardingWorkScope(scope);
-      const smirkName =
-        !nameRes.error && typeof nameRes.data === 'string' && nameRes.data.length > 0
-          ? nameRes.data
-          : undefined;
-      const linkedSocials: ExistingSocial[] =
-        !socialsRes.error && socialsRes.data
-          ? socialsRes.data.socials
-              .slice()
-              .sort((a, b) => Number(b.verified) - Number(a.verified))
-              .map((s) => ({
-                platform: s.platform,
-                username: s.username ?? s.display_name ?? s.platform_user_id ?? '',
-                verified: s.verified,
-              }))
-              .filter((s) => s.username.length > 0)
-          : [];
-      if (smirkName || linkedSocials.length > 0) {
-        setExistingIdentity({
-          ...(smirkName ? { smirkName } : {}),
-          linkedSocials,
-        });
-      }
-    } catch (e) {
-      console.warn('[smirk] identity lookup failed during onboarding', e);
-    }
+    const identity=await loadExistingOnboardingIdentity(api,()=>assertOnboardingWorkScope(scope));
+    assertOnboardingWorkScope(scope);
+    setExistingIdentity(identity);
     assertOnboardingWorkScope(scope);
   };
 
@@ -2219,8 +2192,7 @@ function App() {
 
   if (walletState.kind === 'empty') {
     return (
-      <>
-      <p style={{padding:'0 12px'}}><PortableFollowerRecoveryLink/></p>
+      <WalletGateLayout recovery={<PortableFollowerRecoveryLink />}>
       <OnboardingWizard
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
@@ -2461,19 +2433,9 @@ function App() {
           if (intent.kind === 'create') void maybeAutoLegacyCheck(wallet);
         }}
         reserveSmirkName={async (handle) => {
-          // Double-import guard: handles are PER-INSTANCE, so ask THIS backend
-          // whether the wallet already owns one before claiming. Importing the
-          // same seed twice otherwise re-runs the claim and falsely reports a
-          // fresh reservation. `getMe` is read-only; skip the claim if a
-          // username is already set and surface it instead of re-claiming.
-          const me = await api.getMe();
-          if (me.data?.username) {
-            throw new Error(`You already have @${me.data.username}.`);
-          }
-          const res = await api.setMySmirkUsername(handle);
-          if (res.error) {
-            throw new Error(res.error);
-          }
+          const scope=beginOnboardingWork();
+          const owned=await reserveOnboardingHandle(api,handle,()=>assertOnboardingWorkScope(scope));
+          setExistingIdentity(previous=>({...previous,smirkName:owned,linkedSocials:previous?.linkedSocials??[]}));
         }}
         setInjectEnabled={async (enabled) => {
           await setInjectDisabled(!enabled);
@@ -2481,14 +2443,13 @@ function App() {
         {...(existingIdentity ? { existingIdentity } : {})}
         onFullyDone={refresh}
       />
-      </>
+      </WalletGateLayout>
     );
   }
 
   if (walletState.kind === 'locked') {
     return (
-      <>
-      <p style={{padding:'0 12px'}}><PortableFollowerRecoveryLink/></p>
+      <WalletGateLayout recovery={<PortableFollowerRecoveryLink />}>
       <LockScreen
         iconUrl={chrome.runtime.getURL('icons/icon-128.png')}
         onUnlock={async (password) => {
@@ -2500,7 +2461,7 @@ function App() {
           await refresh();
         }}
       />
-      </>
+      </WalletGateLayout>
     );
   }
 
