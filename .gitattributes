@@ -54,6 +54,7 @@ packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
 packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
 packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
 packages/e2e/scripts/native-p8-assess.mjs export-ignore
+packages/e2e/scripts/native-p8-live-policy.mjs export-ignore
 packages/e2e/scripts/native-p8-live-policy.test.mjs export-ignore
 packages/e2e/scripts/native-p8-live-selection.mjs export-ignore
 packages/e2e/scripts/native-p8-live.mjs export-ignore

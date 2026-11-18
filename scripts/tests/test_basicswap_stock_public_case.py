@@ -176,7 +176,7 @@ class PublicCaseTests(unittest.TestCase):
                 class Channel(t.OwnedStockChannel):
                     def __init__(self,path,digest,case32,operation):
                         self.review_path,self.review_digest,self.case32,self.operation=path,digest,case32,operation
-                        self.phase='ready';instances.append(self)
+                        self.phase='ready';self.observe_bid=False;instances.append(self)
                     def check(self):m.need(self.phase!='closed','fixed_parent_revoked')
                     def send(self,frame):frames.append(frame)
                     def receive(self,phase,digest):
@@ -221,7 +221,7 @@ class PublicCaseTests(unittest.TestCase):
                 value=review(home,'Taker');c=value['case'];frames=[];posts=[];sent={};instances=[];stages=[]
                 class Channel(t.OwnedStockChannel):
                     def __init__(self,path,digest,case32,operation):
-                        self.review_digest,self.case32,self.operation=digest,case32,operation;self.phase='ready';instances.append(self)
+                        self.review_digest,self.case32,self.operation=digest,case32,operation;self.phase='ready';self.observe_bid=False;instances.append(self)
                     def check(self):m.need(self.phase!='closed','fixed_parent_revoked')
                     def send(self,frame):frames.append(frame)
                     def receive(self,phase,digest):

@@ -125,7 +125,7 @@ class PublicHistoryTests(unittest.TestCase):
                         target.chmod(0o600)
                     def close(self):pass
                 class Channel:
-                    def __init__(self,*args):pass
+                    def __init__(self,*args):self.observe_bid=False
                     def before_post(self,journal,proof):
                         self.proof=proof;trace.append('go');assert (root/(operation+'.custody.json')).exists()
                     def complete(self,result):trace.append('complete')
