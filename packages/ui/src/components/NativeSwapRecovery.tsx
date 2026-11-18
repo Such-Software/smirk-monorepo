@@ -20,6 +20,7 @@ export interface NativeSwapRecoveryProps {
   readonly onRefresh: () => void;
   readonly onOpen: (id: string) => void;
   readonly onInspectFunded?: (id:string)=>void;
+  readonly onOpenPrivateP8?: (id:string)=>void;
 }
 const hash = (value: string) => /^[0-9a-f]{64}$/.test(value) && /[1-9a-f]/.test(value);
 const valid = (row: NativeSwapRecoverySummary) => hash(row.id) && hash(row.backendIdentity32) && hash(row.unsignedLockTxid)
@@ -32,7 +33,7 @@ const unavailable = {
   corrupt: 'Recovery records could not be authenticated. Keep the wallet data available for recovery.',
 };
 /** Controlled presentation only. Loading and opening require explicit user actions. */
-export function NativeSwapRecovery({ result, canRefresh = true, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen, onInspectFunded }: NativeSwapRecoveryProps) {
+export function NativeSwapRecovery({ result, canRefresh = true, currentBackendIdentity32, canOpen: openingAvailable = false, openingReason = 'unavailable', onRefresh, onOpen, onInspectFunded, onOpenPrivateP8 }: NativeSwapRecoveryProps) {
   const rows = result.state === 'ready' ? result.summaries : null;
   const malformed = rows !== null && (rows.some(row => !valid(row)) || new Set(rows.map(row => row.id)).size !== rows.length);
   return <section class="native-swap-card" data-testid="native-swap-recovery" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -58,7 +59,8 @@ export function NativeSwapRecovery({ result, canRefresh = true, currentBackendId
           {row.phase === 'Pending' && <p>This preparation cannot be opened as a ready recovery record.</p>}
           {!sameBackend && <p>Cannot resume with the chosen backend. Select the original backend before opening this record.</p>}
           <Button testid={`native-recovery-open-${row.id}`} disabled={!canOpen} onClick={() => { if (canOpen) onOpen(row.id); }}>Open recovery record</Button>
-          {onInspectFunded && <Button testid={`native-recovery-credit-${row.id}`} variant="secondary" disabled={!canOpen} onClick={() => { if(canOpen)onInspectFunded(row.id); }}>Check received WOW</Button>}
+          {onInspectFunded && <Button testid={`native-recovery-credit-${row.id}`} variant="secondary" disabled={!canOpen} onClick={() => { if(canOpen)onInspectFunded(row.id); }}>Check received payment</Button>}
+          {onOpenPrivateP8 && <Button testid={`native-recovery-p8-${row.id}`} variant="secondary" disabled={!canOpen} onClick={() => { if(canOpen)onOpenPrivateP8(row.id); }}>Continue private Alice P8 case</Button>}
         </li>;
       })}</ul>)}
     <Button testid="native-recovery-refresh" variant="secondary" disabled={!canRefresh || result.state === 'loading'} onClick={() => { if (canRefresh && result.state !== 'loading') onRefresh(); }}>

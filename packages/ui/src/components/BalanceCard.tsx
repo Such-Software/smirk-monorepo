@@ -97,6 +97,8 @@ export function BalanceCard({
     <Container
       class={['smirk-balance-card', className].filter(Boolean).join(' ')}
       data-testid={`asset-row-${assetId}`}
+      data-balance-atoms={!hidden&&!loading&&!unavailableLabel&&(typeof balanceAtomic==='bigint'||Number.isSafeInteger(balanceAtomic))?String(balanceAtomic):undefined}
+      data-balance-readiness={hidden?'hidden':loading?'loading':unavailableLabel?'unknown':'observed'}
       onClick={onClick}
       style={{
         // Outer is a column so the main row keeps its tight icon-

@@ -78,7 +78,7 @@ export function makerSettlementRequest(input:unknown):NativeSwapSettlementReques
   if(!input||typeof input!=='object')return refuse('request');
   const action=Object.getOwnPropertyDescriptor(input,'action');if(!action||!Object.hasOwn(action,'value'))return refuse('request');
   const name=action.value;
-  if(['register-wow-watch','fund-lock','retry-funding-intent','prepare-wow-sweep'].includes(name)){
+  if(['discover-wow','register-wow-watch','fund-lock','retry-funding-intent','prepare-wow-sweep'].includes(name)){
     data(input,['action'],'request');return Object.freeze({action:name}) as NativeSwapSettlementRequest;
   }
   if(name==='observe-wow'){

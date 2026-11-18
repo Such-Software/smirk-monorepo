@@ -10,6 +10,7 @@ const fullCommit = /^[0-9a-f]{40}$/;
 export function assertPublicReleaseEnvironment(env) {
   if (env.SMIRK_PUBLIC_RELEASE !== '1') throw new Error('Public release mode must be explicit');
   if (env.SMIRK_PRIVATE_DESKTOP_CANDIDATE) throw new Error('Public release refuses a private desktop selector');
+  if (env.SMIRK_PRIVATE_CHROME_CANDIDATE) throw new Error('Public release refuses a private Chrome selector');
 }
 
 export function admitDispatch(context) {

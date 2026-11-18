@@ -262,7 +262,7 @@ def decode(data):
     return json.loads(data, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(Refusal('nonfinite_json_refused')))
 
 
-MODERN_REFERENCE_SHA = 'c4c5cfe26bcc2e8aec15130079aa5732e8f324ccb1794681a53dc0bc7413d26a'
+MODERN_REFERENCE_SHA = 'd984678fa7065e83d3cd1a8bd9e4ddc4e627837ee4d26cf696d4ceae5b286c82'
 _MODERN_REFERENCE = None
 _MODERN_REFERENCE_CAUSES = frozenset()
 
@@ -291,13 +291,23 @@ def case_binding(review):
 PUBLIC_CASE_FIELDS = ('direction', 'stock_side', 'stock_role', 'native_role', 'network', 'protocol',
                       'wow_fee_reserve_atoms', 'max_ltc_exposure_atoms', 'max_wow_exposure_atoms')
 
+def public_pair(case):
+    pair_id = case.get('pairId', 'ltc-wow')
+    pairs = {'ltc-wow': (('LTC','WOW'), (3,9), ('Litecoin','Wownero'), (8,11), ('LtcForWow','WowForLtc')),
+             'btc-xmr': (('BTC','XMR'), (2,6), ('Bitcoin','Monero'), (8,12), ('BtcForXmr','XmrForBtc'))}
+    need(type(pair_id) is str and pair_id in pairs, 'explicit_stock_pair_required')
+    return pairs[pair_id]
+
+
 def public_mapping(case):
-    """Offer order differs from script-chain order only in the explicit reverse case."""
-    if 'direction' not in case:
-        return ('ltc', 'wow', 3, 9, 'Litecoin', 'Wownero', 8, 11, False)
-    need(case['direction'] in ('LtcForWow', 'WowForLtc'), 'explicit_stock_direction_required')
-    reverse = case['direction'] == 'WowForLtc'
-    return ('wow', 'ltc', 9, 3, 'Wownero', 'Litecoin', 11, 8, True) if reverse else ('ltc', 'wow', 3, 9, 'Litecoin', 'Wownero', 8, 11, False)
+    """Legacy scalar names are slots; pair identity controls IDs, precision and names."""
+    assets, ids, names, places, directions = public_pair(case)
+    direction = case.get('direction', directions[0])
+    need(direction in directions, 'explicit_stock_direction_required')
+    reverse = direction == directions[1]
+    a, b = (1,0) if reverse else (0,1)
+    slots = ('ltc','wow')
+    return slots[a], slots[b], ids[a], ids[b], names[a], names[b], places[a], places[b], reverse
 
 
 def validate_public_case(value, participant, now=None, home=None, *, retained=False):
@@ -316,7 +326,8 @@ def validate_public_case(value, participant, now=None, home=None, *, retained=Fa
          'stock_case_role_direction_or_protocol_mismatch')
     # Reuse the exact public scalar/source/address validation of schema 2. This
     # projection is validation only; original schema-4 bytes own every receipt.
-    base = {key: item for key, item in case.items() if key not in PUBLIC_CASE_FIELDS}
+    need(case.get('pairId', 'ltc-wow') == 'ltc-wow' or modern, 'modern_stock_pair_required')
+    base = {key: item for key, item in case.items() if key not in PUBLIC_CASE_FIELDS and key != 'pairId'}
     if participant == 'Taker':
         need(isinstance(value['action'], dict), 'named_taker_operation_required')
         need(value['action'].get('operation') == 'take', 'named_taker_operation_required')
@@ -682,7 +693,7 @@ class Journal:
 
 def allowed(method, path):
     if method == 'GET':
-        return path in ('/json', '/json/updatestatus', '/json/networks', '/json/wallets/LTC', '/json/wallets/WOW') or re.fullmatch(r'/json/offers/[0-9a-f]{56}\?with_extra_info=true', path) is not None or re.fullmatch(r'/json/bids/[0-9a-f]{56}', path) is not None
+        return path in ('/json', '/json/updatestatus', '/json/networks', '/json/wallets/LTC', '/json/wallets/WOW', '/json/wallets/BTC', '/json/wallets/XMR') or re.fullmatch(r'/json/offers/[0-9a-f]{56}\?with_extra_info=true', path) is not None or re.fullmatch(r'/json/bids/[0-9a-f]{56}', path) is not None
     return method == 'POST' and (path == '/json/offers/new' or re.fullmatch(r'/json/bids/[0-9a-f]{56}', path) is not None)
 
 
@@ -846,7 +857,7 @@ def execute_action(review, review_sha256, journal, request, ready, deadline):
     if review['schema']==5:need(result.get('addr_from')==received_bid['addr_from'], 'modern_authenticated_bid_sender_changed')
     bid_check(result, bid_id, offer_id, case, deadline.check(), False)
     journal.finish(operation, {'offer_id': offer_id, 'bid_id': bid_id})
-    return {'operation': operation, 'offer_id': offer_id, 'bid_id': bid_id, 'settlement_verified': False}
+    return {'operation': operation, 'offer_id': offer_id, 'bid_id': bid_id, 'settlement_verified': False, **({'bid_sender_address':received_bid['addr_from']} if review['schema']==5 else {})}
 
 
 def check_readiness(case, operation, request, project_networks, relays, retained_checked=False):
@@ -867,20 +878,22 @@ def check_network_wallets(case, request, project_networks, relays):
     projected = project_networks(networks, relays)
     need(projected['enabled'] and projected['active'] and not projected['key_pending_restart'] and not projected['restart_required'] and projected['relays_receiving'] > 0 and all(r['connected'] and r['receiving'] for r in projected['relays']), 'isolated_nostr_readiness_unknown')
     need(all(n.get('type') == 'nostr' or n.get('enabled') is False for n in networks), 'other_message_network_enabled')
-    for coin, places in (('LTC', 8), ('WOW', 11)):
+    assets, _, _, precision, _ = public_pair(case)
+    for index, (coin, places) in enumerate(zip(assets, precision)):
+        slot = ('ltc','wow')[index]
         raw = request('GET', '/json/wallets/' + coin)
         need(isinstance(raw, dict) and raw.get('expected_seed') is True and isinstance(raw.get('deposit_address'), str), 'dedicated_wallet_unknown')
-        need(sha(raw['deposit_address'].encode()) == case[coin.lower() + '_address_sha256'], 'dedicated_wallet_address_changed')
+        need(sha(raw['deposit_address'].encode()) == case[slot + '_address_sha256'], 'dedicated_wallet_address_changed')
         blocks = integer(raw.get('blocks'), 1, (1 << 63) - 1)
         need(raw.get('locked') is False, 'dedicated_wallet_locked_or_unknown')
         balance = atoms(raw.get('balance'), places)
         if 'direction' in case:
             # This bounds current isolated inventory, not future deposits or the engine's eventual fee.
-            need(balance <= amount(case['max_' + coin.lower() + '_exposure_atoms']), 'public_wallet_exposure_exceeded_' + coin.lower())
-        if coin == 'LTC':
+            need(balance <= amount(case['max_' + slot + '_exposure_atoms']), 'public_wallet_exposure_exceeded_' + coin.lower())
+        if index == 0:
             # Electrum has chain height and confirmed balance, no wallet scan
             # height. Never manufacture wallet_blocks from another field.
-            need(raw.get('connection_type') == 'electrum', 'reviewed_ltc_electrum_connection_required')
+            need(raw.get('connection_type') in (('electrum',) if coin=='LTC' else ('electrum','rpc')), 'reviewed_utxo_connection_required')
             need(atoms(raw.get('unconfirmed'), 8) == 0, 'ltc_unconfirmed_balance_present')
             # The reviewed v8 follower spends the chain-A lock output; d931
             # deducts its claim fee from that output, without a wallet input.
@@ -890,7 +903,7 @@ def check_network_wallets(case, request, project_networks, relays):
         else:
             need(integer(raw.get('wallet_blocks'), 1, (1 << 63) - 1) >= blocks, 'wow_wallet_sync_unknown')
             if 'direction' in case:
-                need(atoms(raw.get('unconfirmed'), 11) == 0, 'wow_locked_balance_present')
+                need(atoms(raw.get('unconfirmed'), places) == 0, 'wow_locked_balance_present')
                 if case['stock_role'] == 'Follower':
                     need(balance >= int(case['wow_atoms']) + int(case['wow_fee_reserve_atoms']), 'wow_principal_and_fee_reserve_unavailable')
 

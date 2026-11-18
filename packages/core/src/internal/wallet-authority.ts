@@ -34,7 +34,7 @@ export { createSettlementActionCapability, claimSettlementAction, observeSettlem
 } from '../swaps/basicswap/protocol-bridge-host';
 export type { NativeSettlementHost, SettlementAction, SettlementActionCapability, SettlementActionGrant,
   NativePreparedFundingBinding } from '../swaps/basicswap/protocol-bridge-host';
-export { readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, registerSettlementWowWatch, observeSettlementLtc,
+export { readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, registerSettlementWowWatch, discoverSettlementWowDeposits, observeSettlementLtc,
   readSettlementWowEvidence, dispatchSettlementEffect } from '../swaps/basicswap/protocol-bridge-host';
 export { previewLeaderFunding } from '../swaps/basicswap/protocol-bridge-host';
 

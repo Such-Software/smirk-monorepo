@@ -50,6 +50,15 @@ extern "C" {
         origin: &str,
         preparation: &str,
     ) -> std::result::Result<Promise, JsValue>;
+    #[wasm_bindgen(catch,js_name=discoverSettlementWowDeposits)]
+    fn discover_deposits(
+        host: &JsValue,
+        grant: &JsValue,
+        address: &str,
+        view: &Uint8Array,
+        origin: &str,
+        preparation: &str,
+    ) -> std::result::Result<Promise, JsValue>;
     #[wasm_bindgen(catch,js_name=observeSettlementLtc)]
     fn ltc_evidence(
         host: &JsValue,
@@ -736,6 +745,7 @@ impl Drop for PlatformLeaderSettlement {
 
 enum Action {
     Watch,
+    DiscoverWow,
     ObserveWow([u8; 32]),
     Effect(state::EffectKind, bool),
     Sweep,
@@ -744,6 +754,7 @@ impl Action {
     fn name(&self) -> &'static str {
         match self {
             Self::Watch => "register-wow-watch",
+            Self::DiscoverWow => "discover-wow",
             Self::ObserveWow(_) => "observe-wow",
             Self::Effect(k, _) => k.action(),
             Self::Sweep => "prepare-wow-sweep",
@@ -776,6 +787,7 @@ impl Actor {
         }
         let action = match action {
             "register-wow-watch" => Action::Watch,
+            "discover-wow" => Action::DiscoverWow,
             "observe-wow" => Action::ObserveWow(input.ok_or(native::Failure::Identity)?),
             "publish-msg4" => Action::Effect(state::EffectKind::Msg4, false),
             "release-msg5" => Action::Effect(state::EffectKind::Msg5, false),
@@ -829,7 +841,30 @@ impl Actor {
             let work = async {
                 let old = actor.checkpoint.get();
                 let revision = record.revision;
+                let mut discovery = None;
                 match action {
+                    Action::DiscoverWow => {
+                        if !record.capsule.has_watch() {
+                            return Err(native::Failure::Identity);
+                        }
+                        let (address, view, origin) = record.capsule.watch_request()?;
+                        let transfer = Transfer(Uint8Array::from(&view[..]));
+                        let raw = source_text(
+                            discover_deposits(
+                                &actor.store.host,
+                                &grant,
+                                &address,
+                                &transfer.0,
+                                &origin.to_string(),
+                                &hex::encode(record.capsule.preparation_digest()),
+                            ),
+                            4096,
+                        ).await?;
+                        actor.store.check_live()?;
+                        discovery = Some(native::leader_settlement::validate_deposit_candidates(
+                            &raw, record.capsule.preparation_digest(),
+                        )?);
+                    }
                     Action::Watch => {
                         let (address, view, origin) = record.capsule.watch_request()?;
                         let transfer = Transfer(Uint8Array::from(&view[..]));
@@ -1102,7 +1137,10 @@ impl Actor {
                     }
                 }
                 actor.store.check_live()?;
-                let metadata = record.metadata(actor.checkpoint.get())?;
+                let metadata = match discovery {
+                    Some(value) => value,
+                    None => record.metadata(actor.checkpoint.get())?,
+                };
                 actor.store.check_live()?;
                 Ok(metadata)
             };
@@ -1212,6 +1250,11 @@ impl PlatformLeaderSettlement {
     #[wasm_bindgen(js_name=registerWowWatch)]
     pub fn register_wow_watch(&self, capability: &JsValue) -> Promise {
         self.inner.run(capability, Action::Watch)
+    }
+    /// Unverified backend hints only. This action never persists or admits an output.
+    #[wasm_bindgen(js_name=discoverWowDeposits)]
+    pub fn discover_wow_deposits(&self, capability: &JsValue) -> Promise {
+        self.inner.run(capability, Action::DiscoverWow)
     }
     #[wasm_bindgen(js_name=admitObservedWowDeposit)]
     pub fn admit_observed_wow_deposit(&self, capability: &JsValue, transaction: &str) -> Promise {

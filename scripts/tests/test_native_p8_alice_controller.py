@@ -1,0 +1,133 @@
+"""Fundless fixed-purpose custody/FIFO boundaries. No profile, CLI, HTTP or wallet."""
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT=Path(__file__).resolve().parents[2]
+def module(path,name):
+    spec=importlib.util.spec_from_file_location(name,path);out=importlib.util.module_from_spec(spec)
+    exec(compile(path.read_bytes(),str(path),'exec'),vars(out));return out
+c=module(ROOT/'scripts/native-p8-alice-controller.py','p8_parent_test')
+r=module(ROOT/'packages/e2e/scripts/native-ltc-recovery-password.py','p8_reader_test')
+
+class P8BoundaryTest(unittest.TestCase):
+    def test_null_closes_before_runtime_custody_or_process(self):
+        with patch.object(c,'load_support',side_effect=AssertionError('runtime opened')):
+            with self.assertRaises(c.Refusal):c.main(['--run','--review','/public/missing','--expect-review','1'*64,'--pair','btc-xmr'])
+        with patch.object(r,'read_owned',return_value=b'null'),patch.object(r,'_password_source_pins',side_effect=AssertionError('custody opened')):
+            with self.assertRaises(r.Refusal):r.p8_local_binding(Path('/public/missing'),'1'*64,'btc-xmr')
+
+    def test_two_source_entries_bind_pair_and_fixed_alice_purpose(self):
+        def entry(pair):return {'schema':1,'purpose':c.PURPOSE,'pairId':pair,'case32':('1' if pair=='ltc-wow' else '2')*64,'walletFingerprint':'3'*64,'extensionId':'a'*32,**{key:'4'*64 for key in ('nodeSha256','pythonSha256','readerSha256','consumerSha256','controllerSha256','profileIdentitySha256')}}
+        table={'schema':2,'purpose':c.PURPOSE,'pairs':{pair:entry(pair)for pair in c.PAIRS}}
+        def selected(pair):
+            with patch.object(r,'read_owned',return_value=r.canonical(table)):return r.p8_selection(pair)
+        self.assertNotEqual(selected('ltc-wow')['case32'],selected('btc-xmr')['case32'])
+        for key,value in [('pairId','ltc-wow'),('purpose',r.STOCK_PURPOSE)]:
+            old=table['pairs']['btc-xmr'][key];table['pairs']['btc-xmr'][key]=value
+            with self.assertRaises(r.Refusal):selected('btc-xmr')
+            table['pairs']['btc-xmr'][key]=old
+        table['pairs']['btc-xmr']=None
+        with self.assertRaises(r.Refusal):selected('btc-xmr')
+
+    def test_public_bridge_has_exact_case_order_and_bounded_facts(self):
+        for sequence,method in enumerate(c.METHODS,1):
+            request={'schema':1,'sequence':sequence,'method':method,'pairId':'btc-xmr','case32':'1'*64}
+            if method=='accept':request['facts']={'native':'public'}
+            self.assertEqual(c.bridge_request(request,sequence,'btc-xmr','1'*64),request)
+            for field,value in [('pairId','ltc-wow'),('case32','2'*64),('sequence',True),('method','debug')]:
+                bad=copy.deepcopy(request);bad[field]=value
+                with self.assertRaises(c.Refusal):c.bridge_request(bad,sequence,'btc-xmr','1'*64)
+        bad={'schema':1,'sequence':1,'method':'accept','pairId':'btc-xmr','case32':'1'*64,'facts':{'oversize':'x'*32768}}
+        with self.assertRaises(c.Refusal):c.bridge_request(bad,1,'btc-xmr','1'*64)
+        for value in [{'schema':1,'sequence':1,'ok':False,'cause':'raw private diagnostic'}, {'schema':1,'sequence':1,'ok':True,'value':{},'extra':'anything'}]:
+            with self.assertRaises(c.Refusal):c.bridge_response(value,1)
+        self.assertEqual(c.bridge_response({'schema':1,'sequence':1,'ok':False,'cause':'p8-refused'},1)['cause'],'p8-refused')
+
+    def test_no_password_or_eof_before_both_groups_retire(self):
+        terminal={'exit':0,'groupKnown':True,'groupRetired':True,'forced':False}
+        for operator,wrapper,state in [(False,True,terminal),(True,False,terminal),(True,True,{**terminal,'groupKnown':False}),(True,True,{**terminal,'forced':True})]:
+            read,write=os.pipe();os.set_blocking(read,False);frame=bytearray(struct.pack('>I',6)+b'inert!')
+            try:
+                with self.assertRaises(c.Refusal):c.deliver_after_retirement(frame,write,state,operator,wrapper,lambda:None)
+                with self.assertRaises(BlockingIOError):os.read(read,1028)
+            finally:os.close(write);os.close(read)
+        read,write=os.pipe();frame=bytearray(struct.pack('>I',6)+b'inert!');expected=bytes(frame)
+        try:
+            c.deliver_after_retirement(frame,write,terminal,True,True,lambda:None)
+            self.assertEqual(frame,bytearray(len(expected)));os.close(write);write=None
+            self.assertEqual(os.read(read,1028),expected);self.assertEqual(os.read(read,1),b'')
+        finally:
+            if write is not None:os.close(write)
+            os.close(read)
+
+    def test_descriptor_remap_reaches_only_fixed_private_and_public_fds(self):
+        # Real exec with inert bytes proves FD3 password framing and FD4 duplex wiring.
+        read,write=os.pipe();parent,child=socket.socketpair()
+        program="import os,json;assert os.read(3,64)==b'inert-frame';os.write(4,b'public-ready');assert os.read(4,64)==b'public-reply';print(json.dumps({'ok':True}))"
+        process=None
+        try:
+            process=subprocess.Popen([sys.executable,'-I','-B','-c',c.FD_EXEC,str(read),str(child.fileno()),sys.executable,'-I','-B','-c',program],pass_fds=(read,child.fileno()),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            os.close(read);read=None;child.close();os.write(write,b'inert-frame');os.close(write);write=None
+            self.assertEqual(parent.recv(64),b'public-ready');parent.sendall(b'public-reply');out,err=process.communicate(timeout=5)
+            self.assertEqual(process.returncode,0);self.assertEqual(json.loads(out),{'ok':True});self.assertEqual(err,b'')
+        finally:
+            for fd in (read,write):
+                if fd is not None:os.close(fd)
+            parent.close();child.close()
+            if process is not None and process.poll()is None:process.kill();process.wait()
+
+    def test_failed_protected_app_admission_prevents_node_and_private_resources(self):
+        from types import SimpleNamespace
+        seen=[];sentinel=c.Refusal('p8_protected_source_refused')
+        reader=SimpleNamespace(STOCK_FLEET=Path('/public/fleet'))
+        record={'pins':{'sourceCommit40':'1'*40},'selection':{'case32':'2'*64},'cli':{'selection':'public-fixed-cli'}}
+        review={'case32':'2'*64,'mode':'assess'}
+        def preflight(argv,env,seconds):
+            seen.append(argv)
+            if Path(argv[0]).name=='verify-protected-green-ssh.sh':
+                self.assertEqual(argv[argv.index('--commit')+1],record['pins']['sourceCommit40'])
+                self.assertEqual(argv[argv.index('--source-repo')+1],str(c.ROOT))
+                self.assertEqual(argv[argv.index('--target')+1],'such-gitea/smirk-monorepo')
+                raise sentinel
+        helper=SimpleNamespace(clean_environment=lambda **kwargs:{'fixed':'public'},preflight=preflight,phase_a_command=lambda _reader: (_ for _ in ()).throw(AssertionError('Fleet gate started')))
+        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'bind',return_value=(None,None,record,review)),patch.object(c,'node_check',side_effect=AssertionError('Node started')),patch.object(c,'run_directory',side_effect=AssertionError('private directory opened')),patch.object(c.sys,'stdin',SimpleNamespace(isatty=lambda:False)):
+            with self.assertRaises(c.Refusal)as caught:c.execute(reader,Path('/public/review'),'3'*64,'btc-xmr')
+        self.assertIs(caught.exception,sentinel)
+        self.assertIn('--check-available',seen[0]);self.assertIn('--existing-account-only',seen[0])
+        self.assertEqual([Path(argv[0]).name for argv in seen],['vaultwarden-ops-session.sh','verify-protected-green-ssh.sh'])
+
+    def test_failed_node_check_precedes_run_directory_or_password_session(self):
+        from types import SimpleNamespace
+        events=[];sentinel=c.Refusal('p8-source-closed')
+        record={'pins':{'sourceCommit40':'1'*40},'selection':{'case32':'2'*64}}
+        review={'case32':'2'*64,'mode':'assess'}
+        def check(*args):events.append('node-check');raise sentinel
+        with patch.object(c,'load_support',return_value=SimpleNamespace()),patch.object(c,'bind',return_value=(None,None,record,review)),patch.object(c,'phase_a',side_effect=lambda *args:events.append('gate')),patch.object(c,'node_check',side_effect=check),patch.object(c,'run_directory',side_effect=AssertionError('run directory opened')),patch.object(c.sys,'stdin',SimpleNamespace(isatty=lambda:False)):
+            with self.assertRaises(c.Refusal)as caught:c.execute(None,Path('/public/review'),'3'*64,'btc-xmr')
+        self.assertIs(caught.exception,sentinel);self.assertEqual(events,['gate','node-check'])
+
+    def test_node_binding_is_separate_from_fixed_live_mode(self):
+        args=c.node_command(Path('/public/review'),'1'*64,'btc-xmr')
+        self.assertEqual(args[2],'--run');self.assertNotIn('--password-fd',args);self.assertNotIn('--stock-read',args)
+        result={'schema':1,'kind':'alice-p8-live-result','pairId':'btc-xmr','case32':'1'*64,'ok':True,'cause':'none','financialAuthority':False}
+        self.assertTrue(c.terminal_result(result,'btc-xmr','1'*64)['ok'])
+        assessment={**result,'kind':'alice-p8-readonly-assessment-result'}
+        self.assertTrue(c.terminal_result(assessment,'btc-xmr','1'*64,'assess')['ok'])
+        with self.assertRaises(c.Refusal):c.terminal_result(assessment,'btc-xmr','1'*64,'run')
+        self.assertEqual(c.terminal_result({**result,'ok':False,'cause':'p8-source-closed'},'btc-xmr','1'*64)['cause'],'p8-source-closed')
+        self.assertEqual(c.bridge_response({'schema':1,'sequence':1,'ok':False,'cause':'p8-stock-owner-unknown'},1)['cause'],'p8-stock-owner-unknown')
+        for field,value in [('financialAuthority',True),('pairId','ltc-wow'),('cause','p8-unknown')]:
+            bad={**result,field:value}
+            with self.assertRaises(c.Refusal):c.terminal_result(bad,'btc-xmr','1'*64)
+
+if __name__=='__main__':unittest.main()

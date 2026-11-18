@@ -1543,3 +1543,77 @@ impl PreparedSweepSeal {
         wow_settlement::Seal::LeaderClaim(self).view()
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DepositCandidates {
+    schema: u8,
+    preparation_digest32: String,
+    candidates: Vec<String>,
+    verified: bool,
+}
+pub(in crate::basicswap::protocol_vault_async) fn validate_deposit_candidates(
+    raw: &[u8],
+    preparation: [u8; 32],
+) -> Result<String> {
+    if raw.len() > 4096 {
+        return Err(Failure::Encoding);
+    }
+    let value: DepositCandidates = serde_json::from_slice(raw).map_err(|_| Failure::Encoding)?;
+    if value.schema != 1
+        || value.verified
+        || value.preparation_digest32 != hex::encode(preparation)
+        || value.candidates.len() > 16
+    {
+        return Err(Failure::Identity);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for candidate in &value.candidates {
+        let tx = owner_keys::hex32(candidate).map_err(Failure::Protocol)?;
+        if hex::encode(tx) != *candidate || !seen.insert(tx) {
+            return Err(Failure::Identity);
+        }
+    }
+    String::from_utf8(raw.to_vec()).map_err(|_| Failure::Encoding)
+}
+
+#[cfg(test)]
+mod deposit_candidate_tests {
+    use super::*;
+    fn response(ids: Vec<String>) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"schema":1,"preparationDigest32":hex::encode([7u8;32]),"candidates":ids,"verified":false})).unwrap()
+    }
+    #[test]
+    fn deposit_candidates_remain_unverified_and_bound() {
+        let valid = response(vec![hex::encode([1u8; 32])]);
+        assert!(validate_deposit_candidates(&valid, [7; 32]).is_ok());
+        assert!(validate_deposit_candidates(&valid, [8; 32]).is_err());
+        for update in [
+            serde_json::json!({"verified":true}),
+            serde_json::json!({"schema":2}),
+            serde_json::json!({"extra":1}),
+        ] {
+            let mut changed: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(update.as_object().unwrap().clone());
+            assert!(
+                validate_deposit_candidates(&serde_json::to_vec(&changed).unwrap(), [7; 32])
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn deposit_candidates_refuse_duplicates_invalid_ids_and_overflow() {
+        for ids in [
+            vec!["invalid".into()],
+            vec!["AB".repeat(32)],
+            vec!["11".repeat(32), "11".repeat(32)],
+            (0..17).map(|n| hex::encode([n; 32])).collect(),
+        ] {
+            assert!(validate_deposit_candidates(&response(ids), [7; 32]).is_err());
+        }
+        assert!(validate_deposit_candidates(&response(vec![]), [7; 32]).is_ok());
+    }
+}

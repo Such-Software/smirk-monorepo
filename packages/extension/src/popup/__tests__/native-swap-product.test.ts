@@ -479,3 +479,9 @@ test('combined product seals distinct reverse origins and all retained follower 
  assert(Object.isFrozen(oldProduct.PlatformOwnedFollower));assert(!Object.isFrozen(oldProduct.PlatformReverseLeader));
  await assert.rejects(import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule('export const absent=true;',REVERSE_PRODUCT_SELECTOR)).toString('base64')));
 });
+
+test('deposit discovery ABI is required by the new product and never admits an unknown constructor',()=>{
+ assertNativeProductExports(full());
+ assert.throws(()=>assertNativeProductExports(full().filter(value=>value.name!=='platformleadersettlement_discoverWowDeposits')));
+ assert.throws(()=>assertNativeProductExports([...full(),{name:'platformleadersettlement_discoverWithKey',kind:'function'}]));
+});

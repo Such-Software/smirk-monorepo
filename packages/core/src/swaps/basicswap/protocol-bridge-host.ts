@@ -37,7 +37,7 @@ import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant }
 import { SettlementStore } from './settlement-store';
 import { SettlementRuntime } from './settlement-runtime';
 import { readSettlementLtcEvidence as transportLtc, registerSettlementWowWatch as transportWatch,
-  readSettlementWowEvidence as transportWow, readSettlementWowSweepEvidence as transportWowSweep, sampleSettlementWowRingIndices, settlementWowEvidenceFailure, dispatchSettlementWire, broadcastSettlementLtc, broadcastSettlementWow,
+  discoverSettlementWowDeposits as transportDiscoverWow, readSettlementWowEvidence as transportWow, readSettlementWowSweepEvidence as transportWowSweep, sampleSettlementWowRingIndices, settlementWowEvidenceFailure, dispatchSettlementWire, broadcastSettlementLtc, broadcastSettlementWow,
   type SettlementTransportScope, type LtcEvidenceRequest, type SettlementDispatchKind,
 } from './settlement-transport';
 import { MAX_SETTLEMENT_CAPSULE, settlementDigest, settlementHash, settlementObject, validateSettlementDescriptor, validateSettlementPolicy, type SettlementDescriptor } from './settlement-record';
@@ -1015,9 +1015,9 @@ export function closeLeaderSettlement(host: NativeSettlementHost): Promise<void>
   return closing;
 }
 
-export type SettlementAction = 'register-wow-watch' | 'fund-lock' | 'publish-msg4' | 'observe-wow'
+export type SettlementAction = 'discover-wow' | 'register-wow-watch' | 'fund-lock' | 'publish-msg4' | 'observe-wow'
   | 'release-msg5' | 'observe-claim' | 'prepare-wow-sweep' | 'publish-wow-sweep' | 'publish-refund' | 'publish-refund-spend';
-const settlementActions = new Set<SettlementAction>(['register-wow-watch', 'fund-lock', 'publish-msg4', 'observe-wow',
+const settlementActions = new Set<SettlementAction>(['discover-wow','register-wow-watch', 'fund-lock', 'publish-msg4', 'observe-wow',
   'release-msg5', 'observe-claim', 'prepare-wow-sweep', 'publish-wow-sweep', 'publish-refund', 'publish-refund-spend']);
 interface ActionConsent {
   state: SettlementHostState; action: SettlementAction; binding: string; deadline: bigint; monotonicDeadline: bigint;
@@ -1121,6 +1121,23 @@ export async function registerSettlementWowWatch(host: NativeSettlementHost, gra
   };
   state.watchCurrent();completeFundingWatchCall(state,grant,'watch'); return text;
 }
+/** Fresh native credential transfer; no watch registration, funding continuity, or CAS. */
+export async function discoverSettlementWowDeposits(host:NativeSettlementHost,grant:SettlementActionGrant,address:string,
+  view:Uint8Array,origin:string,preparationDigest32:string):Promise<string> {
+  try {
+    const state=settlementOwner(host),scope=settlementTransport(host,grant,['discover-wow']);
+    const policy=validateSettlementPolicy(state.descriptor.policyJson);
+    if(origin!==policy.wowRestoreOrigin||!Number.isSafeInteger(Number(origin))
+      ||!(view instanceof Uint8Array)||view.length!==32
+      ||(state.preparationDigest32!==undefined&&state.preparationDigest32!==preparationDigest32))throw refused();
+    settlementHash(preparationDigest32);
+    await requireSettlementCapabilities(state,scope);scope.assertCurrent();
+    const result=await transportDiscoverWow(scope,{preparation_digest:preparationDigest32,address,
+      joint_view_key:new Uint8Array(view),restore_origin:Number(origin)});
+    scope.assertCurrent();if(result.error||!result.data)throw refused();
+    return JSON.stringify(result.data);
+  }finally{if(view instanceof Uint8Array)view.fill(0);}
+}
 export async function observeSettlementLtc(host: NativeSettlementHost, grant: SettlementActionGrant, requestJson: string): Promise<string> {
   fundingWatchCall(settlementOwner(host),grant,'ltc');
   const scope = settlementTransport(host, grant, ['register-wow-watch', 'fund-lock', 'publish-msg4', 'release-msg5', 'observe-claim', 'prepare-wow-sweep', 'publish-refund', 'publish-refund-spend']);
@@ -1216,9 +1233,10 @@ export async function bindHistoricalLeaderRecipient(host:NativeSettlementHost,na
   const checkpoint=state.readback,revision=state.revision;
   const current=()=>{if(settlementOwner(host)!==state||state.readback!==checkpoint||state.committed!==checkpoint||state.revision!==revision)throw refused();};
   const policy=validateSettlementPolicy(descriptor.policyJson),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-  const context=JSON.parse(recovery.publicContextJson),numbers=context?.maker?.numbers;
+  const context=JSON.parse(recovery.publicContextJson),numbers=context?.maker?.numbers,pair=settlementPair(state);
   if(!Array.isArray(numbers)||numbers.length!==10||numbers.some(v=>!Number.isSafeInteger(v)||v<0)
-    ||numbers[1]!==3||numbers[2]!==9||numbers[3]<=0||numbers[4]<=0||policy.wowDestination!==state.wallet.addresses.wow)throw refused();
+    ||numbers[1]!==Number(pair.utxoCoinId)||numbers[2]!==Number(pair.privacyCoinId)||numbers[3]<=0||numbers[4]<=0
+    ||typeof state.wallet.addresses[pair.privacyAsset]!=='string'||policy.wowDestination!==state.wallet.addresses[pair.privacyAsset])throw refused();
   let snapshot:LtcBackupSnapshotSession|undefined,primary:unknown,failed=false,result:HistoricalRecipientFacts|undefined;
   try{
     snapshot=await WalletKeystore.utxoSpendGateFor(state.wallet,settlementPair(state).utxoAsset).openBackupSnapshot(state.wallet);current();

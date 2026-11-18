@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { MainnetCampaignBudget as Budget, MainnetBudgetError } from './basicswap-mainnet-budget.mjs';
+import { MainnetCampaignBudget as Budget, MainnetBudgetError,verifyCampaignBaseline } from './basicswap-mainnet-budget.mjs';
 
 const scope = () => ({ campaignId: 'public-campaign', reviewDigest: 'a'.repeat(64), network: 'mainnet', caps: { LTC: '9000', WOW: '70000' } });
 const intent = (overrides = {}) => ({ intentId: 'public-intent', caseId: 'public-case', asset: 'LTC', amount: '1000', maxSourceFee: '90',
@@ -333,4 +333,32 @@ test('batch arithmetic overflow refuses before replacing bytes',t=>{
  const before=fs.readFileSync(path.join(directory,'checkpoint.json'));
  refusal(()=>ledger.reserveBatch([intent({amount:limit,maxSourceFee:'0'}),intent({intentId:'overflow',amount:'1',maxSourceFee:'0'})]),'atomic_sum_out_of_range');
  assert.deepEqual(fs.readFileSync(path.join(directory,'checkpoint.json')),before);
+});
+
+test('BTC/XMR uses an independent exact cap pair and retains unknown prior charges on restart',t=>{
+ const selected={...scope(),campaignId:'public-btc-xmr-case',caps:{BTC:'200000',XMR:'2000000000'}},directory=fixture(t);
+ let ledger=Budget.create(directory,selected);
+ const old=intent({intentId:'old-btc-unknown',asset:'BTC',amount:'50000',maxSourceFee:'1000'});
+ ledger.reserve(old);ledger.close();ledger=owns(t,Budget.open(directory,selected));
+ const before=ledger.snapshot();assert.equal(before.cumulativeReserved.BTC,'51000');assert.equal(before.reservations[0].reportedTransactionId,null);
+ ledger.reserve(intent({intentId:'new-btc',asset:'BTC',amount:'100000',maxSourceFee:'10000'}));
+ ledger.reserve(intent({intentId:'new-xmr',asset:'XMR',amount:'1000000000',maxSourceFee:'100000000'}));
+ const after=ledger.snapshot();assert.deepEqual(after.reservations[0],before.reservations[0]);assert.equal(after.cumulativeReserved.BTC,'161000');assert.equal(after.cumulativeReserved.XMR,'1100000000');
+ assert.equal(after.sendPermission,false);assert.equal(after.chainConfirmation,'unknown');
+ assert.equal(ledger.reserve(old).status,'reconcile_only');
+ const bytes=fs.readFileSync(path.join(directory,'checkpoint.json'));
+ refusal(()=>ledger.reserve(intent({intentId:'foreign-ltc',asset:'LTC'})),'asset_outside_campaign_pair');
+ assert.deepEqual(fs.readFileSync(path.join(directory,'checkpoint.json')),bytes);
+});
+test('mixed and arbitrary campaign asset scopes refuse instead of relabeling an existing budget',t=>{
+ for(const caps of [{BTC:'1',WOW:'1'},{LTC:'1',XMR:'1'},{BTC:'1',XMR:'1',LTC:'1',WOW:'1'},{ETH:'1',XMR:'1'}])refusal(()=>Budget.create(fixture(t),{...scope(),caps}));
+ const directory=fixture(t),legacy=Budget.create(directory,scope());legacy.reserve(intent());legacy.close();const bytes=fs.readFileSync(path.join(directory,'checkpoint.json'));
+ refusal(()=>Budget.open(directory,{...scope(),caps:{BTC:'9000',XMR:'70000'}}),'campaign_scope_mismatch');assert.deepEqual(fs.readFileSync(path.join(directory,'checkpoint.json')),bytes);
+});
+
+test('actual owned budget baseline retains every old charge without inventing reconciliation',t=>{
+ const book=owns(t,Budget.create(fixture(t),scope()));book.reserve(intent({intentId:'old-unknown'}));const baseline=book.snapshot();book.reserve(intent({intentId:'new-case'}));const actual=book.snapshot(),result=verifyCampaignBaseline(actual,baseline,['old-unknown']);
+ assert.equal(result.originalChargesRetained,true);assert.equal(result.liabilitiesReconciled,false);assert.equal(result.reservationsReleased,false);assert.equal(result.financialAuthority,false);
+ for(const change of [v=>v.reservations.shift(),v=>v.reservations[0].intent.amount='1',v=>v.reservations[0].reportedTransactionId=txid,v=>v.cumulativeReserved.LTC='0',v=>v.campaign.reviewDigest='f'.repeat(64),v=>v.sendPermission=true]){const bad=structuredClone(actual);change(bad);refusal(()=>verifyCampaignBaseline(bad,baseline,['old-unknown']));}
+ refusal(()=>verifyCampaignBaseline(actual,baseline,['unrecorded-old-intent']));assert.deepEqual(book.snapshot(),actual);
 });

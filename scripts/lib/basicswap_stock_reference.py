@@ -328,13 +328,18 @@ def native_case_association(review, ref):
     exact(ref,('path','sha256'));raw=checked_bytes(ref['path'],ref['sha256'],private=True)
     facts=json.loads(raw);need(canonical(facts)==raw, 'stock_reference_native_case_canonical')
     exact(facts,('schema','kind','role','direction','offer','phase','submittedBid','acceptedBid','economicAmounts','walletFingerprint','backendIdentity32','relayUrls','source','clientSourceCommit40','financialAuthority','stockReceiptVerified'))
-    case=review['case'];action=review['action'];reverse=case['direction']=='WowForLtc';maker=case['stock_side']=='Maker'
+    case=review['case'];action=review['action'];pair=case.get('pairId','ltc-wow')
+    pairs={'ltc-wow':(('LtcForWow','WowForLtc'),('3','9')),'btc-xmr':(('BtcForXmr','XmrForBtc'),('2','6'))}
+    need(type(pair)is str and pair in pairs, 'stock_reference_native_pair')
+    directions,coins=pairs[pair];need(case['direction'] in directions, 'stock_reference_native_pair')
+    reverse=case['direction']==directions[1];maker=case['stock_side']=='Maker'
     expected=('reverse-requester-leader' if reverse else 'forward-requester-follower') if maker else ('reverse-maker-follower' if reverse else 'forward-maker-leader')
     need(type(facts['schema'])is int and facts['schema']==1 and facts['kind']=='native-ordinary-stock-case' and facts['role']==expected
          and facts['direction']==case['direction'] and facts['financialAuthority'] is False and facts['stockReceiptVerified'] is False
          and facts['acceptedBid'] is None, 'stock_reference_native_case_role')
     need(facts['economicAmounts']=={'ltcAtoms':case['ltc_atoms'],'wowAtoms':case['wow_atoms']}, 'stock_reference_native_case_amounts')
     offer=facts['offer'];need(type(offer)is dict and offer.get('offerId28')==action['offer_id'] and offer.get('proposal',{}).get('protocol_version')=='8', 'stock_reference_native_case_offer')
+    proposal=offer['proposal'];need(proposal.get('coin_from')==coins[1 if reverse else 0] and proposal.get('coin_to')==coins[0 if reverse else 1], 'stock_reference_native_pair')
     if maker:
         bid=facts['submittedBid'];exact(bid,('id28','eventId32','frameDigest32'))
         need(bid['id28']==action['bid_id'], 'stock_reference_native_bid_identity')

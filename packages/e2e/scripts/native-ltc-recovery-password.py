@@ -293,7 +293,11 @@ def deliver(fd, password, owner):
         frame[:] = b'\0' * len(frame)
         fcntl.fcntl(fd, fcntl.F_SETFL, flags)
 
-def read_in_session(owner, row, record, fd, *, stock=False):
+def read_in_session(owner, row, record, fd, *, stock=False, alice_p8=False):
+    need(not (stock and alice_p8), 'password_purpose_conflict')
+    if alice_p8:
+        current_owner, current_row, current_record = p8_local_binding(Path(record['reviewPath']), record['reviewSha256'])
+        need(owner is current_owner and row == current_row and record == current_record, 'p8_read_binding')
     if stock:
         current_owner, current_row, current_record = stock_local_binding(record['selection']['remoteReviewSha256'])
         need(owner is current_owner and row == current_row and record == current_record, 'stock_read_binding')
@@ -330,7 +334,10 @@ def read_in_session(owner, row, record, fd, *, stock=False):
             password = read_alice(owner, call, row, record['selection']['walletFingerprint'])
             progress('source-revalidation')
             owner.require_same_cli(cli)
-            if stock:
+            if alice_p8:
+                current_owner, current_row, current_record = p8_local_binding(Path(record['reviewPath']), record['reviewSha256'])
+                need(owner is current_owner and row == current_row and record == current_record, 'p8_read_binding')
+            elif stock:
                 current_owner, current_row, current_record = stock_local_binding(record['selection']['remoteReviewSha256'])
                 need(owner is current_owner and row == current_row and record == current_record, 'stock_read_binding')
             else:
@@ -420,6 +427,10 @@ def stock_image(path, limit):
 
 
 def stock_source_pins(selection):
+    return _password_source_pins(selection, STOCK_CONSUMER, STOCK_CONTROLLER, STOCK_SELECTION)
+
+
+def _password_source_pins(selection, consumer, controller, selected_source):
     need(sys.platform.startswith('linux') and Path.home() == Path('/home/jw'), 'linux_owner_required')
     head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
     need(re.fullmatch('[0-9a-f]{40}', head) and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_clean')
@@ -435,7 +446,7 @@ def stock_source_pins(selection):
         need(digest(raw) == expected and git(STOCK_FLEET, 'show', STOCK_FLEET_COMMIT + ':' + relative) == raw, 'stock_fleet_bytes')
     pins = {}
     for path, expected, limit in ((Path(__file__).resolve(), selection['readerSha256'], 128 * 1024),
-            (STOCK_CONSUMER, selection['consumerSha256'], 512 * 1024)):
+            (consumer, selection['consumerSha256'], 512 * 1024)):
         raw = read_owned(path, limit)
         need(digest(raw) == expected, 'stock_source_image')
         pins[str(path)] = expected
@@ -444,7 +455,7 @@ def stock_source_pins(selection):
                            (STOCK_PYTHON.resolve(strict=True), selection['pythonSha256'])):
         need(stock_image(path, 128 * 1024 * 1024) == expected, 'stock_runtime_image')
         pins[str(path)] = expected
-    for path in (STOCK_SELECTION, STOCK_CONTROLLER):
+    for path in (selected_source, controller):
         raw = read_owned(path, 512 * 1024)
         need(git(ROOT, 'show', head + ':' + str(path.relative_to(ROOT))) == raw, 'stock_tracked_source')
         pins[str(path)] = digest(raw)
@@ -554,7 +565,110 @@ def stock_main(argv):
     try: read_in_session(owner, row, record, fd, stock=True)
     finally: os.close(fd)
 
+# A distinct, closed custody purpose. This does not select the stock-funding reader.
+P8_PURPOSE = 'alice-private-chrome-p8-reverse-requester'
+P8_SELECTION = ROOT / 'scripts/native-p8-alice-password-selection.json'
+P8_CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
+P8_CONTROLLER = ROOT / 'scripts/native-p8-alice-controller.py'
+
+
+def p8_selections():
+    value = decode(read_owned(P8_SELECTION, 16384))
+    need(type(value)is dict and set(value)=={'schema','purpose','pairs'} and type(value['schema'])is int
+         and value['schema']==2 and value['purpose']==P8_PURPOSE and type(value['pairs'])is dict
+         and set(value['pairs'])=={'ltc-wow','btc-xmr'}, 'p8_password_source_closed')
+    keys = {'schema','purpose','pairId','case32','walletFingerprint','extensionId','nodeSha256',
+            'pythonSha256','readerSha256','consumerSha256','controllerSha256','profileIdentitySha256'}
+    for pair,row in value['pairs'].items():
+        if row is None:continue
+        need(type(row)is dict and set(row)==keys and type(row['schema'])is int and row['schema']==1
+             and row['purpose']==P8_PURPOSE and row['pairId']==pair,'p8_password_selection')
+        need(type(row['extensionId'])is str and re.fullmatch('[a-p]{32}',row['extensionId'])
+             and all(type(row[key])is str and HEX32.fullmatch(row[key]) and row[key]!='0'*64
+                     for key in keys-{'schema','purpose','pairId','extensionId'}),'p8_password_selection')
+    return value['pairs']
+
+
+def p8_selection(pair):
+    rows=p8_selections();need(type(pair)is str and pair in rows and rows[pair]is not None,'p8_password_source_closed')
+    return rows[pair]
+
+
+def p8_local_binding(review_path, expected, pair=None):
+    rows=p8_selections()  # Closed before CLI, platform or profile access.
+    need(any(row is not None for row in rows.values()), 'p8_password_source_closed')
+    need(type(expected) is str and HEX32.fullmatch(expected), 'p8_review_digest')
+    raw = read_owned(review_path, 262144, private=True)
+    need(digest(raw) == expected, 'p8_review_changed')
+    review=decode(raw);actual_pair=review.get('pairId') if type(review)is dict else None
+    need(pair is None or pair==actual_pair,'p8_review_pair');pair=actual_pair;selection=p8_selection(pair)
+    need(review.get('case32')==selection['case32'],'p8_review_case')
+    pins = _password_source_pins(selection, P8_CONSUMER, P8_CONTROLLER, P8_SELECTION)
+    need(pins['files'][str(P8_CONTROLLER)] == selection['controllerSha256'], 'p8_controller_source')
+    # The fixed consumer validates fresh public runtime data against its protected
+    # static selection. It cannot open a browser or receive a password in this mode.
+    check = subprocess.run([str(STOCK_NODE), str(P8_CONSUMER), '--custody-binding',
+                            '--review', str(review_path), '--expect-review', expected, '--pair', pair],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=20,
+                           env={'HOME': str(Path.home()), 'PATH': '/usr/bin:/bin'},
+                           check=False)
+    need(check.returncode == 0 and 0 < len(check.stdout) <= 4096, 'p8_consumer_preflight')
+    public = decode(check.stdout)
+    need(type(public) is dict and set(public) == {'schema', 'purpose', 'pairId', 'case32', 'sourceCommit40',
+         'reviewSha256', 'walletFingerprint', 'extensionId', 'credentialValuesIncluded'}
+         and public['schema'] == 1 and public['purpose'] == P8_PURPOSE and public['pairId']==pair
+         and public['case32'] == selection['case32'] and public['sourceCommit40'] == pins['sourceCommit40']
+         and public['reviewSha256'] == expected and public['walletFingerprint'] == selection['walletFingerprint']
+         and public['extensionId'] == selection['extensionId'] and public['credentialValuesIncluded'] is False,
+         'p8_consumer_scope')
+    owner = stock_owner(); owner.require_no_core_dumps(); enrollment_binding()
+    row = owner.admission()
+    need(row['publicFingerprints']['alice'] == selection['walletFingerprint'], 'p8_alice_fingerprint')
+    cli = owner.cli_snapshot(); need(cli['sha256'] == row['cliSha256'], 'p8_cli_admission')
+    return owner, row, {'schema': 1, 'kind': 'alice-p8-password-preflight', 'purpose': P8_PURPOSE,
+        'selection': selection, 'pins': pins, 'cli': cli, 'cliVersion': row['cliVersion'],
+        'enrollmentSha256': ENROLLMENT_SHA256, 'originalProfile': str(STOCK_PROFILE),
+        'reviewPath': str(review_path), 'reviewSha256': expected, 'credentialValuesIncluded': False}
+
+
+def p8_channel(preflight_path, channel_path, record):
+    run = preflight_path.parent
+    need(run.name == 'password-parent-'+record['selection']['pairId'] and preflight_path.name == 'password-preflight.json'
+         and channel_path == run / 'password.fifo' and run.resolve(strict=True) == run
+         and run.stat().st_uid == os.getuid() and stat.S_IMODE(run.stat().st_mode) == 0o700,
+         'p8_password_channel')
+    source = read_owned(P8_CONTROLLER, 128*1024)
+    need(digest(source) == record['selection']['controllerSha256'], 'p8_parent_source')
+    controller = types.ModuleType('fixed_alice_p8_parent');controller.__file__ = str(P8_CONTROLLER)
+    exec(compile(source, str(P8_CONTROLLER), 'exec'), vars(controller))
+    return controller.password_channel(preflight_path, channel_path, record)
+
+
+def p8_main(argv):
+    p8_selections()
+    parser = argparse.ArgumentParser(description='Fixed Alice P8 password read.')
+    parser.add_argument('--alice-p8-read', action='store_true', required=True)
+    parser.add_argument('--preflight-file', type=Path, required=True)
+    parser.add_argument('--preflight-sha256', required=True)
+    parser.add_argument('--password-fifo', type=Path, required=True)
+    args = parser.parse_args(argv)
+    need(type(args.preflight_sha256) is str and HEX32.fullmatch(args.preflight_sha256), 'p8_preflight_digest')
+    raw = read_owned(args.preflight_file, private=True)
+    need(digest(raw) == args.preflight_sha256, 'p8_preflight_changed')
+    retained = decode(raw)
+    need(type(retained) is dict and retained.get('purpose') == P8_PURPOSE, 'p8_preflight_purpose')
+    owner, row, record = p8_local_binding(Path(retained['reviewPath']), retained['reviewSha256'])
+    need(retained == record, 'p8_preflight_changed')
+    fd = p8_channel(args.preflight_file, args.password_fifo, record)
+    try: read_in_session(owner, row, record, fd, alice_p8=True)
+    finally: os.close(fd)
+
+
 def main(argv=None):
+    values = list(sys.argv[1:] if argv is None else argv)
+    if '--alice-p8-read' in values:
+        return p8_main(values)
     values = sys.argv[1:] if argv is None else argv
     if '--stock-read' in values:
         return stock_main(values)

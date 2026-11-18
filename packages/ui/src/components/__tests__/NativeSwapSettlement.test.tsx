@@ -125,3 +125,35 @@ test('backup gesture ignores detached scope/revision and busy clicks, while owni
  show({scopeKey:'replacement',revision:2,busy:true,backupFile:{phase:'ready-to-save',platform:'browser'},onSaveBackupFile:()=>{saves++;}});const busy=element('backup-save');busy.removeAttribute('disabled');click(busy);assert.equal(saves,1);
  pending.reject(new Error('PRIVATE_ARCHIVE_CANARY'));await flush();assert(!root.textContent.includes('PRIVATE_ARCHIVE_CANARY'));
 });
+
+test('discovery requires explicit enabled action and candidate selection never verifies or dispatches',async()=>{
+ const requests:NativeSwapSettlementRequest[]=[],selected:string[]=[];const id=hash(60);
+ show({wowDepositCandidates:[id],onAction:request=>{requests.push(request);},onWowTransactionChange:value=>selected.push(value)});
+ click(element('discover-wow'));await flush();assert.deepEqual(requests,[]);
+ show({revision:2,wowDepositCandidates:[id],enabledActions:['discover-wow'],onAction:request=>{requests.push(request);},onWowTransactionChange:value=>selected.push(value)});
+ click(element('wow-candidate-'+id));assert.deepEqual(selected,[id]);assert.deepEqual(requests,[]);assert.match(root.textContent,/unverified WOW candidate/);
+ click(element('discover-wow'));await flush();assert.deepEqual(requests,[{action:'discover-wow'}]);
+});
+
+test('readonly recovery attributes come only from the currently validated metadata',()=>{
+ show();
+ const owner=byTestId(root,'native-swap-settlement');assert.ok(owner);assert.equal(owner.getAttribute('data-native-session'),metadata().session32);
+ assert.equal(owner.getAttribute('data-native-graph'),metadata().graphDigest32);assert.equal(owner.getAttribute('data-native-checkpoint'),metadata().checkpointDigest32);assert.equal(owner.getAttribute('data-native-lock-txid'),metadata().unsignedLockTxid);
+ show({revision:2,metadata:{state:'pending'}});const unknown=byTestId(root,'native-swap-settlement');assert.ok(unknown);assert.equal(unknown.getAttribute('data-native-session'),null);
+});
+
+test('a candidate button from an earlier public revision cannot fill or observe a later view',async()=>{
+ const selected:string[]=[],requests:NativeSwapSettlementRequest[]=[],id=hash(61);
+ const callbacks={onWowTransactionChange:(value:string)=>selected.push(value),onAction:(request:NativeSwapSettlementRequest)=>{requests.push(request);}};
+ show({wowDepositCandidates:[id],enabledActions:['discover-wow','observe-wow'],...callbacks});const stale=element('wow-candidate-'+id);
+ show({revision:2,wowDepositCandidates:[],enabledActions:['observe-wow'],...callbacks});click(stale);await flush();assert.deepEqual(selected,[]);assert.deepEqual(requests,[]);
+});
+
+test('selected BTC/XMR labels preserve explicit unverified selection and do not imply LTC/WOW',async()=>{
+ const requests:NativeSwapSettlementRequest[]=[],selected:string[]=[],id=hash(62);
+ show({utxoSymbol:'BTC',privacySymbol:'XMR',enabledActions:['discover-wow'],wowDepositCandidates:[id],onAction:request=>{requests.push(request);},onWowTransactionChange:value=>selected.push(value)});
+ assert.match(root.textContent,/Unsigned BTC lock transaction/);assert.match(root.textContent,/Swap XMR watch address/);assert.match(root.textContent,/Candidate XMR transaction ID/);
+ assert.match(element('discover-wow').textContent,/XMR/);assert.match(element('observe-wow').textContent,/XMR/);assert.ok(!element('wow-candidate-'+id).textContent.includes(id));
+ click(element('wow-candidate-'+id));assert.deepEqual(selected,[id]);await flush();assert.deepEqual(requests,[]);
+ click(element('discover-wow'));await flush();assert.deepEqual(requests,[{action:'discover-wow'}]);
+});
