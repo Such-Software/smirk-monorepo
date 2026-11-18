@@ -3,6 +3,7 @@ import {loadExistingOnboardingIdentity,reserveOnboardingHandle} from './onboardi
 import { GrinSessionController } from './grin-session-controller';
 import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';
 import { WalletGateLayout } from './wallet-gate-layout';
+import { retainReviewedRestoreChoices } from './restore-review';
 /**
  * Smirk popup: the action-popup wallet UI entry point.
  *
@@ -2690,9 +2691,12 @@ function App() {
     }
   };
   if (restoreReview) {
-    return <div style={{ padding: 16, overflowY: 'auto', maxHeight: '100vh', boxSizing: 'border-box' }}>
+    return <div style={{ padding: 16, overflowY: 'auto', minWidth: 0, width: '100%', maxWidth: 640, margin: '0 auto', boxSizing: 'border-box' }}>
       <p style={{ fontSize: 12, overflowWrap: 'anywhere' }}>Selected server: {api.getBaseUrl()}</p>
-      {restoreReviewError && <p role="alert">{restoreReviewError}</p>}
+      {restoreReviewError && <div role="alert" style={{ padding: 12, border: '1px solid var(--smirk-negative)', borderRadius: 8, lineHeight: 1.5 }}>
+        <strong style={{ color: 'var(--smirk-negative)' }}>Restore could not be completed</strong>
+        <p style={{ margin: '4px 0 0' }}>{restoreReviewError}</p>
+      </div>}
       {restoreReviewBusy ? <p role="status">Checking and retaining restore choices…</p> : <ImportRestore
         policy={restoreReviewPolicy} initial={restoreReview}
         onRetryPolicy={() => { void openRestoreReview(); }}
@@ -2700,30 +2704,39 @@ function App() {
         onContinue={intent => {
           if (intent.kind !== 'import') return;
           const reviewEpoch = ++sessionStartEpoch.current;
-          clearRestoreContext();
           const selected = backendScope(api);
           const scope: BackendScope = { url: selected.url, current: () => selected.current() && reviewEpoch === sessionStartEpoch.current };
           setRestoreReviewBusy(true);
           setRestoreReviewError(null);
           void (async () => {
             try {
-              await preflightImport(api, { fingerprint: walletState.wallet.fingerprint, keys: buildKeysList(walletState.wallet) }, intent);
-              assertOnboardingWorkScope(scope);
-              let hasCreate = true;
-              try { hasCreate = (await readPendingCreate(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
-              catch { /* Explicit review can replace malformed public setup metadata. */ }
-              assertOnboardingWorkScope(scope);
-              if (hasCreate) await replacePendingCreateWithImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
-              else {
-                let hasRetained = true;
-                try { hasRetained = (await readPendingImport(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
-                catch { /* The reviewed replacement validates and reads back its new record. */ }
-                assertOnboardingWorkScope(scope);
-                if (hasRetained) await replacePendingImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
-                else await writePendingImport(storage, scope.url, walletState.wallet.fingerprint, intent);
-              }
-              assertOnboardingWorkScope(scope);
-              clearRestoreContext();
+              await retainReviewedRestoreChoices({
+                assertCurrent: () => assertOnboardingWorkScope(scope),
+                preflight: async () => {
+                  const grinRewindHash = intent.assets.grin.kind === 'resume'
+                    ? await computeGrinRewindHash(walletState.wallet) : undefined;
+                  assertOnboardingWorkScope(scope);
+                  return preflightImport(api, { fingerprint: walletState.wallet.fingerprint, keys: buildKeysList(walletState.wallet) }, intent,
+                    { verifyRetainedGrin: true, ...(grinRewindHash ? { grinRewindHash } : {}) });
+                },
+                persist: async () => {
+                  let hasCreate = true;
+                  try { hasCreate = (await readPendingCreate(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
+                  catch { /* Explicit review can replace malformed public setup metadata. */ }
+                  assertOnboardingWorkScope(scope);
+                  if (hasCreate) await replacePendingCreateWithImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
+                  else {
+                    let hasRetained = true;
+                    try { hasRetained = (await readPendingImport(storage, scope.url, walletState.wallet.fingerprint)) !== null; }
+                    catch { /* The reviewed replacement validates and reads back its new record. */ }
+                    assertOnboardingWorkScope(scope);
+                    if (hasRetained) await replacePendingImportAfterReview(storage, scope.url, walletState.wallet.fingerprint, intent);
+                    else await writePendingImport(storage, scope.url, walletState.wallet.fingerprint, intent);
+                  }
+                  assertOnboardingWorkScope(scope);
+                },
+                retirePrevious: clearRestoreContext,
+              });
               setSession(null);
               assertOnboardingWorkScope(scope);
               await startSession(walletState.wallet);

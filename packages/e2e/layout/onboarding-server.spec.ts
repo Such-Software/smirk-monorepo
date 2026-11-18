@@ -1,3 +1,4 @@
+import {registerWalletGateCases} from './wallet-gate-cases';
 import { test, expect, type Page, type Route } from '@playwright/test';
 import { build, type Metafile } from 'esbuild';
 import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
@@ -155,3 +156,5 @@ test('editing a successful check removes permission to use the old result', asyn
   await page.getByTestId('onboarding-create-btn').click();
   expect(await page.evaluate(() => window.__onboardingActions)).toEqual(['use:https://selfhost.example/api/v1', 'create:https://selfhost.example/api/v1']);
 });
+
+registerWalletGateCases();
