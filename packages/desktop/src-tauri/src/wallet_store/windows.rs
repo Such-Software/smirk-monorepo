@@ -245,7 +245,7 @@ fn custody(f: &File, user: &str, leaf: bool, private: bool) -> Result<()> {
             return Err(fail("wallet-store-ace-type-unsupported"));
         }
         let ace = unsafe { &*a.cast::<ACCESS_ALLOWED_ACE>() };
-        let sid = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+        let sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
         let available =
             usize::from(header.AceSize) - std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart);
         if available < 8 {
