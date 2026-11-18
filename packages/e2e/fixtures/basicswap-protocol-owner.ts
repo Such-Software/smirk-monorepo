@@ -712,10 +712,11 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
   const lateFrames=await fixedPublicPeerBid(offerLate.wire,ackLate.wire,BigInt(Math.floor(Date.now()/1000)));
   await checkpoint('leader_late_bid_ready');
   const beforeKeys=await records(),beforePreparations=nativePreparations,acquired=deferred(),handoff=deferred();
-  const begin=walletKeystore.beginLtcSpend;
+  const begin=walletKeystore.beginUtxoSpend;
   let lateLease:Awaited<ReturnType<typeof begin>>|undefined,preparation:Promise<boolean>|undefined;
-  walletKeystore.beginLtcSpend=async function(currentWallet){
-   lateLease=await begin.call(this,currentWallet);acquired.resolve();await handoff.promise;return lateLease;
+  walletKeystore.beginUtxoSpend=async function(currentWallet,asset,signal){
+   check(asset==='ltc','LTC fixture observed another ledger asset.');
+   lateLease=await begin.call(this,currentWallet,asset,signal);acquired.resolve();await handoff.promise;return lateLease;
   };
   try {
    await checkpoint('leader_late_handoff');
@@ -732,12 +733,12 @@ export async function runLeaderPreparation(trade=false,continuation=false,mode:C
    handoff.resolve();await checkpoint('leader_late_handoff_released');check(await preparation,'Closed owner accepted late ledger acquisition.');await closing;await checkpoint('leader_late_closed');
    check(nativePreparations===beforePreparations&&signs===0&&posts===0,'Late ledger handoff reached a producer or broadcast.');
    const afterKeys=await records();check(beforeKeys.size===afterKeys.size&&[...beforeKeys.keys()].every(key=>afterKeys.has(key)),'Late ledger handoff created a sibling record.');
-   const probe=await begin.call(walletKeystore,wallet);try{check(probe.mode==='ledger','Terminal close retained the genuine ledger owner gate.');}finally{await probe.close();}
+   const probe=await begin.call(walletKeystore,wallet,'ltc');try{check(probe.mode==='ledger','Terminal close retained the genuine ledger owner gate.');}finally{await probe.close();}
    let profileReleased=false;try{await walletKeystore.installLtcSpendLedger(wallet);}catch(error){profileReleased=(error as {cause?:string}).cause==='enrollment_already_required';}
    check(profileReleased,'Terminal close retained the genuine shared profile gate.');
    properties.push('owner close waits for an actually acquired late ledger handoff, suppresses preparation and releases genuine owner/profile gates');
    handle=undefined;
-  }finally{handoff.resolve();walletKeystore.beginLtcSpend=begin;if(preparation)await preparation;await lateLease?.close();}
+  }finally{handoff.resolve();walletKeystore.beginUtxoSpend=begin;if(preparation)await preparation;await lateLease?.close();}
 
   }
   await checkpoint('complete');return properties;
@@ -822,7 +823,7 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
  }) as typeof fetch;
  const before=await records(),ledgerBefore=await recoveryLedgerDigest(custody);
  phase='recovery_ledger_restart';check(ledgerBefore===expected.ledgerDigest,'Restart changed the exact unsigned reservation.');
- const begin=walletKeystore.beginLtcSpend;let ledgerAcquisitions=0;walletKeystore.beginLtcSpend=function(...args){ledgerAcquisitions++;return begin.apply(this,args);};
+ const begin=walletKeystore.beginUtxoSpend;let ledgerAcquisitions=0;walletKeystore.beginUtxoSpend=function(...args){check(args[1]==='ltc','LTC fixture observed another ledger asset.');ledgerAcquisitions++;return begin.apply(this,args);};
  try{
   if(!expected.expectedReady){
    let refused=false;try{await owner.openHistoricalPrepared(expected.locatorId);}catch(error){refused=error instanceof Error;}
@@ -882,7 +883,7 @@ export async function runRecoveryReopen(password:string,expected:RecoveryPublic)
   phase='complete';return ['actual owned browser process restart plus fresh full wallet unlock discovers the original wallet-wide locator',
    expected.expectedReady?(expected.expiredRequired?'expired original authoring deadlines are historical; fresh custody opens only the exact acknowledged Prepared metadata':'a new acknowledged Ready read after earlier unknown catalog acknowledgement opens only exact historical Prepared metadata'):'cold Pending remains diagnostic even when protocol storage contains later state; no promotion or handle',
    'no protocol/ledger write, orphan healing, producer, signing, messaging, dispatch or funding surface is available'];
- }finally{walletKeystore.beginLtcSpend=begin;globalThis.fetch=fetcher;await walletKeystore.lock();password='';}
+ }finally{walletKeystore.beginUtxoSpend=begin;globalThis.fetch=fetcher;await walletKeystore.lock();password='';}
 }
 
 /** Actual IDB integrity, capacity and named-read checks. Extra history is synthetic Pending data only. */
