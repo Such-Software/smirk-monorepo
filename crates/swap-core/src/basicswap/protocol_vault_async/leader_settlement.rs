@@ -23,10 +23,12 @@ use super::wow_settlement::{self, wow_deposit_evidence};
 #[cfg(test)]
 pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::COMPLETION_BUDGET_SECONDS;
 
+#[cfg(test)]
+pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::{MINIMUM_FUNDING_CSV_SECONDS, check_completion_budget};
+
 const DOMAIN: &[u8] = b"Smirk/native-leader/settlement-capsule/v1\0";
 pub(in crate::basicswap::protocol_vault_async) use crate::basicswap::protocol_vault_async::ltc_evidence::{
-    RELEASE_MARGIN_SECONDS, MINIMUM_FUNDING_CSV_SECONDS,
-    check_completion_budget,
+    RELEASE_MARGIN_SECONDS,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -183,6 +185,8 @@ pub(in crate::basicswap::protocol_vault_async) struct WowAnchor {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::basicswap) struct SettlementCapsule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pair: Option<crate::basicswap::chain_pair::ChainPair>,
     schema: u8,
     pub(in crate::basicswap::protocol_vault_async) revision: u64,
     pub(in crate::basicswap::protocol_vault_async) association: Association,
@@ -233,6 +237,7 @@ pub(in crate::basicswap) struct SettlementCapsule {
     watch_receipt: Option<Zeroizing<Vec<u8>>>,
 }
 impl SettlementCapsule {
+    pub(in crate::basicswap::protocol_vault_async) fn chain_pair(&self) -> crate::basicswap::chain_pair::ChainPair { self.pair.unwrap_or_default() }
     pub(in crate::basicswap::protocol_vault_async) fn preparation_digest(&self) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(DOMAIN);
@@ -352,7 +357,9 @@ impl SettlementCapsule {
         let (compact_profile, compact_message) = leader_lock_spend::proof_binding(
             public.maker.terms().protocol_version, &self.leader_key, &self.binding.bid,
         )?;
-        if original_session.digest() != self.session
+        if original_session.direction.pair() != self.chain_pair()
+            || self.pair.is_some_and(crate::basicswap::chain_pair::ChainPair::is_legacy)
+            || original_session.digest() != self.session
             || serialize(canonical_lock.transaction()) != self.lock
             || serialize(&canonical_graph.claim) != self.claim
             || terms.lock_script().as_bytes() != self.lock_script
@@ -636,7 +643,9 @@ impl SettlementCapsule {
         let recovery = state.previous.prepared.as_ref().ok_or(Failure::Reserved)?;
         recovery.validate(own, &state.previous.binding)?;
         let policy_json = policy.json()?;
+        let pair = original.original.admission.session.direction.pair();
         let capsule = Self {
+            pair: (!pair.is_legacy()).then_some(pair),
             schema: 1,
             revision: 2,
             session: association.session,
@@ -1337,7 +1346,10 @@ pub(in crate::basicswap::protocol_vault_async) fn cached_release(
 
 impl SettlementCapsule {
     fn watch_address_unchecked(&self) -> String {
-        let mut bytes = vec![0xb2, 0x20];
+        let mut bytes = match self.chain_pair().privacy {
+            crate::basicswap::chain_pair::PrivacyAsset::Wownero => vec![0xb2, 0x20],
+            crate::basicswap::chain_pair::PrivacyAsset::Monero => vec![18],
+        };
         bytes.extend(self.wow_joint_spend32);
         bytes.extend(self.wow_joint_view32);
         monero_base58::encode_check(bytes)
@@ -1351,7 +1363,7 @@ impl SettlementCapsule {
         }
         let refund: Transaction = deserialize(self.refund(false)).map_err(|_| Failure::Identity)?;
         let sequence = refund.input.first().ok_or(Failure::Identity)?.sequence;
-        check_completion_budget(now, self.msg4_until, self.msg5_until, sequence)?;
+        super::ltc_evidence::check_completion_budget_for_pair(self.chain_pair(), now, self.msg4_until, self.msg5_until, sequence)?;
         Ok(())
     }
 }

@@ -1,9 +1,12 @@
 /** Bounded public navigation data only. This is never custody or protocol authority. */
-import type { PlatformStorage } from '@smirk/core';
+import { nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
+import { NATIVE_SWAP_DEFAULTS } from './native-swap-defaults';
+/** Legacy field names remain stable in handoffs; pair supplies their asset units. */
 export interface NativeSwapDraft {
+ readonly pair?: NativePairId;
  readonly sendLtc: string; readonly receiveWow: string; readonly offerSeconds: string;
  readonly lockSeconds: string; readonly feeLtc: string; readonly feeWow: string; readonly relays: readonly string[];
 }
@@ -19,8 +22,23 @@ function record(value: unknown, keys: readonly string[]): Record<string, unknown
  if (Reflect.ownKeys(value).length !== keys.length || keys.some(key => !fields[key] || !('value' in fields[key]!))) throw Error('Unexpected public swap intent fields.');
  return value as Record<string, unknown>;
 }
+export function nativeDraftPair(draft: Pick<NativeSwapDraft, 'pair'>): Readonly<NativeChainPair> {
+ const value = draft.pair ?? 'ltc-wow';
+ if (typeof value !== 'string') throw Error('Invalid public swap pair.');
+ const parts = value.split('-');
+ const pair = nativePairFromAssets(parts[0], parts[1]);
+ if (pair.id !== value) throw Error('Invalid public swap pair.');
+ return pair;
+}
 export function nativeSwapDraft(value: unknown): NativeSwapDraft {
- const row = record(value, draftKeys), copy: Record<string, unknown> = {};
+ const hasPair = Boolean(value && typeof value === 'object' && Object.hasOwn(value, 'pair'));
+ const row = record(value, hasPair ? [...draftKeys, 'pair'] : draftKeys), copy: Record<string, unknown> = {};
+ if (hasPair) {
+  if (typeof row.pair !== 'string') throw Error('Invalid public swap pair.');
+  const pair = nativeDraftPair({ pair: row.pair as NativePairId });
+  if (pair.id !== row.pair) throw Error('Invalid public swap pair.');
+  copy.pair = pair.id;
+ }
  for (const key of draftKeys.filter(key => key !== 'relays')) {
   if (typeof row[key] !== 'string' || row[key].length > 32 || !/^[0-9.]*$/.test(row[key] as string)) throw Error('Invalid public swap draft field.');
   copy[key] = row[key];
@@ -47,8 +65,8 @@ export function readNativeSwapIntent(text: string, context: { fingerprint: strin
  return intent;
 }
 
-export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: '600',
- lockSeconds: '172800', feeLtc: '', feeWow: '', relays: Object.freeze([]) });
+export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: NATIVE_SWAP_DEFAULTS.offerSeconds,
+ lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: Object.freeze([]) });
 /** Public terms only; native authoring independently validates every field and clock. */
 export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, walletExpiryMs?: number): OwnedJournalProposal {
  return proposalWithWindow(draft,nowMs,walletExpiryMs,1800,0);
@@ -56,13 +74,15 @@ export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, wallet
 /** Explicit recovery-profile terms retain enough time for both original native roles. */
 export function nativeSwapRecoveryProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal {
  if(walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
- return proposalWithWindow(draft,nowMs,walletExpiryMs,14400,11400);
+ const budget=nativePairCompletionBudgetSeconds(nativeDraftPair(draft));
+ return proposalWithWindow(draft,nowMs,walletExpiryMs,budget+3000,budget);
 }
 /** Reverse maker terms are constructed in WOW-first offer order before approval. */
-export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal & Readonly<{protocol_version:'8';coin_from:'9';coin_to:'3';lock_type:'2';swap_type:'5';message_nets:'nostr'}> {
+export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined):OwnedJournalProposal & Readonly<{protocol_version:'8';coin_from:'6'|'9';coin_to:'2'|'3';lock_type:'2';swap_type:'5';message_nets:'nostr'}> {
  const checked=nativeSwapDraft(draft);
  if(!Number.isSafeInteger(nowMs)||nowMs<0||walletExpiryMs===undefined||!Number.isSafeInteger(walletExpiryMs))throw Error('Choose a finite wallet auto-lock duration of at least four hours, then lock and unlock the wallet again.');
- const wow=parseAmount('wow',checked.receiveWow),ltc=parseAmount('ltc',checked.sendLtc),wowFee=parseAmount('wow',checked.feeWow);
+ const pair=nativeDraftPair(checked);
+ const wow=parseAmount(pair.privacy,checked.receiveWow),ltc=parseAmount(pair.utxo,checked.sendLtc),wowFee=parseAmount(pair.privacy,checked.feeWow);
  const fee=/^([0-9]{1,16})(?:\.([0-9]{1,3}))?$/.exec(checked.feeLtc);
  const ltcFee=fee?BigInt(fee[1]!)*1000n+BigInt((fee[2]??'').padEnd(3,'0')||'0'):null;
  if(!/^[1-9][0-9]{0,5}$/.test(checked.offerSeconds))throw Error('Offer lifetime must be a whole number of seconds.');
@@ -70,16 +90,17 @@ export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,wa
  if(wow===null||wow<=100000000n||wow>=1000000000000000000n||ltc===null||ltc<=100000n||ltc>=1000000000000000n
   ||wowFee===null||wowFee<=0n||wowFee>0xffffffffffffffffn||ltcFee===null||ltcFee<=0n||ltcFee>0xffffffffffffffffn
   ||lifetime<600n||lifetime>172800n||checked.lockSeconds!=='172800'||!checked.relays.length)throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
- const now=Math.floor(nowMs/1000),deadline=Math.min(now+14400,Math.floor(walletExpiryMs/1000));
- if(deadline-now<=11400)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
+ const budget=nativePairCompletionBudgetSeconds(pair),now=Math.floor(nowMs/1000),deadline=Math.min(now+budget+3000,Math.floor(walletExpiryMs/1000));
+ if(deadline-now<=budget)throw Error(`This pair requires more than ${Math.ceil(nativePairCompletionBudgetSeconds(nativeDraftPair(draft))/60)} minutes remaining in the wallet unlock. Choose a longer auto-lock duration, then lock and unlock again.`);
  if(BigInt(deadline-now)<lifetime+120n)throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
- return Object.freeze({protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
+ return Object.freeze({protocol_version:'8',coin_from:pair.privacyCoinId,coin_to:pair.utxoCoinId,amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
   time_valid:lifetime.toString(),lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:wowFee.toString(),fee_to:ltcFee.toString(),message_nets:'nostr',deadline:String(deadline)});
 }
 function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined,maximumSeconds:number,completionSeconds:number):OwnedJournalProposal {
  const checked = nativeSwapDraft(draft);
  if (!Number.isSafeInteger(nowMs) || nowMs < 0 || (walletExpiryMs !== undefined && !Number.isSafeInteger(walletExpiryMs))) throw Error('Wallet authoring deadline is unavailable.');
- const amountFrom = parseAmount('ltc', checked.sendLtc), amountTo = parseAmount('wow', checked.receiveWow), feeTo = parseAmount('wow', checked.feeWow);
+ const pair = nativeDraftPair(checked);
+ const amountFrom = parseAmount(pair.utxo, checked.sendLtc), amountTo = parseAmount(pair.privacy, checked.receiveWow), feeTo = parseAmount(pair.privacy, checked.feeWow);
  const fee = /^([0-9]{1,16})(?:\.([0-9]{1,3}))?$/.exec(checked.feeLtc);
  const feeFrom = fee ? BigInt(fee[1]!) * 1000n + BigInt((fee[2] ?? '').padEnd(3, '0') || '0') : null;
  if (!/^[1-9][0-9]{0,5}$/.test(checked.offerSeconds)) throw Error('Offer lifetime must be a whole number of seconds.');
@@ -88,9 +109,9 @@ function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:nu
   || feeFrom === null || feeFrom <= 0n || feeFrom > 0xffffffffffffffffn || feeTo === null || feeTo <= 0n || feeTo > 0xffffffffffffffffn
   || lifetime < 600n || lifetime > 172800n || checked.lockSeconds !== '172800' || checked.relays.length === 0) throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
  const now = Math.floor(nowMs / 1000), deadline = Math.min(now + maximumSeconds, walletExpiryMs === undefined ? now + maximumSeconds : Math.floor(walletExpiryMs / 1000));
- if(deadline-now<=completionSeconds)throw Error('This swap requires more than three hours and ten minutes remaining in the captured wallet unlock. Choose at least four hours, then lock and unlock again.');
+ if(deadline-now<=completionSeconds)throw Error(`This pair requires more than ${Math.ceil(nativePairCompletionBudgetSeconds(nativeDraftPair(draft))/60)} minutes remaining in the wallet unlock. Choose a longer auto-lock duration, then lock and unlock again.`);
  if (BigInt(deadline - now) < lifetime + 120n) throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
- return Object.freeze({ protocol_version: '8', coin_from: '3', coin_to: '9', amount_from: amountFrom.toString(), amount_to: amountTo.toString(),
+ return Object.freeze({ protocol_version: '8', coin_from: pair.utxoCoinId, coin_to: pair.privacyCoinId, amount_from: amountFrom.toString(), amount_to: amountTo.toString(),
   min_bid_amount: amountFrom.toString(), time_valid: lifetime.toString(), lock_type: '2', lock_value: '172800', swap_type: '5',
   fee_from: feeFrom.toString(), fee_to: feeTo.toString(), message_nets: 'nostr', deadline: String(deadline) });
 }

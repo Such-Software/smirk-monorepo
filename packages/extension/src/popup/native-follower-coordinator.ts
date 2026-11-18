@@ -1,3 +1,4 @@
+import {nativeChainPair} from '@smirk/core';
 /** Selected-offer taker flow. Relay input never authorizes a protocol or funding transition. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -79,13 +80,16 @@ export class NativeFollowerCoordinator {
     if(!metadata||typeof metadata!=='object')return refuse('owner');
     const field=(object:object,name:string):unknown=>{const descriptor=Object.getOwnPropertyDescriptor(object,name);if(!descriptor||!Object.hasOwn(descriptor,'value'))return refuse('owner');return descriptor.value;};
     const economic=field(metadata,'economicAmounts'),offer=field(metadata,'offerAmounts'),session=field(metadata,'session32'),checkpoint=field(metadata,'checkpointDigest32'),until=field(metadata,'validUntil');
+    const pair=nativeChainPair(expected.offerAmounts.coinFrom,expected.offerAmounts.coinTo);
+    if(pair.utxoFirst)return refuse('owner');
+    const direction=`${pair.pair.privacy}-for-${pair.pair.utxo}`;
     const now=io.assertCurrent();
     if(!economic||typeof economic!=='object'||!offer||typeof offer!=='object'
       ||io.signal.aborted||!Number.isSafeInteger(now)||now<0||now>=expected.tradeDeadline||field(metadata,'schema')!==1||field(metadata,'fundingReady')!==false
-      ||field(metadata,'origin')!=='reverse-maker-follower-v1'||field(metadata,'direction')!=='wow-for-ltc'||field(metadata,'protocolRole')!=='follower'
+      ||field(metadata,'origin')!=='reverse-maker-follower-v1'||field(metadata,'direction')!==direction||field(metadata,'protocolRole')!=='follower'
       ||field(metadata,'phase')!=='created'||typeof session!=='string'||!validDigest(session)||!/[1-9a-f]/.test(session)||typeof checkpoint!=='string'||!validDigest(checkpoint)||!/[1-9a-f]/.test(checkpoint)
       ||typeof until!=='string'||!future(until,now)||Number(until)>expected.tradeDeadline||field(economic,'ltcAtoms')!==expected.economicAmounts.ltcAtoms
-      ||field(economic,'wowAtoms')!==expected.economicAmounts.wowAtoms||field(offer,'coinFrom')!=='9'||field(offer,'coinTo')!=='3'
+      ||field(economic,'wowAtoms')!==expected.economicAmounts.wowAtoms||field(offer,'coinFrom')!==expected.offerAmounts.coinFrom||field(offer,'coinTo')!==expected.offerAmounts.coinTo
       ||field(offer,'amountFrom')!==expected.offerAmounts.amountFrom||field(offer,'amountTo')!==expected.offerAmounts.amountTo)return refuse('owner');
     const coordinator=new NativeFollowerCoordinator(owner,io);if(io.signal.aborted){void coordinator.close().catch(()=>{});return refuse('closed');}coordinator.#tradeDeadline=Number(until);coordinator.#phase='ack-accepted';return coordinator;
   }

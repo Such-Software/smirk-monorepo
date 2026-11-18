@@ -2,6 +2,7 @@
 #[path = "wow_deposit_evidence.rs"]
 pub(in crate::basicswap::protocol_vault_async) mod wow_deposit_evidence;
 use super::Failure;
+use crate::basicswap::chain_pair::{ChainPair, PrivacyAsset};
 use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar as EdScalar};
 use hmac::{Hmac, Mac};
 use monero_wallet::{
@@ -19,12 +20,22 @@ use zeroize::Zeroizing;
 
 type Result<T> = core::result::Result<T, EvidenceError>;
 const MAGIC: &[u8] = b"Smirk/exact-wow-sweep-preparation/v1\0";
+fn preparation_magic(asset: PrivacyAsset) -> &'static [u8] {
+    match asset { PrivacyAsset::Wownero => MAGIC, PrivacyAsset::Monero => b"Smirk/exact-xmr-sweep-preparation/v1\0" }
+}
 const MAX_PREP: usize = 140_000;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_UNSIGNED: usize = 64 * 1024;
+fn privacy_rct(asset: PrivacyAsset) -> RctType {
+    match asset { PrivacyAsset::Wownero => RctType::WowneroClsagBulletproofPlus, PrivacyAsset::Monero => RctType::ClsagBulletproofPlus }
+}
+fn privacy_domain<'a>(asset: PrivacyAsset, wow: &'a [u8], xmr: &'a [u8]) -> &'a [u8] {
+    match asset { PrivacyAsset::Wownero => wow, PrivacyAsset::Monero => xmr }
+}
 
 /// Internal canonical preparation only. Parent encrypts it before returning any bytes to JS.
 pub(in crate::basicswap::protocol_vault_async) struct PreparedWowSweep {
+    asset: PrivacyAsset,
     capsule: [u8; 32],
     claim: [u8; 32],
     deposit: [u8; 32],
@@ -50,39 +61,45 @@ fn derive(master: &[u8; 32], domain: &[u8], context: &[u8; 32]) -> Zeroizing<[u8
     mac.update(context);
     Zeroizing::new(mac.finalize().into_bytes().into())
 }
-fn parse_destination(value: &str) -> Result<MoneroAddress> {
+fn parse_destination_for(asset: PrivacyAsset, value: &str) -> Result<MoneroAddress> {
     if value.len() > 256 {
         return Err(EvidenceError::Bounds);
     }
     let bytes = monero_base58::decode_check(value).ok_or(EvidenceError::Malformed)?;
-    if bytes.len() != 66 || monero_base58::encode_check(bytes.clone()) != value {
+    if monero_base58::encode_check(bytes.clone()) != value {
         return Err(EvidenceError::Malformed);
     }
-    let kind = match bytes[..2] {
-        [0xb2, 0x20] => AddressType::Legacy,
-        [0xb0, 0x5f] => AddressType::Subaddress,
+    let (kind, prefix) = match (asset, bytes.as_slice()) {
+        (PrivacyAsset::Wownero, [0xb2, 0x20, ..]) if bytes.len() == 66 => (AddressType::Legacy, 2),
+        (PrivacyAsset::Wownero, [0xb0, 0x5f, ..]) if bytes.len() == 66 => (AddressType::Subaddress, 2),
+        (PrivacyAsset::Monero, [18, ..]) if bytes.len() == 65 => (AddressType::Legacy, 1),
+        (PrivacyAsset::Monero, [42, ..]) if bytes.len() == 65 => (AddressType::Subaddress, 1),
         _ => return Err(EvidenceError::Unsupported),
     };
     Ok(MoneroAddress::new(
         Network::Mainnet,
         kind,
         evidence::point(
-            bytes[2..34]
+            bytes[prefix..prefix + 32]
                 .try_into()
                 .map_err(|_| EvidenceError::Malformed)?,
         )?,
         evidence::point(
-            bytes[34..66]
+            bytes[prefix + 32..prefix + 64]
                 .try_into()
                 .map_err(|_| EvidenceError::Malformed)?,
         )?,
     ))
 }
+#[cfg(test)]
+fn parse_destination(value: &str) -> Result<MoneroAddress> {
+    parse_destination_for(PrivacyAsset::Wownero, value)
+}
 pub(in crate::basicswap::protocol_vault_async) fn joint_watch_address(
     capsule: &SettlementCapsule,
 ) -> Result<String> {
     capsule.validate().map_err(|_| EvidenceError::Binding)?;
-    let mut bytes = vec![0xb2, 0x20];
+    let mut bytes = match capsule.chain_pair.privacy { PrivacyAsset::Wownero => vec![0xb2, 0x20], PrivacyAsset::Monero => vec![18] };
     bytes.extend(capsule.wow_joint_spend32);
     bytes.extend(capsule.wow_joint_view32);
     Ok(monero_base58::encode_check(bytes))
@@ -125,12 +142,12 @@ fn builder(
         return Err(EvidenceError::Malformed);
     }
     deposit.validate_decoys(&ring)?;
-    let destination = parse_destination(capsule.wow_destination)?;
+    let destination = parse_destination_for(capsule.chain_pair.privacy, capsule.wow_destination)?;
     let rate =
         FeeRate::new(capsule.wow_fee_rate, capsule.wow_fee_mask).ok_or(EvidenceError::Bounds)?;
     // Two outputs are required. Both are paid to the one approved destination.
     let tx = SignableTransaction::new(
-        RctType::WowneroClsagBulletproofPlus,
+        privacy_rct(capsule.chain_pair.privacy),
         outgoing.clone(),
         vec![deposit.signing_input(&ring)?],
         vec![(destination, 1)],
@@ -179,7 +196,7 @@ fn context(
     unsigned: &[u8],
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"Smirk/WOW/mainnet/complete-unsigned-context/v1\0");
+    hash.update(privacy_domain(capsule.chain_pair.privacy, b"Smirk/WOW/mainnet/complete-unsigned-context/v1\0", b"Smirk/XMR/mainnet/complete-unsigned-context/v1\0"));
     hash.update(capsule.digest());
     hash.update(capsule.session);
     hash.update(capsule.graph);
@@ -221,7 +238,7 @@ pub(in crate::basicswap::protocol_vault_async) fn prepare(
     let decoys = evidence::ring_for_sweep(deposit, raw_ring_evidence)?.serialize();
     let stored = deposit.stored_bytes();
     let mut pre = Sha256::new();
-    pre.update(b"Smirk/WOW/mainnet/sweep-precontext/v1\0");
+    pre.update(privacy_domain(capsule.chain_pair.privacy, b"Smirk/WOW/mainnet/sweep-precontext/v1\0", b"Smirk/XMR/mainnet/sweep-precontext/v1\0"));
     pre.update(capsule.digest());
     pre.update(capsule.session);
     pre.update(capsule.graph);
@@ -245,7 +262,7 @@ pub(in crate::basicswap::protocol_vault_async) fn prepare(
             .try_into()
             .map_err(|_| EvidenceError::Bounds)?,
     );
-    let outgoing = derive(&master_out, b"Smirk/WOW/outgoing-view/v1\0", &pre);
+    let outgoing = derive(&master_out, privacy_domain(capsule.chain_pair.privacy, b"Smirk/WOW/outgoing-view/v1\0", b"Smirk/XMR/outgoing-view/v1\0"), &pre);
     let tx = builder(capsule, &stored, &decoys, &outgoing)?;
     let fee = tx.necessary_fee();
     let body = Zeroizing::new(tx.serialize());
@@ -253,10 +270,11 @@ pub(in crate::basicswap::protocol_vault_async) fn prepare(
     let complete = context(capsule, claim, deposit.digest(), &decoys, &body, &unsigned);
     let signing = derive(
         &master_sign,
-        b"Smirk/WOW/exact-signing-stream/v1\0",
+        privacy_domain(capsule.chain_pair.privacy, b"Smirk/WOW/exact-signing-stream/v1\0", b"Smirk/XMR/exact-signing-stream/v1\0"),
         &complete,
     );
     Ok(PreparedWowSweep {
+        asset: capsule.chain_pair.privacy,
         capsule: capsule.digest(),
         claim: claim.claim_digest,
         deposit: deposit.digest(),
@@ -275,7 +293,7 @@ impl PreparedWowSweep {
         Sha256::digest(self.encode().as_slice()).into()
     }
     pub(in crate::basicswap::protocol_vault_async) fn encode(&self) -> Zeroizing<Vec<u8>> {
-        let mut bytes = Zeroizing::new(MAGIC.to_vec());
+        let mut bytes = Zeroizing::new(preparation_magic(self.asset).to_vec());
         for value in [self.capsule, self.claim, self.deposit, self.context] {
             bytes.extend(value);
         }
@@ -300,11 +318,11 @@ impl PreparedWowSweep {
     ) -> Result<Self> {
         if bytes.len() > MAX_PREP
             || stored_deposit_bytes.len() > 1_001_000
-            || !bytes.starts_with(MAGIC)
+            || !bytes.starts_with(preparation_magic(capsule.chain_pair.privacy))
         {
             return Err(EvidenceError::Bounds);
         }
-        let mut reader = &bytes[MAGIC.len()..];
+        let mut reader = &bytes[preparation_magic(capsule.chain_pair.privacy).len()..];
         let binding = evidence::take(&mut reader)?;
         let claim_digest = evidence::take(&mut reader)?;
         let deposit = evidence::take(&mut reader)?;
@@ -332,6 +350,7 @@ impl PreparedWowSweep {
             return Err(EvidenceError::Binding);
         }
         let prepared = Self {
+            asset: capsule.chain_pair.privacy,
             capsule: binding,
             claim: claim_digest,
             deposit,
@@ -400,7 +419,7 @@ pub(in crate::basicswap::protocol_vault_async) fn sign_exact(
                 proofs: Some(expected),
                 ..
             },
-        ) if actual.rct_type() == RctType::WowneroClsagBulletproofPlus
+        ) if actual.rct_type() == privacy_rct(capsule.chain_pair.privacy)
             && actual.base == expected.base
             && actual.base.fee == prepared.fee => {}
         _ => return Err(EvidenceError::Binding),
@@ -419,6 +438,27 @@ pub(in crate::basicswap::protocol_vault_async) fn sign_exact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monero_and_wownero_addresses_and_preparation_domains_stay_separate() {
+        // The tracked monero-oxide standard-address vector supplies public points only.
+        let tracked = "4B33mFPMq6mKi7Eiyd5XuyKRVMGVZz1Rqb9ZTyGApXW5d1aT7UBDZ89ewmnWFkzJ5wPd2SFbn313vCT8a4E2Qf4KQH4pNey";
+        let parsed = parse_destination_for(PrivacyAsset::Monero, tracked).unwrap();
+        assert_eq!(parsed.to_string(), tracked);
+        assert!(parse_destination_for(PrivacyAsset::Wownero, tracked).is_err());
+        let spend = (ED25519_BASEPOINT_POINT * EdScalar::from(7u64)).compress().to_bytes();
+        let view = (ED25519_BASEPOINT_POINT * EdScalar::from(11u64)).compress().to_bytes();
+        for (asset, prefixes) in [(PrivacyAsset::Monero, vec![vec![18],vec![42]]),
+            (PrivacyAsset::Wownero, vec![vec![0xb2,0x20],vec![0xb0,0x5f]])] {
+            for mut bytes in prefixes {
+                bytes.extend(spend);bytes.extend(view);
+                let text=monero_base58::encode_check(bytes);
+                assert!(parse_destination_for(asset,&text).is_ok());
+                let other=if asset==PrivacyAsset::Monero { PrivacyAsset::Wownero } else { PrivacyAsset::Monero };
+                assert!(parse_destination_for(other,&text).is_err());
+            }
+        }
+        assert_ne!(preparation_magic(PrivacyAsset::Monero),preparation_magic(PrivacyAsset::Wownero));
+    }
     #[test]
     fn retained_master_never_reuses_a_stream_for_a_changed_context_or_domain() {
         let mut master = Zeroizing::new([0; 32]);
@@ -474,13 +514,13 @@ pub(in crate::basicswap::protocol_vault_async) fn validate_cached(
 ) -> Result<()> {
     if prep_bytes.len() > MAX_PREP
         || stored_deposit.len() > 1_001_000
-        || !prep_bytes.starts_with(MAGIC)
+        || !prep_bytes.starts_with(preparation_magic(capsule.chain_pair.privacy))
         || signed_wire.is_empty()
         || signed_wire.len() > 1_000_000
     {
         return Err(EvidenceError::Bounds);
     }
-    let mut reader = &prep_bytes[MAGIC.len()..];
+    let mut reader = &prep_bytes[preparation_magic(capsule.chain_pair.privacy).len()..];
     let binding = evidence::take(&mut reader)?;
     let claim_digest = evidence::take(&mut reader)?;
     let deposit = evidence::take(&mut reader)?;
@@ -511,6 +551,7 @@ pub(in crate::basicswap::protocol_vault_async) fn validate_cached(
     }
     input.validate_decoys(&ring)?;
     let retained = PreparedWowSweep {
+        asset: capsule.chain_pair.privacy,
         capsule: binding,
         claim: claim_digest,
         deposit,
@@ -572,8 +613,8 @@ pub(in crate::basicswap::protocol_vault_async) fn validate_cached(
                 proofs: Some(expected),
                 ..
             },
-        ) if actual.rct_type() == RctType::WowneroClsagBulletproofPlus
-            && expected.rct_type == RctType::WowneroClsagBulletproofPlus
+        ) if actual.rct_type() == privacy_rct(capsule.chain_pair.privacy)
+            && expected.rct_type == privacy_rct(capsule.chain_pair.privacy)
             && actual.base == expected.base
             && actual.base.fee == fee =>
         {
@@ -616,6 +657,7 @@ pub(super) struct WowAnchor {
 }
 pub(super) struct SettlementCapsule<'a> {
     original: Capsule<'a>,
+    chain_pair: ChainPair,
     session: [u8; 32],
     graph: [u8; 32],
     wow_amount: u64,
@@ -665,6 +707,12 @@ impl<'a> Capsule<'a> {
             }),
         };
         SettlementCapsule {
+            chain_pair: match &self {
+                #[cfg(feature = "basicswap-funded-leader")]
+                Capsule::LeaderClaim(c) => c.chain_pair(),
+                #[cfg(feature = "basicswap-owned-follower-recovery")]
+                Capsule::FollowerRefundSpend(c) => c.chain_pair(),
+            },
             session: capsule_field!(self, session),
             graph: capsule_field!(self, graph),
             wow_amount: capsule_field!(self, wow_amount),

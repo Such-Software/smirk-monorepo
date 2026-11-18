@@ -1,3 +1,4 @@
+import { nativePairFromAlgorithm } from './chain-pair';
 import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from './deadline-observation';
 import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Follower archive data only. Native recovery must authenticate the inner custody. */
@@ -6,7 +7,7 @@ import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { backupEncryptedKeystore } from './settlement-backup';
-import { wowLedgerNamespace } from '../../payments/wow-spend-ledger-record';
+import { privacyLedgerNamespace, privacyRecordAsset, privacySpendKind, validateWowLedgerEnvelope } from '../../payments/wow-spend-ledger-record';
 import type { WalletWowLedgerCodec } from '../../keystore';
 
 const encoder = new TextEncoder();
@@ -96,7 +97,7 @@ export function nativeFollowerOriginalNamespace(input: unknown): string {
 }
 export interface NativeFollowerBackupSource {
   readonly sourceCommit40: string; readonly nativeInputsDigest32: string; readonly productWasmDigest32: string;
-  readonly productGlueDigest32: string; readonly walletWasmDigest32: string; readonly algorithmId: typeof NATIVE_FOLLOWER_BACKUP_ALGORITHM;
+  readonly productGlueDigest32: string; readonly walletWasmDigest32: string; readonly algorithmId: string;
 }
 export interface NativeFollowerRecoveryMetadata {
   readonly deadlines?: NativeSwapDeadlineObservation | null;
@@ -131,9 +132,9 @@ export function nativeFollowerPurposeDigest(input: unknown): string {
 }
 function source(input: unknown): NativeFollowerBackupSource {
   const v = object(input, ['sourceCommit40', 'nativeInputsDigest32', 'productWasmDigest32', 'productGlueDigest32', 'walletWasmDigest32', 'algorithmId']);
-  if (v.algorithmId !== NATIVE_FOLLOWER_BACKUP_ALGORITHM) return followerBackupFail('source');
+  try { nativePairFromAlgorithm(v.algorithmId,'follower-recovery'); } catch { return followerBackupFail('source'); }
   return Object.freeze({ sourceCommit40: digest(v.sourceCommit40, 20), nativeInputsDigest32: digest(v.nativeInputsDigest32), productWasmDigest32: digest(v.productWasmDigest32),
-    productGlueDigest32: digest(v.productGlueDigest32), walletWasmDigest32: digest(v.walletWasmDigest32), algorithmId: NATIVE_FOLLOWER_BACKUP_ALGORITHM });
+    productGlueDigest32: digest(v.productGlueDigest32), walletWasmDigest32: digest(v.walletWasmDigest32), algorithmId: v.algorithmId as string });
 }
 export function nativeFollowerBackupSourceFacts(input: unknown): Readonly<{ source32: string; artifact32: string }> {
   const v = source(input);
@@ -159,7 +160,7 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   if (variant.schema !== 1 && variant.schema !== 2) return followerBackupFail('schema');
   const v = object(input, ['schema', 'kind', 'fingerprint', 'source', 'native', 'wow', ...(variant.schema === 2 ? ['protocol', 'backend'] : [])]);
   if (v.kind !== 'native-follower-backup') return followerBackupFail('schema');
-  const fingerprint = digest(v.fingerprint), facts = source(v.source), identity = nativeFollowerBackupSourceFacts(facts);
+  const fingerprint = digest(v.fingerprint), facts = source(v.source), identity = nativeFollowerBackupSourceFacts(facts), pair=nativePairFromAlgorithm(facts.algorithmId,'follower-recovery');
   const n = object(v.native, ['schema', 'locatorJson', 'checkpointHex', 'metadataJson']);
   if (n.schema !== 1) return followerBackupFail('schema');
   const locator = nativeFollowerRecoveryLocator(json(n.locatorJson, 4096));
@@ -169,8 +170,9 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
   if (meta.wallet32 !== wallet32 || locator.wallet32 !== wallet32 || locator.session32 !== meta.session32
     || locator.capsule32 !== meta.baseCapsuleDigest32 || meta.source32 !== identity.source32 || meta.artifact32 !== identity.artifact32
     || hash(hexToBytes(checkpointHex)) !== meta.checkpointDigest32) return followerBackupFail('association');
-  const wow = object(v.wow, ['ledger', 'latch']), l = validateSpendLedgerBackup(wow.ledger, wowLedgerNamespace(fingerprint), MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, followerBackupFail);
-  const namespace = wowLedgerNamespace(fingerprint), genesis = digest(l.genesis);
+  const wow = object(v.wow, ['ledger', 'latch']), l = validateSpendLedgerBackup(wow.ledger, privacyLedgerNamespace(fingerprint,pair.privacyAsset), MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, followerBackupFail);
+  const namespace = privacyLedgerNamespace(fingerprint,pair.privacyAsset), genesis = digest(l.genesis);
+  if(privacyRecordAsset(l)!==pair.privacyAsset) return followerBackupFail('ledger_asset');
   const latch = object(wow.latch, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
   if (l.namespace !== namespace || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== namespace
     || latch.genesis !== genesis || latch.state !== 'Enrolled') return followerBackupFail('wallet_identity');
@@ -209,11 +211,11 @@ export function validateNativeFollowerBackupBundle(input: unknown): NativeFollow
 export function authenticateNativeFollowerBackupBundle(input: unknown, codec: WalletWowLedgerCodec): NativeFollowerBackupBundle {
   const bundle = validateNativeFollowerBackupBundle(input), l = bundle.wow.ledger;
   if (codec.fingerprint !== bundle.fingerprint || codec.namespace !== l.namespace) return followerBackupFail('wallet_identity');
-  const state = codec.open(decodeSpendLedgerBackup(l));
+  const state = codec.open(validateWowLedgerEnvelope(decodeSpendLedgerBackup(l),l.namespace));
   const meta = nativeFollowerRecoveryMetadata(JSON.parse(bundle.native.metadataJson));
   if (meta.c1) {
     const row = state.operations.find(value => value.id32 === meta.c1!.operation32) as unknown as Record<string, unknown> | undefined;
-    if (!row || row.kind !== 'FollowerWow' || row.planDigest32 !== meta.c1.planDigest32 || nativeFollowerPurposeDigest(row.purpose) !== meta.c1.purposeDigest32) return followerBackupFail('c1_association');
+    if (!row || row.kind !== privacySpendKind(nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery').privacyAsset,'Follower') || row.planDigest32 !== meta.c1.planDigest32 || nativeFollowerPurposeDigest(row.purpose) !== meta.c1.purposeDigest32) return followerBackupFail('c1_association');
     const purpose = row.purpose as Record<string, unknown>;
     if (purpose.targetDigest32 !== meta.targetDigest32 || purpose.recoveryPolicyDigest32 !== meta.policyDigest32 || purpose.baseCapsuleDigest32 !== meta.baseCapsuleDigest32) return followerBackupFail('c1_association');
     if (meta.signedDeposit) {

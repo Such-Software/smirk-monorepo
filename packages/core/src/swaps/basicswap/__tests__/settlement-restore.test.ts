@@ -382,8 +382,16 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
   }
 });
 
-test('v2 restores both synthetic child records and leaves the profile quarantined',async()=>{
- const original=await fixture(),bundle=multiBundle(original),archive=original.codec.sealMulti(bundle);
+for(const version of [2,3])test(`v${version} restores complete synthetic child and asset sets and leaves the profile quarantined`,async()=>{
+ const original=await fixture();let bundle:any=multiBundle(original);
+ if(version===3){
+   const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
+   const sealed=btc.seal({schema:1,genesis:original.state.genesis,revision:1,fence:original.state.fence,asset:'btc',namespace:btc.namespace,operations:[]}),{ciphertext,...header}=sealed;
+   const latch={...bundle.components.ltc.latch.value,namespace:btc.namespace};
+   const inventory={...bundle.components.ltc,namespace32:btc.namespace,ledger:{...header,ciphertextHex:bytesToHex(ciphertext)},latch:{present:true,value:latch,digest32:cd(latch)}};
+   bundle={...bundle,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:[{asset:'btc',inventory},{asset:'ltc',inventory:bundle.components.ltc}]};
+ }
+ const archive=original.codec.sealMulti(bundle);
  const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:bundle.selected.descriptorDigest32,
   source:bundle.source,metadataDigest32:cd(bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
  const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
@@ -400,6 +408,9 @@ test('v2 restores both synthetic child records and leaves the profile quarantine
    assert.equal(bytesToHex(restored.value as Uint8Array),row.child.record.ciphertextHex);}
   assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
   assert.equal(model.held.size,0);
+  if(version===3){const {utxoLedgerDatabase,utxoLedgerLatchKey}=await import('../../../payments/utxo-spend-ledger');
+    assert.ok(model.databases.has(utxoLedgerDatabase('btc')));assert.ok(model.databases.has(utxoLedgerDatabase('ltc')));
+    assert.equal((model.rows.get(utxoLedgerLatchKey(wallet.fingerprint,'btc')) as {namespace:string}).namespace,bundle.ledgers[0].inventory.namespace32);}
   await owner.closeNativeSettlementRestoreTarget(target);target=undefined;
   api.setBaseUrl(expected.backendUrl);api.setWalletApiStyle(expected.apiStyle);
   const restart=await owner.captureNativeSettlementMultiRestart(wallet,archive,digest(archive),expected,abort.signal);

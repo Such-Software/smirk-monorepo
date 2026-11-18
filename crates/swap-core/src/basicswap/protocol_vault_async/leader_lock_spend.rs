@@ -115,8 +115,8 @@ impl Binding {
         }
         let (lock, terms, g) = graph(previous)?;
         #[cfg(feature = "basicswap-funded-leader")]
-        super::leader_settlement::check_completion_budget(
-            now, expires, expires, g.refund.input.first().ok_or(Failure::Identity)?.sequence,
+        super::ltc_evidence::check_completion_budget_for_pair(
+            session.direction.pair(), now, expires, expires, g.refund.input.first().ok_or(Failure::Identity)?.sequence,
         )?;
         let graph = super::super::otves_statement::graph_digest(&lock, &terms, &g)
             .map_err(Failure::Protocol)?;

@@ -8,6 +8,7 @@ pub mod ltc_graph;
 pub mod ltc_observation;
 
 mod checkpoint;
+pub mod chain_pair;
 #[cfg(feature = "basicswap-dleag-fixtures")]
 pub mod dleag252_fixture;
 #[cfg(feature = "basicswap-dleag-primitives")]

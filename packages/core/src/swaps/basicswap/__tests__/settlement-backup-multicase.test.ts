@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {validateLtcSpendPlan} from '../../../payments/utxo-spend-ledger';
 import {fixture} from './backup-archive-fixtures';
-import {validateNativeSettlementBackupBundle,validateNativeSettlementBackupBundleV2,inspectNativeSettlementBackupBundleV2,encodeBackupBodyV2,decodeBackupBodyV2,decodeBackupBody} from '../settlement-backup';
+import {validateNativeSettlementBackupBundle,validateNativeSettlementBackupBundleV2,inspectNativeSettlementBackupBundleV2,encodeBackupBodyV2,decodeBackupBodyV2,decodeBackupBody,validateNativeSettlementBackupBundleV3,inspectNativeSettlementBackupBundleV3,decodeBackupBodyV3} from '../settlement-backup';
 
 test('versioned multi-case structure preserves v1 reading and requires every child',async()=>{
  const f=await fixture();try{
@@ -20,7 +21,7 @@ test('versioned multi-case structure preserves v1 reading and requires every chi
  }finally{f.close();}
 });
 
-test('two encrypted synthetic cases bind every index and ledger association',async()=>{
+for(const mixed of [false,true])test(`two encrypted synthetic cases bind every index and ledger association, mixed=${mixed}`,async()=>{
  const {sha256}=await import('@noble/hashes/sha256');
  const {bytesToHex,hexToBytes,concatBytes}=await import('@noble/hashes/utils');
  const {Transaction}=await import('@scure/btc-signer');
@@ -33,7 +34,7 @@ test('two encrypted synthetic cases bind every index and ledger association',asy
   const first=f.bundle, original=JSON.parse(first.selected.descriptorJson), recovery=JSON.parse(original.recoveryDescriptorJson);
   const row=structuredClone(f.state.operations[0]!),session=h(101),graph=h(102),operation=h(103);
   const namespace=digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'),hexToBytes(session)));
-  row.id=operation;row.plan.inputs[0]!.txid=h(104);row.planDigest=jd(row.plan);
+  row.id=operation;row.plan.inputs[0]!.txid=h(104);if(mixed){Object.assign(row.plan,{asset:'btc'});const owner=JSON.parse(recovery.ownerDescriptorJson);owner.direction='btc-for-xmr';recovery.ownerDescriptorJson=JSON.stringify(owner);}row.plan=validateLtcSpendPlan(row.plan);row.planDigest=jd(row.plan);
   row.protocol.association.session=session;row.protocol.association.graph=graph;row.protocol.association.namespace=namespace;
   const history=jd({authority:row.authority,protocol:row.protocol});
   recovery.session32=session;recovery.graphDigest32=graph;recovery.protocolNamespace32=namespace;
@@ -57,13 +58,33 @@ test('two encrypted synthetic cases bind every index and ledger association',asy
   const caseRows=[f.record,record].sort((a,b)=>a.id.localeCompare(b.id)),oldIndex=f.sc.open(f.si);
   assert.equal(oldIndex.kind,'index');if(oldIndex.kind!=='index')throw Error('fixture');
   const settlementIndex=f.sc.seal({...oldIndex,entries:caseRows.map(v=>({id:v.id,envelopeDigest32:settlementEnvelopeDigest(v),byteLength:v.ciphertext.length}))});
-  const ledger=f.lc.seal({...f.state,operations:[...f.state.operations,row]}),{ciphertext,...header}=ledger;
+  const ledger=f.lc.seal({...f.state,operations:mixed?f.state.operations:[...f.state.operations,row]}),{ciphertext,...header}=ledger;
   const child={...first.components.child,namespace32:namespace};
   const v2={...first,schema:2,kind:'ready-maker-multicase-backup',components:{...first.components,
     ltc:{...first.components.ltc,ledger:{...header,ciphertextHex:bytesToHex(ciphertext)}},
     catalog:{...first.components.catalog,index:serializeBackupEnvelope(catalogIndex),locators:catalogRows.map(serializeBackupEnvelope)},
     settlement:{...first.components.settlement,index:serializeBackupEnvelope(settlementIndex),cases:caseRows.map(serializeBackupEnvelope)}},
     children:[{child:first.components.child,originalChildDigest32:first.components.child.record.digest32},{child,originalChildDigest32:child.record.digest32}].sort((a,b)=>a.child.namespace32<b.child.namespace32?-1:a.child.namespace32>b.child.namespace32?1:0)};
+  if(mixed){
+    const btc=await f.ks.captureUtxoLedgerCodec(f.wallet,'btc');
+    const btcState={...f.state,asset:'btc' as const,namespace:btc.namespace,operations:[row]},sealed=btc.seal(btcState),{ciphertext,...header}=sealed;
+    const inventory={...first.components.ltc,namespace32:btc.namespace,ledger:{...header,ciphertextHex:bytesToHex(ciphertext)},
+      latch:{...first.components.ltc.latch,value:{...first.components.ltc.latch.value,namespace:btc.namespace}}};
+    inventory.latch.digest32=digest(enc.encode((await import('../../../state/session-state')).canonicalJson(inventory.latch.value)));
+    const v3=validateNativeSettlementBackupBundleV3({...v2,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:[{asset:'btc',inventory},{asset:'ltc',inventory:v2.components.ltc}]});
+    const rows=inspectNativeSettlementBackupBundleV3(v3,{ltc:f.lc,btc},f.cc,f.sc);assert.deepEqual(new Set(rows.map(r=>r.caseId)),new Set([first.selected.caseId,caseId]));
+    const archive=f.codec.sealMulti(v3);assert.equal(f.codec.identifyVersion(archive),3);const restored=f.codec.openMulti(archive);assert.equal(restored.schema,3);assert.deepEqual(restored,v3);
+    assert.throws(()=>f.codec.open(archive));assert.throws(()=>validateNativeSettlementBackupBundleV2(v3));
+    assert.throws(()=>decodeBackupBodyV2(new TextEncoder().encode(JSON.stringify(v3))));
+    assert.throws(()=>decodeBackupBodyV3(new TextEncoder().encode(JSON.stringify(v2))));
+    assert.throws(()=>inspectNativeSettlementBackupBundleV3(validateNativeSettlementBackupBundleV3({...v3,ledgers:[v3.ledgers[1]]}),{ltc:f.lc,btc},f.cc,f.sc));
+    assert.throws(()=>validateNativeSettlementBackupBundleV3({...v3,ledgers:[v3.ledgers[1],v3.ledgers[0]]}));
+    assert.throws(()=>validateNativeSettlementBackupBundleV3({...v3,ledgers:[{asset:'btc',inventory:v3.ledgers[1]!.inventory},v3.ledgers[1]]}));
+    assert.throws(()=>inspectNativeSettlementBackupBundleV3(v3,{ltc:btc,btc:f.lc},f.cc,f.sc));
+    const corrupt=structuredClone(v3);corrupt.ledgers[0]!.inventory.ledger.ciphertextHex='00'+corrupt.ledgers[0]!.inventory.ledger.ciphertextHex.slice(2);
+    assert.throws(()=>f.codec.sealMulti(corrupt));const altered=new Uint8Array(archive);altered[altered.length-1]!^=1;assert.throws(()=>f.codec.openMulti(altered));
+    return;
+  }
   const body=encodeBackupBodyV2(v2),parsed=decodeBackupBodyV2(body);
   assert.throws(()=>decodeBackupBody(body));
   const rows=inspectNativeSettlementBackupBundleV2(parsed,f.lc,f.cc,f.sc);assert.equal(rows.length,2);

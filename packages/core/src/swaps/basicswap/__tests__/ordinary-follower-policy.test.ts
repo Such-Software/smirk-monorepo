@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativeChainPair,nativePairAlgorithm,nativePairFromAlgorithm} from '../chain-pair';
 import {ordinarySourceFixture} from '../../../__tests__/ordinary-source-fixture';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,8 +57,8 @@ test('Core forward witness binds native-origin facts to wallet, parent, child, s
   const terms={surface:'browser',wallet:{fingerprint},walletScope32:wallet32,source:artifact,native:actor,maxFee:'50000',negotiatedFeeRateCeiling:feeTo};
   const parent={namespace:hexToBytes(parentNamespace),session:hexToBytes(parentSession)};
   const state={follower:{parent,terms,intent:hexToBytes(intent)},session:hexToBytes(childSession),generation:7n,deadline:900n};
-  const factory=new Function('followerOriginVerifier','ordinaryFollowerWitnesses','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','canonicalJson','followerRuntime','followerProductSource','settlementObject','sha256','hexToBytes','bytesToHex','concatBytes','followerBackendIdentity','assertOrdinaryFollowerTerms','refused','MAX_U64',code);
-  const api=factory(verifier,witnesses,()=>selectedInitial,()=>selectedHistorical,canonicalJson,()=>{},()=>artifact,settlementObject,sha256,hexToBytes,bytesToHex,concatBytes,()=>backend,assertOrdinaryFollowerTerms,()=>Error('refused'),(1n<<64n)-1n);
+  const factory=new Function('nativePairFromAlgorithm','nativePairAlgorithm','nativeChainPair','LEGACY_NATIVE_CHAIN_PAIR','followerOriginVerifier','ordinaryFollowerWitnesses','currentOrdinaryFollowerAdmission','currentHistoricalFollowerSupport','canonicalJson','followerRuntime','followerProductSource','settlementObject','sha256','hexToBytes','bytesToHex','concatBytes','followerBackendIdentity','assertOrdinaryFollowerTerms','refused','MAX_U64',code);
+  const api=factory(nativePairFromAlgorithm,nativePairAlgorithm,nativeChainPair,LEGACY_NATIVE_CHAIN_PAIR,verifier,witnesses,()=>selectedInitial,()=>selectedHistorical,canonicalJson,()=>{},()=>artifact,settlementObject,sha256,hexToBytes,bytesToHex,concatBytes,()=>backend,assertOrdinaryFollowerTerms,()=>Error('refused'),(1n<<64n)-1n);
   return {api,state,token,host,dropInitial(){selectedInitial=null;},dropHistorical(){selectedHistorical=null;}};
  }
  const good=setup();good.api.captureOrdinaryFollowerWitness(good.state,good.token,good.host);good.api.assertOrdinaryFollowerWitness(good.state);good.api.assertOrdinaryFollowerInitial(good.state);

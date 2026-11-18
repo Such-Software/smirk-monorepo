@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 /** Actual manager body with modeled custody ports, without Vite or native cryptographic claims. */
 import test from 'node:test';
@@ -6,13 +8,13 @@ import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 const flush=()=>new Promise<void>(yes=>setImmediate(yes));
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(yes=>{resolve=yes;});return {promise,resolve};}
-async function fixture(){
+async function fixture(pair=LEGACY_NATIVE_CHAIN_PAIR){
  const source=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('manager.ts',source,ts.ScriptTarget.Latest,true);
  const body=tree.statements.filter(node=>!ts.isImportDeclaration(node)&&!ts.isInterfaceDeclaration(node)&&!ts.isTypeAliasDeclaration(node)).map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
  const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const controller=new AbortController(),calls:string[]=[],wallet={seed:new Uint8Array(64),sessionExpiresAtMs:Date.now()+120000};
  let generation=1,allowed=true,gate:ReturnType<typeof deferred>|undefined,retirement:ReturnType<typeof deferred>|undefined,scope:any,bytes:Uint8Array|undefined;
- const provider={},api={getWalletApiStyle:()=> 'namespaced',getBackendGeneration:()=>generation},binding={client:api};
+ const provider={asset:pair.utxo},api={getWalletApiStyle:()=> 'namespaced',getBackendGeneration:()=>generation},binding={asset:pair.utxo,client:api};
  const backend={url:'https://selected.invalid',current:()=>generation===1};
  const recovery={view:()=>({closed:false,busy:false,foregroundSuspended:false,phase:'restored',metadata:{},effect:null,messages:[],listening:false}),subscribe(){calls.push('subscribe');return()=>{calls.push('unsubscribe');};},
   async close(){calls.push('recovery-close');await retirement?.promise;},async suspendForeground(){calls.push('suspend');},resumeForeground(){calls.push('resume');},async request(){calls.push('request');},addMessage(){calls.push('message');},scanMessages(){calls.push('scan');}};
@@ -21,11 +23,11 @@ async function fixture(){
   storage:{subscribe:()=>()=>{}},walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(controller.signal.aborted)throw Error('Locked');},captureSessionSignal:()=>controller.signal,captureSessionGeneration:()=>1},
   ordinaryLeaderPresentation:()=>({settlementPreparation:'unavailable',settlementActions:[]}),NativeReverseRefusal:class extends Error{},
   FIRST_ORIGINAL_LEADER_SURFACE:'browser',readFirstDesktopLeaderTerms:()=>null,
-  isActionPopup:()=>false,readFirstNativeLeaderTerms:()=>null,readNativeSwapSourcePolicy:()=>({makerAuthoring:'unavailable',takerAuthoring:'unavailable',followerRecovery:allowed?'available':'unavailable',settlementPreparation:'unavailable',settlementActions:[]}),
+  isActionPopup:()=>false,readFirstNativeLeaderTerms:()=>null,readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:allowed?'available':'unavailable'}),readNativeSwapSourcePolicy:()=>({makerAuthoring:'unavailable',takerAuthoring:'unavailable',followerRecovery:pair===LEGACY_NATIVE_CHAIN_PAIR&&allowed?'available':'unavailable',settlementPreparation:'unavailable',settlementActions:[]}),
   NativeFollowerRecoveryController:{async open(actual:any,archive:Uint8Array,actualScope:any){assert.equal(actual,wallet);scope=actualScope;bytes=archive;calls.push('open');await gate?.promise;return recovery;}},
   ProtocolOwnerRefusal:class extends Error{},NativeFollowerCoordinatorRefusal:class extends Error{},NativeMakerSettlementPolicyRefusal:class extends Error{},settlementBackendIdentity:()=> '0'.repeat(64),
  };
- const Constructor=new Function(...Object.keys(context),code+';return NativeSwapSession;')(...Object.values(context));const manager=new Constructor(wallet);
+ const Constructor=compileWithPair(...Object.keys(context),code+';return NativeSwapSession;')(...Object.values(context));const manager=new Constructor(wallet,pair);
  const signal=new AbortController();
  return {manager,calls,signal,recovery,open:(file=new File([new Uint8Array(40).fill(7)],'synthetic.bin'))=>manager.openFollowerRecoveryFile(file,signal.signal),
   holdOpen(){gate=deferred();return gate;},holdClose(){retirement=deferred();return retirement;},lock(){controller.abort();},backendChange(){generation++;},disabled(){allowed=false;},getBytes:()=>bytes,getScope:()=>scope};
@@ -46,4 +48,11 @@ test('recovery admission uses the Core file capacity before reading an oversized
  Object.defineProperty(tooLarge,'size',{value:MAX_NATIVE_SETTLEMENT_BACKUP_BYTES+1});
  Object.defineProperty(tooLarge,'arrayBuffer',{value:async()=>{reads++;throw Error('Unexpected file read');}});
  await assert.rejects(g.open(tooLarge));assert.equal(reads,0);assert(!g.calls.includes('open'));await g.manager.close();
+});
+
+test('closed BTC/XMR draft does not hide an authenticated legacy follower recovery file',async()=>{
+ const f=await fixture(nativePairFromAssets('btc','xmr'));await f.open();
+ assert(f.calls.includes('open'));const view=f.manager.view();
+ await f.manager.requestFollowerRecovery('refund',{scopeKey:view.scopeKey,revision:view.revision});assert(f.calls.includes('request'));
+ await f.manager.close();assert(f.calls.includes('recovery-close'));
 });

@@ -1,10 +1,11 @@
+import type { NativePrivacyAsset } from '../swaps/basicswap/chain-pair';
 /** Fixed follower payment data only. A plan never confers operation authority. */
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils';
 import { buildDecoyRings } from '../decoy-ring';
 import type { LwsUnspent, LwsRandomOuts, LwsUnspentOutput } from '../chain/types';
 import { canonicalJson } from '../state/session-state';
-import { WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_INPUTS, wowLedgerDigest, wowLedgerFail as fail,
+import { privacySpendAlgorithm, privacyLedgerAsset, WOW_LEDGER_MAX_INPUTS, wowLedgerDigest, wowLedgerFail as fail,
   validateWowSpendPlan, type WowSpendPlan, type WowPlanInput } from './wow-spend-ledger-record';
 
 export interface FollowerWowPayment {
@@ -98,8 +99,8 @@ export function normalizeFollowerWowDecoys(random: LwsRandomOuts): LwsRandomOuts
     data(raw); return { global_index: integer(raw.global_index), public_key: point(raw.public_key), rct: commitment(raw.rct) };
   });
 }
-export function buildFollowerWowPlan(selection: FollowerWowSelection, random: LwsRandomOuts, identity: FollowerWowPlanIdentity, payment: FollowerWowPayment): Readonly<{ plan: WowSpendPlan; queryDigest32: string }> {
-  paymentScope(payment); data(identity);
+export function buildFollowerWowPlan(selection: FollowerWowSelection, random: LwsRandomOuts, identity: FollowerWowPlanIdentity, payment: FollowerWowPayment, asset:NativePrivacyAsset='wow'): Readonly<{ plan: WowSpendPlan; queryDigest32: string }> {
+  privacyLedgerAsset(asset); paymentScope(payment); data(identity);
   const real = selection.inputs.map(row => integer(Number(row.globalIndex))), realSet = new Set(real);
   const pool = normalizeFollowerWowDecoys(random).map(row => ({ global_index: row.global_index, key32: row.public_key, commitment32: row.rct }));
   const unique = new Map<number, (typeof pool)[number]>();
@@ -108,11 +109,11 @@ export function buildFollowerWowPlan(selection: FollowerWowSelection, random: Lw
     if (prior && canonicalJson(prior) !== canonicalJson(member)) return fail('follower_decoy_conflict');
     unique.set(member.global_index, member);
   }
-  const result = buildDecoyRings([...unique.values()].filter(row => !realSet.has(row.global_index)), real, 21);
+  const result = buildDecoyRings([...unique.values()].filter(row => !realSet.has(row.global_index)), real, asset==='wow'?21:15);
   if (!result.ok) return fail('follower_decoy_capacity');
   const inputs = selection.inputs.map((row, i) => ({ ...row, ring: [...result.rings[i]!.map(member => ({ globalIndex: String(member.global_index), key32: member.key32, commitment32: member.commitment32 })),
     { globalIndex: row.globalIndex, key32: row.publicKey32, commitment32: row.commitment32 }].sort((a, b) => BigInt(a.globalIndex) < BigInt(b.globalIndex) ? -1 : 1) }));
-  const plan = validateWowSpendPlan({ schema: 1, asset: 'wow', network: 'mainnet', algorithm32: WOW_SPEND_ALGORITHM32,
+  const plan = validateWowSpendPlan({ schema: 1, asset, network: 'mainnet', algorithm32: privacySpendAlgorithm(asset),
     walletPublicSpend32: point(identity.walletPublicSpend32), walletPublicView32: point(identity.walletPublicView32), inputs,
     recipient: { address: payment.address, amount: payment.amount }, change: { address: identity.changeAddress, subaddress: { major: 0, minor: 0 } },
     feeRate: selection.feeRate, feeMask: selection.feeMask, maxFee: payment.maxFee, unlockTime: '0', memo: null });

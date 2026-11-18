@@ -76,12 +76,12 @@ impl LocalTradeIntent {
         direction: Direction,
     ) -> Result<Self> {
         if role != SignerRole::Follower
-            || direction != Direction::LtcForWow
+            || !direction.utxo_first()
+            || direction != Direction::from_offer_ids(terms.coin_from, terms.coin_to)?
+            || (!direction.pair().is_legacy() && terms.protocol_version != 8)
             || wallet == [0; 32]
             || approval == [0; 32]
             || destination == [0; 20]
-            || terms.coin_from != 3
-            || terms.coin_to != 9
             || !matches!(terms.protocol_version, 7 | 8)
             || terms.swap_type != 5
             || terms.amount_from <= 100_000
@@ -259,6 +259,7 @@ pub(in crate::basicswap) struct AdmittedPreBid {
     reverse_origin: Option<ReverseOrigin>,
 }
 impl AdmittedPreBid {
+    pub(in crate::basicswap) fn chain_pair(&self) -> crate::basicswap::chain_pair::ChainPair { self.session.direction.pair() }
     // Consume the authenticated token with its immutable route and local approval.
     #[allow(clippy::needless_pass_by_value)]
     pub(in crate::basicswap) fn new(
@@ -296,7 +297,7 @@ impl AdmittedPreBid {
             intent.wallet,
             route.transcript,
             Network::Mainnet,
-            Direction::LtcForWow,
+            Direction::from_offer_ids(intent.terms.coin_from, intent.terms.coin_to)?,
             SignerRole::Follower,
             offer.advertisement.id,
             route.remote,
@@ -402,7 +403,8 @@ impl RecoveryAdmission {
         let x=self.terms;
         let terms=Offer{protocol_version:x[0],coin_from:x[1],coin_to:x[2],amount_from:x[3],amount_to:x[4],
             min_bid_amount:x[5],time_valid:x[6],lock_type:x[7],lock_value:x[8],swap_type:x[9],message_nets:self.nets.clone()};
-        if x[10]!=0 || !matches!(x[0],7|8) || x[1]!=3 || x[2]!=9 || x[9]!=5 || x[7]!=2 || self.nets!="nostr"
+        let direction=Direction::from_offer_ids(x[1],x[2])?;
+        if x[10]!=0 || !matches!(x[0],7|8) || !direction.utxo_first() || (!direction.pair().is_legacy() && x[0]!=8) || x[9]!=5 || x[7]!=2 || self.nets!="nostr"
             || self.wallet==[0;32] || self.approval==[0;32] || self.backend==[0;32] || self.source_session==[0;32]
             || self.generation==0 || self.fees.0==0 || self.fees.1==0 || self.destination==[0;20]
             || self.checked>=self.short_until || self.route_checked>self.checked || self.short_until>=self.until
@@ -420,7 +422,7 @@ impl RecoveryAdmission {
         let route=FrozenProtocolRoute{connection:self.connection,scope:self.scope,local:self.local.as_slice().try_into().map_err(|_|Error("recovery local key shape"))?,
             remote:self.remote.as_slice().try_into().map_err(|_|Error("recovery remote key shape"))?,local_route:self.local_route,remote_route:self.remote_route,
             deadline:self.short_until,transcript:self.transcript,offer_id:self.offer,offer_event:self.offer_event,intent:self.intent,checked_at:self.route_checked};
-        let session=ImmutableSession::new(self.wallet,self.transcript,Network::Mainnet,Direction::LtcForWow,SignerRole::Follower,
+        let session=ImmutableSession::new(self.wallet,self.transcript,Network::Mainnet,direction,SignerRole::Follower,
             self.offer,route.remote,route.local,self.remote_route,self.local_route,self.until)?;
         Ok(AdmittedPreBid{session,route,offer_event:self.offer_event,terms,destination:self.destination,checked_at:self.checked,
             #[cfg(feature = "basicswap-owned-reverse")] reverse_origin:None,
@@ -458,7 +460,7 @@ impl RecoveryAdmission {
             local:self.local.as_slice().try_into().map_err(|_|Error("reverse recovery local key shape"))?,
             remote:self.remote.as_slice().try_into().map_err(|_|Error("reverse recovery remote key shape"))?,local_route:self.local_route,remote_route:self.remote_route,
             deadline:self.short_until,transcript:self.transcript,offer_id:self.offer,offer_event:self.offer_event,intent:self.intent,checked_at:self.route_checked};
-        let session=ImmutableSession::new(self.wallet,self.transcript,Network::Mainnet,Direction::WowForLtc,SignerRole::Follower,
+        let session=ImmutableSession::new(self.wallet,self.transcript,Network::Mainnet,Direction::from_offer_ids(self.terms[1],self.terms[2])?,SignerRole::Follower,
             self.offer,route.remote,route.local,self.remote_route,self.local_route,self.until)?;
         Ok(AdmittedPreBid {session,route,offer_event:self.offer_event,terms:t,destination:self.destination,checked_at:self.checked,
             reverse_origin:Some(ReverseOrigin::Retained {bid:r.bid,economics:r.approval.economics()}),

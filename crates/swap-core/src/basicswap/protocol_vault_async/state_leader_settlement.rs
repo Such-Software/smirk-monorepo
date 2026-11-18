@@ -1177,7 +1177,7 @@ impl Record {
         }
         let source_mtp = preflight.source_mtp.ok_or(Failure::Reserved)?;
         if let Some(maturity) = preflight.lock_maturity {
-            if source_mtp.checked_add(leader_settlement::MINIMUM_FUNDING_CSV_SECONDS)
+            if source_mtp.checked_add(super::ltc_evidence::minimum_funding_csv_seconds(self.capsule.chain_pair()))
                 .ok_or(Failure::Clock)? >= maturity { return Err(Failure::Clock); }
         }
         self.capsule

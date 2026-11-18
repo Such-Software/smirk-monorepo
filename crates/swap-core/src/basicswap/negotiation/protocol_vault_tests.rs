@@ -137,8 +137,8 @@ fn case(direction: Direction, role: SignerRole) -> Case {
         message_nets: "nostr".into(),
     });
     let initial = match direction {
-        Direction::LtcForWow => f.receive(&bid, 1000, 3600),
-        Direction::WowForLtc => l.receive(
+        direction if direction.utxo_first() => f.receive(&bid, 1000, 3600),
+        _ => l.receive(
             &NegotiationPayload::ReverseIntent(ReverseIntent {
                 protocol_version: 7,
                 offer_id: [2; 28],

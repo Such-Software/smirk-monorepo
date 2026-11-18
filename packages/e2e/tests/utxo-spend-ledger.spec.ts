@@ -53,8 +53,8 @@ let wallet, provider, posts = 0, candidate = '11'.repeat(32), response = 'succes
 let signs = 0, bookFailure, bookReads = 0;
 let tipDrafts = 0, tipAttachments = 0, tipCancels = 0, tipDestination;
 let ledgerRequests = 0, ledgerGrants = 0, heldInputObserved = false, holdBroadcast = false, broadcastReady = false, releaseBroadcast;
-const originalBeginLtcSpend = owner.beginLtcSpend.bind(owner);
-owner.beginLtcSpend = async (...args) => { ledgerRequests++; const lease = await originalBeginLtcSpend(...args); ledgerGrants++; heldInputObserved = lease.excludedInputs().has(candidate + ':0'); return lease; };
+const originalBeginUtxoSpend = owner.beginUtxoSpend.bind(owner);
+owner.beginUtxoSpend = async (...args) => { if (args[1] !== 'ltc') throw new Error('LTC fixture observed another ledger asset'); ledgerRequests++; const lease = await originalBeginUtxoSpend(...args); ledgerGrants++; heldInputObserved = lease.excludedInputs().has(candidate + ':0'); return lease; };
 const originalSign = bitcoin.signPsbt;
 bitcoin.signPsbt = (...args) => { signs++; return originalSign(...args); };
 const originalScopedSign = Transaction.prototype.signIdx;

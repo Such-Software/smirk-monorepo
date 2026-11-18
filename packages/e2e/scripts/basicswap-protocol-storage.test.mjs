@@ -56,11 +56,14 @@ test('a hanging close has a finite refusal and preserves its uncertain profile',
 });
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
-test('actual storage fixtures carry the keystore private platform type boundary', () => {
-  const options = { noEmit: true, strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
+for (const [cohort, files] of [
+  ['storage', ['basicswap-protocol-storage.ts', 'basicswap-protocol-storage-worker.ts']],
+  ['credit', ['native-stock-wow-credit.test.ts', 'stock-wow-credit-worker.ts']],
+]) test(`actual ${cohort} fixtures carry the keystore private platform type boundary`, () => {
+  const options = { noEmit: true, strict: true, skipLibCheck: true, noUncheckedIndexedAccess: cohort === 'credit', target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
   const host = ts.createCompilerHost(options); host.getCurrentDirectory = () => root;
-  const program = ts.createProgram(['basicswap-protocol-storage.ts', 'basicswap-protocol-storage-worker.ts']
+  const program = ts.createProgram(files
     .map(file => resolve(root, 'packages/e2e/fixtures', file)), options, host);
   const errors = ts.getPreEmitDiagnostics(program).filter(value => value.category === ts.DiagnosticCategory.Error)
     .map(value => `${value.code}: ${ts.flattenDiagnosticMessageText(value.messageText, '\n')}`);

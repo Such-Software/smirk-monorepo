@@ -26,7 +26,7 @@ test('group wait refuses uncertainty and reappearance and respects its bound',as
 
 test('real owned group settles after its direct child has exited',async t=>{
  const child=spawn(process.execPath,['-e',"require('node:child_process').spawn(process.execPath,['-e','setTimeout(()=>{},300)'],{stdio:'ignore'}).unref()"],{detached:true,stdio:'ignore'});
- assert.ok(child.pid>1);const group=createOwnedGroupObserver(()=>{try{process.kill(-child.pid,0);return true;}catch(error){if(error.code==='ESRCH')return false;throw error;}});
+ assert.ok(child.pid>1);const group=createOwnedGroupObserver(()=>probeFundingBrowserGroup(child.pid));
  t.after(()=>{try{if(group.observe().maySignal)process.kill(-child.pid,'SIGKILL');}catch{}});
  await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
  assert.equal(group.observe().present,true);

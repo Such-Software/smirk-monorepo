@@ -1,3 +1,5 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 /** Actual private presentation/registration bodies with modeled native metadata and store reads. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +20,7 @@ async function model(actualProjection=false){
  const effect=async(watch:boolean)=>{nativeBusy=true;effectEntered();try{await effectGate;if(watch)Object.assign(metadata,{watchAcknowledged:true,capsuleDigest32:'66'.repeat(32),checkpointDigest32:'77'.repeat(32),checkpointRevision:'2'});}finally{nativeBusy=false;}};
  const handle={metadata:()=>native.metadata(),readyBackupFileView:()=>({phase:'verified'}),async fundLock(){funded++;return {ok:true};},async registerWowWatch(){await effect(true);},async observeWowDeposit(){observed++;await effect(false);}};
  const deps={ProtocolOwnerRefusal:Error,ordinarySettlementOwners,ordinaryMakerOwners,ordinaryMakerSessions,nativeSwapSettlementView:(value:unknown)=>value,ordinaryLeaderActionProjection:actualProjection?actualActionProjection:(_metadata:unknown,phase:string,original:boolean,verified:boolean)=>phase==='ReservedUnsigned'&&original&&verified?['fund-lock']:[],makerSettlementRequest,canonicalJson:JSON.stringify,async readLeaderSettlementFundingPhase(actualHost:unknown){assert.equal(actualHost,host);reads++;await readGate;return {state:fundingPhase,capsuleDigest32:null};},fail(cause:string){throw Error(cause);}};
- const api=new Function(...Object.keys(deps),code+';return {reverseLeaderOwners,registerLeaderSettlementIn,ordinaryLeaderPresentation,ordinaryReverseLeaderPresentation,refreshOrdinaryLeaderPresentation,refreshOrdinaryReverseLeaderPresentation,dispatchOrdinaryLeaderSettlement,dispatchOrdinaryReverseLeaderSettlement,historicalSettlementSources,historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement};')(...Object.values(deps));
+ const api=compileWithPair(...Object.keys(deps),code+';return {reverseLeaderOwners,registerLeaderSettlementIn,ordinaryLeaderPresentation,ordinaryReverseLeaderPresentation,refreshOrdinaryLeaderPresentation,refreshOrdinaryReverseLeaderPresentation,dispatchOrdinaryLeaderSettlement,dispatchOrdinaryReverseLeaderSettlement,historicalSettlementSources,historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement};')(...Object.values(deps));
  return {api,metadata,native,host,session,source,handle,ordinarySettlementOwners,ordinaryMakerOwners,ordinaryMakerSessions,revoke(){blocked=true;},hold(promise:Promise<void>){readGate=promise;},holdEffect(promise:Promise<void>,entered:()=>void){effectGate=promise;effectEntered=entered;},setPhase(value:string){fundingPhase=value;},counts:()=>({funded,reads,observed})};
 }
 
@@ -27,6 +29,7 @@ async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owne
  const source=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('session.ts',source,ts.ScriptTarget.Latest,true),klass=tree.statements.find(row=>ts.isClassDeclaration(row)&&row.name?.text==='NativeSwapSession');assert.ok(klass&&ts.isClassDeclaration(klass));
  const methods=['#settlementPolicy','view','#snapshot'].map(name=>{const node=klass.members.find(row=>ts.isMethodDeclaration(row)&&row.name.getText(tree)===name);assert.ok(node);return node.getText(tree);}).join('\n');
  const body=`class SessionView {
+ pair=LEGACY_NATIVE_CHAIN_PAIR;
   #closing=false;#maker;#firstCaseOwner;#reverseLeaderOwner;#settlement;#backupFile={phase:'not-prepared',platform:'browser'};#scopeKey='scope';#revision=1;#busy=true;#foregroundJobs=0;#backend={url:'http://127.0.0.1'};#style='namespaced';
   #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;
   constructor(handle,kind,owner){this.#settlement=handle;if(kind==='forward')this.#maker={view:()=>({phase:'active'})};if(kind==='reverse')this.#reverseLeaderOwner=owner;}
@@ -36,7 +39,7 @@ async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owne
   ${methods}
  }`;
  const code=ts.transpileModule(body,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const Class=new Function('ordinaryLeaderPresentation','ordinaryReverseLeaderPresentation','historicalLeaderPresentation','settlementBackendIdentity','readNativeReverseSourcePolicy',code+';return SessionView;')(f.api.ordinaryLeaderPresentation,f.api.ordinaryReverseLeaderPresentation,f.api.historicalLeaderPresentation,()=> 'synthetic',()=>({historicalMaker:'unavailable',historicalRequester:'unavailable'}));
+ const Class=compileWithPair('ordinaryLeaderPresentation','ordinaryReverseLeaderPresentation','historicalLeaderPresentation','settlementBackendIdentity','readNativeReverseSourcePolicy',code+';return SessionView;')(f.api.ordinaryLeaderPresentation,f.api.ordinaryReverseLeaderPresentation,f.api.historicalLeaderPresentation,()=> 'synthetic',()=>({historicalMaker:'unavailable',historicalRequester:'unavailable'}));
  return new Class(f.handle,kind,owner);
 }
 

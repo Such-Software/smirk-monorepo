@@ -1,10 +1,12 @@
 /** Lossless public envelope encoding. Authentication remains with the wallet's asset codec. */
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 export interface SpendLedgerEnvelope {
+  readonly asset?: 'btc' | 'xmr';
   schema: 1 | 2; namespace: string; genesis: string; revision: number; fence: string;
   ciphertext: Uint8Array; history?: readonly SpendLedgerEnvelope[];
 }
 export interface SpendLedgerBackupEnvelope {
+  readonly asset?: 'btc' | 'xmr';
   readonly schema: 1 | 2; readonly namespace: string; readonly genesis: string; readonly revision: number;
   readonly fence: string; readonly ciphertextHex: string; readonly history?: readonly SpendLedgerBackupEnvelope[];
 }
@@ -20,7 +22,9 @@ export function decodeSpendLedgerBackup(value: SpendLedgerBackupEnvelope): Spend
 export function validateSpendLedgerBackup(value: unknown, namespace: string, maxBytes: number, fail: (cause: string) => never): SpendLedgerBackupEnvelope {
   if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) return fail('ledger');
   const props = Object.getOwnPropertyDescriptors(value), row = value as Record<string, unknown>;
-  const fields = ['schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex', ...(props.schema?.value === 2 ? ['history'] : [])];
+  const hasAsset=Object.hasOwn(props,'asset');
+  if(hasAsset && (!Object.hasOwn(props.asset!,'value') || !['btc','xmr'].includes(props.asset!.value))) return fail('ledger_asset');
+  const fields = [...(hasAsset?['asset']:[]),'schema', 'namespace', 'genesis', 'revision', 'fence', 'ciphertextHex', ...(props.schema?.value === 2 ? ['history'] : [])];
   if (Reflect.ownKeys(props).length !== fields.length || fields.some(key => !props[key] || !('value' in props[key]!))) return fail('ledger');
   if ((row.schema !== 1 && row.schema !== 2) || row.namespace !== namespace || typeof row.genesis !== 'string' || !/^[0-9a-f]{64}$/.test(row.genesis)
     || typeof row.fence !== 'string' || !/^[0-9a-f]{64}$/.test(row.fence) || !Number.isSafeInteger(row.revision) || Number(row.revision) < 0
@@ -31,11 +35,11 @@ export function validateSpendLedgerBackup(value: unknown, namespace: string, max
     history = row.history.map(raw => {
       if (!raw || typeof raw !== 'object' || Object.getOwnPropertyDescriptor(raw, 'schema')?.value !== 1) return fail('ledger_history');
       const page = validateSpendLedgerBackup(raw, namespace, maxBytes, fail);
-      if (page.genesis !== row.genesis || page.revision >= Number(row.revision)) return fail('ledger_history');
+      if (page.asset !== row.asset || page.genesis !== row.genesis || page.revision >= Number(row.revision)) return fail('ledger_history');
       return page;
     });
   }
-  return { schema: row.schema, namespace, genesis: row.genesis, revision: row.revision as number, fence: row.fence,
+  return { ...(hasAsset?{asset:row.asset as 'btc'|'xmr'}:{}), schema: row.schema, namespace, genesis: row.genesis, revision: row.revision as number, fence: row.fence,
     ciphertextHex: row.ciphertextHex, ...(history ? { history } : {}) };
 }
 

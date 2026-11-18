@@ -2,7 +2,8 @@ import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
 /** Fixed two-owner, loopback-only native follower C1 qualification. Never a release admission. */
 import assert from 'node:assert/strict';
 import { WOW_INSTALL_POLICY_SOURCE, projectSyntheticWowProducer, projectSyntheticWowInstallation } from './synthetic-wow-installation.mjs';
-import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
+import {PUBLIC_PEER_HOST_IMPORTS,closedForwardReverseModule} from './basicswap-owned-peer-worker.mjs';
+export {closedForwardReverseModule} from './basicswap-owned-peer-worker.mjs';
 import {selectOrdinarySessionProfile} from './ordinary-current-session-profile.mjs';
 import {createOrdinarySessionDriver,exerciseOrdinaryClaimCredit,ordinaryUiFailure,ordinaryCreditFailure} from './ordinary-forward-session-driver.mjs';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../core/src/swaps/basicswap/settlement-backup-format.ts';
@@ -31,8 +32,6 @@ export function instrumentFollowerFixtureModule(source){
 `;
 }
 export function assertArtifactPins(observed,pins=ARTIFACT_PINS){for(const [name,digest]of Object.entries(pins))assert.equal(observed[name],digest,'Fixed artifact digest differs');}
-/** Reverse methods are linked only as denials in this forward-only qualification. */
-export function closedForwardReverseModule(){return PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner'].map(name=>`export function ${name}(){throw new Error("Reverse actions are outside the forward UI qualification");}`).join('\n');}
 export function admitEncryptedBackupSize(bytes){assert.ok(Number.isSafeInteger(bytes)&&bytes>=40&&bytes<=MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,'Encrypted backup exceeds the source-owned product bounds');return bytes;}
 export const ORDINARY_SESSION_CASES=Object.freeze(['ordinary-follower-session-ui']);
 export const ECONOMIC_CASES=Object.freeze(['follower-economic-live','follower-economic-cold']);

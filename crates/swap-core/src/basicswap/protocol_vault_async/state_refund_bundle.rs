@@ -197,7 +197,7 @@ pub(super) fn upgrade(
     })
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut v = if session.direction==super::super::negotiation::Direction::WowForLtc {
+    let mut v = if !session.direction.utxo_first() {
         b"Smirk/BasicSwap/v7/mainnet/reverse-maker-follower/refund-checkpoint/v1\0".to_vec()
     } else {b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v4\0".to_vec()};
     v.extend_from_slice(&session.digest());

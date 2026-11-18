@@ -10,6 +10,7 @@ export interface WowSourceOutput {
   height: number; unlocked_report: boolean;
 }
 export interface WowChainEvidence {
+  asset?: 'xmr';
   schema_version: 1;
   transaction: string; transaction_blob: string; inclusion_height: number;
   output_indices: number[]; tip_height: number; tip_hash: string;
@@ -32,6 +33,7 @@ export interface WowSwapWatchRequest {
 }
 
 export interface WowSwapWatchAcknowledgement {
+  asset?: 'xmr';
   preparation_digest: string;
   address: string;
   restore_origin: number;
@@ -43,10 +45,12 @@ export interface WowSwapWatchAcknowledgement {
 }
 
 export interface WalletLwsMethods {
+  getPrivacyEvidence(asset:'wow'|'xmr',request:WowEvidenceRequest,boundedRead?:BoundedReadOptions):Promise<ApiResponse<WowChainEvidence>>;
   getWowEvidence(
     request: WowEvidenceRequest,
     boundedRead?: BoundedReadOptions,
   ): Promise<ApiResponse<WowChainEvidence>>;
+  registerPrivacySwapWatch(asset:'wow'|'xmr',request:WowSwapWatchRequest,boundedRead?:BoundedReadOptions):Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
   registerWowSwapWatch(
     request: WowSwapWatchRequest,
     boundedRead?: BoundedReadOptions,
@@ -276,8 +280,11 @@ const boundedTransport = (read: BoundedReadOptions | undefined) => read === unde
   : { boundedRead: read, redirect: 'error' as const, cache: 'no-store' as const };
 
 export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
-  return {
-    async getWowEvidence(request, boundedRead) {
+  const methods:WalletLwsMethods = {
+    getWowEvidence(request,boundedRead){return methods.getPrivacyEvidence('wow',request,boundedRead);},
+    async getPrivacyEvidence(asset,request, boundedRead) {
+      if(asset!=='wow'&&asset!=='xmr')return {error:'Unknown privacy evidence asset',code:'PRIVACY_SOURCE_ASSET'};
+      const ringSize=asset==='wow'?22:16;
       if (!boundedRead || client.getWalletApiStyle() !== 'namespaced') {
         return { error: 'WOW source evidence requires bounded namespaced transport', code: 'WOW_SOURCE_TRANSPORT' };
       }
@@ -285,12 +292,12 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       if (!/^[0-9a-f]{64}$/.test(request.transaction) ||
           (request.prior_tip_height !== undefined &&
             (!Number.isSafeInteger(request.prior_tip_height) || request.prior_tip_height < 0)) ||
-          (indices.length !== 0 && indices.length !== 22) ||
+          (indices.length !== 0 && indices.length !== ringSize) ||
           indices.some((value, index) => !Number.isSafeInteger(value) || value < 0 ||
             (index > 0 && value <= indices[index - 1]!))) {
         return { error: 'Invalid WOW source request', code: 'WOW_SOURCE_REQUEST' };
       }
-      const response = await client.request<WowChainEvidence>('/wallet/lws/wow_evidence', {
+      const response = await client.request<WowChainEvidence>(asset==='wow'?'/wallet/lws/wow_evidence':'/wallet/lws/xmr_evidence', {
         method: 'POST', redirect: 'error', cache: 'no-store',
         boundedRead: { ...boundedRead, maxResponseBytes: Math.min(boundedRead.maxResponseBytes, 8 * 1024 * 1024) },
         body: JSON.stringify({ transaction: request.transaction,
@@ -304,20 +311,22 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
         safe(value.global_index) && safe(value.height);
       // Preserve every source integer exactly when the private caller serializes
       // this response into native verification. Rounded u64 reports are unknown.
-      if (!data || data.schema_version !== 1 || data.transaction !== request.transaction ||
+      if (!data || (asset==='xmr'&&data.asset!=='xmr') || (asset==='wow'&&data.asset!==undefined) || data.schema_version !== 1 || data.transaction !== request.transaction ||
           !safe(data.inclusion_height) || !safe(data.tip_height) ||
           !Array.isArray(data.output_indices) || data.output_indices.length === 0 || data.output_indices.length > 64 ||
           !data.output_indices.every(safe) || !Array.isArray(data.blocks) || data.blocks.length > 4 ||
           !data.blocks.every(value => value !== null && typeof value === 'object' && safe(value.height)) ||
           !Array.isArray(data.outputs) || data.outputs.length > 64 || !data.outputs.every(output) ||
-          !Array.isArray(data.ring) || data.ring.length > 22 || !data.ring.every(output)) {
+          !Array.isArray(data.ring) || data.ring.length > ringSize || !data.ring.every(output)) {
         return { error: 'WOW source integers unavailable', code: 'WOW_SOURCE_SCHEMA',
           ...(response.status === undefined ? {} : { status: response.status }) };
       }
       return response;
     },
 
-    async registerWowSwapWatch(request, boundedRead) {
+    registerWowSwapWatch(request,boundedRead){return methods.registerPrivacySwapWatch('wow',request,boundedRead);},
+    async registerPrivacySwapWatch(asset,request, boundedRead) {
+      if(asset!=='wow'&&asset!=='xmr')return {error:'Unknown privacy watch asset'};
       if (!boundedRead || client.getWalletApiStyle() !== 'namespaced') {
         return { error: 'WOW watch requires bounded namespaced transport' };
       }
@@ -331,7 +340,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           (request.restore_pow_nonce !== undefined && !height(request.restore_pow_nonce))) {
         return { error: 'Invalid WOW watch request' };
       }
-      const response = await client.request<WowSwapWatchAcknowledgement>('/wallet/lws/wow_watch', {
+      const response = await client.request<WowSwapWatchAcknowledgement>(asset==='wow'?'/wallet/lws/wow_watch':'/wallet/lws/xmr_watch', {
         method: 'POST', redirect: 'error', cache: 'no-store',
         boundedRead: { ...boundedRead, maxResponseBytes: Math.min(boundedRead.maxResponseBytes, 4096) },
         body: JSON.stringify({
@@ -344,7 +353,7 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       });
       if (response.error) return response;
       const ack = response.data;
-      if (!ack || ack.preparation_digest !== request.preparation_digest ||
+      if (!ack || (asset==='xmr'&&ack.asset!=='xmr') || (asset==='wow'&&ack.asset!==undefined) || ack.preparation_digest !== request.preparation_digest ||
           ack.address !== request.address || ack.restore_origin !== request.restore_origin ||
           !height(ack.start_height) || !height(ack.scanned_height) || !height(ack.tip_height) ||
           ack.start_height > request.restore_origin || ack.scanned_height < request.restore_origin ||
@@ -611,4 +620,5 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
       });
     },
   };
+  return methods;
 }

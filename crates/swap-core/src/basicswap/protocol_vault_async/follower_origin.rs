@@ -26,9 +26,9 @@ impl Binding {
             value["origin"]="reverse-maker-follower-v1".into();
             value["offerEventId32"]=hex::encode(v.offer_event).into();
             value["peerAuthor32"]=hex::encode(v.session.leader_route).into();
-            value["direction"]="wow-for-ltc".into();value["protocolRole"]="follower".into();
+            value["direction"]=v.session.direction.name().into();value["protocolRole"]="follower".into();
             value["economicAmounts"]=serde_json::json!({"ltcAtoms":v.economics.ltc_amount.to_string(),"wowAtoms":v.economics.wow_amount.to_string()});
-            value["offerAmounts"]=serde_json::json!({"coinFrom":"9","coinTo":"3","amountFrom":v.economics.wow_amount.to_string(),"amountTo":v.economics.ltc_amount.to_string()});
+            value["offerAmounts"]=serde_json::json!({"coinFrom":v.session.direction.pair().privacy.coin_id().to_string(),"coinTo":v.session.direction.pair().utxo.coin_id().to_string(),"amountFrom":v.economics.wow_amount.to_string(),"amountTo":v.economics.ltc_amount.to_string()});
         }
         let _=(self,value);
     }

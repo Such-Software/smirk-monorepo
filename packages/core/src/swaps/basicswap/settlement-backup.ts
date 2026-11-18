@@ -1,3 +1,4 @@
+import { nativePairFromDirection, nativePairFromAlgorithm, nativePairAlgorithm, LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, type NativeUtxoAsset, type NativeChainPair, type NativePairDirection } from './chain-pair';
 import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from './deadline-observation';
 import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
@@ -10,7 +11,7 @@ import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryName
   type NativeRecoveryCatalogCodec } from './protocol-recovery';
 import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
   settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
-import { ltcLedgerNamespace, validateLtcLedgerEnvelope, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
+import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
 
@@ -105,7 +106,7 @@ export interface NativeSettlementBackupBundle {
   readonly schema: 1; readonly kind: 'ready-maker-backup'; readonly fingerprint: string;
   readonly selected: Readonly<{ caseId: string; descriptorJson: string; descriptorDigest32: string; locatorId: string; protocolNamespace32: string }>;
   readonly source: Readonly<{ sourceCommit40: string; nativeInputsDigest32: string; productWasmDigest32: string;
-    productGlueDigest32: string; walletWasmDigest32: string; algorithmId: typeof NATIVE_SETTLEMENT_BACKUP_ALGORITHM }>;
+    productGlueDigest32: string; walletWasmDigest32: string; algorithmId: string }>;
   readonly nativeMetadata: NativeSettlementBackupMetadata;
   readonly components: NativeSettlementBackupComponents;
 }
@@ -150,12 +151,13 @@ function rows(input: unknown, namespace: string, kind: string, maximum: number):
   return Object.freeze(input.map(raw => { const row = cipherEnvelope(raw, namespace, [kind], maximum);
     if (row.id <= previous) return backupFail('key_order'); previous = row.id; return row; }));
 }
-export function backupComponents(input: unknown, fingerprint: string): NativeSettlementBackupComponents {
+export function backupComponents(input: unknown, fingerprint: string, pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR): NativeSettlementBackupComponents {
   prewalk(input);
   const all = object(input, ['ltc', 'catalog', 'settlement', 'child']);
-  const ltc = object(all.ltc, ['namespace32', 'ledger', 'latch', 'addressBook']), ns = ltcLedgerNamespace(fingerprint);
+  const ltc = object(all.ltc, ['namespace32', 'ledger', 'latch', 'addressBook']), ns = utxoLedgerNamespace(fingerprint,pair.utxoAsset);
   if (ltc.namespace32 !== ns) return backupFail('wallet_identity');
   const ledger = validateSpendLedgerBackup(ltc.ledger, ns, 4 * 1024 * 1024 + 40, backupFail);
+  if(utxoRecordAsset(ledger)!==pair.utxoAsset) return backupFail('ledger_asset');
   const marker = object(ltc.latch, ['present', 'value', 'digest32']), latch = object(marker.value, ['schema', 'fingerprint', 'namespace', 'genesis', 'state']);
   if (marker.present !== true || latch.schema !== 1 || latch.fingerprint !== fingerprint || latch.namespace !== ns
     || latch.genesis !== ledger.genesis || latch.state !== 'Enrolled' || hash(encoder.encode(canonicalJson(latch))) !== marker.digest32) return backupFail('latch');
@@ -184,8 +186,8 @@ export function backupComponents(input: unknown, fingerprint: string): NativeSet
       record: Object.freeze({ present: true, ciphertextHex: wire, digest32: digest(record.digest32) }) }) });
 }
 /** Both complete component identities must agree, including ciphertext and lease fences. No rollback claim. */
-export function assertBackupComponentsUnchanged(first: NativeSettlementBackupComponents, second: NativeSettlementBackupComponents, fingerprint: string): void {
-  const a = backupComponents(first, fingerprint), b = backupComponents(second, fingerprint);
+export function assertBackupComponentsUnchanged(first: NativeSettlementBackupComponents, second: NativeSettlementBackupComponents, fingerprint: string, pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR): void {
+  const a = backupComponents(first, fingerprint,pair), b = backupComponents(second, fingerprint,pair);
   if (canonicalJson(a) !== canonicalJson(b)) return backupFail('changed_between_passes');
 }
 export function validateNativeSettlementBackupBundle(input: unknown): NativeSettlementBackupBundle {
@@ -195,7 +197,8 @@ export function validateNativeSettlementBackupBundle(input: unknown): NativeSett
   const fingerprint = digest(value.fingerprint), selected = object(value.selected, ['caseId', 'descriptorJson', 'descriptorDigest32', 'locatorId', 'protocolNamespace32']);
   const descriptorJson = text(selected.descriptorJson, 384 * 1024), descriptor = validateSettlementDescriptor(descriptorJson);
   const recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-  const original = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string };
+  const original = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string; direction: NativePairDirection };
+  const pair=nativePairFromDirection(original.direction).pair;
   const expectedWalletScope = hash(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'), hexToBytes(fingerprint), new Uint8Array([1])));
   if (recovery.session.walletScope32 !== expectedWalletScope || descriptor.backendIdentity32 !== original.backendIdentity32
     || descriptor.session32 !== recovery.session32 || descriptor.graphDigest32 !== recovery.graphDigest32
@@ -203,9 +206,9 @@ export function validateNativeSettlementBackupBundle(input: unknown): NativeSett
     || descriptor.authorityHistory32 !== recovery.reservation.authorityHistory) return backupFail('association');
 
   const source = object(value.source, ['sourceCommit40', 'nativeInputsDigest32', 'productWasmDigest32', 'productGlueDigest32', 'walletWasmDigest32', 'algorithmId']);
-  if (typeof source.sourceCommit40 !== 'string' || !/^[0-9a-f]{40}$/.test(source.sourceCommit40) || source.algorithmId !== NATIVE_SETTLEMENT_BACKUP_ALGORITHM)
+  if (typeof source.sourceCommit40 !== 'string' || !/^[0-9a-f]{40}$/.test(source.sourceCommit40) || source.algorithmId !== nativePairAlgorithm(pair,'leader-settlement'))
     return backupFail('source');
-  const metadata = backupMetadata(value.nativeMetadata), components = backupComponents(value.components, fingerprint);
+  const metadata = backupMetadata(value.nativeMetadata), components = backupComponents(value.components, fingerprint,pair);
   const caseId = settlementCaseId(components.settlement.namespace32, descriptorJson);
   if (selected.caseId !== caseId || selected.descriptorDigest32 !== hash(encoder.encode(descriptorJson))
     || selected.locatorId !== descriptor.readyLocatorId || selected.locatorId !== nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)
@@ -219,7 +222,7 @@ export function validateNativeSettlementBackupBundle(input: unknown): NativeSett
     descriptorDigest32: digest(selected.descriptorDigest32), locatorId: digest(selected.locatorId), protocolNamespace32: recovery.protocolNamespace32 }),
     source: Object.freeze({ sourceCommit40: source.sourceCommit40, nativeInputsDigest32: digest(source.nativeInputsDigest32),
       productWasmDigest32: digest(source.productWasmDigest32), productGlueDigest32: digest(source.productGlueDigest32),
-      walletWasmDigest32: digest(source.walletWasmDigest32), algorithmId: NATIVE_SETTLEMENT_BACKUP_ALGORITHM }), nativeMetadata: metadata, components });
+      walletWasmDigest32: digest(source.walletWasmDigest32), algorithmId: source.algorithmId as string }), nativeMetadata: metadata, components });
 }
 /** Version 2 retains every released child beside the complete encrypted indexes.
  * Structural validation is not source-V6 authentication or restore admission.
@@ -231,12 +234,41 @@ export interface NativeSettlementBackupBundleV2 {
   readonly components:NativeSettlementBackupComponents;
   readonly children:readonly Readonly<{child:NativeSettlementBackupComponents['child'];originalChildDigest32:string}>[];
 }
+/** V3 retains the complete wallet-wide indexes and explicitly separates each UTXO ledger. */
+export interface NativeSettlementBackupBundleV3 extends Omit<NativeSettlementBackupBundleV2,'schema'|'kind'> {
+  readonly schema:3; readonly kind:'ready-maker-mixed-pair-backup';
+  readonly ledgers:readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[];
+}
+export type NativeSettlementMultiBackupBundle=NativeSettlementBackupBundleV2|NativeSettlementBackupBundleV3;
+export function validateNativeSettlementBackupBundleV3(input:unknown):NativeSettlementBackupBundleV3 {
+  prewalk(input);
+  const value=object(input,['schema','kind','fingerprint','selected','source','nativeMetadata','components','children','ledgers']);
+  if(value.schema!==3||value.kind!=='ready-maker-mixed-pair-backup'||!Array.isArray(value.ledgers)||value.ledgers.length<1||value.ledgers.length>2)return backupFail('schema');
+  const {ledgers:raw,...common}=value;
+  const selected=validateNativeSettlementBackupBundleV2({...common,schema:2,kind:'ready-maker-multicase-backup'});
+  let previous='';
+  const ledgers=(raw as unknown[]).map(entry=>{
+    const row=object(entry,['asset','inventory']);
+    if((row.asset!=='btc'&&row.asset!=='ltc')||row.asset<=previous)return backupFail('ledger_asset');previous=row.asset;
+    const pair=nativePairFromAssets(row.asset,'wow');
+    const inventory=backupComponents({...selected.components,ltc:row.inventory},selected.fingerprint,pair).ltc;
+    return Object.freeze({asset:row.asset,inventory});
+  });
+  const asset=nativePairFromAlgorithm(selected.source.algorithmId,'leader-settlement').utxoAsset;
+  const own=ledgers.find(row=>row.asset===asset);
+  if(!own||canonicalJson(own.inventory)!==canonicalJson(selected.components.ltc))return backupFail('ledger_association');
+  return Object.freeze({...selected,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:Object.freeze(ledgers)});
+}
+export function nativeBackupLedgerSet(bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle):readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[] {
+  return bundle.schema===3?bundle.ledgers:Object.freeze([Object.freeze({asset:nativePairFromAlgorithm(bundle.source.algorithmId,'leader-settlement').utxoAsset,inventory:bundle.components.ltc})]);
+}
 export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSettlementBackupBundleV2 {
   prewalk(input);
   const value=object(input,['schema','kind','fingerprint','selected','source','nativeMetadata','components','children']);
   if(value.schema!==2||value.kind!=='ready-maker-multicase-backup')return backupFail('schema');
   const fingerprint=digest(value.fingerprint),selected=object(value.selected,['caseId','descriptorJson','descriptorDigest32','locatorId','protocolNamespace32']);
-  const components=backupComponents(value.components,fingerprint);
+  const pair=nativePairFromAlgorithm(object(value.source,['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId']).algorithmId,'leader-settlement');
+  const components=backupComponents(value.components,fingerprint,pair);
   const selectedLocators=components.catalog.locators.filter(row=>row.id===selected.locatorId);
   const selectedCases=components.settlement.cases.filter(row=>row.id===selected.caseId);
   if(selectedLocators.length!==1||selectedCases.length!==1||!Array.isArray(value.children)
@@ -249,7 +281,7 @@ export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSett
   const seen=new Set<string>();let previous='';
   const children=value.children.map(raw=>{
     const row=object(raw,['child','originalChildDigest32']);
-    const child=backupComponents({...components,child:row.child},fingerprint).child;
+    const child=backupComponents({...components,child:row.child},fingerprint,pair).child;
     const originalChildDigest32=digest(row.originalChildDigest32);
     if(seen.has(child.namespace32)||child.namespace32<=previous||child.record.digest32!==originalChildDigest32)return backupFail('child_association');
     previous=child.namespace32;seen.add(child.namespace32);return Object.freeze({child,originalChildDigest32});
@@ -308,6 +340,13 @@ export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBac
   catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec):readonly Readonly<{
     caseId:string;locatorId:string;namespace32:string;checkpointDigest32:string;originalChildDigest32:string;
   }>[] {
+  return inspectNativeSettlementBackupCases(bundle,ledgerCodec,catalogCodec,settlementCodec);
+}
+
+function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV2,ledgerCodec:WalletLtcLedgerCodec,
+  catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec,mixed?:ReadonlyMap<NativeUtxoAsset,ReturnType<WalletLtcLedgerCodec['open']>>):readonly Readonly<{
+    caseId:string;locatorId:string;namespace32:string;checkpointDigest32:string;originalChildDigest32:string;
+  }>[] {
   const checked=validateNativeSettlementBackupBundleV2(bundle),c=checked.components;
   const ledger=validateLtcLedgerEnvelope(decodeSpendLedgerBackup(c.ltc.ledger),c.ltc.namespace32);
   const ledgerState=ledgerCodec.open(ledger);
@@ -332,13 +371,16 @@ export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBac
     if(value.kind!=='case'||value.phase!=='Ready'||!value.capsule||value.genesis!==sa.genesis||value.id!==entry.id
       ||envelope.ciphertext.length!==entry.byteLength||settlementEnvelopeDigest(envelope)!==entry.envelopeDigest32)return backupFail('settlement_association');
     const descriptor=validateSettlementDescriptor(value.descriptor),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-    const original=JSON.parse(recovery.ownerDescriptorJson) as {backendIdentity32:string};
+    const original=JSON.parse(recovery.ownerDescriptorJson) as {backendIdentity32:string;direction:NativePairDirection};
+    const casePair=nativePairFromDirection(original.direction).pair;
+    if(!mixed&&casePair.id!==nativePairFromAlgorithm(checked.source.algorithmId,'leader-settlement').id)return backupFail('association');
+    const caseLedger=mixed?mixed.get(casePair.utxoAsset):ledgerState;if(!caseLedger)return backupFail('ledger_association');
     if(recovery.session.walletScope32!==walletScope||descriptor.backendIdentity32!==original.backendIdentity32
       ||descriptor.session32!==recovery.session32||descriptor.graphDigest32!==recovery.graphDigest32
       ||descriptor.reservationOperation32!==recovery.reservation.operationId||descriptor.planDigest32!==recovery.reservation.planDigest
       ||descriptor.authorityHistory32!==recovery.reservation.authorityHistory||settlementCaseId(c.settlement.namespace32,value.descriptor)!==value.id
       ||nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)!==descriptor.readyLocatorId)return backupFail('association');
-    assertNativeBackupAssociationForInspection(ledgerState,descriptor);
+    assertNativeBackupAssociationForInspection(caseLedger,descriptor);
     const locator=locators.get(descriptor.readyLocatorId),prepared=locator?.prepared;
     if(!locator||!prepared||usedLocators.has(locator.id)||locator.descriptor!==descriptor.recoveryDescriptorJson
       ||prepared.checkpointDigest32!==descriptor.sourceV5Digest32||prepared.preparedDigest32!==descriptor.readyPreparedDigest32
@@ -354,11 +396,24 @@ export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBac
   return Object.freeze(rows);
 }
 
-export type NativeSettlementDirection = 'ltc-for-wow' | 'wow-for-ltc';
+export function inspectNativeSettlementBackupBundleV3(bundle:NativeSettlementBackupBundleV3,
+  ledgerCodecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec) {
+  const checked=validateNativeSettlementBackupBundleV3(bundle),states=new Map<NativeUtxoAsset,ReturnType<WalletLtcLedgerCodec['open']>>();
+  for(const row of checked.ledgers){
+    const codec=ledgerCodecs[row.asset];
+    if((codec.asset??'ltc')!==row.asset||codec.namespace!==row.inventory.namespace32)return backupFail('ledger_asset');
+    states.set(row.asset,codec.open(validateLtcLedgerEnvelope(decodeSpendLedgerBackup(row.inventory.ledger),codec.namespace)));
+  }
+  const {ledgers:_ledgers,...common}=checked;
+  const selected=nativePairFromAlgorithm(checked.source.algorithmId,'leader-settlement').utxoAsset;
+  return inspectNativeSettlementBackupCases({...common,schema:2,kind:'ready-maker-multicase-backup'},ledgerCodecs[selected],catalogCodec,settlementCodec,states);
+}
+
+export type NativeSettlementDirection = NativePairDirection;
 /** A public header projection, never a funding admission. Seal/open callers authenticate the bundle first. */
 export function nativeSettlementBackupDirection(bundle:Pick<NativeSettlementBackupBundle,'selected'>):NativeSettlementDirection {
   const descriptor=validateSettlementDescriptor(bundle.selected.descriptorJson),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-  return recovery.schema===2?'wow-for-ltc':'ltc-for-wow';
+  const direction=JSON.parse(recovery.ownerDescriptorJson).direction; nativePairFromDirection(direction); return direction as NativeSettlementDirection;
 }
 export interface NativeSettlementBackupHeader {
   readonly schema: 1; readonly kdfVersion: 1; readonly purpose: typeof NATIVE_SETTLEMENT_BACKUP_PURPOSE;
@@ -374,7 +429,7 @@ export function backupEncryptedKeystore(input: unknown): string {
   return canonicalJson(value);
 }
 export function backupHeader(fingerprint: string, encryptedKeystoreJson: string, ciphertextBytes: number, direction:NativeSettlementDirection='ltc-for-wow'): NativeSettlementBackupHeader {
-  if(direction!=='ltc-for-wow'&&direction!=='wow-for-ltc')return backupFail('direction');
+  try { nativePairFromDirection(direction); } catch { return backupFail('direction'); }
   let parsed: unknown;
   try { parsed = JSON.parse(text(encryptedKeystoreJson, 8192)); } catch { return backupFail('encrypted_keystore'); }
   if (backupEncryptedKeystore(parsed) !== encryptedKeystoreJson || (parsed as { fingerprint: unknown }).fingerprint !== fingerprint)
@@ -403,8 +458,8 @@ export function decodeNativeBackup(input: unknown): Readonly<{ header: NativeSet
   try { headerText = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(start, start + length)); raw = JSON.parse(headerText); }
   catch { return backupFail('encoding'); }
   const value = object(raw, ['schema', 'kdfVersion', 'purpose', 'network', 'direction', 'role', 'fingerprint', 'encryptedKeystoreJson', 'encryptedKeystoreDigest32', 'ciphertextBytes']);
-  if(value.direction!=='ltc-for-wow'&&value.direction!=='wow-for-ltc')return backupFail('direction');
-  const header = backupHeader(digest(value.fingerprint), text(value.encryptedKeystoreJson, 8192), integer(value.ciphertextBytes, 40),value.direction);
+  try { nativePairFromDirection(value.direction); } catch { return backupFail('direction'); }
+  const header = backupHeader(digest(value.fingerprint), text(value.encryptedKeystoreJson, 8192), integer(value.ciphertextBytes, 40),value.direction as NativeSettlementDirection);
   if (headerText !== canonicalJson(header) || header.ciphertextBytes !== bytes.length - start - length) return backupFail('header');
   return Object.freeze({ header, ciphertext: bytes.slice(start + length) });
 }
@@ -436,4 +491,14 @@ export function decodeBackupBodyV2(input:Uint8Array):NativeSettlementBackupBundl
   const bundle=validateNativeSettlementBackupBundleV2(value);
   if(canonicalJson(bundle)!==text)return backupFail('encoding');
   return bundle;
+}
+
+export function encodeBackupBodyV3(input:unknown):Uint8Array {
+ const value=validateNativeSettlementBackupBundleV3(input),bytes=encoder.encode(canonicalJson(value));
+ if(bytes.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');return bytes;
+}
+export function decodeBackupBodyV3(input:Uint8Array):NativeSettlementBackupBundleV3 {
+ if(!(input instanceof Uint8Array)||input.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+ let text:string,value:unknown;try{text=new TextDecoder('utf-8',{fatal:true}).decode(input);value=JSON.parse(text);}catch{return backupFail('encoding');}
+ const bundle=validateNativeSettlementBackupBundleV3(value);if(canonicalJson(bundle)!==text)return backupFail('encoding');return bundle;
 }

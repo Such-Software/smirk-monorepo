@@ -1,3 +1,4 @@
+import {utxoLedgerNetwork} from '../../../../core/src/payments/utxo-spend-ledger';
 import './_chrome-stub';
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,7 +7,7 @@ import ts from 'typescript';
 import { Address, OutScript, Transaction } from '@scure/btc-signer';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { sha256 } from '@noble/hashes/sha256';
-import { WalletKeystore, InMemoryStorage, generateMnemonicPhrase } from '@smirk/core';
+import { LEGACY_NATIVE_CHAIN_PAIR, WalletKeystore, InMemoryStorage, generateMnemonicPhrase } from '@smirk/core';
 import { initialize } from '@smirk/wasm';
 import { writeSessionCache } from '../session-cache';
 import { ensureSessionSecrets } from '../session-signing';
@@ -21,7 +22,7 @@ async function actualSigner(){
  const text=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('owner.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='signSettlementFundingPlan');assert(node);
  const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- return new Function('Address','OutScript','LTC','bytesToHex','hexToBytes','signUtxoSessionTransaction','fail',code+';return signSettlementFundingPlan;')(Address,OutScript,LTC,bytesToHex,hexToBytes,signUtxoSessionTransaction,()=>{throw new Error('funding plan refused');});
+ return new Function('utxoLedgerNetwork','Address','OutScript','LTC','bytesToHex','hexToBytes','signUtxoSessionTransaction','fail',code+';return signSettlementFundingPlan;')(utxoLedgerNetwork,Address,OutScript,LTC,bytesToHex,hexToBytes,signUtxoSessionTransaction,()=>{throw new Error('funding plan refused');});
 }
 type FundingFixtureOptions={mode?:'single'|'multi';prior?:readonly string[];changedAfterConsent?:boolean;proofFailure?:boolean;retirementFailure?:boolean};
 async function actualFundingPrefix(owner:WalletKeystore,wallet:Awaited<ReturnType<WalletKeystore['unlock']>>,options:FundingFixtureOptions={}) {
@@ -32,7 +33,7 @@ async function actualFundingPrefix(owner:WalletKeystore,wallet:Awaited<ReturnTyp
  const mode=options.mode??'single',prior=options.prior??[];let consented=false,transferred=false;
  const metadata={watchAcknowledged:true,fundingValidUntil:'2000000000',messageExpiresAt:{msg4:'2000000000',msg5:'2000000000'},capsuleDigest32:'12'.repeat(32),wowWatchAddress:'synthetic'};
  const lease={mode:'ledger',assertCurrent:check,reserveProtocolFunding(){events.push('reserve');return Object.freeze({synthetic:true});}};
- const original={wallet,file,verified,settlementRelays:Object.freeze(['wss://relay.example.invalid/']),foregroundEpoch:{capture:()=>({assertCurrent:check,signal:new AbortController().signal})},checkOwner(){check();return 100;},beginStage:check,consumeStage:check,assertStage:check,acquireLedger:async()=>{check();events.push('lease');return lease;},releaseLedger:async()=>{},endStage(){}};
+ const original={pair:LEGACY_NATIVE_CHAIN_PAIR,wallet,file,verified,settlementRelays:Object.freeze(['wss://relay.example.invalid/']),foregroundEpoch:{capture:()=>({assertCurrent:check,signal:new AbortController().signal})},checkOwner(){check();return 100;},beginStage:check,consumeStage:check,assertStage:check,acquireLedger:async()=>{check();events.push('lease');return lease;},releaseLedger:async()=>{},endStage(){}};
  const dependencies={original,host,fundingActions,initialMode:mode,ordinaryMakerOwners:new WeakMap(),ensureSessionSecrets,
   leaderReadyBackupFileView:()=>({phase:'verified'}),settlementBackupArtifact:async()=>({assertCurrent:check}),current:()=>metadata,
   previewLeaderFunding:()=>({amountAtoms:'110000',feeAtoms:'1000',changeAtoms:'289000',lockTxid:'34'.repeat(32)}),foreground:check,uint:BigInt,

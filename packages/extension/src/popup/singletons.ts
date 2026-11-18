@@ -38,3 +38,8 @@ export const sessionStorage = new ChromeSessionStorage();
 export const ltcSpendLedger = Object.freeze({
   begin: (wallet: Parameters<WalletKeystore['beginLtcSpend']>[0]) => walletKeystore.beginLtcSpend(wallet),
 });
+
+/** The selected asset fixes the wallet custodian; sends cannot replace its sink. */
+export const utxoSpendLedger=Object.freeze({
+ begin:(wallet:Parameters<WalletKeystore['beginUtxoSpend']>[0],asset:'btc'|'ltc')=>walletKeystore.beginUtxoSpend(wallet,asset),
+});

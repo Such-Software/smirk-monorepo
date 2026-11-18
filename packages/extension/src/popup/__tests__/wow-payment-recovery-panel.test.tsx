@@ -103,3 +103,30 @@ test('read-only recovery distinguishes a never-enrolled wallet from damaged or m
   render(null,root as unknown as Element);
  }
 });
+
+test('XMR panel forwards its selected asset and cancellation never submits',async()=>{
+ const wallet={},xmr={...row,kind:'OrdinaryXmr',amountAtomic:'1000000000000'};let reads=0,actions=0,allow=false;
+ const Panel=await panel(async(value:unknown,_signal:AbortSignal,_page:number,asset:string)=>{assert.equal(value,wallet);assert.equal(asset,'xmr');reads++;return [xmr];},
+ async(value:unknown,saved:unknown,action:string,_signal:AbortSignal,asset:string)=>{assert.equal(value,wallet);assert.equal(saved,xmr);assert.equal(asset,'xmr');assert.equal(action,'broadcast');actions++;},async()=>allow);
+ act(()=>render(h(Panel,{wallet,asset:'xmr'}),root as unknown as Element));await flush();assert.equal(reads,0);
+ click(byTestId(root,'xmr-recovery-read')!);await flush();assert.ok(root.textContent.includes('1 XMR'));assert.equal(byTestId(root,'wow-recovery-read'),null);
+ click(byTestId(root,'xmr-recovery-broadcast')!);await flush();assert.equal(actions,0);
+ allow=true;click(byTestId(root,'xmr-recovery-broadcast')!);await flush();assert.equal(actions,1);assert.equal(reads,2);
+});
+test('asset replacement aborts pending consent and does not expose other-asset actions',async()=>{
+ let answer!:(value:boolean)=>void,signal:AbortSignal|undefined,actions=0;
+ const wallet={},Panel=await panel(async()=>[row],async()=>{actions++;},(_question:string,next:AbortSignal)=>{signal=next;return new Promise<boolean>(resolve=>{answer=resolve;});});
+ act(()=>render(h(Panel,{wallet,asset:'wow'}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
+ const old=byTestId(root,'wow-recovery-broadcast')!;click(old);await flush();
+ act(()=>render(h(Panel,{wallet,asset:'xmr'}),root as unknown as Element));await flush();assert.equal(signal?.aborted,true);
+ answer(true);await flush();click(old);await flush();assert.equal(actions,0);
+ click(byTestId(root,'xmr-recovery-read')!);await flush();assert.equal(byTestId(root,'xmr-recovery-broadcast'),null);assert.equal(byTestId(root,'xmr-recovery-sign'),null);
+});
+test('late WOW read cannot replace the current XMR snapshot',async()=>{
+ let finish!:(rows:unknown[])=>void,oldSignal:AbortSignal|undefined;
+ const wallet={},xmr={...row,kind:'OrdinaryXmr',recipient:'selected XMR',amountAtomic:'1000000000000'};
+ const Panel=await panel(async(_wallet:unknown,signal:AbortSignal,_page:number,asset:string)=>{if(asset==='wow'){oldSignal=signal;return new Promise(resolve=>{finish=resolve;});}return [xmr];},async()=>null);
+ act(()=>render(h(Panel,{wallet,asset:'wow'}),root as unknown as Element));await flush();click(byTestId(root,'wow-recovery-read')!);await flush();
+ act(()=>render(h(Panel,{wallet,asset:'xmr'}),root as unknown as Element));await flush();assert.equal(oldSignal?.aborted,true);
+ click(byTestId(root,'xmr-recovery-read')!);await flush();finish([row]);await flush();assert.ok(root.textContent.includes('selected XMR'));assert.ok(!root.textContent.includes('to WW'));
+});

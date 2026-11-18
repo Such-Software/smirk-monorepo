@@ -1,3 +1,4 @@
+import { LEGACY_NATIVE_CHAIN_PAIR, nativeChainPair, nativePairAlgorithm, nativePairFromAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Fixed reviewed source data for the forward WOW-paying requester. No policy value mints an owner. */
 import type {NativeFollowerBackupSource} from '../swaps/basicswap/follower-backup';
 export type OrdinaryFollowerSurface = 'browser' | 'desktop';
@@ -5,7 +6,7 @@ interface OrdinaryFollowerCommon {
   readonly schema: 1;
   readonly purpose: 'ordinary-forward-follower' | 'historical-forward-follower';
   readonly reviewSha256: string;
-  readonly source: Omit<NativeFollowerBackupSource,'sourceCommit40'>;
+  readonly source: Omit<NativeFollowerBackupSource,'sourceCommit40'|'algorithmId'> & Readonly<{algorithmId:string}>;
 }
 export type OrdinaryFollowerSupport = OrdinaryFollowerCommon & (
  Readonly<{surface:'browser';extensionId:string}> |
@@ -69,26 +70,27 @@ export function parseOrdinaryFollowerSupport(input:unknown,historical:boolean):R
   else{if(row.appIdentifier!=='cash.smirk.wallet'||typeof row.appVersion!=='string'||!/^0\.[0-9]+\.[0-9]+$/.test(row.appVersion)||row.windowLabel!=='main')return fail('schema');
     target={surface:'desktop',appIdentifier:row.appIdentifier,appVersion:row.appVersion,windowLabel:'main',bundleTypes:bundles(row.bundleTypes)};}
   const raw=record(row.source,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId']);
-  if(raw.algorithmId!=='BasicSwap/LTC-WOW/follower-recovery/v1')return fail('schema');
-  const source:OrdinaryFollowerSupport['source']=Object.freeze({nativeInputsDigest32:digest(raw.nativeInputsDigest32),productWasmDigest32:digest(raw.productWasmDigest32),productGlueDigest32:digest(raw.productGlueDigest32),walletWasmDigest32:digest(raw.walletWasmDigest32),algorithmId:raw.algorithmId});
+  try{nativePairFromAlgorithm(raw.algorithmId,'follower-recovery');}catch{return fail('schema');}
+  const source:OrdinaryFollowerSupport['source']=Object.freeze({nativeInputsDigest32:digest(raw.nativeInputsDigest32),productWasmDigest32:digest(raw.productWasmDigest32),productGlueDigest32:digest(raw.productGlueDigest32),walletWasmDigest32:digest(raw.walletWasmDigest32),algorithmId:raw.algorithmId as string});
   const base:OrdinaryFollowerSupport={schema:1,purpose:historical?'historical-forward-follower':'ordinary-forward-follower',reviewSha256:digest(row.reviewSha256),...target,source};
   if(historical)return Object.freeze(base);
   const limits=record(row.limits,['ltcPrincipalAtoms','wowPrincipalAtoms','wowDepositFeeAtoms']);
   return Object.freeze({...base,purpose:'ordinary-forward-follower',limits:Object.freeze({ltcPrincipalAtoms:atoms(limits.ltcPrincipalAtoms),wowPrincipalAtoms:atoms(limits.wowPrincipalAtoms),wowDepositFeeAtoms:atoms(limits.wowDepositFeeAtoms)})});
 }
-export function currentOrdinaryFollowerAdmission(surface:OrdinaryFollowerSurface):Readonly<OrdinaryFollowerAdmission>|null{
+export function currentOrdinaryFollowerAdmission(surface:OrdinaryFollowerSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryFollowerAdmission>|null{
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
   const selected=surface==='browser'?reviewedOrdinaryBrowserFollowerAdmission:reviewedOrdinaryDesktopFollowerAdmission;
   if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected,false) as OrdinaryFollowerAdmission;
-  if(value.surface!==surface)return fail('surface');return value;
+  if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'follower-recovery'))return null;return value;
 }
-export function currentHistoricalFollowerSupport(surface:OrdinaryFollowerSurface):Readonly<OrdinaryFollowerSupport>|null{
+export function currentHistoricalFollowerSupport(surface:OrdinaryFollowerSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryFollowerSupport>|null{
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
   const selected=surface==='browser'?reviewedHistoricalBrowserFollowerSupport:reviewedHistoricalDesktopFollowerSupport;
   if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected,true);
-  if(value.surface!==surface)return fail('surface');return value;
+  if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'follower-recovery'))return null;return value;
 }
 export function assertOrdinaryFollowerTerms(policy:OrdinaryFollowerAdmission,terms:Readonly<Record<string,string>>,maxFee:string):void{
-  if(terms.protocol_version!=='8'||terms.coin_from!=='3'||terms.coin_to!=='9'||terms.swap_type!=='5')return fail('terms');
+  const {pair,utxoFirst}=nativeChainPair(terms.coin_from,terms.coin_to);
+  if(terms.protocol_version!=='8'||!utxoFirst||policy.source.algorithmId!==nativePairAlgorithm(pair,'follower-recovery')||terms.swap_type!=='5')return fail('terms');
   if(BigInt(atoms(terms.amount_from))>BigInt(policy.limits.ltcPrincipalAtoms)||BigInt(atoms(terms.amount_to))>BigInt(policy.limits.wowPrincipalAtoms)||BigInt(atoms(maxFee))>BigInt(policy.limits.wowDepositFeeAtoms))return fail('limits');
 }

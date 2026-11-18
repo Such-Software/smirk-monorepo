@@ -1,6 +1,6 @@
 /** Exact-wire membership in source-provided Wownero blocks. No chainwork claim. */
 import { hexToBytes } from '@noble/hashes/utils';
-import { inspectWowneroCreditBlock } from '../swaps/basicswap/native-wow-recipient-credit';
+import { inspectPrivacyCreditBlock } from '../swaps/basicswap/native-wow-recipient-credit';
 import { wowLedgerDigest, wowLedgerFail as fail, WOW_LEDGER_MAX_WIRE } from './wow-spend-ledger-record';
 import type { WowChainEvidence } from '../api/wallet-lws';
 
@@ -8,16 +8,24 @@ import type { WowChainEvidence } from '../api/wallet-lws';
 export function verifyWowOrdinaryInclusion(
   saved: Readonly<{transaction32:string;wireDigest32:string;wireHex:string}>, evidence: WowChainEvidence,
 ): Readonly<{transaction32:string;sourceAnchor32:string;confirmations:number;chainworkVerified:false}> {
+  return verifyPrivacyOrdinaryInclusion('wow',saved,evidence);
+}
+export function verifyPrivacyOrdinaryInclusion(
+  asset:'wow'|'xmr', saved: Readonly<{transaction32:string;wireDigest32:string;wireHex:string}>, evidence: WowChainEvidence,
+): Readonly<{transaction32:string;sourceAnchor32:string;confirmations:number;chainworkVerified:false}> {
   if(!/^[0-9a-f]{64}$/.test(saved.transaction32)||!/^[0-9a-f]{64}$/.test(saved.wireDigest32)
     ||typeof saved.wireHex!=='string'||!saved.wireHex.length||saved.wireHex.length>WOW_LEDGER_MAX_WIRE*2
     ||!/^(?:[0-9a-f]{2})+$/.test(saved.wireHex)||wowLedgerDigest(hexToBytes(saved.wireHex))!==saved.wireDigest32)
     return fail('ordinary_confirmation_wire');
   if(!evidence||evidence.transaction_blob!==saved.wireHex)return fail('ordinary_confirmation_source');
-  return verifyWowOrdinaryBlockMembership(saved.transaction32,evidence);
+  return verifyPrivacyOrdinaryBlockMembership(asset,saved.transaction32,evidence);
 }
 /** The parsed source blocks prove membership only within the selected node's chain view. */
 export function verifyWowOrdinaryBlockMembership(transaction32:string,evidence:WowChainEvidence):Readonly<{transaction32:string;sourceAnchor32:string;confirmations:number;chainworkVerified:false}> {
-  if(!/^[0-9a-f]{64}$/.test(transaction32)||!evidence||evidence.schema_version!==1||evidence.transaction!==transaction32
+  return verifyPrivacyOrdinaryBlockMembership('wow',transaction32,evidence);
+}
+export function verifyPrivacyOrdinaryBlockMembership(asset:'wow'|'xmr',transaction32:string,evidence:WowChainEvidence):Readonly<{transaction32:string;sourceAnchor32:string;confirmations:number;chainworkVerified:false}> {
+  if(!['wow','xmr'].includes(asset)||!evidence||(asset==='xmr'?evidence.asset!=='xmr':evidence.asset!==undefined)||!/^[0-9a-f]{64}$/.test(transaction32)||evidence.schema_version!==1||evidence.transaction!==transaction32
     ||!Number.isSafeInteger(evidence.inclusion_height)||evidence.inclusion_height<=0
     ||!Number.isSafeInteger(evidence.tip_height)||evidence.tip_height<evidence.inclusion_height
     ||!/^[0-9a-f]{64}$/.test(evidence.tip_hash)||!Array.isArray(evidence.blocks)||evidence.blocks.length>4)
@@ -27,7 +35,7 @@ export function verifyWowOrdinaryBlockMembership(transaction32:string,evidence:W
   const select=(height:number)=>{
     const rows=evidence.blocks.filter(row=>row?.height===height);
     if(rows.length!==1||!/^[0-9a-f]{64}$/.test(rows[0]!.hash))return fail('ordinary_confirmation_block');
-    const block=inspectWowneroCreditBlock(rows[0]!.blob);
+    const block=inspectPrivacyCreditBlock(asset,rows[0]!.blob);
     if(block.height!==height||block.hash!==rows[0]!.hash)return fail('ordinary_confirmation_block');
     return block;
   };

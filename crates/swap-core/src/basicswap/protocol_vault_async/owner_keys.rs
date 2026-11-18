@@ -81,7 +81,7 @@ impl Proposal {
             number(&self.fee_to)?,
             number(&self.deadline)?,
             SignerRole::Leader,
-            Direction::LtcForWow,
+            Direction::from_offer_ids(number(&self.coin_from)?, number(&self.coin_to)?)?,
         )
     }
 }
@@ -101,30 +101,31 @@ pub(super) struct Descriptor {
     backend_identity32: String,
     store_namespace32: String,
 }
-fn namespace(wallet: [u8; 32], id: [u8; 32], approval: [u8; 32], backend: [u8; 32]) -> [u8; 32] {
+fn namespace(wallet: [u8; 32], id: [u8; 32], approval: [u8; 32], backend: [u8; 32], direction: Direction) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"Smirk/native-outbox-namespace/v1\0");
     h.update(wallet);
     h.update([1, 1, 1, 2]);
+    if direction != Direction::LtcForWow { h.update(b"Smirk/native-pair/v1\0"); h.update([direction.tag()]); }
     h.update(id);
     h.update(approval);
     h.update(backend);
     h.finalize().into()
 }
 impl Descriptor {
-    fn new(wallet: [u8; 32], id: [u8; 32], approval: [u8; 32], backend: [u8; 32]) -> Self {
+    fn new(wallet: [u8; 32], id: [u8; 32], approval: [u8; 32], backend: [u8; 32], direction: Direction) -> Self {
         Self {
             schema: 1,
             kdf_version: 1,
             codec: "owned-offer-v2".into(),
             network: "mainnet".into(),
             role: "leader".into(),
-            direction: "ltc-for-wow".into(),
+            direction: direction.name().into(),
             wallet_scope32: hex::encode(wallet),
             approval_id32: hex::encode(id),
             approval_commitment32: hex::encode(approval),
             backend_identity32: hex::encode(backend),
-            store_namespace32: hex::encode(namespace(wallet, id, approval, backend)),
+            store_namespace32: hex::encode(namespace(wallet, id, approval, backend, direction)),
         }
     }
     pub(super) fn parse(json: &str, wallet: [u8; 32]) -> Result<Self> {
@@ -133,12 +134,12 @@ impl Descriptor {
         }
         let v: Self =
             serde_json::from_str(json).map_err(|_| Error("owner descriptor schema refused"))?;
+        let direction = Direction::from_name(&v.direction).filter(|d| d.utxo_first()).ok_or(Error("owner descriptor pair refused"))?;
         if v.schema != 1
             || v.kdf_version != 1
             || v.codec != "owned-offer-v2"
             || v.network != "mainnet"
             || v.role != "leader"
-            || v.direction != "ltc-for-wow"
             || hex32(&v.wallet_scope32)? != wallet
         {
             return Err(Error("owner descriptor scope refused"));
@@ -150,7 +151,7 @@ impl Descriptor {
             || id == [0; 32]
             || a == [0; 32]
             || b == [0; 32]
-            || namespace(wallet, id, a, b) != hex32(&v.store_namespace32)?
+            || namespace(wallet, id, a, b, direction) != hex32(&v.store_namespace32)?
         {
             return Err(Error("owner descriptor binding refused"));
         }
@@ -265,7 +266,7 @@ impl OwnedStoreBinding {
                     return Err(Error("owner deadline differs"));
                 }
                 let d =
-                    Descriptor::new(w, a.approval, a.commitment(), hex32(&c.backend_identity32)?);
+                    Descriptor::new(w, a.approval, a.commitment(), hex32(&c.backend_identity32)?, a.direction()?);
                 (Descriptor::parse(&d.json()?, w)?, Some(a))
             }
             "observe" if c.proposal.is_none() => {

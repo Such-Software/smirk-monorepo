@@ -276,8 +276,8 @@ export async function buildNativeSwapProduct(options: NativeProductBuildOptions)
   await writeFile(walletJs, transformed);
   const walletModule = new WebAssembly.Module(new Uint8Array(read(join(walletDirectory, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024)).buffer);
   const walletExports = WebAssembly.Module.exports(walletModule);
-  for (const name of ['prepare_wallet_wow_spend', 'validate_wallet_wow_spend_preparation', 'sign_wallet_wow_spend_exact', 'validate_wallet_wow_spend_signed'])
-    requireThat(walletExports.some(row => row.kind === 'function' && row.name === name), 'Qualified wallet WOW export missing.');
+  for (const asset of ['wow', 'xmr']) for (const name of [`prepare_wallet_${asset}_spend`, `validate_wallet_${asset}_spend_preparation`, `sign_wallet_${asset}_spend_exact`, `validate_wallet_${asset}_spend_signed`])
+    requireThat(walletExports.some(row => row.kind === 'function' && row.name === name), 'Qualified wallet privacy export missing.');
   artifacts.push({ mode: 'wallet', files: walletNames.map(name => { const path = join(walletDirectory, name), bytes = read(path, name.endsWith('.wasm') ? 16 * 1024 * 1024 : 4 * 1024 * 1024); return { path, sha256: digest(bytes), bytes: bytes.length }; }) });
   const exportReceipt = join(options.out, 'export-closure.json');
   await run('fixture-export-guard', process.execPath, ['scripts/basicswap-funded-leader-wasm.mjs', '--prior-product', options.prior,

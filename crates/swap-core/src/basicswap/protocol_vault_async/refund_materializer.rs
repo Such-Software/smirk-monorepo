@@ -389,7 +389,7 @@ pub(super) fn candidate_digest(session:[u8;32],frames:&[Vec<u8>])->Result<[u8;32
 pub(super) fn verify_claim(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,lock_bytes:&[u8],refund_spend_bytes:&[u8],claim:&[u8])->Result<()> {
     use super::super::ltc_graph::{CsvDelay,Destination,FeeRate,Graph,SuppliedLockTransaction,Terms};
     let b=&state.bound;
-        let lock = SuppliedLockTransaction::decode(lock_bytes).map_err(Failure::Protocol)?;
+        let lock = SuppliedLockTransaction::decode_for_asset(original.chain_pair().utxo,lock_bytes).map_err(Failure::Protocol)?;
         let refund_spend: bitcoin::Transaction =
             bitcoin::consensus::deserialize(refund_spend_bytes).map_err(|_| Failure::Identity)?;
         if refund_spend.output.len() != 1 {
@@ -403,7 +403,7 @@ pub(super) fn verify_claim(state:&state_refund_bundle::State,original:&admission
             u32::try_from(original.terms.lock_value).map_err(|_| Failure::Identity)?,
         )
         .map_err(Failure::Protocol)?;
-        let terms = Terms::new(
+        let terms = Terms::new_for_asset(original.chain_pair().utxo,
             b.kal.as_slice().try_into().map_err(|_| Failure::Identity)?,
             state
                 .own

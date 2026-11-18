@@ -1,13 +1,21 @@
 //! Fixed backend-relative LTC source checks shared by the original native owners.
 use super::*;
+use crate::basicswap::chain_pair::{ChainPair, PrivacyAsset, UtxoAsset};
 
 pub(super) const RELEASE_MARGIN_SECONDS: u64 = 3600;
 // Conservative admission allowance, not a bound on proof-of-work confirmation time.
-pub(super) const COMPLETION_BUDGET_SECONDS: u64 =
-    2 * (6 * 150 + 10 * 300) + 3600;
+pub(super) const COMPLETION_BUDGET_SECONDS: u64 = 2 * (6 * 150 + 10 * 300) + 3600;
 pub(super) const MINIMUM_FUNDING_CSV_SECONDS: u64 =
     COMPLETION_BUDGET_SECONDS + RELEASE_MARGIN_SECONDS;
 
+/// Conservative pair-relative admission allowance, not a chain confirmation guarantee.
+pub(super) fn completion_budget_seconds(pair: ChainPair) -> u64 {
+    2 * (6 * pair.utxo.block_seconds() + 10 * pair.privacy.block_seconds()) + RELEASE_MARGIN_SECONDS
+}
+
+pub(super) fn minimum_funding_csv_seconds(pair: ChainPair) -> u64 {
+    completion_budget_seconds(pair) + RELEASE_MARGIN_SECONDS
+}
 
 pub(super) fn check_completion_budget(
     now: u64,
@@ -15,14 +23,118 @@ pub(super) fn check_completion_budget(
     msg5_until: u64,
     sequence: bitcoin::Sequence,
 ) -> Result<u64> {
-    let completion_until = now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?;
+    check_completion_budget_for_pair(
+        ChainPair {
+            utxo: UtxoAsset::Litecoin,
+            privacy: PrivacyAsset::Wownero,
+        },
+        now,
+        msg4_until,
+        msg5_until,
+        sequence,
+    )
+}
+
+pub(super) fn check_completion_budget_for_pair(
+    pair: ChainPair,
+    now: u64,
+    msg4_until: u64,
+    msg5_until: u64,
+    sequence: bitcoin::Sequence,
+) -> Result<u64> {
+    let completion_until = now
+        .checked_add(completion_budget_seconds(pair))
+        .ok_or(Failure::Clock)?;
     let delay = csv_seconds(sequence)?;
-    if completion_until >= msg4_until || completion_until >= msg5_until
-        || delay <= MINIMUM_FUNDING_CSV_SECONDS
+    if completion_until >= msg4_until
+        || completion_until >= msg5_until
+        || delay <= minimum_funding_csv_seconds(pair)
     {
         return Err(Failure::Clock);
     }
     Ok(delay)
+}
+
+#[cfg(test)]
+mod pair_budget_tests {
+    use super::*;
+    use crate::basicswap::ltc_graph::CsvDelay;
+
+    #[test]
+    fn pair_budgets_preserve_legacy_and_follow_each_chain_timing() {
+        for (utxo, privacy, expected) in [
+            (UtxoAsset::Litecoin, PrivacyAsset::Wownero, 11_400),
+            (UtxoAsset::Bitcoin, PrivacyAsset::Monero, 13_200),
+            (UtxoAsset::Litecoin, PrivacyAsset::Monero, 7_800),
+            (UtxoAsset::Bitcoin, PrivacyAsset::Wownero, 16_800),
+        ] {
+            let pair = ChainPair { utxo, privacy };
+            assert_eq!(completion_budget_seconds(pair), expected);
+            assert_eq!(
+                minimum_funding_csv_seconds(pair),
+                expected + RELEASE_MARGIN_SECONDS
+            );
+        }
+        let legacy = ChainPair {
+            utxo: UtxoAsset::Litecoin,
+            privacy: PrivacyAsset::Wownero,
+        };
+        assert_eq!(completion_budget_seconds(legacy), COMPLETION_BUDGET_SECONDS);
+        assert_eq!(
+            minimum_funding_csv_seconds(legacy),
+            MINIMUM_FUNDING_CSV_SECONDS
+        );
+    }
+
+    #[test]
+    fn pair_completion_refuses_cutoff_overflow_and_insufficient_csv() {
+        let pair = ChainPair {
+            utxo: UtxoAsset::Bitcoin,
+            privacy: PrivacyAsset::Monero,
+        };
+        let budget = completion_budget_seconds(pair);
+        let delay = bitcoin::Sequence(
+            CsvDelay::seconds((minimum_funding_csv_seconds(pair) + 512) as u32)
+                .unwrap()
+                .sequence(),
+        );
+        assert!(check_completion_budget_for_pair(
+            pair,
+            1_000,
+            1_001 + budget,
+            1_001 + budget,
+            delay
+        )
+        .is_ok());
+        assert!(check_completion_budget_for_pair(
+            pair,
+            1_000,
+            1_000 + budget,
+            1_001 + budget,
+            delay
+        )
+        .is_err());
+        assert!(check_completion_budget_for_pair(
+            pair,
+            1_000,
+            1_001 + budget,
+            1_000 + budget,
+            delay
+        )
+        .is_err());
+        assert!(
+            check_completion_budget_for_pair(pair, u64::MAX, u64::MAX, u64::MAX, delay).is_err()
+        );
+        let short = bitcoin::Sequence(CsvDelay::seconds(512).unwrap().sequence());
+        assert!(check_completion_budget_for_pair(
+            pair,
+            1_000,
+            1_001 + budget,
+            1_001 + budget,
+            short
+        )
+        .is_err());
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,16 +225,18 @@ pub(super) struct RawLtcObservation {
     pub(super) source_id: String,
     pub(super) tip: RawTip,
     pub(super) prior_anchor: Option<RawAnchor>,
-    #[serde(default,deserialize_with="present_transaction")]
+    #[serde(default, deserialize_with = "present_transaction")]
     pub(super) refund_spend: Option<Option<RawTransaction>>,
-    #[serde(default,deserialize_with="present_transaction")]
+    #[serde(default, deserialize_with = "present_transaction")]
     pub(super) swipe: Option<Option<RawTransaction>>,
     pub(super) lock: Option<RawTransaction>,
     pub(super) refund: Option<RawTransaction>,
     pub(super) claim: Option<RawTransaction>,
     pub(super) unspent: RawUnspentPair,
 }
-fn present_transaction<'de,D:serde::Deserializer<'de>>(d:D)->core::result::Result<Option<Option<RawTransaction>>,D::Error>{
+fn present_transaction<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> core::result::Result<Option<Option<RawTransaction>>, D::Error> {
     Ok(Some(Option::<RawTransaction>::deserialize(d)?))
 }
 pub(super) fn inspect_ltc_source(
@@ -133,7 +247,7 @@ pub(super) fn inspect_ltc_source(
         return Err(Failure::Encoding);
     }
     let source: RawLtcObservation = serde_json::from_slice(raw).map_err(|_| Failure::Encoding)?;
-    if source.schema_version != 1 || source.refund_spend.is_some()!=source.swipe.is_some() {
+    if source.schema_version != 1 || source.refund_spend.is_some() != source.swipe.is_some() {
         return Err(Failure::Identity);
     }
     let source_id = owner_keys::hex32(&source.source_id).map_err(Failure::Protocol)?;
@@ -230,7 +344,11 @@ pub(super) fn source_transaction(tx: &LtcTransaction) -> Result<bitcoin::Transac
     }
     Ok(tx)
 }
-pub(super) fn raw_transaction(raw: &RawTransaction, tip_height: u64, parent: bool) -> Result<LtcTransaction> {
+pub(super) fn raw_transaction(
+    raw: &RawTransaction,
+    tip_height: u64,
+    parent: bool,
+) -> Result<LtcTransaction> {
     use bitcoin::hashes::{sha256d, Hash};
     use std::str::FromStr;
     let bytes = bounded_hex(&raw.raw, 100_000)?;
@@ -304,7 +422,11 @@ pub(super) fn raw_transaction(raw: &RawTransaction, tip_height: u64, parent: boo
         unspent: false,
     })
 }
-pub(super) fn positive_unspent(raw: &RawUnspent, parent: &bitcoin::Transaction, index: u32) -> Result<bool> {
+pub(super) fn positive_unspent(
+    raw: &RawUnspent,
+    parent: &bitcoin::Transaction,
+    index: u32,
+) -> Result<bool> {
     let output = parent.output.get(index as usize).ok_or(Failure::Identity)?;
     if raw.script_pubkey != hex::encode(output.script_pubkey.as_bytes()) || raw.rows.len() > 64 {
         return Err(Failure::Identity);

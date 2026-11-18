@@ -54,6 +54,13 @@ export function authorizeWowLedgerEnrollment(wallet: UnlockedWallet, signal: Abo
   return confirmPassword(wallet, 'send', 'Confirm your password to send WOW and save payment recovery details on this device.', true, signal);
 }
 
+/** Exact local recovery enrollment uses the selected coin's normal password confirmation. */
+export function authorizePrivacyLedgerEnrollment(wallet:UnlockedWallet,asset:'wow'|'xmr',signal:AbortSignal):Promise<void> {
+ if(asset==='wow')return authorizeWowLedgerEnrollment(wallet,signal);
+ if(asset!=='xmr')return Promise.reject(new Error('Unsupported payment asset.'));
+ return confirmPassword(wallet,'send','Confirm your password to send XMR and save payment recovery details on this device.',true,signal);
+}
+
 /** Fixed funded-swap admission always verifies current custody without extending it. */
 export function authorizeSwapSettlement(wallet: UnlockedWallet, description: string, signal: AbortSignal): Promise<void> {
   return confirmPassword(wallet, 'send', description, true, signal);

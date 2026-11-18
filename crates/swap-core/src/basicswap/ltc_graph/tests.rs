@@ -206,3 +206,138 @@ fn negotiated_context_is_bound_and_csv_conversion_has_canonical_boundaries() {
         assert!(graph.validate(&lock, &changed).is_err());
     }
 }
+
+#[test]
+fn legacy_litecoin_graph_bytes_and_bip143_stay_exact() {
+    let terms = public_terms();
+    let lock = lock(&terms);
+    let graph = Graph::build(&lock, &terms).unwrap();
+    assert_eq!(terms.asset(), UtxoAsset::Litecoin);
+    assert_eq!(graph.asset(), UtxoAsset::Litecoin);
+    assert_eq!(
+        hex::encode(graph.digest(&lock, &terms).unwrap()),
+        "7f984f903d34e0e4b03a31207a6f072ef8f6b55b58ec8db03b483985e65121a8"
+    );
+    let expected_hashes = [
+        "b777aedbf376434350fe2fd9c53c26810c6d3198de5240b5615db0c5c5caa9e2",
+        "c15762346c1c263a4a29fc83916d9902eef261259c5d53537fb504b7bf27648e",
+        "79525f390e5ce59fc352415a1e0a320ea1a9c10117cd62c98be5fdf11cd2b611",
+        "c5909ee292b4bd93942dcc48963f5e7817f434909f8075c8a1eafba4094410c7",
+    ];
+    for (actual, expected) in graph
+        .sighashes(&lock, &terms)
+        .unwrap()
+        .iter()
+        .zip(expected_hashes)
+    {
+        assert_eq!(hex::encode(actual), expected);
+    }
+    let expected_transactions = [
+        "0200000001b1320431741aae14d9bf0528676f5a53f0a043b1fb9fa77af81a12da4d2aa68801000000000f00400001e895980000000000220020d5c270c2a52e8368756e8ae7d2326c239eb9bdeb4bdf887ce08a0a465fb8fab000000000",
+        "020000000194a07da7b28f2fa79202826b516a59fc94b7a3187308f305b07a2b288c15dcfc000000000001000000015095980000000000160014030303030303030303030303030303030303030300000000",
+        "020000000194a07da7b28f2fa79202826b516a59fc94b7a3187308f305b07a2b288c15dcfc00000000000f004000016395980000000000160014040404040404040404040404040404040404040400000000",
+        "0200000001b1320431741aae14d9bf0528676f5a53f0a043b1fb9fa77af81a12da4d2aa68801000000000000000001dc95980000000000160014040404040404040404040404040404040404040400000000",
+    ];
+    for (actual, expected) in [
+        &graph.refund,
+        &graph.refund_spend,
+        &graph.swipe,
+        &graph.claim,
+    ]
+    .into_iter()
+    .zip(expected_transactions)
+    {
+        assert_eq!(hex::encode(serialize(actual)), expected);
+    }
+}
+
+fn asset_terms(asset: UtxoAsset, amount: u64) -> Result<Terms> {
+    let terms = public_terms();
+    Terms::new_for_asset(
+        asset,
+        terms.leader,
+        terms.follower,
+        amount,
+        terms.lock1,
+        terms.lock2,
+        terms.fee_rate,
+        terms.leader_destination,
+        terms.follower_destination,
+    )
+}
+
+#[test]
+fn bitcoin_shares_segwit_graph_and_bip143_but_has_a_separate_asset_identity() {
+    let ltc = public_terms();
+    let btc = asset_terms(UtxoAsset::Bitcoin, ltc.amount).unwrap();
+    let lock = lock(&btc);
+    let bitcoin = Graph::build(&lock, &btc).unwrap();
+    let litecoin = Graph::build(&lock, &ltc).unwrap();
+    assert_eq!(btc.asset(), UtxoAsset::Bitcoin);
+    assert_eq!(bitcoin.asset(), UtxoAsset::Bitcoin);
+    for (a, b) in [
+        &bitcoin.refund,
+        &bitcoin.refund_spend,
+        &bitcoin.swipe,
+        &bitcoin.claim,
+    ]
+    .into_iter()
+    .zip([
+        &litecoin.refund,
+        &litecoin.refund_spend,
+        &litecoin.swipe,
+        &litecoin.claim,
+    ]) {
+        assert_eq!(serialize(a), serialize(b));
+    }
+    assert_eq!(
+        bitcoin.sighashes(&lock, &btc).unwrap(),
+        litecoin.sighashes(&lock, &ltc).unwrap()
+    );
+    assert_ne!(
+        bitcoin.digest(&lock, &btc).unwrap(),
+        litecoin.digest(&lock, &ltc).unwrap()
+    );
+    assert!(bitcoin.validate(&lock, &ltc).is_err());
+    assert!(litecoin.sighashes(&lock, &btc).is_err());
+    assert!(litecoin.digest(&lock, &btc).is_err());
+}
+
+#[test]
+fn bitcoin_money_bounds_apply_to_terms_decode_and_legacy_decoded_lock_outputs() {
+    let maximum = UtxoAsset::Bitcoin.max_money();
+    assert!(asset_terms(UtxoAsset::Bitcoin, maximum).is_ok());
+    assert!(asset_terms(UtxoAsset::Bitcoin, maximum + 1).is_err());
+    assert!(asset_terms(UtxoAsset::Litecoin, maximum + 1).is_ok());
+    let btc = asset_terms(UtxoAsset::Bitcoin, 10_000_000).unwrap();
+    let original = lock(&btc);
+    assert!(SuppliedLockTransaction::decode_for_asset(
+        UtxoAsset::Bitcoin,
+        &serialize(original.transaction())
+    )
+    .is_ok());
+    let mut changed = original.transaction().clone();
+    changed.output[0].value = Amount::from_sat(maximum);
+    let raw = serialize(&changed);
+    assert!(SuppliedLockTransaction::decode_for_asset(UtxoAsset::Bitcoin, &raw).is_err());
+    let legacy_decoded = SuppliedLockTransaction::decode(&raw).unwrap();
+    assert!(Graph::build(&legacy_decoded, &btc).is_err());
+    assert!(Graph::build(&legacy_decoded, &public_terms()).is_ok());
+}
+
+#[test]
+fn bitcoin_preserves_fee_priority_and_refuses_dust_or_fee_exhaustion() {
+    let mut terms = asset_terms(UtxoAsset::Bitcoin, P2WSH_DUST).unwrap();
+    assert!(Graph::build(&lock(&terms), &terms).is_err());
+    terms.amount = 100_000;
+    terms.fee_rate = FeeRate::sat_per_kvb(10_000_000).unwrap();
+    assert!(Graph::build(&lock(&terms), &terms).is_err());
+    let btc = asset_terms(UtxoAsset::Bitcoin, 10_000_000).unwrap();
+    let graph = Graph::build(&lock(&btc), &btc).unwrap();
+    assert_eq!(
+        graph.refund.output[0].value.to_sat() - graph.claim.output[0].value.to_sat(),
+        CLAIM_FEE_BUFFER
+    );
+    assert!(graph.refund_spend.output[0].value.to_sat() >= P2WPKH_DUST);
+    assert!(graph.swipe.output[0].value.to_sat() >= P2WPKH_DUST);
+}

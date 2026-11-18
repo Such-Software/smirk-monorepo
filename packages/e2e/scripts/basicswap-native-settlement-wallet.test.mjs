@@ -3,10 +3,14 @@ import {createServer} from 'node:http';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import {build} from 'esbuild';
+import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
 import { randomUUID } from 'node:crypto';
 import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
+const pairModule=await build({entryPoints:[new URL('../../core/src/swaps/basicswap/chain-pair.ts',import.meta.url).pathname],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent'});
+const {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromDirection,nativePairFromAssets}=await import('data:text/javascript;base64,'+Buffer.from(pairModule.outputFiles[0].contents).toString('base64'));
 const base=join(tmpdir(),'settlement-argument-guard');
 const args = browser => ['--pkg',join(base,'closed-native-package'),'--wallet-pkg',join(base,'closed-wallet-package'),'--out',join(base,'new-proof-output'),'--browser',browser,'--admission',join(base,'admission.json'),'--expect-admission','a'.repeat(64)];
 test('settlement bindings resolve their exact source while all other private imports stay closed', async () => {
@@ -20,6 +24,16 @@ test('settlement bindings resolve their exact source while all other private imp
  assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
  await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
 });
+test('forward settlement links every reverse host import only to a throwing denial',async()=>{
+ const root=new URL('../../../',import.meta.url).pathname.replace(/\/$/,'');
+ const names=PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner'];
+ const result=await nativeWalletBundle(root,{stdin:{contents:`export {${names.join(',')}} from '@smirk/internal/protocol-reverse-owner';`,resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,plugins:[nativeSettlementPrivateBindings(root)]});
+ assert.ok(Object.keys(result.metafile.inputs).some(path=>path==='settlement-private-bindings:closed-reverse-owner'));
+ assert.ok(!Object.keys(result.metafile.inputs).some(path=>path.endsWith('/protocol-reverse-owner.ts')));
+ const closed=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+ for(const name of names){assert.equal(typeof closed[name],'function');assert.throws(()=>closed[name]());}
+ await assert.rejects(nativeWalletBundle(root,{stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",resolveDir:root},bundle:true,write:false,plugins:[nativeSettlementPrivateBindings(root)]}));
+});
 test('funded preparation diagnostic accepts only bounded public stage reasons',()=>{
  assert.equal(boundedFundedPreparationDiagnostic('stage-timer-fired'),'stage-timer-fired');
  for(const cause of ['clock-read','wall-rollback','monotonic-value','wallet-generation','wallet-identity','wallet-check'])assert.equal(boundedFundedPreparationDiagnostic(cause),cause);
@@ -29,7 +43,7 @@ test('funded preparation diagnostic accepts only bounded public stage reasons',(
 });
 test('synthetic leader projection closes only both source data rows and preserves the actual module',async()=>{
  const path=new URL('../../core/src/internal/native-ordinary-leader-admission.ts',import.meta.url).pathname,source=await readFile(path,'utf8'),ts=(await import('typescript')).default;
- const project=projectSettlementClosedLeader(source,path),compile=async text=>{const js=ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;return import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));};
+ const project=projectSettlementClosedLeader(source,path),compile=async text=>{const result=await build({stdin:{contents:text,sourcefile:path,resolveDir:dirname(path),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent'});return import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));};
  const original=await compile(source),closed=await compile(project.source);
  assert.equal(closed.currentOrdinaryLeaderAdmission(),null);assert.equal(closed.currentHistoricalLeaderSupport(),null);
  assert.deepEqual(Object.keys(closed).sort(),Object.keys(original).sort());
@@ -197,13 +211,18 @@ test('actual Core synthetic opener token prefix is one-use and binds wallet stor
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true),owner=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='openHistoricalLeaderSettlement');assert.ok(owner?.body);
  const statements=[];for(const row of owner.body.statements){if(ts.isVariableStatement(row)&&row.declarationList.declarations.some(n=>ts.isIdentifier(n.name)&&n.name.text==='loaded'))break;statements.push(row.getText(tree));}
  const code=ts.transpileModule(statements.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const tokens=new WeakMap(),run=new Function('syntheticHistoricalOpeners','refused','wallet','store','id','relayUrls','syntheticToken',code+';return synthetic;');
- const wallet={},store={},relays=Object.freeze(['ws://127.0.0.1:9000/relay']);let currents=0;
+ const tokens=new WeakMap(),AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+ const recovery={schema:1,ownerDescriptorJson:JSON.stringify({direction:'ltc-for-wow'})},descriptor={recoveryDescriptorJson:'{}'};
+ const dependencies={syntheticHistoricalOpeners:tokens,refused:()=>Error('refused'),settlementHash(){},validateSettlementDescriptor:()=>descriptor,validateRecoveryDescriptor:()=>recovery,nativePairFromDirection};
+ const run=new AsyncFunction(...Object.keys(dependencies),'wallet','store','id','relayUrls','syntheticToken',code+';return {synthetic,pair};');
+ const wallet={},store={assertCurrent(){},async readCase(){return {phase:'Ready',capsule:{},descriptor:'{}'};}},relays=Object.freeze(['ws://127.0.0.1:9000/relay']);let currents=0;
+ const invoke=(w,s,id,r,token)=>run(...Object.values(dependencies),w,s,id,r,token);
  const mint=()=>{const key=Object.freeze({});tokens.set(key,{wallet,store,id:'1'.repeat(64),relays,current(){currents++;}});return key;};
- assert.equal(run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,undefined),undefined);
- const token=mint();assert.ok(run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,token));assert.equal(tokens.has(token),false);assert.equal(currents,1);
- assert.throws(()=>run(tokens,()=>Error('refused'),wallet,store,'1'.repeat(64),relays,token));
- for(const [w,s,id,r]of [[{},store,'1'.repeat(64),relays],[wallet,{},'1'.repeat(64),relays],[wallet,store,'2'.repeat(64),relays],[wallet,store,'1'.repeat(64),[...relays]]])assert.throws(()=>run(tokens,()=>Error('refused'),w,s,id,r,mint()));
+ const ordinary=await invoke(wallet,store,'1'.repeat(64),relays,undefined);assert.equal(ordinary.synthetic,undefined);assert.equal(ordinary.pair,LEGACY_NATIVE_CHAIN_PAIR);
+ const token=mint(),opened=await invoke(wallet,store,'1'.repeat(64),relays,token);assert.ok(opened.synthetic);assert.equal(opened.pair,LEGACY_NATIVE_CHAIN_PAIR);assert.equal(tokens.has(token),false);assert.equal(currents,1);
+ await assert.rejects(invoke(wallet,store,'1'.repeat(64),relays,token));
+ for(const [w,s,id,r]of [[{},store,'1'.repeat(64),relays],[wallet,{},'1'.repeat(64),relays],[wallet,store,'2'.repeat(64),relays],[wallet,store,'1'.repeat(64),[...relays]]])await assert.rejects(invoke(w,s,id,r,mint()));
+ recovery.ownerDescriptorJson=JSON.stringify({direction:'unrecognized'});await assert.rejects(invoke(wallet,store,'1'.repeat(64),relays,mint()));
 });
 test('actual historical callback keeps live synthetic source and stored identity checks',async()=>{
  const ts=(await import('typescript')).default,source=await readFile(new URL('../../core/src/swaps/basicswap/protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
@@ -211,6 +230,8 @@ test('actual historical callback keeps live synthetic source and stored identity
  for(const row of owner.body.statements)if(ts.isVariableStatement(row))for(const declaration of row.declarationList.declarations)if(ts.isIdentifier(declaration.name)&&declaration.name.text==='historicalCurrent')callback=declaration;
  assert.ok(callback);const code=ts.transpileModule('const '+callback.getText(tree)+';',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let current=true,stored=true,calls=0;
- const invoke=new Function('synthetic','recovery','refused','assertSyntheticHistoricalSettlementBinding','id','followerProductSource','descriptor','assertNativeHistoricalProduct','nativeProductSurface','loaded',code+';return historicalCurrent;')({current(){calls++;if(!current)throw Error('revoked');}},{schema:1},()=>Error('refused'),()=>{if(!stored)throw Error('stored');},'1'.repeat(64),()=>({}),{},()=>{throw Error('ordinary path must not be used');},()=> 'browser',{});
- invoke();assert.equal(calls,1);current=false;assert.throws(invoke);current=true;stored=false;assert.throws(invoke);
+ const create=new Function('synthetic','recovery','refused','assertSyntheticHistoricalSettlementBinding','id','followerProductSource','descriptor','assertNativeHistoricalProduct','nativeProductSurface','loaded','pair','LEGACY_NATIVE_CHAIN_PAIR',code+';return historicalCurrent;');
+ const bind=pair=>create({current(){calls++;if(!current)throw Error('revoked');}},{schema:1},()=>Error('refused'),()=>{if(!stored)throw Error('stored');},'1'.repeat(64),()=>({}),{},()=>{throw Error('ordinary path must not be used');},()=> 'browser',{},pair,LEGACY_NATIVE_CHAIN_PAIR);
+ const invoke=bind(LEGACY_NATIVE_CHAIN_PAIR);invoke();assert.equal(calls,1);current=false;assert.throws(invoke);current=true;stored=false;assert.throws(invoke);stored=true;
+ assert.throws(bind(nativePairFromAssets('btc','xmr')));
 });

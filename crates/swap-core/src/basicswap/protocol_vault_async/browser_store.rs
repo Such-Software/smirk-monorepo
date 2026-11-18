@@ -281,14 +281,14 @@ impl BrowserFencedStore {
     #[cfg(feature="browser-owned-reverse")]
     pub(super) fn claim_reverse_follower_protocol(host:JsValue,session:&super::ImmutableSession,generation:u64)->StoreResult<Self> {
         if session.role!=crate::basicswap::protocol_vault::SignerRole::Follower
-            || session.direction!=crate::basicswap::negotiation::Direction::WowForLtc {return Err(StoreError::LeaseLost);}
+            || session.direction.utxo_first() {return Err(StoreError::LeaseLost);}
         Self::claim_bound(host,super::state_v2::namespace(session),session.digest(),session.deadline,Some(generation))
     }
     #[cfg(feature = "browser-owned-follower")]
     pub(super) fn claim_follower_protocol(host:JsValue,session:&super::ImmutableSession,generation:u64)->StoreResult<Self>{
         // ImmutableSession supports only Mainnet at construction.
         if session.role!=crate::basicswap::protocol_vault::SignerRole::Follower
-            || session.direction!=crate::basicswap::negotiation::Direction::LtcForWow{return Err(StoreError::LeaseLost);}
+            || !session.direction.utxo_first(){return Err(StoreError::LeaseLost);}
         Self::claim_bound(host,super::state_v2::namespace(session),session.digest(),session.deadline,Some(generation))
     }
     #[cfg(all(feature = "browser-owned-follower", feature = "browser-owned-follower-recovery"))]

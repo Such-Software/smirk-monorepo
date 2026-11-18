@@ -1,7 +1,8 @@
 import {captureSendFeeScope,approveExactFee,approveExactFeeWith,type SendFeeScope} from './send-fee-consent';
 import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
-import { assertDistinctWowSweepSource } from '@smirk/core/internal/wallet-authority';
-import { assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
+import { assertDistinctPrivacySweepSource } from '@smirk/core/internal/wallet-authority';
+import { assertUtxoSpendLease,createUtxoSpendPlan,type LtcSpendLease,assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
+import { utxoSpendLedger } from './singletons';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 /**
  * Receiver-side tip claim handler.
@@ -799,6 +800,17 @@ export async function sweepUtxoKey(
   wallet: UnlockedWallet,
   opts: SweepOptions = {},
 ): Promise<SweepOutcome> {
+  const lease=await utxoSpendLedger.begin(wallet,asset);
+  try{return await sweepUtxoKeyOwned(asset,tipPrivateKey,tipAddress,wallet,opts,lease);}
+  finally{await lease.close();}
+}
+
+async function sweepUtxoKeyOwned(asset:'btc'|'ltc',tipPrivateKey:Uint8Array,tipAddress:string,wallet:UnlockedWallet,opts:SweepOptions,lease:LtcSpendLease):Promise<SweepOutcome> {
+  assertUtxoSpendLease(lease,wallet,asset);
+  const network=asset==='btc'?NETWORK:LTC_NETWORK;
+  const payment=p2wpkh(secp256k1.getPublicKey(tipPrivateKey,true),network);
+  if(payment.address!==tipAddress)throw Error('The sweep key does not match its source address.');
+  const provider=lease.provider;
   const captured=captureSendFeeScope(wallet,asset,opts.documentScope?.signal);
   const feeScope:SendFeeScope={...captured,current(){captured.current();opts.documentScope?.current();}};
   feeScope.current();
@@ -807,7 +819,7 @@ export async function sweepUtxoKey(
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
   }
 
-  const utxosResp = await chainProviders.utxo(asset).listOutputs(tipAddress);
+  const utxosResp = await provider.listOutputs(tipAddress);
   if (utxosResp.error || !utxosResp.data) {
     return {
       ok: false,
@@ -815,9 +827,11 @@ export async function sweepUtxoKey(
     };
   }
   const allUtxos = utxosResp.data.utxos.map(row=>({...row}));
-  const utxos = opts.settledOnly ? allUtxos.filter((u) => u.height > 0) : allUtxos;
+  lease.assertCurrent();
+  const held=lease.excludedInputs(),eligible=allUtxos.filter(u=>!held.has(`${u.txid}:${u.vout}`));
+  const utxos = opts.settledOnly ? eligible.filter((u) => u.height > 0) : eligible;
   const unsettledAtomic = allUtxos
-    .filter((u) => !utxos.includes(u))
+    .filter((u) => !held.has(`${u.txid}:${u.vout}`)&&!utxos.includes(u))
     .reduce((s, u) => s + BigInt(u.value), 0n);
   if (utxos.length === 0) {
     return {
@@ -825,7 +839,7 @@ export async function sweepUtxoKey(
       error:
         unsettledAtomic > 0n
           ? 'The funds at this address are still confirming. Try again after the next block.'
-          : 'No UTXOs at tip address — may already be claimed',
+          : held.size&&allUtxos.some(u=>held.has(`${u.txid}:${u.vout}`))?'These outputs are reserved by another wallet operation. Review saved payments or swaps.':'No UTXOs at tip address, it may already be claimed.',
     };
   }
 
@@ -833,7 +847,7 @@ export async function sweepUtxoKey(
   // For a sweep we can size the tx exactly: 1 P2WPKH input vsize ≈
   // 68 vB, 1 output ≈ 31 vB, base overhead ≈ 11 vB → ~110 vB per
   // input + 31 vB header + output for any input count.
-  const feeRates = await chainProviders.utxo(asset).estimateFee();
+  const feeRates = await provider.estimateFee();
   const tiers = feeRates.data?.model === 'rate-estimate' ? feeRates.data : undefined;
   // Relay-floored, degrading to the shared fallback when the estimate is
   // unavailable: an at-floor estimate (1.0 sat/vB) would make the sweep tx
@@ -877,28 +891,32 @@ export async function sweepUtxoKey(
     return { ok: false, error: failure instanceof Error ? failure.message : 'Not confirmed.' };
   }
 
-  const pubKey = secp256k1.getPublicKey(tipPrivateKey, true);
-  const network = asset === 'btc' ? NETWORK : LTC_NETWORK;
-  const payment = p2wpkh(pubKey, network);
+  lease.assertCurrent();
+  const operation=lease.mode==='ledger'?await lease.reserve(createUtxoSpendPlan(asset,{inputs:utxos.map(u=>({...u,ownerAddress:tipAddress})),destination:recipientAddress,amount:sweepSat,fee:feeSat,feeRate})):undefined;
+  lease.assertCurrent();
 
   const tx = new Transaction();
   for (const utxo of utxos) {
     tx.addInput({
       txid: utxo.txid,
       index: utxo.vout,
+      sequence:0xfffffffd,
       witnessUtxo: { script: payment.script, amount: BigInt(utxo.value) },
     });
   }
   tx.addOutputAddress(recipientAddress, BigInt(sweepSat), network);
   assertOperationSession(wallet);
   approval.consume(JSON.stringify({asset,tipAddress,recipientAddress,utxos,amount:summary.amountAtomic.toString(),fee:summary.feeAtomic.toString()}));
+  lease.assertCurrent();
   tx.sign(tipPrivateKey);
   tx.finalize();
 
   const txHex = hex.encode(tx.extract());
   assertOperationSession(wallet);
   approval.assertCurrent(exactPlan);
-  const broadcast = await chainProviders.utxo(asset).broadcast(txHex);
+  lease.assertCurrent();
+  if(operation){const submitted=await operation.submit(txHex);return submitted.ok?{ok:true,txid:submitted.txid,assetId:asset,amountAtomic:summary.amountAtomic,summary}:{ok:false,error:submitted.error??'The exact signed sweep is retained because submission is uncertain.'};}
+  const broadcast = await provider.broadcast(txHex);
   if (broadcast.error || !broadcast.data) {
     return {
       ok: false,
@@ -979,8 +997,8 @@ export async function sweepCryptonoteKeys(
   const captured=captureSendFeeScope(wallet,asset,opts.documentScope?.signal);
   const feeScope:SendFeeScope={...captured,current(){captured.current();opts.documentScope?.current();}};
   feeScope.current();
-  if (asset === 'wow') {
-    try { assertDistinctWowSweepSource(wallet, tipSpendKey); }
+  if (asset === 'wow'||asset === 'xmr') {
+    try { assertDistinctPrivacySweepSource(wallet, tipSpendKey,asset); }
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'WOW sweep source validation failed.' }; }
   }
   const recipientAddress = wallet.addresses[asset];

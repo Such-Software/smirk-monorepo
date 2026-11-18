@@ -1,3 +1,4 @@
+import {nativeChainPair,type NativeChainPair,type NativePairDirection,type NativePrivacyAsset,type NativeUtxoAsset} from '@smirk/core';
 import {consumeReversePreentryCancel} from './native-reverse-preentry-cancel';
 /** Shared lifetime and bounded relay mechanics. No relay callback performs a native transition. */
 import {sha256} from '@noble/hashes/sha256';
@@ -31,9 +32,9 @@ export function reverseRecord(value:unknown,keys:readonly string[]):Record<strin
  return Object.fromEntries(keys.map(k=>[k,fields[k]!.value]));
 }
 export interface ReverseAmounts {readonly ltcAtoms:string;readonly wowAtoms:string}
-export interface ReverseOfferAmounts {readonly coinFrom:'9';readonly coinTo:'3';readonly amountFrom:string;readonly amountTo:string}
+export interface ReverseOfferAmounts {readonly coinFrom:'6'|'9';readonly coinTo:'2'|'3';readonly amountFrom:string;readonly amountTo:string}
 export interface ReverseNativeView {
- readonly schema:1;readonly origin:'reverse-maker-follower-v1'|'reverse-requester-leader-v1';readonly direction:'wow-for-ltc';readonly protocolRole:'follower'|'leader';
+ readonly schema:1;readonly origin:'reverse-maker-follower-v1'|'reverse-requester-leader-v1';readonly direction:Extract<NativePairDirection,`${NativePrivacyAsset}-for-${NativeUtxoAsset}`>;readonly protocolRole:'follower'|'leader';
  readonly economicAmounts:ReverseAmounts;readonly offerAmounts:ReverseOfferAmounts;readonly phase:string;readonly validUntil:number;
 }
 export interface ReversePresentation {readonly economicAmounts:ReverseAmounts;readonly offerAmounts:ReverseOfferAmounts;readonly tradeDeadline:number}
@@ -41,10 +42,11 @@ export interface ReversePresentation {readonly economicAmounts:ReverseAmounts;re
 export function reversePresentation(value:ReverseNativeView,origin:ReverseNativeView['origin'],role:ReverseNativeView['protocolRole']):ReversePresentation{
  const row=reverseRecord(value,['schema','origin','direction','protocolRole','economicAmounts','offerAmounts','phase','validUntil']);
  const economic=reverseRecord(row.economicAmounts,['ltcAtoms','wowAtoms']),offer=reverseRecord(row.offerAmounts,['coinFrom','coinTo','amountFrom','amountTo']);
+ let pair:Readonly<NativeChainPair>;try{const selected=nativeChainPair(offer.coinFrom,offer.coinTo);if(selected.utxoFirst)return reverseRefuse('owner');pair=selected.pair;}catch{return reverseRefuse('owner');}
  const amount=(v:unknown):v is string=>typeof v==='string'&&/^[1-9][0-9]{0,19}$/.test(v)&&BigInt(v)<=0xffffffffffffffffn;
- if(row.schema!==1||row.origin!==origin||row.direction!=='wow-for-ltc'||row.protocolRole!==role||typeof row.phase!=='string'||!row.phase||row.phase.length>64
-   ||typeof row.validUntil!=='number'||!amount(economic.ltcAtoms)||!amount(economic.wowAtoms)||offer.coinFrom!=='9'||offer.coinTo!=='3'||offer.amountFrom!==economic.wowAtoms||offer.amountTo!==economic.ltcAtoms)return reverseRefuse('owner');
- return Object.freeze({economicAmounts:Object.freeze({ltcAtoms:economic.ltcAtoms,wowAtoms:economic.wowAtoms}),offerAmounts:Object.freeze({coinFrom:'9',coinTo:'3',amountFrom:economic.wowAtoms,amountTo:economic.ltcAtoms}),tradeDeadline:reverseTime(row.validUntil)});
+ if(row.schema!==1||row.origin!==origin||row.direction!==`${pair.privacy}-for-${pair.utxo}`||row.protocolRole!==role||typeof row.phase!=='string'||!row.phase||row.phase.length>64
+   ||typeof row.validUntil!=='number'||!amount(economic.ltcAtoms)||!amount(economic.wowAtoms)||offer.coinFrom!==pair.privacyCoinId||offer.coinTo!==pair.utxoCoinId||offer.amountFrom!==economic.wowAtoms||offer.amountTo!==economic.ltcAtoms)return reverseRefuse('owner');
+ return Object.freeze({economicAmounts:Object.freeze({ltcAtoms:economic.ltcAtoms,wowAtoms:economic.wowAtoms}),offerAmounts:Object.freeze({coinFrom:pair.privacyCoinId,coinTo:pair.utxoCoinId,amountFrom:economic.wowAtoms,amountTo:economic.ltcAtoms}),tradeDeadline:reverseTime(row.validUntil)});
 }
 export function copyReverseFrame(input:unknown,tag:string,now:number):NativeMakerCachedFrame{
  if(!input||typeof input!=='object')return reverseRefuse('bounds');

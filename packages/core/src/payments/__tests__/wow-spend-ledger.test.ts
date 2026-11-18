@@ -18,9 +18,15 @@ const {createWalletLwsMethods} = await import('../../api/wallet-lws');
 const {canonicalJson} = await import('../../state/session-state');
 import { hexToBytes } from '@noble/hashes/utils';
 const {SmirkLwsProvider} = await import('../../chain/smirk-backend');
-const {WalletWowSpendGate,assertDistinctWowSweepSource,assertWowSpendAdmission,wowLedgerLatchKey} = await import('../wow-spend-ledger');
+const {WalletWowSpendGate,assertDistinctPrivacySweepSource,assertDistinctWowSweepSource,assertPrivacySpendAdmission,assertWowSpendAdmission,wowLedgerLatchKey} = await import('../wow-spend-ledger');
 import type {WalletWowLedgerSnapshot,WowSpendPlan,WowSpendRecord} from '../wow-spend-ledger-record';
-const {validateWowSpendPlan,wowSpendPlanDigest,WOW_SPEND_ALGORITHM32,WOW_LEDGER_MAX_OPERATIONS,wowSpendPreparationDigest,validateWowLedgerSnapshot,wowLedgerDigest,wowLedgerNamespace,WowLedgerRefusal,appendWowBroadcastIntent,settleWowBroadcastIntent,assertWowBroadcastTransition,validateWowNativeSummary,wowWalletPublicIdentity} = await import('../wow-spend-ledger-record');
+const {privacySpendKind,validateWowSpendPlan,wowSpendPlanDigest,WOW_SPEND_ALGORITHM32,WOW_LEDGER_MAX_OPERATIONS,wowSpendPreparationDigest,validateWowLedgerSnapshot,wowLedgerDigest,wowLedgerNamespace,WowLedgerRefusal,appendWowBroadcastIntent,settleWowBroadcastIntent,assertWowBroadcastTransition,validateWowNativeSummary,wowWalletPublicIdentity} = await import('../wow-spend-ledger-record');
+
+// Bind the actual selected-asset record owner in every extracted source closure.
+function sourceFunction(...parts:string[]) {
+  const compiled=new Function('privacySpendKind',...parts);
+  return function(this:unknown,...args:unknown[]){return compiled.call(this,privacySpendKind,...args);};
+}
 
 test('fixed producer data closes the actual module and rejects nonliteral or ambiguous input', context=>{
   const observed=wowProducerProjection();assert.ok(observed);assert.equal(observed.output,false);assert.equal(observed.otherBytesPreserved,true);
@@ -187,6 +193,7 @@ test('legacy admission requires positive terminal IDB absence and binds the exac
     const admission = await owner.beginWowSpend(wallet);
     assert.equal(admission.mode, 'legacy'); assert.ok(env.probes() > 0); assert.equal(env.created(), 0); assert.ok(env.held() > 0);
     admission.assertLegacySpend(); assertWowSpendAdmission(admission, wallet);
+    assert.equal(assertPrivacySpendAdmission(admission,wallet,'wow'),admission);assert.throws(()=>assertPrivacySpendAdmission(admission,wallet,'xmr'));
     assert.throws(() => assertWowSpendAdmission({ ...admission }, wallet));
     chainProviders.setLws('wow', new SmirkLwsProvider('wow', api)); chainProviders.setLws('wow', original);
     assert.throws(() => admission.assertCurrent());
@@ -345,7 +352,7 @@ test('ordinary recovery summaries expose bounded active and historical rows with
   assert.ok(cls && ts.isClassDeclaration(cls));
   const method = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'listOrdinaryRecovery'); assert.ok(method);
   const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const Probe = new Function(code)(), probe = new Probe(), admission = {};
+  const Probe = sourceFunction(code)(), probe = new Probe(), admission = {};
   const first = record(), signed = { ...record(), id32: h('signed'), phase: 'Signed', preparation: { feeAtoms: '500', recipeHex: 'secret-recipe' },
     signed: { txid: h('signed-tx'), wireHex: 'private-wire', attempts: [{ state: 'unknown' }] } };
   let live = true, checks = 0; const session = { snapshot: { operations: [first, signed, { ...first, kind: 'FollowerWow' },
@@ -372,9 +379,9 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
   const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
   const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => { throw Error('unexpected confirmation read'); } });
-  const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(async () => { queries++; return plan(); }, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
+  const Probe = sourceFunction('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(async () => { queries++; return plan(); }, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
   const probe = new Probe();
-  const session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [{ kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
+  const session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [{ ...record(), kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
   probe.operationSession = () => session;
   probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
   const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>(), authorizeFee:async()=>{} };
@@ -386,7 +393,7 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   assert.equal(reserved.amountAtomic, plan().recipient.amount);
   await probe.reserveOrdinaryWalletSend({}, { ...request, amountAtomic: '0', sweep: true });
   assert.equal(queries, 2);
-  session.snapshot.operations=Array.from({length:WOW_LEDGER_MAX_OPERATIONS},()=>({kind:'OrdinaryWow',phase:'Signed',signed:{attempts:[{state:'unknown'}]}}));
+  session.snapshot.operations=Array.from({length:WOW_LEDGER_MAX_OPERATIONS},()=>({...record(),kind:'OrdinaryWow',phase:'Signed',signed:{attempts:[{state:'unknown'}]}}));
   await assert.rejects(probe.reserveOrdinaryWalletSend({},request),error=>error instanceof WowLedgerRefusal&&error.cause==='ordinary_operation_unresolved');
   assert.equal(queries,2);
 });
@@ -405,15 +412,15 @@ test('held ordinary queries cannot reserve after another send becomes Reserved o
     const held: Array<() => void> = [], session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [] as Array<{kind:string;phase:string;signed?:{attempts:Array<{state:string}>}}> }, current() {} };
     let finishCommit!: () => void, reservations = 0;
     const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => { throw Error('unexpected confirmation read'); } });
-    const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(
+    const Probe = sourceFunction('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(
       () => new Promise<WowSpendPlan>(resolve => { held.push(() => resolve(plan())); }), fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
     const probe = new Probe(); probe.operationSession = () => session;
     probe.reserveOrdinary = () => {
       reservations++; session.busy = true;
       const committed = new Promise(resolve => { finishCommit = () => {
         session.snapshot.operations.push(phase === 'SignedUnknown'
-          ? { kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }
-          : { kind: 'OrdinaryWow', phase: 'Reserved' });
+          ? { ...record(), kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }
+          : { ...record(), kind: 'OrdinaryWow', phase: 'Reserved' });
         session.busy = false; resolve({ phase: 'Reserved' });
       }; });
       return { reference: {}, committed };
@@ -445,7 +452,7 @@ test('ordinary reservation checks latest durable state after its awaited fence',
   const queue = await c1Private('queueOperation', { WowLedgerRefusal });
   let release!: () => void, writes = 0;
   const held = new Promise<void>(resolve => { release = resolve; });
-  const Probe = new Function('validateWowSpendPlan', 'assertLocalOrdinaryOwnership', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
+  const Probe = sourceFunction('validateWowSpendPlan', 'assertLocalOrdinaryOwnership', 'qualifiedAdmission', 'assertNoUnresolvedOrdinary',
     'exactOrdinarySweepPlans', 'randomId', 'operationRef', 'queueOperation', 'rotateOperationFence', 'wowSpendPlanDigest', 'persistOperationSnapshot', 'operationSummary', 'operationRow', 'WOW_LEDGER_MAX_OPERATIONS', 'fail', 'ordinaryWowStorageBudget', code)(
       (value:unknown) => value, () => {}, () => false, unresolved, new WeakSet(), () => h('new-operation'), () => ({}), queue,
       () => held, () => h('plan-digest'), async () => { writes++; }, () => ({}), () => ({}), 256, fail, await c1Private('ordinaryWowStorageBudget', {fail}));
@@ -454,7 +461,7 @@ test('ordinary reservation checks latest durable state after its awaited fence',
   const probe = new Probe(); probe.operationSession = () => session;
   const reserved = probe.reserveOrdinary({}, plan());
   await Promise.resolve();
-  session.snapshot.operations.push({ kind: 'OrdinaryWow', phase: 'Reserved' });
+  session.snapshot.operations.push({ ...record(), kind: 'OrdinaryWow', phase: 'Reserved' });
   release();
   await assert.rejects(reserved.committed, error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
   assert.equal(writes, 0);
@@ -483,23 +490,23 @@ test('replacing the fee estimator during an output read refuses before ordinary 
   const began = Date.now(), beganMono = performance.now(), owner = { captureSessionGeneration: () => 1 };
   const currentCode = ts.transpileModule(`const capturedModule=walletWasmArtifactDigest(),moduleMethods=${declaration('moduleMethods')};let revoked=false;const operationCurrent=${declaration('operationCurrent')};return operationCurrent`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const current = new Function('walletWowSpend', 'monero', 'walletWasmArtifactDigest', 'current', 'qualificationWallets', 'qualificationCurrent',
+  const current = sourceFunction('walletPrivacySpend', 'monero', 'walletWasmArtifactDigest', 'current', 'qualificationWallets', 'qualificationCurrent',
     'canonicalJson', 'wallet', 'fail', 'began', 'beganMono', 'generation', 'last', 'lastMono', 'validUntil', currentCode)
-    .call({ owner }, methods, monero, () => ({ state: 'ready' }), () => {}, new WeakMap(), () => {}, canonicalJson,
+    .call({ owner,asset:'wow' }, {forAsset(asset:string){assert.equal(asset,'wow');return methods;}}, monero, () => ({ state: 'ready' }), () => {}, new WeakMap(), () => {}, canonicalJson,
       wallet, fail, began, beganMono, 1, began, beganMono, began + 30000);
   const own = await c1Private('ownWowBoundedIo', { WowLedgerRefusal });
   const query = await c1Private('ordinaryQuery', { ownWowBoundedIo: own, fail });
   let release!: () => void, reservations = 0, queried = false;
   const held = new Promise(resolve => { release = () => resolve({ data: { outputs: [], per_byte_fee: 1, fee_mask: 1 } }); });
   const provider = {};
-  const session = { current, busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [] }, tasks: new Set<Promise<unknown>>(), signal: new AbortController().signal,
+  const session = { gate:{asset:'wow'}, current, busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [] }, tasks: new Set<Promise<unknown>>(), signal: new AbortController().signal,
     deadline: began + 30000, monotonicDeadline: beganMono + 30000, provider, wallet,
     listOutputs: (_address:string,_view:string,options:{trackTerminal:(promise:Promise<unknown>)=>void}) => { queried=true; options.trackTerminal(held.then(() => {})); return held; },
     getRandomOutputs: async () => { throw Error('unexpected decoy read'); } };
   const sendCode = ts.transpileModule(`class Probe {${send.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
   const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => { throw Error('unexpected confirmation read'); } });
-  const Probe = new Function('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', sendCode)(
+  const Probe = sourceFunction('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', sendCode)(
     async () => { await query(session, 'outputs', 'view', 0); return plan(); }, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
   const probe = new Probe(); probe.operationSession = () => session;
   probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
@@ -519,7 +526,7 @@ async function c1Private(name: string, dependencies: Record<string, unknown>): P
   const node = ast.statements.find(value => ts.isFunctionDeclaration(value) && value.name?.text === name);
   assert.ok(node && ts.isFunctionDeclaration(node));
   const js = ts.transpileModule(node.getText(ast).replace(/^export /, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-  return new Function(...Object.keys(dependencies), js + '; return ' + name)(...Object.values(dependencies)) as (...args: unknown[]) => unknown;
+  return sourceFunction(...Object.keys(dependencies), js + '; return ' + name)(...Object.values(dependencies)) as (...args: unknown[]) => unknown;
 }
 test('C1 shipping entry is closed before platform, wallet, codec or native access', async () => {
   const { createWowOrdinaryLedgerQualification, resumeWowOrdinaryLedgerQualification, wowOrdinaryLedgerQualificationFailure } = await import('../wow-spend-ledger');
@@ -624,7 +631,7 @@ async function c1ExpectedCatch(cause: string) {
   const expected = await c1Private('expectedQualificationLedgerRefusal', { canonicalQualificationLedgerCause: canonical });
   const js = ts.transpileModule('function run(input: unknown, row: {phase:string}) { let refused=false; try { throw input; } '
     + (clause as import('typescript').CatchClause).getText(ast) + '; return refused; }', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
-  return new Function('expectedQualificationLedgerRefusal', js + '; return run;')(expected) as (value: unknown, row: {phase:string}) => boolean;
+  return sourceFunction('expectedQualificationLedgerRefusal', js + '; return run;')(expected) as (value: unknown, row: {phase:string}) => boolean;
 }
 test('C1 actual expected-refusal catches preserve unexpected and hostile first values through retirement', async () => {
   const { wowOrdinaryLedgerQualificationFailure } = await import('../wow-spend-ledger');
@@ -864,7 +871,7 @@ test('actual read-only snapshot body joins failed retirement and retains a falsy
   const js=ts.transpileModule('class Probe {'+method.getText(ast)+'}; return Probe',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   let release!:()=>void;const hold=new Promise<void>(yes=>{release=yes});let retired=false;
   const admission={mode:'ledger',async close(){await hold;retired=true;throw new Error('retirement')}};
-  const Probe=new Function('sessions',js)({get(){throw undefined}});
+  const Probe=sourceFunction('sessions',js)({get(){throw undefined}});
   const probe=new Probe();probe.enter=async()=>admission;
   let settled=false;const pending=probe.captureFollowerBackupSnapshot({});void pending.then(()=>settled=true,()=>settled=true);
   await Promise.resolve();await Promise.resolve();assert.equal(settled,false);release();
@@ -887,7 +894,7 @@ test('ordinary confirmation reads the exact authenticated wire and requires trac
   const own=await c1Private('ownWowBoundedIo',{WowLedgerRefusal});let validated=0,called=0,tracked=true;
   const api={async getWowEvidence(input:any,options:any){called++;assert.equal(input.transaction,row.signed.txid);if(tracked)options.trackTerminal(Promise.resolve());return {data:f.evidence};}};
   const observe=await c1Private('observeOrdinaryInclusion',{validateCachedSigned:()=>{validated++;},fail:(cause:string)=>{throw new WowLedgerRefusal(cause);},ownWowBoundedIo:own,api,verifyWowOrdinaryInclusion});
-  const session={current(){},signal:new AbortController().signal,deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,tasks:new Set<Promise<unknown>>()};
+  const session={gate:{asset:'wow'},current(){},signal:new AbortController().signal,deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,tasks:new Set<Promise<unknown>>()};
   const result=await observe(session,row) as {sourceAnchor32:string};assert.equal(result.sourceAnchor32,f.evidence.tip_hash);assert.equal(validated,1);assert.equal(called,1);assert.equal(session.tasks.size,0);
   tracked=false;await assert.rejects(observe(session,row),/WOW confirmation read retirement failed/);assert.equal(session.tasks.size,1);
 });
@@ -923,7 +930,7 @@ test('ordinary confirmation records only authenticated exact observations, after
   let saved:any={...record(),phase:'Signed',signed:{txid:h('signed'),attempts:[{state:'unknown'}]}},valid=true,conflict=false,release!:()=>void,writes=0;
   const held=new Promise<void>(resolve=>{release=resolve;});
   const session={current(){},snapshot:{operations:[saved]},busy:false,poisoned:false,confirmedOrdinary:new Set<string>(),tasks:new Set<Promise<unknown>>(),admission:{async close(){}}};
-  const Gate=new Function('ordinaryOperationRow','fail','queueOperation','reconcileCachedSigned','observeOrdinaryInclusion','ordinaryConflictCandidates','observeOrdinaryConflict','persistOperationRow',code)(
+  const Gate=sourceFunction('ordinaryOperationRow','fail','queueOperation','reconcileCachedSigned','observeOrdinaryInclusion','ordinaryConflictCandidates','observeOrdinaryConflict','persistOperationRow',code)(
     ()=>saved,fail,queue,()=>{throw Error('unexpected intent');},async()=>valid?{sourceAnchor32:h('anchor'),confirmations:10}:null,
     async()=>conflict?[h('conflict')]:[],async()=>({transaction32:h('conflict'),sourceAnchor32:h('anchor'),confirmations:10,keyImages32:[saved.plan.inputs[0].keyImage32]}),
     async (_session:unknown,next:unknown)=>{writes++;await held;saved=next;});
@@ -943,7 +950,7 @@ test('interrupted preparation keeps its hold until the exact unsigned release is
   const fail=(cause:string):never=>{throw new WowLedgerRefusal(cause);},queue=await c1Private('queueOperation',{WowLedgerRefusal});let row:WowSpendRecord={...record(),phase:'PreparingStarted'},release!:()=>void;
   const held=new Promise<void>(resolve=>{release=resolve;}),session={current(){},busy:false,poisoned:false,tasks:new Set<Promise<unknown>>(),admission:{async close(){}}};
   const transition=(await import('../wow-spend-ledger-record')).transitionWowSpendRecord;
-  const Gate=new Function('ordinaryOperationRow','queueOperation','operationRow','fail','persistOperationRow','transitionWowSpendRecord',code)(
+  const Gate=sourceFunction('ordinaryOperationRow','queueOperation','operationRow','fail','persistOperationRow','transitionWowSpendRecord',code)(
     ()=>row,queue,()=>row,fail,async (_session:unknown,next:WowSpendRecord)=>{await held;row=next;},transition);
   const gate=new Gate();gate.operationSession=()=>session;const pending=gate.releaseInterruptedPreparation({},{});await Promise.resolve();
   assert.equal(row.phase,'PreparingStarted');await assert.rejects(gate.releaseInterruptedPreparation({},{}));release();await pending;assert.equal(row.phase,'ReleasedBeforeSigning');
@@ -958,7 +965,7 @@ test('history is only a candidate hint; conflict needs exact parsed wire, held i
   const row:any={...record(),phase:'Signed',signed:{txid:h('different own tx')},plan:{...plan(),inputs:[{...plan().inputs[0],keyImage32:vector.keyImages32[0]}]}};
   const own=await c1Private('ownWowBoundedIo',{WowLedgerRefusal}),fail=(cause:string):never=>{throw new WowLedgerRefusal(cause);};let reads=0;
   const history=async (_address:string,_view:string,options:any)=>{options.trackTerminal(Promise.resolve());return {data:{asset:'wow',transactions:[{txid:vector.transaction32,spent_outputs:[{key_image:vector.keyImages32[0]}]}]}};};
-  const session={current(){},provider:{},getHistory:history,wallet:{addresses:{wow:'public'},keys:{wow:{privateViewKey:new Uint8Array(32).fill(7)}}},
+  const session={gate:{asset:'wow'},current(){},provider:{},getHistory:history,wallet:{addresses:{wow:'public'},keys:{wow:{privateViewKey:new Uint8Array(32).fill(7)}}},
     signal:new AbortController().signal,deadline:Date.now()+30000,monotonicDeadline:performance.now()+30000,tasks:new Set<Promise<unknown>>()};
   const candidates=await c1Private('ordinaryConflictCandidates',{ownWowBoundedIo:own,bytesToHex:(await import('@noble/hashes/utils')).bytesToHex,fail});
   assert.deepEqual(await candidates(session,row),[vector.transaction32]);
@@ -974,9 +981,9 @@ test('a full retained ledger still permits reopening its original signed row', a
   const code=ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const row={...record(),phase:'Signed'},authority=row.authorityHistory[0]!,session={current(){},snapshot:{schema:2,operations:[row,...Array.from({length:WOW_LEDGER_MAX_OPERATIONS-1},(_,i)=>({...record(),id32:h('full-'+i),phase:'ReleasedBeforePreparation'}))],revision:1},authority:()=>authority};
   let writes=0;const fail=(cause:string):never=>{throw new WowLedgerRefusal(cause);};
-  const Gate=new Function('allWowLedgerRows','queueOperation','rotateOperationFence','persistOperationRow','operationRef','fail',code)((await import('../wow-spend-ledger-record')).allWowLedgerRows,
+  const Gate=sourceFunction('allWowLedgerRows','queueOperation','rotateOperationFence','persistOperationRow','operationRef','fail',code)((await import('../wow-spend-ledger-record')).allWowLedgerRows,
     (_session:unknown,work:()=>Promise<unknown>)=>work(),async()=>{},async()=>{writes++;},(_session:unknown,id:string)=>({id}),fail);
-  const gate=new Gate();gate.operationSession=()=>session;assert.equal((await gate.resumeOrdinary({},row.id32)).id,row.id32);assert.equal(writes,0);
+  const gate=new Gate();gate.asset='wow';gate.operationSession=()=>session;assert.equal((await gate.resumeOrdinary({},row.id32)).id,row.id32);assert.equal(writes,0);
 });
 test('WOW owner revokes when the selected evidence, history or underlying request method changes', async t => {
   const env=syntheticAbsence(),{owner,wallet,storage}=await fixture();
@@ -1101,7 +1108,7 @@ async function retryModel(){
  assert.ok(cls&&ts.isClassDeclaration(cls));const method=cls.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(ast)==='retryOrdinarySigned');assert.ok(method);
  const code=ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const deps={ordinaryOperationRow:()=>row,validateCachedSigned:()=>events.push('validate'),queueOperation:(_:unknown,work:()=>Promise<unknown>)=>work(),fail:(cause:string)=>{throw new WowLedgerRefusal(cause);},WowLedgerRefusal,wowRetryAnchor,wowRetryDigest,randomId:()=>h('retry '+ ++nextId),persistOperationRow:persist,ownWowBoundedIo:f.dependencies.ownWowBoundedIo,signedBroadcastSummary:f.dependencies.signedBroadcastSummary};
- const Gate=new Function(...Object.keys(deps),code)(...Object.values(deps)),gate=new Gate();gate.operationSession=()=>session;
+ const Gate=sourceFunction(...Object.keys(deps),code)(...Object.values(deps)),gate=new Gate();gate.operationSession=()=>session;
  return {f,gate,session,events,posts,get row(){return row;},set row(next:WowSpendRecord){row=next;}};
 }
 test('actual retry persists intent before each exact-wire post, including more than eight uncertain outcomes',async()=>{
@@ -1204,7 +1211,7 @@ test('WOW owner archives only positively revalidated submitted wire and retains 
   const cls=ast.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='WalletWowSpendGate');assert.ok(cls&&ts.isClassDeclaration(cls));
   const method=cls.members.find(node=>ts.isMethodDeclaration(node)&&node.name.getText(ast)==='observeOrdinarySigned');assert.ok(method);
   const code=ts.transpileModule('class Probe {'+method.getText(ast)+'};return Probe;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  const Gate=new Function('ordinaryOperationRow','fail','queueOperation','observeOrdinaryInclusion','ordinaryConflictCandidates','persistOperationRow',code)(()=>historical,fail,(_s:unknown,work:()=>unknown)=>work(),async()=>null,async()=>[],()=>{throw Error('Historical pages are immutable');});
+  const Gate=sourceFunction('ordinaryOperationRow','fail','queueOperation','observeOrdinaryInclusion','ordinaryConflictCandidates','persistOperationRow',code)(()=>historical,fail,(_s:unknown,work:()=>unknown)=>work(),async()=>null,async()=>[],()=>{throw Error('Historical pages are immutable');});
   const gate=new Gate();gate.operationSession=()=>session;
   assert.equal((await gate.observeOrdinarySigned({},{})).state,'unknown');assert.deepEqual(stored,before);
   assert.ok(session.excluded.has(h('spent-key')));assert.equal(historical.signed.wireHex,submitted.signed!.wireHex);
@@ -1229,4 +1236,32 @@ test('new-growth quota leaves an oversized legacy signed ledger readable with it
   assert.equal(codec.open(encrypted).operations[0]!.signed!.wireHex,'010203');
   recipe.fill(0);
  }finally{await owner.lock();}
+});
+
+test('selected privacy sweep refuses either current wallet key and scalar aliases before unmanaged signing',async()=>{
+ const {owner,wallet}=await fixture();try{for(const asset of ['wow','xmr'] as const){
+  assert.throws(()=>assertDistinctPrivacySweepSource(wallet,wallet.keys[asset].privateSpendKey,asset));
+  const {ed25519}=await import('@noble/curves/ed25519');let scalar=0n;for(let i=31;i>=0;i--)scalar=(scalar<<8n)|BigInt(wallet.keys[asset].privateSpendKey[i]!);scalar+=ed25519.CURVE.n;
+  const alias=new Uint8Array(32);for(let i=0;i<32;i++){alias[i]=Number(scalar&255n);scalar>>=8n;}
+  try{assert.throws(()=>assertDistinctPrivacySweepSource(wallet,alias,asset));}finally{alias.fill(0);}
+  assert.doesNotThrow(()=>assertDistinctPrivacySweepSource(wallet,new Uint8Array(32).fill(1),asset));
+ }}finally{await owner.lock();}
+});
+
+test('actual XMR admission preserves enrolled holds and refuses both legacy signing and WOW substitution',async()=>{
+ await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm',import.meta.url)));
+ const env=syntheticAbsence(),{owner,wallet,storage}=await fixture(persistentFixtureStorage());
+ try{
+  const {XMR_SPEND_ALGORITHM32}=await import('../wow-spend-ledger-record'),{privacyLedgerLatchKey}=await import('../wow-spend-ledger');
+  await writeBackendConfig(storage,{url:api.getBaseUrl(),apiStyle:api.getWalletApiStyle(),chosenAt:Date.now()});
+  const original=record(),selected=validateWowSpendPlan({...original.plan,asset:'xmr',algorithm32:XMR_SPEND_ALGORITHM32,inputs:original.plan.inputs.map(input=>({...input,ring:input.ring.slice(0,16)}))});
+  const row:WowSpendRecord={...original,kind:'OrdinaryXmr',plan:selected,planDigest32:wowSpendPlanDigest(selected)};
+  const codec=await owner.capturePrivacyLedgerCodec(wallet,'xmr'),state={...snapshot([row]),asset:'xmr' as const,namespace:codec.namespace};
+  env.existing(codec.seal(state));await storage.set(privacyLedgerLatchKey(wallet.fingerprint,'xmr'),{schema:1,fingerprint:wallet.fingerprint,namespace:codec.namespace,genesis:state.genesis,state:'Enrolled'});
+  const admission=await owner.beginPrivacySpend(wallet,'xmr');try{
+   assert.equal(assertPrivacySpendAdmission(admission,wallet,'xmr'),admission);assert.equal(admission.mode,'ledger');
+   assert(admission.excludedKeyImages().has(selected.inputs[0]!.keyImage32));assert.throws(()=>admission.assertLegacySpend());
+   assert.throws(()=>assertPrivacySpendAdmission(admission,wallet,'wow'));assert.throws(()=>assertPrivacySpendAdmission({...admission},wallet,'xmr'));
+  }finally{await admission.close();}assert.equal(env.held(),0);
+ }finally{await owner.lock();env.restore();}
 });

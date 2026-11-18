@@ -33,7 +33,8 @@ impl ReverseTerms {
     }
     fn validate(&self) -> Result<()> {
         let t = self.offer();
-        if !matches!(t.protocol_version, 7 | 8) || t.coin_from != 9 || t.coin_to != 3
+        let direction=crate::basicswap::negotiation::Direction::from_offer_ids(t.coin_from,t.coin_to)?;
+        if !matches!(t.protocol_version, 7 | 8) || direction.utxo_first() || (!direction.pair().is_legacy() && t.protocol_version!=8)
             || t.amount_to <= 100_000 || t.amount_to >= 1_000_000_000_000_000
             || t.amount_from <= 100_000_000 || t.amount_from >= 1_000_000_000_000_000_000
             || t.min_bid_amount != t.amount_from || !(600..=172800).contains(&t.time_valid)
@@ -92,6 +93,7 @@ impl ReverseMakerApproval {
         h.update(self.wallet); h.update(self.approval); self.terms.commit(&mut h);
         h.update(self.destination); h.update(self.deadline.to_be_bytes()); h.finalize().into()
     }
+    pub(in crate::basicswap) fn direction(&self) -> Result<Direction> { let t=self.terms(); Direction::from_offer_ids(t.coin_from,t.coin_to) }
     pub(in crate::basicswap) fn terms(&self) -> Offer { self.terms.offer() }
     pub(in crate::basicswap) fn economics(&self) -> ReverseEconomics { self.terms.economics() }
     pub(in crate::basicswap) fn fees(&self) -> (u64,u64) { (self.terms.fee_from,self.terms.fee_to) }
@@ -128,6 +130,7 @@ impl ReverseRequesterApproval {
         h.update(self.wallet);h.update(self.approval);self.terms.commit(&mut h);
         h.update(self.deadline.to_be_bytes());h.finalize().into()
     }
+    pub(in crate::basicswap) fn direction(&self)->Result<Direction> {let t=self.terms();Direction::from_offer_ids(t.coin_from,t.coin_to)}
     pub(in crate::basicswap) fn terms(&self)->Offer {self.terms.offer()}
     pub(in crate::basicswap) fn economics(&self)->ReverseEconomics {self.terms.economics()}
     pub(in crate::basicswap) fn deadline(&self)->u64 {self.deadline}
@@ -196,7 +199,7 @@ impl ReverseResponderRoute {
                 b"Smirk/reverse-maker-follower/responder/v1\0")},approval,initial:None})
     }
     pub(in crate::basicswap) fn check_intent(&self,intent:&crate::basicswap::negotiation::AuthenticatedNegotiation,now:u64)->Result<u64> {
-        intent.check_binding(&self.expected_intent(*intent.id()),now)?;
+        intent.check_binding(&self.expected_intent(*intent.id())?,now)?;
         let crate::basicswap::negotiation::NegotiationPayload::ReverseIntent(i)=intent.payload()
             else {return Err(Error("reverse follower requires authenticated intent"));};
         let terms=self.approval.terms();let r=&self.route;
@@ -208,10 +211,10 @@ impl ReverseResponderRoute {
         if now>=deadline {return Err(Error("reverse follower intent expired"));}
         Ok(deadline)
     }
-    pub(in crate::basicswap) fn expected_intent(&self,bid:[u8;28])->ExpectedContext {
-        let r=&self.route;ExpectedContext {scope:r.transcript,direction:Direction::WowForLtc,
+    pub(in crate::basicswap) fn expected_intent(&self,bid:[u8;28])->Result<ExpectedContext> {
+        let r=&self.route;Ok(ExpectedContext {scope:r.transcript,direction:self.approval.direction()?,
             offer_id:r.offer_id,bid_id:bid,expected_sender:r.requester,expected_recipient:r.maker,
-            expected_route_signer:r.requester_route,deadline:r.deadline}
+            expected_route_signer:r.requester_route,deadline:r.deadline})
     }
 }
 
@@ -273,10 +276,10 @@ impl ReverseRequesterRoute {
         Ok(crate::basicswap::negotiation::ReverseIntent {protocol_version:t.protocol_version,offer_id:self.route.offer_id,
             time_valid,amount_from:t.amount_from,amount_to:t.amount_to,message_nets:t.message_nets})
     }
-    pub(in crate::basicswap) fn expected_accept(&self,bid:[u8;28])->ExpectedContext {
-        let r=&self.route;ExpectedContext {scope:r.transcript,direction:Direction::WowForLtc,
+    pub(in crate::basicswap) fn expected_accept(&self,bid:[u8;28])->Result<ExpectedContext> {
+        let r=&self.route;Ok(ExpectedContext {scope:r.transcript,direction:self.approval.direction()?,
             offer_id:r.offer_id,bid_id:bid,expected_sender:r.maker,expected_recipient:r.requester,
-            expected_route_signer:r.maker_route,deadline:r.deadline}
+            expected_route_signer:r.maker_route,deadline:r.deadline})
     }
 }
 
@@ -296,7 +299,7 @@ impl AdmittedReverseFollower {
         let mut h=Sha256::new();h.update(b"Smirk/reverse-maker-follower/session/v1\0");
         h.update(r.transcript);h.update(intent.id());
         let session=ImmutableSession::new(origin.approval.wallet(),h.finalize().into(),Network::Mainnet,
-            Direction::WowForLtc,SignerRole::Follower,r.offer_id,r.requester,r.maker,
+            origin.approval.direction()?,SignerRole::Follower,r.offer_id,r.requester,r.maker,
             r.requester_route,r.maker_route,origin.initial.as_ref().map_or(deadline,|p|p.cutoff().min(now.saturating_add(u64::from(super::ACTIVE_BID_MESSAGE_TTL_SECONDS)))))?;
         Ok(Self {session,origin,negotiation_until:deadline,admitted_at:now,intent})
     }
@@ -330,7 +333,7 @@ impl AdmittedReverseLeader {
         proof:crate::basicswap::verification::VerifiedNegotiatedDleag,now:u64)->Result<Self> {
         use crate::basicswap::{negotiation::NegotiationPayload,verification::NegotiatedProofRole};
         own_intent.check(origin)?;
-        let expected=origin.expected_accept(own_intent.id());parent.check_binding(&expected,now)?;
+        let expected=origin.expected_accept(own_intent.id())?;parent.check_binding(&expected,now)?;
         let NegotiationPayload::ReverseIntentAccept(a)=parent.payload()
             else {return Err(Error("reverse leader requires authenticated intent accept"));};
         let binding=proof.binding();
@@ -349,7 +352,7 @@ impl AdmittedReverseLeader {
         let mut h=Sha256::new();h.update(b"Smirk/reverse-requester-leader/session/v1\0");
         h.update(r.transcript);h.update(own_intent.id());h.update(parent.id());h.update(proof.proof_sha256());
         let session=ImmutableSession::new(origin.approval.wallet(),h.finalize().into(),Network::Mainnet,
-            Direction::WowForLtc,SignerRole::Leader,r.offer_id,r.requester,r.maker,
+            origin.approval.direction()?,SignerRole::Leader,r.offer_id,r.requester,r.maker,
             r.requester_route,r.maker_route,deadline)?;
         Ok(Self {session,parent,proof,own_intent,economics:origin.approval.economics(),destination,
             approval:origin.approval.clone(),owner_scope:r.scope,offer_event:r.offer_event,request_event:r.request_event,
@@ -360,13 +363,13 @@ impl AdmittedReverseLeader {
     pub(in crate::basicswap) fn bid_id(&self)->[u8;28] {self.own_intent.id()}
 }
 
-fn namespace(wallet:[u8;32],approval:[u8;32],backend:[u8;32],domain:&[u8])->Result<[u8;32]> {
+fn namespace(wallet:[u8;32],approval:[u8;32],backend:[u8;32],domain:&[u8],direction:Direction)->Result<[u8;32]> {
     if backend==[0;32] {return Err(Error("reverse owner backend identity missing"));}
-    let mut h=Sha256::new();h.update(domain);h.update(wallet);h.update(approval);h.update(backend);Ok(h.finalize().into())
+    let mut h=Sha256::new();h.update(domain);h.update(wallet);h.update(approval);h.update(backend);if direction!=Direction::WowForLtc {h.update(b"Smirk/native-pair/v1\0");h.update([direction.tag()]);}Ok(h.finalize().into())
 }
 impl ReverseMakerApproval {
     pub(in crate::basicswap) fn namespace(&self,backend:[u8;32])->Result<[u8;32]> {
-        namespace(self.wallet,self.commitment(),backend,b"Smirk/reverse-maker-follower/namespace/v1\0")
+        namespace(self.wallet,self.commitment(),backend,b"Smirk/reverse-maker-follower/namespace/v1\0",self.direction()?)
     }
     pub(in crate::basicswap) fn protector(&self,root:&[u8;32],backend:[u8;32])->Result<zeroize::Zeroizing<[u8;32]>> {
         Ok(super::owner_keys::hkdf(root,&self.namespace(backend)?,b"Smirk/reverse-maker-follower/outbox-protector/v1\0"))
@@ -374,7 +377,7 @@ impl ReverseMakerApproval {
 }
 impl ReverseRequesterApproval {
     pub(in crate::basicswap) fn namespace(&self,backend:[u8;32])->Result<[u8;32]> {
-        namespace(self.wallet,self.commitment(),backend,b"Smirk/reverse-requester-leader/namespace/v1\0")
+        namespace(self.wallet,self.commitment(),backend,b"Smirk/reverse-requester-leader/namespace/v1\0",self.direction()?)
     }
     pub(in crate::basicswap) fn protector(&self,root:&[u8;32],backend:[u8;32])->Result<zeroize::Zeroizing<[u8;32]>> {
         Ok(super::owner_keys::hkdf(root,&self.namespace(backend)?,b"Smirk/reverse-requester-leader/outbox-protector/v1\0"))

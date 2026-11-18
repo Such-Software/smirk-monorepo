@@ -148,7 +148,7 @@ test('migrateLegacyWallet — reseal a REAL v0.2.4 blob into a v0.3 keystore', a
 
 // ===========================================================================
 // sweepLegacyBtcLtc: m/44' -> m/84' fund sweep (FUND-CRITICAL)
-const SWEEP_AUTH = { authorize: async () => {}, assertActive: () => {} };
+const SWEEP_AUTH: {utxoSpend?: import('../payments/utxo-spend-ledger').LtcSpendLease;authorize:()=>Promise<void>;assertActive:()=>void} = { authorize: async () => {}, assertActive: () => {} };
 // ===========================================================================
 
 /** A real unlocked v0.3 wallet (m/84' addresses) sealed from MNEMONIC. Built
@@ -203,9 +203,12 @@ async function withFakeUtxo<T>(
 ): Promise<T> {
   const real = chainProviders.utxo(asset);
   chainProviders.setUtxo(asset, fake);
+  const lease=asset==='btc'?await WALLET_KEYSTORE.beginUtxoSpend(WALLET,asset):undefined;
+  SWEEP_AUTH.utxoSpend=lease;
   try {
     return await fn();
   } finally {
+    await lease?.close();delete SWEEP_AUTH.utxoSpend;
     chainProviders.setUtxo(asset, real);
   }
 }
@@ -342,17 +345,15 @@ test('sweepLegacyBtcLtc — no legacy funds: empty UTXO set short-circuits', asy
   assert.equal(calls.broadcasts.length, 0);
 });
 
-test('sweepLegacyBtcLtc — locked wallet (no mnemonic) skips before any scan', async () => {
+test('sweepLegacyBtcLtc — copied wallet without mnemonic refuses before any scan', async () => {
   const storage = new InMemoryStorage();
   const { provider, calls } = fakeUtxo({ asset: 'btc', utxos: [utxo('a'.repeat(64), 0, 100_000, 100)], feeNormal: 5 });
   const locked: UnlockedWallet = { ...WALLET, mnemonic: undefined };
 
-  const res = await withFakeUtxo('btc', provider, () =>
+  await assert.rejects(withFakeUtxo('btc', provider, () =>
     sweepLegacyBtcLtc('btc', locked, storage, SWEEP_AUTH),
-  );
+  ));
 
-  assert.equal(res.status, 'skipped');
-  assert.match(res.reason ?? '', /unlock/);
   assert.equal(calls.scanned.length, 0);
 });
 

@@ -16,6 +16,8 @@ export const PUBLIC_PEER_HOST_IMPORTS = Object.freeze({
 });
 const records = new WeakMap();
 function fail(stage) { const error = new Error('Public peer worker refused: ' + stage + '.'); records.set(error, stage); throw error; }
+/** Reverse methods are linked only as denials in this forward-only qualification. */
+export function closedForwardReverseModule(){return PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner'].map(name=>`export function ${name}(){throw new Error("Reverse actions are outside the forward UI qualification");}`).join('\n');}
 export function publicPeerCause(error) { return records.get(error); }
 function data(value, keys) {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) fail('encoding');

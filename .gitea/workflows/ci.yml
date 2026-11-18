@@ -482,6 +482,8 @@ jobs:
     env:
       RUSTUP_HOME: ${{ runner.temp }}/rustup
       CARGO_HOME: ${{ runner.temp }}/cargo
+      # Later make targets also rebuild the wallet through their prerequisites.
+      WASM_WOW_SPEND_PREPARATION: '1'
     name: TypeScript workspace
     runs-on: ubuntu-latest
     steps:
@@ -548,7 +550,7 @@ jobs:
       - name: Native startup privacy guards (fundless)
         run: npm run test:native-startup-privacy-guards -w @smirk/e2e
       - name: Build WASM (browser target)
-        run: make wasm
+        run: make wasm WASM_WOW_SPEND_PREPARATION=1
 
       - name: Generate Node WASM bindings for observer integration tests
         run: make wasm-node-bindings
@@ -561,6 +563,9 @@ jobs:
 
       - name: Install TS deps
         run: npm install
+
+      - name: Build asset registry for native source admission
+        run: npm run build -w @smirk/assets
 
       - name: Native maker installed dependency guards (fundless)
         run: node --test packages/e2e/scripts/basicswap-native-maker-session-dependencies.test.mjs

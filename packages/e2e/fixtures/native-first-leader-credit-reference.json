@@ -67,10 +67,10 @@
     "transaction32": "d68260cbe2566b14f13cd3668d568262ac90ea0bed7711317112d2f37cd5ed4a"
   },
   "sources": {
-    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "d945eedd6b874329debe006eb4e6784c59167dff29c68ca7a551209dc8f2f97b",
+    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "fbe20d87ca4b9da7565f0b9d5ca11aa6b717476ad586c0a8925fc827a63a92db",
     "scripts/fixtures/first-native-credit-cross-check.rs": "194f0daf3b767dfb4d95c7d8fdf996b704390892fe2a6f65a0c587547c23556f",
     "scripts/generate-native-credit-fixture.mjs": "56e112355cc236663f85ea0ef185306c9ca085bbdbb8084a8802f043a3a8e45a",
-    "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "5f851e0727932a51b4c5d98718ea4f5a16f1bb50e27cd5aecdc3ef4d10988633",
+    "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "5a92b0c251090313d618e389e384bd647c3285955765f57388ea56ea9261fe67",
     "crates/monero-oxide/monero-oxide/src/block.rs": "65b27923cebfbef5699164de1facc2ecc9e1f405118a91aff6b430733737322d",
     "crates/monero-oxide/monero-oxide/src/merkle.rs": "040a6ec8d12d85c86b8d932a449cce7916e243e14af2197c5cf47389510bbd40",
     "crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json": "1370647149c62323c503a063becfd998e87b419d6e4b1a35d5735b1939514728",

@@ -900,17 +900,18 @@ mod leader_owner {
                 .guard_owned(&self.context)
                 .inspect_err(|_| self.owner.poisoned = true)
         }
-        fn context(&self, bid: [u8; 28]) -> ExpectedContext {
-            ExpectedContext {
+        fn context(&self, bid: [u8; 28]) -> Result<ExpectedContext> {
+            let terms = self.owner.owned()?.approval.terms();
+            Ok(ExpectedContext {
                 scope: self.route.transcript,
-                direction: Direction::LtcForWow,
+                direction: Direction::from_offer_ids(terms.coin_from, terms.coin_to)?,
                 offer_id: self.route.offer_id,
                 bid_id: bid,
                 expected_sender: self.route.taker,
                 expected_recipient: self.route.maker,
                 expected_route_signer: self.route.taker_route,
                 deadline: self.route.deadline,
-            }
+            })
         }
         fn receive(&mut self, bytes: &[u8]) -> Result<AuthenticatedNegotiation> {
             let now = self.guard()?;
@@ -956,7 +957,7 @@ mod leader_owner {
                     }
                     _ => return Err(Error("follower Bid or Split required")),
                 };
-                let expected = self.context(bid_id);
+                let expected = self.context(bid_id)?;
                 received.check_binding(&expected, now)?;
                 let valid_until = expected.deadline.min(received.expires()).min(semantic_until);
                 Ok(FollowerMessageMetadata { kind, message_id, bid_id, parent_id, sequence, valid_until })
@@ -982,7 +983,7 @@ mod leader_owner {
                 }
                 let parent = self.receive(bid)?;
                 let now = self.guard()?;
-                let expected = self.context(*parent.id());
+                let expected = self.context(*parent.id())?;
                 parent.check_binding(&expected, now)?;
                 if !matches!(parent.payload(), negotiation::NegotiationPayload::Bid(_)) {
                     return Err(Error("ordinary follower Bid required"));
@@ -1008,7 +1009,7 @@ mod leader_owner {
             if self.received {
                 return Err(Error("follower parent already retained"));
             }
-            let expected = self.context(*received.id());
+            let expected = self.context(*received.id())?;
             received.check_binding(&expected, now)?;
             if !matches!(received.payload(), negotiation::NegotiationPayload::Bid(_)) {
                 return Err(Error("ordinary follower Bid required"));

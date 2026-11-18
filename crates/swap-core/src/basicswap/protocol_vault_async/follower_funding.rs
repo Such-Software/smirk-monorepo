@@ -58,14 +58,18 @@ fn point(bytes: [u8; 32]) -> Result<curve25519_dalek::edwards::EdwardsPoint> {
     }
     Ok(p)
 }
-fn standard_address(spend: [u8; 32], view: [u8; 32]) -> Result<String> {
+fn standard_address_for(asset: crate::basicswap::chain_pair::PrivacyAsset, spend: [u8; 32], view: [u8; 32]) -> Result<String> {
     point(spend)?;
     point(view)?;
     // Stock WOW mainnet varint4146, then compressed spend and view points.
-    let mut address = vec![0xb2, 0x20];
+    let mut address = match asset { crate::basicswap::chain_pair::PrivacyAsset::Wownero => vec![0xb2, 0x20], crate::basicswap::chain_pair::PrivacyAsset::Monero => vec![18] };
     address.extend(spend);
     address.extend(view);
     Ok(monero_base58::encode_check(address))
+}
+#[cfg(test)]
+fn standard_address(spend: [u8; 32], view: [u8; 32]) -> Result<String> {
+    standard_address_for(crate::basicswap::chain_pair::PrivacyAsset::Wownero, spend, view)
 }
 pub(super) fn target(
     state: &state_refund_bundle::State,
@@ -85,7 +89,7 @@ pub(super) fn target(
     if spend.is_identity() || view.is_identity() {
         return Err(Failure::RoleAlias);
     }
-    let address = standard_address(spend.compress().to_bytes(), view.compress().to_bytes())?;
+    let address = standard_address_for(original.chain_pair().privacy, spend.compress().to_bytes(), view.compress().to_bytes())?;
     let body = lock.transaction();
     let claim_input = graph.claim.input.first().ok_or(Failure::Identity)?;
     let refund_input = graph.refund_spend.input.first().ok_or(Failure::Identity)?;
@@ -152,12 +156,13 @@ pub(super) struct Projection {
     pub(super) data: Value,
     pub(super) valid_until: u64,
     pub(super) first_exposure: bool,
+    pair: crate::basicswap::chain_pair::ChainPair,
 }
 impl Projection {
     pub(super) fn check_return(&self, now: u64) -> Result<()> {
         if now >= self.valid_until
             || self.first_exposure
-                && now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?
+                && now.checked_add(completion_budget_seconds(self.pair)).ok_or(Failure::Clock)?
                     >= self.valid_until
         {
             return Err(Failure::Clock);
@@ -165,8 +170,9 @@ impl Projection {
         Ok(())
     }
 }
-fn window(now: u64, until: u64, sequence: u32) -> Result<()> {
-    check_completion_budget(
+fn window(pair: crate::basicswap::chain_pair::ChainPair, now: u64, until: u64, sequence: u32) -> Result<()> {
+    check_completion_budget_for_pair(
+        pair,
         now,
         until,
         until,
@@ -201,7 +207,7 @@ impl StoredLtcLockEvidence {
             return Err(Failure::Clock);
         }
         let target = target(state, original)?;
-        window(now, m.valid_until, target.sequence)?;
+        window(original.chain_pair(), now, m.valid_until, target.sequence)?;
         let (source, anchor, mtp) = inspect_ltc_source(raw.as_bytes(), prior)?;
         if source.prior_anchor.is_some()!=prior.is_some() || source.refund.is_some() || source.claim.is_some() || (prior.is_none() && (source.refund_spend.is_some() || source.swipe.is_some()))
             || source.refund_spend.as_ref().is_some_and(Option::is_some) || source.swipe.as_ref().is_some_and(Option::is_some) {
@@ -258,7 +264,7 @@ impl StoredLtcLockEvidence {
             ))?)
             .ok_or(Failure::Clock)?;
         if mtp
-            .checked_add(MINIMUM_FUNDING_CSV_SECONDS)
+            .checked_add(minimum_funding_csv_seconds(original.chain_pair()))
             .ok_or(Failure::Clock)?
             >= maturity
         {
@@ -305,8 +311,9 @@ impl StoredLtcLockEvidence {
         }
         Ok(())
     }
-    fn projection(&self) -> Result<Projection> {
+    fn projection(&self, pair: crate::basicswap::chain_pair::ChainPair) -> Result<Projection> {
         Ok(Projection {
+            pair,
             valid_until: self.valid_until,
             first_exposure: false,
             data: json!({"schema":1,"kind":"follower-ltc-lock-snapshot",
@@ -345,7 +352,7 @@ pub(super) async fn retain<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore
             return Err(Failure::Identity);
         }
         saved.validate(&v.state, &v.original.admission)?;
-        let out = saved.projection()?;
+        let out = saved.projection(v.original.admission.chain_pair())?;
         a.guard(e)?;
         return Ok(PublicResult::FollowerLtcLockEvidenceRetained(out));
     }
@@ -367,8 +374,8 @@ pub(super) async fn retain<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCore
         return Err(Failure::Readback);
     }
     saved.validate(&v.state, &v.original.admission)?;
-    window(after, saved.valid_until, saved.target.sequence)?;
-    let mut out = saved.projection()?;
+    window(v.original.admission.chain_pair(), after, saved.valid_until, saved.target.sequence)?;
+    let mut out = saved.projection(v.original.admission.chain_pair())?;
     out.first_exposure = true;
     Ok(PublicResult::FollowerLtcLockEvidenceRetained(out))
 }
@@ -389,7 +396,7 @@ pub(super) async fn observe<S: AsyncFencedStore>(
     state
         .ltc_lock_evidence
         .as_ref()
-        .map(StoredLtcLockEvidence::projection)
+        .map(|saved| saved.projection(original.chain_pair()))
         .transpose()
 }
 #[cfg(test)]
@@ -517,10 +524,10 @@ pub(super) fn test_cold_snapshot(
 
 /// Nonserializable, current original-owner prerequisite. Historical data cannot create it.
 #[cfg(feature="basicswap-owned-follower-recovery")]
-pub(super) struct FreshLtcProof { pub(super) target:Target,pub(super) binding:[u8;32],pub(super) anchor:LtcAnchor,pub(super) recovery_supported:bool,pub(super) raw:String,until:u64,pub(super) checked:u64 }
+pub(super) struct FreshLtcProof { pub(super) target:Target,pub(super) binding:[u8;32],pub(super) anchor:LtcAnchor,pub(super) recovery_supported:bool,pub(super) raw:String,until:u64,pub(super) checked:u64,pair:crate::basicswap::chain_pair::ChainPair }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl FreshLtcProof {
-    pub(super) fn check(&self,now:u64)->Result<()>{if now<self.checked || now.checked_add(COMPLETION_BUDGET_SECONDS).ok_or(Failure::Clock)?>=self.until{Err(Failure::Clock)}else{Ok(())}}
+    pub(super) fn check(&self,now:u64)->Result<()>{if now<self.checked || now.checked_add(completion_budget_seconds(self.pair)).ok_or(Failure::Clock)?>=self.until{Err(Failure::Clock)}else{Ok(())}}
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 pub(super) fn recheck(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,raw:&str,now:u64)->Result<FreshLtcProof>{
@@ -534,7 +541,7 @@ pub(super) fn recheck_at_anchor(state:&state_refund_bundle::State,original:&admi
     if prior.source!=saved.source || prior.height<saved.tip_height{return Err(Failure::Identity);}
     let checked=StoredLtcLockEvidence::checked_with_prior(state,original,raw,now,Some(prior))?;
     let (source,_,_)=inspect_ltc_source(raw.as_bytes(),Some(prior))?;let recovery_supported=source.refund_spend.is_some() && source.swipe.is_some();
-    Ok(FreshLtcProof{target:checked.target,binding:checked.binding,anchor:LtcAnchor{height:checked.tip_height,hash:checked.tip_hash,source:checked.source},recovery_supported,raw:raw.to_owned(),until:checked.valid_until,checked:now})
+    Ok(FreshLtcProof{target:checked.target,binding:checked.binding,anchor:LtcAnchor{height:checked.tip_height,hash:checked.tip_hash,source:checked.source},recovery_supported,raw:raw.to_owned(),until:checked.valid_until,checked:now,pair:original.chain_pair()})
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 pub(super) async fn fresh<S:AsyncFencedStore,C:LiveContext,R:CryptoRngCore>(a:&Authority<S,C,R>,e:&mut Engine<R>,raw:&str)->Result<PublicResult>{

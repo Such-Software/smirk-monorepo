@@ -1,3 +1,4 @@
+import { LEGACY_NATIVE_CHAIN_PAIR, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Exact retained-generation compatibility, never initial funding authority. */
 import {currentHistoricalLeaderSupport} from './native-ordinary-leader-admission';
 import {currentHistoricalFollowerSupport} from './native-ordinary-follower-admission';
@@ -19,17 +20,17 @@ export function nativeHistoricalTupleMatches(policy:unknown,tuple:unknown,surfac
   &&(surface==='browser'?['browser','persistent-browser-mv3'].includes(platform.value):['desktop','native-desktop'].includes(platform.value))
   &&sameNativeHistoricalTuple(source.value,tuple));
 }
-export function currentNativeHistoricalProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,tuple:unknown):boolean {
+export function currentNativeHistoricalProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,tuple:unknown,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):boolean {
  if(!['browser','desktop'].includes(surface))return false;
  try{
-  const policy=role==='leader'?currentHistoricalLeaderSupport(surface):role==='follower'?currentHistoricalFollowerSupport(surface)
-   :role==='reverse-maker'?currentHistoricalReverseMakerSupport(surface):role==='reverse-requester'?currentHistoricalReverseRequesterSupport(surface):null;
+  const policy=role==='leader'?currentHistoricalLeaderSupport(surface,pair):role==='follower'?currentHistoricalFollowerSupport(surface,pair)
+   :role==='reverse-maker'?currentHistoricalReverseMakerSupport(surface,pair):role==='reverse-requester'?currentHistoricalReverseRequesterSupport(surface,pair):null;
   return nativeHistoricalTupleMatches(policy,tuple,surface);
  }catch{return false;}
 }
 export class NativeHistoricalProductRefusal extends Error {
  constructor(){super('Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.');}
 }
-export function assertNativeHistoricalProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,expected:unknown,loaded:unknown):void {
- if(!sameNativeHistoricalTuple(expected,loaded)||!currentNativeHistoricalProduct(role,surface,loaded))throw new NativeHistoricalProductRefusal();
+export function assertNativeHistoricalProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,expected:unknown,loaded:unknown,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):void {
+ if(!sameNativeHistoricalTuple(expected,loaded)||!currentNativeHistoricalProduct(role,surface,loaded,pair))throw new NativeHistoricalProductRefusal();
 }

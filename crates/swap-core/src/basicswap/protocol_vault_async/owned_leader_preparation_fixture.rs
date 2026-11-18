@@ -254,6 +254,9 @@ fn setup_policy(trade: bool) -> Setup { setup_counted(trade).0 }
 fn setup_counted(trade: bool) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock(trade, None) }
 fn setup_counted_lock(trade: bool, lock_value: Option<&str>) -> (Setup, Rc<Cell<usize>>) { setup_counted_lock_variant(trade, lock_value, 0) }
 fn setup_counted_lock_variant(trade: bool, lock_value: Option<&str>, variant: u8) -> (Setup, Rc<Cell<usize>>) {
+    setup_counted_lock_variant_pair(trade, lock_value, variant, None)
+}
+fn setup_counted_lock_variant_pair(trade: bool, lock_value: Option<&str>, variant: u8, pair: Option<crate::basicswap::chain_pair::ChainPair>) -> (Setup, Rc<Cell<usize>>) {
     let binding = if trade {
         #[cfg(test)] { let mut claim: serde_json::Value = serde_json::from_str(&super::owned_messaging::fixed_claim()).unwrap();
             claim["mode"] = "create-trade".into();
@@ -262,8 +265,13 @@ fn setup_counted_lock_variant(trade: bool, lock_value: Option<&str>, variant: u8
                 claim["approvalId32"] = hex::encode(hash(&[b"synthetic-approval-".as_slice(), &[variant]].concat())).into();
             }
             if let Some(lock_value) = lock_value { claim["proposal"]["lock_value"] = lock_value.into(); }
+            if let Some(pair) = pair {
+                claim["proposal"]["protocol_version"] = "8".into();
+                claim["proposal"]["coin_from"] = pair.utxo.coin_id().to_string().into();
+                claim["proposal"]["coin_to"] = pair.privacy.coin_id().to_string().into();
+            }
             OwnedStoreBinding::from_test_claim(&claim.to_string()).unwrap() }
-        #[cfg(not(test))] { let _ = (lock_value,variant); panic!("initial trade scheduler is native test only") }
+        #[cfg(not(test))] { let _ = (lock_value,variant,pair); panic!("initial trade scheduler is native test only") }
     } else { binding() };
     let backend = Rc::new(RefCell::new(Backend::new()));
     let store = OutboxStore::new(FakeStore(backend.clone()), &binding);
@@ -334,9 +342,12 @@ fn actor_policy(trade: bool) -> ActorSetup { actor_with_peer(trade, false) }
 fn actor_with_peer(trade: bool, live_peer: bool) -> ActorSetup { actor_with_peer_lock(trade, live_peer, None) }
 fn actor_with_peer_lock(trade: bool, live_peer: bool, lock_value: Option<&str>) -> ActorSetup { actor_with_peer_lock_variant(trade, live_peer, lock_value, 0) }
 fn actor_with_peer_lock_variant(trade: bool, live_peer: bool, lock_value: Option<&str>, variant: u8) -> ActorSetup {
+    actor_with_peer_lock_variant_pair(trade, live_peer, lock_value, variant, None)
+}
+fn actor_with_peer_lock_variant_pair(trade: bool, live_peer: bool, lock_value: Option<&str>, variant: u8, pair: Option<crate::basicswap::chain_pair::ChainPair>) -> ActorSetup {
     #[cfg(all(test, feature = "basicswap-owned-leader-continuation"))]
     if live_peer { continuation::reset_independent_test(); }
-    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock_variant(true, lock_value, variant).0 } else { setup() };
+    let (bridge, life, outbox, sibling) = if trade { setup_counted_lock_variant_pair(true, lock_value, variant, pair).0 } else { setup() };
     let offer = run(&outbox, bridge.prepare(discovery().public_key())).expect("original OFFER");
     #[cfg(feature = "basicswap-owned-leader-continuation")]
     let request = if live_peer { continuation::connect(&offer.wire, 100).unwrap() } else { request(&offer.wire, 100).unwrap() };
@@ -1117,9 +1128,10 @@ mod continuation {
             &hand.request, SessionKeys { messaging: taker(), route: route() }, &checked, now, &mut rng)).map_err(Failure::Protocol)?;
         run(&Rc::new(RefCell::new(Backend::new())), outbox.next_delivery(now, &mut rng)).map_err(Failure::Protocol)?;
         run(&Rc::new(RefCell::new(Backend::new())), outbox.accept_ack(&connection.event_id, &ack.connection, now, &mut rng)).map_err(Failure::Protocol)?;
+        let direction = Direction::from_offer_ids(checked.advertisement.terms.coin_from, checked.advertisement.terms.coin_to).map_err(Failure::Protocol)?;
         let intent = LocalTradeIntent::new(hash(b"fixed-continuation-peer-wallet"), hash(b"fixed-continuation-peer-intent"),
             checked.advertisement.terms.clone(), hash(b"fixed-continuation-peer-destination")[..20].try_into().map_err(|_| Failure::Identity)?,
-            now.checked_add(3600).ok_or(Failure::Clock)?, SignerRole::Follower, Direction::LtcForWow).map_err(Failure::Protocol)?;
+            now.checked_add(3600).ok_or(Failure::Clock)?, SignerRole::Follower, direction).map_err(Failure::Protocol)?;
         let route = FrozenProtocolRoute::from_requester(&checked, &connection, &ack, &intent, now).map_err(Failure::Protocol)?;
         let admitted = AdmittedPreBid::new(checked, route, intent, now).map_err(Failure::Protocol)?;
         let messaging = run(&Rc::new(RefCell::new(Backend::new())), outbox.pin_protocol_connection(&connection, &admitted, now)).map_err(Failure::Protocol)?;
@@ -1400,8 +1412,11 @@ mod funded_tests {
     fn flow_lock(lock_value: &str) -> FundedFlow { flow_lock_recipient(lock_value, None) }
     fn flow_lock_recipient(lock_value: &str, view: Option<[u8; 32]>) -> FundedFlow { flow_lock_recipient_variant(lock_value, view, 0) }
     fn flow_lock_recipient_variant(lock_value: &str, view: Option<[u8; 32]>, variant: u8) -> FundedFlow {
+        flow_lock_recipient_variant_pair(lock_value, view, variant, None)
+    }
+    fn flow_lock_recipient_variant_pair(lock_value: &str, view: Option<[u8; 32]>, variant: u8, pair: Option<crate::basicswap::chain_pair::ChainPair>) -> FundedFlow {
         let varied = |label: &[u8]| if variant == 0 { hash(label) } else { hash(&[label, &[variant]].concat()) };
-        let setup = actor_with_peer_lock_variant(true, true, Some(lock_value), variant);
+        let setup = actor_with_peer_lock_variant_pair(true, true, Some(lock_value), variant, pair);
         let (actor, life, backend, _) = &setup;
         run(backend, actor.begin(Request::CreateV3).unwrap()).unwrap();
         let created = {
@@ -1490,7 +1505,10 @@ mod funded_tests {
         let mut entropy = Zeroizing::new([0u8; 64]);
         rand_core::OsRng.fill_bytes(entropy.as_mut());
         if let Some(view) = view { entropy[32..].copy_from_slice(&view); }
-        let mut address = vec![0xb2, 0x20];
+        let mut address = match pair.map(|p| p.privacy) {
+            Some(crate::basicswap::chain_pair::PrivacyAsset::Monero) => vec![18],
+            _ => vec![0xb2, 0x20],
+        };
         for half in entropy.chunks_exact(32) {
             let s =
                 curve25519_dalek::scalar::Scalar::from_bytes_mod_order(half.try_into().unwrap());
@@ -2094,6 +2112,92 @@ mod funded_tests {
     #[test]
     fn funded_original_owner_caches_capsule_before_funding_and_reopens_without_authoring() {
         let _owner = completed_native_owner(0);
+    }
+    #[test]
+    fn authenticated_pair_owners_admit_matching_privacy_sources() {
+        use crate::basicswap::chain_pair::{ChainPair, PrivacyAsset, UtxoAsset};
+        for pair in [
+            ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Monero),
+            ChainPair::new(UtxoAsset::Litecoin, PrivacyAsset::Monero),
+            ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Wownero),
+            ChainPair::new(UtxoAsset::Litecoin, PrivacyAsset::Wownero),
+        ] {
+            let ((actor, life, backend, outbox), association, _key, policy) =
+                flow_lock_recipient_variant_pair("172800", None, 0, Some(pair));
+            let store = Store::new();
+            let pending = run(&backend, sealed::acknowledge_pending(&store, association.copy().unwrap(), hash(b"pair-fixture-pending"))).unwrap();
+            run(&backend, actor.begin(Request::AdmitLockSpend).unwrap()).unwrap();
+            run(&backend, actor.begin(Request::MaterializeLockSpend).unwrap()).unwrap();
+            run(&backend, actor.begin(Request::PrepareSettlementMessages { pending: Box::new(pending) }).unwrap()).unwrap();
+            let capsule = {
+                let engine = actor.0.engine.borrow(); let e = engine.as_ref().unwrap();
+                let StateEngine::LeaderLockSpendV6(v) = &e.flavor else { panic!("V6") };
+                settlement::SettlementCapsule::from_retained(v, association.copy().unwrap(), e.revision.unwrap(),
+                    settlement::FundingPolicy::parse(&policy).unwrap(), settlement::cached_release(v).unwrap(), 100).unwrap()
+            };
+            assert_eq!(capsule.chain_pair(), pair);
+            // Restore the actual authenticated descriptor and capsule, then test
+            // pair substitutions without emitting any retained custody bytes.
+            let descriptor_text = &association.recovery_descriptor;
+            let descriptor = owned_leader_recovery::Descriptor::parse(descriptor_text, association.wallet).unwrap();
+            let (session, _) = descriptor.settlement_public(association.wallet).unwrap();
+            assert_eq!(session.direction.pair(), pair);
+            assert_eq!(descriptor.json().unwrap(), *descriptor_text);
+            let mut descriptor_json: serde_json::Value = serde_json::from_str(descriptor_text).unwrap();
+            let original_direction = descriptor_json["session"]["direction"].clone();
+            if pair.is_legacy() {
+                assert!(original_direction.is_null());
+            } else {
+                assert!(!original_direction.is_null());
+                descriptor_json["session"].as_object_mut().unwrap().remove("direction");
+                assert!(owned_leader_recovery::Descriptor::parse(&descriptor_json.to_string(), association.wallet).is_err());
+            }
+            for bad in [serde_json::json!(0), serde_json::json!(255), serde_json::json!(1)] {
+                descriptor_json["session"]["direction"] = bad;
+                assert!(owned_leader_recovery::Descriptor::parse(&descriptor_json.to_string(), association.wallet).is_err());
+            }
+            let capsule_bytes = serde_json::to_vec(&capsule).unwrap();
+            let restored: settlement::SettlementCapsule = serde_json::from_slice(&capsule_bytes).unwrap();
+            restored.validate().unwrap();
+            assert_eq!(restored.chain_pair(), pair);
+            assert_eq!(serde_json::to_vec(&restored).unwrap(), capsule_bytes);
+            let mut capsule_json: serde_json::Value = serde_json::from_slice(&capsule_bytes).unwrap();
+            if pair.is_legacy() {
+                assert!(capsule_json.get("pair").is_none());
+            } else {
+                capsule_json.as_object_mut().unwrap().remove("pair");
+                let missing: settlement::SettlementCapsule = serde_json::from_value(capsule_json.clone()).unwrap();
+                assert!(missing.validate().is_err());
+            }
+            capsule_json["pair"] = serde_json::json!({"utxo":"litecoin","privacy":"wownero"});
+            let explicit_legacy: settlement::SettlementCapsule = serde_json::from_value(capsule_json.clone()).unwrap();
+            assert!(explicit_legacy.validate().is_err());
+            capsule_json["pair"] = serde_json::json!({"utxo":"bitcoin","privacy":"wownero"});
+            if pair != ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Wownero) {
+                let changed: settlement::SettlementCapsule = serde_json::from_value(capsule_json).unwrap();
+                assert!(changed.validate().is_err());
+            }
+            let raw = capsule.synthetic_evidence(true);
+            let view = super::super::wow_settlement::Capsule::LeaderClaim(&capsule).view();
+            let deposit = super::super::wow_settlement::wow_deposit_evidence::admit(&view, &raw).unwrap();
+            assert_eq!(super::super::wow_settlement::wow_deposit_evidence::ring_for_sweep(&deposit, &raw).unwrap().len(), pair.privacy.ring_len());
+            life.revoke(); run(&backend, actor.quiesce_and_release()).unwrap(); run(&outbox, life.store.close()).unwrap();
+        }
+    }
+    #[test]
+    fn pair_fixture_uses_actual_maker_offer_admission() {
+        use crate::basicswap::chain_pair::{ChainPair, PrivacyAsset, UtxoAsset};
+        for pair in [ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Monero),
+            ChainPair::new(UtxoAsset::Litecoin, PrivacyAsset::Monero),
+            ChainPair::new(UtxoAsset::Bitcoin, PrivacyAsset::Wownero),
+            ChainPair::new(UtxoAsset::Litecoin, PrivacyAsset::Wownero)] {
+            let ((bridge, life, outbox, _), _) = setup_counted_lock_variant_pair(true, Some("172800"), 0, Some(pair));
+            let offer = run(&outbox, bridge.prepare(discovery().public_key())).unwrap();
+            let received = b::receive(&offer.wire, &discovery(), 100).unwrap();
+            let checked = CheckedOffer::from_received(&received, 100).unwrap();
+            assert_eq!((checked.advertisement.terms.coin_from, checked.advertisement.terms.coin_to), pair.offer_ids(true));
+            life.revoke(); run(&outbox, life.store.close()).unwrap();
+        }
     }
     #[test]
     fn two_completed_native_records_keep_proofs_and_store_guards_distinct() {

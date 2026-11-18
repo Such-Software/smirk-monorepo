@@ -42,3 +42,38 @@ test('held multicase continuity keeps checking live proofs and cannot rearm afte
  assert.throws(()=>session.assertFundingContinuity(cursor),/funding_continuity_changed/);assert.equal(cursor.dead,true);
  assert.equal(predecessor.fence,'old');assert.equal(predecessor.revision,4);
 });
+
+test('mixed-asset funding inventory retains its sibling lock until in-flight reads and session retirement join',async()=>{
+ const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
+ const cls=tree.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='Session');assert(cls);
+ const helper=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='acquireSiblingInventory');assert(helper);
+ const compile=(text:string)=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const failRead of [false,true]){
+  const events:string[]=[];let release!:()=>void,reading!:()=>void;const held=new Promise<void>(r=>release=r),began=new Promise<void>(r=>reading=r);
+  const codec={namespace:'btc-only'},wallet={},storage={},cursor={};let live=true;
+  const owner={async captureUtxoLedgerCodec(w:unknown,asset:string){assert.equal(w,wallet);assert.equal(asset,'btc');events.push('codec');return codec;}};
+  const database={async close(){events.push('sibling-db-close');}};
+  const acquire=new Function('backupLock','Database','readOwnedLtcBackupInventory',compile(helper.getText(tree))+';return acquireSiblingInventory;')(
+   async(name:string)=>{assert(name.endsWith(codec.namespace));events.push('sibling-lock');return{async close(){events.push('sibling-lock-close');}};},
+   {async open(_signal:unknown,_snapshot:unknown,_create:unknown,asset:string){assert.equal(asset,'btc');events.push('sibling-db');return database;}},
+   async(_storage:unknown,_fingerprint:unknown,c:unknown,db:unknown,current:()=>void)=>{assert.equal(c,codec);assert.equal(db,database);events.push('read');reading();await held;current();if(failRead)throw Error('synthetic-read');return {asset:'btc'};});
+  const Session=new Function('acquireSiblingInventory','utxoRecordAsset','fail',compile(cls.getText(tree))+';return Session;')(acquire,()=> 'ltc',(cause:string)=>{throw Error(cause);});
+  const session:any=Object.create(Session.prototype);Object.assign(session,{state:{},fundingRoute:{signal:new AbortController().signal},siblingReads:new Set(),siblingInventories:new Map(),fundingIo:new Set(),tail:Promise.resolve(),
+   assertFundingContinuity(value:unknown){assert.equal(value,cursor);if(!live)throw Error('retired');},stopFunding(){live=false;events.push('stop');},database:{async close(){events.push('selected-db-close');}}});
+  const read=session.readSiblingInventory(owner,storage,wallet,'btc',cursor);void read.catch(()=>{});await began;
+  if(failRead){const close=session.close();await Promise.resolve();assert(!events.includes('sibling-lock-close'));release();await assert.rejects(read);await close;}
+  else{release();assert.deepEqual(await read,{asset:'btc'});assert(!events.includes('sibling-lock-close'));await session.close();}
+  assert(events.indexOf('read')<events.indexOf('sibling-db-close'));assert(events.indexOf('sibling-db-close')<events.indexOf('sibling-lock-close'));assert(events.indexOf('sibling-lock-close')<events.indexOf('selected-db-close'));
+ }
+});
+
+test('sibling acquisition revocation retires opened database and lock before refusing',async()=>{
+ const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
+ const helper=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='acquireSiblingInventory');assert(helper);
+ const code=ts.transpileModule(helper.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const events:string[]=[];let live=true;
+ const acquire=new Function('backupLock','Database','readOwnedLtcBackupInventory',code+';return acquireSiblingInventory;')(
+  async()=>({async close(){events.push('lock-close');}}),{async open(){live=false;return{async close(){events.push('db-close');}};}},()=>{throw Error('read after revoked');});
+ await assert.rejects(acquire({async captureUtxoLedgerCodec(){return{namespace:'btc-only'};}},{},{},'btc',()=>{if(!live)throw Error('revoked');},new AbortController().signal));
+ assert.deepEqual(events,['db-close','lock-close']);
+});

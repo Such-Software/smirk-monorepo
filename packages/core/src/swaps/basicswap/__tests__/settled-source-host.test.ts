@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativeChainPair,nativePairAlgorithm,nativePairFromAlgorithm,nativePairFromDirection,nativePairDirectionTag} from '../chain-pair';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -28,8 +29,8 @@ async function fixture(){
  const product={default:async()=>{},PlatformLeaderSettlement:Actor,PlatformSettledSources:Proof};
  const historicalRecipients=new WeakMap([[binding,{state,funding}]]),historicalRecipientHosts=new WeakMap([[state,binding]]);
  const settlementOwner=(v:unknown)=>{if(v!==host||!live)throw Error('refused');return state;};
- const api=new Function('mockProduct','historicalRecipients','historicalRecipientHosts','settlementOwner','settlementOwnerFromState','historicalRecipientMetadata','settlementObject','validateRecoveryDescriptor','transportLtc','transportWow','canonicalJson','refused',js+';return {observeHistoricalSettledSources,assertNativeSettledSourceProof,closeNativeSettledSourceProof,settledSourceProofs};')(
-  product,historicalRecipients,historicalRecipientHosts,settlementOwner,()=>runtime.assertCurrent(),(_state:unknown,text:string)=>JSON.parse(text),
+ const api=new Function('settlementPair','mockProduct','historicalRecipients','historicalRecipientHosts','settlementOwner','settlementOwnerFromState','historicalRecipientMetadata','settlementObject','validateRecoveryDescriptor','transportLtc','transportWow','canonicalJson','refused',js+';return {observeHistoricalSettledSources,assertNativeSettledSourceProof,closeNativeSettledSourceProof,settledSourceProofs};')(
+  (value:unknown)=>{assert.equal(value,state);return LEGACY_NATIVE_CHAIN_PAIR;},product,historicalRecipients,historicalRecipientHosts,settlementOwner,()=>runtime.assertCurrent(),(_state:unknown,text:string)=>JSON.parse(text),
   (v:any,fields:string[])=>{if(!v||Object.keys(v).length!==fields.length||fields.some(k=>!Object.hasOwn(v,k)))throw Error('shape');return v;},
   ()=>({protocolNamespace32:id('6')}),async(scope:any)=>{scope.trackTerminal(Promise.resolve());return sourceMissing?{error:'unavailable'}:{data:{source_id:id('8')}};},
   async(scope:any)=>{scope.trackTerminal(Promise.resolve());return {data:{}};},JSON.stringify,()=>Error('refused'));

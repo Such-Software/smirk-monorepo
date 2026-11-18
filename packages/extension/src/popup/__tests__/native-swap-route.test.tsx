@@ -20,6 +20,13 @@ const hash = (n: number) => n.toString(16).padStart(64, '0');
 const draft = () => ({ ...emptyNativeSwapDraft(), sendLtc: '0.002', receiveWow: '0.02', feeLtc: '1', feeWow: '0.0004', relays: ['wss://relay.example.invalid/'] });
 const base = (): NativeSwapRouteProps => ({ manager: null, recoveryOpeningAvailable: false, recoveryOpeningReason: 'unavailable', availability: { state: 'unavailable' }, draft: draft(), backendLabel: 'Selected backend', draftScope: { fingerprint: 'synthetic-wallet', backendUrl: 'https://selected.example.invalid', apiStyle: 'namespaced', apiEpoch: 1 }, followerRecoveryAvailable:false,onOpenFollowerRecovery:async()=>{},takerAuthoringAvailable:false,onScanOffers:async()=>{},onDraftPatch() {}, onInitialize: async () => {}, onFullUnlock: async () => {}, onCancelUnlock() {}, onOpenPersistent: async () => {}, onLoadRecoveries: async () => {} });
 const show = (props: NativeSwapRouteProps) => act(() => { render(h(StateProvider, { store, router, children: h(NativeSwapRoute, props) }), root as unknown as Element); });
+test('draft shows an indicative rate while advanced terms stay editable and no owner starts',async()=>{
+ let starts=0;show({...base(),onInitialize:async()=>{starts++;}});await flush();
+ assert.match(byTestId(root,'native-draft-rate')!.textContent,/10\.0 WOW per LTC/);
+ assert.ok(byTestId(root,'native-draft-feeLtc'));assert.ok(byTestId(root,'native-draft-feeWow'));
+ assert.ok(isDisabled(byTestId(root,'native-maker-initialize')!));assert.equal(starts,0);
+ show({...base(),draft:{...draft(),sendLtc:'0'}});await flush();assert.match(byTestId(root,'native-draft-rate')!.textContent,/Enter both amounts/);
+});
 function presentation(scope = 'original'): { manager: NativeSwapSession; calls: string[]; view: NativeSwapSessionView } {
  const calls: string[] = [], view: NativeSwapSessionView = { scopeKey: scope, revision: 1, closed: false, busy: false, backendLabel: 'Selected backend', backendIdentity32: hash(3), availability: { state: 'ready' }, settlementPreparation:'unavailable',settlementActions:[],backupFile:{phase:'unavailable',platform:null}, taker:null,followerRecovery:null,takerAvailability:'unavailable',offers:[],offerScan:'idle',reverseMaker:null,reverseMakerMaxFeeAtoms:null,reverseRequester:null,reverseLeader:null,reverseOffers:[],reverseAvailability:{maker:false,requester:false},captureCase32:null, maker: { phase: 'local', busy: false, listening: false, foregroundSuspended: false, offerEvent: null, connects: [], bids: [], recoveryReplies: [], deliveries: [], recoveryCatalogEnrolled: false, settlementStoreEnrolled: false }, settlement: { state: 'unavailable', reason: 'not-prepared' }, fundedRecovery:null, recoveries: { state: 'not-loaded' }, relays: [], proposal: null, notice: null };
  const manager = { view: () => view, subscribe() { calls.push('subscribe'); return () => { calls.push('unsubscribe'); }; }, close: async () => { calls.push('close'); }, prepareOffer: async () => { calls.push('prepare'); } } as unknown as NativeSwapSession;
@@ -115,7 +122,7 @@ test('reverse direction presents WOW-first terms and closed controls do not invo
 });
 test('reverse draft initialization requires a finite wallet window and an explicit current click',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let calls=0;const props={...base(),manager:actual.manager,reverseMakerAvailable:true,onInitializeReverse:async()=>{calls++;}};
- show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/three hours and ten minutes/);
+ show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/190 minutes remaining/);
  show({...props,walletExpiryMs:Date.now()+4*60*60*1000});await flush();const initialize=byTestId(root,'reverse-maker-initialize')!;assert(!isDisabled(initialize));click(initialize);await flush();assert.equal(calls,1);
 });
 test('a remounted route displays the retained reverse owner instead of stranding it behind the default direction',async()=>{
@@ -128,6 +135,7 @@ test('reverse maker reviews the positive WOW fee before accepting intent and ret
  const actual=presentation(),digest=hash(12);let received:unknown;Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'awaiting-intent',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[{digest32:digest,bidId28:'ab'.repeat(28),validUntil:5000}],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
   economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}}});
  Object.assign(actual.manager,{async requestReverseMaker(...args:unknown[]){received=args;}});const props={...base(),manager:actual.manager};show(props);await flush();
+ assert(!isDisabled(byTestId(root,'reverse-maker-accept-intent')!));input(byTestId(root,'reverse-maker-max-fee')!,'0');await flush();
  assert(isDisabled(byTestId(root,'reverse-maker-accept-intent')!));input(byTestId(root,'reverse-maker-max-fee')!,'0.00000001');await flush();
  const accept=byTestId(root,'reverse-maker-accept-intent')!;assert(!isDisabled(accept));click(accept);await flush();assert.deepEqual(received,['accept-intent',{scopeKey:'original',revision:1},digest,'1000']);
  Object.assign(actual.view,{reverseMakerMaxFeeAtoms:'1000',reverseMaker:{...actual.view.reverseMaker!,phase:'handoff-ready'}});render(null,root as unknown as Element);show(props);await flush();
@@ -245,6 +253,28 @@ test('Saved recovery stays local on mount and a forced disabled file input canno
  const synthetic=new File([new Uint8Array(40)],'synthetic-recovery.bin');Object.assign(file,{files:[synthetic]});file.removeAttribute('disabled');
  for(const listener of file.listeners.get('change')??[])listener.call(file,{type:'change',currentTarget:file,target:file,defaultPrevented:false,preventDefault(){},stopPropagation(){}});
  await flush();assert.equal(opens,0);
+});
+
+test('saved records precede the optional file restore without starting recovery work', async () => {
+ await router.navigate('swap/native/saved'); let reads=0, opens=0;
+ show({...base(),onLoadRecoveries:async()=>{reads++;},onOpenFollowerRecovery:async()=>{opens++;}}); await flush();
+ const fileSection=byTestId(root,'native-recovery-file-section')!;
+ assert(fileSection); assert.equal(fileSection.getAttribute('open'),null);
+ const text=root.textContent;
+ assert(text.indexOf('Saved swaps on this device')<text.indexOf('Restore from a recovery file'));
+ assert.equal(reads,0); assert.equal(opens,0);
+ assert.ok(byTestId(root,'native-recovery-refresh'));
+});
+
+test('an active file recovery stays expanded with its guarded actions available', async () => {
+ await router.navigate('swap/native/saved'); const actual=presentation();
+ Object.assign(actual.view,{maker:null,followerRecovery:{closed:false,busy:false,foregroundSuspended:false,phase:'restored',
+  metadata:{signedDeposit:{transaction32:hash(50)}},effect:null,messages:[],listening:false}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'},followerRecoveryAvailable:true}); await flush();
+ assert.notEqual(byTestId(root,'native-recovery-file-section')!.getAttribute('open'),null);
+ assert.ok(byTestId(root,'native-saved-dispatch-claim'));
+ assert(!isDisabled(byTestId(root,'native-saved-close')!));
+ assert.deepEqual(actual.calls,['subscribe']);
 });
 test('Saved opens only the explicitly selected file and cancels pending custody acquisition on route exit',async()=>{
  await router.navigate('swap/native/saved');const selected=new File([new Uint8Array(40)],'synthetic-recovery.bin');let signal:AbortSignal|undefined,opens=0;
@@ -405,7 +435,7 @@ test('stale copy clicks and late clipboard completion cannot claim or copy a cha
 test('follower completion presents verified receipt without a stale pending warning',async()=>{
  await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'completed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'signed',signedDeposit:null,depositOutcome:'submitted',economic:{effect:{kind:'claim',localId:hash(30),outcome:'submitted'}},claimCredit:{state:'verified',transaction32:hash(30),receivedAtoms:'100000000',feeAtoms:'100',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false}}});
  show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
- assert.match(root.textContent,/Litecoin received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
+ assert.match(root.textContent,/LTC received/);assert.match(root.textContent,/Confirmation data comes from the selected backend/);assert(!root.textContent.includes('Verify confirmation before treating the trade as complete.'));
 });
 
 test('funded forward follower recovery remains actionable when new taker authoring is closed',async()=>{
@@ -438,4 +468,14 @@ test('cold popup and grace-unlocked saved views guide without reading a catalog'
   const refresh=byTestId(root,'native-recovery-refresh')!;assert.ok(isDisabled(refresh));click(refresh);await flush();assert.equal(reads,0);
   assert.match(root.textContent,availability==='needs-full-unlock'?/full wallet unlock/i:/persistent wallet surface/i);
  }
+});
+
+
+test('public draft suggestions load once per view scope and are retired before Saved', async () => {
+ const signals:AbortSignal[]=[];
+ const props={...base(),onLoadDefaults:async(signal:AbortSignal)=>{signals.push(signal);}};
+ show(props);await flush();assert.equal(signals.length,1);assert(!signals[0]!.aborted);
+ show({...props,draft:{...props.draft,sendLtc:'0.5'}});await flush();assert.equal(signals.length,1);
+ click(buttonsByText(root,/^Saved swaps$/)[0]!);await flush();assert(signals[0]!.aborted);assert.equal(signals.length,1);
+ render(null,root as unknown as Element);show(props);await flush();assert.equal(signals.length,1);
 });

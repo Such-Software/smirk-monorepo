@@ -28,6 +28,7 @@ export async function ordinarySourceFixture(kind: keyof typeof selectors, select
  assert.equal(allowed.size,0,'Every fixed selector must be found before executing a fixture');
  let projected=source;
  for(const row of replacements.sort((a,b)=>b.start-a.start)) projected=projected.slice(0,row.start)+row.text+projected.slice(row.end);
+ projected=projected.replaceAll("'../swaps/basicswap/chain-pair'",JSON.stringify(new URL('../swaps/basicswap/chain-pair.ts',import.meta.url).href));
  if(kind==='reverse')projected=projected.replace("'./native-private-desktop-candidate'","'./candidate.mjs'");
  const code=ts.transpileModule(projected,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  const directory=await mkdtemp(join(tmpdir(),'smirk-ordinary-source-'));

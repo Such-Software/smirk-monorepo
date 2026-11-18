@@ -1,3 +1,6 @@
+import { nativePairCompletionBudgetSeconds } from '@smirk/core';
+import { nativeSwapLayoutCss } from '../native-swap-layout';
+import { NATIVE_SWAP_DEFAULTS } from '../native-swap-defaults';
 import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
@@ -9,7 +12,7 @@ import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
 import {NativeOrdinaryPublicDetails} from '../native-ordinary-public-details';
 import {NativePrechargeIdentityPanel} from '../native-precharge-identity-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
-import { nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
+import { nativeDraftPair, nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
@@ -25,6 +28,7 @@ export interface NativeSwapRouteProps {
  readonly draftScope: NativeSwapDraftScope | null;
  readonly onDraftPatch: (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => void;
  readonly onLoadRecoveries: () => Promise<void>;
+ readonly onLoadDefaults?: (signal: AbortSignal) => Promise<void>;
  readonly onInitialize: () => Promise<void>;
  readonly onInitializeFirst?: () => Promise<void>;
  readonly reverseMakerAvailable?:boolean;
@@ -55,6 +59,7 @@ type PublicOfferDetails = Readonly<{
 }>;
 /** Route lifetime owns presentation subscriptions only, never the wallet-scoped actor. */
 export function NativeSwapRoute(props: NativeSwapRouteProps) {
+ const pair=nativeDraftPair(props.draft),utxoSymbol=pair.utxo.toUpperCase(),privacySymbol=pair.privacy.toUpperCase();
  const { route, navigate } = useRoute();
  const [snapshot, setSnapshot] = useState<{ manager: NativeSwapSession | null; view: NativeSwapSessionView | null }>(() => {
   try{return{manager:props.manager,view:props.manager?.view()??null};}catch{return{manager:props.manager,view:null};}
@@ -65,11 +70,12 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  useLayoutEffect(()=>{cancelScan();return cancelScan;},[route.current,props.draftScope?.fingerprint,props.draftScope?.backendUrl,props.draftScope?.apiStyle,props.draftScope?.apiEpoch]);
  const previousScanManager=useRef(props.manager);useLayoutEffect(()=>{const previous=previousScanManager.current;previousScanManager.current=props.manager;if(previous&&previous!==props.manager)cancelScan();},[props.manager]);
  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
- const [sweepFee,setSweepFee]=useState(''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState('');
+ const [sweepFee,setSweepFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');
+ useEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
  const [direction,setDirection]=useState<'ltc-for-wow'|'wow-for-ltc'>('ltc-for-wow');
- const validWowFee=(text:string)=>{try{const value=parseAmount('wow',text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
+ const validWowFee=(text:string)=>{try{const value=parseAmount(pair.privacy,text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
  const reverseWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
-  &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>11400*1000;
+  &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>nativePairCompletionBudgetSeconds(pair)*1000;
  const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
  const [publicOffer, setPublicOffer] = useState<PublicOfferDetails | null>(null);
  const [publicPreparing, setPublicPreparing] = useState(false);
@@ -87,6 +93,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   catch { setSnapshot({manager,view:null});setMessage('The wallet or backend changed. Return to Swap and reopen this view.'); }
  }, [props.manager]);
  const view = snapshot.manager === props.manager ? snapshot.view : null;
+ const pairQualified=pair.id==='ltc-wow';
  const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
  const reverseActive=Boolean(view?.reverseMaker||view?.reverseRequester||view?.reverseLeader);
  const current = (captured: NativeSwapSession, revision: number) => {
@@ -180,24 +187,24 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  };
 
  let maximumSweepFee:string|undefined=firstMaker?.active?firstMaker.terms.wowSweepFeeAtoms:undefined;
- try{const parsed=parseAmount('wow',sweepFee);if(!firstMaker?.active&&parsed!==null&&view?.proposal)maximumSweepFee=makerSweepFeeCap(parsed.toString(),view.proposal.amount_to);}catch{/* A malformed fee cap never starts a quote. */}
+ try{const parsed=parseAmount(pair.privacy,sweepFee);if(!firstMaker?.active&&parsed!==null&&view?.proposal)maximumSweepFee=makerSweepFeeCap(parsed.toString(),view.proposal.amount_to);}catch{/* A malformed fee cap never starts a quote. */}
 
- const availability = firstMaker?.active?firstMaker.availability:props.availability.state === 'ready' && view ? view.availability : props.availability;
+ const availability = !pairQualified ? {state:'unavailable' as const} : firstMaker?.active?firstMaker.availability:props.availability.state === 'ready' && view ? view.availability : props.availability;
  let preview: ReturnType<typeof nativeSwapProposal> | null = null, draftError: string | null = null;
  try { preview = props.takerAuthoringAvailable?nativeSwapRecoveryProposal(props.draft,Date.now(),props.walletExpiryMs):nativeSwapProposal(props.draft, Date.now(), props.walletExpiryMs); }
  catch (error) { draftError = error instanceof Error ? error.message : 'Review the public offer terms.'; }
  const proposal = view?.proposal ?? firstMaker?.terms.proposal ?? preview;
  const terms = proposal ? [
-  { label: 'Send LTC', value: atomicToText(proposal.amount_from, 'ltc') },
-  { label: 'Receive WOW', value: atomicToText(proposal.amount_to, 'wow') },
+  { label: `Send ${utxoSymbol}`, value: atomicToText(proposal.amount_from, pair.utxo) },
+  { label: `Receive ${privacySymbol}`, value: atomicToText(proposal.amount_to, pair.privacy) },
   { label: 'Offer lifetime', value: `${proposal.time_valid} seconds` },
-  { label: 'Requested LTC refund delay', value: '48 hours; BIP68 encoding rounds to 173056 seconds' },
-  { label: 'LTC fee', value: `${proposal.fee_from} satoshis per 1000 virtual bytes` },
-  { label: 'WOW fee', value: `${atomicToText(proposal.fee_to, 'wow')} WOW per 1000 bytes` },
+  { label: `Requested ${utxoSymbol} refund delay`, value: '48 hours; BIP68 encoding rounds to 173056 seconds' },
+  { label: `${utxoSymbol} fee`, value: `${proposal.fee_from} satoshis per 1000 virtual bytes` },
+  { label: `${privacySymbol} fee`, value: `${atomicToText(proposal.fee_to, pair.privacy)} ${privacySymbol} per 1000 bytes` },
   { label: 'Local authoring deadline', value: `${new Date(Number(proposal.deadline) * 1000).toISOString()} (Unix ${proposal.deadline})` },
  ] : [];
  const actions: NativeSwapMakerActions = {
-  ...(preview && !draftError && !view?.busy ? { onInitialize: props.onInitialize } : {}),
+  ...(pairQualified && preview && !draftError && !view?.busy ? { onInitialize: props.onInitialize } : {}),
   ...(sourcePolicy.settlementPreparation==='available'&&maximumSweepFee&&!view?.busy?{onPrepareSettlement:invoke(manager=>manager.prepareSettlement(maximumSweepFee!))}:{}),
   onRequestFullUnlock: startUnlock, onOpenPersistentSurface: props.onOpenPersistent,
   onResumeForeground: invoke(manager => manager.resumeForeground()), onPrepareOffer: invoke(manager => manager.prepareOffer()),
@@ -215,71 +222,82 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   onSaveBackupFile:invoke(manager=>manager.saveReadyBackupFile()),onReopenBackupFile:invoke(manager=>manager.reopenReadyBackupFile()),
   onVerifyBackupFile:invoke(manager=>manager.resumeForeground())};
  const section = route.current.split('/')[2] ?? 'my-offers';
+ useEffect(() => {
+  if (!['swap/native/my-offers', 'swap/native/browse'].includes(route.current) || !props.onLoadDefaults) return;
+  const controller = new AbortController();
+  void props.onLoadDefaults(controller.signal).catch(() => {});
+  return () => controller.abort();
+ }, [route.current, props.draftScope?.fingerprint, props.draftScope?.backendUrl, props.draftScope?.apiStyle, props.draftScope?.apiEpoch, props.draft.pair]);
  const captureCase=section==='saved'||captureBusy||!view||view.closed||view.notice?undefined:firstCase??(/^[0-9a-f]{64}$/.test(view.captureCase32??'')&&/[1-9a-f]/.test(view.captureCase32??'')?view.captureCase32??undefined:undefined);
- const edit = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
- const field = (key: keyof Omit<NativeSwapDraft, 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
+ const edit = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
+ const field = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
   <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
    onInput={event => edit(key, event.currentTarget.value)} style={inputStyle} /></label>;
- return <section data-testid="native-swap-route" data-native-swap-case={captureCase}
+ const ltcAmount=parseAmount(pair.utxo,props.draft.sendLtc),wowAmount=parseAmount(pair.privacy,props.draft.receiveWow);
+ const rate=ltcAmount!==null&&ltcAmount>0n&&wowAmount!==null&&wowAmount>0n?(wowAmount*10n**BigInt(pair.utxoDecimals)*1000000n/(ltcAmount*10n**BigInt(pair.privacyDecimals))):null;
+ const rateText=rate===null?'Enter both amounts to see the rate.':rate===0n?`Less than 0.000001 ${privacySymbol} per ${utxoSymbol}`:`${rate/1000000n}.${(rate%1000000n).toString().padStart(6,'0').replace(/0+$/,'')||'0'} ${privacySymbol} per ${utxoSymbol}`;
+ return <section class="native-swap-page" data-testid="native-swap-route" data-native-swap-case={captureCase}
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
+  <style>{nativeSwapLayoutCss}</style>
   <h1>Peer-to-peer swaps</h1>
   <NativePrechargeIdentityPanel manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
    {([['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']] as const).map(([key, label]) => <button key={key} type="button" aria-current={section===key?'page':undefined} style={choiceStyle(section===key)} onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</button>)}
   </nav>
-  {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow','LTC for WOW'],['wow-for-ltc','WOW for LTC']] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
+  {section!=='saved'&&<div class="native-swap-card native-swap-pair" role="group" aria-label="Swap assets" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:12}}>
+   <label>Bitcoin or Litecoin<select data-testid="native-pair-utxo" style={inputStyle} value={pair.utxo} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${event.currentTarget.value}-${pair.privacy}`});}}>
+    <option value="btc">Bitcoin (BTC)</option><option value="ltc">Litecoin (LTC)</option></select></label>
+   <label>Privacy asset<select data-testid="native-pair-privacy" style={inputStyle} value={pair.privacy} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${pair.utxo}-${event.currentTarget.value}`});}}>
+    <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option></select></label>
+  </div>}
+  {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} transaction and recovery testing is in progress. New swaps for this pair are unavailable in this build.</p>}
+  {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow',`${utxoSymbol} for ${privacySymbol}`],['wow-for-ltc',`${privacySymbol} for ${utxoSymbol}`]] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
   {message && <p role="alert">{message}</p>}
   {unlocking ? <div data-testid="native-full-unlock"><p>A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.</p>
    <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await props.onFullUnlock(password); if (!alive.current) return; setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
    <Button variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); }}>Cancel full unlock</Button>
   </div> : section === 'browse' && effectiveDirection==='wow-for-ltc' ? <div>
    {view?.reverseLeader?<NativeReverseLeaderPanel view={view.reverseLeader} sourceAvailable={Boolean(view.reverseAvailability.requester)} canPrepareSettlement={Boolean(props.reverseRequesterAvailable)&&validWowFee(sweepFee)} onAction={(action,id)=>{if(!view)return;
-    const fee=action==='prepare-settlement'?parseAmount('wow',sweepFee):undefined;if(action==='prepare-settlement'&&(fee===null||fee===undefined||fee<=0n))return;
+    const fee=action==='prepare-settlement'?parseAmount(pair.privacy,sweepFee):undefined;if(action==='prepare-settlement'&&(fee===null||fee===undefined||fee<=0n))return;
     report(invoke(manager=>manager.requestReverseLeader(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee?.toString())));}} />
     :view?.reverseRequester?<NativeReverseRequesterPanel view={view.reverseRequester} sourceAvailable={view.reverseAvailability.requester} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestReverseRequester(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}} />
-    :<div><h2>Browse WOW offers</h2><p>Receive WOW and pay LTC. Scan only the selected relays.</p>
-     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
-     <Button testid="reverse-browse-scan" disabled={!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Scan selected relays</Button>
+    :<div><h2>Browse {privacySymbol} offers</h2><p>Receive {privacySymbol} and pay {utxoSymbol}. Scan only the selected relays.</p>
+     <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Scan selected relays</Button>
      <Button variant="secondary" disabled={view?.offerScan!=='scanning'||view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop scan</Button>
+     <details class="native-swap-card"><summary>Connection settings</summary><div class="native-swap-stack">
+     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+      {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
+     </div></details>
      {!props.reverseRequesterAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
-     {props.reverseRequesterAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than three hours and ten minutes remaining.</p>}
+     {props.reverseRequesterAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
      {props.reverseRequesterAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={()=>{void navigate('settings');}}>Auto-lock settings</Button>}
-     {view?.reverseOffers.map(offer=><article key={offer.digest32}><p>Receive {atomicToText(offer.proposal.amount_from,'wow')} WOW and pay {atomicToText(offer.proposal.amount_to,'ltc')} LTC.</p>
+     {view?.reverseOffers.map(offer=><article key={offer.digest32}><p>Receive {atomicToText(offer.proposal.amount_from,pair.privacy)} {privacySymbol} and pay {atomicToText(offer.proposal.amount_to,pair.utxo)} {utxoSymbol}.</p>
       <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}.</p><Button disabled={!view.reverseAvailability.requester||view.busy} onClick={()=>{if(view.reverseAvailability.requester&&!view.busy)report(invoke(manager=>manager.takeReverseOffer(offer.digest32,{scopeKey:view.scopeKey,revision:view.revision})));}}>Review and take offer</Button></article>)}
     </div>}
-   {view?.reverseLeader?.phase==='recovery-prepared'&&<label>Maximum total WOW sweep fee<input data-testid="reverse-leader-sweep-fee" style={inputStyle} value={sweepFee} inputMode="decimal" maxLength={32} onInput={event=>setSweepFee(event.currentTarget.value)} /></label>}
+   {view?.reverseLeader?.phase==='recovery-prepared'&&<label>Maximum total {privacySymbol} sweep fee<input data-testid="reverse-leader-sweep-fee" style={inputStyle} value={sweepFee} inputMode="decimal" maxLength={32} onInput={event=>setSweepFee(event.currentTarget.value)} /></label>}
    {view?.settlement.state==='ready'&&<NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
     foregroundSuspended={Boolean(view.reverseLeader?.foregroundSuspended)} enabledActions={sourcePolicy.settlementActions} wowTransaction32={wowTransaction} onWowTransactionChange={setWowTransaction} onAction={settlementRequest}
     {...backupActions} onResumeForeground={invoke(manager=>manager.resumeForeground())} onRefresh={invoke(manager=>manager.refreshSettlement())} onCloseView={closeView}/>}
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel view={view} sourceAvailable={view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
-   canTake={(()=>{try{const value=parseAmount('wow',takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
+  : section === 'browse' ? <div><NativeFollowerPanel pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+   canTake={(()=>{try{const value=parseAmount(pair.privacy,takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
-   onTake={digest=>{const value=parseAmount('wow',takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
+   onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
    onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
    onSettings={()=>{invalidatePublicOffer();void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'saved' ? <div>
-   <p>Saved records remain yours. Keep your recovery file. If this build cannot resume its swap generation, use a verified compatible recovery build. Opening this page does not migrate records.</p>
-   <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
-    onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
-    onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
-    onClaimCredit={()=>{if(view)report(invoke(manager=>manager.observeFollowerRecoveryClaim({scopeKey:view.scopeKey,revision:view.revision})));}}
-    onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
-    onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
-    onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
-    onClose={()=>{if(view)report(invoke(manager=>manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}} />
+  : section === 'saved' ? <div class="native-swap-stack">
+   <p class="native-swap-description">Resume a saved swap on this device, or open an encrypted recovery file. Keep your original wallet data and recovery file.</p>
    {view&&reverseActive?<Button testid="native-close-reverse" variant="secondary" disabled={view.busy||Boolean(view.taker?.busy||view.reverseMaker?.busy||view.reverseRequester?.busy||view.reverseLeader?.busy)} onClick={()=>{if(!view.busy)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>
     :view?.taker&&<Button testid="native-close-taker" variant="secondary" disabled={view.busy||view.taker.busy} onClick={()=>{if(!view.busy&&!view.taker?.busy)report(invoke(manager=>manager.closeTaker({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>}
-   <p>Only authenticated wallet-local settlement recovery records are shown. Earlier unsigned input holds may require their original recovery path.</p>
    {props.availability.state === 'needs-full-unlock' && <Button variant="secondary" onClick={startUnlock}>Unlock fully to open a record</Button>}
    {props.availability.state === 'needs-persistent-window' && <Button variant="secondary" onClick={() => report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
    <NativeSwapRecovery canRefresh={!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)} result={view?.recoveries ?? { state: 'not-loaded' }} currentBackendIdentity32={view?.backendIdentity32 ?? null} canOpen={props.recoveryOpeningAvailable && !view?.busy && !view?.maker && !view?.taker && !view?.followerRecovery && !view?.fundedRecovery && !reverseActive && view?.settlement.state !== 'ready'} openingReason={view?.maker ||view?.taker||view?.followerRecovery||view?.fundedRecovery||reverseActive|| view?.settlement.state === 'ready' ? 'active-session' : props.recoveryOpeningReason}
@@ -290,6 +308,18 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      if (props.availability.state === 'needs-full-unlock') { startUnlock(); return; }
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
+   <details class="native-swap-card native-swap-file-recovery" data-testid="native-recovery-file-section" open={view?.followerRecovery ? true : undefined}>
+    <summary>Restore from a recovery file</summary>
+   <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}
+    onOpen={file=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onOpenFollowerRecovery(file,controller.signal));}}
+    onAction={(action,digest)=>{if(view)report(invoke(manager=>manager.requestFollowerRecovery(action,{scopeKey:view.scopeKey,revision:view.revision},digest)));}}
+    onClaimCredit={()=>{if(view)report(invoke(manager=>manager.observeFollowerRecoveryClaim({scopeKey:view.scopeKey,revision:view.revision})));}}
+    onMessage={text=>{if(view)report(invoke(manager=>manager.followerRecoveryMessage(text,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onScan={()=>{if(view)report(invoke(manager=>manager.scanFollowerRecoveryMessages(props.draft.relays,{scopeKey:view.scopeKey,revision:view.revision})));}}
+    onResume={()=>{if(view)report(invoke(manager=>manager.resumeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}}
+    onClose={()=>{if(view)report(invoke(manager=>manager.closeFollowerRecovery({scopeKey:view.scopeKey,revision:view.revision})));}} />
+   </details>
+   <p class="native-swap-description">Opening this page does not migrate records. Earlier unsigned input holds may require their original recovery path.</p>
    {view?.fundedRecovery && <NativeSwapReceivedWow result={view.fundedRecovery.result} backendLabel={view.backendLabel} busy={view.busy}
     onCheck={()=>report(invoke(manager=>manager.checkReceivedWow(view.fundedRecovery!.id,props.draft.relays)))} onClose={()=>report(invoke(manager=>manager.closeFundedRecovery()))} />}
    {view?.settlement.state === 'ready' && <NativeSwapSettlement scopeKey={view.scopeKey} revision={view.revision} metadata={view.settlement} backendLabel={view.backendLabel} busy={view.busy}
@@ -298,23 +328,25 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
-   {!view?.reverseMaker&&<><h2>Draft a WOW for LTC offer</h2><p>Enter the amount of WOW to give and LTC to receive. Drafting does not reserve funds.</p>
-    {field('receiveWow','WOW to give')}{field('sendLtc','LTC to receive')}{field('feeWow','WOW fee, WOW per 1000 bytes')}{field('feeLtc','LTC fee rate, sat/vB (up to 3 decimal places)')}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+   {!view?.reverseMaker&&<><h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
+    {field('receiveWow',`${privacySymbol} to give`)}{field('sendLtc',`${utxoSymbol} to receive`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
+    <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
+    {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
+    <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
-    {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than three hours and ten minutes remaining.</p>}
+    {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={()=>{void navigate('settings');}}>Auto-lock settings</Button>}
-    <Button testid="reverse-maker-initialize" disabled={!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
+    <Button testid="reverse-maker-initialize" disabled={!pairQualified||!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
    </>}
-   {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per WOW transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,'wow'):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
+   {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per {privacySymbol} transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,pair.privacy):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
     <NativeReverseMakerPanel view={view.reverseMaker} sourceAvailable={view.reverseAvailability.maker} canAcceptIntent={validWowFee(takerFee)} canHandoff={Boolean(view.reverseMakerMaxFeeAtoms&&/^[1-9][0-9]{0,19}$/.test(view.reverseMakerMaxFeeAtoms)&&BigInt(view.reverseMakerMaxFeeAtoms)<=0xffffffffffffffffn)} onAction={(action,id)=>{if(!view)return;
-    const fee=action==='accept-intent'?parseAmount('wow',takerFee)?.toString():action==='take-handoff'?view.reverseMakerMaxFeeAtoms:undefined;
+    const fee=action==='accept-intent'?parseAmount(pair.privacy,takerFee)?.toString():action==='take-handoff'?view.reverseMakerMaxFeeAtoms:undefined;
     if((action==='accept-intent'||action==='take-handoff')&&(!fee||!/^[1-9][0-9]{0,19}$/.test(fee)||BigInt(fee)>0xffffffffffffffffn))return;
     report(invoke(manager=>manager.requestReverseMaker(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee??undefined)));}} />
    </>}
-   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
+   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
     onSettings={()=>{void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} />}
@@ -344,24 +376,27 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {firstMaker.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
    </div>}
    {!view?.maker && !firstMaker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-    <h2>Draft an LTC for WOW offer</h2><p>Enter amounts and explicit fee rates. Drafting performs no relay or wallet operation. LTC inputs are not reserved until the later exact lock-plan review.</p>
-    {field('sendLtc', 'LTC to send')}{field('receiveWow', 'WOW to receive')}{field('feeLtc', 'LTC fee rate, sat/vB (up to 3 decimal places)')}{field('feeWow', 'WOW fee, WOW per 1000 bytes')}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
+    <h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
+    {field('sendLtc', `You give · ${utxoSymbol}`)}{field('receiveWow', `You receive · ${privacySymbol}`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
+    <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
+    <p>Starting fee suggestions are editable. Exact transaction fees require a later review.</p>
+    {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to 3)
      <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}
       onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
       rows={2} style={relayStyle} />
     </label>
-    {draftError && <p role="status">{draftError}</p>}
-    <p>The local authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the captured wallet unlock. {props.takerAuthoringAvailable?'The recovery profile also requires more than three hours and ten minutes remaining. ':''}It must leave the offer lifetime plus 120 seconds before initialization. Consent delays may make a later action expire.</p>
+    <p>The authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the wallet unlock. Consent delays can cause expiry.</p></div></details>
+    {draftError && (props.draft.sendLtc.trim()||props.draft.receiveWow.trim()) && <p role="status">{draftError}</p>}
    </div>}
    {(!firstMaker||view?.maker)&&<NativeSwapMaker scopeKey={view?.scopeKey ?? 'native-public-draft'} revision={view?.revision ?? 0} availability={availability} view={view?.maker ?? null}
     terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />}
    {view?.maker?.phase === 'recovery-prepared' && <div>
-    {firstMaker?.active?<p>Maximum total WOW sweep fee: {atomicToText(firstMaker.terms.wowSweepFeeAtoms,'wow')} WOW</p>:<label>Maximum total WOW sweep fee
+    {firstMaker?.active?<p>Maximum total WOW sweep fee: {atomicToText(firstMaker.terms.wowSweepFeeAtoms,'wow')} WOW</p>:<label>Maximum total {privacySymbol} sweep fee
      <input data-testid="native-maker-sweep-fee" style={inputStyle} inputMode="decimal" maxLength={32} value={sweepFee} disabled={view.busy}
       onInput={event=>setSweepFee(event.currentTarget.value)} />
     </label>}
-    <p>This cap is separate from the offer fee rate. Preparing reads the selected WOW service with the wallet's view credential; no ordinary WOW inputs are selected.</p>
+    <p>This cap is separate from the offer fee rate. Preparing reads the selected {privacySymbol} service with the wallet's view credential; no ordinary {privacySymbol} inputs are selected.</p>
     <p role="status">{sourcePolicy.settlementPreparation==='available'?'Review the fee cap before requesting the current quote. Funding remains unavailable until backup, monitoring and case admission are complete.':'Settlement preparation is unavailable in this build. Keep the recovery checkpoint. No funding action is enabled.'}</p>
    </div>}
    {view?.fundedRecovery && <NativeSwapReceivedWow result={view.fundedRecovery.result} backendLabel={view.backendLabel} busy={view.busy}

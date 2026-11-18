@@ -1,3 +1,4 @@
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
 /** Actual manager class with inert lifecycle boundaries only, never genuine wallet/native authority. */
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,11 +10,11 @@ const turn=()=>new Promise<void>(yes=>setImmediate(yes));
 function gate(){let resolve!:()=>void,reject!:(value:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const cleanup:Array<()=>void>=[];
- const wallet={seed:new Uint8Array(64),sessionExpiresAtMs:expiry},walletAbort=new AbortController(),binding:{client?:unknown}={},provider={};
+ const wallet={seed:new Uint8Array(64),sessionExpiresAtMs:expiry},walletAbort=new AbortController(),binding:{client?:unknown;asset:string}={asset:'ltc'},provider={asset:'ltc'};
  const m={wallet,walletAbort,phase,available:true,current:true,suspended:false,makerClosed:false,metadataReads:0,calls:[]as string[],save:gate(),reopen:gate(),verify:gate(),pause:gate(),closing:gate(),observation:gate(),holdClose:false,
   changed:undefined as ((key?:string)=>void)|undefined};
  const api={getBackendGeneration:()=>1,getBaseUrl:()=> 'https://inert.example.invalid',getWalletApiStyle:()=> 'namespaced'};binding.client=api;
- const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
+ const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
  const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window'),previousDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
  const window=new EventTarget(),document=Object.assign(new EventTarget(),{visibilityState:'visible'});
  Object.defineProperty(globalThis,'window',{configurable:true,value:window});Object.defineProperty(globalThis,'document',{configurable:true,value:document});
@@ -28,14 +29,14 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
   fixtureRevision(){this.#emit();}`;
   return text.slice(0,-1)+attach+'}';
  }).join('\n');
- const prefix=`const{m,api,provider,binding}=globalThis[${JSON.stringify(key)}];
+ const prefix=`const{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds}=globalThis[${JSON.stringify(key)}];
  const chainProviders={utxo:()=>provider},utxoProviderGeneration=()=>1,smirkBackendBinding=()=>binding;
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
  const historicalLeaderPresentation=handle=>({settlementPreparation:handle===m.coldHandle?'available':'unavailable',settlementActions:[]});const refreshHistoricalLeaderPresentation=async()=>{};const dispatchHistoricalLeaderSettlement=async()=>{throw Error('Inert historical dispatch unavailable');};
  const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
- const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
+ const readNativeSwapRecoverySourcePolicy=()=>({historicalRecovery:'available',followerRecovery:'available'});const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
  class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}class NativeReverseRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});

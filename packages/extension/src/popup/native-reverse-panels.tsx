@@ -1,3 +1,4 @@
+import {nativeChainPair} from '@smirk/core';
 /** Public reverse negotiation presentation. Every transition returns to the captured coordinator. */
 import {Button} from '@smirk/ui';
 import {useEffect,useRef} from 'preact/hooks';
@@ -14,11 +15,12 @@ function useCurrentView<T extends {readonly phase:string;readonly busy:boolean;r
  return ()=>alive.current&&latest.current.sourceAvailable&&latest.current.view===view&&latest.current.action===action&&!view.busy&&(allowSuspended||!view.foregroundSuspended)&&view.phase!=='closed';
 }
 export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandoff=false,canAcceptIntent=false}:NativeReverseMakerPanelProps){
+ const pair=nativeChainPair(view.offerAmounts.coinFrom,view.offerAmounts.coinTo).pair;
  const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
  const button=(action:ReverseMakerAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-maker-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
- return <section data-testid="native-reverse-maker-panel"><h2>Offer WOW for LTC</h2>
-  <p>Give {atomicToText(view.economicAmounts.wowAtoms,'wow')} WOW and receive {atomicToText(view.economicAmounts.ltcAtoms,'ltc')} LTC.</p>
-  <p>Offer order: WOW to LTC. Your protocol role is follower.</p>
+ return <section data-testid="native-reverse-maker-panel"><h2>Offer {pair.privacy.toUpperCase()} for {pair.utxo.toUpperCase()}</h2>
+  <p>Give {atomicToText(view.economicAmounts.wowAtoms,pair.privacy)} {pair.privacy.toUpperCase()} and receive {atomicToText(view.economicAmounts.ltcAtoms,pair.utxo)} {pair.utxo.toUpperCase()}.</p>
+  <p>Offer order: {pair.privacy.toUpperCase()} to {pair.utxo.toUpperCase()}. Your protocol role is follower.</p>
   {!sourceAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
   {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
   {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}
@@ -29,15 +31,16 @@ export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandof
   {view.phase==='ack-prepared'&&button('publish-ack','Send connection reply')}
   {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited&&canAcceptIntent,row.digest32)}</div>)}</>}
   {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{button('listen','Listen for peer',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
-  {view.phase==='handoff-ready'&&button('take-handoff','Continue as WOW-paying follower',canHandoff)}
+  {view.phase==='handoff-ready'&&button('take-handoff',`Continue as ${pair.privacy.toUpperCase()}-paying follower`,canHandoff)}
  </section>;
 }
 export function NativeReverseRequesterPanel({sourceAvailable,view,onAction}:NativeReverseRequesterPanelProps){
+ const pair=nativeChainPair(view.offerAmounts.coinFrom,view.offerAmounts.coinTo).pair;
  const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
  const button=(action:ReverseRequesterAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-requester-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
- return <section data-testid="native-reverse-requester-panel"><h2>Take a WOW offer</h2>
-  <p>Receive {atomicToText(view.economicAmounts.wowAtoms,'wow')} WOW and pay {atomicToText(view.economicAmounts.ltcAtoms,'ltc')} LTC.</p>
-  <p>Offer order: WOW to LTC. Your protocol role is leader.</p>
+ return <section data-testid="native-reverse-requester-panel"><h2>Take a {pair.privacy.toUpperCase()} offer</h2>
+  <p>Receive {atomicToText(view.economicAmounts.wowAtoms,pair.privacy)} {pair.privacy.toUpperCase()} and pay {atomicToText(view.economicAmounts.ltcAtoms,pair.utxo)} {pair.utxo.toUpperCase()}.</p>
+  <p>Offer order: {pair.privacy.toUpperCase()} to {pair.utxo.toUpperCase()}. Your protocol role is leader.</p>
   {!sourceAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
   {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
   {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}

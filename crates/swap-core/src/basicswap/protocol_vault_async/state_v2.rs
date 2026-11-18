@@ -234,14 +234,14 @@ pub(super) fn create(v: &mut V2Engine, now: u64, rng: &mut impl CryptoRngCore) -
 }
 pub(super) fn namespace(session: &ImmutableSession) -> Namespace {
     let mut h = Sha256::new();
-    h.update(if session.direction==super::super::negotiation::Direction::WowForLtc {
+    h.update(if !session.direction.utxo_first() {
         b"Smirk/reverse-maker-follower/protocol-namespace/v1\0".as_slice()
     } else {b"Smirk/protocol-vault/async-namespace/v2\0".as_slice()});
     h.update(session.digest());
     Namespace(h.finalize().into())
 }
 fn aad(session: &ImmutableSession) -> Vec<u8> {
-    let mut v = if session.direction==super::super::negotiation::Direction::WowForLtc {
+    let mut v = if !session.direction.utxo_first() {
         b"Smirk/BasicSwap/v7/mainnet/reverse-follower/checkpoint/v1\0".to_vec()
     } else {b"Smirk/BasicSwap/v7/mainnet/protocol-vault/async-checkpoint/v2\0".to_vec()};
     v.extend_from_slice(&session.digest());
@@ -303,7 +303,7 @@ pub(super) fn validate_observed(
     outbox_scope: [u8; 32],
     connection: [u8; 32],
 ) -> Result<()> {
-    if s.version != if session.direction==super::super::negotiation::Direction::WowForLtc {3} else {2}
+    if s.version != if !session.direction.utxo_first() {3} else {2}
         || s.session != session.digest()
         || s.offer_event != offer_event
         || s.operation == [0; 32]
@@ -368,7 +368,7 @@ pub(super) fn validate_observed(
     for (i, envelope) in s.envelopes.iter().enumerate() {
         let expected = if i == 0 {
             #[cfg(feature = "basicswap-owned-reverse")]
-            if session.direction==super::super::negotiation::Direction::WowForLtc {
+            if !session.direction.utxo_first() {
                 let materializer::EnvelopeKind::ReverseAccept {bid}=envelope.kind else {return Err(Failure::Identity);};
                 if bid==[0;28] {return Err(Failure::Identity);}
                 materializer::EnvelopeKind::ReverseAccept {bid}

@@ -33,6 +33,14 @@ use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"Smirk/wallet/WOW/mainnet/spend-preparation/v1\0";
 const ALGORITHM: &[u8] = b"Smirk/wallet/WOW/mainnet/type8-ring22/CLSAG-BPplus/signable-v1/ChaCha20/wow-C8-normalize-v1/single-plus-verify-v1\0";
+const XMR_MAGIC: &[u8] = b"Smirk/wallet/XMR/mainnet/spend-preparation/v1\0";
+const XMR_ALGORITHM: &[u8] = b"Smirk/wallet/XMR/mainnet/type6-ring16/CLSAG-BPplus/signable-v1/ChaCha20/monero-C-direct-v1/single-plus-verify-v1\0";
+fn domain<'a>(asset: Coin, wow: &'a [u8], xmr: &'a [u8]) -> &'a [u8] { match asset { Coin::Wow => wow, Coin::Xmr => xmr } }
+fn algorithm(asset: Coin) -> &'static [u8] { domain(asset, ALGORITHM, XMR_ALGORITHM) }
+fn magic(asset: Coin) -> &'static [u8] { domain(asset, MAGIC, XMR_MAGIC) }
+fn ring_len(asset: Coin) -> usize { match asset { Coin::Wow => 22, Coin::Xmr => 16 } }
+fn rct(asset: Coin) -> RctType { match asset { Coin::Wow => RctType::WowneroClsagBulletproofPlus, Coin::Xmr => RctType::ClsagBulletproofPlus } }
+fn asset_name(asset: Coin) -> &'static str { match asset { Coin::Wow => "wow", Coin::Xmr => "xmr" } }
 const MAX_CONTEXT: usize = 1_048_576;
 const MAX_BODY: usize = 2_097_152;
 const MAX_WIRE: usize = 1_000_000;
@@ -200,6 +208,7 @@ fn canonical<T: Serialize>(value: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(&value).map_err(|_| Refusal("canonical encoding failed"))
 }
 struct Checked {
+    asset: Coin,
     context: Context,
     pre: [u8; 32],
     inputs: Vec<OutputWithDecoys>,
@@ -209,7 +218,8 @@ struct Checked {
     fee_rate: FeeRate,
     spend: Zeroizing<Scalar>,
 }
-fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> {
+fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> { checked_for(Coin::Wow, context, view, spend) }
+fn checked_for(asset: Coin, context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> {
     require(
         !context.is_empty() && context.len() <= MAX_CONTEXT && context.is_ascii(),
         "context bounds or encoding",
@@ -225,13 +235,13 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
         "missing or noncanonical context fields",
     )?;
     let p = &c.plan;
-    let algorithm = hex::encode(sha(ALGORITHM));
+    let algorithm = hex::encode(sha(algorithm(asset)));
     require(
         c.schema == 1
             && p.schema == 1
             && c.algorithm32 == algorithm
             && p.algorithm32 == algorithm
-            && p.asset == "wow"
+            && p.asset == asset_name(asset)
             && p.network == "mainnet"
             && p.unlock_time == "0"
             && p.memo.is_none(),
@@ -252,7 +262,7 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
         "ordinary wallet identity differs",
     )?;
     let identity = domain_hash(
-        b"Smirk/wallet/WOW/mainnet/public-identity/v1\0",
+        domain(asset, b"Smirk/wallet/WOW/mainnet/public-identity/v1\0", b"Smirk/wallet/XMR/mainnet/public-identity/v1\0"),
         &[
             pub_spend.compress().to_bytes(),
             pub_view.compress().to_bytes(),
@@ -262,14 +272,14 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
     require(
         hex32(&c.wallet_public_identity32)? == identity
             && hex32(&c.plan_digest32)?
-                == domain_hash(b"Smirk/wallet/WOW/mainnet/spend-plan/v1\0", &canonical(p)?),
+                == domain_hash(domain(asset, b"Smirk/wallet/WOW/mainnet/spend-plan/v1\0", b"Smirk/wallet/XMR/mainnet/spend-plan/v1\0"), &canonical(p)?),
         "plan or wallet digest differs",
     )?;
     require(!p.inputs.is_empty() && p.inputs.len() <= 64, "input bounds")?;
     let parse = |address: &str| {
         require(address.len() <= 256 && address.is_ascii(), "address bounds")?;
-        let a = parse_address(address, Network::Mainnet, Coin::Wow)
-            .map_err(|_| Refusal("WOW address invalid"))?;
+        let a = parse_address(address, Network::Mainnet, asset)
+            .map_err(|_| Refusal(match asset { Coin::Wow => "WOW address invalid", Coin::Xmr => "XMR address invalid" }))?;
         require(
             matches!(a.kind(), AddressType::Legacy | AddressType::Subaddress),
             "integrated or featured address refused",
@@ -332,10 +342,10 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
             hex32(&source.block_hash32)?;
             decimal(&source.height, false)?;
         }
-        require(selected.ring.len() == 22, "ring22 required")?;
+        require(selected.ring.len() == ring_len(asset), "ring length differs")?;
         let mut previous = None;
         let mut real = 0;
-        let mut decoys = Vec::with_capacity(21);
+        let mut decoys = Vec::with_capacity(ring_len(asset) - 1);
         for member in &selected.ring {
             let index = decimal(&member.global_index, false)?;
             require(
@@ -397,7 +407,7 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
     )?;
     let raw = canonical(&c)?;
     let mut pre = Sha256::new();
-    pre.update(b"Smirk/wallet/WOW/mainnet/spend-precontext/v1\0");
+    pre.update(domain(asset, b"Smirk/wallet/WOW/mainnet/spend-precontext/v1\0", b"Smirk/wallet/XMR/mainnet/spend-precontext/v1\0"));
     pre.update(
         u64::try_from(raw.len())
             .map_err(|_| Refusal("context bound"))?
@@ -405,6 +415,7 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
     );
     pre.update(raw);
     Ok(Checked {
+        asset,
         context: c,
         pre: pre.finalize().into(),
         inputs,
@@ -415,9 +426,11 @@ fn checked(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Checked> 
         spend: spend_s,
     })
 }
-fn complete(pre: &[u8; 32], body: &[u8], unsigned: &[u8]) -> [u8; 32] {
+#[cfg(test)]
+fn complete(pre: &[u8; 32], body: &[u8], unsigned: &[u8]) -> [u8; 32] { complete_for(Coin::Wow, pre, body, unsigned) }
+fn complete_for(asset: Coin, pre: &[u8; 32], body: &[u8], unsigned: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"Smirk/wallet/WOW/mainnet/complete-spend-context/v1\0");
+    h.update(domain(asset, b"Smirk/wallet/WOW/mainnet/complete-spend-context/v1\0", b"Smirk/wallet/XMR/mainnet/complete-spend-context/v1\0"));
     h.update(pre);
     for bytes in [body, unsigned] {
         h.update(
@@ -430,6 +443,7 @@ fn complete(pre: &[u8; 32], body: &[u8], unsigned: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 struct Prepared {
+    asset: Coin,
     ids: [[u8; 32]; 6],
     context: [u8; 32],
     fee: u64,
@@ -453,7 +467,7 @@ impl Prepared {
             self.body.len() <= MAX_BODY && self.unsigned.len() <= MAX_WIRE,
             "preparation bounds",
         )?;
-        let length = MAGIC
+        let length = magic(self.asset)
             .len()
             .checked_add(1 + 6 * 32 + 32 + 8 + 32 + 8)
             .and_then(|n| n.checked_add(self.body.len()))
@@ -463,7 +477,7 @@ impl Prepared {
         let mut out = Zeroizing::new(vec![0u8; length]);
         let mut writer = out.as_mut_slice();
         writer
-            .write_all(MAGIC)
+            .write_all(magic(self.asset))
             .map_err(|_| Refusal("preparation writer bound"))?;
         writer
             .write_all(&[1])
@@ -495,10 +509,10 @@ impl Prepared {
     }
     fn decode(bytes: &[u8], checked: &Checked) -> Result<Self> {
         require(
-            bytes.len() <= MAX_PREP && bytes.starts_with(MAGIC),
+            bytes.len() <= MAX_PREP && bytes.starts_with(magic(checked.asset)),
             "preparation framing",
         )?;
-        let mut r = Reader(&bytes[MAGIC.len()..]);
+        let mut r = Reader(&bytes[magic(checked.asset).len()..]);
         require(r.byte()? == 1, "preparation version")?;
         let mut header = [[0; 32]; 6];
         for id in &mut header {
@@ -514,10 +528,11 @@ impl Prepared {
             header == ids(&checked.context)?
                 && fee > 0
                 && fee <= decimal(&checked.context.plan.max_fee, true)?
-                && complete(&checked.pre, &body, &unsigned) == context,
+                && complete_for(checked.asset, &checked.pre, &body, &unsigned) == context,
             "preparation binding differs",
         )?;
         let p = Self {
+            asset: checked.asset,
             ids: header,
             context,
             fee,
@@ -591,7 +606,7 @@ fn varint_len(mut value: u64) -> usize {
 }
 fn input_length(input: &OutputWithDecoys) -> Result<usize> {
     let ring = input.decoys();
-    require(ring.len() == 22, "ring22 input encoding required")?;
+    require(matches!(ring.len(), 16 | 22), "unsupported ring input encoding")?;
     104usize
         .checked_add(varint_len(
             u64::try_from(ring.len()).map_err(|_| Refusal("ring length"))?,
@@ -604,7 +619,7 @@ fn input_length(input: &OutputWithDecoys) -> Result<usize> {
                     .sum::<usize>(),
             )
         })
-        .and_then(|n| n.checked_add(1 + 22 * 64))
+        .and_then(|n| n.checked_add(1 + ring.len() * 64))
         .ok_or(Refusal("input encoded size overflow"))
 }
 fn write_input(input: &OutputWithDecoys) -> Result<Zeroizing<Vec<u8>>> {
@@ -656,7 +671,7 @@ fn write_body(tx: &SignableTransaction, length: usize) -> Result<Zeroizing<Vec<u
 // The complete input bytes must equal locally re-derived ownership/ring data.
 fn read_body(p: &Prepared, c: &Checked) -> Result<SignableTransaction> {
     let mut r = Reader(&p.body);
-    require(r.byte()? == 8, "recipe type8 required")?;
+    require(r.byte()? == match c.asset { Coin::Wow => 8, Coin::Xmr => 6 }, "recipe type differs")?;
     r.take(32)?;
     require(
         r.var()? == u64::try_from(c.inputs.len()).map_err(|_| Refusal("input count"))?,
@@ -715,7 +730,7 @@ fn read_body(p: &Prepared, c: &Checked) -> Result<SignableTransaction> {
     )?;
     Ok(body)
 }
-fn raw_tx_bounds(bytes: &[u8], inputs: usize, signed: bool) -> Result<()> {
+fn raw_tx_bounds(asset: Coin, bytes: &[u8], inputs: usize, signed: bool) -> Result<()> {
     require(
         !bytes.is_empty() && bytes.len() <= MAX_WIRE,
         "transaction bounds",
@@ -729,10 +744,10 @@ fn raw_tx_bounds(bytes: &[u8], inputs: usize, signed: bool) -> Result<()> {
     )?;
     for _ in 0..inputs {
         require(
-            r.byte()? == 2 && r.var()? == 0 && r.var()? == 22,
+            r.byte()? == 2 && r.var()? == 0 && r.var()? == ring_len(asset) as u64,
             "transaction ring shape differs",
         )?;
-        for _ in 0..22 {
+        for _ in 0..ring_len(asset) {
             r.var()?;
         }
         r.take(32)?;
@@ -750,7 +765,7 @@ fn raw_tx_bounds(bytes: &[u8], inputs: usize, signed: bool) -> Result<()> {
     let extra = usize::try_from(r.var()?).map_err(|_| Refusal("extra length"))?;
     require(extra <= 2048, "extra bounds")?;
     r.take(extra)?;
-    require(r.byte()? == 8, "transaction type8 required")?;
+    require(r.byte()? == match asset { Coin::Wow => 8, Coin::Xmr => 6 }, "transaction type differs")?;
     r.var()?;
     r.take(16 + 64)?;
     require(r.var()? == 1, "single Plus proof required")?;
@@ -760,11 +775,11 @@ fn raw_tx_bounds(bytes: &[u8], inputs: usize, signed: bool) -> Result<()> {
         r.take(224)?;
     }
     if signed {
-        r.take(inputs.checked_mul(800).ok_or(Refusal("signature bounds"))?)?;
+        r.take(inputs.checked_mul(ring_len(asset) * 32 + 96).ok_or(Refusal("signature bounds"))?)?;
     }
     require(r.0.is_empty(), "transaction trailing or missing signatures")
 }
-fn normalized(pruned: &Transaction<Pruned>) -> Result<Transaction<Pruned>> {
+fn normalized(asset: Coin, pruned: &Transaction<Pruned>) -> Result<Transaction<Pruned>> {
     let mut copy = pruned.clone();
     let Transaction::V2 {
         proofs: Some(proofs),
@@ -774,13 +789,13 @@ fn normalized(pruned: &Transaction<Pruned>) -> Result<Transaction<Pruned>> {
         return Err(Refusal("type8 base missing"));
     };
     require(
-        proofs.rct_type == RctType::WowneroClsagBulletproofPlus
+        proofs.rct_type == rct(asset)
             && proofs.base.commitments.len() == 2,
         "type8 output commitments required",
     )?;
     for commitment in &mut proofs.base.commitments {
-        *commitment =
-            Point::from(point(commitment.to_bytes())?.into().mul_by_cofactor()).compress();
+        let valid = point(commitment.to_bytes())?;
+        if asset == Coin::Wow { *commitment = Point::from(valid.into().mul_by_cofactor()).compress(); }
     }
     Ok(copy)
 }
@@ -789,7 +804,7 @@ fn parse_unsigned(
     c: &Checked,
     body: &SignableTransaction,
 ) -> Result<(Transaction<Pruned>, Bulletproof)> {
-    raw_tx_bounds(&p.unsigned, c.inputs.len(), false)?;
+    raw_tx_bounds(c.asset, &p.unsigned, c.inputs.len(), false)?;
     let mut reader = p.unsigned.as_slice();
     let tx = Transaction::<Pruned>::read(&mut reader)
         .map_err(|_| Refusal("unsigned transaction decode failed"))?;
@@ -817,7 +832,7 @@ fn parse_unsigned(
         proofs: Some(RctProofs {
             base: base.base.clone(),
             prunable: RctPrunable::Clsag {
-                rct_type: RctType::WowneroClsagBulletproofPlus,
+                rct_type: rct(c.asset),
                 bulletproof: proof.clone(),
                 clsags: vec![],
                 pseudo_outs: vec![],
@@ -839,7 +854,7 @@ fn parse_unsigned(
             "unsigned key image or ring differs",
         )?;
     }
-    let n = normalized(&tx)?;
+    let n = normalized(c.asset, &tx)?;
     require(
         Eventuality::from(body.clone()).matches(&n),
         "unsigned outputs differ from exact recipe",
@@ -857,7 +872,7 @@ fn parse_unsigned(
     let bind = [p.ids[0], p.context, sha(&material)].concat();
     let seed = hmac(
         &*p.signing,
-        b"Smirk/wallet/WOW/mainnet/type8-plus-verifier/v1\0",
+        domain(c.asset, b"Smirk/wallet/WOW/mainnet/type8-plus-verifier/v1\0", b"Smirk/wallet/XMR/mainnet/type6-plus-verifier/v1\0"),
         &bind,
     );
     let mut rng_storage = Zeroizing::new(MaybeUninit::<ChaCha20Rng>::uninit());
@@ -871,13 +886,11 @@ fn parse_unsigned(
     )?;
     Ok((tx, proof))
 }
-fn validate_prepared(
-    context: &str,
-    bytes: &[u8],
-    view: &[u8; 32],
-    spend: &[u8; 32],
-) -> Result<(Checked, Prepared, SignableTransaction)> {
-    let c = checked(context, view, spend)?;
+fn validate_prepared(context: &str, bytes: &[u8], view: &[u8; 32], spend: &[u8; 32]) -> Result<(Checked, Prepared, SignableTransaction)> {
+    validate_prepared_for(Coin::Wow, context, bytes, view, spend)
+}
+fn validate_prepared_for(asset: Coin, context: &str, bytes: &[u8], view: &[u8; 32], spend: &[u8; 32]) -> Result<(Checked, Prepared, SignableTransaction)> {
+    let c = checked_for(asset, context, view, spend)?;
     let p = Prepared::decode(bytes, &c)?;
     let body = read_body(&p, &c)?;
     parse_unsigned(&p, &c, &body)?;
@@ -886,25 +899,23 @@ fn validate_prepared(
 fn prepare(context: &str, view: &[u8; 32], spend: &[u8; 32]) -> Result<Prepared> {
     prepare_using(context, view, spend, &mut rand_core::OsRng)
 }
-fn prepare_using(
-    context: &str,
-    view: &[u8; 32],
-    spend: &[u8; 32],
-    entropy: &mut (impl RngCore + rand_core::CryptoRng),
-) -> Result<Prepared> {
-    let c = checked(context, view, spend)?;
+fn prepare_using(context: &str, view: &[u8; 32], spend: &[u8; 32], entropy: &mut (impl RngCore + rand_core::CryptoRng)) -> Result<Prepared> {
+    prepare_using_for(Coin::Wow, context, view, spend, entropy)
+}
+fn prepare_using_for(asset: Coin, context: &str, view: &[u8; 32], spend: &[u8; 32], entropy: &mut (impl RngCore + rand_core::CryptoRng)) -> Result<Prepared> {
+    let c = checked_for(asset, context, view, spend)?;
     let mut master = Zeroizing::new([0; 64]);
     entropy
         .try_fill_bytes(&mut *master)
         .map_err(|_| Refusal("transaction entropy unavailable"))?;
     let outgoing = hmac(
         &master[..32],
-        b"Smirk/wallet/WOW/mainnet/outgoing-view/v1\0",
+        domain(asset, b"Smirk/wallet/WOW/mainnet/outgoing-view/v1\0", b"Smirk/wallet/XMR/mainnet/outgoing-view/v1\0"),
         &c.pre,
     );
     let encoded_length = body_length(&c)?;
     let tx = SignableTransaction::new(
-        RctType::WowneroClsagBulletproofPlus,
+        rct(asset),
         outgoing,
         c.inputs,
         vec![(
@@ -930,13 +941,14 @@ fn prepare_using(
         body.len() <= MAX_BODY && unsigned.len() <= MAX_WIRE,
         "prepared byte bounds",
     )?;
-    let context = complete(&c.pre, &body, &unsigned);
+    let context = complete_for(asset, &c.pre, &body, &unsigned);
     let signing = hmac(
         &master[32..],
-        b"Smirk/wallet/WOW/mainnet/exact-signing-stream/v1\0",
+        domain(asset, b"Smirk/wallet/WOW/mainnet/exact-signing-stream/v1\0", b"Smirk/wallet/XMR/mainnet/exact-signing-stream/v1\0"),
         &context,
     );
     Ok(Prepared {
+        asset,
         ids: ids(&c.context)?,
         context,
         fee,
@@ -952,7 +964,7 @@ fn verify_signed(
     wire: &[u8],
     txid: &str,
 ) -> Result<()> {
-    raw_tx_bounds(wire, c.inputs.len(), true)?;
+    raw_tx_bounds(c.asset, wire, c.inputs.len(), true)?;
     require(
         wire.starts_with(&p.unsigned),
         "signed wire differs from saved unsigned proof",
@@ -984,7 +996,7 @@ fn verify_signed(
         return Err(Refusal("unsigned type8 missing"));
     };
     require(
-        proofs.base == expected.base && proofs.rct_type() == RctType::WowneroClsagBulletproofPlus,
+        proofs.base == expected.base && proofs.rct_type() == rct(c.asset),
         "signed base differs",
     )?;
     let RctPrunable::Clsag {
@@ -1023,7 +1035,7 @@ fn verify_signed(
         .try_fold(curve25519_dalek::EdwardsPoint::identity(), |sum, p| {
             Ok::<_, Refusal>(sum + point(p.to_bytes())?.into())
         })?;
-    let n = normalized(&unsigned)?;
+    let n = normalized(c.asset, &unsigned)?;
     let Transaction::V2 {
         proofs: Some(base), ..
     } = n
@@ -1046,20 +1058,18 @@ fn summary(
     encoded: &[u8],
     wire: Option<(&[u8], &str)>,
 ) -> Result<String> {
-    let mut v = serde_json::json!({"schema":1,"algorithm32":c.context.algorithm32,"namespace32":c.context.namespace32,"genesis32":c.context.genesis32,"operation32":c.context.operation32,"planDigest32":c.context.plan_digest32,"walletPublicIdentity32":c.context.wallet_public_identity32,"completeContext32":hex::encode(p.context),"preparationDigest32":hex::encode(domain_hash(b"Smirk/wallet/WOW/mainnet/preparation-digest/v1\0",encoded)),"unsignedDigest32":hex::encode(sha(&p.unsigned)),"fee":p.fee.to_string(),"keyImages32":c.images.iter().map(|p|hex::encode(p.to_bytes())).collect::<Vec<_>>()});
+    let mut v = serde_json::json!({"schema":1,"algorithm32":c.context.algorithm32,"namespace32":c.context.namespace32,"genesis32":c.context.genesis32,"operation32":c.context.operation32,"planDigest32":c.context.plan_digest32,"walletPublicIdentity32":c.context.wallet_public_identity32,"completeContext32":hex::encode(p.context),"preparationDigest32":hex::encode(domain_hash(domain(c.asset, b"Smirk/wallet/WOW/mainnet/preparation-digest/v1\0", b"Smirk/wallet/XMR/mainnet/preparation-digest/v1\0"),encoded)),"unsignedDigest32":hex::encode(sha(&p.unsigned)),"fee":p.fee.to_string(),"keyImages32":c.images.iter().map(|p|hex::encode(p.to_bytes())).collect::<Vec<_>>()});
     if let Some((bytes, id)) = wire {
         v["txid32"] = id.into();
         v["wireDigest32"] = hex::encode(sha(bytes)).into();
     }
     serde_json::to_string(&v).map_err(|_| Refusal("summary encoding failed"))
 }
-fn sign_exact(
-    context: &str,
-    bytes: &[u8],
-    view: &[u8; 32],
-    spend: &[u8; 32],
-) -> Result<(String, Vec<u8>, Zeroizing<Vec<u8>>)> {
-    let (c, p, body) = validate_prepared(context, bytes, view, spend)?;
+fn sign_exact(context: &str, bytes: &[u8], view: &[u8; 32], spend: &[u8; 32]) -> Result<(String, Vec<u8>, Zeroizing<Vec<u8>>)> {
+    sign_exact_for(Coin::Wow, context, bytes, view, spend)
+}
+fn sign_exact_for(asset: Coin, context: &str, bytes: &[u8], view: &[u8; 32], spend: &[u8; 32]) -> Result<(String, Vec<u8>, Zeroizing<Vec<u8>>)> {
+    let (c, p, body) = validate_prepared_for(asset, context, bytes, view, spend)?;
     // Proof production is permitted only in prepare and this exact retained replay.
     require(
         body.clone()
@@ -1086,6 +1096,9 @@ fn sign_exact(
 }
 fn js_error(error: Refusal) -> JsValue {
     JsValue::from_str(&format!("Wallet WOW spend refused: {}.", error.0))
+}
+fn js_error_xmr(error: Refusal) -> JsValue {
+    JsValue::from_str(&format!("Wallet XMR spend refused: {}.", error.0))
 }
 fn js_key(value: &js_sys::Uint8Array) -> Result<Zeroizing<[u8; 32]>> {
     require(
@@ -1191,6 +1204,35 @@ pub fn validate_wallet_wow_spend_signed(
         summary(&c, &p, &bytes, Some((&wire, txid32)))
     })()
     .map_err(js_error)
+}
+
+#[wasm_bindgen]
+pub fn prepare_wallet_xmr_spend(context_json: &str, view_key: &js_sys::Uint8Array, spend_key: &js_sys::Uint8Array) -> std::result::Result<JsValue, JsValue> {
+    let (summary, bytes) = (|| {
+        let view = js_key(view_key)?; let spend = js_key(spend_key)?;
+        let p = prepare_using_for(Coin::Xmr, context_json, &view, &spend, &mut rand_core::OsRng)?;
+        let bytes = p.encode()?; let c = checked_for(Coin::Xmr, context_json, &view, &spend)?;
+        Ok::<_, Refusal>((summary(&c, &p, &bytes, None)?, bytes))
+    })().map_err(js_error_xmr)?;
+    object(&summary, &bytes, "prepared", None)
+}
+#[wasm_bindgen]
+pub fn validate_wallet_xmr_spend_preparation(context_json: &str, prepared: &js_sys::Uint8Array, view_key: &js_sys::Uint8Array, spend_key: &js_sys::Uint8Array) -> std::result::Result<String, JsValue> {
+    (|| { let view=js_key(view_key)?; let spend=js_key(spend_key)?; let bytes=js_bytes(prepared, MAX_PREP)?;
+        let (c,p,_) = validate_prepared_for(Coin::Xmr, context_json, &bytes, &view, &spend)?;
+        summary(&c,&p,&bytes,None) })().map_err(js_error_xmr)
+}
+#[wasm_bindgen]
+pub fn sign_wallet_xmr_spend_exact(context_json: &str, prepared: &js_sys::Uint8Array, view_key: &js_sys::Uint8Array, spend_key: &js_sys::Uint8Array) -> std::result::Result<JsValue, JsValue> {
+    let (summary,wire,receipt) = (|| { let view=js_key(view_key)?; let spend=js_key(spend_key)?; let bytes=js_bytes(prepared, MAX_PREP)?;
+        sign_exact_for(Coin::Xmr, context_json, &bytes, &view, &spend) })().map_err(js_error_xmr)?;
+    object(&summary,&wire,"wire",Some(&receipt))
+}
+#[wasm_bindgen]
+pub fn validate_wallet_xmr_spend_signed(context_json: &str, prepared: &js_sys::Uint8Array, wire: &js_sys::Uint8Array, txid32: &str, view_key: &js_sys::Uint8Array, spend_key: &js_sys::Uint8Array) -> std::result::Result<String, JsValue> {
+    (|| { let view=js_key(view_key)?; let spend=js_key(spend_key)?; let bytes=js_bytes(prepared, MAX_PREP)?; let wire=js_bytes(wire,MAX_WIRE)?;
+        let (c,p,body)=validate_prepared_for(Coin::Xmr,context_json,&bytes,&view,&spend)?;
+        verify_signed(&c,&p,&body,&wire,txid32)?; summary(&c,&p,&bytes,Some((&wire,txid32))) })().map_err(js_error_xmr)
 }
 
 #[cfg(test)]
@@ -1333,6 +1375,42 @@ mod tests {
             view,
             spend,
         )
+    }
+    #[test]
+    fn xmr_exact_owner_prepare_sign_validate_and_cross_asset_refusals() {
+      for subaddress in [false, true] {
+        let (wow_context, view, spend) = fixture(subaddress);
+        let mut c: Context = serde_json::from_str(&wow_context).unwrap();
+        c.plan.asset = "xmr".into();
+        c.plan.algorithm32 = hex::encode(sha(XMR_ALGORITHM));
+        c.algorithm32 = c.plan.algorithm32.clone();
+        c.plan.inputs[0].ring.truncate(16);
+        for (address, prefix) in [(&mut c.plan.recipient.address, 18), (&mut c.plan.change.address, if subaddress { 42 } else { 18 })] {
+            let mut raw = monero_base58::decode_check(address).unwrap();
+            raw.drain(..2); raw.insert(0, prefix); *address = monero_base58::encode_check(raw);
+        }
+        c.plan_digest32 = hex::encode(domain_hash(b"Smirk/wallet/XMR/mainnet/spend-plan/v1\0", &canonical(&c.plan).unwrap()));
+        let public = [hex32(&c.plan.wallet_public_spend32).unwrap(), hex32(&c.plan.wallet_public_view32).unwrap()].concat();
+        c.wallet_public_identity32 = hex::encode(domain_hash(b"Smirk/wallet/XMR/mainnet/public-identity/v1\0", &public));
+        let context = String::from_utf8(canonical(&c).unwrap()).unwrap();
+        assert!(checked(&context, &view, &spend).is_err());
+        assert!(checked_for(Coin::Xmr, &wow_context, &view, &spend).is_err());
+        let prep = prepare_using_for(Coin::Xmr, &context, &view, &spend, &mut rand_core::OsRng).unwrap();
+        let bytes = prep.encode().unwrap();
+        assert!(bytes.starts_with(XMR_MAGIC));
+        assert!(validate_prepared(&context, &bytes, &view, &spend).is_err());
+        let (_, wire, _) = sign_exact_for(Coin::Xmr, &context, &bytes, &view, &spend).unwrap();
+        let (checked, prep, body) = validate_prepared_for(Coin::Xmr, &context, &bytes, &view, &spend).unwrap();
+        let mut reader = wire.as_slice();
+        let tx = Transaction::<NotPruned>::read(&mut reader).unwrap();
+        assert!(reader.is_empty());
+        verify_signed(&checked, &prep, &body, &wire, &hex::encode(tx.hash())).unwrap();
+        assert!(verify_signed(&checked, &prep, &body, &wire, &hex::encode([1; 32])).is_err());
+        let mut changed = wire.clone(); let last = changed.len() - 1; changed[last] ^= 1;
+        assert!(verify_signed(&checked, &prep, &body, &changed, &hex::encode(tx.hash())).is_err());
+        let (_, replay, _) = sign_exact_for(Coin::Xmr, &context, &bytes, &view, &spend).unwrap();
+        assert_eq!(wire, replay);
+      }
     }
     #[test]
     fn ordinary_exact_quote_and_fee_limit_precede_signatures() {
@@ -1494,11 +1572,11 @@ mod tests {
         {
             base.base.commitments[0] = CompressedPoint::IDENTITY;
         }
-        assert!(normalized(&wrong).is_err());
-        let once = normalized(&unsigned).unwrap();
+        assert!(normalized(Coin::Wow, &wrong).is_err());
+        let once = normalized(Coin::Wow, &unsigned).unwrap();
         assert!(!Eventuality::from(body.clone()).matches(&unsigned));
         assert!(Eventuality::from(body.clone()).matches(&once));
-        assert!(!Eventuality::from(body).matches(&normalized(&once).unwrap()));
+        assert!(!Eventuality::from(body).matches(&normalized(Coin::Wow, &once).unwrap()));
     }
     struct DeniedEntropy {
         called: bool,

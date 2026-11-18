@@ -1,7 +1,7 @@
 import { sameNativeBackupStorageRecord } from './swaps/basicswap/settlement-backup-format';
-import { assertNativeRestoreStorage, nativeRestoreBook, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
+import { assertNativeRestoreStorage, nativeRestoreBook, nativeRestoreUtxoAsset, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import type { UnlockedWallet } from './keystore';
-import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withLtcBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
+import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withUtxoBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
 /**
  * BTC/LTC HD gap-limit address book (Lane 5).
  *
@@ -144,13 +144,13 @@ function validState(value: unknown): value is UtxoAddressBookState {
     && s.changeUsedHigh >= -1 && Math.max(s.receiveHigh, s.changeNext) < 0x80000000;
 }
 /** Fixed read-only inventory helper. No defaults, legacy healing, locks or writes. */
-export async function snapshotLtcBookForBackup(storage: PlatformStorage, fingerprint: string): Promise<Readonly<{
+export async function snapshotLtcBookForBackup(storage: PlatformStorage, fingerprint: string, asset:UtxoBookAsset='ltc'): Promise<Readonly<{
   present: true; value: Readonly<UtxoAddressBookState>;
 }>> {
   if (!/^[0-9a-f]{64}$/.test(fingerprint) || typeof storage.readPresence !== 'function')
     throw new LtcLedgerRefusal('backup_book_presence');
   let result: Awaited<ReturnType<NonNullable<PlatformStorage['readPresence']>>>;
-  try { result = await storage.readPresence(storageKey(fingerprint, 'ltc')); }
+  try { result = await storage.readPresence(storageKey(fingerprint, asset)); }
   catch { throw new LtcLedgerRefusal('backup_book_read'); }
   if (!result || result.present !== true) throw new LtcLedgerRefusal('backup_book_missing');
   if (!Object.hasOwn(result, 'value') || result.value === undefined) throw new LtcLedgerRefusal('backup_book_undefined');
@@ -169,19 +169,19 @@ export async function snapshotLtcBookForBackup(storage: PlatformStorage, fingerp
 /** Fixed authenticated restore component only. The actual profile lock is already owned. */
 export async function restoreLtcBookFromNativeBackup(storage: PlatformStorage, wallet: UnlockedWallet, ref: NativeSettlementRestoreRef): Promise<void> {
   assertNativeRestoreStorage(ref, storage, wallet);
-  const expected = nativeRestoreBook(ref, storage, wallet), key = storageKey(wallet.fingerprint, 'ltc');
+  const asset=nativeRestoreUtxoAsset(ref,storage,wallet), expected = nativeRestoreBook(ref, storage, wallet), key = storageKey(wallet.fingerprint, asset);
   if (typeof storage.readPresence !== 'function') throw new LtcLedgerRefusal('restore_book_presence');
   const prior = await storage.readPresence(key); assertNativeRestoreStorage(ref, storage, wallet);
   if (prior.present) throw new LtcLedgerRefusal('restore_book_occupied');
   await storage.set(key, expected); assertNativeRestoreStorage(ref, storage, wallet);
-  const back = await snapshotLtcBookForBackup(storage, wallet.fingerprint); assertNativeRestoreStorage(ref, storage, wallet);
+  const back = await snapshotLtcBookForBackup(storage, wallet.fingerprint,asset); assertNativeRestoreStorage(ref, storage, wallet);
   if (JSON.stringify(back.value) !== JSON.stringify(expected)) throw new LtcLedgerRefusal('restore_book_readback');
 }
 /** Internal installer operation; raw labels cannot authorize a book write. */
-export async function prepareLtcBookInstallation(storage: PlatformStorage, fingerprint: string, permit: unknown): Promise<void> {
-  const current = () => assertLtcBookInstallationPermit(permit, storage, fingerprint);
+export async function prepareLtcBookInstallation(storage: PlatformStorage, fingerprint: string, permit: unknown,asset:UtxoBookAsset='ltc'): Promise<void> {
+  const current = () => assertLtcBookInstallationPermit(permit, storage, fingerprint,asset);
   current();
-  const key = storageKey(fingerprint, 'ltc'), prior = await storage.readPresence?.(key);
+  const key = storageKey(fingerprint, asset), prior = await storage.readPresence?.(key);
   current();
   if (!prior || (prior.present && !validState(prior.value))) throw new LtcLedgerRefusal('address_book_unavailable');
   const state = prior.present ? prior.value : defaultState();
@@ -232,7 +232,7 @@ export class UtxoAddressBook {
       if (!raw?.present || !validState(raw.value)) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
       return parseState(raw.value);
     };
-    return this.asset === 'ltc' ? withLtcBookMutation(this.storage, this.fingerprint, read, this.ltcLease) : read();
+    return withUtxoBookMutation(this.storage,this.fingerprint,this.asset,read,this.ltcLease);
   }
 
   /**
@@ -254,7 +254,7 @@ export class UtxoAddressBook {
       }
       return result;
     };
-    const guarded = () => this.asset === 'ltc' ? withLtcBookMutation(this.storage, this.fingerprint, run, this.ltcLease) : run();
+    const guarded = () => withUtxoBookMutation(this.storage,this.fingerprint,this.asset,run,this.ltcLease);
     const p = this.chain.then(guarded, guarded);
     // Keep the chain alive across rejections so one failing op doesn't strand
     // every subsequent queued op.

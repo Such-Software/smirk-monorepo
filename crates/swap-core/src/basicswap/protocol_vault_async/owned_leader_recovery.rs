@@ -22,6 +22,7 @@ pub(super) struct Session {
     leader_messaging33: String, follower_messaging33: String,
     leader_route32: String, follower_route32: String, deadline: String,
     #[serde(default,skip_serializing_if="Option::is_none")] reverse_origin:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] direction:Option<u8>,
 }
 impl Session {
     fn from_original(session: &ImmutableSession, public: &leader_admission::LeaderPublicContext) -> Result<Self> {
@@ -31,17 +32,26 @@ impl Session {
             follower_messaging33: hex::encode(session.follower_messaging), leader_route32: hex::encode(session.leader_route),
             follower_route32: hex::encode(session.follower_route), deadline: session.deadline.to_string(),
             reverse_origin: public.maker.reverse().then(||"reverse-requester-leader-v1".into()),
+            direction: (!session.direction.pair().is_legacy()).then_some(session.direction.tag()),
         };
         if value.restore()?.digest() != session.digest() { return Err(Failure::Identity); }
         Ok(value)
     }
     fn restore(&self) -> Result<ImmutableSession> {
-        let direction=match self.reverse_origin.as_deref() {
+        let legacy_direction=match self.reverse_origin.as_deref() {
             None=>Direction::LtcForWow,
             #[cfg(feature="basicswap-owned-reverse")]
             Some("reverse-requester-leader-v1")=>Direction::WowForLtc,
             _=>return Err(Failure::Identity),
         };
+        let direction = match self.direction {
+            Some(tag) => Direction::from_tag(tag).ok_or(Failure::Identity)?,
+            None => legacy_direction,
+        };
+        if self.direction.is_some() && direction.pair().is_legacy()
+            || direction.utxo_first() != legacy_direction.utxo_first() {
+            return Err(Failure::Identity);
+        }
         ImmutableSession::new(decode_hex(&self.wallet_scope32)?, decode_hex(&self.scope32)?, Network::Mainnet,
             direction, SignerRole::Leader, decode_hex(&self.offer_id28)?, decode_hex(&self.leader_messaging33)?,
             decode_hex(&self.follower_messaging33)?, decode_hex(&self.leader_route32)?, decode_hex(&self.follower_route32)?,
@@ -112,7 +122,8 @@ impl Descriptor {
         let owner = self.owner(wallet)?;
         let public: leader_admission::LeaderPublicContext = serde_json::from_str(&self.public_context_json).map_err(|_| Failure::Encoding)?;
         if self.schema != if public.maker.reverse(){2}else{1}
-            || public.maker.reverse() != (session.direction==Direction::WowForLtc)
+            || public.maker.reverse() == session.direction.utxo_first()
+            || Direction::from_offer_ids(public.maker.terms().coin_from, public.maker.terms().coin_to).map_err(Failure::Protocol)? != session.direction
             || decode_hex::<32>(&self.session.wallet_scope32)? != wallet || public.maker.wallet() != wallet
             || public.owner_scope != owner.namespace() || public.maker.commitment() != owner.approval()
             || session.digest() != decode_hex::<32>(&self.session32)? || state_leader::namespace(&session).0 != decode_hex::<32>(&self.protocol_namespace32)?

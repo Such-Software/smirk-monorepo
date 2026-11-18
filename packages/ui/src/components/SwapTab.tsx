@@ -1925,7 +1925,7 @@ function StatusStep({
 
       {terminal && (
         <button onClick={onReset} data-testid="swap-status-start-another" style={primaryBtnStyle(false, false)}>
-          Start another swap
+          Back to swaps
         </button>
       )}
     </div>

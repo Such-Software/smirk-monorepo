@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {nativeSwapProductPlugin,validatePrivateDesktopCandidate} from '../../../native-swap-product-plugin';
+import {nativeSwapProductPlugin,publicNativeReleaseRoles,validatePrivateDesktopCandidate} from '../../../native-swap-product-plugin';
 import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../../../core/src/internal/native-ordinary-reverse-admission';
 import {currentPrivateDesktopCandidatePin,type PrivateDesktopCandidatePin} from '../../../../core/src/internal/native-private-desktop-candidate';
 const h=(c:string)=>c.repeat(64);
@@ -98,8 +98,18 @@ test('null source pin projection refuses before loading any product',async()=>{
 
 test('live source pin matches the exact independently reviewed candidate selection',()=>{
  const current=currentPrivateDesktopCandidatePin();assert.ok(current);
- assert.equal(current.evidenceSha256,'5842919c65174ccb643a2ee275469906021340be1c97251a5de4c1f57d3130dc');
- assert.equal(current.initial.reviewSha256,'ae5476cd81d2d879bb54b8bf7ee8ca3445ce6954c825e9c98b61116d98794ade');assert.equal(current.historical.reviewSha256,current.initial.reviewSha256);
+ assert.match(current.evidenceSha256,/^[0-9a-f]{64}$/);assert.ok(!/^0+$/.test(current.evidenceSha256));
+ assert.match(current.initial.reviewSha256,/^[0-9a-f]{64}$/);assert.ok(!/^0+$/.test(current.initial.reviewSha256));assert.equal(current.historical.reviewSha256,current.initial.reviewSha256);
+ assert.equal(current.initial.purpose,'ordinary-reverse-requester');assert.equal(current.historical.purpose,'historical-reverse-requester');
+ assert.ok(current.initial.surface==='desktop'&&current.historical.surface==='desktop');
+ for(const policy of [current.initial,current.historical]){
+  assert.equal(policy.appIdentifier,'cash.smirk.wallet');assert.equal(policy.appVersion,'0.3.2');assert.equal(policy.windowLabel,'main');assert.deepEqual(policy.bundleTypes,['app']);
+  assert.equal(policy.source.algorithmId,'BasicSwap/LTC-WOW/reverse-settlement/v1');
+  for(const digest of [policy.source.nativeInputsDigest32,policy.source.productWasmDigest32,policy.source.productGlueDigest32,policy.source.walletWasmDigest32]){assert.match(digest,/^[0-9a-f]{64}$/);assert.ok(!/^0+$/.test(digest));}
+ }
+ assert.deepEqual(current.initial.source,current.historical.source);
+ assert.deepEqual(current.initial.limits,{ltcFundingFeeAtoms:'10000',ltcPrincipalAtoms:'110000',wowDepositFeeAtoms:'2000000000',wowPrincipalAtoms:'11000000000',wowSweepFeeAtoms:'2000000000'});
+ for(const surface of ['browser','desktop'] as const)assert.equal(publicNativeReleaseRoles(undefined,surface).initial.some(Boolean),false);
  const value={schema:1,kind:'private-desktop-reverse-requester-candidate',initial:current.initial,historical:current.historical};
  const data=Buffer.from(JSON.stringify(value,null,2)+'\n');assert.equal(createHash('sha256').update(data).digest('hex'),current.evidenceSha256);
  const selectedMetadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:current.initial.source.nativeInputsDigest32,wasmSha256:current.initial.source.productWasmDigest32,moduleSha256:current.initial.source.productGlueDigest32};

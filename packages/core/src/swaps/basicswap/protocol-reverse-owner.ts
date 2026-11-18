@@ -1,4 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import {nativeChainPair,nativePairDirectionTag,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair} from './chain-pair';
+import {utxoLedgerNetwork} from '../../payments/utxo-spend-ledger';
 /** Fixed reverse imports. Callback claims provide liveness; only native origins establish child witnesses. */
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
@@ -27,12 +29,12 @@ const built=(import.meta as ImportMeta&{readonly __SMIRK_ORDINARY_LEADER_NATIVE_
 interface Source {readonly sourceCommit40:string;readonly nativeInputsDigest32:string;readonly productWasmDigest32:string;readonly productGlueDigest32:string;readonly walletWasmDigest32:string}
 function source():Readonly<Source>{const row=record(built,['surface','sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32']),wallet=walletWasmArtifactDigest();if(wallet.state!=='ready'||!['browser','desktop'].includes(String(row.surface)))return fail('source');return Object.freeze({sourceCommit40:hex(row.sourceCommit40,20),nativeInputsDigest32:hex(row.nativeInputsDigest32),productWasmDigest32:hex(row.productWasmDigest32),productGlueDigest32:hex(row.productGlueDigest32),walletWasmDigest32:hex(wallet.digest32)});}
 function sourceMatches(policy:OrdinaryReverseSupport,actual:Source):boolean{return ['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].every(key=>policy.source[key as keyof typeof policy.source]===actual[key as keyof Source]);}
-function walletScope(wallet:UnlockedWallet):string{WalletKeystore.ltcSpendGateFor(wallet);WalletKeystore.wowSpendGateFor(wallet);if(!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||bytesToHex(sha256(sha256(wallet.seed)))!==wallet.fingerprint)return fail('wallet');return bytesToHex(sha256(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(hex(wallet.fingerprint)),new Uint8Array([1]))));}
+function walletScope(wallet:UnlockedWallet,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):string{WalletKeystore.utxoSpendGateFor(wallet,pair.utxoAsset);WalletKeystore.privacySpendGateFor(wallet,pair.privacyAsset);if(!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64||bytesToHex(sha256(sha256(wallet.seed)))!==wallet.fingerprint)return fail('wallet');return bytesToHex(sha256(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(hex(wallet.fingerprint)),new Uint8Array([1]))));}
 /** Fixed primary LTC receive/refund destination, independently derived from the genuine unlocked wallet. */
-function walletDestination(wallet:UnlockedWallet):string{
+function walletDestination(wallet:UnlockedWallet,pair:NativeChainPair):string{
  if(!(wallet.seed instanceof Uint8Array)||wallet.seed.length!==64)return fail('wallet');
- const key=deriveBip84KeyAt(deriveBip84AccountXpub(wallet.seed,2),0,0);if(key.privateKey!==undefined)return fail('wallet');
- const output=p2wpkh(key.publicKey,{bech32:'ltc',pubKeyHash:0x30,scriptHash:0x32,wif:0xb0});return bytesToHex(output.script.slice(2));
+ const key=deriveBip84KeyAt(deriveBip84AccountXpub(wallet.seed,pair.utxoAsset==='ltc'?2:0),0,0);if(key.privateKey!==undefined)return fail('wallet');
+ const output=p2wpkh(key.publicKey,utxoLedgerNetwork(pair.utxoAsset));return bytesToHex(output.script.slice(2));
 }
 function backend():string{const url=api.getBaseUrl(),style=api.getWalletApiStyle(),parsed=new URL(url),bytes=encoder.encode(url),length=new Uint8Array(4);if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password||parsed.search||parsed.hash||!bytes.length||bytes.length>2048||!['flat','namespaced'].includes(style))return fail('claim');new DataView(length.buffer).setUint32(0,bytes.length,false);return bytesToHex(sha256(concatBytes(encoder.encode('Smirk/native-backend-binding/v1\0'),length,bytes,new Uint8Array([style==='namespaced'?1:2]))));}
 function runtime(policy:OrdinaryReverseSupport,wallet:UnlockedWallet,participant:'maker'|'requester'):void{
@@ -64,33 +66,36 @@ const retiredOwners=new WeakMap<object,State>();
 const scopes=new WeakMap<object,{state:State;scope:unknown;observe:(scope:unknown)=>unknown;claim:Readonly<Record<string,unknown>>;lastNow:bigint;lastMono:bigint}>();
 const proposalKeys=['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type','fee_from','fee_to','message_nets','deadline'];
 function descriptor(participant:'maker'|'requester',claim:Record<string,unknown>,proposal:Record<string,unknown>):Readonly<Record<string,unknown>>{
+ const selected=nativeChainPair(proposal.coin_from,proposal.coin_to);if(selected.utxoFirst)return fail('claim');const pair=selected.pair;
  const numeric=['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type'];
  const domain=participant==='maker'?'Smirk/reverse-maker-follower/':'Smirk/reverse-requester-leader/';const network=encoder.encode(String(proposal.message_nets));
  const approval=bytesToHex(sha256(concatBytes(encoder.encode(domain+'approval/v1\0'),hexToBytes(hex(claim.walletScope32)),hexToBytes(hex(claim.approvalID32)),...numeric.map(key=>be(proposal[key])),be(proposal.fee_from),be(proposal.fee_to),be(String(network.length)),network,...(participant==='maker'?[hexToBytes(hex(claim.destination20,20))]:[]),be(claim.deadline))));
- const namespace=bytesToHex(sha256(concatBytes(encoder.encode(domain+'namespace/v1\0'),hexToBytes(hex(claim.walletScope32)),hexToBytes(approval),hexToBytes(hex(claim.backendIdentity32)))));
- return Object.freeze({schema:1,kdfVersion:1,codec:participant==='maker'?'owned-reverse-offer-v1':'owned-reverse-request-v1',network:'mainnet',role:participant==='maker'?'follower':'leader',direction:'wow-for-ltc',walletScope32:claim.walletScope32,approvalID32:claim.approvalID32,approvalCommitment32:approval,backendIdentity32:claim.backendIdentity32,storeNamespace32:namespace});
+ const namespace=bytesToHex(sha256(concatBytes(encoder.encode(domain+'namespace/v1\0'),hexToBytes(hex(claim.walletScope32)),hexToBytes(approval),hexToBytes(hex(claim.backendIdentity32)),...(pair===LEGACY_NATIVE_CHAIN_PAIR?[]:[encoder.encode('Smirk/native-pair/v1\0'),new Uint8Array([nativePairDirectionTag(pair,false)])]))));
+ return Object.freeze({schema:1,kdfVersion:1,codec:participant==='maker'?'owned-reverse-offer-v1':'owned-reverse-request-v1',network:'mainnet',role:participant==='maker'?'follower':'leader',direction:`${pair.privacyAsset}-for-${pair.utxoAsset}`,walletScope32:claim.walletScope32,approvalID32:claim.approvalID32,approvalCommitment32:approval,backendIdentity32:claim.backendIdentity32,storeNamespace32:namespace});
 }
 function current(state:State,initial=false):number{
  if(state.retired)return fail('retired');state.capture.assertCurrent();if(state.retired)return fail('retired');
- if(walletScope(state.capture.wallet)!==state.claim.walletScope32||backend()!==state.claim.backendIdentity32)return fail('wallet');
- const historical=state.participant==='maker'?currentHistoricalReverseMakerSupport(state.capture.surface):currentHistoricalReverseRequesterSupport(state.capture.surface);
+ if(walletScope(state.capture.wallet,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair)!==state.claim.walletScope32||backend()!==state.claim.backendIdentity32)return fail('wallet');
+ const historical=state.participant==='maker'?currentHistoricalReverseMakerSupport(state.capture.surface,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair):currentHistoricalReverseRequesterSupport(state.capture.surface,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair);
  if(!historical||canonicalJson(historical)!==canonicalJson(state.historical)||canonicalJson(source())!==canonicalJson(state.source))return fail('source');runtime(historical,state.capture.wallet,state.participant);
- if(initial){const policy=state.participant==='maker'?currentOrdinaryReverseMakerAdmission(state.capture.surface):currentOrdinaryReverseRequesterAdmission(state.capture.surface);if(!policy||canonicalJson(policy)!==canonicalJson(state.initial))return fail('source');runtime(policy,state.capture.wallet,state.participant);}
+ if(initial){const policy=state.participant==='maker'?currentOrdinaryReverseMakerAdmission(state.capture.surface,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair):currentOrdinaryReverseRequesterAdmission(state.capture.surface,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair);if(!policy||canonicalJson(policy)!==canonicalJson(state.initial))return fail('source');runtime(policy,state.capture.wallet,state.participant);}
  const parent=protocolReverseParentIdentity(state.capture.host,false),now=parent.now;
  if(parent.session32!==state.claim.session32||parent.namespace32!==state.descriptor.storeNamespace32||parent.generation!==state.claim.generation||parent.deadline!==state.claim.deadline||now<state.lastNow||now>=number(state.claim.deadline))return fail('claim');state.lastNow=now;state.capture.assertCurrent();if(state.retired)return fail('retired');return now;
 }
 function create(participant:'maker'|'requester',input:ReverseMakerOwnerCapture|ReverseRequesterOwnerCapture):ReverseOwnerCapability{
- const initial=participant==='maker'?currentOrdinaryReverseMakerAdmission(input.surface):currentOrdinaryReverseRequesterAdmission(input.surface),historical=participant==='maker'?currentHistoricalReverseMakerSupport(input.surface):currentHistoricalReverseRequesterSupport(input.surface);
+ const claim=record(json(input.claim,160*1024),['schema','mode','walletScope32','approvalID32','backendIdentity32','session32','generation','deadline','proposal','destination20','offerWireHex','offerDigest32']),proposal=record(claim.proposal,proposalKeys);
+ const selected=nativeChainPair(proposal.coin_from,proposal.coin_to);if(selected.utxoFirst)return fail('claim');const pair=selected.pair;
+ const initial=participant==='maker'?currentOrdinaryReverseMakerAdmission(input.surface,pair):currentOrdinaryReverseRequesterAdmission(input.surface,pair),historical=participant==='maker'?currentHistoricalReverseMakerSupport(input.surface,pair):currentHistoricalReverseRequesterSupport(input.surface,pair);
  if(!initial||!historical||canonicalJson(initial.source)!==canonicalJson(historical.source))return fail('source');runtime(initial,input.wallet,participant);runtime(historical,input.wallet,participant);
  const actual=source();if(!sourceMatches(initial,actual)||!(input.root instanceof Uint8Array)||input.root.length!==32||!input.root.some(Boolean)||!(input.root.buffer instanceof ArrayBuffer)||typeof input.assertCurrent!=='function'||parents.has(input.host))return fail('source');
- const claim=record(json(input.claim,160*1024),['schema','mode','walletScope32','approvalID32','backendIdentity32','session32','generation','deadline','proposal','destination20','offerWireHex','offerDigest32']),proposal=record(claim.proposal,proposalKeys);
+
  for(const key of proposalKeys.filter(key=>key!=='message_nets'))uint(proposal[key]);
- if(claim.schema!==1||claim.mode!==(participant==='maker'?'create-reverse-maker':'create-reverse-requester')||proposal.message_nets!=='nostr'||proposal.protocol_version!=='8'||proposal.coin_from!=='9'||proposal.coin_to!=='3'||proposal.swap_type!=='5'||proposal.deadline!==claim.deadline||walletScope(input.wallet)!==claim.walletScope32||backend()!==claim.backendIdentity32||uint(claim.generation)==='0'||number(claim.deadline)<=0||proposal.min_bid_amount!==proposal.amount_from)return fail('claim');
+ if(claim.schema!==1||claim.mode!==(participant==='maker'?'create-reverse-maker':'create-reverse-requester')||proposal.message_nets!=='nostr'||proposal.protocol_version!=='8'||nativeChainPair(proposal.coin_from,proposal.coin_to).utxoFirst||proposal.swap_type!=='5'||proposal.deadline!==claim.deadline||walletScope(input.wallet,pair)!==claim.walletScope32||backend()!==claim.backendIdentity32||uint(claim.generation)==='0'||number(claim.deadline)<=0||proposal.min_bid_amount!==proposal.amount_from)return fail('claim');
  for(const name of ['walletScope32','approvalID32','backendIdentity32','session32'])hex(claim[name]);
  if(participant==='maker'){hex(claim.destination20,20);if(claim.offerWireHex!==null||claim.offerDigest32!==null)return fail('claim');}
  else{if(claim.destination20!==null||typeof claim.offerWireHex!=='string'||!claim.offerWireHex.length||claim.offerWireHex.length>144*1024||!/^[0-9a-f]+$/.test(claim.offerWireHex)||claim.offerWireHex.length%2||bytesToHex(sha256(hexToBytes(claim.offerWireHex)))!==hex(claim.offerDigest32))return fail('claim');}
  if(participant==='maker')assertOrdinaryReverseMakerTerms(initial,proposal,initial.limits.wowDepositFeeAtoms);else assertOrdinaryReverseRequesterTerms(initial,proposal,initial.limits.ltcFundingFeeAtoms);
- if(participant==='maker'&&claim.destination20!==walletDestination(input.wallet))return fail('wallet');
+ if(participant==='maker'&&claim.destination20!==walletDestination(input.wallet,pair))return fail('wallet');
  const desc=descriptor(participant,claim,proposal),capability:ReverseOwnerCapability=Object.freeze({type:'native-reverse-owner'});
  if(sessions.has(String(claim.session32)))return fail('capability');
  const capture=Object.freeze({...input,root:new Uint8Array(0)}),state:State={participant,capture,initial,historical,source:actual,claim:Object.freeze({...claim,proposal:Object.freeze(proposal)}),proposal:Object.freeze(proposal),descriptor:desc,capability,root:new Uint8Array(input.root),claimed:false,retired:false,originClaimed:false,lastNow:0,retirements:new Set()};
@@ -99,7 +104,7 @@ function create(participant:'maker'|'requester',input:ReverseMakerOwnerCapture|R
 }
 function derive(participant:'maker'|'requester',input:string):Readonly<Record<string,unknown>>{
  const claim=record(json(input,160*1024),['schema','mode','walletScope32','approvalID32','backendIdentity32','session32','generation','deadline','proposal','destination20','offerWireHex','offerDigest32']),proposal=record(claim.proposal,proposalKeys);
- if(claim.schema!==1||claim.mode!==(participant==='maker'?'create-reverse-maker':'create-reverse-requester')||proposal.protocol_version!=='8'||proposal.coin_from!=='9'||proposal.coin_to!=='3'||proposal.swap_type!=='5'||proposal.message_nets!=='nostr'||proposal.min_bid_amount!==proposal.amount_from||claim.deadline!==proposal.deadline)return fail('claim');
+ if(claim.schema!==1||claim.mode!==(participant==='maker'?'create-reverse-maker':'create-reverse-requester')||proposal.protocol_version!=='8'||nativeChainPair(proposal.coin_from,proposal.coin_to).utxoFirst||proposal.swap_type!=='5'||proposal.message_nets!=='nostr'||proposal.min_bid_amount!==proposal.amount_from||claim.deadline!==proposal.deadline)return fail('claim');
  for(const key of proposalKeys.filter(key=>key!=='message_nets'))uint(proposal[key]);
  hex(claim.session32);uint(claim.generation);return descriptor(participant,claim,proposal);
 }
@@ -169,7 +174,7 @@ export function claimReverseLeaderPreparation(capability:unknown):string{
  const state=entry.state;if(state.preparation||state.originClaimed)return fail('capability');current(state,true);
  const text=(state.capture as ReverseRequesterOwnerCapture).claimLeaderPreparation(entry.inner),claim=record(json(text,65536),['schema','session','generation','descriptor','templateCommitment32','template']);
  if(claim.schema!==1||claim.session!==state.claim.session32||claim.generation!==state.claim.generation||claim.descriptor!==JSON.stringify(state.descriptor))return fail('claim');hex(claim.templateCommitment32);
- const template=claim.template;if(!template||typeof template!=='object'||Object.getOwnPropertyDescriptor(template,'destination20')?.value!==walletDestination(state.capture.wallet))return fail('wallet');
+ const template=claim.template;if(!template||typeof template!=='object'||Object.getOwnPropertyDescriptor(template,'destination20')?.value!==walletDestination(state.capture.wallet,nativeChainPair(state.proposal.coin_from,state.proposal.coin_to).pair))return fail('wallet');
  state.preparation=Object.freeze(claim);current(state,true);return text;
 }
 interface ReverseProductBoundary {

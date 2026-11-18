@@ -3,21 +3,21 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 
-async function sendBranch(mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unknown' = 'submitted') {
+async function sendBranch(mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unknown' = 'submitted',asset:'wow'|'xmr'='wow',admittedAsset:'wow'|'xmr'=asset) {
   const source = await readFile(new URL('../send-handler.ts', import.meta.url), 'utf8');
   const tree = ts.createSourceFile('send-handler.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const method = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'sendXmrWow');
   assert.ok(method);
   const body = ts.transpileModule(`${method.getText(tree)}; return sendXmrWow`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const events: string[] = [], enteredWallets: unknown[] = [];
-  const admission = { mode, assertLegacySpend() { events.push('legacy-check'); }, excludedKeyImages() { return new Set(['held']); }, async close() { events.push('close'); } };
+  const admission = { asset:admittedAsset, mode, assertLegacySpend() { events.push('legacy-check'); }, excludedKeyImages() { return new Set(['held']); }, async close() { events.push('close'); } };
   const gate = { async enter(wallet?: unknown) { enteredWallets.push(wallet); events.push('enter'); return admission; }, async reserveOrdinaryWalletSend() { events.push('reserve'); return { reference: {}, amountAtomic: '42' }; },
     async prepareAndSignExact() { events.push('sign'); return { phase: 'Signed', feeAtoms: '7', txid32: 'tx' }; },
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },
     async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
-  const send = new Function('WalletKeystore', 'enterOrdinaryWowSpend', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', body)(
-    { wowSpendGateFor: () => gate }, async (wallet: unknown) => gate.enter(wallet), async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
+  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', body)(
+    { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string) => {assert.equal(selected,asset);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
     () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }));
   return { send:(...args:unknown[])=>send(...Array.from({length:8},(_,index)=>args[index]),{current(){}}), events, enteredWallets };
 }
@@ -69,7 +69,7 @@ test('a full WOW ledger reports the history limit and preserves review of saved 
   const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
   const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   class Refusal extends Error { constructor(readonly cause:string){super(cause);} }
-  const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
+  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
   const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
   assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
 });
@@ -78,8 +78,35 @@ test('desktop LTC effect waits for password and refuses before lease on navigati
  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
  const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const events:string[]=[];let resume!:()=>void;class Refusal extends Error{}
- const send=new Function('utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
+ const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
   ()=>1,{async begin(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'),()=>({current(){}}),class extends Error{});
  const pending=send({}, {fromAssetId:'ltc',amountAtomic:1n,toAddress:'fictional',feeRateSatPerVb:1,sweep:false},new Set(),undefined,{signal:new AbortController().signal,async commit(){events.push('commit');throw Error('navigation');}});
  await Promise.resolve();assert.deepEqual(events,['password']);resume();const result=await pending;assert.equal(result.ok,false);assert.deepEqual(events,['password','session','commit']);
+});
+
+for(const asset of ['wow','xmr'] as const) {
+ test(`${asset} uses only its own ledger and retained key-image exclusions`,async()=>{
+  for(const mode of ['legacy','ledger'] as const){const f=await sendBranch(mode,'submitted',asset);const result=await f.send({},asset,42n,'synthetic',new Set(['pending']),false);assert.equal(result.ok,true);assert.equal(f.events.includes(mode==='ledger'?'reserve':'legacy-send'),true);assert.equal(f.events.at(-1),'close');}
+ });
+ test(`${asset} refuses substituted custody before reserving or signing`,async()=>{
+  const f=await sendBranch('ledger','submitted',asset,asset==='wow'?'xmr':'wow');await assert.rejects(f.send({},asset,42n,'synthetic',new Set(),false),/Wrong custody asset/);assert.deepEqual(f.events,['enter','close']);
+ });
+}
+
+test('both UTXO dispatches acquire and retire the selected asset lease',async()=>{
+ const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true);
+ const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
+ const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+';return send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const asset of ['btc','ltc'] as const){const wallet={},events:string[]=[],lease={async close(){events.push('close');}};
+ const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','captureSendFeeScope','PaymentFeeRefusal',body)(()=>1,{async begin(owner:unknown,selected:string){assert.equal(owner,wallet);assert.equal(selected,asset);events.push('lease');return lease;}},async(owner:unknown,fields:{fromAssetId:string},_exclude:unknown,_control:unknown,received:unknown)=>{assert.equal(owner,wallet);assert.equal(fields.fromAssetId,asset);assert.equal(received,lease);events.push('send');return {ok:true};},()=>({current(){}}),class extends Error{});
+ assert.equal((await send(wallet,{fromAssetId:asset,amountAtomic:1n,toAddress:'synthetic',feeRateSatPerVb:1,sweep:false})).ok,true);assert.deepEqual(events,['lease','send','close']);}
+});
+
+test('raw UTXO send refuses missing or wrong custody before consulting its provider',async()=>{
+ const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true);
+ const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='sendBtcLtc');assert.ok(fn);
+ const body=ts.transpileModule(fn.getText(tree)+';return sendBtcLtc',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const asset of ['btc','ltc'] as const){let providerReads=0,guards=0;const wallet={};
+ const send=new Function('assertUtxoSpendLease','chainProviders',body)((_lease:unknown,owner:unknown,selected:string)=>{guards++;assert.equal(owner,wallet);assert.equal(selected,asset);throw Error('Selected custody required.');},{utxo(){providerReads++;throw Error('No provider read allowed.');}});
+ await assert.rejects(send(wallet,asset,1n,'synthetic',1,false,new Set(),undefined,undefined,undefined,{current(){}}),/Selected custody required/);assert.equal(guards,1);assert.equal(providerReads,0);}
 });

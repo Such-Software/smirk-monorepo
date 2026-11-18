@@ -94,3 +94,26 @@ test('each owning CI cohort loads the reverse relocation owner across the scoped
   assert.equal(result.status,0,result.stderr||'Owning CI invocation could not load its reverse fixture');
  }
 });
+
+
+test('native fixture and signed producer consumers build the asset registry before importing source admission', async () => {
+ const fixture='packages/e2e/scripts/basicswap-native-reverse-wallet.test.mjs';
+ const producer='packages/extension/scripts/build-native-swap-product.ts';
+ const packer='scripts/native-release-product.mjs';
+ const commands=step=>typeof step.run==='string'?step.run.split('\n').map(line=>line.trim().split(/\s+/)):[];
+ const emitsAssets=args=>args[0]==='make'&&args.includes('libs') || args[0]==='npm'&&args[1]==='run'&&args[2]==='build'&&args.some((arg,i)=>(arg==='-w'||arg==='--workspace')&&args[i+1]==='@smirk/assets');
+ for(const file of ['.gitea/workflows/ci.yml','.gitea/workflows/desktop-build.yml']) {
+  const workflow=require('js-yaml').load(await read(file));let consumerFound=false;
+  for(const job of Object.values(workflow.jobs)) {
+   let emitted=false;
+   for(const step of job.steps??[]) for(const args of commands(step)) {
+    if(emitsAssets(args)){assert.equal(step.if,undefined,'Asset build prerequisite must not be conditional');emitted=true;}
+    if(args.includes(fixture)||args.includes(producer)||args.includes(packer)&&(args.includes('pack')||args.includes('consume'))) {
+     consumerFound=true;
+     assert.ok(emitted,`${file}: native source admission consumer precedes the asset registry build`);
+    }
+   }
+  }
+  assert.ok(consumerFound,`${file}: expected native source admission consumer is absent`);
+ }
+});
