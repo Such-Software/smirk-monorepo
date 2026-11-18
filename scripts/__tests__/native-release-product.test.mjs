@@ -126,7 +126,8 @@ test('qualification source guard refuses an unsuccessful Git status with empty o
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('wallet WOW preparation is explicit for candidate builds and absent from ordinary make defaults',()=>{
- const command=enabled=>execFileSync('make',['--dry-run','wasm',...(enabled===undefined?[]:['WASM_WOW_SPEND_PREPARATION='+enabled])],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']});assert.doesNotMatch(command(),/--features wallet-wow-spend-preparation/);assert.match(command('1'),/--features wallet-wow-spend-preparation/);assert.throws(()=>command('unsupported'));
+ const env={...process.env};for(const name of ['WASM_WOW_SPEND_PREPARATION','SMIRK_SEALED_WALLET_BUNDLE'])delete env[name];
+ const command=enabled=>execFileSync('make',['--dry-run','wasm',...(enabled===undefined?[]:['WASM_WOW_SPEND_PREPARATION='+enabled])],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});assert.doesNotMatch(command(),/--features wallet-wow-spend-preparation/);assert.match(command('1'),/--features wallet-wow-spend-preparation/);assert.throws(()=>command('unsupported'));
 });
 test('sealed wallet mode verifies its package instead of rebuilding it',()=>{
  const command=execFileSync('make',['--dry-run','wasm','SMIRK_SEALED_WALLET_BUNDLE=/public/bundle','SMIRK_SEALED_WALLET_MANIFEST_SHA256='+ 'a'.repeat(64),'SMIRK_SEALED_WALLET_BUILD_COMMIT='+commit],{cwd:root,encoding:'utf8'});
@@ -183,9 +184,19 @@ test('public prebuild admission uses the selected sealed wallet before generated
 });
 
 // The ordinary privacy ledger exercises the same wallet ABI shipped by desktop and extension builds.
-test('browser CI explicitly builds the shipped ordinary privacy preparation ABI',async()=>{
+test('every browser CI wallet rebuild preserves the shipped ordinary privacy preparation ABI',async()=>{
  const flow=yaml.load(await readFile(join(root,'.gitea/workflows/ci.yml'),'utf8'));
- const steps=Object.values(flow.jobs).flatMap(job=>job.steps??[]);
- const wallet=steps.find(step=>step.name==='Build WASM (browser target)');assert.ok(wallet);
- assert.match(wallet.run,/\bmake wasm\b/);assert.match(wallet.run,/\bWASM_WOW_SPEND_PREPARATION=1\b/);
+ let walletBuildFound=false;
+ for(const job of Object.values(flow.jobs))for(const step of job.steps??[])for(const line of String(step.run??'').split('\n')){
+  const args=line.trim().split(/\s+/);if(args[0]!=='make')continue;
+  const env={...process.env};
+  for(const name of ['WASM_WOW_SPEND_PREPARATION','SMIRK_SEALED_WALLET_BUNDLE'])delete env[name];
+  Object.assign(env,flow.env??{},job.env??{},step.env??{});
+  const commands=execFileSync('make',['--dry-run',...args.slice(1)],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  for(const command of commands.split('\n'))if(/\bcargo build\b.*(?:^|\s)-p smirk-wasm\b/.test(command)){
+   walletBuildFound=true;
+   assert.match(command,/(?:^|\s)--features wallet-wow-spend-preparation\b/,'A later CI make target must not replace the prepared wallet with the ordinary default ABI');
+  }
+ }
+ assert.ok(walletBuildFound,'CI must build the wallet consumed by ordinary privacy ledger tests');
 });

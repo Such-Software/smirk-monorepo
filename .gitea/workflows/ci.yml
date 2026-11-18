@@ -482,6 +482,8 @@ jobs:
     env:
       RUSTUP_HOME: ${{ runner.temp }}/rustup
       CARGO_HOME: ${{ runner.temp }}/cargo
+      # Later make targets also rebuild the wallet through their prerequisites.
+      WASM_WOW_SPEND_PREPARATION: '1'
     name: TypeScript workspace
     runs-on: ubuntu-latest
     steps:
