@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp,realpath,lstat,mkdir,writeFile,readFile,rm,symlink,link,chmod} from 'node:fs/promises';
+import {mkdtemp,realpath,lstat,mkdir,writeFile,readFile,rm,symlink,link,chmod,cp,readdir,open} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
 import {readFileSync,existsSync} from 'node:fs';
@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
 import yaml from 'js-yaml';
 import {publicNativeEnvironment} from '../check-public-native-product.mjs';
+import {inspectBuildIdentity} from '../release-admission.mjs';
 import {nativeBundleInventory,validatePortableNativeBundle,assertBrowserReleaseTuple,localNativeProductEnvelope,parseNativeReleaseArguments,canonicalNativeReleasePath,nativeReleaseRefusalCause} from '../native-release-product.mjs';
 const root=resolve(fileURLToPath(new URL('../../',import.meta.url))),hash=bytes=>createHash('sha256').update(bytes).digest('hex'),commit='a'.repeat(40);
 const policy=await import(new URL('../../packages/extension/native-swap-product-plugin.ts',import.meta.url).href);
@@ -159,6 +160,90 @@ test('actual consumer copies immutable receipts then re-admits the new envelope 
   if(mode==='healthy'){const result=await task;assert.equal(result.financialActivation,false);assert.equal(result.originalAdmissionSha256,f.manifest.originalAdmissionSha256);assert.equal(readers,1);assert.equal(checks,1);assert.equal(sourceChecks,2);}else{await assert.rejects(task);if(mode==='source-refusal')assert.equal(readers,0);}
   assert.equal(hash(await readFile(join(f.directory,'original/admission.json'))),f.manifest.originalAdmissionSha256);
  }finally{await f.close();await rm(out,{recursive:true,force:true});}}
+});
+
+test('each workflow binding joins consumed admission to the unchanged sealed wallet for both profiles',async()=>{
+ const flow=yaml.load(await readFile(join(root,'.gitea/workflows/desktop-build.yml'),'utf8'));
+ const ts=(await import('typescript')).default,source=await readFile(join(root,'scripts/native-release-product.mjs'),'utf8');
+ const tree=ts.createSourceFile('portable.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const names=['safePath','read','newDirectory','write','checkedSource','consumeNativeReleaseProduct','installSealedReleaseWallet'];
+ const bodies=names.map(name=>{
+  const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text===name);
+  assert.ok(node);return node.getText(tree).replace(/^export\s+/,'');
+ }).join('\n');
+ const modules=await Promise.all(['leader','follower','reverse'].map(name=>import(new URL('../../packages/core/src/internal/native-ordinary-'+name+'-admission.ts',import.meta.url).href)));
+ for(const [jobName,job] of [['desktop',flow.jobs.build],['extension',flow.jobs.extension]])for(const selector of [recoverySelector,reverseSelector]){
+  const runnerTemp=await realpath(await mkdtemp(join(tmpdir(),'native-workflow-binding-')));
+  await chmod(runnerTemp,0o700);
+  const treeRoot=join(runnerTemp,'source'),download=join(runnerTemp,'native-release-download'),local=join(runnerTemp,'native-release-local');
+  const out=join(treeRoot,'crates/smirk-wasm/pkg'),envPath=join(runnerTemp,'github-env');
+  let f;
+  try{
+   await mkdir(join(treeRoot,'crates/smirk-wasm'),{recursive:true,mode:0o700});
+   const git=(...args)=>execFileSync('git',['-C',treeRoot,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+   git('init','-q');git('config','user.name','Public fixture');git('config','user.email','test@example.invalid');
+   await writeFile(join(treeRoot,'.gitignore'),'crates/smirk-wasm/pkg/\n');await writeFile(join(treeRoot,'source'),'base');
+   git('add','.');git('commit','-qm','test: base');const base=git('rev-parse','HEAD');
+   await writeFile(join(treeRoot,'source'),'reviewed');git('add','.');git('commit','-qm','test: source');
+   const selected=git('rev-parse','HEAD'),sourceTree=git('rev-parse','HEAD^{tree}');
+   const wrapper=git('commit-tree',sourceTree,'-p',base,'-p',selected,'-m','test: wrapper');
+   git('update-ref','refs/heads/main',wrapper);git('symbolic-ref','HEAD','refs/heads/main');
+   f=await fixture(selector,wrapper);const manifestBytes=Buffer.from(JSON.stringify(f.manifest)),manifestSha=hash(manifestBytes);
+   await writeFile(join(f.directory,'manifest.json'),manifestBytes,{mode:0o600});await cp(f.directory,download,{recursive:true});
+   // Inert WASM fixtures isolate the admission reader; source guards, transport,
+   // workflow shell, public tuple validation and installer run their real code.
+   const nativePolicy=async()=>({...policy,readNativeProductAdmission(path,expected){
+    const bytes=readFileSync(path),admission=JSON.parse(bytes);assert.equal(hash(bytes),expected);
+    assert.equal(admission.selector,selector);assert.equal(admission.buildSourceCommit,wrapper);
+    assert.equal(admission.directory,join(local,'product'));
+    return {check(){assert.equal(hash(readFileSync(path)),expected);}};
+   }});
+   const bindings={ROOT:treeRoot,dirname,join,lstat,readdir,open,mkdir,process,execFileSync,inspectBuildIdentity,
+    need:(ok,cause)=>assert.ok(ok,cause),nativePolicy,nativeBundleInventory,hash,
+    hex:(value,length=64)=>typeof value==='string'&&new RegExp('^[a-f0-9]{'+length+'}$').test(value),
+    validatePortableNativeBundle,localNativeProductEnvelope,
+    assertCurrentBrowserReleaseTuple:async tuple=>assertBrowserReleaseTuple(tuple,modules),
+    walletNames:['smirk_wasm.js','smirk_wasm_bg.wasm','smirk_wasm.d.ts','smirk_wasm_bg.wasm.d.ts']};
+   const api=new Function(...Object.keys(bindings),bodies+'\nreturn {consumeNativeReleaseProduct,installSealedReleaseWallet};')(...Object.values(bindings));
+   const consumed=await api.consumeNativeReleaseProduct({commit:wrapper,bundle:download,digest:manifestSha,out:local});
+   assert.equal(consumed.financialActivation,false);
+   const step=job.steps.find(row=>row.name==='Bind the admitted native product to frontend builds');assert.ok(step);
+   const outputs={'steps.native_product.outputs.admission':consumed.admission,
+    'steps.native_product.outputs.admission_sha256':consumed.admissionSha256,
+    'needs.native_product.outputs.manifest_sha256':consumed.manifestSha256,'needs.admission.outputs.build_commit':wrapper};
+   const render=value=>String(value).replace(/\$\{\{\s*(.*?)\s*\}\}/g,(_,key)=>{assert.ok(Object.hasOwn(outputs,key),'Unexpected workflow output '+key);return outputs[key];});
+   await writeFile(envPath,'',{mode:0o600});
+   const result=spawnSync('bash',['-euc',render(step.run)],{env:{PATH:process.env.PATH,RUNNER_TEMP:runnerTemp,GITHUB_ENV:envPath,
+    ...Object.fromEntries(Object.entries(step.env??{}).map(([key,value])=>[key,render(value)]))},encoding:'utf8'});
+   assert.equal(result.status,0,jobName+' binding shell failed: '+result.stderr);
+   const exported=Object.fromEntries((await readFile(envPath,'utf8')).trim().split('\n').map(line=>{const at=line.indexOf('=');assert.ok(at>0);return [line.slice(0,at),line.slice(at+1)];}));
+   const env={...flow.env,...job.env,...exported};
+   assert.equal(env.SMIRK_NATIVE_SWAP_ADMISSION,consumed.admission);
+   assert.equal(env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256,consumed.admissionSha256);
+   const admitted=publicNativeEnvironment(treeRoot,env);assert.equal(admitted.buildCommit,wrapper);
+   assert.equal(admitted.nativeTuple.selector,selector);assert.equal(admitted.nativeTuple.walletWasmSha256,hash(await readFile(join(download,'wallet/smirk_wasm_bg.wasm'))));
+   const options={commit:env.SMIRK_SEALED_WALLET_BUILD_COMMIT,bundle:env.SMIRK_SEALED_WALLET_BUNDLE,digest:env.SMIRK_SEALED_WALLET_MANIFEST_SHA256,out};
+   const installed=await api.installSealedReleaseWallet(options);assert.equal(installed.financialActivation,false);
+   await api.installSealedReleaseWallet(options);
+   for(const name of bindings.walletNames)assert.deepEqual(await readFile(join(out,name)),await readFile(join(download,'wallet',name)));
+   // The consumer's extra local envelope must still fail the strict transport
+   // inventory. Pointing either real workflow binding at it recreates the bug.
+   const installedBytes=()=>Promise.all(bindings.walletNames.map(name=>readFile(join(out,name))));
+   const acceptedBytes=await installedBytes();
+   await assert.rejects(api.installSealedReleaseWallet({...options,bundle:local}));
+   assert.deepEqual(await installedBytes(),acceptedBytes);
+   const sourceCanary=join(treeRoot,'untracked-source');await writeFile(sourceCanary,'public changed source');
+   await assert.rejects(api.installSealedReleaseWallet(options));
+   assert.deepEqual(await installedBytes(),acceptedBytes);await rm(sourceCanary);
+   const wallet=join(download,'wallet/smirk_wasm_bg.wasm'),before=await readFile(wallet),installedBefore=await readFile(join(out,'smirk_wasm_bg.wasm'));
+   await writeFile(wallet,'public changed download');await assert.rejects(api.installSealedReleaseWallet(options));
+   assert.deepEqual(await readFile(join(out,'smirk_wasm_bg.wasm')),installedBefore);await writeFile(wallet,before);
+   await writeFile(join(out,'smirk_wasm.js'),'public changed installed wallet');
+   const changedBytes=await installedBytes();await assert.rejects(api.installSealedReleaseWallet(options));
+   assert.deepEqual(await installedBytes(),changedBytes);
+   assert.equal(hash(await readFile(join(download,'original/admission.json'))),f.manifest.originalAdmissionSha256);
+  }finally{if(f)await f.close();await rm(runnerTemp,{recursive:true,force:true});}
+ }
 });
 
 test('native admission diagnostics retain the actual refusal without trusting copied messages',()=>{

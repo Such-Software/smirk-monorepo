@@ -73,3 +73,32 @@ test("vite's temporary config bundle never marks the build dirty", () => {
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+
+test('release metadata stays out of source while source changes and retained receipts remain visible', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'release-output-'));
+  try {
+    const git = (...args) => execFileSync('git', ['-c', 'core.excludesFile=/dev/null', '-C', repo, ...args], { encoding: 'utf8' });
+    git('init', '-q');
+    writeFileSync(join(repo, '.gitignore'), readFileSync(join(root, '.gitignore'), 'utf8'));
+    const output = join(repo, 'packages/extension/releases');
+    mkdirSync(output, { recursive: true });
+    const retained = 'packages/extension/releases/SHA256SUMS-v0.3.0.txt';
+    writeFileSync(join(repo, retained), 'retained receipt\n');
+    writeFileSync(join(repo, 'packages/extension/index.ts'), 'export {};\n');
+    git('add', '.');git('add', '-f', retained);
+    git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'fixture');
+    const status = () => git('status', '--porcelain', '--untracked-files=all').trim();
+    for (const name of [
+      'PUBLIC-NATIVE-PROVENANCE-chrome.json', 'PUBLIC-NATIVE-PROVENANCE-firefox.json',
+      'SOURCE-ARCHIVE-PROVENANCE-v0.3.2.json', 'RELEASE-PROVENANCE-extension-v0.3.2.json',
+      'SHA256SUMS-v0.3.2.txt', 'TOOLCHAIN-v0.3.2.txt',
+      'smirk-wallet-chrome-v0.3.2.zip', 'smirk-wallet-chrome-v0.3.2.zip.asc',
+    ]) writeFileSync(join(output, name), 'generated output\n');
+    assert.equal(status(), '', 'generated release output must not poison later wallet admission');
+    writeFileSync(join(repo, 'packages/extension/new-source.ts'), 'export {};\n');
+    assert.match(status(), /new-source\.ts/, 'untracked source must remain visible');
+    appendFileSync(join(repo, retained), 'changed retained receipt\n');
+    assert.ok(status().includes(retained), 'tracked historical receipts must remain protected source');
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});

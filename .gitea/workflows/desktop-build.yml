@@ -436,7 +436,7 @@ jobs:
         run: |
           printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
           printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
-          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-local" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-download" >> "$GITHUB_ENV"
           printf 'SMIRK_SEALED_WALLET_MANIFEST_SHA256=%s\n' '${{ needs.native_product.outputs.manifest_sha256 }}' >> "$GITHUB_ENV"
           printf 'SMIRK_SEALED_WALLET_BUILD_COMMIT=%s\n' '${{ needs.admission.outputs.build_commit }}' >> "$GITHUB_ENV"
 
@@ -824,7 +824,7 @@ jobs:
         run: |
           printf 'SMIRK_NATIVE_SWAP_ADMISSION=%s\n' "$ADMITTED_NATIVE_PATH" >> "$GITHUB_ENV"
           printf 'SMIRK_NATIVE_SWAP_ADMISSION_SHA256=%s\n' "$ADMITTED_NATIVE_SHA256" >> "$GITHUB_ENV"
-          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-local" >> "$GITHUB_ENV"
+          printf 'SMIRK_SEALED_WALLET_BUNDLE=%s\n' "$RUNNER_TEMP/native-release-download" >> "$GITHUB_ENV"
           printf 'SMIRK_SEALED_WALLET_MANIFEST_SHA256=%s\n' '${{ needs.native_product.outputs.manifest_sha256 }}' >> "$GITHUB_ENV"
           printf 'SMIRK_SEALED_WALLET_BUILD_COMMIT=%s\n' '${{ needs.admission.outputs.build_commit }}' >> "$GITHUB_ENV"
 
