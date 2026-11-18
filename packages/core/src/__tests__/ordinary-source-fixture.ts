@@ -29,10 +29,18 @@ export async function ordinarySourceFixture(kind: keyof typeof selectors, select
  let projected=source;
  for(const row of replacements.sort((a,b)=>b.start-a.start)) projected=projected.slice(0,row.start)+row.text+projected.slice(row.end);
  projected=projected.replaceAll("'../swaps/basicswap/chain-pair'",JSON.stringify(new URL('../swaps/basicswap/chain-pair.ts',import.meta.url).href));
- if(kind==='reverse')projected=projected.replace("'./native-private-desktop-candidate'","'./candidate.mjs'");
+ const reverseDependencies=[['native-private-desktop-candidate','candidate.mjs'],['native-private-browser-candidate','browser-candidate.mjs']] as const;
+ if(kind==='reverse')for(const [name,target] of reverseDependencies)projected=projected.replace("'./"+name+"'",JSON.stringify('./'+target));
  const code=ts.transpileModule(projected,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
  const directory=await mkdtemp(join(tmpdir(),'smirk-ordinary-source-'));
- try { if(kind==='reverse'){const dependency=await readFile(new URL('../internal/native-private-desktop-candidate.ts',import.meta.url),'utf8');const compiled=ts.transpileModule(dependency,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;await writeFile(join(directory,'candidate.mjs'),compiled,{flag:'wx',mode:0o600});}const path=join(directory,'owner.mjs');await writeFile(path,code,{flag:'wx',mode:0o600});await run(await import(pathToFileURL(path).href)); }
+ try {
+  if(kind==='reverse')for(const [name,target] of reverseDependencies){
+   const dependency=await readFile(new URL('../internal/'+name+'.ts',import.meta.url),'utf8');
+   const compiled=ts.transpileModule(dependency,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+   await writeFile(join(directory,target),compiled,{flag:'wx',mode:0o600});
+  }
+  const path=join(directory,'owner.mjs');await writeFile(path,code,{flag:'wx',mode:0o600});await run(await import(pathToFileURL(path).href));
+ }
  finally {await rm(directory,{recursive:true,force:true});}
 }
 
