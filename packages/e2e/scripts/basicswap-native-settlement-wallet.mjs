@@ -1,4 +1,5 @@
 import {assertSyntheticLiteralInitializer} from './synthetic-literal-data.mjs';
+import {closedForwardReverseModule} from './basicswap-owned-peer-worker.mjs';
 import {projectOrdinaryLeaderInitializers} from './basicswap-ordinary-leader-projection.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 import assert from 'node:assert/strict';
@@ -97,6 +98,8 @@ export function nativeSettlementPrivateBindings(root) {
  return {name:'native-settlement-private-bindings',setup(builder){
   builder.onResolve({filter:/^@smirk\/internal\/protocol-bridge-host$/},()=>({path:join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts')}));
   builder.onResolve({filter:/^@smirk\/internal\/protocol-owner$/},()=>({path:join(root,'packages/extension/src/popup/protocol-owner.tsx')}));
+  builder.onResolve({filter:/^@smirk\/internal\/protocol-reverse-owner$/},()=>({path:'closed-reverse-owner',namespace:'settlement-private-bindings'}));
+  builder.onLoad({filter:/^closed-reverse-owner$/,namespace:'settlement-private-bindings'},()=>({contents:closedForwardReverseModule(),loader:'js'}));
  }};
 }
 export function allowedRequest(value, origin) {

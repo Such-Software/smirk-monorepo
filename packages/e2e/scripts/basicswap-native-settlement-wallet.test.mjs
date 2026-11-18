@@ -5,6 +5,7 @@ import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import {build} from 'esbuild';
+import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
 import { randomUUID } from 'node:crypto';
 import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
@@ -22,6 +23,16 @@ test('settlement bindings resolve their exact source while all other private imp
  assert.equal(result.host,join(root,'packages/core/src/swaps/basicswap/protocol-bridge-host.ts'));
  assert.equal(result.owner,join(root,'packages/extension/src/popup/protocol-owner.tsx'));
  await assert.rejects(nativeWalletBundle(root,{...options,stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",loader:'js',resolveDir:root}}));
+});
+test('forward settlement links every reverse host import only to a throwing denial',async()=>{
+ const root=new URL('../../../',import.meta.url).pathname.replace(/\/$/,'');
+ const names=PUBLIC_PEER_HOST_IMPORTS['@smirk/internal/protocol-reverse-owner'];
+ const result=await nativeWalletBundle(root,{stdin:{contents:`export {${names.join(',')}} from '@smirk/internal/protocol-reverse-owner';`,resolveDir:root},bundle:true,write:false,format:'esm',platform:'browser',metafile:true,plugins:[nativeSettlementPrivateBindings(root)]});
+ assert.ok(Object.keys(result.metafile.inputs).some(path=>path==='settlement-private-bindings:closed-reverse-owner'));
+ assert.ok(!Object.keys(result.metafile.inputs).some(path=>path.endsWith('/protocol-reverse-owner.ts')));
+ const closed=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'));
+ for(const name of names){assert.equal(typeof closed[name],'function');assert.throws(()=>closed[name]());}
+ await assert.rejects(nativeWalletBundle(root,{stdin:{contents:"import '@smirk/internal/unreviewed-fixture-module';",resolveDir:root},bundle:true,write:false,plugins:[nativeSettlementPrivateBindings(root)]}));
 });
 test('funded preparation diagnostic accepts only bounded public stage reasons',()=>{
  assert.equal(boundedFundedPreparationDiagnostic('stage-timer-fired'),'stage-timer-fired');
