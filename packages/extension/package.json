@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "vite build --watch",
     "build": "vite build",
-    "build:chrome": "vite build && cp manifest.json dist/manifest.json",
+    "build:chrome": "vite build",
     "build:firefox": "node scripts/assert-firefox-public.mjs && vite build && cp manifest.firefox.json dist/manifest.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --import tsx --import ./src/popup/__tests__/browser-platform-loader.mjs 'src/**/*.test.ts' 'src/**/*.test.tsx'",
