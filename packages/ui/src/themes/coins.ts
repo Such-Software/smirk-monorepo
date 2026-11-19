@@ -1,4 +1,5 @@
 import type { Theme } from './types';
+import { bitcoinArt, litecoinArt, moneroArt, wowneroArt, grinArt } from './coin-art';
 
 // Local coin icons inform the hue families. Text and action colors use deeper
 // or lighter variants so the identity also works in forms, dialogs, and menus.
@@ -8,19 +9,20 @@ const typography = {
   fontSizeSmall: '12px',
 };
 
-/** Warm ledger paper and burnished copper, with restrained, precise edges. */
+/** Bitcoin orange and white, with paired rails and rounded controls. */
 export const bitcoinTheme: Theme = {
   id: 'bitcoin',
+  css: bitcoinArt,
   name: 'Bitcoin Copper',
-  description: 'Warm paper, copper accents, precise edges.',
+  description: 'Bitcoin orange, white rails, rounded edges.',
   tokens: {
     ...typography,
-    bg: '#f6efe5',
-    bgElevated: '#fffaf3',
-    bgSunken: '#eee2d3',
+    bg: '#fffaf3',
+    bgElevated: '#ffffff',
+    bgSunken: '#fff0dc',
     fg: '#302018',
     fgMuted: '#735b4b',
-    accent: '#9a4616',
+    accent: '#aa4308',
     accentHover: '#7e3510',
     accentFg: '#fff8ed',
     border: '#d4bfa8',
@@ -29,9 +31,9 @@ export const bitcoinTheme: Theme = {
     negative: '#a0312d',
     warning: '#80500c',
     fontFamily: "'Avenir Next', 'Segoe UI', system-ui, sans-serif",
-    radius: '6px',
-    radiusSm: '3px',
-    radiusLg: '14px',
+    radius: '16px',
+    radiusSm: '8px',
+    radiusLg: '24px',
     shadowRaised: '0 3px 12px rgba(77, 44, 22, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.75)',
     shadowSunken: 'inset 0 1px 3px rgba(77, 44, 22, 0.10)',
   },
@@ -40,6 +42,7 @@ export const bitcoinTheme: Theme = {
 /** Cool daylight panels, blue enamel actions, and softly rounded geometry. */
 export const litecoinTheme: Theme = {
   id: 'litecoin',
+  css: litecoinArt,
   name: 'Litecoin Glacier',
   description: 'Cool blue, clear surfaces, quiet depth.',
   tokens: {
@@ -69,6 +72,7 @@ export const litecoinTheme: Theme = {
 /** Neutral graphite lets Monero orange carry the emphasis without visual noise. */
 export const moneroTheme: Theme = {
   id: 'monero',
+  css: moneroArt,
   name: 'Monero Graphite',
   description: 'Graphite surfaces, orange light, crisp detail.',
   tokens: {
@@ -98,6 +102,7 @@ export const moneroTheme: Theme = {
 /** Plum grounds Wownero pink; warm yellow keeps pending states recognizable. */
 export const wowneroTheme: Theme = {
   id: 'wownero',
+  css: wowneroArt,
   name: 'Wownero Bloom',
   description: 'Vibrant pink, deep plum, soft silhouettes.',
   tokens: {
@@ -124,16 +129,17 @@ export const wowneroTheme: Theme = {
   },
 };
 
-/** Forest and mint give Grin room to breathe, alongside its local yellow icon. */
+/** Ink black, yellow and mint echo Grin’s local icon and generous curves. */
 export const grinTheme: Theme = {
   id: 'grin',
+  css: grinArt,
   name: 'Grin Mint',
-  description: 'Forest green, fresh mint, generous curves.',
+  description: 'Ink black, mint and yellow, generous curves.',
   tokens: {
     ...typography,
-    bg: '#071e18',
-    bgElevated: '#102d23',
-    bgSunken: '#04150f',
+    bg: '#080c09',
+    bgElevated: '#131b16',
+    bgSunken: '#030705',
     fg: '#effff3',
     fgMuted: '#b1d6bc',
     accent: '#9cf3b1',

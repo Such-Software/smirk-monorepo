@@ -33,13 +33,13 @@ test('contrast checks use linear sRGB luminance and the WCAG contrast ratio', ()
 });
 
 for (const [id, theme] of Object.entries(themes)) {
-  test(`${id} provides a complete, portable theme without injected control styles`, () => {
+  test(`${id} provides a complete, portable theme with local static decorations`, () => {
     assert.equal(theme.id, id);
     for (const token of Object.keys(defaultTheme.tokens) as Array<keyof ThemeTokens>) {
       assert.equal(typeof theme.tokens[token], 'string', `${id}: missing ${token}`);
       assert.ok(theme.tokens[token].trim(), `${id}: empty ${token}`);
     }
-    assert.equal(theme.css, undefined);
+    assert.doesNotMatch(theme.css ?? '', /@import|https?:|javascript:|@font-face|@keyframes/i, 'Decorations stay local and static.');
     assert.ok(Number.parseFloat(theme.tokens.fontSizeBase) >= 14);
     assert.ok(Number.parseFloat(theme.tokens.fontSizeSmall) >= 12);
   });

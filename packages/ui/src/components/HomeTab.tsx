@@ -89,7 +89,7 @@ export function HomeTab({
 }: HomeTabProps) {
   return (
     <div
-      class={className}
+      class={['smirk-home', className].filter(Boolean).join(' ')}
       style={{
         display: 'flex',
         flexDirection: 'column',
