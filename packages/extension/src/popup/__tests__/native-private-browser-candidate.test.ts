@@ -14,9 +14,13 @@ const evidence={schema:1,kind:'private-chrome-p8-reverse-requester',wallet:'alic
 const bytes=Buffer.from(JSON.stringify(evidence));
 const pin={evidenceSha256:createHash('sha256').update(bytes).digest('hex'),walletFingerprint:h('6'),initial,historical};
 const metadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:h('1'),wasmSha256:h('2'),moduleSha256:h('3')};
-test('private Chrome and all public initial roles remain source closed',()=>{
- assert.equal(currentPrivateBrowserCandidatePin(),null);
- assert.deepEqual(currentPrivateBrowserCandidatePins(),[]);assert(Object.isFrozen(currentPrivateBrowserCandidatePins()));
+test('the expected Alice cohort needs its private build injection while public and Bob authoring remain closed',()=>{
+ const selected=currentPrivateBrowserCandidatePin();assert.ok(selected);
+ assert.equal(selected.walletFingerprint,'58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3');
+ assert.equal(selected.initial.extensionId,'bleihakflfjkkellikdlfjkgbcbmcmil');
+ assert.equal(selected.initial.source.algorithmId,'BasicSwap/LTC-WOW/reverse-settlement/v1');
+ assert.ok(currentPrivateBrowserCandidatePins().every(row=>row.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'));
+ assert(Object.isFrozen(currentPrivateBrowserCandidatePins())&&Object.isFrozen(selected.initial.source));
  assert.equal(activePrivateBrowserCandidate(),null);
  assert.equal(currentOrdinaryReverseRequesterAdmission('browser'),null);
  assert.equal(currentOrdinaryReverseMakerAdmission('browser'),null);
