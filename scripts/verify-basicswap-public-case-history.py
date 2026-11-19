@@ -25,7 +25,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PUBLIC_CASE_HISTORY_ADMISSIONS = None
-MODERN_REFERENCE_SHA = 'c4c5cfe26bcc2e8aec15130079aa5732e8f324ccb1794681a53dc0bc7413d26a'
+MODERN_REFERENCE_SHA = 'd984678fa7065e83d3cd1a8bd9e4ddc4e627837ee4d26cf696d4ceae5b286c82'
 
 def modern_reference():
     path=ROOT/'lib/basicswap_stock_reference.py';raw=path.read_bytes()

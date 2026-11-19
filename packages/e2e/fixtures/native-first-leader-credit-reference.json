@@ -67,7 +67,7 @@
     "transaction32": "d68260cbe2566b14f13cd3668d568262ac90ea0bed7711317112d2f37cd5ed4a"
   },
   "sources": {
-    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "fbe20d87ca4b9da7565f0b9d5ca11aa6b717476ad586c0a8925fc827a63a92db",
+    "packages/core/src/swaps/basicswap/native-wow-recipient-credit.ts": "1c3d6c089b5087b289b579765c91fbad1f4c3fbc230fe527c393dd330ef02503",
     "scripts/fixtures/first-native-credit-cross-check.rs": "194f0daf3b767dfb4d95c7d8fdf996b704390892fe2a6f65a0c587547c23556f",
     "scripts/generate-native-credit-fixture.mjs": "56e112355cc236663f85ea0ef185306c9ca085bbdbb8084a8802f043a3a8e45a",
     "packages/e2e/fixtures/native-first-leader-credit-fixture.ts": "5a92b0c251090313d618e389e384bd647c3285955765f57388ea56ea9261fe67",

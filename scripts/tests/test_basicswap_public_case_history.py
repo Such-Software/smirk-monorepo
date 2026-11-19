@@ -218,6 +218,18 @@ class PublicHistoryTests(unittest.TestCase):
                 m.runtime_owner(None,{}, {},maker)
             load.assert_not_called()
 
+    def test_current_modern_source_loader_uses_the_same_owned_contract_and_refuses_mutation(self):
+        reference=m.modern_reference().reference()
+        self.assertEqual(reference['protocol'],8)
+        self.assertEqual(reference['peer'],'peer-a')
+        self.assertEqual(reference['configuration']['state'],'prepared_unfunded_only')
+        target=ROOT/'scripts/lib/basicswap_stock_reference.py';changed=target.read_bytes()+b'\n# Fundless unadmitted modern source mutation.\n'
+        read_bytes=Path.read_bytes
+        with patch.object(Path,'read_bytes',autospec=True,side_effect=lambda path:changed if path==target else read_bytes(path)):
+            with patch.object(m.importlib.util,'spec_from_file_location',side_effect=AssertionError('changed source imported')) as load:
+                with self.assertRaises(m.Refusal):m.modern_reference()
+                load.assert_not_called()
+
     def test_changed_current_retirement_source_refuses_before_query_or_runtime_import(self):
         body,_=fixture();case=current_case(body,('WowForLtc','Maker','Follower','Leader'))
         review={'schema':4,'case':case,'sources':{'stock_plan_sha256':body['stock']['plan_sha256']}}
