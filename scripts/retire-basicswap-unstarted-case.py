@@ -36,7 +36,8 @@ LIFECYCLE_SHA = '04af22fc9803840711cf3703d8853f104a9de36e7a4daf9433214eabe6c9bf5
 MODERN_OBSERVER_SHA = '61dbb3fad4e5647072b93b91623066f2a50ca4fa0cc79aa96f29d1db3771437d'
 LEGACY_PUBLIC_MAKER_SHA = '2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae'
 PRIOR_PUBLIC_MAKER_SHA = '74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63'
-PUBLIC_MAKER_SHA = '15dae2a7f010c463a035e21b2a9e5a980936a117838829eee09fe6ae58d09768'
+PREVIOUS_PUBLIC_MAKER_SHA = '15dae2a7f010c463a035e21b2a9e5a980936a117838829eee09fe6ae58d09768'
+PUBLIC_MAKER_SHA = '6f18d7baf88d61fc5c1bd5cc24e7c713abbfd25235db656076daea84aa1f610f'
 _source = MAKER_PATH.read_bytes()
 if hashlib.sha256(_source).hexdigest() not in (MAKER_SHA, PUBLIC_MAKER_SHA):
     raise SystemExit('reviewed maker support source changed')
@@ -1001,6 +1002,7 @@ def _group_absent(pgid):
 def public_unsigned_inputs(refs, current, home):
     """Read exact historical publication bytes without extending their admission."""
     _public_support()
+    need(current['case'].get('pairId', 'ltc-wow') == 'ltc-wow', 'ordinary_retirement_pair_unqualified')
     need(isinstance(refs, list) and 1 <= len(refs) <= 8, 'bounded_unsigned_cases_required')
     result = []
     for ref in refs:
@@ -1010,11 +1012,12 @@ def public_unsigned_inputs(refs, current, home):
         original_raw = referenced(ref['controller']); original = m.decode(original_raw)
         need(canonical(original) == original_raw and original.get('schema') == current['schema'] and original['schema'] in (4,5), 'canonical_original_public_case_required')
         case = original['case']
+        need(case.get('pairId', 'ltc-wow') == 'ltc-wow', 'ordinary_retirement_pair_unqualified')
         if original['schema']==5:
             reference(ref['reference_observation'])
             need(ref['reference_observation']==original['referenceEvidence'], 'unsigned_original_observation_changed')
         m.validate_public_case(original, 'Maker', home=home, retained=True) if original['schema']==5 else m.validate_public_case(original, 'Maker', now=case['valid_until'] - 1, home=home)
-        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA) if original['schema']==5 else (PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
+        need(original['action'] == {'operation': 'publish'} and original['sources']['self_sha256'] in ((PUBLIC_MAKER_SHA,PREVIOUS_PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA) if original['schema']==5 else (PUBLIC_MAKER_SHA,PREVIOUS_PUBLIC_MAKER_SHA,PRIOR_PUBLIC_MAKER_SHA,LEGACY_PUBLIC_MAKER_SHA)), 'only_unaccepted_publication_reconciles')
         need(case['case_id'] != current['case']['case_id'], 'distinct_successor_case_required')
         need(all(case[key] == current['case'][key] for key in ('peer', 'ltc_address_sha256', 'wow_address_sha256')), 'retained_wallet_identity_changed')
         need(all(original['sources'][key] == current['sources'][key] for key in ('observer_path', 'observer_sha256', 'helper_path', 'helper_sha256', 'stock_plan_path', 'stock_plan_sha256')), 'retained_runtime_sources_changed')

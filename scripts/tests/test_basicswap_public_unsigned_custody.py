@@ -69,6 +69,19 @@ class UnsignedTests(unittest.TestCase):
             original=Path(sample.original['path']).read_bytes()
             self.assertEqual(sample.inputs()[0]['offer_id'],sample.offer)
             self.assertEqual(Path(sample.original['path']).read_bytes(),original)
+    def test_previous_public_generation_remains_readonly_not_executable_support(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sample=Fixture(Path(directory).resolve(),maker_sha=r.PREVIOUS_PUBLIC_MAKER_SHA)
+            original=Path(sample.original['path']).read_bytes()
+            self.assertEqual(sample.inputs()[0]['offer_id'],sample.offer)
+            self.assertEqual(Path(sample.original['path']).read_bytes(),original)
+        with patch.object(r,'sha',return_value=r.PREVIOUS_PUBLIC_MAKER_SHA):
+            with self.assertRaisesRegex(r.Refusal,'ordinary_retirement_support_required'):
+                r._public_support()
+    def test_pair_expansion_remains_closed_before_retained_files_or_database(self):
+        self.f.current['case']['pairId']='btc-xmr'
+        with patch.object(r,'referenced',side_effect=AssertionError('retained files opened')):
+            with self.assertRaises(r.Refusal):self.f.inputs()
     def test_prior_public_maker_never_becomes_current_executable_support(self):
         with patch.object(r,'sha',return_value=r.PRIOR_PUBLIC_MAKER_SHA):
             with self.assertRaisesRegex(r.Refusal,'ordinary_retirement_support_required'):
@@ -140,7 +153,7 @@ class UnsignedTests(unittest.TestCase):
                 plan_ref=write(home/'operation.json',plan)
                 if bad:x.sql('INSERT INTO actions VALUES (1)')
                 class Channel(t.OwnedStockChannel):
-                    def __init__(self,path,digest,case_id,operation=None):self.phase='ready';self.review_digest=digest;self.case32=case_id;self.operation=operation
+                    def __init__(self,path,digest,case_id,operation=None):self.phase='ready';self.review_digest=digest;self.case32=case_id;self.operation=operation;self.observe_bid=False
                     def check(self):maker.need(self.phase!='closed','fixed_parent_revoked')
                     def send(self,frame):frames.append(frame)
                     def receive(self,phase,digest):
