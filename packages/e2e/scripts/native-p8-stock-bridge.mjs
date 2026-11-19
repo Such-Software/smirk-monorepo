@@ -1,0 +1,34 @@
+/** The Mac stock owner receives genuine UI facts over a public channel.
+ * A fresh data file cannot activate the owning source-selected stock policy. */
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {homedir} from 'node:os';
+import {need,exact,canonicalBytes,hash,publicFile,decodePublic} from './native-p8-live-policy.mjs';
+import {validateActualAliceStockFacts} from './native-p8-alice-ui.mjs';
+export function materializePrivateP8StockData(review,facts,directory){
+ validateActualAliceStockFacts(facts,review);
+ need(directory.startsWith(join(homedir(),'Build')+'/'),'p8-stock-data-root');
+ const original=publicFile(review.stockAcceptReview.path);need(hash(original)===review.stockAcceptReview.sha256,'p8-stock-template-changed');const template=decodePublic(original);
+ exact(template,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(template,'retired')?['retired']:[]),...(Object.hasOwn(template,'completed')?['completed']:[])],'p8-stock-template-fields');
+ need(template.schema===3&&template.kind==='ordinary-stock-operation'&&template.nativeFacts===null,'p8-stock-template-kind');
+ exact(template.controller,['path','sha256'],'p8-stock-controller-reference');const controllerRaw=publicFile(template.controller.path);need(hash(controllerRaw)===template.controller.sha256,'p8-stock-controller-template-changed');const controller=decodePublic(controllerRaw);
+ need(controller.schema===5&&controller.case?.case_id===review.case32&&(controller.case.pairId??'ltc-wow')===review.pairId&&controller.case.protocol===8&&controller.action?.operation==='accept'&&controller.action.offer_id===facts.offer.offerId28&&controller.action.bid_id===null,'p8-stock-delegated-case-template');
+ need(template.valid_until===controller.case.valid_until&&template.valid_until>Math.floor(Date.now()/1000)&&template.valid_until<=Math.floor(review.validUntil/1000),'p8-stock-template-lifetime');
+ const chosen={...controller,action:{...controller.action,bid_id:facts.submittedBid.id28}};
+ mkdirSync(directory,{mode:0o700});const save=(name,value)=>{const path=join(directory,name),raw=canonicalBytes(value);writeFileSync(path,raw,{mode:0o600,flag:'wx'});need(hash(publicFile(path))===hash(raw),'p8-stock-data-readback');return {path,sha256:hash(raw)};};
+ const nativeFacts=save('actual-native-facts.json',facts),selectedController=save('actual-stock-controller.json',chosen),selected=save('actual-stock-review.json',{...template,controller:selectedController,nativeFacts});
+ return {reviewPath:selected.path,reviewSha256:selected.sha256,directory,validUntil:template.valid_until};
+}
+export async function servePrivateP8Stock(input,output,review,openOwner,precharge){
+ let bytes=0,buffer='',sequence=0,owner=null,busy=false,accepted=false,terminal=false;
+ const write=value=>new Promise((yes,no)=>output.write(canonicalBytes(value),error=>error?no(Error('p8-stock-public-write-unknown')):yes()));
+ try{
+  for await(const chunk of input){need(!terminal&&Buffer.isBuffer(chunk)&&chunk.every(b=>b===10||b>=32&&b<=126),'p8-stock-public-channel');bytes+=chunk.length;need(bytes<=8*1024*1024&&buffer.length+chunk.length<=131072,'p8-stock-public-bound');buffer+=chunk.toString('ascii');let at;
+   while((at=buffer.indexOf('\n'))>=0){need(!busy&&at>0&&at<=65536,'p8-stock-public-frame-bound');const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);exact(frame,frame.method==='accept'?['schema','sequence','method','pairId','case32','facts']:['schema','sequence','method','pairId','case32'],'p8-stock-public-frame-fields');
+    need(frame.schema===1&&frame.sequence===++sequence&&sequence<=4&&frame.pairId===review.pairId&&frame.case32===review.case32&&frame.method===['accept','waitPrivacyLock','waitCompleted','close'][sequence-1],'p8-stock-public-case-binding');busy=true;
+    let value;try{if(frame.method==='accept'){need(!accepted,'p8-stock-accept-once');accepted=true;validateActualAliceStockFacts(frame.facts,review);const data=materializePrivateP8StockData(review,frame.facts,join(homedir(),'Build','smirk-private-p8-'+review.case32));await precharge({pairId:review.pairId,directory:data.directory,validUntil:data.validUntil});owner=openOwner({pairId:review.pairId,reviewPath:data.reviewPath,reviewSha256:data.reviewSha256});value=await owner.accept(frame.facts);}else if(frame.method==='close'){await owner?.close();terminal=true;value={closed:true};}else{need(owner&&accepted,'p8-stock-owner-not-accepted');value=await owner[frame.method]();}await write({schema:1,sequence,ok:true,value});}catch{await write({schema:1,sequence,ok:false,cause:'p8-stock-owner-unknown'});throw Error('p8-stock-owner-unknown');}finally{busy=false;}
+   }
+  }
+  need(terminal&&buffer.length===0,'p8-stock-public-owner-ended-unknown');
+ }finally{await owner?.close();}
+}

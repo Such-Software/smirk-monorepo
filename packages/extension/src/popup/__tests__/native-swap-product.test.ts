@@ -136,7 +136,7 @@ async function actualProvenanceHook(): Promise<{ plugin: Plugin; checks(): numbe
   // The inert record labels metadata-only hashing. It supplies no native admission or qualification.
   const diagnostic = `import {createHash} from 'node:crypto';
     const ordinaryProductIdentity=metadata=>JSON.stringify(metadata);const ORDINARY_PRODUCT_DEFINE='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';const clientSource={sourceCommit40:'a'.repeat(40),check(){}};const CLIENT_SOURCE_DEFINE='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';const resolvedConfiguration={define:{[CLIENT_SOURCE_DEFINE]:JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:JSON.stringify({schema:1,scope:'inert-build-metadata-only'})}};
-    let checked=0;const surface='browser';const publicRelease=undefined,candidateDefine='null',candidateEvidenceSha256=undefined;function checkCandidate(){}const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
+    let checked=0;const surface='browser';const publicRelease=undefined,candidateDefine='null',candidateEvidenceSha256=undefined,chromeDefine='null',chromeEvidenceSha256=undefined;function checkCandidate(){}const admitted={metadata:{schema:1,scope:'inert-build-metadata-only'},check(){checked++;}};
     const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
     function need(value,cause){if(!value)throw new Error(cause);}
     export const plugin={name:'actual-source-provenance-hook',${hooks[0]!.getText(tree)}};
@@ -328,7 +328,7 @@ test('fixed config hook alone binds identical Core and readonly client identitie
     const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
     const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
     const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity',
-      'let runtimeWalletSha256,admitted,clientSource,command,resolvedConfiguration,candidateDefine="null";const publicRelease=undefined,candidatePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
+      'let runtimeWalletSha256,admitted,clientSource,command,resolvedConfiguration,candidateDefine="null",chromeDefine="null";const publicRelease=undefined,candidatePath=undefined,chromePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__",PRIVATE_CHROME_DEFINE="import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
     const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify);
     assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
     const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
@@ -478,4 +478,10 @@ test('combined product seals distinct reverse origins and all retained follower 
  const oldProduct=await import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule(original,FOLLOWER_RECOVERY_PRODUCT_SELECTOR)).toString('base64'));
  assert(Object.isFrozen(oldProduct.PlatformOwnedFollower));assert(!Object.isFrozen(oldProduct.PlatformReverseLeader));
  await assert.rejects(import('data:text/javascript;base64,'+Buffer.from(freezeFollowerOriginModule('export const absent=true;',REVERSE_PRODUCT_SELECTOR)).toString('base64')));
+});
+
+test('deposit discovery ABI is required by the new product and never admits an unknown constructor',()=>{
+ assertNativeProductExports(full());
+ assert.throws(()=>assertNativeProductExports(full().filter(value=>value.name!=='platformleadersettlement_discoverWowDeposits')));
+ assert.throws(()=>assertNativeProductExports([...full(),{name:'platformleadersettlement_discoverWithKey',kind:'function'}]));
 });

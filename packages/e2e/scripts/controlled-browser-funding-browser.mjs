@@ -6,6 +6,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createOwnedGroupObserver, ownedChromiumEndpoint, sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
+import { isBoundRuntimeReview } from './native-p8-live-policy.mjs';
 const need = (value, cause) => { if (!value) throw Error(cause); };
 const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
 const bound = async (work,ms,cause) => { let timer; try { return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(cause)),ms);})]); } finally { clearTimeout(timer); } };
@@ -106,13 +107,24 @@ export async function waitForFundingBrowserGroupAbsence(group,timeoutMs) {
  const end=performance.now()+timeoutMs;
  for(;;){const observed=group.observe();if(!observed.known||!observed.present||performance.now()>=end)return observed;await delay(Math.min(25,Math.max(1,end-performance.now())));}
 }
-export async function withRetainedFundingBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,observeProcess,signal,workTimeoutMs=30000},work,observeRetirement) {
+export function withRetainedFundingBrowser(options,work,observeRetirement){
+ return retainedBrowser(options,work,observeRetirement,300000);
+}
+/** The separately admitted Alice case needs a bounded full product session.
+ * Retirement and retained-profile custody are identical to the original owner. */
+export function withPrivateAliceP8Browser(review,options,work,observeRetirement){
+ need(isBoundRuntimeReview(review),'p8_browser_review_not_admitted');
+ need(options.profile===review.profile&&options.extension===review.artifactDirectory&&options.expectedExtensionId===review.extensionId,'p8_browser_review_binding');
+ need(Number.isSafeInteger(options.workTimeoutMs)&&options.workTimeoutMs<=14400000&&Date.now()+options.workTimeoutMs<=review.validUntil,'p8_browser_session_bound');
+ return retainedBrowser(options,work,observeRetirement,14400000);
+}
+async function retainedBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,observeProcess,signal,workTimeoutMs=30000},work,observeRetirement,maximumMs) {
  need(['linux','darwin'].includes(process.platform),'funding_browser_platform');
  need(typeof expectedExtensionId==='string'&&/^[a-p]{32}$/.test(expectedExtensionId),'funding_original_extension_id_required');
  need(typeof observeRetirement==='function','funding_browser_retirement_observer_required');
  need(typeof observeProcess==='function','funding_browser_process_observer_required');
  need(typeof expectedExecutableSha256==='string'&&/^[0-9a-f]{64}$/.test(expectedExecutableSha256)&&/[1-9a-f]/.test(expectedExecutableSha256),'funding_browser_reviewed_executable_required');
- need(Number.isSafeInteger(workTimeoutMs)&&workTimeoutMs>=1000&&workTimeoutMs<=300000,'funding_browser_work_bound');
+ need(Number.isSafeInteger(workTimeoutMs)&&workTimeoutMs>=1000&&workTimeoutMs<=maximumMs,'funding_browser_work_bound');
  for(const [key,value]of Object.entries(process.env))if(value && (key.startsWith('VITE_')||['NODE_OPTIONS','DEBUG','PWDEBUG','PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT'].includes(key)))throw Error('funding_browser_environment_override');
  const original=await retainedFundingProfileIdentity(profile);need(sameOwnedChromiumProfile(original,expectedProfile),'funding_original_profile_required');
  const extensionInfo=await lstat(extension);need(await realpath(extension)===extension&&extensionInfo.isDirectory()&&!extensionInfo.isSymbolicLink()&&[0,process.getuid()].includes(extensionInfo.uid)&&!(extensionInfo.mode&0o022),'funding_original_extension_required');

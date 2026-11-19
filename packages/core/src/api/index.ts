@@ -147,6 +147,7 @@ export class SmirkApi
 
   // Grin (non-custodial: scan is the source of truth; no server output store)
   scanGrin: GrinMethods['scanGrin'];
+  getGrinRestoreOrigin: GrinMethods['getGrinRestoreOrigin'];
   getGrinAddressUser: GrinMethods['getGrinAddressUser'];
   broadcastGrinTransaction: GrinMethods['broadcastGrinTransaction'];
   createGrinRelay: GrinMethods['createGrinRelay'];
@@ -237,6 +238,7 @@ export class SmirkApi
     this.provisionSubaddrs = lws.provisionSubaddrs;
 
     this.scanGrin = grin.scanGrin;
+    this.getGrinRestoreOrigin = grin.getGrinRestoreOrigin;
     this.getGrinAddressUser = grin.getGrinAddressUser;
     this.broadcastGrinTransaction = grin.broadcastGrinTransaction;
     this.createGrinRelay = grin.createGrinRelay;

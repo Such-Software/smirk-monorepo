@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
 import { currentPrivateDesktopCandidatePin, type PrivateDesktopCandidatePin } from '../core/src/internal/native-private-desktop-candidate';
+import { currentPrivateBrowserCandidatePin, type PrivateBrowserCandidatePin } from '../core/src/internal/native-private-browser-candidate';
 import { reviewedOrdinaryLeaderAdmission, reviewedOrdinaryDesktopLeaderAdmission, reviewedHistoricalLeaderSupport, reviewedHistoricalDesktopLeaderSupport } from '../core/src/internal/native-ordinary-leader-admission';
 import { reviewedOrdinaryBrowserFollowerAdmission, reviewedOrdinaryDesktopFollowerAdmission, reviewedHistoricalBrowserFollowerSupport, reviewedHistoricalDesktopFollowerSupport } from '../core/src/internal/native-ordinary-follower-admission';
 import { reviewedOrdinaryBrowserReverseMakerAdmission, reviewedOrdinaryDesktopReverseMakerAdmission, reviewedOrdinaryBrowserReverseRequesterAdmission, reviewedOrdinaryDesktopReverseRequesterAdmission, reviewedHistoricalBrowserReverseMakerSupport, reviewedHistoricalDesktopReverseMakerSupport, reviewedHistoricalBrowserReverseRequesterSupport, reviewedHistoricalDesktopReverseRequesterSupport, parseOrdinaryReverseSupport } from '../core/src/internal/native-ordinary-reverse-admission';
@@ -15,6 +16,7 @@ import { DISABLED_NATIVE_SWAP_PRODUCT_CONFIG_MODULE, DISABLED_READY_BACKUP_CONTI
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
 const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
+const PRIVATE_CHROME_DEFINE = 'import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
@@ -221,6 +223,30 @@ export function validatePrivateDesktopCandidate(pin:Readonly<PrivateDesktopCandi
 }
 
 /** Source-selected authoring and historical support are separate release facts. */
+export function validatePrivateBrowserCandidate(pin:Readonly<PrivateBrowserCandidatePin>|null,bytes:Uint8Array,metadata:NativeProductMetadata,walletSha256:string):string {
+  need(pin&&hex(pin.evidenceSha256)&&hex(pin.walletFingerprint),'Private Chrome source selection is closed.');
+  need(metadata.selector===REVERSE_PRODUCT_SELECTOR&&digest(bytes)===pin.evidenceSha256,'Private Chrome product or evidence differs.');
+  const evidence=parse(Buffer.from(bytes));exact(evidence,['schema','kind','wallet','walletFingerprint','initial','historical']);
+  need(evidence.schema===1&&evidence.kind==='private-chrome-p8-reverse-requester'
+    &&evidence.walletFingerprint===pin.walletFingerprint&&JSON.stringify(evidence.initial)===JSON.stringify(pin.initial)
+    &&JSON.stringify(evidence.historical)===JSON.stringify(pin.historical),'Private Chrome evidence differs from source.');
+  const initial=parseOrdinaryReverseSupport(pin.initial,'ordinary-reverse-requester'),historical=parseOrdinaryReverseSupport(pin.historical,'historical-reverse-requester');
+  need(initial.surface==='browser'&&historical.surface==='browser'&&initial.extensionId===historical.extensionId
+    &&initial.reviewSha256===historical.reviewSha256&&JSON.stringify(initial.source)===JSON.stringify(historical.source)
+    &&JSON.stringify(initial.source)===JSON.stringify({nativeInputsDigest32:metadata.sourceManifestSha256,productWasmDigest32:metadata.wasmSha256,
+      productGlueDigest32:metadata.moduleSha256,walletWasmDigest32:walletSha256,algorithmId:initial.source.algorithmId}),'Private Chrome source tuple differs.');
+  const limits=(initial as import('../core/src/internal/native-ordinary-reverse-admission').OrdinaryReverseAdmission).limits;
+  const approved:Readonly<Record<string,typeof limits>>={
+    'BasicSwap/LTC-WOW/reverse-settlement/v1':{ltcPrincipalAtoms:'110000',wowPrincipalAtoms:'11000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'2000000000',wowSweepFeeAtoms:'2000000000'},
+    'BasicSwap/BTC-XMR/reverse-settlement/v1':{ltcPrincipalAtoms:'100001',wowPrincipalAtoms:'1000000001',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'},
+  };
+  const wallet=initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'?'alice':initial.source.algorithmId==='BasicSwap/BTC-XMR/reverse-settlement/v1'?'bob':null;
+  need(wallet!==null&&evidence.wallet===wallet,'Private Chrome pair wallet differs.');
+  const expected=approved[initial.source.algorithmId];
+  need(expected&&Object.entries(expected).every(([key,value])=>limits[key as keyof typeof limits]===value),'Private Chrome pair limits differ.');
+  return JSON.stringify(pin);
+}
+
 export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'desktop'='browser') {
   const initial = {reviewedOrdinaryLeaderAdmission, reviewedOrdinaryDesktopLeaderAdmission,
     reviewedOrdinaryBrowserFollowerAdmission, reviewedOrdinaryDesktopFollowerAdmission,
@@ -240,18 +266,27 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
   const publicRelease = process.env.SMIRK_PUBLIC_RELEASE;
   need(publicRelease === undefined || publicRelease === '1', 'Public release mode is invalid.');
   need(!publicRelease || !process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE, 'Public release refuses a private desktop selector.');
+  need(!publicRelease || !process.env.SMIRK_PRIVATE_CHROME_CANDIDATE, 'Public release refuses a private Chrome selector.');
   let publicRoles = publicRelease ? publicNativeReleaseRoles(undefined,surface) : undefined;
   let runtimeWalletSha256:string|undefined;
   const releaseTuple=()=>admitted&&runtimeWalletSha256?{nativeInputsDigest32:admitted.metadata.sourceManifestSha256,productWasmDigest32:admitted.metadata.wasmSha256,productGlueDigest32:admitted.metadata.moduleSha256,walletWasmDigest32:runtimeWalletSha256}:undefined;
   const admissionPath = process.env.SMIRK_NATIVE_SWAP_ADMISSION;
   const admissionSha = process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
   const candidatePath = process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
+  const chromePath=process.env.SMIRK_PRIVATE_CHROME_CANDIDATE;
+  need(!chromePath||!candidatePath,'Private Chrome and desktop selectors cannot be combined.');
+  let chromeDefine='null',chromeEvidenceSha256:string|undefined;
   let candidateDefine:string='null', candidateEvidenceSha256:string|undefined, candidateWalletSha256:string|undefined, publicWalletSha256:string|undefined, publicWalletJavascriptSha256:string|undefined;
   const checkCandidate=()=>{
     if(publicWalletSha256)need(digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===publicWalletSha256,'Public wallet input changed.');
     if(publicWalletJavascriptSha256)need(digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm.js'),4*1024*1024))===publicWalletJavascriptSha256,'Public wallet JavaScript input changed.');
     const selected=resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE];
     need(selected===candidateDefine, 'Private desktop candidate define changed.');
+    need(resolvedConfiguration?.define?.[PRIVATE_CHROME_DEFINE]===chromeDefine,'Private Chrome candidate define changed.');
+    if(chromeEvidenceSha256!==undefined){need(surface==='browser'&&resolvedConfiguration?.root===resolve(ROOT,'packages/extension')
+      &&resolvedConfiguration.configFile===resolve(ROOT,'packages/extension/vite.config.ts')&&chromePath
+      &&digest(read(chromePath,128*1024))===chromeEvidenceSha256,'Private Chrome build or evidence changed.');
+      need(runtimeWalletSha256&&digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===runtimeWalletSha256,'Private Chrome wallet changed.');}
     if(candidateEvidenceSha256!==undefined){need(surface==='desktop'&&resolvedConfiguration?.root===resolve(ROOT,'packages/desktop')&&resolvedConfiguration.configFile===resolve(ROOT,'packages/desktop/vite.config.ts'),'Private desktop candidate build surface changed.');need(candidatePath&&candidateEvidenceSha256&&digest(read(candidatePath,128*1024))===candidateEvidenceSha256,'Private desktop candidate evidence changed.');need(candidateWalletSha256&&digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===candidateWalletSha256,'Private desktop wallet artifact changed.');}
   };
   let admitted: Admission | undefined, wasmAsset: string | undefined;
@@ -261,15 +296,18 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
   return {
     name: 'native-swap-product',
     config(config, environment) {
-      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_DESKTOP_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_DESKTOP_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_CHROME_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(!chromePath||(surface==='browser'&&environment.mode==='private-chrome-p8'&&environment.command==='build'&&admissionPath),'Private Chrome requires its fixed normal Chrome build.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       need(!candidatePath || surface==='desktop', 'Private candidate is restricted to the desktop build.');
       need(!candidatePath || admissionPath, 'Private desktop candidate requires the native product.');
       if(candidatePath)need(currentPrivateDesktopCandidatePin(),'Private desktop candidate source selection is closed.');
-      if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine}};
+      if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine}};
       need(environment.command === 'build', 'Native product admission supports explicit builds only.');
       admitted = readNativeProductAdmission(admissionPath, admissionSha!);
-      try{runtimeWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath)throw error;}
+      try{runtimeWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath||chromePath)throw error;}
+      if(chromePath){const bytes=read(chromePath,128*1024),pin=currentPrivateBrowserCandidatePin(digest(bytes));need(pin,'Private Chrome source selection is closed.');
+        chromeDefine=validatePrivateBrowserCandidate(pin,bytes,admitted.metadata,runtimeWalletSha256!);chromeEvidenceSha256=pin.evidenceSha256;}
       if(publicRelease){publicWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));publicWalletJavascriptSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm.js'),4*1024*1024));}
       if(candidatePath){
         const pin=currentPrivateDesktopCandidatePin();need(pin,'Private desktop candidate source selection is closed.');
@@ -278,7 +316,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       }
       if(publicRelease)publicRoles=publicNativeReleaseRoles(releaseTuple(),surface);
       clientSource = captureNativeClientSource(ROOT);
-      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),[PRIVATE_DESKTOP_DEFINE]:candidateDefine } };
+      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine } };
     },
     configResolved(config) {
       resolvedConfiguration = config;
@@ -340,7 +378,9 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
     },
     generateBundle: { order: 'post', handler(_options, bundle) {
       checkCandidate();
-      if (publicRelease) { need(candidateDefine === 'null' && candidateEvidenceSha256 === undefined, 'Public release contains private authority.'); need(JSON.stringify(publicRoles)===JSON.stringify(publicNativeReleaseRoles(releaseTuple(),surface)), 'Public support projection changed.'); }
+      const chromePin=chromeEvidenceSha256===undefined?null:currentPrivateBrowserCandidatePin(chromeEvidenceSha256);
+      need(chromeEvidenceSha256===undefined||chromePin&&JSON.stringify(chromePin)===chromeDefine,'Private Chrome selected source changed.');
+      if (publicRelease) { need(candidateDefine === 'null' && candidateEvidenceSha256 === undefined&&chromeDefine==='null'&&chromeEvidenceSha256===undefined, 'Public release contains private authority.'); need(JSON.stringify(publicRoles)===JSON.stringify(publicNativeReleaseRoles(releaseTuple(),surface)), 'Public support projection changed.'); }
       if (!admitted) return;
       need(clientSource, 'Client source identity is missing.');
       need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata,surface), 'Client source define changed during build.');
@@ -351,7 +391,8 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       this.emitFile({ type: 'asset', fileName: 'native-swap/provenance.json', source: JSON.stringify({ ...admitted.metadata, clientSourceCommit40: clientSource.sourceCommit40,
         ...(publicRelease ? {publicRelease:true, publicRoles,walletWasmSha256:publicWalletSha256,walletJavascriptSha256:publicWalletJavascriptSha256} : {}),
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
-        bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}), financialActivation: false }, null, 2) + '\n' });
+        bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}),
+        ...(chromeEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256:chromeEvidenceSha256,privateChrome:true,privateWalletFingerprint:chromePin!.walletFingerprint,privateExtensionId:chromePin!.initial.extensionId,walletWasmSha256:runtimeWalletSha256,releaseQualified:false}), financialActivation: false }, null, 2) + '\n' });
     } },
   };
 }

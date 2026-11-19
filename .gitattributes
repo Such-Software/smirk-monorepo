@@ -51,6 +51,19 @@ packages/e2e/scripts/controlled-browser-funding-inspect.mjs export-ignore
 packages/e2e/scripts/controlled-browser-funding-retained-proof.mjs export-ignore
 packages/e2e/scripts/controlled-funding-joined-proof.mjs export-ignore
 packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
+packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
+packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
+packages/e2e/scripts/native-p8-assess.mjs export-ignore
+packages/e2e/scripts/native-p8-live-policy.mjs export-ignore
+packages/e2e/scripts/native-p8-live-policy.test.mjs export-ignore
+packages/e2e/scripts/native-p8-live-selection.mjs export-ignore
+packages/e2e/scripts/native-p8-live.mjs export-ignore
+packages/e2e/scripts/native-p8-live.test.mjs export-ignore
+packages/e2e/scripts/native-p8-owner.mjs export-ignore
+packages/e2e/scripts/native-p8-public-channel.mjs export-ignore
+packages/e2e/scripts/native-p8-source.mjs export-ignore
+packages/e2e/scripts/native-p8-source.test.mjs export-ignore
+packages/e2e/scripts/native-p8-stock-bridge.mjs export-ignore
 packages/e2e/scripts/ordinary-artifact-placement.mjs export-ignore
 scripts/__tests__/controlled-browser-funding-inspect.test.mjs export-ignore
 scripts/__tests__/controlled-browser-stock-funding-financial.test.mjs export-ignore
@@ -62,6 +75,7 @@ scripts/__tests__/controlled-funding-public-producer.test.mjs export-ignore
 scripts/__tests__/controlled-funding-readonly-runtime-order.test.mjs export-ignore
 scripts/__tests__/controlled-funding-remote-owner.test.mjs export-ignore
 scripts/__tests__/fixtures/controlled-funding-assessment-child.mjs export-ignore
+scripts/__tests__/native-p8-alice-controller.test.mjs export-ignore
 scripts/__tests__/ordinary-artifact-placement.test.mjs export-ignore
 scripts/controlled-browser-stock-funding-controller.py export-ignore
 scripts/controlled-browser-stock-funding-financial.mjs export-ignore
@@ -71,12 +85,15 @@ scripts/controlled-browser-stock-funding-remote-owner.mjs export-ignore
 scripts/controlled-browser-stock-funding-ssh.mjs export-ignore
 scripts/controlled-browser-stock-funding-ssh.test.mjs export-ignore
 scripts/mac-alice-outbox-custody.py export-ignore
+scripts/native-p8-alice-controller.py export-ignore
+scripts/native-p8-alice-password-selection.json export-ignore
 scripts/reconcile-funding-inspection.py export-ignore
 scripts/test_controlled_browser_stock_funding_controller.py export-ignore
 scripts/test_controlled_browser_stock_funding_remote_controller.py export-ignore
 scripts/test_mac_alice_outbox_custody.py export-ignore
 scripts/tests/test_basicswap_modern_stock.py export-ignore
 scripts/tests/test_funding_inspection_reconciliation.py export-ignore
+scripts/tests/test_native_p8_alice_controller.py export-ignore
 # END PRIVATE SOURCE ARCHIVE EXCLUSIONS
 
 # Git otherwise retains this empty directory. The verifier requires every tracked

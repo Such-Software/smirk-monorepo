@@ -97,6 +97,8 @@ export function BalanceCard({
     <Container
       class={['smirk-balance-card', className].filter(Boolean).join(' ')}
       data-testid={`asset-row-${assetId}`}
+      data-balance-atoms={!hidden&&!loading&&!unavailableLabel&&(typeof balanceAtomic==='bigint'||Number.isSafeInteger(balanceAtomic))?String(balanceAtomic):undefined}
+      data-balance-readiness={hidden?'hidden':loading?'loading':unavailableLabel?'unknown':'observed'}
       onClick={onClick}
       style={{
         // Outer is a column so the main row keeps its tight icon-
@@ -106,6 +108,9 @@ export function BalanceCard({
         // themes pushed wide enough to overlap the asset name.
         display: 'flex',
         flexDirection: 'column',
+        justifyContent: 'center',
+        minHeight: 44,
+        boxSizing: 'border-box',
         padding: '6px 12px',
         width: '100%',
         background: 'transparent',

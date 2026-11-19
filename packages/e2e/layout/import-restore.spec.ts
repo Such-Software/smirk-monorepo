@@ -1,3 +1,5 @@
+import { listThemes } from '../../ui/src/themes/registry';
+import { expectNoHorizontalOverflow, expectControlReachable, expectReadable, captureLayoutSurface, bundledThemeFonts, expectBundledFontsReady } from './theme-layout-assertions';
 import { test, expect } from '@playwright/test';
 import { build } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,7 +14,7 @@ test.beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
   await build({ entryPoints: [join(here, 'import-restore-harness.tsx')], bundle: true,
     format: 'iife', platform: 'browser', target: 'es2020', jsx: 'automatic', jsxImportSource: 'preact',
-    outfile: join(outDir, 'harness.js'), logLevel: 'silent' });
+    outfile: join(outDir, 'harness.js'), logLevel: 'silent', plugins:[bundledThemeFonts()] });
   writeFileSync(join(outDir, 'popup.css'), readFileSync(join(here, '../../extension/src/popup/styles.css')));
   writeFileSync(pageFile, '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="popup.css"></head><body><div id="root" style="height:100%;overflow:auto"></div><script src="harness.js"></script></body></html>');
 });
@@ -26,7 +28,7 @@ for (const width of [380, 1018]) test(`per-asset policy controls stay local at $
   await page.goto(pathToFileURL(pageFile).href);
   await expect(page.getByTestId('restore-mode-xmr')).toHaveValue('resume');
   await expect(page.getByTestId('restore-mode-xmr').locator('option[value="height"]')).toBeDisabled();
-  await expect(page.getByTestId('restore-height-blocked-xmr')).toBeVisible();
+  await page.getByText('About scan history', { exact: true }).click();
   await expect(page.getByTestId('import-policy-wow')).toContainText('365');
   await page.getByTestId('restore-mode-wow').selectOption('height');
   await page.getByTestId('restore-height-wow').fill('800000');
@@ -51,13 +53,18 @@ test('legacy server offers retained history only, with an explicit custom-height
   await expect(page.getByTestId('import-restore-legacy-warning')).toBeVisible();
   for (const asset of ['xmr', 'wow', 'grin']) {
     await expect(page.getByTestId(`restore-mode-${asset}`).locator('option[value="height"]')).toBeDisabled();
-    await expect(page.getByTestId(`restore-height-blocked-${asset}`)).toBeVisible();
   }
   await expect(page.getByTestId('restore-mode-grin').locator('option[value="resume"]')).toBeDisabled();
+  const warning = page.getByTestId('restore-resume-unavailable-grin');
+  await expect(warning).toBeVisible();
+  await expect(warning).toHaveAttribute('role', 'alert');
+  await expect(warning.locator('strong')).toContainText('Grin');
+  expect(await warning.evaluate(el => getComputedStyle(el).borderTopStyle)).toBe('solid');
   await page.getByTestId('import-restore-continue').click();
   await expect(page.getByTestId('import-restore-error')).toBeVisible();
   expect(await page.evaluate(() => window.__restoreIntents)).toEqual([]);
   await page.getByTestId('restore-mode-grin').selectOption('skip');
+  await expect(page.getByTestId('restore-resume-unavailable-grin')).toHaveCount(0);
   await page.getByTestId('import-restore-continue').click();
   expect(await page.evaluate(() => window.__restoreIntents)).toEqual([
     { kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'skip' } } },
@@ -78,6 +85,7 @@ test('invalid heights cannot produce an import intent', async ({ page }) => {
 test('saved histories remain the default and no date estimate is substituted', async ({ page }) => {
   await page.goto(pathToFileURL(pageFile).href);
   for (const asset of ['xmr', 'wow', 'grin']) await expect(page.getByTestId(`restore-mode-${asset}`)).toHaveValue('resume');
+  await page.getByText('About scan history', { exact: true }).click();
   await expect(page.getByTestId('restore-date-unavailable')).toBeVisible();
   await page.getByTestId('import-restore-continue').click();
   expect((await page.evaluate(() => window.__restoreIntents))[0]).toEqual({ kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'resume' } } });
@@ -98,3 +106,32 @@ test('pending wallet setup keeps choices locked for retry', async ({ page }) => 
   await page.getByTestId('import-restore-continue').click();
   expect((await page.evaluate(() => window.__restoreIntents))[0]).toEqual({ kind: 'import', assets: { xmr: { kind: 'resume' }, wow: { kind: 'resume' }, grin: { kind: 'resume' } } });
 });
+
+// Theme coverage uses the shipped registry, so adding a theme cannot silently
+// omit the restore warnings or the locked pending form from the matrix.
+for (const theme of listThemes()) for (const width of [380, 1018, 1600]) {
+  test(`registered theme ${theme.id}: restore warnings and pending form at ${width}px`, async ({page}) => {
+    await page.setViewportSize({width,height:width===380?600:800});
+    for (const state of ['legacy','locked']) {
+      await page.goto(pathToFileURL(pageFile).href+`?theme=${theme.id}&${state}`);
+      await expectBundledFontsReady(page);
+      // Native select corners belong to browser/OS appearance. Check the usable control.
+      for (const asset of ['xmr','wow','grin']) await expectControlReachable(page.getByTestId(`restore-mode-${asset}`));
+      await expect(page.locator('html')).toHaveClass(new RegExp(`smirk-theme-${theme.id}(?:\\s|$)`));
+      if(state==='legacy') {
+        const warning=page.getByTestId('restore-resume-unavailable-grin');
+        await expect(warning).toBeVisible();
+        await expectReadable(warning);
+        await page.getByTestId('import-restore-continue').click();
+        await expectReadable(page.getByTestId('import-restore-error'));
+        expect(await page.evaluate(()=>window.__restoreIntents)).toEqual([]);
+      } else {
+        await expectReadable(page.getByTestId('import-restore-locked'));
+        for (const asset of ['xmr','wow','grin']) await expect(page.getByTestId(`restore-mode-${asset}`)).toBeDisabled();
+      }
+      await expectControlReachable(page.getByTestId('import-restore-continue'));
+      await expectNoHorizontalOverflow(page);
+      await captureLayoutSurface(page, `${theme.id}-${width}-restore-${state}`);
+    }
+  });
+}

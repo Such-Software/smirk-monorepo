@@ -11,6 +11,12 @@ import {recordArtifacts,verifyArtifacts} from '../release-artifacts.mjs';
 import {publicNativeTuple} from '../check-public-native-product.mjs';
 import {publicProvenance,writePublicNativeArchive} from './public-native-fixture.mjs';
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex'),source='a'.repeat(40),wrapper='b'.repeat(40),tree='c'.repeat(40),ingressBase='d'.repeat(40),version='0.3.2';
+const sourceArchiveSidecar='SOURCE-ARCHIVE-PROVENANCE-v'+version+'.json';
+function sourceArchiveProvenance(archive){
+ return {schema:1,kind:'verified-public-source-archive',canonicalCommit:wrapper,canonicalTree:tree,archiveSha256:hash(archive),retainedFileCount:1,
+  excludedPaths:['scripts/private-source-tool.py'],sourceOwnedCrlfProjections:[],retainedInventorySha256:hash('public synthetic retained inventory'),retainedGitBlobInventorySha256:hash('public synthetic Git inventory'),
+  gitAncestryIncluded:false,knownPrivateBindingsAbsent:true,rawCanonicalArchiveMatched:true,compiledBuildVerified:false,projectPatternScanReplaced:false};
+}
 const workflow=hash(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml',import.meta.url)));
 const jobs=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
 const roles=['native','macos','linux','windows','extension'];
@@ -44,6 +50,9 @@ function fixture(t){
   const folder=join(raw,role);mkdirSync(folder);
   for(const name of names[role])writeFileSync(join(folder,name),'public inert '+name);
   if(role==='extension'){
+   const sourceZip=zip([{name:'public-source.txt',data:Buffer.from('public synthetic source archive')}]);
+   writeFileSync(join(folder,'smirk-wallet-source-v'+version+'.zip'),sourceZip);
+   writeFileSync(join(folder,sourceArchiveSidecar),JSON.stringify(sourceArchiveProvenance(sourceZip)));
    writeFileSync(join(folder,'TOOLCHAIN-v'+version+'.txt'),'# commit: '+wrapper+'\n');
    for(const name of ['TOOLCHAIN-v0.3.0.txt','SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+version+'.txt'])writeFileSync(join(folder,name),'public source-owned metadata');
    for(const variant of ['chrome','firefox'])writePublicNativeArchive(folder,variant,version,wrapper,{...nativeTuple,fixtureWasm:members.native.get('product/swap_core_bg.wasm'),fixtureWalletWasm:members.native.get('wallet/smirk_wasm_bg.wasm'),fixtureWalletJavascript:members.native.get('wallet/smirk_wasm.js')});
@@ -73,6 +82,8 @@ test('declared reads handle partial reads and refuse real growth or truncation w
 });
 test('schema 2 requires all exact successful roles, jobs and dispatch/source identities',t=>{
  const f=fixture(t);assert.equal(collectionPolicy(f.receipt,f.options),f.receipt);
+ const retained=structuredClone(f.receipt);retained.workflow_sha256='918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e';
+ assert.equal(collectionPolicy(retained,f.options),retained,'original immutable workflow collection remains admitted');
  for(const mutate of [r=>{r.schema_version=1;},r=>{r.whole_run_success=false;},r=>{r.source_commit=wrapper;},r=>{r.workflow_sha256='f'.repeat(64);},r=>{r.job_outcomes['macos build']='failure';},r=>{r.observed_job_ids['macos build']=r.observed_job_ids['linux build'];},r=>{r.files.macos.archive='../macos.zip';},r=>{r.files.native.archive_bytes=STAGE_LIMITS.archive+1;},r=>{r.extra=true;},r=>{delete r.dispatch_selection;}]){const clone=structuredClone(f.receipt);mutate(clone);assert.throws(()=>collectionPolicy(clone,f.options),StageRefusal);}
 });
 test('ZIP admission rejects traversal, absolute names, aliases, links, corruption and inflation bounds',()=>{
@@ -165,4 +176,53 @@ test('collector rejects copied wallet mutation with refreshed ZIP and outer rece
   const key='RELEASE-PROVENANCE-extension-v'+version+'.json',receipt=JSON.parse(f.members.extension.get(key));receipt.artifacts.find(row=>row.name===archive).sha256=hash(changed);f.members.extension.set(key,Buffer.from(JSON.stringify(receipt)));f.save();
   assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);assert.equal(existsSync(f.options.dest),false);
  }
+});
+
+
+test('actual archived source provenance is retained with observed archive size and staging digest',t=>{
+ const f=fixture(t),raw=f.members.extension.get(sourceArchiveSidecar),archive='smirk-wallet-source-v'+version+'.zip',sourceZip=f.members.extension.get(archive);
+ const result=stageCollectedCandidate(f.options);
+ assert.deepEqual(readFileSync(join(f.options.dest,sourceArchiveSidecar)),raw);
+ assert.deepEqual(readFileSync(join(f.options.dest,archive)),sourceZip);
+ assert.deepEqual(result.sourceArchiveProvenance,{name:sourceArchiveSidecar,sha256:hash(raw),archiveName:archive,archiveSha256:hash(sourceZip),archiveBytes:sourceZip.length});
+ assert.deepEqual(JSON.parse(readFileSync(join(f.options.dest,'STAGING-RECEIPT.json'))).sourceArchiveProvenance,result.sourceArchiveProvenance);
+ assert.equal(Object.hasOwn(JSON.parse(raw),'archiveBytes'),false);
+ assert.equal(result.signaturesVerified,false);assert.equal(result.releaseQualified,false);assert.equal(result.published,false);assert.equal(result.receiptOriginAuthenticated,false);
+});
+
+test('source archive sidecar source, tree, hash, missing and extra members refuse before any output',t=>{
+ for(const mode of ['source','tree','digest','missing','missing-archive','archive-bytes','extra-version','extra-recorded']){
+  const f=fixture(t),value=JSON.parse(f.members.extension.get(sourceArchiveSidecar)),archive='smirk-wallet-source-v'+version+'.zip';
+  if(mode==='source')value.canonicalCommit=source;
+  if(mode==='tree')value.canonicalTree='f'.repeat(40);
+  if(mode==='digest')value.archiveSha256='f'.repeat(64);
+  f.members.extension.set(sourceArchiveSidecar,Buffer.from(JSON.stringify(value)));
+  if(mode==='missing')f.members.extension.delete(sourceArchiveSidecar);
+  if(mode==='missing-archive')f.members.extension.delete(archive);
+  if(mode==='archive-bytes'){
+   const changed=Buffer.concat([f.members.extension.get(archive),Buffer.from('changed public source')]);f.members.extension.set(archive,changed);
+   const key='RELEASE-PROVENANCE-extension-v'+version+'.json',record=JSON.parse(f.members.extension.get(key));record.artifacts.find(row=>row.name===archive).sha256=hash(changed);f.members.extension.set(key,Buffer.from(JSON.stringify(record)));
+  }
+  if(mode.startsWith('extra-')){
+   const name='SOURCE-ARCHIVE-PROVENANCE-v0.3.3.json',data=Buffer.from(JSON.stringify(value));f.members.extension.set(name,data);
+   if(mode==='extra-recorded'){const key='RELEASE-PROVENANCE-extension-v'+version+'.json',record=JSON.parse(f.members.extension.get(key));record.artifacts.push({name,sha256:hash(data)});f.members.extension.set(key,Buffer.from(JSON.stringify(record)));}
+  }
+  f.save();const before=readFileSync(join(f.collection,'extension.zip')),collection=readFileSync(f.options.collection);
+  assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);
+  assert.deepEqual(readFileSync(join(f.collection,'extension.zip')),before);assert.deepEqual(readFileSync(f.options.collection),collection);
+ }
+});
+
+test('source archive owning schema, flags and bounded path/projection records stay closed',t=>{
+ const mutations=[
+  value=>{value.archiveBytes=42;},value=>{delete value.retainedGitBlobInventorySha256;},value=>{value.retainedFileCount=0;},value=>{value.retainedFileCount=10001;},
+  value=>{value.retainedInventorySha256='not a digest';},value=>{value.gitAncestryIncluded=true;},value=>{value.knownPrivateBindingsAbsent=false;},value=>{value.rawCanonicalArchiveMatched=false;},value=>{value.compiledBuildVerified=true;},value=>{value.projectPatternScanReplaced=true;},
+  value=>{value.excludedPaths=[];},value=>{value.excludedPaths=['../private'];},value=>{value.excludedPaths=['scripts/same.py','scripts/same.py'];},value=>{value.excludedPaths=['scripts/z.py','scripts/a.py'];},
+  value=>{value.sourceOwnedCrlfProjections=[{path:'script.txt',gitBlobOid:'e'.repeat(40),archiveSha256:'f'.repeat(64)}];},
+  value=>{value.sourceOwnedCrlfProjections=[{path:'scripts/source.ps1',gitBlobOid:'not a Git blob',archiveSha256:'f'.repeat(64)}];},
+  value=>{value.excludedPaths=['scripts/source.ps1'];value.sourceOwnedCrlfProjections=[{path:'scripts/source.ps1',gitBlobOid:'e'.repeat(40),archiveSha256:'f'.repeat(64)}];},
+  value=>{const row={path:'scripts/source.ps1',gitBlobOid:'e'.repeat(40),archiveSha256:'f'.repeat(64)};value.retainedFileCount=2;value.sourceOwnedCrlfProjections=[row,row];},
+ ];
+ for(const mutate of mutations){const f=fixture(t),value=JSON.parse(f.members.extension.get(sourceArchiveSidecar));mutate(value);f.members.extension.set(sourceArchiveSidecar,Buffer.from(JSON.stringify(value)));f.save();assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);}
+ const f=fixture(t),raw=f.members.extension.get(sourceArchiveSidecar).toString();f.members.extension.set(sourceArchiveSidecar,Buffer.from('{"schema":1,'+raw.slice(1)));f.save();assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);
 });

@@ -4,7 +4,7 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';i
 import {spawnSync} from 'node:child_process';
 import {STOCK_REFERENCE_SHA256,STOCK_REFERENCE} from './basicswap-stock-reference.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCaseBinding,publicStockCause,stockMessagingAddress,validatePublicStockInventory,verifyPublicStockInventoryResult,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCaseBinding,publicStockCause,stockMessagingAddress,validatePublicStockInventory,verifyPublicStockInventoryResult,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell,publicStockPair} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -408,4 +408,80 @@ test('initial native precharge leaves all four stock ceilings and refuses starte
  const low=structuredClone(selected);low.maxExposure.LTC='201';assert.throws(()=>checkNativePrechargeCapacity(snapshot,rows,low,profile));
  const lowWow=structuredClone(selected);lowWow.campaign.caps.WOW='5999';const matching={...snapshot,campaign:lowWow.campaign};assert.throws(()=>checkNativePrechargeCapacity(matching,rows,lowWow,profile));
  const started={...snapshot,reservations:[{intent:{caseId:h(3)}}]};assert.throws(()=>checkNativePrechargeCapacity(started,rows,selected,profile));
+});
+
+test('private Alice P8 precharge selects one reverse requester and preserves cumulative accounting',t=>{
+ const f=fixture('Maker',true);f.selected.schema=2;f.selected.reference={id:'modern-0192'};
+ f.selected.campaign.caps={LTC:'1000000',WOW:'100000000000'};
+ f.selected.maxExposure={LTC:'120000',WOW:'13000000000'};
+ const profile={schema:2,kind:'private-alice-p8-native-exposure-profile',nodeSha256:f.selected.nodeSha256,python:f.selected.python,pythonSha256:f.selected.pythonSha256,campaignDirectory:f.selected.campaignDirectory,campaign:f.selected.campaign,clientSourceCommit40:f.selected.clientSourceCommit40,source:f.selected.source,notAfter:4102444800,cases:[{caseId:h(1),role:'reverse-requester-leader',walletFingerprint:h(5),backendIdentity32:h(6),ltcAddressSha256:h(8),wowAddressSha256:h(9),ltcAtoms:'110000',wowAtoms:'11000000000',ltcFeeCap:'10000',wowFeeCap:'2000000000',ltcExposure:'120000',wowExposure:'2000000000'}]};
+ const b=budget(t,f),rows=nativePrechargeRows(profile,f.selected),before=b.owner.snapshot();
+ assert.deepEqual(new Set(rows.map(row=>row.asset)),new Set(['LTC','WOW']));
+ assert(rows.every(row=>row.caseId==='native-'+profile.cases[0].caseId));
+ checkNativePrechargeCapacity(before,rows,f.selected,profile);
+ assert.equal(b.owner.reserveBatch(rows).status,'reserved');
+ assert.equal(b.owner.reserveBatch(rows).status,'reconcile_only');
+ assert.deepEqual(b.owner.snapshot().reservations.map(row=>row.intent),rows);
+ for(const mutate of [p=>p.cases[0].role='forward-maker-leader',p=>p.cases.push({...p.cases[0],caseId:h(2)}),p=>p.cases[0].ltcAtoms='110001',p=>p.cases[0].wowAtoms='11000000001',p=>p.cases[0].ltcFeeCap='10001',p=>p.cases[0].wowFeeCap='2000000001',p=>p.cases[0].ltcExposure='120001',p=>p.cases[0].wowExposure='2000000001']){
+  const bad=structuredClone(profile),bytes=b.bytes();mutate(bad);assert.throws(()=>nativePrechargeRows(bad,f.selected));assert.deepEqual(b.bytes(),bytes);
+ }
+ const legacy=structuredClone(f.selected);legacy.schema=1;assert.throws(()=>nativePrechargeRows(profile,legacy));
+});
+
+function btcFixture(side='Maker',reverse=true){
+ const f=fixture(side,reverse),r=STOCK_REFERENCE['modern-0192'];
+ f.selected.schema=2;f.selected.pairId='btc-xmr';f.selected.source.algorithmId='BasicSwap/BTC-XMR/leader-settlement/v1';f.selected.feeCaps={utxoFundingAtoms:'10000',privacyDepositAtoms:'100000000',privacySweepAtoms:'100000000'};
+ f.selected.campaign.caps={BTC:'1000000',XMR:'10000000000'};f.selected.maxExposure={BTC:'110001',XMR:'1100000001'};
+ f.selected.helperSha256=r.configuration.helperSha256;f.selected.reference={id:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,moduleSha256:h(1)};
+ f.controller.schema=5;Object.assign(f.controller.case,{pairId:'btc-xmr',direction:reverse?'XmrForBtc':'BtcForXmr',source_commit:r.sourceCommit,protocol:8,peer:r.peer,ltc_atoms:'100001',wow_atoms:'1000000001',ltc_fee_reserve_atoms:'10000',wow_fee_reserve_atoms:'100000000',max_ltc_exposure_atoms:'110001',max_wow_exposure_atoms:'1100000001',...(side==='Maker'?{peer_messaging_address:stockMessagingAddress(r.discoveryPublicKey33,r)}:{})});
+ f.controller.sources.helper_sha256=r.configuration.helperSha256;
+ Object.assign(f.facts,{direction:f.controller.case.direction,economicAmounts:{ltcAtoms:'100001',wowAtoms:'1000000001'}});
+ Object.assign(f.facts.offer.proposal,{protocol_version:'8',coin_from:reverse?'6':'2',coin_to:reverse?'2':'6',amount_from:reverse?'1000000001':'100001',amount_to:reverse?'100001':'1000000001',min_bid_amount:reverse?'1000000001':'100001'});
+ if(side==='Taker')f.controller.case.peer_messaging_address=stockMessagingAddress(f.facts.offer.sender33,r);
+ const proc=(pid,ppid)=>({pid,uid:501,ruid:501,ppid,started_seconds:10,started_micros:1,executable:'/public/python',executable_sha256:h(1)});
+ const row={schema:1,kind:'stock-reference-observation',case32:f.controller.case.case_id,referenceId:'modern-0192',contractSha256:STOCK_REFERENCE_SHA256,stockPlanSha256:f.selected.stockPlanSha256,helperSha256:r.configuration.helperSha256,observerSha256:f.selected.observerSha256,sourceCommit:r.sourceCommit,version:r.version,protocol:r.protocol,peer:r.peer,profileNode:{device:'1',inode:'2'},configurationReceiptSha256:h(2),configurationState:r.configuration.state,configHashes:Object.fromEntries(r.configuration.boundFiles.map(p=>[p,h(3)])),database:{version:r.dbSchema.version,dataVersion:r.dbSchema.dataVersion},engine:proc(123,122),supervisor:proc(122,1),observedAt:900,validUntil:2000,financialAuthority:false};
+ const evidence=Buffer.from(publicStockCanonical(row));f.controller.referenceEvidence={path:'/public/home/Build/smirk-stock-reference-evidence/'+f.controller.case.case_id+'.json',sha256:hash(evidence)};
+ f.validate=()=>validatePublicStockPlan(f.selected,f.plan,f.controller,f.plan.nativeFacts===null?null:f.facts,1000,'/public/home',evidence);return f;
+}
+test('explicit BTC/XMR binds modern actual coin IDs and keeps charged rows after acceptance',t=>{
+ const f=btcFixture(),b=budget(t,f);f.validate();const captured=reservePublicStockExposure(b.owner,f.selected,f.controller),bytes=b.bytes();
+ assert.deepEqual(captured.snapshot.cumulativeReserved,{BTC:'110001',XMR:'1100000001'});assert(captured.rows.every(row=>['BTC','XMR'].includes(row.asset)));b.reopen();assert.deepEqual(b.bytes(),bytes);
+ f.accept();f.validate();reservePublicStockExposure(b.owner,f.selected,f.controller);assert.deepEqual(b.bytes(),bytes);
+ for(const mutate of [f=>f.selected.source.algorithmId='BasicSwap/LTC-WOW/leader-settlement/v1',f=>f.controller.case.direction='WowForLtc',f=>f.facts.offer.proposal.coin_from='9',f=>delete f.controller.case.pairId,f=>f.selected.campaign.caps.LTC='1',f=>f.selected.feeCaps.privacyDepositAtoms='100000001',f=>f.controller.case.wow_fee_reserve_atoms='100000001']){const bad=btcFixture();bad.accept();mutate(bad);assert.throws(bad.validate);assert.deepEqual(b.bytes(),bytes);}
+ for(const direction of [false,true])for(const side of ['Maker','Taker']){const g=btcFixture(side,direction);if(side==='Maker')g.accept();g.validate();}
+});
+test('BTC native precharge uses independent reviewed maxima and real BTC/XMR asset names',t=>{
+ const f=btcFixture(),p={schema:2,kind:'private-p8-native-exposure-profile',pairId:'btc-xmr',nodeSha256:f.selected.nodeSha256,python:f.selected.python,pythonSha256:f.selected.pythonSha256,campaignDirectory:f.selected.campaignDirectory,campaign:f.selected.campaign,clientSourceCommit40:f.selected.clientSourceCommit40,source:f.selected.source,notAfter:4102444800,cases:[{caseId:h(1),role:'reverse-requester-leader',walletFingerprint:h(5),backendIdentity32:h(6),ltcAddressSha256:h(8),wowAddressSha256:h(9),ltcAtoms:'100001',wowAtoms:'1000000001',ltcFeeCap:'10000',wowFeeCap:'100000000',ltcExposure:'110001',wowExposure:'100000000'}]};
+ const b=budget(t,f),rows=nativePrechargeRows(p,f.selected);checkNativePrechargeCapacity(b.owner.snapshot(),rows,f.selected,p);b.owner.reserveBatch(rows);const bytes=b.bytes();assert.equal(b.owner.reserveBatch(rows).status,'reconcile_only');assert.deepEqual(b.bytes(),bytes);assert.deepEqual(new Set(rows.map(r=>r.asset)),new Set(['BTC','XMR']));
+ for(const change of [p=>p.kind='private-alice-p8-native-exposure-profile',p=>p.pairId='ltc-wow',p=>p.cases[0].ltcAtoms='110001',p=>p.cases[0].wowAtoms='11000000000',p=>p.cases[0].wowFeeCap='100000001']){const bad=structuredClone(p);change(bad);assert.throws(()=>nativePrechargeRows(bad,f.selected));assert.deepEqual(b.bytes(),bytes);}
+ for(const pairId of ['btc-wow','ltc-xmr','__proto__',null])assert.throws(()=>publicStockPair(pairId));
+});
+test('actual Python controllers map BTC/XMR normal terms, wallet precision and unverified status',()=>{
+ const program=`import importlib.util, json, time
+from pathlib import Path
+p=Path('scripts/control-basicswap-stock-taker.py').resolve()
+spec=importlib.util.spec_from_file_location('stock',p);t=importlib.util.module_from_spec(spec);spec.loader.exec_module(t);m=t.m
+c={'pairId':'btc-xmr','direction':'XmrForBtc','ltc_atoms':'100000','wow_atoms':'1000000000','ltc_fee_rate':'1000','wow_fee_rate':'2000','max_ltc_fee_rate':'1000','max_wow_fee_rate':'2000','local_messaging_address':'Local','peer_messaging_address':'Remote','offer_ttl_secs':600,'lock_secs':7200,'valid_until':int(time.time())+3600,'case_id':'1'*64,'source_commit':m.modern_reference().reference()['sourceCommit'],'protocol':8,'stock_role':'Follower','max_ltc_exposure_atoms':'110000','max_wow_exposure_atoms':'1100000000','ltc_fee_reserve_atoms':'10000','wow_fee_reserve_atoms':'100000000'}
+assert m.public_mapping(c)[2:]==(6,2,'Monero','Bitcoin',12,8,True)
+body=m.offer_body(c,int(time.time()));assert body['coin_from']==6 and body['coin_to']==2 and body['amt_from']=='0.001000000000' and body['amt_to']=='0.00100000'
+w=t.public_wallet_projection({'balance':'0.001000000001','unconfirmed':'0.000000000000','expected_seed':True,'blocks':100,'wallet_blocks':100,'deposit_address':'public'},'XMR',12);assert w['balance_native']=='1000000001'
+a={'operation':'accept','offer_id':'a'*56,'bid_id':'b'*56};review={'case':c,'action':a}
+raw={'offer_id':'a'*56,'coin_from':'Monero','coin_to':'Bitcoin','addr_from':'Remote','message_nets':'nostr','amt_from':'0.001000000000','amt_to':'0.00100000','was_received':True,'was_sent':None,'reverse_bid':True,'bid_state_ind':11}
+v=t.public_bid_status(raw,review,'b'*56,int(time.time()),'Remote');assert v['confirmationDepth'] is None and v['privacyLockObserved'] and not v['settlementVerified']
+for key,value in [('coin_from','Wownero'),('offer_id','c'*56),('bid_state_ind',19),('amt_from','0.001000000001')]:
+ bad=dict(raw);bad[key]=value
+ try:t.public_bid_status(bad,review,'b'*56,int(time.time()),'Remote')
+ except t.Refusal:pass
+ else:raise AssertionError('foreign or failed status admitted')
+assert m.allowed('GET','/json/wallets/BTC') and m.allowed('GET','/json/wallets/XMR') and not m.allowed('POST','/json/wallets/BTC')
+class Checked(Exception):pass
+from types import SimpleNamespace
+def stopped():raise Checked()
+for direction,amount_from,amount_to in [('BtcForXmr','0.00100000','0.001000000001'),('XmrForBtc','0.001000000001','0.00100000')]:
+ body={'offer_id':'a'*56,'addr_from':'A'*34,'amount_from':amount_from,'amount_to':amount_to,'valid_for_seconds':600}
+ try:t.post_bid(None,None,SimpleNamespace(check=lambda:1),body,stopped,direction)
+ except Checked:pass
+ else:raise AssertionError('did not reach existing pretransport owner boundary')
+`;
+ const result=spawnSync('python3',['-B','-c',program],{cwd:new URL('../../..',import.meta.url),encoding:'utf8',env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:10000});assert.equal(result.status,0,result.stderr);
 });

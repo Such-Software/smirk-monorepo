@@ -13,6 +13,8 @@ export interface ImportRestorePolicy {
   }>;
 }
 
+const restoreNoticeStyle = { padding: 12, border: '1px solid var(--smirk-negative)', borderRadius: 'var(--smirk-radius, 8px)', fontSize: 14, lineHeight: 1.5, margin: '8px 0 0', color: 'var(--smirk-fg)' } as const;
+
 const names: Record<RestoreAsset, string> = { xmr: 'Monero', wow: 'Wownero', grin: 'Grin' };
 
 function policyLabel(rule: ImportRestorePolicy['assets'][number]): string {
@@ -28,12 +30,12 @@ function policyLabel(rule: ImportRestorePolicy['assets'][number]): string {
 }
 
 export function ImportRestoreSummary({ policy }: { policy: ImportRestorePolicy | undefined }) {
-  if (!policy) return <p data-testid="import-restore-policy-pending">Check the selected server’s restore policy before continuing.</p>;
+  if (!policy) return <p role="status" data-testid="import-restore-policy-pending">Check the selected server’s restore policy before continuing.</p>;
   return <div data-testid="import-restore-policy-summary" style={{ fontSize: 12, lineHeight: 1.45 }}>
     {policy.assets.map(rule => <p key={rule.asset} data-testid={`import-policy-${rule.asset}`}>
       <strong>{names[rule.asset]}:</strong> {policyLabel(rule)}
     </p>)}
-    {!policy.planningSupported && policy.assets.length > 0 && <p data-testid="import-restore-legacy-warning">
+    {!policy.planningSupported && policy.assets.length > 0 && <p data-testid="import-restore-policy-legacy-warning">
       This server does not advertise verified custom restore planning. Only an account already
       registered here can be restored through this flow. Choose another server for a new historical scan.
     </p>}
@@ -86,54 +88,61 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
   return <section data-testid="import-restore-step" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
     <h2 style={{ margin: 0, fontSize: 18 }}>Restore scan history</h2>
     <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>
-      Resume this server’s saved history, or request a historical scan where permitted.
-      Choose a height before your first receipt. A later height can leave older funds undiscovered. Skipped assets remain unavailable and make no scan requests.
+      Choose which assets to restore. Resume a saved scan when available.
+      Skipped assets stay unavailable until you review their restore choices later.
     </p>
-    <ImportRestoreSummary policy={policy} />
+    {policy && !policy.planningSupported && <p data-testid="import-restore-legacy-warning" style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>
+      This server supports saved scans only. A new historical scan requires an updated server.
+    </p>}
     {locked && <p data-testid="import-restore-locked" style={{ fontSize: 12 }}>
       Wallet setup is already pending. Retry the saved choices; changing them requires an explicit recovery review.
     </p>}
     {policy?.assets.map(rule => {
       const custom = policy.planningSupported && (rule.policy === 'bounded' || rule.policy === 'unlimited');
-      return <fieldset key={rule.asset} style={{ border: '1px solid var(--smirk-border)', borderRadius: 8, padding: 12, minWidth: 0 }}>
-        <legend>{names[rule.asset]}</legend>
+      return <fieldset key={rule.asset} style={{ border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-elevated)', borderRadius: 'var(--smirk-radius-lg)', padding: 14, minWidth: 0, margin: 0 }}>
+        <legend style={{ fontWeight: 600, padding: '0 4px' }}>{names[rule.asset]}</legend>
         <label htmlFor={`restore-mode-${rule.asset}`}>Scan source</label>
         <select id={`restore-mode-${rule.asset}`} data-testid={`restore-mode-${rule.asset}`}
           value={modes[rule.asset]} disabled={locked} onChange={event => {
             setModes(old => ({ ...old, [rule.asset]: (event.currentTarget as HTMLSelectElement).value as 'resume' | 'height' | 'skip' }));
             setError(null);
-          }} style={{ display: 'block', maxWidth: '100%', width: '100%', margin: '6px 0', padding: 8, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 6 }}>
+          }} style={{ display: 'block', maxWidth: '100%', width: '100%', minHeight: 44, height: 44, margin: '8px 0', padding: '10px 12px', background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 6px)' }}>
           <option value="resume" disabled={rule.resumeSupported === false}>Resume this server’s saved scan</option>
           <option value="skip">Do not restore this asset</option>
           <option value="height" disabled={!custom}>Choose a historical block height</option>
         </select>
-        {rule.resumeSupported === false && <p data-testid={`restore-resume-unavailable-${rule.asset}`} style={{ fontSize: 12 }}>
-          This server cannot verify a retained scan origin for this asset. Choose another server or explicitly skip it.
-        </p>}
-        {!custom && <p data-testid={`restore-height-blocked-${rule.asset}`} style={{ fontSize: 12, margin: '8px 0 0' }}>
-          {policy.planningSupported ? 'The operator has disabled custom historical scans for this asset.'
-            : 'Custom heights require a server that supports verified restore planning.'}
+        {rule.resumeSupported === false && modes[rule.asset] !== 'skip' && <div role="alert" data-testid={`restore-resume-unavailable-${rule.asset}`} style={restoreNoticeStyle}>
+          <strong style={{ color: 'var(--smirk-negative)' }}>{names[rule.asset]} restore unavailable</strong>
+          <p style={{ margin: '4px 0 0' }}>This server cannot verify your saved scan. Choose an updated server, or select “Do not restore this asset” to continue with the other assets. No funds are removed.</p>
+        </div>}
+        {modes[rule.asset] === 'skip' && <p style={{ fontSize: 13, margin: '8px 0 0', lineHeight: 1.5 }}>
+          {names[rule.asset]} will show as not restored. Review restore choices later to enable it.
         </p>}
         {custom && modes[rule.asset] === 'height' && <div>
           <label htmlFor={`restore-height-${rule.asset}`}>Starting block height</label>
           <input id={`restore-height-${rule.asset}`} data-testid={`restore-height-${rule.asset}`}
             type="text" inputMode="numeric" autoComplete="off" disabled={locked} value={heights[rule.asset]}
             onInput={event => { setHeights(old => ({ ...old, [rule.asset]: event.currentTarget.value })); setError(null); }}
-            style={{ width: '100%', boxSizing: 'border-box', padding: 8, marginTop: 6, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 6 }} />
-          {rule.policy === 'unlimited' && <button type="button" data-testid={`restore-genesis-${rule.asset}`}
-            disabled={locked} onClick={() => setHeights(old => ({ ...old, [rule.asset]: '0' }))} style={{ marginTop: 8 }}>
+            style={{ width: '100%', minHeight: 44, boxSizing: 'border-box', padding: '10px 12px', marginTop: 6, background: 'var(--smirk-bg-sunken)', color: 'var(--smirk-fg)', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 6px)' }} />
+          {rule.policy === 'unlimited' && <div style={{ marginTop: 8 }}><Button variant="secondary" testid={`restore-genesis-${rule.asset}`}
+            disabled={locked} onClick={() => setHeights(old => ({ ...old, [rule.asset]: '0' }))}>
             Scan from block 0
-          </button>}
+          </Button></div>}
           <p style={{ fontSize: 12, margin: '8px 0 0' }}>The server checks the current allowed range before admitting a scan.</p>
         </div>}
       </fieldset>;
     })}
-    {policy && policy.assets.length > 0 && <p data-testid="restore-date-unavailable" style={{ fontSize: 12, margin: 0 }}>
-      This server does not provide date-to-height resolution. Enter a known block height;
-      Smirk will not estimate one or contact another service.
-    </p>}
-    <p style={{ fontSize: 12, margin: 0 }}>Missing saved history stops that restore. It will not start a new scan from today.</p>
-    {error && <p role="alert" data-testid="import-restore-error">{error}</p>}
+    {policy && <details style={{ fontSize: 13, lineHeight: 1.5 }}>
+      <summary>About scan history</summary>
+      <ImportRestoreSummary policy={policy} />
+      <p>Missing saved history stops that restore. It will not start a new scan from today.</p>
+      <p>For a historical scan, choose a height before your first receipt. A later height can leave older funds undiscovered.</p>
+      <p data-testid="restore-date-unavailable">Use a known block height. This server does not provide date-to-height resolution.</p>
+    </details>}
+    {error && <div role="alert" data-testid="import-restore-error" style={restoreNoticeStyle}>
+      <strong style={{ color: 'var(--smirk-negative)' }}>Restore needs attention</strong>
+      <p style={{ margin: '4px 0 0' }}>{error}</p>
+    </div>}
     {!policy && onRetryPolicy && <Button variant="secondary" testid="import-restore-retry-policy" onClick={onRetryPolicy}>Retry server policy</Button>}
     <Button testid="import-restore-continue" onClick={continueImport} disabled={!policy}>Continue</Button>
     <Button variant="secondary" onClick={onBack}>Back</Button>

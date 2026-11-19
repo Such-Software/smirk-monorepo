@@ -92,7 +92,8 @@ export function ActionButton({
         style={{
           fontSize: 12,
           fontWeight: 500,
-          color: variant === 'primary' ? 'var(--smirk-accent)' : 'var(--smirk-fg-muted)',
+          // Keep the accent icon; normal-size captions need body-text contrast.
+          color: variant === 'primary' ? 'var(--smirk-fg)' : 'var(--smirk-fg-muted)',
         }}
       >
         {label}

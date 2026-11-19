@@ -273,7 +273,7 @@ export function HomeActionRow({
   ].filter(Boolean);
   return (
     <div
-      class={className}
+      class={['smirk-home-actions', className].filter(Boolean).join(' ')}
       role="group"
       aria-label="Wallet actions"
       style={{

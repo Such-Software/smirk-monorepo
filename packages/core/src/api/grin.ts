@@ -69,7 +69,17 @@ export interface GrinScanResponse {
   blockchain_height?: number | null;
 }
 
+export interface GrinRetainedOrigin {
+  version: 2;
+  exists: boolean;
+  start_height: number | null;
+  scan_height: number | null;
+  scan_generation: number | null;
+  completed_scan_generation: number | null;
+}
+
 export interface GrinMethods {
+  getGrinRestoreOrigin(rewindHash: string): Promise<ApiResponse<GrinRetainedOrigin>>;
   // ----- Scan (balance + spendable UTXOs; source of truth) -----
   /**
    * Rewind the node's UTXO set with the wallet's `rewind_hash` (view-only) and
@@ -153,6 +163,7 @@ export interface GrinMethods {
 
 export function createGrinMethods(client: ApiClient): GrinMethods {
   return {
+    getGrinRestoreOrigin: rewindHash => client.request('/wallet/grin/restore-origin-v2', { method: 'POST', body: JSON.stringify({ rewind_hash: rewindHash }) }),
     // ----- Scan -----
     async scanGrin(params, readOptions) {
       if (readOptions !== undefined) return client.request<GrinScanResponse>('/wallet/grin/scan', {

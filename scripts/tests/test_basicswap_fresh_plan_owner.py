@@ -49,13 +49,15 @@ class FreshPlanTests(unittest.TestCase):
                 def close(self):self.phase='closed'
             owner=SimpleNamespace(engine={'pid':123},supervisor={'pid':122},check=lambda:None)
             def request(method,endpoint):
-                self.assertEqual(method,'GET');calls.append(endpoint);return {'endpoint':endpoint}
+                self.assertEqual(method,'GET');calls.append(endpoint)
+                return {'expected_seed':True,'blocks':200,'wallet_blocks':200,'balance':'0','unconfirmed':'0'} if endpoint.startswith('/json/wallets/') else {'endpoint':endpoint}
             observer=SimpleNamespace(project_summary=lambda v:v,project_networks=lambda v,relays:v,project_wallet=lambda v,coin:v)
             with patch.object(t,'public_receive_decoders',side_effect=AssertionError('default inventory opened target codecs')),patch.object(m,'check_sources'),patch.object(t,'OwnedStockChannel',Channel),patch.object(m,'_prepare_runtime',return_value=(owner,request,observer)) as runtime,patch.object(t,'PublicMakerJournal',side_effect=AssertionError('journal created')),patch.object(t,'PublicTakeJournal',side_effect=AssertionError('journal created')):
                 try:result=t.run_owned_public_inventory(path,digest,plan)
                 except t.OwnedStockRetirement as error:raise error.primary
             self.assertEqual(calls,['/json','/json/networks','/json/wallets/LTC','/json/wallets/WOW'])
             self.assertEqual(len(frames),1);self.assertEqual(frames[0]['phase'],'inventory');self.assertFalse(result['financialAuthority']);self.assertFalse(result['custodyVerified']);self.assertEqual(result['settlementConfirmation'],'unknown')
+            self.assertEqual(result['wallets']['WOW']['wallet_blocks'],200);self.assertTrue(result['wallets']['WOW']['expected_seed'])
             self.assertTrue(runtime.call_args.kwargs['inventory']);self.assertEqual(sorted(p.name for p in root.iterdir()),['plan.json','review.json'])
 
     def test_readonly_channel_has_no_prepost_transition(self):

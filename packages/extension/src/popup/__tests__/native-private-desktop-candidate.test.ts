@@ -39,7 +39,7 @@ test('reserved candidate define refuses configuration and post-resolution inject
  const plugin:any=nativeSwapProductPlugin();const key='import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
  assert.equal(plugin.config({},{command:'build'}).define[key],'null');
  assert.throws(()=>plugin.config({define:{[key]:'{}'}},{command:'build'}));
- const resolved:any={command:'build',define:{[key]:'null'}};plugin.configResolved(resolved);resolved.define[key]='{}';
+ const resolved:any={command:'build',define:{...plugin.config({},{command:'build'}).define}};plugin.configResolved(resolved);resolved.define[key]='{}';
  assert.throws(()=>plugin.buildStart());assert.throws(()=>plugin.generateBundle.handler({},{}));
 });
 test('candidate input cannot select browser or an invalid desktop product',()=>{
@@ -73,8 +73,8 @@ test('actual build hooks admit only the fixed test pin and recheck evidence and 
  const js=ts.transpileModule(fn.getText(ast).replace(/^export /,'')+';return nativeSwapProductPlugin',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let evidence=bytes,wallet=Buffer.from('test-wallet');const originalWallet=wallet;const key='import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__',client='import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__',product='import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
  const emitted:any[]=[];const meta={...metadata,buildSourceCommit:'a'.repeat(40)};
- const make=new Function('process','PRIVATE_DESKTOP_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need','currentPrivateDesktopCandidatePin','readNativeProductAdmission','read','resolve','ROOT','digest','validatePrivateDesktopCandidate','captureNativeClientSource','ordinaryProductIdentity','CONFIG','PRODUCT',js);
- const plugin:any=make({env:{SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},key,client,product,(v:unknown)=>assert.ok(v),()=>pin,()=>({metadata:meta,wasm:Buffer.from('wasm'),check(){}}),(p:string)=>p==='/candidate'?evidence:wallet,(...p:string[])=>p.join('/'),'/root',(b:Uint8Array)=>b===originalWallet?h('4'):createHash('sha256').update(b).digest('hex'),validatePrivateDesktopCandidate,()=>({sourceCommit40:'b'.repeat(40),check(){}}),(x:unknown)=>JSON.stringify(x),'config','product')('desktop');
+ const make=new Function('process','PRIVATE_DESKTOP_DEFINE','PRIVATE_CHROME_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need','currentPrivateDesktopCandidatePin','readNativeProductAdmission','read','resolve','ROOT','digest','validatePrivateDesktopCandidate','captureNativeClientSource','ordinaryProductIdentity','CONFIG','PRODUCT',js);
+ const plugin:any=make({env:{SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},key,'import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__',client,product,(v:unknown)=>assert.ok(v),()=>pin,()=>({metadata:meta,wasm:Buffer.from('wasm'),check(){}}),(p:string)=>p==='/candidate'?evidence:wallet,(...p:string[])=>p.join('/'),'/root',(b:Uint8Array)=>b===originalWallet?h('4'):createHash('sha256').update(b).digest('hex'),validatePrivateDesktopCandidate,()=>({sourceCommit40:'b'.repeat(40),check(){}}),(x:unknown)=>JSON.stringify(x),'config','product')('desktop');
  const selected=plugin.config({},{command:'build'});assert.deepEqual(JSON.parse(selected.define[key]),{evidenceSha256:pin.evidenceSha256,initial,historical});
  const resolved={command:'build',root:'/root/packages/desktop',configFile:'/root/packages/desktop/vite.config.ts',define:{...selected.define}};plugin.configResolved(resolved);const wrongRoot={...resolved,root:'/root/packages/extension'};assert.throws(()=>plugin.configResolved(wrongRoot));const wrongConfig={...resolved,configFile:'/root/packages/extension/vite.config.ts'};assert.throws(()=>plugin.configResolved(wrongConfig));plugin.configResolved(resolved);plugin.buildStart.call({emitFile:(v:unknown)=>{emitted.push(v);return 'id';}});
  plugin.generateBundle.handler.call({emitFile:(v:unknown)=>emitted.push(v)}, {}, {'native-swap/swap_core.js':{type:'chunk',code:'synthetic',fileName:'native-swap/swap_core.js'}});
@@ -91,8 +91,8 @@ test('null source pin projection refuses before loading any product',async()=>{
  const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='nativeSwapProductPlugin');assert.ok(fn);
  const js=ts.transpileModule(fn.getText(ast).replace(/^export /,'')+';return nativeSwapProductPlugin',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let reads=0;const need=(v:unknown,message:string)=>{if(!v)throw Error(message);};
- const make=new Function('process','PRIVATE_DESKTOP_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need','currentPrivateDesktopCandidatePin','readNativeProductAdmission',js);
- const plugin:any=make({env:{SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},'private','client','product',need,()=>null,()=>{reads++;throw Error('unexpected product read');})('desktop');
+ const make=new Function('process','PRIVATE_DESKTOP_DEFINE','PRIVATE_CHROME_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need','currentPrivateDesktopCandidatePin','readNativeProductAdmission',js);
+ const plugin:any=make({env:{SMIRK_PRIVATE_DESKTOP_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},'private','chrome','client','product',need,()=>null,()=>{reads++;throw Error('unexpected product read');})('desktop');
  assert.throws(()=>plugin.config({},{command:'build'}),/source selection is closed/);assert.equal(reads,0);
 });
 

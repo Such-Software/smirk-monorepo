@@ -50,7 +50,9 @@ export interface SettlementWowWatchRequest {
   preparation_digest: string; address: string; joint_view_key: Uint8Array;
   restore_origin: number; restore_pow_nonce?: number;
 }
+export interface WowDepositCandidates { readonly schema:1; readonly preparationDigest32:string; readonly candidates:readonly string[]; readonly verified:false }
 interface WowApi {
+  getUnspentOuts(asset:'wow'|'xmr',address:string,viewKey:string,read:TrackedRead):Promise<ApiResponse<{outputs:Array<{tx_hash?:string}>}>>;
   getPrivacyEvidence?(asset:'wow'|'xmr',request:WowEvidenceRequest,read:TrackedRead):Promise<ApiResponse<WowChainEvidence>>;
   registerPrivacySwapWatch?(asset:'wow'|'xmr',request: Omit<SettlementWowWatchRequest, 'joint_view_key'> & {joint_view_key:string},read:TrackedRead):Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
   registerWowSwapWatch(request: Omit<SettlementWowWatchRequest, 'joint_view_key'> & { joint_view_key: string }, read: TrackedRead): Promise<ApiResponse<WowSwapWatchAcknowledgement>>;
@@ -166,6 +168,32 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
     return response;
   } catch { return failure(); }
   finally { read?.finish();if (request.joint_view_key instanceof Uint8Array) request.joint_view_key.fill(0); }
+}
+/** Backend transaction IDs are hints only. No output or balance is admitted here. */
+export async function discoverSettlementWowDeposits(scope:SettlementTransportScope,request:SettlementWowWatchRequest):Promise<ApiResponse<WowDepositCandidates>> {
+  let read:TrackedRead|undefined;
+  try {
+    check(scope);
+    const asset=selectedPair(scope).privacyAsset;
+    if(!hash(request.preparation_digest)||!integer(request.restore_origin)
+      ||typeof request.address!=='string'||request.address.length<90||request.address.length>128
+      ||!(request.joint_view_key instanceof Uint8Array)||request.joint_view_key.length!==32)return failure();
+    await refreshSettlementTransportNative(scope);check(scope);
+    const api=scope.client as unknown as WowApi;
+    if(typeof api.getUnspentOuts!=='function')return failure();
+    read=limits(scope,64*1024);
+    const response=await api.getUnspentOuts(asset,request.address,toHex(request.joint_view_key),read);
+    check(scope);
+    if(!read.wasTracked()||response.error||!response.data||!Array.isArray(response.data.outputs)||response.data.outputs.length>64)return failure();
+    const ids=new Set<string>();
+    for(const output of response.data.outputs){
+      if(!output||typeof output!=='object'||!hash(output.tx_hash))return failure();
+      ids.add(output.tx_hash);if(ids.size>16)return failure();
+    }
+    check(scope);
+    return {data:Object.freeze({schema:1,preparationDigest32:request.preparation_digest,candidates:Object.freeze([...ids].sort()),verified:false})};
+  }catch{return failure();}
+  finally{read?.finish();if(request.joint_view_key instanceof Uint8Array)request.joint_view_key.fill(0);}
 }
 const wowFailures = new WeakMap<object, WowEvidenceDiagnostic>();
 function wowFailure(cause: WowEvidenceDiagnostic): ApiResponse<WowChainEvidence> {

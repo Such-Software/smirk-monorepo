@@ -149,6 +149,7 @@ class ModernStockTests(unittest.TestCase):
             review,_=self.modern_review('Maker',reverse);case=review['case'];review['action']={'operation':'accept','offer_id':f.OFFER,'bid_id':'2'*56}
             facts.update(role='reverse-requester-leader' if reverse else 'forward-requester-follower',direction=case['direction'],submittedBid={'id28':'2'*56,'eventId32':'3'*64,'frameDigest32':'4'*64},economicAmounts={'ltcAtoms':case['ltc_atoms'],'wowAtoms':case['wow_atoms']})
             facts['offer']['offerId28']=f.OFFER
+            facts['offer']['proposal'].update(coin_from='9' if reverse else '3',coin_to='3' if reverse else '9')
             raw=r.canonical(facts);path=self.home/('native-'+str(reverse)+'.json');path.write_bytes(raw);path.chmod(0o600)
             ref={'path':str(path),'sha256':hashlib.sha256(raw).hexdigest()}
             r.native_case_association(review,ref)
@@ -237,7 +238,11 @@ class ModernStockTests(unittest.TestCase):
             def close(self):closed.append(True);self.phase='closed'
         def request(method,endpoint):
             self.assertEqual(method,'GET');calls.append(endpoint)
-            return {'current_version':'0.19.2'} if endpoint=='/json/updatestatus' else {}
+            if endpoint=='/json/updatestatus':return {'current_version':'0.19.2'}
+            if endpoint.startswith('/json/wallets/'):
+                coin=endpoint.rsplit('/',1)[1]
+                return {'expected_seed':True,'blocks':100,'wallet_blocks':100 if coin=='WOW' else None,'deposit_address':None,'balance':'0','unconfirmed':'0'}
+            return {}
         counters=('num_swapping','num_network_offers','num_sent_offers','num_sent_active_offers','num_recv_bids','num_sent_bids','num_sent_active_bids','num_recv_active_bids','num_available_bids','num_watched_outputs')
         observer=SimpleNamespace(project_summary=lambda _: {'network':'mainnet','network_evidence':'engine_assertion_only',**dict.fromkeys(counters,0)},
             project_networks=lambda *_:{'enabled':True,'active':True,'key_pending_restart':False,'restart_required':False,'relays_receiving':0,'relays':[{'url':'wss://public.invalid/','connected':False,'receiving':False}]},
@@ -248,6 +253,8 @@ class ModernStockTests(unittest.TestCase):
         evidence=result['referenceObservation'];self.assertEqual(evidence['case32'],digest);self.assertEqual(evidence['database'],{'version':42,'dataVersion':11})
         self.assertEqual(result['observedAt'],evidence['observedAt']);self.assertFalse(result['custodyVerified']);self.assertFalse(evidence['financialAuthority'])
         self.assertLessEqual(len(r.canonical(result))+1,8192);self.assertIn('/json/updatestatus',calls)
+        self.assertEqual(result['wallets']['WOW']['wallet_blocks'],100)
+        for coin in ('LTC','WOW'):self.assertIn('/json/wallets/'+coin,calls)
         self.assertFalse(r.evidence_path(digest,self.home).exists())  # Only the retired parent persists it.
         selected={'schema':2,'stockPlanSha256':sources['stock_plan_sha256'],'helperSha256':sources['helper_sha256'],'observerSha256':sources['observer_sha256'],'reference':{'id':'modern-0192'}}
         payload={'result':result,'plan':plan,'digest':digest,'selected':selected,'home':str(self.home)}

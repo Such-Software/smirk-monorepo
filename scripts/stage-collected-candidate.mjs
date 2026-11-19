@@ -12,7 +12,8 @@ import {validatePortableNativeBundle,nativeReleaseRefusalCause} from './native-r
 
 const VERSION='0.3.2',ROLES=['native','macos','linux','windows','extension'];
 const JOBS=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
-const WORKFLOW='918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e';
+const WORKFLOWS=new Set(['918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e',
+ '19297687956f77ff4b419bc315621d82adede29c49a7de0bc50bf9784c51f835']);
 export const STAGE_LIMITS=Object.freeze({archive:512*1024**2,role:1024**3,total:2*1024**3,entries:256,pax:65536});
 export class StageRefusal extends Error{}
 const need=(value,cause)=>{if(!value)throw new StageRefusal('Candidate staging refused: '+cause+'.');};
@@ -49,7 +50,7 @@ export function collectionPolicy(receipt,selection){
  need(receipt.schema_version===2&&receipt.state==='complete-candidate-archives-collected'&&receipt.whole_run_success===true&&receipt.macos_available===true&&receipt.completed_outcome==='success','complete successful schema 2 collection required');
  need(receipt.signatures_verified===false&&receipt.release_qualified===false&&receipt.published===false&&receipt.credential_values_included===false&&receipt.receipt_origin_authenticated===false,'collection must retain its verification and origin limits');
  need(positive(receipt.run_id)&&receipt.run_id===selection.run&&hex(receipt.source_commit,40)&&receipt.source_commit===selection.source&&hex(receipt.build_commit,40)&&receipt.build_commit===selection.wrapper&&receipt.source_commit!==receipt.build_commit&&hex(receipt.source_tree,40),'selected run/source/wrapper/tree differs');
- need(hex(receipt.review_sha256,64)&&receipt.workflow_sha256===WORKFLOW&&Array.isArray(receipt.collected_roles)&&sameNames(receipt.collected_roles,ROLES),'reviewed workflow or archive roles differ');
+ need(hex(receipt.review_sha256,64)&&WORKFLOWS.has(receipt.workflow_sha256)&&Array.isArray(receipt.collected_roles)&&sameNames(receipt.collected_roles,ROLES),'reviewed workflow or archive roles differ');
  need(exact(receipt.job_outcomes,JOBS)&&JOBS.every(name=>receipt.job_outcomes[name]==='success')&&exact(receipt.observed_job_ids,JOBS)&&JOBS.every(name=>positive(receipt.observed_job_ids[name]))&&new Set(Object.values(receipt.observed_job_ids)).size===JOBS.length,'complete successful job identities required');
  need(exact(receipt.dispatch_selection,['result_sha256','plan_sha256'])&&Object.values(receipt.dispatch_selection).every(value=>hex(value,64)),'owning dispatch chain digest absent');
  const checks={macos:['artifact-provenance','code-signature','notarization','update-payload-signature'],windows:['artifact-provenance','authenticode','update-payload-signature'],linux:['artifact-provenance','update-payload-signature'],extension:['artifact-provenance','deterministic-packaging']};
@@ -144,10 +145,30 @@ function unpackRole(role,archive,receipt){
  if(role==='extension'){need([...outer.keys()].every(name=>!name.includes('/')),'unexpected extension archive directory');return outer;}
  const wanted='smirk-desktop-'+role+'-v'+VERSION+'-'+receipt.build_commit+'.tar.gz';need(outer.size===1&&outer.has(wanted),'desktop wrapper archive differs');return tarMembers(outer.get(wanted));
 }
+// Validate the owning source-archive verifier receipt against retained artifact bytes.
+function sourceArchiveEvidence(members,receipt){
+ const name='SOURCE-ARCHIVE-PROVENANCE-v'+VERSION+'.json',archiveName='smirk-wallet-source-v'+VERSION+'.zip';
+ const raw=members.get(name),archive=members.get(archiveName);
+ need(Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=1024*1024,'bounded source archive provenance required');
+ const value=strictStageJson(raw);
+ need(exact(value,['schema','kind','canonicalCommit','canonicalTree','archiveSha256','retainedFileCount','excludedPaths','sourceOwnedCrlfProjections','retainedInventorySha256','retainedGitBlobInventorySha256','gitAncestryIncluded','knownPrivateBindingsAbsent','rawCanonicalArchiveMatched','compiledBuildVerified','projectPatternScanReplaced'])&&value.schema===1&&value.kind==='verified-public-source-archive','source archive provenance schema');
+ need(value.canonicalCommit===receipt.build_commit&&value.canonicalTree===receipt.source_tree,'source archive provenance identity');
+ need(value.gitAncestryIncluded===false&&value.knownPrivateBindingsAbsent===true&&value.rawCanonicalArchiveMatched===true&&value.compiledBuildVerified===false&&value.projectPatternScanReplaced===false,'source archive verifier assertions');
+ need(positive(value.retainedFileCount)&&value.retainedFileCount<=10000&&hex(value.retainedInventorySha256,64)&&hex(value.retainedGitBlobInventorySha256,64),'source archive inventory evidence');
+ const safePath=path=>typeof path==='string'&&Buffer.byteLength(path)<=4096&&!/[\x00-\x1f\x7f\\]/.test(path)&&!path.startsWith('/')&&!/^[A-Za-z]:/.test(path)&&path.split('/').every(part=>part!==''&&part!=='.'&&part!=='..'&&part.toLowerCase()!=='.git');
+ need(Array.isArray(value.excludedPaths)&&value.excludedPaths.length>0&&value.excludedPaths.length<=10000&&value.excludedPaths.every(safePath)&&value.excludedPaths.every((path,at)=>at===0||value.excludedPaths[at-1]<path),'source archive excluded-path records');
+ const excluded=new Set(value.excludedPaths),projections=value.sourceOwnedCrlfProjections;
+ need(Array.isArray(projections)&&projections.length<=value.retainedFileCount&&projections.every(row=>exact(row,['path','gitBlobOid','archiveSha256'])&&safePath(row.path)&&row.path.endsWith('.ps1')&&!excluded.has(row.path)&&hex(row.gitBlobOid,40)&&hex(row.archiveSha256,64))&&projections.every((row,at)=>at===0||projections[at-1].path<row.path),'source archive line-ending projections');
+ // Match verify-source-archive.py's raw archive bound; it emits no byte-count field.
+ need(Buffer.isBuffer(archive)&&archive.length>=22&&archive.length<=128*1024**2,'source archive byte bound');
+ need(hex(value.archiveSha256,64)&&value.archiveSha256===hash(archive),'source archive digest differs');
+ return {name,sha256:hash(raw),archiveName,archiveSha256:hash(archive),archiveBytes:archive.length};
+}
 function platformMembers(role,members,receipt,ingressBase,nativeTuple){
  const name='RELEASE-PROVENANCE-'+role+'-v'+VERSION+'.json';need(members.has(name),'platform provenance absent');
  const evidence=strictStageJson(members.get(name));
  need(exact(evidence,['schema','version','platform','source_commit','source_tree','approved_source_commit','ingress_base_commit','artifacts'])&&evidence.schema==='smirk-release-artifacts-v2'&&evidence.version===VERSION&&evidence.platform===role&&evidence.source_commit===receipt.build_commit&&evidence.source_tree===receipt.source_tree&&evidence.approved_source_commit===receipt.source_commit&&evidence.ingress_base_commit===ingressBase&&Array.isArray(evidence.artifacts),'platform provenance differs from selected ingress');
+ const sourceArchive=role==='extension'?sourceArchiveEvidence(members,receipt):null;
  const variants=role==='extension'?['chrome','firefox']:[null];
  for(const variant of variants){
   const sidecar='PUBLIC-NATIVE-PROVENANCE'+(variant?'-'+variant:'')+'.json';need(members.has(sidecar),'public product provenance absent');
@@ -169,8 +190,8 @@ function platformMembers(role,members,receipt,ingressBase,nativeTuple){
   const allowedType={macos:/(?:\.dmg|\.app\.tar\.gz)(?:\.sig)?$/,linux:/(?:\.AppImage|\.deb|\.rpm)(?:\.sig)?$/,windows:/(?:-(?:setup|portable)(?:-unsigned)?\.exe|\.msi)(?:\.sig)?$/,extension:/^(?:smirk-wallet-(?:chrome|firefox|source)-v0\.3\.2\.zip|TOOLCHAIN-v0\.3\.(?:0|2)\.txt)$/};
   need((/^PUBLIC-NATIVE-PROVENANCE(?:-(?:chrome|firefox))?\.json$/.test(row.name)||allowedType[role].test(row.name)),'unexpected artifact type for this platform');allowed.add(row.name);
  }
- if(role==='extension')for(const metadata of ['SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+VERSION+'.txt'])if(members.has(metadata))allowed.add(metadata);
- need(sameNames([...members.keys()],[...allowed]),'unrecorded platform archive member');return members;
+ if(role==='extension'){allowed.add(sourceArchive.name);for(const metadata of ['SHA256SUMS-v0.3.0.txt','SHA256SUMS-v'+VERSION+'.txt'])if(members.has(metadata))allowed.add(metadata);}
+ need(sameNames([...members.keys()],[...allowed]),'unrecorded platform archive member');return sourceArchive;
 }
 function loadCollection(options){
  const raw=readOwned(options.collection,1024*1024);need(hash(raw)===options.collectionSha256,'reviewed collection digest differs');const receipt=collectionPolicy(strictStageJson(raw),options);
@@ -183,15 +204,15 @@ export function stageCollectedCandidate(options){
  publicPath(dirname(options.dest));const parent=lstatSync(dirname(options.dest));need((parent.mode&0o777)===0o700&&parent.uid===process.getuid(),'private staging parent required');
  try{lstatSync(options.dest);need(false,'staged destination already exists');}catch(error){if(error.code!=='ENOENT')throw error;}
  const initialSpace=statfsSync(dirname(options.dest));need(Number(initialSpace.bavail)*Number(initialSpace.bsize)>=STAGE_LIMITS.total+512*1024**2,'staging free-space floor');
- const {raw,receipt}=loadCollection(options);let total=0;const admitted={};let nativeTuple;
- for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(archive.length===row.archive_bytes&&hash(archive)===row.archive_sha256,'archive bytes differ from collection');const members=unpackRole(role,archive,receipt);if(role==='native'){const validated=nativeInventory(members,receipt.build_commit);nativeTuple=publicNativeTuple(validated.original,hash(members.get('wallet/smirk_wasm_bg.wasm')),hash(members.get('wallet/smirk_wasm.js')));}else platformMembers(role,members,receipt,options.ingressBase,nativeTuple);total+=[...members.values()].reduce((n,data)=>n+data.length,0);need(total<=STAGE_LIMITS.total,'total staged byte bound');admitted[role]=[...members].map(([name,data])=>[name,data.length,hash(data)]);}
+ const {raw,receipt}=loadCollection(options);let total=0;const admitted={};let nativeTuple,sourceArchiveProvenance;
+ for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(archive.length===row.archive_bytes&&hash(archive)===row.archive_sha256,'archive bytes differ from collection');const members=unpackRole(role,archive,receipt);if(role==='native'){const validated=nativeInventory(members,receipt.build_commit);nativeTuple=publicNativeTuple(validated.original,hash(members.get('wallet/smirk_wasm_bg.wasm')),hash(members.get('wallet/smirk_wasm.js')));}else{const evidence=platformMembers(role,members,receipt,options.ingressBase,nativeTuple);if(role==='extension')sourceArchiveProvenance=evidence;}total+=[...members.values()].reduce((n,data)=>n+data.length,0);need(total<=STAGE_LIMITS.total,'total staged byte bound');admitted[role]=[...members].map(([name,data])=>[name,data.length,hash(data)]);}
  const free=statfsSync(dirname(options.dest));need(Number(free.bavail)*Number(free.bsize)>=total+512*1024**2,'staging free-space floor');mkdirSync(options.dest,{mode:0o700});
  for(const role of ROLES){const row=receipt.files[role],archive=readOwned(join(dirname(options.collection),row.archive),STAGE_LIMITS.archive);need(hash(archive)===row.archive_sha256,'archive changed before staging');const members=unpackRole(role,archive,receipt);need(JSON.stringify([...members].map(([name,data])=>[name,data.length,hash(data)]))===JSON.stringify(admitted[role]),'archive inventory changed');const directory=role==='extension'?options.dest:join(options.dest,role==='native'?'native-bundle':role);if(role!=='extension')mkdirSync(directory,{mode:0o700});
   for(const [name,data]of members){const target=join(directory,name),parent=dirname(target);if(parent!==directory){try{mkdirSync(parent,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}}writeFileSync(target,data,{mode:role==='linux'&&name.endsWith('.AppImage')?0o700:0o600,flag:'wx'});need(hash(readOwned(target,STAGE_LIMITS.role))===hash(data),'staged copy readback differs');}
  }
  const binding=verifyArtifacts(options.dest,VERSION,options.wrapper,{approvedSourceCommit:options.source,sourceTree:receipt.source_tree,ingressBaseCommit:options.ingressBase},nativeTuple);
  need(hash(readOwned(options.collection,1024*1024))===hash(raw),'collection changed before completion');
- const result={schema:1,kind:'staged-smirk-schema2-candidate',version:VERSION,run:options.run,collectionSha256:hash(raw),source:options.source,wrapper:options.wrapper,sourceTree:binding.sourceTree,ingressBaseCommit:binding.ingressBaseCommit,archiveSha256:Object.fromEntries(ROLES.map(role=>[role,receipt.files[role].archive_sha256])),state:'staged-and-provenance-verified',signaturesVerified:false,releaseQualified:false,published:false,receiptOriginAuthenticated:false};
+ const result={schema:1,kind:'staged-smirk-schema2-candidate',version:VERSION,run:options.run,collectionSha256:hash(raw),source:options.source,wrapper:options.wrapper,sourceTree:binding.sourceTree,ingressBaseCommit:binding.ingressBaseCommit,archiveSha256:Object.fromEntries(ROLES.map(role=>[role,receipt.files[role].archive_sha256])),sourceArchiveProvenance,state:'staged-and-provenance-verified',signaturesVerified:false,releaseQualified:false,published:false,receiptOriginAuthenticated:false};
  writeFileSync(join(options.dest,'STAGING-RECEIPT.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});return result;
 }
 export function stageOptions(args){

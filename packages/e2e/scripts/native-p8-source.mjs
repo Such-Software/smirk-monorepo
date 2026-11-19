@@ -1,0 +1,52 @@
+/** Distinct native, client and controller sources. No artifact is relabeled. */
+import {execFileSync} from 'node:child_process';
+import {realpathSync,lstatSync} from 'node:fs';
+import {canonicalValue,need,hex,publicFile} from './native-p8-live-policy.mjs';
+const REMOTE='ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git';
+function git(root,args){
+ try{return execFileSync('/usr/bin/git',['-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null',...args],{cwd:root,timeout:15000,maxBuffer:32*1024*1024,stdio:['ignore','pipe','ignore'],env:{PATH:'/usr/bin:/bin',LC_ALL:'C',GIT_OPTIONAL_LOCKS:'0',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GIT_NO_REPLACE_OBJECTS:'1',GIT_TERMINAL_PROMPT:'0'}});}
+ catch{throw Error('p8-source-read-or-ancestry-refused');}
+}
+function inventory(root,commit,paths,excluded=[]){
+ const raw=git(root,['ls-tree','-rz','--full-tree',commit,'--',...paths]),rows=[];
+ for(const row of raw.toString('utf8').split('\0')){if(!row)continue;const split=row.indexOf('\t');need(split>0,'p8-source-entry');const name=row.slice(split+1),[mode,kind,oid]=row.slice(0,split).split(' ');
+  need(kind==='blob'&&['100644','100755'].includes(mode)&&hex(oid,40)&&name.length<=4096&&!/[\x00-\x1f\x7f\\]/.test(name),'p8-source-entry');
+  if(excluded.some(path=>name===path||name.startsWith(path+'/')))continue;rows.push([name,mode,oid]);
+ }
+ need(rows.length>0&&rows.length<=30000,'p8-source-inventory-bound');return rows.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+}
+// Controller activation is confined to operational harnesses and these fixed
+// custody selectors. Every other tracked client/build input stays byte-identical.
+const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json','scripts/native-p8-alice-controller.py'];
+export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
+ 'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs',
+ 'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
+ 'scripts/native-p8-alice-controller.py','scripts/native-p8-alice-password-selection.json','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/stock-hidden-tty-reader.py',
+]);
+function liveOperationalInputs(root,head){
+ for(const name of PRIVATE_P8_OPERATIONAL_INPUTS){
+  const entries=inventory(root,head,[name]);need(entries.length===1&&entries[0][0]===name,'p8-operational-source-absent');
+  const path=root+'/'+name,stat=lstatSync(path);need(stat.isFile()&&!stat.isSymbolicLink()&&(Boolean(stat.mode&0o111)===(entries[0][1]==='100755')),'p8-operational-source-mode');
+  need(publicFile(path,4*1024*1024).equals(git(root,['show',head+':'+name])),'p8-operational-source-bytes-changed');
+ }
+}
+/** The owning protected-source Phase A separately qualifies controller HEAD.
+ * Here we prove immutable ancestry and unchanged artifact input blobs. */
+export function privateAliceSourceJoin(root,policy){
+ need(realpathSync(root)===root,'p8-source-physical-root');
+ need(git(root,['rev-parse','--show-toplevel']).toString().trim()===root,'p8-source-root');
+ need(git(root,['remote','get-url','such-gitea']).toString().trim()===REMOTE,'p8-source-canonical-remote');
+ need(git(root,['ls-files','-v','-z']).toString('utf8').split('\0').filter(Boolean).every(row=>row.startsWith('H ')),'p8-hidden-index-flags');
+ need(git(root,['status','--porcelain','--untracked-files=all']).length===0,'p8-source-dirty');
+ const controller=git(root,['rev-parse','HEAD']).toString().trim(),client=policy.clientSourceCommit40,native=policy.nativeCanonicalSourceCommit40,nativeBuild=policy.nativeBuildSourceCommit40;
+ liveOperationalInputs(root,controller);
+ need(hex(controller,40)&&hex(client,40)&&hex(native,40)&&hex(nativeBuild,40),'p8-source-commits');
+ need(git(root,['rev-parse',native+'^{tree}']).equals(git(root,['rev-parse',nativeBuild+'^{tree}'])),'p8-native-build-tree-differs');
+ if(nativeBuild!==native){const parents=git(root,['rev-list','--parents','-n','1',nativeBuild]).toString().trim().split(' ');need(parents.length===3&&parents.slice(1).includes(native),'p8-native-wrapper-parent-differs');}
+ git(root,['merge-base','--is-ancestor',native,client]);git(root,['merge-base','--is-ancestor',client,controller]);
+ const nativeInputs=inventory(root,native,['crates','Cargo.toml','Cargo.lock']);
+ need(canonicalValue(nativeInputs)===canonicalValue(inventory(root,client,['crates','Cargo.toml','Cargo.lock']))&&canonicalValue(nativeInputs)===canonicalValue(inventory(root,controller,['crates','Cargo.toml','Cargo.lock'])),'p8-native-input-blobs-changed');
+ const clientInputs=inventory(root,client,['.'],OPERATIONAL);
+ need(canonicalValue(clientInputs)===canonicalValue(inventory(root,controller,['.'],OPERATIONAL)),'p8-client-input-blobs-changed');
+ return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
+}

@@ -12,7 +12,7 @@ const funded=['__wbg_platformleadersettlement_free',
   'platformleadersettlement_retainedWowSweep','platformleadersettlement_ltcEvidenceRequest','platformleadersettlement_metadata','platformleadersettlement_observeClaimAndPrepareWowSweep',
   'platformleadersettlement_open','platformleadersettlement_previewAction',
   'platformleadersettlement_previewExactFundingRetry','platformleadersettlement_publishCachedMsg4',
-  'platformleadersettlement_registerWowWatch','platformleadersettlement_releaseCachedMsg5',
+  'platformleadersettlement_discoverWowDeposits','platformleadersettlement_registerWowWatch','platformleadersettlement_releaseCachedMsg5',
   'platformleadersettlement_takeFundingBinding','platformownedjournal_prepareFundedLeader',
   'platformownedjournal_previewFundedLeader','platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate','platformownedjournal_inspectLeaderRecovery','platformownedjournal_inspectFollowerMessage'];

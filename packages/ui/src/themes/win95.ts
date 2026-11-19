@@ -40,9 +40,9 @@ export const win95Theme: Theme = {
     border: 'transparent',
     borderStrong: '#000000',
 
-    positive: '#008000',
+    positive: '#005700',
     negative: '#800000',
-    warning: '#808000',
+    warning: '#4f4a00',
 
     // MS Sans Serif is the iconic font; modern systems alias it to
     // Microsoft Sans Serif. Tahoma is the closest cross-platform

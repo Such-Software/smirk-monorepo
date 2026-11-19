@@ -32,8 +32,8 @@ export const iosClassicTheme: Theme = {
     fgMuted: '#9aa3b2',
 
     // Aqua blue: the original iPhone OS action color.
-    accent: '#1f7be4',
-    accentHover: '#3f8ce8',
+    accent: '#176ccb',
+    accentHover: '#2275d0',
     accentFg: '#ffffff',
 
     // Subtle borders on the dark slate; strong border for table-view

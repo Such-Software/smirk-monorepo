@@ -385,7 +385,6 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         gap: 16,
         padding: '8px 4px 16px',
         minHeight: 0,
-        overflowY: 'auto',
       }}
     >
       {props.backendPicker && step.kind !== 'welcome' && step.kind !== 'backend-picker' && (
@@ -590,7 +589,7 @@ function Welcome({
         <p style={{ fontSize: 13, opacity: 0.65, margin: 0, lineHeight: 1.45 }}>
           Five chains. Tip by username.
           <br />
-          Non-custodial — you hold the keys.
+          Non-custodial. You hold the keys.
         </p>
       </div>
       {backendPicker && (
@@ -746,8 +745,8 @@ function ShowMnemonic({
           gridTemplateColumns: 'repeat(2, 1fr)',
           gap: 6,
           padding: '14px',
-          background: 'rgba(255,255,255,0.03)',
-          border: '1px solid rgba(255,255,255,0.08)',
+          background: 'var(--smirk-bg-sunken)',
+          border: '1px solid var(--smirk-border)',
           borderRadius: 10,
           fontSize: 14,
           fontFamily: 'monospace',
@@ -810,7 +809,7 @@ function ShowMnemonic({
             minWidth: 160,
             fontSize: 12,
             lineHeight: 1.4,
-            color: copyState.kind === 'error' ? '#ff6b6b' : 'inherit',
+            color: copyState.kind === 'error' ? 'var(--smirk-negative)' : 'inherit',
             opacity: copyState.kind === 'error' ? 1 : 0.6,
           }}
         >
@@ -996,7 +995,7 @@ function ImportMnemonic({
         Type or paste your 12-word Smirk recovery phrase.
       </p>
       <p style={{ ...bodyTextStyle, margin: '0 0 18px', opacity: 0.55, fontSize: 12 }}>
-        Tip: paste the full phrase into any box — it auto-fills the rest.
+        Tip: paste the full phrase into any box to fill the rest.
       </p>
 
       <div
@@ -1015,8 +1014,8 @@ function ImportMnemonic({
               display: 'flex',
               alignItems: 'center',
               gap: 8,
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.10)',
+              background: 'var(--smirk-bg-elevated)',
+              border: '1px solid var(--smirk-border)',
               borderRadius: 8,
               padding: '8px 10px',
               transition: 'border-color 120ms ease, background 120ms ease',
@@ -1051,7 +1050,6 @@ function ImportMnemonic({
                 flex: 1,
                 background: 'transparent',
                 border: 'none',
-                outline: 'none',
                 color: 'inherit',
                 fontFamily: 'monospace',
                 fontSize: 14,
@@ -1103,8 +1101,8 @@ function SetPassword({
     <div>
       <ScreenHeader title="Set a password" onBack={onBack} />
       <p style={bodyTextStyle}>
-        Encrypts your wallet on this device. There is no recovery — losing it
-        means re-importing from your phrase.
+        Encrypts your wallet on this device. If you forget this password,
+        you will need your recovery phrase to import the wallet again.
       </p>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 16 }}>
         <input
@@ -1295,8 +1293,8 @@ function SmirkSetup({
                 display: 'flex',
                 alignItems: 'center',
                 flex: 1,
-                background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.10)',
+                background: 'var(--smirk-bg-elevated)',
+                border: '1px solid var(--smirk-border)',
                 borderRadius: 8,
                 padding: '0 10px',
                 minWidth: 0,
@@ -1327,8 +1325,7 @@ function SmirkSetup({
                   flex: 1,
                   background: 'transparent',
                   border: 'none',
-                  outline: 'none',
-                  color: 'inherit',
+                    color: 'inherit',
                   fontFamily: 'monospace',
                   fontSize: 13,
                   padding: '10px 6px',
@@ -1511,8 +1508,8 @@ function LinkedSocialRow({ social }: { social: ExistingSocial }) {
         gap: 8,
         fontSize: 12,
         padding: '6px 8px',
-        background: 'rgba(255,255,255,0.03)',
-        border: '1px solid rgba(255,255,255,0.06)',
+        background: 'var(--smirk-bg-sunken)',
+        border: '1px solid var(--smirk-border)',
         borderRadius: 6,
       }}
     >
@@ -1556,8 +1553,8 @@ function LinkedSocialRow({ social }: { social: ExistingSocial }) {
 // ============================================================================
 
 const errorBoxStyle = {
-  background: 'rgba(239,68,68,0.08)',
-  border: '1px solid rgba(239,68,68,0.5)',
+  background: 'var(--smirk-bg-elevated)',
+  border: '1px solid var(--smirk-negative)',
   color: 'var(--smirk-negative, #ef4444)',
   padding: '10px 12px',
   borderRadius: 8,
@@ -1829,8 +1826,8 @@ function PaymentStep({
               fontSize: 12,
               wordBreak: 'break-all',
               padding: '10px 12px',
-              background: 'rgba(255,255,255,0.04)',
-              border: '1px solid rgba(255,255,255,0.10)',
+              background: 'var(--smirk-bg-elevated)',
+              border: '1px solid var(--smirk-border)',
               borderRadius: 8,
             }}
           >
@@ -1857,7 +1854,7 @@ function PaymentStep({
                   alignItems: 'center',
                   padding: '10px 14px',
                   borderRadius: 8,
-                  border: '1px solid rgba(255,255,255,0.15)',
+                  border: '1px solid var(--smirk-border)',
                   fontSize: 13,
                   textDecoration: 'none',
                   color: 'inherit',
@@ -1940,9 +1937,9 @@ function ScreenHeader({ title, onBack }: { title: string; onBack: () => void }) 
 
 function FieldError({ children }: { children: ComponentChildren }) {
   return (
-    <div
+    <div role="alert"
       style={{
-        color: '#ff6b6b',
+        color: 'var(--smirk-negative)',
         fontSize: 12,
         padding: '6px 0 12px',
       }}
@@ -2096,7 +2093,7 @@ function PowSubmittingStatus({ dogeImageUrl }: { dogeImageUrl?: string }) {
         }}
       >
         Solving a proof-of-work puzzle to prove you&rsquo;re probably
-        human. Takes a second or two — bots hate it; you won&rsquo;t
+        human. Takes a second or two. Bots hate it; you won&rsquo;t
         notice it.
       </div>
 
@@ -2113,19 +2110,19 @@ function PowSubmittingStatus({ dogeImageUrl }: { dogeImageUrl?: string }) {
 const inputStyle = {
   width: '100%',
   fontSize: 14,
+  minHeight: 44,
   padding: '12px 14px',
-  background: 'rgba(255,255,255,0.03)',
-  border: '1px solid rgba(255,255,255,0.10)',
-  borderRadius: 8,
+  background: 'var(--smirk-bg-sunken)',
+  border: '1px solid var(--smirk-border)',
+  borderRadius: 'var(--smirk-radius, 8px)',
   color: 'inherit',
   fontFamily: 'inherit',
-  outline: 'none',
   boxSizing: 'border-box' as const,
 } as const;
 
 const bodyTextStyle = {
   fontSize: 13,
-  opacity: 0.7,
+  color: 'var(--smirk-fg-muted)',
   margin: '0 0 16px',
   lineHeight: 1.5,
 } as const;

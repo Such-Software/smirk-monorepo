@@ -139,6 +139,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     previewAction(action:string,input32?:string):string;
     takeFundingBinding():object;
     registerWowWatch(capability:object):Promise<string>;
+    discoverWowDeposits(capability:object):Promise<string>;
     admitObservedWowDeposit(capability:object,transaction:string):Promise<string>;
     publishCachedMsg4(capability:object,retry?:boolean):Promise<string>;
     releaseCachedMsg5(capability:object,retry?:boolean):Promise<string>;

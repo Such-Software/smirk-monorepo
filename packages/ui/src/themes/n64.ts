@@ -44,9 +44,9 @@ export const n64Theme: Theme = {
     border: '#b88a2c',
     borderStrong: '#4a2412',
 
-    positive: '#2fb84a',
-    negative: '#d63a30',
-    warning: '#ffb340',
+    positive: '#87de84',
+    negative: '#ffb2a3',
+    warning: '#ffc257',
 
     // Chunky rounded display font for the cartoonish SM64-menu vibe.
     // Extension bundles Lilita One (OFL, /fonts/) as the primary

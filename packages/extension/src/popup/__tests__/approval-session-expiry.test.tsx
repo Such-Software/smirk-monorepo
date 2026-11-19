@@ -77,7 +77,7 @@ function installWindowDom(): () => void {
   const restore = installMiniDom();
   const classes = new Set<string>();
   const documentElement = Object.assign(miniDocument.createElement('html'), {
-    classList: { add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), [Symbol.iterator]: () => classes.values() },
+    classList: { contains: (c: string) => classes.has(c), add: (c: string) => classes.add(c), remove: (c: string) => classes.delete(c), [Symbol.iterator]: () => classes.values() },
   });
   (globalThis as { document?: unknown }).document = {
     ...miniDocument, documentElement, head: miniDocument.createElement('head'), getElementById: () => null,

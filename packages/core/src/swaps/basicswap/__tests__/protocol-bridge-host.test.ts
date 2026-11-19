@@ -820,3 +820,59 @@ test('browser and desktop original continuity both terminate at the unchanged em
   assert.throws(()=>f.api.assertInitialFundingRelease({...saved}));
  }
 });
+
+/** Actual private registry and callback bodies; inert transport never contacts a backend. */
+async function depositDiscoveryHostModel(mode:string){
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const names=new Set(['checkSettlementConsent','settlementGrant','settlementTransport','discoverSettlementWowDeposits']);
+ const js=ts.transpileModule(tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)).map(n=>n.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const host={},grant={},grants=new WeakMap(),view=new Uint8Array(32).fill(7);let live=true,calls=0;
+ const runtime={signal:new AbortController().signal,client:{},observe:()=>({now:100n,monotonicMs:100n}),trackTerminal:()=>{}};
+ const state={runtime,descriptor:{policyJson:'{}'},preparationDigest32:'11'.repeat(32),watchReceiptDigest32:'22'.repeat(32)};
+ const consent={state,action:mode==='wrong-action'?'register-wow-watch':'discover-wow',signal:new AbortController().signal,
+  deadline:1000n,monotonicDeadline:1000n,assertConsent(){if(!live)throw Error('changed')}};
+ if(mode!=='foreign-grant')grants.set(grant,consent);
+ const run=new Function('settlementOwner','settlementOwnerFromState','actionGrants','settlementPair','requireSettlementCapabilities','validateSettlementPolicy','settlementHash','transportDiscoverWow','refused',
+  'const settlementTransportOwners=new WeakMap();'+js+';return discoverSettlementWowDeposits')(
+  (value:unknown)=>{assert.equal(value,host);return state;},()=>{if(!live)throw Error('changed');},grants,()=>({utxoAsset:'ltc',privacyAsset:'wow'}),
+  async(_state:unknown,scope:any)=>{scope.assertCurrent();if(mode==='changed-generation')live=false;},()=>({wowRestoreOrigin:'10'}),()=>{},
+  async(scope:any,request:any)=>{calls++;scope.assertCurrent();request.joint_view_key.fill(0);if(mode==='changed-backend')live=false;return {data:{schema:1,preparationDigest32:state.preparationDigest32,candidates:['33'.repeat(32)],verified:false}};},()=>Error('refused'));
+ const pending=run(host,grant,'W'.repeat(97),view,'10',mode==='wrong-preparation'?'44'.repeat(32):state.preparationDigest32);
+ return {pending,view,calls:()=>calls};
+}
+test('native deposit callback accepts only its own discovery grant and retires transfer on every refusal',async()=>{
+ for(const mode of ['foreign-grant','wrong-action','wrong-preparation','changed-generation','changed-backend']){
+  const f=await depositDiscoveryHostModel(mode);await assert.rejects(f.pending);assert.ok(f.view.every(n=>n===0));
+  assert.equal(f.calls(),mode==='changed-backend'?1:0);
+ }
+ const f=await depositDiscoveryHostModel('valid');assert.equal(JSON.parse(await f.pending).verified,false);assert.equal(f.calls(),1);assert.ok(f.view.every(n=>n===0));
+});
+
+
+test('actual historical recipient opening binds selected pair, destination and durable funding inventory',async()=>{
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+ const names=new Set(['bindHistoricalLeaderRecipient','settlementPair']);
+ const js=ts.transpileModule(tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)).map(n=>n.getText(tree).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const {nativePairFromDirection}=await import('../chain-pair');
+ async function opening(direction:string,coins:number[],destinationAsset:'wow'|'xmr',fundingAmount='100'){
+  const descriptor={session32:'session',recoveryDescriptorJson:'recovery',policyJson:'policy'};
+  const wallet={addresses:{wow:'owned-wow',xmr:'owned-xmr'}};
+  const state:any={descriptor,wallet,readback:'checkpoint',committed:'checkpoint',revision:2,descriptorJson:'descriptor',id:'case',store:{async readCase(){return {descriptor:'descriptor',phase:'Ready',revision:2,capsule:{digest32:'checkpoint'}}}}};
+  const metadata={capsuleDigest32:'capsule'},funding={capsuleDigest32:'capsule',amountAtoms:fundingAmount};
+  const selected:string[]=[];let closed=0;const recipients=new WeakMap(),hosts=new WeakMap();
+  const run=new Function('settlementOwner','historicalRecipientHosts','historicalRecipientMetadata','validateSettlementPolicy','validateRecoveryDescriptor','nativePairFromDirection','WalletKeystore','historicalSettlementFunding','canonicalJson','settlementDigest','historicalRecipients','refused',js+';return bindHistoricalLeaderRecipient')(
+   ()=>state,hosts,()=>metadata,()=>({wowDestination:wallet.addresses[destinationAsset],wowMaxFee:'2'}),()=>({ownerDescriptorJson:JSON.stringify({direction}),publicContextJson:JSON.stringify({maker:{numbers:[8,...coins,100,200,1,1,1,1,1]}})}),nativePairFromDirection,
+   {utxoSpendGateFor(actual:unknown,asset:string){assert.equal(actual,wallet);selected.push(asset);return {async openBackupSnapshot(){return {async read(){return {}},async close(){closed++}}}}}},()=>funding,JSON.stringify,()=> 'digest',recipients,()=>new Error('refused'));
+  const pending=run({},'metadata');
+  return {pending,selected,recipients,closed:()=>closed};
+ }
+ for(const [direction,coins,asset,utxo] of [['ltc-for-wow',[3,9],'wow','ltc'],['wow-for-ltc',[3,9],'wow','ltc'],['btc-for-xmr',[2,6],'xmr','btc'],['xmr-for-btc',[2,6],'xmr','btc']] as const){
+  const f=await opening(direction,[...coins],asset);const binding=await f.pending;
+  assert.deepEqual(f.selected,[utxo]);assert.equal(f.closed(),1);assert.equal(f.recipients.get(binding).destination,'owned-'+asset);assert.equal(f.recipients.get(binding).principalAtoms,'200');
+ }
+ for(const [coins,asset] of [[[3,9],'xmr'],[[2,9],'xmr'],[[3,6],'xmr'],[[2,6],'wow']] as const){
+  const f=await opening('btc-for-xmr',[...coins],asset);await assert.rejects(f.pending);assert.deepEqual(f.selected,[]);
+ }
+ const mismatch=await opening('btc-for-xmr',[2,6],'xmr','99');await assert.rejects(mismatch.pending);assert.equal(mismatch.closed(),1);
+});

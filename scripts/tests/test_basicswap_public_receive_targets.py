@@ -22,7 +22,7 @@ def fixture(subaddress=False):
     body=bytes(((prefix&0x7f)|0x80,prefix>>7))+bytes.fromhex('58'+'66'*31)*2
     checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
     addresses={'LTC':codecs['segwit'].encode('ltc',0,list(range(20))),'WOW':codecs['base58'].encode((body+checksum).hex())}
-    raw={coin:{'expected_seed':True,'deposit_address':value} for coin,value in addresses.items()}
+    raw={coin:{'expected_seed':True,'deposit_address':value,'blocks':200,'wallet_blocks':200,'balance':'0','unconfirmed':'0'} for coin,value in addresses.items()}
     standard=codecs['wowparams'].params['mainnet']['address_prefix'];main=bytes(((standard&0x7f)|0x80,standard>>7))+bytes.fromhex('58'+'66'*31)*2
     check=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(main)*8,main.hex()),1088,512,256,False))[:4]
     raw['WOW']['main_address']=codecs['base58'].encode((main+check).hex())

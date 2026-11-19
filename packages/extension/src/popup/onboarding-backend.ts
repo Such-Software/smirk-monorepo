@@ -1,7 +1,7 @@
 import type { BackendCurrent, BackendProbeInfo } from '@smirk/ui';
 import type { BackendConfig, WalletApiStyle, BackendCapabilities } from '@smirk/core';
 import type { ImportRestorePolicy } from '@smirk/ui';
-import { supportsRestorePlanning } from '@smirk/core';
+import { supportsRestorePlanning, supportsGrinRetainedOrigin } from '@smirk/core';
 import { backendScope, type BackendScope } from './backend-generation';
 
 type BackendApi = { getBaseUrl(): string };
@@ -144,7 +144,7 @@ export function onboardingImportPolicy(caps: BackendCapabilities): ImportRestore
       assets.push({ asset, policy: 'unknown' });
       continue;
     }
-    assets.push({ asset, policy: rule.policy, ...(asset === 'grin' && !supported ? { resumeSupported: false } : {}), ...(rule.policy === 'bounded' && Number.isSafeInteger(rule.max_depth_days) && (rule.max_depth_days ?? 0) > 0
+    assets.push({ asset, policy: rule.policy, ...(asset === 'grin' && !supported && !supportsGrinRetainedOrigin(caps) ? { resumeSupported: false } : {}), ...(rule.policy === 'bounded' && Number.isSafeInteger(rule.max_depth_days) && (rule.max_depth_days ?? 0) > 0
       ? { maxDepthDays: rule.max_depth_days! } : {}) });
   }
   return { planningSupported: supported, assets };

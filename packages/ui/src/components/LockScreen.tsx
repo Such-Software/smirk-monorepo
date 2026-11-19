@@ -75,7 +75,7 @@ export function LockScreen({ onUnlock, iconUrl, class: className }: LockScreenPr
       />
 
       {error && (
-        <div data-testid="lockscreen-error" style={{ color: '#ff6b6b', fontSize: 12, textAlign: 'center' }}>{error}</div>
+        <div role="alert" data-testid="lockscreen-error" style={{ color: 'var(--smirk-negative)', fontSize: 13, lineHeight: 1.5, textAlign: 'center' }}>{error}</div>
       )}
 
       <div style={{ width: '100%', maxWidth: 280 }}>
@@ -97,12 +97,12 @@ const inputStyle = {
   maxWidth: 280,
   fontSize: 14,
   padding: '10px 12px',
-  background: 'rgba(255,255,255,0.03)',
-  border: '1px solid rgba(255,255,255,0.08)',
-  borderRadius: 8,
-  color: 'inherit',
+  background: 'var(--smirk-bg-sunken)',
+  border: '1px solid var(--smirk-border-strong)',
+  minHeight: 44,
+  borderRadius: 'var(--smirk-radius)',
+  color: 'var(--smirk-fg)',
   fontFamily: 'inherit',
-  outline: 'none',
   boxSizing: 'border-box' as const,
 } as const;
 

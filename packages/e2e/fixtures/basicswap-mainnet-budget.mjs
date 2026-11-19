@@ -42,15 +42,16 @@ function add(a, b) {
 }
 function campaign(value) {
   exact(value, ['campaignId', 'reviewDigest', 'network', 'caps']);
-  exact(value.caps, ['LTC', 'WOW']);
+  const assets=Object.hasOwn(value.caps??{},'BTC')?['BTC','XMR']:['LTC','WOW'];
+  exact(value.caps, assets);
   if (value.network !== 'mainnet') refuse('mainnet_scope_required');
   if (typeof value.reviewDigest !== 'string' || !DIGEST.test(value.reviewDigest)) refuse('invalid_review_digest');
   return { campaignId: identifier(value.campaignId), reviewDigest: value.reviewDigest,
-    network: 'mainnet', caps: { LTC: atomic(value.caps.LTC, true), WOW: atomic(value.caps.WOW, true) } };
+    network: 'mainnet', caps: Object.fromEntries(assets.map(asset=>[asset,atomic(value.caps[asset],true)])) };
 }
 function intent(value) {
   exact(value, ['intentId', 'caseId', 'asset', 'amount', 'maxSourceFee', 'sourceWalletScope', 'backend', 'targetIdentity']);
-  if (!['LTC', 'WOW'].includes(value.asset)) refuse('unsupported_budget_asset');
+  if (!['LTC', 'WOW','BTC','XMR'].includes(value.asset)) refuse('unsupported_budget_asset');
   const result = { intentId: identifier(value.intentId), caseId: identifier(value.caseId), asset: value.asset,
     amount: atomic(value.amount, true), maxSourceFee: atomic(value.maxSourceFee),
     sourceWalletScope: identifier(value.sourceWalletScope), backend: identifier(value.backend), targetIdentity: identifier(value.targetIdentity) };
@@ -64,14 +65,15 @@ function transaction(value) {
 function encode(value) { return `${JSON.stringify(value)}\n`; }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 function totals(state) {
-  const result = { LTC: 0n, WOW: 0n };
+  const assets=Object.keys(state.campaign.caps),result=Object.fromEntries(assets.map(asset=>[asset,0n]));
   for (const record of state.reservations) {
+    if(!Object.hasOwn(result,record.intent.asset))refuse('asset_outside_campaign_pair');
     result[record.intent.asset] = add(result[record.intent.asset], add(BigInt(record.intent.amount), BigInt(record.intent.maxSourceFee)));
   }
-  for (const asset of ['LTC', 'WOW']) {
+  for (const asset of assets) {
     if (result[asset] > BigInt(state.campaign.caps[asset])) refuse('campaign_cap_exceeded');
   }
-  return { LTC: result.LTC.toString(), WOW: result.WOW.toString() };
+  return Object.fromEntries(assets.map(asset=>[asset,result[asset].toString()]));
 }
 function decode(bytes, expected) {
   if (bytes.length > LIMIT) refuse('checkpoint_too_large');
@@ -93,6 +95,28 @@ function decode(bytes, expected) {
   // fields, trailing material and alternate encodings rather than normalizing them.
   if (!bytes.equals(Buffer.from(encode(state)))) refuse('checkpoint_noncanonical');
   return state;
+}
+/** Accounting comparison only. The fixed caller reads the approved baseline
+ * bytes and supplies a snapshot from its actual live owned budget. Neither a
+ * transaction label nor this result proves settlement or releases any charge. */
+export function verifyCampaignBaseline(snapshot,baseline,oldCampaignIntentIds){
+  const keys=['version','campaign','reservations','cumulativeReserved','sendPermission','chainConfirmation'];
+  const checked=value=>{
+    exact(value,keys);
+    if(value.sendPermission!==false||value.chainConfirmation!=='unknown')refuse('baseline_not_accounting_only');
+    const selected=campaign(value.campaign),state=decode(Buffer.from(encode({version:value.version,campaign:selected,reservations:value.reservations})),selected),sum=totals(state);
+    exact(value.cumulativeReserved,Object.keys(selected.caps));
+    for(const asset of Object.keys(selected.caps))if(atomic(value.cumulativeReserved[asset])!==sum[asset])refuse('baseline_totals_mismatch');
+    return {state,sum};
+  };
+  const actual=checked(snapshot),prior=checked(baseline);
+  if(encode(actual.state.campaign)!==encode(prior.state.campaign))refuse('baseline_campaign_mismatch');
+  if(!Array.isArray(oldCampaignIntentIds)||oldCampaignIntentIds.length>256||new Set(oldCampaignIntentIds).size!==oldCampaignIntentIds.length)refuse('baseline_old_intent_scope');
+  for(const id of oldCampaignIntentIds){identifier(id);if(!prior.state.reservations.some(row=>row.intent.intentId===id))refuse('baseline_old_intent_missing');}
+  for(const original of prior.state.reservations){const current=actual.state.reservations.find(row=>row.intent.intentId===original.intent.intentId);
+    if(!current||encode(current)!==encode(original))refuse('baseline_original_charge_changed');}
+  for(const asset of Object.keys(prior.sum))if(BigInt(actual.sum[asset])<BigInt(prior.sum[asset]))refuse('baseline_charge_total_decreased');
+  return Object.freeze({originalChargesRetained:true,originalIntentIds:Object.freeze(prior.state.reservations.map(row=>row.intent.intentId)),liabilitiesReconciled:false,reservationsReleased:false,financialAuthority:false,sendPermission:false,chainConfirmation:'unknown'});
 }
 function errorCode(error) {
   if (error instanceof MainnetBudgetError) return error;

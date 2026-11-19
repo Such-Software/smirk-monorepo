@@ -33,7 +33,10 @@ async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owne
   #closing=false;#maker;#firstCaseOwner;#reverseLeaderOwner;#settlement;#backupFile={phase:'not-prepared',platform:'browser'};#scopeKey='scope';#revision=1;#busy=true;#foregroundJobs=0;#backend={url:'http://127.0.0.1'};#style='namespaced';
   #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;
   constructor(handle,kind,owner){this.#settlement=handle;if(kind==='forward')this.#maker={view:()=>({phase:'active'})};if(kind==='reverse')this.#reverseLeaderOwner=owner;}
-  // Public follower claim ownership is outside this modeled settlement view.
+  // Public follower claims and private Alice continuation are outside this modeled role view.
+  #privateContinuation=null;#privateDepositObservation=null;
+  #currentDepositCandidates(){return Object.freeze([])}
+  #privateAliceAvailable(){return false}
   #canPublicFollowerClaim(){return false}
   #check(){} #firstTerms(){return null} #firstPresentation(){throw Error('unexpected first case')} #readBackupFile(){} #availability(){return {state:'ready'}} #firstAvailability(){return {state:'ready'}} #reverseReady(){return 'unavailable'} #reverseCurrent(){return 'unavailable'} #captureCase(){return null} #takerAvailability(){return 'unavailable'}
   ${methods}
@@ -52,7 +55,7 @@ test('actual Session snapshots remain unavailable while native actions run, then
   const manager=await sessionViewModel(f,kind,owner);let release!:()=>void,entered!:()=>void;const started=new Promise<void>(yes=>{entered=yes;}),gate=new Promise<void>(yes=>{release=yes;});f.holdEffect(gate,entered);
   const pending=kind==='forward'?f.api.dispatchOrdinaryLeaderSettlement(f.handle,{action:'register-wow-watch'}):kind==='reverse'?f.api.dispatchOrdinaryReverseLeaderSettlement(f.handle,{action:'register-wow-watch'}):f.api.dispatchHistoricalLeaderSettlement(f.handle,{action:'observe-wow',transaction32:'88'.repeat(32)});
   await started;assert.throws(()=>f.native.metadata(),/native busy/);const during=manager.view();assert.equal(during.settlementPreparation,'unavailable');assert.deepEqual(during.settlementActions,[]);release();assert.equal(await pending,true);
-  const after=manager.view();assert.equal(after.settlementPreparation,'available');if(kind!=='historical')assert.ok(after.settlementActions.includes('register-wow-watch'));else assert.ok(after.settlementActions.includes('observe-wow'));
+  const after=manager.view();assert.equal(after.privateContinuationAvailable,false);assert.deepEqual(after.wowDepositCandidates,[]);assert.equal(after.settlementPreparation,'available');if(kind!=='historical')assert.ok(after.settlementActions.includes('register-wow-watch'));else assert.ok(after.settlementActions.includes('observe-wow'));
   f.metadata.capsuleDigest32='99'.repeat(32);assert.throws(()=>manager.view());
  }
 });

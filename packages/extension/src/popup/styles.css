@@ -95,6 +95,56 @@ html[data-surface='popup'] body {
   flex: 1;
 }
 
+/* Recovery is a footer, never a sibling column competing with the form. */
+.wallet-gate {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wallet-gate-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.wallet-gate-content > * {
+  flex-shrink: 0;
+  margin-block: auto;
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.wallet-gate-recovery {
+  flex-shrink: 0;
+  padding: 12px 16px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  border-top: 1px solid var(--smirk-border);
+}
+
+.wallet-gate-recovery a {
+  color: var(--smirk-fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.wallet-gate-recovery a:focus-visible {
+  outline: 2px solid var(--smirk-fg);
+  outline-offset: 3px;
+}
+
 h1 {
   margin: 0 0 4px;
   font-size: 20px;
@@ -105,7 +155,7 @@ h1 {
   padding: 2px 8px;
   border-radius: 4px;
   background: var(--accent);
-  color: white;
+  color: var(--smirk-accent-fg, #fff);
   font-size: 11px;
   letter-spacing: 0.5px;
   text-transform: uppercase;
@@ -146,4 +196,161 @@ code {
 select option {
   background: var(--smirk-bg-elevated);
   color: var(--smirk-fg);
+}
+
+/* Native swap screens share the shell's scroll owner and active theme. */
+/* Override the leaves' inline 100% ceiling without changing route logic. */
+.native-swap-page {
+  width: 100%;
+  min-width: 0;
+  max-width: 960px !important;
+  margin-inline: auto;
+}
+
+.native-swap-card {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 960px !important;
+  margin-inline: auto;
+  padding: 16px;
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius-lg, 12px);
+  background: var(--smirk-bg-elevated, var(--smirk-bg));
+  color: var(--smirk-fg);
+  overflow-wrap: anywhere;
+}
+
+.native-swap-panel,
+.native-swap-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.native-swap-panel :is(h2, h3, p, dl, ul) {
+  margin: 0;
+}
+
+.native-swap-panel h2 { font-size: 18px; }
+.native-swap-panel h3 { font-size: 15px; }
+
+.native-swap-panel dl {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.native-swap-panel dt {
+  color: var(--smirk-fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.native-swap-panel dd {
+  min-width: 0;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.native-swap-panel ul {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.native-swap-panel li {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius, 8px);
+  font-size: inherit;
+}
+
+.native-swap-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.native-swap-card :is(input, textarea, select) {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 10px;
+  border: 1px solid var(--smirk-border-strong, var(--smirk-border));
+  border-radius: var(--smirk-radius, 8px);
+  background: var(--smirk-bg-sunken, var(--smirk-bg));
+  color: var(--smirk-fg);
+  font: inherit;
+  line-height: 1.5;
+}
+
+/* Native WebKit selects need an explicit height to retain a usable target. */
+.native-swap-card select, .native-swap-page select { height: 44px; }
+
+.native-swap-card textarea {
+  resize: vertical;
+  font-family: ui-monospace, 'SF Mono', Monaco, monospace;
+  font-size: 12px;
+}
+
+.native-swap-card button {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  height: auto !important;
+  padding-block: 10px !important;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.native-swap-card summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 0;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.native-swap-card :is(button, input, textarea, select, summary):focus-visible {
+  outline: 2px solid var(--smirk-accent);
+  outline-offset: 3px;
+}
+
+.native-swap-panel code {
+  background: var(--smirk-bg-sunken, var(--smirk-bg));
+  color: var(--smirk-fg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.native-swap-panel [role='alert'] {
+  padding: 12px;
+  border: 1px solid var(--smirk-negative);
+  border-radius: var(--smirk-radius, 8px);
+  color: var(--smirk-fg);
+}
+
+.native-swap-timing {
+  margin-block: 12px;
+  padding-block: 12px;
+  border-block: 1px solid var(--smirk-border);
 }

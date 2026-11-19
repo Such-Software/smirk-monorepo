@@ -80,6 +80,7 @@ const buildable = order.filter((n) => byName[n].pj.scripts?.build);
 const libs = buildable.filter((n) => !NON_LIB.has(n));
 
 const target = process.argv[2] || 'order';
+if(process.env.SMIRK_PRIVATE_CHROME_CANDIDATE&&target!=='chrome')throw new Error('Private Chrome cohort requires the normal Chrome target.');
 function run(args) {
   console.log('>', 'npm', args.join(' '));
   // shell: true so Windows resolves `npm` -> `npm.cmd` (execFileSync without a
@@ -98,7 +99,7 @@ if (target === 'order') {
 console.log(`Building libs in derived order: ${libs.join(' -> ')}`);
 for (const n of libs) run(['run', 'build', '--workspace', n]);
 if (target === 'libs') process.exit(0);
-if (target === 'chrome') run(['run', 'build:chrome', '--workspace', '@smirk/extension']);
+if (target === 'chrome') run(['run', 'build:chrome', '--workspace', '@smirk/extension',...(process.env.SMIRK_PRIVATE_CHROME_CANDIDATE?['--','--mode','private-chrome-p8']:[])]);
 else if (target === 'firefox') run(['run', 'build:firefox', '--workspace', '@smirk/extension']);
 else {
   console.error(`unknown target '${target}' (expected: order | libs | chrome | firefox)`);

@@ -35,7 +35,7 @@ export const winxpTheme: Theme = {
 
     // Luna blue. accentFg white reads correctly on the deep blue.
     accent: '#0058e6',
-    accentHover: '#1672ff',
+    accentHover: '#0f63df',
     accentFg: '#ffffff',
 
     // Luna's actual chrome borders are a darker blue; subtle outline
@@ -43,9 +43,9 @@ export const winxpTheme: Theme = {
     border: '#aca899',
     borderStrong: '#0a246a',
 
-    positive: '#399b22',
-    negative: '#c63030',
-    warning: '#e8a200',
+    positive: '#1f701b',
+    negative: '#be2e2e',
+    warning: '#855600',
 
     // Tahoma was the XP system font; Trebuchet MS was the title-bar
     // font in some places. Keep Tahoma primary.

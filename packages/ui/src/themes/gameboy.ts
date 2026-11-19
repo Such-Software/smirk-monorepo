@@ -29,16 +29,16 @@ export const gameboyTheme: Theme = {
     bgElevated: '#9bbc0f',
     bgSunken: '#8bac0f',
 
-    // The darkest green is the ink. The mid-dark green is the muted
-    // ink: used for labels/units.
+    // The darkest green keeps labels readable on both LCD surface shades.
+    // Size and weight distinguish secondary labels within the four-color palette.
     fg: '#0f380f',
-    fgMuted: '#306230',
+    fgMuted: '#0f380f',
 
     // No real "accent" color exists in the four-shade palette;
     // we co-opt the dark green as the call-to-action surface and
     // the lightest green as text on top of it (inverted).
     accent: '#0f380f',
-    accentHover: '#306230',
+    accentHover: '#0f380f',
     accentFg: '#9bbc0f',
 
     // The "border" is the next shade darker than the surface.
@@ -48,7 +48,7 @@ export const gameboyTheme: Theme = {
     // Reuse the existing palette: there's nothing else available.
     positive: '#0f380f',
     negative: '#0f380f',
-    warning: '#306230',
+    warning: '#0f380f',
 
     // Pixel-feel monospace stack. The extension bundles Press Start 2P
     // (NES-era 8x8 bitmap font, OFL-licensed) under /fonts/; see the

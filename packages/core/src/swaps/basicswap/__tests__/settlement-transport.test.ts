@@ -5,7 +5,7 @@ import { nativePairFromAssets } from '../chain-pair';
 import { SmirkApi } from '../../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../../api/client';
 import { broadcastSettlementLtc, broadcastSettlementWow, dispatchSettlementWire, readSettlementLtcEvidence,
-  readSettlementWowEvidence, readSettlementWowSweepEvidence, registerSettlementWowWatch, sampleSettlementWowRingIndices, settlementWowEvidenceFailure,
+  discoverSettlementWowDeposits, readSettlementWowEvidence, readSettlementWowSweepEvidence, registerSettlementWowWatch, sampleSettlementWowRingIndices, settlementWowEvidenceFailure,
   type SettlementTransportScope, type LtcEvidenceRequest } from '../settlement-transport';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -336,4 +336,38 @@ test('XMR native Watch strips only its validated marker, keeps raw API acknowled
     f.client.reply = envelope; f.client.afterRequest = f.revoke;
     assert.ok((await watch(scope)).error);
   } finally { f.client.terminal.resolve(); }
+});
+
+function discoveryRequest(){return {preparation_digest:hash('preparation'),address:'W'.repeat(97),joint_view_key:new Uint8Array(32).fill(7),restore_origin:10};}
+test('deposit discovery uses only selected bounded LWS read and returns deduplicated unverified IDs',async()=>{
+ const f=fixture(),r=discoveryRequest();f.client.reply={outputs:[{tx_hash:hash('a')},{tx_hash:hash('a')},{tx_hash:hash('b')}]};
+ const result=await discoverSettlementWowDeposits(f.scope,r);
+ assert.deepEqual(result.data,{schema:1,preparationDigest32:r.preparation_digest,candidates:[hash('a'),hash('b')].sort(),verified:false});
+ assert.ok(r.joint_view_key.every(n=>n===0));assert.equal(f.client.calls.length,1);
+ const request=f.client.calls[0]!;assert.match(request.path,/unspent/);assert.deepEqual(request.body,{asset:'wow',address:r.address,view_key:'07'.repeat(32)});
+ assert.equal(request.read.maxResponseBytes,64*1024);f.client.terminal.resolve();await Promise.all(f.terminals);
+});
+test('deposit discovery rejects invalid or excessive candidate metadata without admitting or dispatching',async()=>{
+ for(const outputs of [[{}],[{tx_hash:'AB'.repeat(32)}],Array.from({length:65},()=>({tx_hash:hash('a')})),Array.from({length:17},(_,i)=>({tx_hash:hash(String(i))}))]){
+  const f=fixture(),r=discoveryRequest();f.client.reply={outputs};assert.ok((await discoverSettlementWowDeposits(f.scope,r)).error);assert.ok(r.joint_view_key.every(n=>n===0));f.client.terminal.resolve();
+ }
+});
+test('deposit discovery retires keys and refuses abort, changed scope, wrong asset, missing terminal or failed backend',async()=>{
+ for(const mode of ['aborted','stale-before','stale-after','wrong-asset','missing-terminal','backend-error'] as const){
+  const f=fixture(),r=discoveryRequest();f.client.reply={outputs:[{tx_hash:hash('a')}]};
+  if(mode==='aborted')f.abort.abort();if(mode==='stale-before')f.revoke();if(mode==='stale-after')f.client.afterRequest=f.revoke;
+  if(mode==='missing-terminal')f.client.track=false;if(mode==='backend-error')f.client.error='backend unavailable';
+  const scope=mode==='wrong-asset'?{...f.scope,pair:{...nativePairFromAssets('ltc','xmr'),id:'ltc-wow' as const}}:f.scope;
+  assert.ok((await discoverSettlementWowDeposits(scope,r)).error);assert.ok(r.joint_view_key.every(n=>n===0));
+  assert.ok(f.client.calls.length<=1);f.client.terminal.resolve();await Promise.allSettled(f.terminals);
+ }
+});
+
+test('BTC/XMR discovery keeps XMR selected through the same bounded native credential transport',async()=>{
+ const f=fixture(),r=discoveryRequest();f.client.reply={outputs:[{tx_hash:hash('xmr-candidate')}]};
+ const scope={...f.scope,pair:nativePairFromAssets('btc','xmr')};
+ const response=await discoverSettlementWowDeposits(scope,r);
+ assert.deepEqual(response.data?.candidates,[hash('xmr-candidate')]);assert.equal(response.data?.verified,false);
+ assert.equal(f.client.calls[0]?.body.asset,'xmr');assert.equal(f.client.calls[0]?.body.address,r.address);assert.ok(r.joint_view_key.every(n=>n===0));
+ f.client.terminal.resolve();await Promise.all(f.terminals);
 });

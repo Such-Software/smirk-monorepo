@@ -27,3 +27,19 @@ test('nested test execution runs child assertions and propagates their failures'
     assert.ok(!result.stdout.includes('PUBLIC_EXCLUDED_ASSERTION'));
   }
 });
+
+
+test('explicit child deadlines remain bounded and actually terminate a stalled child', t => {
+  const root = mkdtempSync(join(tmpdir(), 'smirk-node-deadline-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const child = join(root, 'deadline.test.ts');
+  writeFileSync(child, "import { test } from 'node:test'; test('bounded child', async () => { await new Promise(resolve => setTimeout(resolve, 100)); });\n");
+  for (const timeoutMs of [0, -1, Infinity, NaN, 180_001, '1000'])
+    assert.throws(() => runNodeTestFile(child, undefined, undefined, { timeoutMs }), RangeError);
+  const stopped = runNodeTestFile(child, undefined, undefined, { timeoutMs: 1 });
+  assert.equal(stopped.error?.code, 'ETIMEDOUT');
+  const completed = runNodeTestFile(child, undefined, undefined, { timeoutMs: 10_000 });
+  assert.equal(completed.error, undefined);
+  assert.equal(completed.status, 0, completed.stdout + completed.stderr);
+  assert.match(completed.stdout, /tests [1-9][0-9]*/);
+});

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,openPrivateP8StockOwner } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 test('only known historical maker sources are admitted for retained journals',()=>{
@@ -123,7 +123,7 @@ test('public comparator refuses accessor fields without invoking them', () => {
 });
 
 // Actual private body with a real budget and an inert, joined child. No admission replacement.
-async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null, modern = false, authCrash = false) {
+async function childModel(value, behavior, ordinary = null, attempts = false, inventory = false, creditSelection = null, modern = false, authCrash = false, session = null) {
   const ordinaryHelpers=await import('./basicswap-public-stock-budget.mjs');
   const vm=await import('node:vm'); const {EventEmitter}=await import('node:events');const {PassThrough}=await import('node:stream');
   assert.equal(typeof vm.SourceTextModule,'function','Run the lifecycle lane with --experimental-vm-modules');
@@ -136,6 +136,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});
   const binding={reviewPath,reviewDigest:digest(fs.readFileSync(reviewPath)),allocation:value.allocation,refs:[],localSender:'public-local'};
   if(ordinary)Object.assign(binding,{ordinary:true,operation:ordinary.action.operation,controller:ordinary,exposure:{snapshot:value.owner.snapshot(),pendingCustody:[],retiredOfferIds:[],retainedDigest32:null},childSha256:digest(fs.readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',sourcePath)))});
+  if(session)Object.assign(binding,{session:true,onSession:session});
   const child=new EventEmitter();child.pid=1900000000;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough(),new PassThrough(),...(modern?[new PassThrough()]:[])];
   const sent=[],signals=[],helperSignals=[];let stop,terminalRestored=false;
   child.stop=()=>{child.emit('close',0,null);};
@@ -144,7 +145,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   const context=vm.createContext({Object,JSON,Buffer,URL,setTimeout,clearTimeout,process:processModel,console,testRestored:()=>{terminalRestored=true;}});
   let spawns=0;
   const childProcess={execFileSync(){throw new Error('unexpected tty operation');},spawn(){if(++spawns===1){queueMicrotask(()=>child.stdio[3].write(JSON.stringify({schema:1,phase:'bound',case32:inventory?binding.reviewDigest:caseId,reviewSha256:binding.reviewDigest})+'\n'));return child;}assert.ok(authCrash);const helper=new EventEmitter();helper.stderr=new PassThrough();helper.kill=signal=>{helperSignals.push(signal);queueMicrotask(()=>{helper.emit('exit',null,signal);helper.stderr.end();helper.emit('close',null,signal);});};queueMicrotask(()=>{if(authCrash==='reported')child.stdio[3].write(JSON.stringify({schema:1,phase:'failure',cause:'stock_fixed_child_refusal',cleanupFailed:true})+'\n');child.emit('close',null,'SIGKILL');});return helper;}};
-  const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget} };
+  const namespaces={ 'node:child_process':childProcess,'node:os':{default:{homedir:()=>value.directory}},'../fixtures/basicswap-mainnet-budget.mjs':{MainnetCampaignBudget,verifyCampaignBaseline:(await import('../fixtures/basicswap-mainnet-budget.mjs')).verifyCampaignBaseline} };
   const module=new vm.SourceTextModule(fs.readFileSync(sourcePath,'utf8')+(authCrash?'\nopenStockTty=()=>({fd:3});retireStockTty=()=>testRestored();':'')+'\nexport {runOwnedStockChild,retireStockBudget,assertSelectedRuntime,inspectPreIntentAttempt,beginPreIntentAttempt};export const holdsOwner=owner=>retainedOwners.has(owner);export const wrapRetirement=error=>retired(true,error,[]);', {context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
   await module.link(async name=>{const values=namespaces[name]??await import(name);return new vm.SyntheticModule(Object.keys(values),function(){for(const key of Object.keys(values))this.setExport(key,values[key]);},{context});});await module.evaluate();
   function frame(value){child.stdio[3].write(JSON.stringify(value)+'\n');}
@@ -153,7 +154,7 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
       const {publicStockCanonical:canonical}=ordinaryHelpers,c=ordinary.case,operation=ordinary.action.operation;
       fs.mkdirSync(c.directory,{recursive:true,mode:0o700});
       const body=operation==='accept'?{accept:true}:operation==='take'?{offer_id:ordinary.action.offer_id,addr_from:c.local_messaging_address,amount_from:'0.50000000000',amount_to:'0.00101000',valid_for_seconds:600}:{coin_from:9,coin_to:3,swap_type:'adaptor_sig',amt_from:'0.50000000000',amt_to:'0.00101000',amt_bid_min:'0.50000000000',addr_from:c.local_messaging_address,addr_to:c.peer_messaging_address,automation_strat_id:-1,offer_mode:'one_time',lockseconds:c.lock_secs,valid_for_seconds:600,fee_rate_from:'0.00000000003',fee_rate_to:'0.00000002'};
-      const data={schema:1,...(operation==='take'?{case_id:caseId}:{case_sha256:digest(canonical({case:c,sources:ordinary.sources}))}),review_sha256:binding.reviewDigest,operation,path:operation==='publish'?'/json/offers/new':operation==='accept'?'/json/bids/'+ordinary.action.bid_id:'/json/bids/new',body,body_sha256:digest(canonical(body)),state:'submission_may_occur'};
+      const data={schema:1,...(operation==='take'?{case_id:caseId}:{case_sha256:digest(canonical(ordinaryHelpers.publicStockCaseBinding(ordinary)))}),review_sha256:binding.reviewDigest,operation,path:operation==='publish'?'/json/offers/new':operation==='accept'?'/json/bids/'+ordinary.action.bid_id:'/json/bids/new',body,body_sha256:digest(canonical(body)),state:'submission_may_occur'};
       const file=path.join(c.directory,operation+'.intent.json');fs.writeFileSync(file,canonical(data),{mode:0o600});return digest(fs.readFileSync(file));
     }
     const folder=path.join(value.directory,'Library/Application Support','Smirk-stock-taker-'+caseId);fs.mkdirSync(folder,{recursive:true,mode:0o700});
@@ -559,7 +560,7 @@ test('actual ordinary parent checks native accounting before every stock operati
 
 test('actual expired precharge only observes a complete exact batch and never creates missing rows',async()=>{
  const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
- const start=source.indexOf('function assertNativePrechargeEntry()'),end=source.indexOf('export async function main(',start);assert.ok(start>=0&&end>start);
+ const start=source.indexOf('function assertNativePrechargeEntry('),end=source.indexOf('export async function main(',start);assert.ok(start>=0&&end>start);
  for(const mode of ['existing','missing','source-drift']){
   const present=mode!=='missing';let writes=0,sourceChecks=0;const profile={campaignDirectory:'/campaign',campaign:{},notAfter:1000};const rows=Array.from({length:8},()=>({}));
   const review={schema:1,kind:'ordinary-native-exposure-precharge',selectionSha256:'x',valid_until:800};
@@ -577,7 +578,7 @@ test('actual expired precharge only observes a complete exact batch and never cr
 
 test('actual precharge parent persists the full reviewed batch in the real temporary campaign',async()=>{
  const vm=await import('node:vm'),helpers=await import('./basicswap-public-stock-budget.mjs'),value=syntheticCase();value.owner.close();
- const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=source.indexOf('function assertNativePrechargeEntry()'),end=source.indexOf('export async function main(',start);
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=source.indexOf('function assertNativePrechargeEntry('),end=source.indexOf('export async function main(',start);
  const now=Math.floor(Date.now()/1000),artifact={algorithmId:'public-test'},selected={nodeSha256:'1'.repeat(64),python:'/python',pythonSha256:'2'.repeat(64),campaignDirectory:value.location,campaign:value.campaign,clientSourceCommit40:'a'.repeat(40),source:artifact,maxExposure:{LTC:'500',WOW:'5000'},budgetModuleSha256:'3'.repeat(64),comparisonModuleSha256:'4'.repeat(64)};
  const roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
  const profile={schema:1,kind:'ordinary-native-exposure-profile',...Object.fromEntries(['nodeSha256','python','pythonSha256','campaignDirectory','campaign','clientSourceCommit40','source'].map(key=>[key,selected[key]])),notAfter:now+3600,cases:roles.map((role,index)=>({caseId:String(index+1).repeat(64),role,walletFingerprint:'5'.repeat(64),backendIdentity32:'6'.repeat(64),ltcAddressSha256:'7'.repeat(64),wowAddressSha256:'8'.repeat(64),ltcAtoms:'100',wowAtoms:'1000',ltcFeeCap:'10',wowFeeCap:'100',ltcExposure:'110',wowExposure:'1100'}))};
@@ -601,4 +602,52 @@ test('active precharge dispatch checks source and runtime before reading the rev
  const context=vm.createContext({PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},assertNativePrechargeEntry(){throw sentinel;},parse(){touched=true;},readOwned(){touched=true;}});
  const module=new vm.SourceTextModule(`export ${main.toString()}`,{context});await module.link(()=>{});await module.evaluate();
  await assert.rejects(module.namespace.main([]),error=>error===sentinel);assert.equal(touched,false);
+});
+
+test('private stock status binds same P8 case and remains a hint with unknown confirmations',()=>{
+ const controller={schema:5,case:{pairId:'btc-xmr',case_id:'1'.repeat(64),source_commit:'d'.repeat(40),protocol:8,direction:'XmrForBtc'},action:{operation:'accept',offer_id:'2'.repeat(56),bid_id:'3'.repeat(56)}};
+ const value={schema:1,phase:'bid-status',case32:controller.case.case_id,sourceCommit:controller.case.source_commit,protocol:8,pairId:'btc-xmr',direction:'XmrForBtc',offerId28:controller.action.offer_id,bidId28:controller.action.bid_id,observedAt:1000,stateUpdatedAt:999,bidState:11,privacyLockObserved:true,completed:false,confirmationDepth:null,stockAssertionOnly:true,financialAuthority:false,settlementVerified:false};
+ assert.equal(verifyPrivateP8StockStatus(value,controller,1001).confirmationDepth,null);
+ for(const mutate of [v=>v.pairId='ltc-wow',v=>v.sourceCommit='e'.repeat(40),v=>v.protocol=7,v=>v.bidId28='4'.repeat(56),v=>v.offerId28='5'.repeat(56),v=>v.confirmationDepth=10,v=>v.completed=true,v=>v.financialAuthority=true,v=>v.observedAt=950,v=>v.bidState=19]){const bad=structuredClone(value);mutate(bad);assert.throws(()=>verifyPrivateP8StockStatus(bad,controller,1001));}
+ const done={...value,bidState:8,completed:true};assert.equal(verifyPrivateP8StockStatus(done,controller,1001).settlementVerified,false);
+});
+test('private stock owner stays closed before files or runtime interpretation',()=>{
+ assert.throws(()=>openPrivateP8StockOwner({pairId:'btc-xmr',reviewPath:'/nonexistent',reviewSha256:'1'.repeat(64)}),error=>stockOperatorCause(error)==='private-p8-source-admission-unavailable');
+});
+
+for(const foreign of [false,true])test(`real parent retains one accepted stock owner through normal status stream, foreign=${foreign}`,async()=>{
+ const value=syntheticCase(),events=[],controller={schema:5,referenceEvidence:{path:'/public/reference',sha256:'1'.repeat(64)},sources:{reviewed:'public'},case:{case_id:caseId,directory:path.join(value.directory,'private-observer'),network:'mainnet',protocol:8,source_commit:'d9313b20fc131251b50a4cf1cbcabeefbb006656',peer:'peer-a',direction:'WowForLtc',stock_side:'Maker',stock_role:'Follower',native_role:'Leader',local_messaging_address:'public-local',peer_messaging_address:'public-peer'},action:{operation:'accept',offer_id:'1'.repeat(56),bid_id:'2'.repeat(56)}};
+ try{
+  const model=await childModel(value,({message,frame,durableIntent,child,binding})=>{
+   if(message.phase==='bound-go'){assert.equal(message.observeBid,true);frame({schema:1,phase:'pre-post',case32:caseId,reviewSha256:binding.reviewDigest,intentDigest32:durableIntent()});}
+   else{assert.equal(message.phase,'go');frame({schema:1,phase:'result',operation:'accept',offerId28:'1'.repeat(56),bidId28:'2'.repeat(56)});
+    const status={schema:1,phase:'bid-status',case32:caseId,sourceCommit:controller.case.source_commit,protocol:8,pairId:'ltc-wow',direction:'WowForLtc',offerId28:'1'.repeat(56),bidId28:foreign?'3'.repeat(56):'2'.repeat(56),observedAt:Math.floor(Date.now()/1000),stateUpdatedAt:null,bidState:11,privacyLockObserved:true,completed:false,confirmationDepth:null,stockAssertionOnly:true,financialAuthority:false,settlementVerified:false};
+    frame(status);if(!foreign){frame({...status,bidState:8,completed:true});setImmediate(()=>child.stop());}
+   }
+  },controller,false,false,null,true,false,value=>events.push(value));
+  if(foreign){await assert.rejects(model.task);assert.equal(events.some(e=>e.phase==='bid-status'),false);}
+  else{await model.task;assert(events.some(e=>e.phase==='bid-status'&&e.completed));assert(events.every(e=>e.phase==='result'||e.confirmationDepth===null&&e.financialAuthority===false));}
+  assert.equal(model.sent.filter(e=>e.phase==='go').length,1);assert.deepEqual(value.owner.snapshot(),value.snapshot);
+ }finally{value.close();}
+});
+
+for(const finish of ['completed','unknown'])test(`private facade keeps native TTY and retains terminal retirement ${finish}`,async()=>{
+ const vm=await import('node:vm'),{EventEmitter}=await import('node:events'),{PassThrough}=await import('node:stream');
+ const text=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=text.indexOf('export function openPrivateP8StockOwner('),end=text.indexOf('export async function main(',start);
+ const controller={schema:5,case:{case_id:'1'.repeat(64),source_commit:'d'.repeat(40),protocol:8,direction:'XmrForBtc',pairId:'btc-xmr'},action:{operation:'accept',offer_id:'2'.repeat(56),bid_id:'3'.repeat(56)}};
+ const facts={original:'public Native facts'},review={controller:{key:'controller'},nativeFacts:{key:'facts'}},child=new EventEmitter();child.pid=123456;child.stdout=new PassThrough();child.stderr=new PassThrough();child.stdio=[null,child.stdout,child.stderr,new PassThrough()];let options,kills=0;
+ child.kill=()=>{kills++;queueMicrotask(()=>{child.stderr.write(JSON.stringify({ok:false,retirementKnown:finish!=='unknown',cleanupFailed:false,cause:'owner-canceled'}));child.emit('exit',1,null);child.emit('close',1,null);});return true;};
+ const context=vm.createContext({Object,JSON,Buffer,Set,Promise,Error,AggregateError,setTimeout,clearTimeout,process:{execPath:'/node'},ROOT:'/root',os:{homedir:()=>'/home'},selectPrivateP8Admission:(pair,caseId)=>{assert.equal(pair,'btc-xmr');assert(caseId===undefined||caseId===controller.case.case_id);return {owner:{},precharge:{}};},publicStockPair:(await import('./basicswap-public-stock-budget.mjs')).publicStockPair,verifyPrivateP8StockStatus,need(ok){if(!ok)throw Error('refused');},parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from(JSON.stringify(review)),hash:()=> 'x',decodePublicStockJson:bytes=>JSON.parse(bytes.toString()),reference:ref=>Buffer.from(JSON.stringify(ref.key==='controller'?controller:facts)),same:(a,b)=>JSON.stringify(a)===JSON.stringify(b),fileURLToPath:()=>'/fixed-owner',exact(row,keys){assert.deepEqual(Object.keys(row).sort(),[...keys].sort());},failures:new WeakMap(),spawn(_exe,_args,opts){options=opts;queueMicrotask(()=>{child.stdio[3].write(JSON.stringify({schema:1,phase:'result',operation:'accept',offerId28:'2'.repeat(56),bidId28:'3'.repeat(56)})+'\n');if(finish==='completed'){const value={schema:1,phase:'bid-status',case32:controller.case.case_id,sourceCommit:controller.case.source_commit,protocol:8,pairId:'btc-xmr',direction:'XmrForBtc',offerId28:'2'.repeat(56),bidId28:'3'.repeat(56),observedAt:Math.floor(Date.now()/1000),stateUpdatedAt:null,bidState:8,privacyLockObserved:true,completed:true,confirmationDepth:null,stockAssertionOnly:true,financialAuthority:false,settlementVerified:false};child.stdio[3].write(JSON.stringify(value)+'\n');child.emit('exit',0,null);child.emit('close',0,null);}});return child;}});
+ const module=new vm.SourceTextModule(text.slice(start,end),{context,initializeImportMeta(meta){meta.url='file:///fixed-owner';}});await module.link(()=>{});await module.evaluate();
+ const owner=module.namespace.openPrivateP8StockOwner({pairId:'btc-xmr',reviewPath:'/review',reviewSha256:'x'});await owner.accept(facts);assert.equal(options.detached,false);
+ if(finish==='completed'){const hint=await owner.waitCompleted();assert.equal(hint.confirmationDepth,null);await owner.close();await owner.close();assert.equal(kills,0);}
+ else{await assert.rejects(owner.close());await assert.rejects(owner.close());assert.equal(kills,1);}
+});
+
+test('private two-case source lookup admits both exact pairs without adopting caller profiles',async()=>{
+ const vm=await import('node:vm'),text=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=text.indexOf('function selectPrivateP8Admission('),end=text.indexOf('export function openPrivateP8StockOwner(',start);
+ const entry=(pair,caseId)=>({owner:{schema:2,kind:'ordinary-stock-owner-profile',pairId:pair},precharge:{schema:2,kind:pair==='ltc-wow'?'private-alice-p8-native-exposure-profile':'private-p8-native-exposure-profile',pairId:pair,campaignBaseline:{},cases:[{caseId}]}}),table={'ltc-wow':entry('ltc-wow','1'.repeat(64)),'btc-xmr':entry('btc-xmr','2'.repeat(64))};
+ const context=vm.createContext({Object,Array,HASH:/^[0-9a-f]{64}$/,PRIVATE_P8_ADMISSIONS:table,isPrivateP8Precharge:(await import('./basicswap-public-stock-budget.mjs')).isPrivateP8Precharge,publicStockPair:(await import('./basicswap-public-stock-budget.mjs')).publicStockPair,need(ok){if(!ok)throw Error('refused');},exact(row,keys){assert.deepEqual(Object.keys(row).sort(),[...keys].sort());}});
+ const module=new vm.SourceTextModule(text.slice(start,end)+'export {selectPrivateP8Admission};',{context});await module.link(()=>{});await module.evaluate();const choose=module.namespace.selectPrivateP8Admission;
+ assert.equal(choose('ltc-wow','1'.repeat(64)),table['ltc-wow']);assert.equal(choose('btc-xmr','2'.repeat(64)),table['btc-xmr']);assert.throws(()=>choose('btc-xmr','1'.repeat(64)));assert.throws(()=>choose('btc-wow'));table['btc-xmr'].precharge.pairId='ltc-wow';assert.throws(()=>choose('btc-xmr'));table['ltc-wow']=null;assert.throws(()=>choose('ltc-wow'));
 });

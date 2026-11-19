@@ -1,5 +1,6 @@
 import type { Theme } from './types';
 import { defaultTheme } from './default';
+import { bitcoinTheme, litecoinTheme, moneroTheme, wowneroTheme, grinTheme } from './coins';
 import { win95Theme } from './win95';
 import { winxpTheme } from './winxp';
 import { amigaTheme } from './amiga';
@@ -13,6 +14,11 @@ import { n64Theme } from './n64';
  */
 const BUILT_INS: Theme[] = [
   defaultTheme,
+  bitcoinTheme,
+  litecoinTheme,
+  moneroTheme,
+  wowneroTheme,
+  grinTheme,
   win95Theme,
   winxpTheme,
   amigaTheme,

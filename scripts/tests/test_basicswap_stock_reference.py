@@ -121,5 +121,32 @@ class ReferenceEvidenceTest(unittest.TestCase):
             with self.assertRaises(r.Refusal): r.database_versions(profile, lambda: None)
 
 
+class NativePairAssociationTest(unittest.TestCase):
+    def test_original_facts_bind_actual_two_pair_terms_before_accept(self):
+        from unittest.mock import patch
+        import copy
+        for pair, directions, coins in [('ltc-wow',('LtcForWow','WowForLtc'),('3','9')),('btc-xmr',('BtcForXmr','XmrForBtc'),('2','6'))]:
+            for reverse in (False,True):
+                case={'direction':directions[int(reverse)],'stock_side':'Maker','ltc_atoms':'100000','wow_atoms':'1000000000',
+                      'peer_messaging_address':r.discovery_address()}
+                if pair=='btc-xmr':case['pairId']=pair
+                review={'case':case,'action':{'offer_id':'1'*56,'bid_id':'2'*56}}
+                facts={'schema':1,'kind':'native-ordinary-stock-case','role':'reverse-requester-leader' if reverse else 'forward-requester-follower',
+                       'direction':case['direction'],'offer':{'offerId28':'1'*56,'proposal':{'protocol_version':'8','coin_from':coins[int(reverse)],'coin_to':coins[int(not reverse)]}},
+                       'phase':'awaiting-accept','submittedBid':{'id28':'2'*56,'eventId32':'3'*64,'frameDigest32':'4'*64},'acceptedBid':None,
+                       'economicAmounts':{'ltcAtoms':'100000','wowAtoms':'1000000000'},'walletFingerprint':'5'*64,'backendIdentity32':'6'*64,
+                       'relayUrls':[],'source':{},'clientSourceCommit40':'7'*40,'financialAuthority':False,'stockReceiptVerified':False}
+                ref={'path':'/public/facts','sha256':'8'*64}
+                def check(value):
+                    with patch.object(r,'checked_bytes',return_value=r.canonical(value)), patch.object(r,'discovery_address',return_value=case['peer_messaging_address']):
+                        return r.native_case_association(review,ref)
+                self.assertEqual(check(facts)['direction'],case['direction'])
+                for field,value in [('coin_from','9' if pair=='btc-xmr' else '6'),('coin_to','2' if pair=='ltc-wow' else '3')]:
+                    bad=copy.deepcopy(facts);bad['offer']['proposal'][field]=value
+                    with self.assertRaises(r.Refusal):check(bad)
+                bad=copy.deepcopy(facts);bad['direction']=directions[int(not reverse)]
+                with self.assertRaises(r.Refusal):check(bad)
+
+
 if __name__ == '__main__':
     unittest.main()

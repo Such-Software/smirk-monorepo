@@ -1,5 +1,6 @@
 import { LEGACY_NATIVE_CHAIN_PAIR, nativeChainPair, nativePairAlgorithm, nativePairFromAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 import {currentPrivateDesktopCandidatePin} from './native-private-desktop-candidate';
+import {activePrivateBrowserCandidate} from './native-private-browser-candidate';
 /** Reviewed reverse source data. Only a genuine native handoff can establish a financial owner. */
 export type OrdinaryReverseSurface='browser'|'desktop';
 export type OrdinaryReversePurpose='ordinary-reverse-maker'|'historical-reverse-maker'|'ordinary-reverse-requester'|'historical-reverse-requester';
@@ -105,8 +106,8 @@ function privateRequester(surface:OrdinaryReverseSurface,kind:'initial'|'histori
  if(initial.surface!=='desktop'||historical.surface!=='desktop'||initial.appIdentifier!=='cash.smirk.wallet'||historical.appIdentifier!==initial.appIdentifier||initial.appVersion!=='0.3.2'||historical.appVersion!==initial.appVersion||initial.windowLabel!=='main'||historical.windowLabel!==initial.windowLabel||JSON.stringify(initial.bundleTypes)!=='[\"app\"]'||JSON.stringify(historical.bundleTypes)!==JSON.stringify(initial.bundleTypes)||initial.reviewSha256!==historical.reviewSha256||JSON.stringify(initial.source)!==JSON.stringify(historical.source))return fail('schema');
  return kind==='initial'?initial:historical;
 }
-export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission??privateRequester(surface,'initial'),'ordinary-reverse-requester',pair) as Readonly<OrdinaryReverseAdmission>|null;}
-export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport??privateRequester(surface,'historical'),'historical-reverse-requester',pair);}
+export function currentOrdinaryReverseRequesterAdmission(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?activePrivateBrowserCandidate()?.initial??reviewedOrdinaryBrowserReverseRequesterAdmission:reviewedOrdinaryDesktopReverseRequesterAdmission??privateRequester(surface,'initial'),'ordinary-reverse-requester',pair) as Readonly<OrdinaryReverseAdmission>|null;}
+export function currentHistoricalReverseRequesterSupport(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?activePrivateBrowserCandidate()?.historical??reviewedHistoricalBrowserReverseRequesterSupport:reviewedHistoricalDesktopReverseRequesterSupport??privateRequester(surface,'historical'),'historical-reverse-requester',pair);}
 function terms(policy:OrdinaryReverseAdmission,value:Readonly<Record<string,unknown>>):void{
  const {pair,utxoFirst}=nativeChainPair(value.coin_from,value.coin_to);
  if(value.protocol_version!=='8'||utxoFirst||policy.source.algorithmId!==nativePairAlgorithm(pair,'reverse-settlement')||value.swap_type!=='5')return fail('terms');

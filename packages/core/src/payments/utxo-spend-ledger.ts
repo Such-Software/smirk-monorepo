@@ -1301,7 +1301,7 @@ export function historicalSettlementFunding(inventory:LtcBackupInventory,descrip
     ||operation.authority.url!==api.getBaseUrl()||operation.authority.dialect!==api.getWalletApiStyle())return fail('historical_funding_required');
   const result=Object.freeze({operation32:operation.id,planDigest32:operation.planDigest,authorityHistory32:operation.funding.authorityHistory32,
     capsuleDigest32:operation.funding.capsuleDigest32,fundingTxid32:operation.txid,fundingWireDigest32:operation.wireDigest,
-    fundingState:operation.state as 'Submitted'|'Unknown',amountAtoms:operation.plan.amountAtoms});
+    fundingState:operation.state as 'Submitted'|'Unknown',fundingAsset:utxoRecordAsset(owned.state),amountAtoms:operation.plan.amountAtoms,fundingFeeAtoms:operation.plan.feeAtoms});
   owned.current();return result;
 }
 /** Read-only prefunding predicate. Callers cannot turn this result into a reservation or grant. */

@@ -137,12 +137,13 @@ export function verifyHistoricalNativePrivacyCredit(identity:HistoricalWowSweepI
  const asset=identity.asset==='xmr'?'xmr':'wow';
  const [evidence,keys,minimumConfirmations=NATIVE_WOW_RECIPIENT_CONFIRMATIONS]=args;
  const {unownedOutputCount:_unownedOutputCount,...native}=verifyRecipientCredit(identity,evidence,keys,minimumConfirmations,'native',asset);
- return Object.freeze({...native,...(asset==='xmr'?{asset:'xmr' as const}:{}),kind:'historical-native-wow-recipient-credit' as const,
+ return Object.freeze({...native,asset,pairId:`${identity.fundingAsset}-${asset}` as const,kind:'historical-native-wow-recipient-credit' as const,
   settlementCaseId32:identity.settlementCaseId32,descriptorDigest32:identity.descriptorDigest32,
   openedCheckpointDigest32:identity.openedCheckpointDigest32,checkpointDigest32:identity.checkpointDigest32,
   graphDigest32:identity.graphDigest32,sourceV5Digest32:identity.sourceV5Digest32,backendIdentity32:identity.backendIdentity32,
   operation32:identity.operation32,planDigest32:identity.planDigest32,authorityHistory32:identity.authorityHistory32,
-  fundingTxid32:identity.fundingTxid32,fundingWireDigest32:identity.fundingWireDigest32,capsuleDigest32:identity.capsuleDigest32,canFund:false as const});
+  fundingTxid32:identity.fundingTxid32,fundingWireDigest32:identity.fundingWireDigest32,capsuleDigest32:identity.capsuleDigest32,
+  fundingAsset:identity.fundingAsset,fundingPrincipalAtoms:identity.amountAtoms,fundingFeeAtoms:identity.fundingFeeAtoms,canFund:false as const});
 }
 export function verifyHistoricalNativeWowCredit(identity:HistoricalWowSweepIdentity,...args:Parameters<typeof verifyNativeWowCredit> extends [unknown,...infer R]?R:never){
  need(identity.asset===undefined,'credit-asset');return verifyHistoricalNativePrivacyCredit(identity,...args);
