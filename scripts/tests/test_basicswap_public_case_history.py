@@ -218,6 +218,19 @@ class PublicHistoryTests(unittest.TestCase):
                 m.runtime_owner(None,{}, {},maker)
             load.assert_not_called()
 
+    def test_changed_current_retirement_source_refuses_before_query_or_runtime_import(self):
+        body,_=fixture();case=current_case(body,('WowForLtc','Maker','Follower','Leader'))
+        review={'schema':4,'case':case,'sources':{'stock_plan_sha256':body['stock']['plan_sha256']}}
+        current=(ROOT/'scripts/retire-basicswap-unstarted-case.py').read_bytes()
+        changed=current+b'\n# Fundless unadmitted source mutation.\n'
+        maker=types.SimpleNamespace(read_bytes=lambda path,maximum:changed)
+        with patch.object(m,'owner',return_value=h),patch.object(m.sqlite3,'connect',side_effect=AssertionError('query reached')) as query:
+            with self.assertRaises(m.Refusal):m.snapshot_public_rows(body,None,review,{},maker)
+            query.assert_not_called()
+        with patch.object(m.importlib.util,'spec_from_file_location',side_effect=AssertionError('runtime import reached')) as load:
+            with self.assertRaises(m.Refusal):m.runtime_owner(None,{}, {},maker)
+            load.assert_not_called()
+
     def test_existing_snapshot_projection_reads_only_public_columns_and_refuses_pending_wallet_work(self):
         body,_=fixture();case=current_case(body,('WowForLtc','Maker','Follower','Leader'))
         with tempfile.TemporaryDirectory() as directory:
