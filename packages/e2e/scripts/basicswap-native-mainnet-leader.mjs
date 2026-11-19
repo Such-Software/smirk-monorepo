@@ -7,7 +7,7 @@ import { spawn,execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget, verifyCampaignBaseline } from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge,publicStockPair} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,isPrivateP8Precharge,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge,publicStockPair} from './basicswap-public-stock-budget.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
 const ADMISSION = null;
@@ -552,7 +552,7 @@ async function ordinaryMain(args, session=false, privateSelection=null) {
   let modernEvidence=null;
   if(selection.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');modernEvidence=reference(controller.referenceEvidence);}
   const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir(),modernEvidence);
-  if(session)need(Object.hasOwn(nativeProfile,'campaignBaseline')&&controller.schema===5&&controller.action.operation==='accept'&&cell.role==='reverse-requester-leader'&&nativeProfile.schema===2&&nativeProfile.kind==='private-alice-p8-native-exposure-profile'&&nativeProfile.cases.length===1&&nativeProfile.cases[0].caseId===controller.case.case_id,'private-p8-source-scope');
+  if(session)need(Object.hasOwn(nativeProfile,'campaignBaseline')&&controller.schema===5&&controller.action.operation==='accept'&&cell.role==='reverse-requester-leader'&&isPrivateP8Precharge(nativeProfile)&&nativeProfile.cases.length===1&&nativeProfile.cases[0].caseId===controller.case.case_id,'private-p8-source-scope');
   const completedSelection=selectPublicStockCompletedHistory(PUBLIC_COMPLETED_HISTORY_ADMISSION,review,controller,os.homedir(),ROOT);
   const refs=[...referenceSources,...(modernEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
@@ -641,7 +641,7 @@ function selectPrivateP8Admission(pairId,caseId=null){
  need(selected!==null&&selected!==undefined,'private-p8-source-admission-unavailable');exact(selected,['owner','precharge']);
  const {owner,precharge}=selected;
  need(owner?.schema===2&&owner.kind==='ordinary-stock-owner-profile'&&(owner.pairId??'ltc-wow')===pair.pairId
-  &&precharge?.schema===2&&precharge.kind==='private-alice-p8-native-exposure-profile'&&(precharge.pairId??'ltc-wow')===pair.pairId
+  &&isPrivateP8Precharge(precharge)&&(precharge.pairId??'ltc-wow')===pair.pairId
   &&Object.hasOwn(precharge,'campaignBaseline')&&Array.isArray(precharge.cases)&&precharge.cases.length===1
   &&typeof precharge.cases[0].caseId==='string'&&HASH.test(precharge.cases[0].caseId)
   &&(caseId===null||precharge.cases[0].caseId===caseId),'private-p8-selected-case');

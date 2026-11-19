@@ -47,7 +47,7 @@ export function publicStockPair(pairId='ltc-wow') {
  need(typeof pairId==='string'&&['ltc-wow','btc-xmr'].includes(pairId),'public-stock-pair');
  const pair=({
   'ltc-wow':{pairId:'ltc-wow',algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',assets:['LTC','WOW'],ids:[3,9],places:[8,11],directions:['LtcForWow','WowForLtc'],principals:['110000','11000000000'],fees:['10000','2000000000','2000000000']},
-  'btc-xmr':{pairId:'btc-xmr',algorithmId:'BasicSwap/BTC-XMR/leader-settlement/v1',assets:['BTC','XMR'],ids:[2,6],places:[8,12],directions:['BtcForXmr','XmrForBtc'],principals:['100000','1000000000'],fees:['10000','100000000','100000000']},
+  'btc-xmr':{pairId:'btc-xmr',algorithmId:'BasicSwap/BTC-XMR/leader-settlement/v1',assets:['BTC','XMR'],ids:[2,6],places:[8,12],directions:['BtcForXmr','XmrForBtc'],principals:['100001','1000000001'],fees:['10000','100000000','100000000']},
  })[pairId];need(pair,'public-stock-pair');return Object.freeze({...pair,assets:Object.freeze(pair.assets),ids:Object.freeze(pair.ids),places:Object.freeze(pair.places),directions:Object.freeze(pair.directions),principals:Object.freeze(pair.principals),fees:Object.freeze(pair.fees)});
 }
 function pairFields(value){return Object.hasOwn(value,'pairId')?['pairId']:[];}
@@ -425,27 +425,30 @@ export function compareForwardFollowerClaim({selected,plan,controller,factsRaw,c
 }
 
 /** Fixed reviewed accounting envelopes. They do not grant signing or wallet authority. */
+export function isPrivateP8Precharge(profile){
+ return profile?.schema===2&&(profile.kind==='private-alice-p8-native-exposure-profile'&&(profile.pairId??'ltc-wow')==='ltc-wow'||profile.kind==='private-p8-native-exposure-profile'&&['ltc-wow','btc-xmr'].includes(profile.pairId));
+}
 export function nativePrechargeRows(profile, selected) {
  exact(profile,['schema','kind','nodeSha256','python','pythonSha256','campaignDirectory','campaign','clientSourceCommit40','source','notAfter','cases',...pairFields(profile),...(Object.hasOwn(profile,'campaignBaseline')?['campaignBaseline','oldCampaignIntentIds']:[])]);
  const pair=pairScope(selected);need((profile.pairId??'ltc-wow')===pair.pairId,'native-precharge-pair');
- const alice=profile.schema===2&&profile.kind==='private-alice-p8-native-exposure-profile';
- need(pair.pairId==='ltc-wow'||alice,'native-precharge-private-pair');
- if(alice)need(selected.schema===2&&selected.reference?.id==='modern-0192','native-precharge-private-p8-stock');
- need((profile.schema===1&&profile.kind==='ordinary-native-exposure-profile'||alice)&&same(profile.campaign,selected.campaign)
+ const privateP8=isPrivateP8Precharge(profile);
+ need(pair.pairId==='ltc-wow'||privateP8,'native-precharge-private-pair');
+ if(privateP8)need(selected.schema===2&&selected.reference?.id==='modern-0192','native-precharge-private-p8-stock');
+ need((profile.schema===1&&profile.kind==='ordinary-native-exposure-profile'||privateP8)&&same(profile.campaign,selected.campaign)
   &&profile.campaignDirectory===selected.campaignDirectory&&profile.nodeSha256===selected.nodeSha256
   &&profile.python===selected.python&&profile.pythonSha256===selected.pythonSha256
   &&profile.clientSourceCommit40===selected.clientSourceCommit40&&same(profile.source,selected.source)
   &&Number.isSafeInteger(profile.notAfter)&&profile.notAfter>0,'native-precharge-profile');
- need(Array.isArray(profile.cases)&&profile.cases.length===(alice?1:4),'native-precharge-cases');
+ need(Array.isArray(profile.cases)&&profile.cases.length===(privateP8?1:4),'native-precharge-cases');
  const roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
  const ids=new Set(),seenRoles=new Set(),rows=[];
  for(const c of profile.cases){
   exact(c,['caseId','role','walletFingerprint','backendIdentity32','ltcAddressSha256','wowAddressSha256','ltcAtoms','wowAtoms','ltcFeeCap','wowFeeCap','ltcExposure','wowExposure']);digest(c.caseId);digest(c.walletFingerprint);digest(c.backendIdentity32);digest(c.ltcAddressSha256);digest(c.wowAddressSha256);
   const ltc=atoms(c.ltcAtoms,true),wow=atoms(c.wowAtoms,true),ltcFee=atoms(c.ltcFeeCap,true),wowFee=atoms(c.wowFeeCap,true);
   const nativeLtc=['forward-maker-leader','reverse-requester-leader'].includes(c.role);
-  if(alice)need(c.role==='reverse-requester-leader'&&c.ltcAtoms===pair.principals[0]&&c.wowAtoms===pair.principals[1]
+  if(privateP8)need(c.role==='reverse-requester-leader'&&c.ltcAtoms===pair.principals[0]&&c.wowAtoms===pair.principals[1]
    &&ltcFee<=BigInt(pair.fees[0])&&wowFee<=BigInt(pair.fees[2])&&(pair.pairId==='ltc-wow'||ltcFee<=atoms(selected.feeCaps.utxoFundingAtoms)&&wowFee<=atoms(selected.feeCaps.privacySweepAtoms))&&atoms(c.ltcExposure,true)===ltc+ltcFee
-   &&atoms(c.wowExposure,true)===wowFee,'native-precharge-private-alice-scope');
+   &&atoms(c.wowExposure,true)===wowFee,'native-precharge-private-case-scope');
   need(atoms(c.ltcExposure,true)>=(nativeLtc?ltc:0n)+ltcFee
    &&atoms(c.wowExposure,true)>=(nativeLtc?0n:wow)+wowFee,'native-precharge-principal-fee-floor');
   need(roles.includes(c.role)&&!ids.has(c.caseId)&&!seenRoles.has(c.role),'native-precharge-case');ids.add(c.caseId);seenRoles.add(c.role);
@@ -460,7 +463,7 @@ export function checkNativePrechargeCapacity(snapshot, rows, selected, profile) 
  need(profile.cases.every(c=>!snapshot.reservations.some(row=>row.intent.caseId===c.caseId)),'native-precharge-stock-case-already-started');
  for(const asset of pairScope(selected).assets){
   const native=rows.filter(row=>row.asset===asset).reduce((sum,row)=>sum+atoms(row.amount,true)+atoms(row.maxSourceFee),0n);
-  const count=profile.schema===2&&profile.kind==='private-alice-p8-native-exposure-profile'?1n:4n;
+  const count=isPrivateP8Precharge(profile)?1n:4n;
   need(atoms(snapshot.cumulativeReserved[asset])+native+count*atoms(selected.maxExposure[asset],true)<=atoms(selected.campaign.caps[asset],true),'native-precharge-case-capacity');
  }
 }

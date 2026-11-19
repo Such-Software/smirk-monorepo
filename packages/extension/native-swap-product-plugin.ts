@@ -227,7 +227,7 @@ export function validatePrivateBrowserCandidate(pin:Readonly<PrivateBrowserCandi
   need(pin&&hex(pin.evidenceSha256)&&hex(pin.walletFingerprint),'Private Chrome source selection is closed.');
   need(metadata.selector===REVERSE_PRODUCT_SELECTOR&&digest(bytes)===pin.evidenceSha256,'Private Chrome product or evidence differs.');
   const evidence=parse(Buffer.from(bytes));exact(evidence,['schema','kind','wallet','walletFingerprint','initial','historical']);
-  need(evidence.schema===1&&evidence.kind==='private-chrome-p8-reverse-requester'&&evidence.wallet==='alice'
+  need(evidence.schema===1&&evidence.kind==='private-chrome-p8-reverse-requester'
     &&evidence.walletFingerprint===pin.walletFingerprint&&JSON.stringify(evidence.initial)===JSON.stringify(pin.initial)
     &&JSON.stringify(evidence.historical)===JSON.stringify(pin.historical),'Private Chrome evidence differs from source.');
   const initial=parseOrdinaryReverseSupport(pin.initial,'ordinary-reverse-requester'),historical=parseOrdinaryReverseSupport(pin.historical,'historical-reverse-requester');
@@ -238,10 +238,12 @@ export function validatePrivateBrowserCandidate(pin:Readonly<PrivateBrowserCandi
   const limits=(initial as import('../core/src/internal/native-ordinary-reverse-admission').OrdinaryReverseAdmission).limits;
   const approved:Readonly<Record<string,typeof limits>>={
     'BasicSwap/LTC-WOW/reverse-settlement/v1':{ltcPrincipalAtoms:'110000',wowPrincipalAtoms:'11000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'2000000000',wowSweepFeeAtoms:'2000000000'},
-    'BasicSwap/BTC-XMR/reverse-settlement/v1':{ltcPrincipalAtoms:'100000',wowPrincipalAtoms:'1000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'},
+    'BasicSwap/BTC-XMR/reverse-settlement/v1':{ltcPrincipalAtoms:'100001',wowPrincipalAtoms:'1000000001',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'},
   };
+  const wallet=initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'?'alice':initial.source.algorithmId==='BasicSwap/BTC-XMR/reverse-settlement/v1'?'bob':null;
+  need(wallet!==null&&evidence.wallet===wallet,'Private Chrome pair wallet differs.');
   const expected=approved[initial.source.algorithmId];
-  need(expected&&Object.entries(expected).every(([key,value])=>limits[key as keyof typeof limits]===value),'Private Chrome Alice pair limits differ.');
+  need(expected&&Object.entries(expected).every(([key,value])=>limits[key as keyof typeof limits]===value),'Private Chrome pair limits differ.');
   return JSON.stringify(pin);
 }
 

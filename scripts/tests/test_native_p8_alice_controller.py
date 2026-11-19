@@ -26,18 +26,49 @@ class P8BoundaryTest(unittest.TestCase):
         with patch.object(r,'read_owned',return_value=b'null'),patch.object(r,'_password_source_pins',side_effect=AssertionError('custody opened')):
             with self.assertRaises(r.Refusal):r.p8_local_binding(Path('/public/missing'),'1'*64,'btc-xmr')
 
-    def test_two_source_entries_bind_pair_and_fixed_alice_purpose(self):
-        def entry(pair):return {'schema':1,'purpose':c.PURPOSE,'pairId':pair,'case32':('1' if pair=='ltc-wow' else '2')*64,'walletFingerprint':'3'*64,'extensionId':'a'*32,**{key:'4'*64 for key in ('nodeSha256','pythonSha256','readerSha256','consumerSha256','controllerSha256','profileIdentitySha256')}}
+    def test_two_source_entries_bind_pair_and_fixed_wallet_purpose(self):
+        def entry(pair):return {'schema':1,'purpose':c.PURPOSE,'pairId':pair,'walletRole':r.P8_ROLES[pair],'profile':'/home/jw/Build/synthetic-'+pair+'/profile','ownerDirectory':'/home/jw/Build/synthetic-'+pair+'/owner','case32':('1' if pair=='ltc-wow' else '2')*64,'walletFingerprint':('3' if pair=='ltc-wow' else '5')*64,'extensionId':'a'*32,**{key:'4'*64 for key in ('nodeSha256','pythonSha256','readerSha256','consumerSha256','controllerSha256')},'profileIdentitySha256':('6' if pair=='ltc-wow' else '7')*64}
         table={'schema':2,'purpose':c.PURPOSE,'pairs':{pair:entry(pair)for pair in c.PAIRS}}
         def selected(pair):
             with patch.object(r,'read_owned',return_value=r.canonical(table)):return r.p8_selection(pair)
         self.assertNotEqual(selected('ltc-wow')['case32'],selected('btc-xmr')['case32'])
-        for key,value in [('pairId','ltc-wow'),('purpose',r.STOCK_PURPOSE)]:
+        for key,value in [('pairId','ltc-wow'),('purpose',r.STOCK_PURPOSE),('walletRole','alice'),('walletFingerprint','3'*64),('profileIdentitySha256','6'*64),('profile','/home/jw/Build/synthetic-ltc-wow/profile'),('ownerDirectory','/home/jw/Build/synthetic-ltc-wow/profile/nested')]:
             old=table['pairs']['btc-xmr'][key];table['pairs']['btc-xmr'][key]=value
             with self.assertRaises(r.Refusal):selected('btc-xmr')
             table['pairs']['btc-xmr'][key]=old
         table['pairs']['btc-xmr']=None
         with self.assertRaises(r.Refusal):selected('btc-xmr')
+
+    def test_selected_wallet_password_read_is_finite_and_legacy_alice_stays_alice(self):
+        from types import SimpleNamespace
+        org='11111111-1111-1111-1111-111111111111';collection='22222222-2222-2222-2222-222222222222';item_id='33333333-3333-3333-3333-333333333333'
+        row={'organizationId':org,'reviewedAdminIds':[],'collectionId':collection}
+        selected=[]
+        def target(call,spec,scope):
+            selected.append(spec);return {'id':item_id,'revisionDate':'2026-11-18T00:00:00Z'}
+        owner=SimpleNamespace(PURPOSES={role:{'title':'prod/apps/smirk/test-wallet-'+role,'collection':r.COLLECTION,'fields':('mnemonic','native_profile_password_v1')}for role in ('alice','bob')},observe_scope=lambda call,admins:{'organizationId':org,'aclQualified':True,'collection':{'name':r.COLLECTION,'organizationId':org,'id':collection}},guarded_scope=lambda *args:None,target_item=target,exact_item=lambda *args:{'mnemonic':'fundless-placeholder','native_profile_password_v1':'inert-placeholder'},public_fingerprint=lambda value:'4'*64,decode=r.decode)
+        def call(args):
+            self.assertTrue(r.allowed_cli(args,org,selected[-1]['metadata']['role'] if selected else 'bob'))
+            return r.canonical({'id':item_id,'revisionDate':'2026-11-18T00:00:00Z'}) if args[:2]==['get','item'] else b'{}'
+        password=r.read_wallet(owner,call,row,'4'*64,'bob')
+        try:self.assertTrue(password);self.assertEqual(selected[-1]['title'],'prod/apps/smirk/test-wallet-bob');self.assertEqual(selected[-1]['metadata']['role'],'bob')
+        finally:password[:]=b'\0'*len(password)
+        password=r.read_alice(owner,call,row,'4'*64)
+        try:self.assertTrue(password);self.assertEqual(selected[-1]['title'],r.TITLE);self.assertEqual(selected[-1]['metadata']['role'],'alice')
+        finally:password[:]=b'\0'*len(password)
+        for role in ('carol','__proto__','alice/../bob'):
+            with self.assertRaises(r.Refusal):r.read_wallet(owner,lambda args:self.fail('unsupported role touched custody'),row,'4'*64,role)
+        for role,other in [('alice','bob'),('bob','alice')]:
+            self.assertFalse(r.allowed_cli(['list','items','--search','prod/apps/smirk/test-wallet-'+other,'--organizationid',org],org,role))
+
+    def test_bob_requires_his_actual_retained_enrollment_row(self):
+        value={'schema':1,'kind':'smirk-wallet-custody-result','state':'custody-verified','sourcePreserved':True,'secretValuesIncluded':False,'credentialDigestsIncluded':False,'liveIdsIncluded':False,'wallets':[{'role':'alice','state':'existing-verified'}]}
+        raw=r.canonical(value)
+        with patch.object(r,'read_owned',return_value=raw),patch.object(r,'ENROLLMENT_SHA256',r.digest(raw)):
+            r.enrollment_binding()
+            with self.assertRaises(r.Refusal):r.enrollment_binding('bob')
+        value['wallets'].append({'role':'bob','state':'existing-verified'});raw=r.canonical(value)
+        with patch.object(r,'read_owned',return_value=raw),patch.object(r,'ENROLLMENT_SHA256',r.digest(raw)):r.enrollment_binding('bob')
 
     def test_public_bridge_has_exact_case_order_and_bounded_facts(self):
         for sequence,method in enumerate(c.METHODS,1):
@@ -119,9 +150,9 @@ class P8BoundaryTest(unittest.TestCase):
     def test_node_binding_is_separate_from_fixed_live_mode(self):
         args=c.node_command(Path('/public/review'),'1'*64,'btc-xmr')
         self.assertEqual(args[2],'--run');self.assertNotIn('--password-fd',args);self.assertNotIn('--stock-read',args)
-        result={'schema':1,'kind':'alice-p8-live-result','pairId':'btc-xmr','case32':'1'*64,'ok':True,'cause':'none','financialAuthority':False}
+        result={'schema':1,'kind':'private-p8-live-result','pairId':'btc-xmr','case32':'1'*64,'ok':True,'cause':'none','financialAuthority':False}
         self.assertTrue(c.terminal_result(result,'btc-xmr','1'*64)['ok'])
-        assessment={**result,'kind':'alice-p8-readonly-assessment-result'}
+        assessment={**result,'kind':'private-p8-readonly-assessment-result'}
         self.assertTrue(c.terminal_result(assessment,'btc-xmr','1'*64,'assess')['ok'])
         with self.assertRaises(c.Refusal):c.terminal_result(assessment,'btc-xmr','1'*64,'run')
         self.assertEqual(c.terminal_result({**result,'ok':False,'cause':'p8-source-closed'},'btc-xmr','1'*64)['cause'],'p8-source-closed')

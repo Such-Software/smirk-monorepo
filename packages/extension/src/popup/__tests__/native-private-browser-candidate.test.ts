@@ -24,11 +24,17 @@ test('private Chrome and all public initial roles remain source closed',()=>{
 });
 test('BTC/XMR has its own bounded source-selected economics and rejects crossed coin families',()=>{
  const btc=structuredClone(evidence);
+ btc.wallet='bob';btc.walletFingerprint=h('8');
  btc.initial.source.algorithmId=btc.historical.source.algorithmId='BasicSwap/BTC-XMR/reverse-settlement/v1';
- btc.initial.limits={ltcPrincipalAtoms:'100000',wowPrincipalAtoms:'1000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'};
+ btc.initial.limits={ltcPrincipalAtoms:'100001',wowPrincipalAtoms:'1000000001',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'};
  const encode=(value:typeof btc)=>{const raw=Buffer.from(JSON.stringify(value));return {raw,pin:{evidenceSha256:createHash('sha256').update(raw).digest('hex'),walletFingerprint:value.walletFingerprint,initial:value.initial,historical:value.historical}};};
  const selected=encode(btc);assert.deepEqual(JSON.parse(validatePrivateBrowserCandidate(selected.pin,selected.raw,metadata,h('4'))),selected.pin);
- for(const change of [(v:typeof btc)=>v.initial.limits.wowPrincipalAtoms='11000000000',(v:typeof btc)=>v.initial.limits.ltcPrincipalAtoms='100001',
+ assert.throws(()=>validatePrivateBrowserCandidate({...selected.pin,walletFingerprint:evidence.walletFingerprint},selected.raw,metadata,h('4')));
+ assert.throws(()=>validatePrivateBrowserCandidate(pin,selected.raw,metadata,h('4')));
+ const reflected:any={...btc,initial:btc.historical,historical:btc.initial};const reflection=encode(reflected);assert.throws(()=>validatePrivateBrowserCandidate(reflection.pin,reflection.raw,metadata,h('4')));
+ const foreignCase=encode({...btc,case32:h('9')} as typeof btc);assert.throws(()=>validatePrivateBrowserCandidate(foreignCase.pin,foreignCase.raw,metadata,h('4')));
+
+ for(const change of [(v:typeof btc)=>v.initial.limits.wowPrincipalAtoms='11000000000',(v:typeof btc)=>v.initial.limits.ltcPrincipalAtoms='100000',(v:typeof btc)=>v.initial.limits.wowPrincipalAtoms='1000000000',(v:typeof btc)=>v.wallet='alice',(v:typeof btc)=>v.initial.purpose='historical-reverse-requester' as typeof v.initial.purpose,(v:typeof btc)=>v.historical.extensionId='b'.repeat(32),
   (v:typeof btc)=>v.initial.limits.wowSweepFeeAtoms='100000001',(v:typeof btc)=>{v.initial.source.algorithmId=v.historical.source.algorithmId='BasicSwap/BTC-WOW/reverse-settlement/v1';},
   (v:typeof btc)=>{v.initial.source.algorithmId=v.historical.source.algorithmId='BasicSwap/LTC-XMR/reverse-settlement/v1';}]){
   const wrong=structuredClone(btc);change(wrong);const value=encode(wrong);assert.throws(()=>validatePrivateBrowserCandidate(value.pin,value.raw,metadata,h('4')));
@@ -67,9 +73,9 @@ test('actual build hooks retain the selected pin when two reviewed pairs are pre
  const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='nativeSwapProductPlugin');assert(fn);
  const code=ts.transpileModule(fn.getText(ast).replace(/^export /,'')+';return nativeSwapProductPlugin',
   {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- const other=structuredClone(pin);other.initial.source.algorithmId=other.historical.source.algorithmId='BasicSwap/BTC-XMR/reverse-settlement/v1';
- other.initial.limits={ltcPrincipalAtoms:'100000',wowPrincipalAtoms:'1000000000',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'};
- const candidate={...evidence,initial:other.initial,historical:other.historical};let bytes=Buffer.from(JSON.stringify(candidate));
+ const other=structuredClone(pin);other.walletFingerprint=h('8');other.initial.source.algorithmId=other.historical.source.algorithmId='BasicSwap/BTC-XMR/reverse-settlement/v1';
+ other.initial.limits={ltcPrincipalAtoms:'100001',wowPrincipalAtoms:'1000000001',ltcFundingFeeAtoms:'10000',wowDepositFeeAtoms:'100000000',wowSweepFeeAtoms:'100000000'};
+ const candidate={...evidence,wallet:'bob',walletFingerprint:other.walletFingerprint,initial:other.initial,historical:other.historical};let bytes=Buffer.from(JSON.stringify(candidate));
  other.evidenceSha256=createHash('sha256').update(bytes).digest('hex');let selected:typeof other|null=other;
  const wallet=Buffer.from('inert wallet'),calls:(string|undefined)[]=[],emitted:any[]=[];
  const chromeKey='import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
@@ -124,4 +130,11 @@ test('the direct Firefox workspace guard refuses private Chrome selection',()=>{
   {env:{PATH:'/usr/bin:/bin',SMIRK_PRIVATE_CHROME_CANDIDATE:'/synthetic-unused'},encoding:'utf8'});
  assert.notEqual(run.status,0);
  assert.match(run.stderr,/Firefox refuses/);
+});
+
+test('an ordinary browser build keeps private injections null and public initial roles closed',()=>{
+ const keys=['SMIRK_PRIVATE_CHROME_CANDIDATE','SMIRK_PRIVATE_DESKTOP_CANDIDATE','SMIRK_NATIVE_SWAP_ADMISSION','SMIRK_NATIVE_SWAP_ADMISSION_SHA256','SMIRK_PUBLIC_RELEASE'],saved=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+ try{for(const key of keys)delete process.env[key];const plugin:any=nativeSwapProductPlugin('browser'),configuration=plugin.config({},{command:'build',mode:'production'});
+  assert.equal(configuration.define['import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__'],'null');assert.equal(configuration.define['import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__'],'null');assert.deepEqual(publicNativeReleaseRoles().initial,[]);
+ }finally{for(const key of keys){const value=saved[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });

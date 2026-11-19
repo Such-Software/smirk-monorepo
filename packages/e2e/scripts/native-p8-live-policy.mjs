@@ -1,12 +1,12 @@
-/** Two fixed Alice requester and stock privacy-maker variants. Public evidence never mints signing authority. */
+/** Two fixed requester wallets and stock privacy-maker variants. Public evidence never mints signing authority. */
 import {createHash} from 'node:crypto';
 import {readFileSync,lstatSync,fstatSync,readSync,openSync,writeSync,fsyncSync,closeSync,constants} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
-export const PURPOSE='alice-private-chrome-p8-reverse-requester';
+export const PURPOSE='private-chrome-p8-two-pair-reverse-requester';
 export const PAIR_SCOPES=Object.freeze({
- 'ltc-wow':Object.freeze({utxo:'ltc',privacy:'wow',utxoTicker:'LTC',privacyTicker:'WOW',utxoDecimals:8,privacyDecimals:11,coinFrom:9,coinTo:3,direction:'WowForLtc',amounts:Object.freeze({utxoAtoms:'110000',privacyAtoms:'11000000000'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'2000000000',privacySweepAtoms:'2000000000'})}),
- 'btc-xmr':Object.freeze({utxo:'btc',privacy:'xmr',utxoTicker:'BTC',privacyTicker:'XMR',utxoDecimals:8,privacyDecimals:12,coinFrom:6,coinTo:2,direction:'XmrForBtc',amounts:Object.freeze({utxoAtoms:'100000',privacyAtoms:'1000000000'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'100000000',privacySweepAtoms:'100000000'})}),
+ 'ltc-wow':Object.freeze({walletRole:'alice',utxo:'ltc',privacy:'wow',utxoTicker:'LTC',privacyTicker:'WOW',utxoDecimals:8,privacyDecimals:11,coinFrom:9,coinTo:3,direction:'WowForLtc',amounts:Object.freeze({utxoAtoms:'110000',privacyAtoms:'11000000000'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'2000000000',privacySweepAtoms:'2000000000'})}),
+ 'btc-xmr':Object.freeze({walletRole:'bob',utxo:'btc',privacy:'xmr',utxoTicker:'BTC',privacyTicker:'XMR',utxoDecimals:8,privacyDecimals:12,coinFrom:6,coinTo:2,direction:'XmrForBtc',amounts:Object.freeze({utxoAtoms:'100001',privacyAtoms:'1000000001'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'100000000',privacySweepAtoms:'100000000'})}),
 });
 // Compatibility names refer only to the original fixed LTC/WOW variant.
 export const AMOUNTS=PAIR_SCOPES['ltc-wow'].amounts,FEE_CAPS=PAIR_SCOPES['ltc-wow'].feeCaps;
@@ -45,9 +45,13 @@ export function decodePublic(raw){
 }
 export function validatePolicy(value){
  need(value!==null,'p8-source-closed');
- exact(value,['schema','purpose','pairId','amounts','feeCaps','case32','profileIdentitySha256','runtimeSha256','assetsSha256','chromiumSha256','nativeBuildSourceCommit40','nativeCanonicalSourceCommit40','clientSourceCommit40','artifactSha256','activationReviewSha256','walletFingerprint','extensionId','candidateEvidenceSha256','nativeTuple','backend','relayUrls','custodyConsumerSha256','stockOwnerSha256','campaignDirectory','campaign','oldIntentIds'],'p8-policy-fields');
+ exact(value,['schema','purpose','pairId','custody','amounts','feeCaps','case32','profileIdentitySha256','runtimeSha256','assetsSha256','chromiumSha256','nativeBuildSourceCommit40','nativeCanonicalSourceCommit40','clientSourceCommit40','artifactSha256','activationReviewSha256','walletFingerprint','extensionId','candidateEvidenceSha256','nativeTuple','backend','relayUrls','custodyConsumerSha256','stockOwnerSha256','campaignDirectory','campaign','oldIntentIds'],'p8-policy-fields');
  need(hex(value.nativeBuildSourceCommit40,40)&&hex(value.nativeCanonicalSourceCommit40,40)&&hex(value.clientSourceCommit40,40),'p8-policy-source-identities');
  const scope=pairScope(value.pairId);
+ exact(value.custody,['walletRole','profile','ownerDirectory'],'p8-policy-custody-fields');
+ need(value.custody.walletRole===scope.walletRole,'p8-policy-wallet-role');
+ for(const key of ['profile','ownerDirectory'])need(typeof value.custody[key]==='string'&&value.custody[key].startsWith('/home/jw/Build/')&&value.custody[key].length<=4096&&!/[\x00-\x1f\x7f]/.test(value.custody[key])&&resolve(value.custody[key])===value.custody[key],'p8-policy-custody-path');
+ need(!overlap(value.custody.profile,value.custody.ownerDirectory),'p8-policy-custody-overlap');
  need(canonicalValue(value.amounts)===canonicalValue(scope.amounts),'p8-policy-principals');
  exact(value.feeCaps,Object.keys(scope.feeCaps),'p8-policy-fee-caps');
  for(const key of Object.keys(scope.feeCaps))need(typeof value.feeCaps[key]==='string'&&/^[1-9][0-9]{0,19}$/.test(value.feeCaps[key])&&BigInt(value.feeCaps[key])<=BigInt(scope.feeCaps[key]),'p8-policy-fee-ceiling');
@@ -65,6 +69,18 @@ export function validatePolicy(value){
  need(Array.isArray(value.oldIntentIds)&&value.oldIntentIds.length<=64&&new Set(value.oldIntentIds).size===value.oldIntentIds.length&&value.oldIntentIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(id)),'p8-policy-old-intents');
  return value;
 }
+// Both entries remain source-selected. Runtime data cannot substitute a wallet or reuse another case.
+const overlap=(a,b)=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
+export function validatePrivateP8PolicyTable(table){
+ exact(table,['ltc-wow','btc-xmr'],'p8-source-pair-table');
+ for(const [pair,value] of Object.entries(table))if(value!==null){validatePolicy(value);need(value.pairId===pair,'p8-source-pair-binding');}
+ const a=table['ltc-wow'],b=table['btc-xmr'];
+ if(a&&b){
+  for(const field of ['case32','walletFingerprint','profileIdentitySha256'])need(a[field]!==b[field],'p8-source-case-or-wallet-reused');
+  for(const left of [a.custody.profile,a.custody.ownerDirectory,a.campaignDirectory])for(const right of [b.custody.profile,b.custody.ownerDirectory,b.campaignDirectory])need(!overlap(left,right),'p8-source-private-roots-overlap');
+ }
+ return table;
+}
 /** The source-selected scope is authority; a runtime hash binds fresh data only.
  * As in the owning stock CLI, the lead reviews --review/--expect-review bytes.
  * This reader cannot replace the stock owner's actual ledger/history checks. */
@@ -79,7 +95,7 @@ export function validateRuntimeReview(value,policy,source,now=Date.now()){
  validatePolicy(policy);
  exact(value,['schema','purpose','pairId','mode','case32','createdAt','validUntil','controllerSourceCommit40','clientSourceCommit40','nativeBuildSourceCommit40','nativeCanonicalSourceCommit40','artifactSha256','artifactDirectory','profile','out','wallet','walletFingerprint','extensionId','nativeTuple','amounts','feeCaps','backend','relayUrls','stockReference','offer','campaign','associationApproval','stockAcceptReview','stockInspectReview','catalogMode','storeMode','remoteSourceDirectory','remoteReviewPath'],'p8-runtime-fields');
  need(['assess','run'].includes(value.mode),'p8-runtime-mode');
- need(value.schema===1&&value.purpose===PURPOSE&&value.pairId===policy.pairId&&value.wallet==='alice'&&value.walletFingerprint===policy.walletFingerprint&&value.extensionId===policy.extensionId
+ need(value.schema===1&&value.purpose===PURPOSE&&value.pairId===policy.pairId&&value.wallet===pairScope(policy.pairId).walletRole&&value.profile===policy.custody.profile&&value.walletFingerprint===policy.walletFingerprint&&value.extensionId===policy.extensionId
   &&value.controllerSourceCommit40===source&&hex(source,40)&&value.clientSourceCommit40===policy.clientSourceCommit40&&value.nativeBuildSourceCommit40===policy.nativeBuildSourceCommit40&&value.nativeCanonicalSourceCommit40===policy.nativeCanonicalSourceCommit40&&value.artifactSha256===policy.artifactSha256&&value.case32===policy.case32&&hex(value.case32)&&hex(value.artifactSha256),'p8-runtime-identity');
  need(Number.isSafeInteger(value.createdAt)&&Number.isSafeInteger(value.validUntil)&&value.createdAt<=now&&now<value.validUntil&&value.validUntil-value.createdAt<=86400000,'p8-runtime-24h-window');
  need(canonicalValue(value.nativeTuple)===canonicalValue(policy.nativeTuple)&&canonicalValue(value.amounts)===canonicalValue(policy.amounts)&&canonicalValue(value.feeCaps)===canonicalValue(policy.feeCaps),'p8-runtime-economics-or-source');

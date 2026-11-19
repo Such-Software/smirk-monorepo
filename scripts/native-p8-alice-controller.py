@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fixed Alice P8 password/FIFO parent and public stock bridge. Closed in source."""
+"""Fixed two-pair P8 password/FIFO parent and public stock bridge. Closed in source."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -19,7 +19,7 @@ READER = ROOT / 'packages/e2e/scripts/native-ltc-recovery-password.py'
 CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
 SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
-PURPOSE = 'alice-private-chrome-p8-reverse-requester'
+PURPOSE = 'private-chrome-p8-two-pair-reverse-requester'
 PAIRS = ('ltc-wow', 'btc-xmr')
 FRAME_LIMIT = 65536
 TOTAL_LIMIT = 8 * 1024 * 1024
@@ -35,7 +35,7 @@ os.execvpe(sys.argv[3],sys.argv[3:],os.environ)
 
 class Refusal(Exception):
     def __init__(self, cause):
-        super().__init__('Fixed Alice P8 coordination refused.')
+        super().__init__('Fixed two-pair P8 coordination refused.')
         self.cause = cause
 
 def need(ok, cause):
@@ -105,7 +105,7 @@ def bridge_response(value,sequence):
 def terminal_result(value,pair,case,mode='run'):
     need(mode in ('assess','run'),'p8_result_mode')
     need(type(value)is dict and set(value)=={'schema','kind','pairId','case32','ok','cause','financialAuthority'}
-         and type(value['schema'])is int and value['schema']==1 and value['kind']==('alice-p8-readonly-assessment-result' if mode=='assess' else 'alice-p8-live-result')
+         and type(value['schema'])is int and value['schema']==1 and value['kind']==('private-p8-readonly-assessment-result' if mode=='assess' else 'private-p8-live-result')
          and value['pairId']==pair and value['case32']==case and type(value['ok'])is bool
          and type(value['cause'])is str and (value['cause']=='none' or re.fullmatch('p8-[a-z0-9-]{1,100}',value['cause'])) and value['ok']==(value['cause']=='none') and value['financialAuthority'] is False,'p8_result')
     return value
@@ -146,7 +146,7 @@ def unlock_local(reader,path,expected,pair):
         check();current_binding(reader,path,expected,pair,record)
         control=h.fifo(run/'operator-control.fifo',os.O_RDWR);approval=h.fifo(run/'operator-ack.fifo',os.O_RDWR)
         saved=reader.read_owned(run/'password-preflight.json',private=True);need(reader.decode(saved)==record,'p8_preflight_changed')
-        argv=[str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--existing-account-only','--minutes','5','--',str(h.PYTHON),'-I','-B',str(READER),'--alice-p8-read','--preflight-file',str(run/'password-preflight.json'),'--preflight-sha256',digest(saved),'--password-fifo',str(run/'password.fifo')]
+        argv=[str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--existing-account-only','--minutes','5','--',str(h.PYTHON),'-I','-B',str(READER),'--private-p8-read','--preflight-file',str(run/'password-preflight.json'),'--preflight-sha256',digest(saved),'--password-fifo',str(run/'password.fifo')]
         wrapper=h.Child(argv,h.clean_environment(cli=record['cli']['selection']),terminal=True,gated=True)
         own=h.process_identity(os.getpid(),command('--unlock-local',path,expected,pair));wrapped=h.process_identity(wrapper.process.pid)
         need(own['group']==own['pid']==own['session'] and wrapped['ppid']==own['pid'] and wrapped['group']==wrapped['pid'],'p8_wrapper_owner')
@@ -296,5 +296,5 @@ if __name__=='__main__':
     try:main()
     except BaseException as error:
         cause=getattr(error,'cause','p8_coordination_unknown');cause=cause if type(cause)is str and re.fullmatch('[a-z][a-z0-9_-]{1,127}',cause)else'p8_coordination_unknown'
-        print(json.dumps({'schema':1,'kind':'alice-p8-parent-refused','cause':cause,'credentialValuesIncluded':False,'financialAuthority':False}),file=sys.stderr)
+        print(json.dumps({'schema':1,'kind':'private-p8-parent-refused','cause':cause,'credentialValuesIncluded':False,'financialAuthority':False}),file=sys.stderr)
         raise SystemExit(1) from None

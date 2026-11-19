@@ -39,3 +39,9 @@ test('client mutation, native mutation and unrelated producer trees refuse',t=>{
 test('hidden index flags never admit a changed selector, executable mode or symlink',t=>{
  for(const kind of ['skip','assume','mode','symlink']){const f=fixture(t),name='packages/e2e/scripts/native-p8-live-selection.mjs';if(kind==='skip'||kind==='assume'){f.git('update-index',kind==='skip'?'--skip-worktree':'--assume-unchanged',name);f.write(name,'export const policy="unreviewed active scope";\n');assert.equal(f.git('status','--porcelain'),'');}else if(kind==='mode')chmodSync(join(f.root,name),0o755);else{unlinkSync(join(f.root,name));symlinkSync('native-p8-live.mjs',join(f.root,name));}assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));}
 });
+
+test('only the fixed operational controller may evolve without relabeling client artifact bytes',t=>{
+ const f=fixture(t);f.write('scripts/native-p8-alice-controller.py','synthetic reviewed two-pair controller\n');f.commit('test: fixed operational controller successor');
+ const joined=privateAliceSourceJoin(f.root,f.policy);assert.equal(joined.clientSourceCommit40,f.policy.clientSourceCommit40);assert.notEqual(joined.clientSourceCommit40,joined.controllerSourceCommit40);
+ f.write('scripts/other-financial-controller.py','unreviewed unrelated control\n');f.commit('test: unrelated control must refuse');assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));
+});

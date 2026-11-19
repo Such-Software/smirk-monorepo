@@ -17,7 +17,7 @@ function inventory(root,commit,paths,excluded=[]){
 }
 // Controller activation is confined to operational harnesses and these fixed
 // custody selectors. Every other tracked client/build input stays byte-identical.
-const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json'];
+const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json','scripts/native-p8-alice-controller.py'];
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs',
  'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',

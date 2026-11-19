@@ -4,13 +4,13 @@ import {mkdtempSync,chmodSync,writeFileSync,readFileSync,symlinkSync,rmSync,real
 import {tmpdir,homedir} from 'node:os';
 import {join} from 'node:path';
 import {alicePrivateChromeP8Policy} from './native-p8-live-selection.mjs';
-import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview} from './native-p8-live-policy.mjs';
+import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64),source='a'.repeat(40),now=1800000000000;
 function fixture(){
  const root='/home/jw/Build/synthetic-private-p8';
  const nativeTuple={nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4),algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'};
  const campaign={campaignId:'synthetic-p8',reviewDigest:h(8),network:'mainnet',caps:{LTC:'1000000',WOW:'100000000000'}};
- const policy={schema:1,purpose:PURPOSE,pairId:'ltc-wow',amounts:AMOUNTS,feeCaps:FEE_CAPS,case32:h(1),profileIdentitySha256:h(2),runtimeSha256:h(3),assetsSha256:h(4),chromiumSha256:h(5),nativeBuildSourceCommit40:'b'.repeat(40),nativeCanonicalSourceCommit40:'d'.repeat(40),clientSourceCommit40:'c'.repeat(40),artifactSha256:h(2),activationReviewSha256:h(5),walletFingerprint:h(6),extensionId:'a'.repeat(32),candidateEvidenceSha256:h(7),nativeTuple,backend:'https://public.example.invalid/api/v1',relayUrls:['wss://public.example.invalid/'],custodyConsumerSha256:h(8),stockOwnerSha256:h(9),campaignDirectory:root+'/campaign',campaign,oldIntentIds:['old-intent-must-be-owned-reconciled']};
+ const policy={schema:1,purpose:PURPOSE,pairId:'ltc-wow',custody:{walletRole:'alice',profile:root+'/profile',ownerDirectory:root+'/owner'},amounts:AMOUNTS,feeCaps:FEE_CAPS,case32:h(1),profileIdentitySha256:h(2),runtimeSha256:h(3),assetsSha256:h(4),chromiumSha256:h(5),nativeBuildSourceCommit40:'b'.repeat(40),nativeCanonicalSourceCommit40:'d'.repeat(40),clientSourceCommit40:'c'.repeat(40),artifactSha256:h(2),activationReviewSha256:h(5),walletFingerprint:h(6),extensionId:'a'.repeat(32),candidateEvidenceSha256:h(7),nativeTuple,backend:'https://public.example.invalid/api/v1',relayUrls:['wss://public.example.invalid/'],custodyConsumerSha256:h(8),stockOwnerSha256:h(9),campaignDirectory:root+'/campaign',campaign,oldIntentIds:['old-intent-must-be-owned-reconciled']};
  const review={schema:1,purpose:PURPOSE,pairId:'ltc-wow',mode:'run',remoteSourceDirectory:'/home/jw/src/synthetic-private-p8',remoteReviewPath:root+'/runtime.json',catalogMode:'open',storeMode:'open',case32:h(1),createdAt:now-1000,validUntil:now+86400000-1000,controllerSourceCommit40:source,clientSourceCommit40:policy.clientSourceCommit40,nativeBuildSourceCommit40:policy.nativeBuildSourceCommit40,nativeCanonicalSourceCommit40:policy.nativeCanonicalSourceCommit40,artifactSha256:h(2),artifactDirectory:root+'/artifact',profile:root+'/profile',out:root+'/out',wallet:'alice',walletFingerprint:policy.walletFingerprint,extensionId:policy.extensionId,nativeTuple,amounts:AMOUNTS,feeCaps:FEE_CAPS,backend:policy.backend,relayUrls:policy.relayUrls,stockReference:{...STOCK,observedAt:Math.floor(now/1000)-100,validUntil:Math.floor(now/1000)+80000,receiptPath:root+'/stock.json',receiptSha256:h(3)},offer:{eventId32:h(4),digest32:h(5),offerId28:'6'.repeat(56),sender33:'02'+h(7),validUntil:Math.floor(now/1000)+80000},campaign,associationApproval:root+'/association.json',stockAcceptReview:{path:root+'/accept.json',sha256:h(8)},stockInspectReview:{path:root+'/inspect.json',sha256:h(9)}};
  return {policy,review};
 }
@@ -47,3 +47,23 @@ test('bound runtime is a deeply immutable data snapshot, not a caller approval l
 });
 
 test('same fixed Alice assessment has no stock or effect scope',()=>{const {policy,review}=fixture();review.mode='assess';for(const key of ['offer','stockReference','stockAcceptReview','stockInspectReview','associationApproval'])review[key]=null;validateRuntimeReview(review,policy,source,now);for(const key of ['offer','stockReference','stockAcceptReview','stockInspectReview','associationApproval']){const bad=structuredClone(review);bad[key]={fake:'scope'};assert.throws(()=>validateRuntimeReview(bad,policy,source,now));}});
+
+test('BTC/XMR uses only the stock-valid one-atom successor with unchanged fee ceilings',()=>{
+ const {policy,review}=fixture(),scope=PAIR_SCOPES['btc-xmr'];
+ Object.assign(policy,{pairId:'btc-xmr',custody:{walletRole:'bob',profile:'/home/jw/Build/btc-private/profile',ownerDirectory:'/home/jw/Build/btc-private/owner'},amounts:scope.amounts,feeCaps:scope.feeCaps,campaign:{...policy.campaign,caps:{BTC:'110001',XMR:'1100000001'}}});
+ policy.nativeTuple.algorithmId='BasicSwap/BTC-XMR/reverse-settlement/v1';
+ Object.assign(review,{pairId:'btc-xmr',wallet:'bob',profile:policy.custody.profile,amounts:policy.amounts,feeCaps:policy.feeCaps,campaign:policy.campaign,nativeTuple:policy.nativeTuple});
+ assert.equal(policy.amounts.utxoAtoms,'100001');assert.equal(policy.amounts.privacyAtoms,'1000000001');
+ assert.deepEqual(policy.feeCaps,{utxoFundingAtoms:'10000',privacyDepositAtoms:'100000000',privacySweepAtoms:'100000000'});
+ validatePolicy(policy);validateRuntimeReview(review,policy,source,now);
+ for(const [key,value]of [['wallet','alice'],['profile','/home/jw/Build/synthetic-private-p8/profile']])assert.throws(()=>validateRuntimeReview({...review,[key]:value},policy,source,now));
+ for(const key of ['utxoAtoms','privacyAtoms'])for(const delta of [-1n,1n])assert.throws(()=>validatePolicy({...policy,amounts:{...policy.amounts,[key]:String(BigInt(policy.amounts[key])+delta)}}));
+ for(const key of Object.keys(policy.feeCaps))assert.throws(()=>validatePolicy({...policy,feeCaps:{...policy.feeCaps,[key]:String(BigInt(policy.feeCaps[key])+1n)}}));
+});
+test('fixed two-pair source table refuses shared wallets, cases, custody roots, or campaign books',()=>{
+ const a=fixture().policy,b=structuredClone(a),scope=PAIR_SCOPES['btc-xmr'];
+ Object.assign(b,{pairId:'btc-xmr',case32:h(2),walletFingerprint:h(7),profileIdentitySha256:h(8),custody:{walletRole:'bob',profile:'/home/jw/Build/independent-btc/profile',ownerDirectory:'/home/jw/Build/independent-btc/owner'},campaignDirectory:'/home/jw/Build/independent-btc/book',amounts:scope.amounts,feeCaps:scope.feeCaps,campaign:{...b.campaign,caps:{BTC:'110001',XMR:'1100000001'}}});b.nativeTuple.algorithmId='BasicSwap/BTC-XMR/reverse-settlement/v1';
+ const table={'ltc-wow':a,'btc-xmr':b};validatePrivateP8PolicyTable(table);validatePrivateP8PolicyTable({'ltc-wow':null,'btc-xmr':null});
+ for(const change of [b=>b.walletFingerprint=a.walletFingerprint,b=>b.case32=a.case32,b=>b.profileIdentitySha256=a.profileIdentitySha256,b=>b.custody.walletRole='alice',b=>b.custody.profile=a.custody.profile,b=>b.custody.ownerDirectory=a.custody.profile+'/nested',b=>b.campaignDirectory=a.campaignDirectory]){const bad=structuredClone(table);change(bad['btc-xmr']);assert.throws(()=>validatePrivateP8PolicyTable(bad));}
+ assert.throws(()=>validatePrivateP8PolicyTable({...table,'btc-wow':b}));
+});

@@ -143,15 +143,16 @@ def load_owner():
     _OWNER_FOR_DIAGNOSTICS = owner
     return owner
 
-def enrollment_binding():
+def enrollment_binding(role='alice'):
+    need(role in ('alice', 'bob'), 'enrollment_role')
     raw = read_owned(ENROLLMENT, private=True)
     need(digest(raw) == ENROLLMENT_SHA256, 'enrollment_changed')
     value = decode(raw)
     need(type(value) is dict and value.get('schema') == 1 and value.get('kind') == 'smirk-wallet-custody-result'
          and value.get('state') == 'custody-verified' and value.get('sourcePreserved') is True
          and all(value.get(k) is False for k in ('secretValuesIncluded', 'credentialDigestsIncluded', 'liveIdsIncluded')), 'enrollment_binding')
-    alice = [v for v in value.get('wallets', []) if type(v) is dict and v.get('role') == 'alice']
-    need(len(alice) == 1 and alice[0].get('state') in ('custody-persisted', 'existing-verified'), 'enrollment_alice')
+    selected = [v for v in value.get('wallets', []) if type(v) is dict and v.get('role') == role]
+    need(len(selected) == 1 and selected[0].get('state') in ('custody-persisted', 'existing-verified'), 'enrollment_role_missing')
 
 def local_binding(network, network_pins):
     pins = source_pins(network_pins)
@@ -166,18 +167,21 @@ def local_binding(network, network_pins):
               'enrollmentSha256': ENROLLMENT_SHA256, 'cli': cli, 'cliVersion': row['cliVersion'], 'role': 'alice', 'credentialValuesIncluded': False}
     return owner, row, record
 
-def public_metadata(fingerprint):
-    return {'app_id': 'smirk', 'purpose': 'dedicated_e2e_wallet_custody', 'network': 'mainnet', 'owner': 'jw acting for Such Software', 'role': 'alice',
+def public_metadata(fingerprint, role='alice'):
+    need(role in ('alice', 'bob'), 'password_role')
+    return {'app_id': 'smirk', 'purpose': 'dedicated_e2e_wallet_custody', 'network': 'mainnet', 'owner': 'jw acting for Such Software', 'role': role,
             'public_wallet_fingerprint': fingerprint, 'source_host': 'jw-laptop', 'source_preserved': True,
             'password_purpose': 'new_native_profile_and_archive', 'password_version': 1, 'existing_profile_password_match': 'not_claimed', 'recovery_status': 'unproven'}
 
-def allowed_cli(args, organization):
+def allowed_cli(args, organization, role='alice'):
+    if role not in ('alice', 'bob'): return False
+    title = 'prod/apps/smirk/test-wallet-' + role
     if args in (['--version'], ['status'], ['sync']):
         return True
     if args == ['list', 'organizations']:
         return True
     if args in (['list', 'org-collections', '--organizationid', organization], ['list', 'org-members', '--organizationid', organization],
-                ['list', 'items', '--search', TITLE, '--organizationid', organization]):
+                ['list', 'items', '--search', title, '--organizationid', organization]):
         return True
     if len(args) == 5 and args[:2] == ['get', 'org-collection'] and args[3:] == ['--organizationid', organization]:
         return type(args[2]) is str and bool(GUID.fullmatch(args[2]))
@@ -190,24 +194,25 @@ def stable_item(item):
          and item.get('isArchived', False) is False and item.get('active', True) is True, 'item_inactive')
     return item['id'], item['revisionDate']
 
-def read_alice(owner, call, row, fingerprint):
+def read_wallet(owner, call, row, fingerprint, role):
+    need(role in ('alice', 'bob'), 'password_role')
     """Fresh fixed title and scope, then independent stable-ID readback. No historical ID is invented."""
     call(['sync'])
     first = owner.observe_scope(call, row['reviewedAdminIds'])
     need(first['organizationId'] == row['organizationId'] and first['aclQualified'] is True and type(first['collection']) is dict
-         and first['collection']['name'] == COLLECTION and first['collection']['organizationId'] == row['organizationId'], 'alice_scope')
+         and first['collection']['name'] == COLLECTION and first['collection']['organizationId'] == row['organizationId'], 'wallet_scope')
     collection = first['collection']['id']
     need(type(collection) is str and GUID.fullmatch(collection) and (row['collectionId'] is None or row['collectionId'] == collection), 'collection_binding')
     owner.guarded_scope(call, row, collection)
     scope = {'organizationId': row['organizationId'], 'collectionIds': [collection], 'folderId': None}
-    fixed = owner.PURPOSES['alice']
-    need(fixed == {'title': TITLE, 'collection': COLLECTION, 'fields': ('mnemonic', 'native_profile_password_v1')}, 'alice_spec')
-    spec = dict(fixed, metadata=public_metadata(fingerprint))
+    fixed = owner.PURPOSES[role]
+    need(fixed == {'title': 'prod/apps/smirk/test-wallet-' + role, 'collection': COLLECTION, 'fields': ('mnemonic', 'native_profile_password_v1')}, 'wallet_spec')
+    spec = dict(fixed, metadata=public_metadata(fingerprint, role))
     item = owner.target_item(call, spec, scope)
     identity_before = stable_item(item)
     values = owner.exact_item(item, spec, scope)
     try:
-        need(hmac.compare_digest(owner.public_fingerprint(values['mnemonic']), fingerprint), 'alice_credential')
+        need(hmac.compare_digest(owner.public_fingerprint(values['mnemonic']), fingerprint), 'wallet_credential')
         second = owner.decode(call(['get', 'item', identity_before[0]]))
         try:
             need(stable_item(second) == identity_before, 'item_changed')
@@ -226,6 +231,9 @@ def read_alice(owner, call, row, fingerprint):
     finally:
         item.clear()
         values.clear()
+
+def read_alice(owner, call, row, fingerprint):
+    return read_wallet(owner, call, row, fingerprint, 'alice')
 
 def session_budget():
     value = decode(read_owned(BUDGET))
@@ -293,9 +301,11 @@ def deliver(fd, password, owner):
         frame[:] = b'\0' * len(frame)
         fcntl.fcntl(fd, fcntl.F_SETFL, flags)
 
-def read_in_session(owner, row, record, fd, *, stock=False, alice_p8=False):
-    need(not (stock and alice_p8), 'password_purpose_conflict')
-    if alice_p8:
+def read_in_session(owner, row, record, fd, *, stock=False, private_p8=False):
+    need(not (stock and private_p8), 'password_purpose_conflict')
+    role = record['selection']['walletRole'] if private_p8 else 'alice'
+    need(role in ('alice', 'bob'), 'password_role')
+    if private_p8:
         current_owner, current_row, current_record = p8_local_binding(Path(record['reviewPath']), record['reviewSha256'])
         need(owner is current_owner and row == current_row and record == current_record, 'p8_read_binding')
     if stock:
@@ -315,7 +325,7 @@ def read_in_session(owner, row, record, fd, *, stock=False, alice_p8=False):
     env.update(BITWARDENCLI_APPDATA_DIR=str(profile), BW_SESSION=session)
     buffers, password = [], bytearray()
     def call(args, payload=None):
-        need(payload is None and type(args) is list and allowed_cli(args, row['organizationId']), 'cli_readonly')
+        need(payload is None and type(args) is list and allowed_cli(args, row['organizationId'], role), 'cli_readonly')
         owner.check_canceled()
         category = CLI_PHASES.get(tuple(args), CLI_PHASES.get(tuple(args[:2])))
         need(category is not None, 'cli_readonly')
@@ -331,10 +341,10 @@ def read_in_session(owner, row, record, fd, *, stock=False, alice_p8=False):
             progress('session-validation')
             need(call(['--version']).decode('ascii').strip() == row['cliVersion'], 'cli_version')
             need(owner.decode(call(['status'])).get('status') == 'unlocked', 'session_locked')
-            password = read_alice(owner, call, row, record['selection']['walletFingerprint'])
+            password = read_wallet(owner, call, row, record['selection']['walletFingerprint'], role)
             progress('source-revalidation')
             owner.require_same_cli(cli)
-            if alice_p8:
+            if private_p8:
                 current_owner, current_row, current_record = p8_local_binding(Path(record['reviewPath']), record['reviewSha256'])
                 need(owner is current_owner and row == current_row and record == current_record, 'p8_read_binding')
             elif stock:
@@ -343,7 +353,7 @@ def read_in_session(owner, row, record, fd, *, stock=False, alice_p8=False):
             else:
                 current_network, current_pins = source_selection()
                 need(current_network == record['selection'] and source_pins(current_pins) == record['pins'], 'source_changed')
-            enrollment_binding()
+            enrollment_binding(role)
             need(owner.admission() == row, 'custody_admission_changed')
             owner.check_canceled()
             deliver(fd, password, owner)
@@ -566,7 +576,8 @@ def stock_main(argv):
     finally: os.close(fd)
 
 # A distinct, closed custody purpose. This does not select the stock-funding reader.
-P8_PURPOSE = 'alice-private-chrome-p8-reverse-requester'
+P8_PURPOSE = 'private-chrome-p8-two-pair-reverse-requester'
+P8_ROLES = {'ltc-wow': 'alice', 'btc-xmr': 'bob'}
 P8_SELECTION = ROOT / 'scripts/native-p8-alice-password-selection.json'
 P8_CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
 P8_CONTROLLER = ROOT / 'scripts/native-p8-alice-controller.py'
@@ -577,15 +588,26 @@ def p8_selections():
     need(type(value)is dict and set(value)=={'schema','purpose','pairs'} and type(value['schema'])is int
          and value['schema']==2 and value['purpose']==P8_PURPOSE and type(value['pairs'])is dict
          and set(value['pairs'])=={'ltc-wow','btc-xmr'}, 'p8_password_source_closed')
-    keys = {'schema','purpose','pairId','case32','walletFingerprint','extensionId','nodeSha256',
+    keys = {'schema','purpose','pairId','walletRole','profile','ownerDirectory','case32','walletFingerprint','extensionId','nodeSha256',
             'pythonSha256','readerSha256','consumerSha256','controllerSha256','profileIdentitySha256'}
     for pair,row in value['pairs'].items():
         if row is None:continue
         need(type(row)is dict and set(row)==keys and type(row['schema'])is int and row['schema']==1
-             and row['purpose']==P8_PURPOSE and row['pairId']==pair,'p8_password_selection')
+             and row['purpose']==P8_PURPOSE and row['pairId']==pair and row['walletRole']==P8_ROLES[pair],'p8_password_selection')
+        for key in ('profile','ownerDirectory'):
+            need(type(row[key])is str and row[key].startswith('/home/jw/Build/') and len(row[key])<=4096 and Path(row[key]).as_posix()==row[key] and '..' not in Path(row[key]).parts and not any(ord(c)<32 or ord(c)==127 for c in row[key]),'p8_profile_path')
+        need(row['profile']!=row['ownerDirectory'] and not row['profile'].startswith(row['ownerDirectory']+'/') and not row['ownerDirectory'].startswith(row['profile']+'/'),'p8_profile_overlap')
         need(type(row['extensionId'])is str and re.fullmatch('[a-p]{32}',row['extensionId'])
              and all(type(row[key])is str and HEX32.fullmatch(row[key]) and row[key]!='0'*64
-                     for key in keys-{'schema','purpose','pairId','extensionId'}),'p8_password_selection')
+                     for key in keys-{'schema','purpose','pairId','walletRole','profile','ownerDirectory','extensionId'}),'p8_password_selection')
+    active = [row for row in value['pairs'].values() if row is not None]
+    if len(active) == 2:
+        a,b=active
+        for key in ('case32','walletFingerprint','profileIdentitySha256'):
+            need(a[key]!=b[key],'p8_wallet_or_case_reused')
+        for left in (a['profile'],a['ownerDirectory']):
+            for right in (b['profile'],b['ownerDirectory']):
+                need(left!=right and not left.startswith(right+'/') and not right.startswith(left+'/'),'p8_profile_overlap')
     return value['pairs']
 
 
@@ -616,19 +638,20 @@ def p8_local_binding(review_path, expected, pair=None):
     need(check.returncode == 0 and 0 < len(check.stdout) <= 4096, 'p8_consumer_preflight')
     public = decode(check.stdout)
     need(type(public) is dict and set(public) == {'schema', 'purpose', 'pairId', 'case32', 'sourceCommit40',
-         'reviewSha256', 'walletFingerprint', 'extensionId', 'credentialValuesIncluded'}
+         'reviewSha256', 'walletFingerprint', 'extensionId', 'walletRole', 'profile', 'ownerDirectory', 'credentialValuesIncluded'}
          and public['schema'] == 1 and public['purpose'] == P8_PURPOSE and public['pairId']==pair
          and public['case32'] == selection['case32'] and public['sourceCommit40'] == pins['sourceCommit40']
          and public['reviewSha256'] == expected and public['walletFingerprint'] == selection['walletFingerprint']
-         and public['extensionId'] == selection['extensionId'] and public['credentialValuesIncluded'] is False,
+         and public['extensionId'] == selection['extensionId'] and public['walletRole']==selection['walletRole']
+         and public['profile']==selection['profile'] and public['ownerDirectory']==selection['ownerDirectory'] and public['credentialValuesIncluded'] is False,
          'p8_consumer_scope')
-    owner = stock_owner(); owner.require_no_core_dumps(); enrollment_binding()
+    owner = stock_owner(); owner.require_no_core_dumps(); enrollment_binding(selection['walletRole'])
     row = owner.admission()
-    need(row['publicFingerprints']['alice'] == selection['walletFingerprint'], 'p8_alice_fingerprint')
+    need(row['publicFingerprints'][selection['walletRole']] == selection['walletFingerprint'], 'p8_wallet_fingerprint')
     cli = owner.cli_snapshot(); need(cli['sha256'] == row['cliSha256'], 'p8_cli_admission')
-    return owner, row, {'schema': 1, 'kind': 'alice-p8-password-preflight', 'purpose': P8_PURPOSE,
+    return owner, row, {'schema': 1, 'kind': 'private-p8-password-preflight', 'purpose': P8_PURPOSE,
         'selection': selection, 'pins': pins, 'cli': cli, 'cliVersion': row['cliVersion'],
-        'enrollmentSha256': ENROLLMENT_SHA256, 'originalProfile': str(STOCK_PROFILE),
+        'enrollmentSha256': ENROLLMENT_SHA256, 'originalProfile': selection['profile'], 'ownerDirectory':selection['ownerDirectory'], 'walletRole':selection['walletRole'],
         'reviewPath': str(review_path), 'reviewSha256': expected, 'credentialValuesIncluded': False}
 
 
@@ -640,15 +663,15 @@ def p8_channel(preflight_path, channel_path, record):
          'p8_password_channel')
     source = read_owned(P8_CONTROLLER, 128*1024)
     need(digest(source) == record['selection']['controllerSha256'], 'p8_parent_source')
-    controller = types.ModuleType('fixed_alice_p8_parent');controller.__file__ = str(P8_CONTROLLER)
+    controller = types.ModuleType('fixed_private_p8_parent');controller.__file__ = str(P8_CONTROLLER)
     exec(compile(source, str(P8_CONTROLLER), 'exec'), vars(controller))
     return controller.password_channel(preflight_path, channel_path, record)
 
 
 def p8_main(argv):
     p8_selections()
-    parser = argparse.ArgumentParser(description='Fixed Alice P8 password read.')
-    parser.add_argument('--alice-p8-read', action='store_true', required=True)
+    parser = argparse.ArgumentParser(description='Fixed two-pair P8 password read.')
+    parser.add_argument('--private-p8-read', action='store_true', required=True)
     parser.add_argument('--preflight-file', type=Path, required=True)
     parser.add_argument('--preflight-sha256', required=True)
     parser.add_argument('--password-fifo', type=Path, required=True)
@@ -661,13 +684,13 @@ def p8_main(argv):
     owner, row, record = p8_local_binding(Path(retained['reviewPath']), retained['reviewSha256'])
     need(retained == record, 'p8_preflight_changed')
     fd = p8_channel(args.preflight_file, args.password_fifo, record)
-    try: read_in_session(owner, row, record, fd, alice_p8=True)
+    try: read_in_session(owner, row, record, fd, private_p8=True)
     finally: os.close(fd)
 
 
 def main(argv=None):
     values = list(sys.argv[1:] if argv is None else argv)
-    if '--alice-p8-read' in values:
+    if '--private-p8-read' in values:
         return p8_main(values)
     values = sys.argv[1:] if argv is None else argv
     if '--stock-read' in values:
