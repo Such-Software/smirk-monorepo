@@ -6,6 +6,7 @@ import {Socket} from 'node:net';
 import {userInfo} from 'node:os';
 import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
+import {requirePrivateP8ReceiptCapture} from './native-p8-receipt-capture.mjs';
 import {privateAliceSourceJoin} from './native-p8-source.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {drivePrivateAliceP8Ui} from './native-p8-alice-ui.mjs';
@@ -46,6 +47,7 @@ async function qualify(args,policy,source,review){
 export async function mainPrivateP8(args){
  const input=parsePrivateP8Args(args),policy=privateAliceP8Policy(input.pairId);validatePolicy(policy);environment();
  const source=privateAliceSourceJoin(ROOT,policy),review=admitPrivateP8Request(input,policy,source.controllerSourceCommit40);
+ if(review.mode==='run')requirePrivateP8ReceiptCapture(review);
  terminalScope={pairId:review.pairId,case32:review.case32,mode:review.mode};
  const {acquireFundingInspectionOwner,ORIGINAL_FUNDING_INSPECTION}=await import('./controlled-browser-funding-inspect.mjs');
  assertPrivateP8Custody(policy,review,ORIGINAL_FUNDING_INSPECTION);

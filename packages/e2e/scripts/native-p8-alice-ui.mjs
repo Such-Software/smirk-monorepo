@@ -5,6 +5,7 @@ import {setTimeout as pause} from 'node:timers/promises';
 import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile} from './native-p8-live-policy.mjs';
 import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
 import {awaitPublicCase,boundedTimeline,encodePublicObservation} from './native-p2p-public-record.mjs';
+import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
 const PROTOCOL_CONSENTS=['protocol-owner-confirm','protocol-messaging-confirm','protocol-leader-confirm','protocol-stage-confirm','settlement-approve'];
 const ACTIONS=new Set(['reverse-requester-prepare-connect','reverse-requester-publish-connect','reverse-requester-listen','reverse-requester-accept-ack','reverse-requester-prepare-intent','reverse-requester-publish-intent','reverse-requester-accept-reverse','reverse-requester-take-handoff','reverse-leader-open-catalog','reverse-leader-enroll-catalog','reverse-leader-materialize','reverse-leader-publish-accept','reverse-leader-listen','reverse-leader-prepare-recovery','reverse-leader-open-store','reverse-leader-enroll-store','reverse-leader-prepare-settlement','reverse-leader-take-settlement','native-settlement-watch','native-settlement-backup-prepare','native-settlement-backup-verify','native-settlement-fund','native-settlement-discover-wow','native-settlement-observe-wow','native-settlement-msg4','native-settlement-msg5','native-settlement-prepare-sweep','native-settlement-wow-sweep','native-settlement-refresh','native-recovery-refresh','native-p8-check-claim','native-p8-check-recipient','native-p8-close-continuation']);
 const MAX_SESSION_MS=4*60*60*1000;
@@ -109,6 +110,8 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   const stockStatus=await stock.waitCompleted(signal);
   need(receipt,'p8-recipient-receipt-unknown');const completion=verifyAliceP8Completion({review,facts,metadata,claim,receipt,stock:stockStatus});writeFileSync(join(review.out,'verified-recipient-public.json'),canonicalBytes(receipt),{mode:0o600,flag:'wx'});writeFileSync(join(review.out,'completion.json'),canonicalBytes(completion),{mode:0o600,flag:'wx'});
   for(const value of clips)encodePublicObservation(value.out,value.timeline.data);
-  return {completion,clips:clips.map(value=>({directory:value.out,releaseQualified:false})),withheldSavedContinuation:{from:privateStartedAt,until:Date.now(),recorded:false,reason:'normal-saved-recovery-is-private'},recovery:recovery()};
+  const canary=new footageTypes.Canary();canary.addLiteral(password);
+  const completedClip=await capturePrivateP8CompletedReceipt({page,context,origin,review,completion,receipt,stockStatus,assertCurrent:current,signal,footageTypes,canary});
+  return {completion,clips:[...clips.map(value=>({directory:value.out,releaseQualified:false})),{directory:completedClip.out,releaseQualified:false}],withheldSavedContinuation:{from:privateStartedAt,until:Date.now(),recorded:false,reason:'normal-saved-recovery-is-private'},recovery:recovery()};
  }finally{await stopClip();password='';}
 }

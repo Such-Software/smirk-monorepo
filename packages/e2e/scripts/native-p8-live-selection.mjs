@@ -7,3 +7,6 @@ export function privateAliceP8Policy(pairId){
  const value=structuredClone(privateAliceP8Policies[pairId]);const freeze=item=>{if(item&&typeof item==='object'){for(const child of Object.values(item))freeze(child);Object.freeze(item);}return item;};return freeze(value);
 }
 export const alicePrivateChromeP8Policy=privateAliceP8Policies['ltc-wow'];
+
+// Separate reviewed capture scope. Runtime receipts cannot enable either pair.
+export const privateP8ReceiptCapture=Object.freeze({'ltc-wow':false,'btc-xmr':false});
