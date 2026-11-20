@@ -10,6 +10,7 @@ import {mainPrivateP8} from './native-p8-live.mjs';
 import {privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
 import {requirePrivateP8ReceiptCapture,validateCompletedReceiptBinding} from './native-p8-receipt-capture.mjs';
 import {verifyAliceP8Completion} from './native-p8-alice-ui.mjs';
+import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 import {pairScope,need,P8Refusal,hash,canonicalBytes} from './native-p8-live-policy.mjs';
 
 const h=n=>n.toString(16).padStart(64,'0');
@@ -39,8 +40,9 @@ function fixture(out,pairId){
  const metadata={session32:receipt.session32,graphDigest32:receipt.graphDigest32,unsignedLockTxid:receipt.fundingTxid32};
  const facts={schema:1,kind:'native-ordinary-stock-case',role:'reverse-requester-leader',direction:scope.direction,phase:'awaiting-accept',financialAuthority:false,stockReceiptVerified:false,walletFingerprint:review.walletFingerprint,clientSourceCommit40:review.clientSourceCommit40,economicAmounts:{ltcAtoms:scope.amounts.utxoAtoms,wowAtoms:scope.amounts.privacyAtoms},relayUrls:review.relayUrls,offer:{...review.offer,proposal:{protocol_version:'8',coin_from:String(scope.coinFrom),coin_to:String(scope.coinTo)}},source:{...nativeTuple,sourceCommit40:review.nativeBuildSourceCommit40,algorithmId:`BasicSwap/${scope.utxoTicker}-${scope.privacyTicker}/leader-settlement/v1`},submittedBid:{id28:'b'.repeat(56),eventId32:h(49),frameDigest32:h(50)},acceptedBid:null,backendIdentity32:receipt.backendIdentity32};
  const claim={schema:1,kind:'historical-native-ltc-claim-readiness',status:'ready',session32:receipt.session32,fundingTxid32:receipt.fundingTxid32,claimTxid32:h(51),confirmations:6,nativeVerificationRequired:true,canFund:false,financialAuthority:false};
- const stockStatus={schema:1,phase:'bid-status',case32:review.case32,pairId,direction:scope.direction,protocol:8,sourceCommit:'d9313b20fc131251b50a4cf1cbcabeefbb006656',offerId28:review.offer.offerId28,bidId28:facts.submittedBid.id28,bidState:8,completed:true,stockAssertionOnly:true,confirmationDepth:null,financialAuthority:false,settlementVerified:false};
- return {review,receipt,facts,metadata,claim,stockStatus};
+ const stockStatus={schema:1,phase:'bid-status',case32:review.case32,pairId,direction:scope.direction,protocol:8,sourceCommit:'d9313b20fc131251b50a4cf1cbcabeefbb006656',offerId28:review.offer.offerId28,bidId28:facts.submittedBid.id28,bidState:8,completed:true,stockAssertionOnly:true,confirmationDepth:null,financialAuthority:false,settlementVerified:false,privacyLockObserved:true,observedAt:Math.floor(Date.now()/1000),stateUpdatedAt:null};
+ const stockPrivacyLock={...stockStatus,bidState:11,completed:false,observedAt:stockStatus.observedAt-10};
+ return {review,receipt,facts,metadata,claim,stockStatus,stockPrivacyLock};
 }
 
 async function completionTail(f,{captureFailure=false,foreignCase=false}={}){
@@ -52,7 +54,7 @@ async function completionTail(f,{captureFailure=false,foreignCase=false}={}){
  let captureCalls=0,proofChecks=0;const page={},context={},signal={aborted:false},sentinel=new Error('synthetic capture refusal'),password='fundless-canary-placeholder';
  class Canary{addLiteral(value){this.passwordBound=value===password;}}
  const current=()=>{};
- const realm=vm.createContext({...f,Buffer,Date,join,hash,canonicalBytes,writeFileSync,page,context,origin:'chrome-extension://'+f.review.extensionId,current,signal,password,footageTypes:{Canary},privateStartedAt:Date.now(),recovery:()=>({syntheticReadOnlyRecovery:true}),clips:[],encodePublicObservation(){assert.fail('no existing clips in this fixture');},verifyAliceP8Completion(value){proofChecks++;return verifyAliceP8Completion(value);},async capturePrivateP8CompletedReceipt(args){
+ const realm=vm.createContext({...f,Buffer,Date,join,hash,canonicalBytes,writeFileSync,savePrivateP8StockViews,page,context,origin:'chrome-extension://'+f.review.extensionId,current,signal,password,footageTypes:{Canary},privateStartedAt:Date.now(),recovery:()=>({syntheticReadOnlyRecovery:true}),clips:[],encodePublicObservation(){assert.fail('no existing clips in this fixture');},verifyAliceP8Completion(value){proofChecks++;return verifyAliceP8Completion(value);},async capturePrivateP8CompletedReceipt(args){
   captureCalls++;assert.equal(args.page,page);assert.equal(args.context,context);assert.equal(args.review,f.review);assert.equal(args.receipt,f.receipt);assert.equal(args.stockStatus,f.stockStatus);assert.equal(args.assertCurrent,current);assert.equal(args.signal,signal);assert.equal(args.canary.passwordBound,true);assert.equal(Object.hasOwn(args,'password'),false);
   assert.deepEqual(JSON.parse(readFileSync(join(f.review.out,'completion.json'))),JSON.parse(JSON.stringify(args.completion)));
   assert.deepEqual(JSON.parse(readFileSync(join(f.review.out,'verified-recipient-public.json'))),f.receipt);
@@ -62,9 +64,12 @@ async function completionTail(f,{captureFailure=false,foreignCase=false}={}){
  }});
  const module=new vm.SourceTextModule(`export async function finish(){${code}}`,{context:realm});await module.link(()=>assert.fail('unexpected tail import'));await module.evaluate();return {run:module.namespace.finish,state:()=>({captureCalls,proofChecks}),sentinel};
 }
-for(const pair of ['ltc-wow','btc-xmr'])test(`${pair} actual completion tail saves verified proof before the receipt-only clip`,async t=>{
+for(const pair of ['ltc-wow','btc-xmr'])test(`${pair} actual completion tail saves verified proof before the receipt clip and stock views`,async t=>{
  const out=realpathSync(mkdtempSync(join(tmpdir(),'smirk-p8-capture-integration-')));t.after(()=>rmSync(out,{recursive:true,force:true}));const f=fixture(out,pair),tail=await completionTail(f),result=await tail.run();
  assert.ok(result.clips.some(clip=>clip.directory===join(out,'05-public-completion')&&clip.releaseQualified===false));assert.equal(result.completion.walletRole,f.review.wallet);assert.equal(result.completion.financialAuthority,false);assert.equal(result.withheldSavedContinuation.recorded,false);assert.equal(tail.state().captureCalls,1);
+ const stockView=JSON.parse(readFileSync(join(out,'stock-status','observations.json')));
+ assert.equal(stockView.fundingTxid32,result.completion.utxoFundingTxid32);
+ assert.equal(stockView.frames.find(frame=>frame.state===8).stockStatusSha256,result.completion.stockStatusSha256);
 });
 for(const failure of ['capture-refusal','foreign-case','native-proof-refusal'])test(`${failure} cannot erase completion proof or replay funding for video`,async t=>{
  const out=realpathSync(mkdtempSync(join(tmpdir(),'smirk-p8-capture-refusal-')));t.after(()=>rmSync(out,{recursive:true,force:true}));const f=fixture(out,'btc-xmr');if(failure==='native-proof-refusal')f.receipt.nativeSignedWireMatched=false;
