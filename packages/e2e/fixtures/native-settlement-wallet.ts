@@ -13,7 +13,7 @@ export function submittedCreditEvidence(wire:string,transaction:string,tipHeight
 }
 const check = (value:unknown,cause:string):void => {if(!value)throw new Error(cause);};
 const wait=async(predicate:()=>boolean,cause:string)=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error(cause);await new Promise(r=>setTimeout(r,5));}};
-type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify'|'native-connect'|'native-bid'|'native-public-inspection'|'native-leader-prepare'|'native-leader-materialize'|'native-ready-prepare';
+type TimingOperation='artifact-initialization'|'synthetic-wallet-create'|'wallet-session-signing'|'native-ready-protocol'|'wallet-password-verify'|'native-connect'|'native-bid'|'native-public-inspection'|'native-leader-prepare'|'native-leader-materialize'|'native-ready-prepare'|'settlement-store-enroll'|'native-capsule-prepare';
 const timing=(operation:TimingOperation,edge:'begin'|'end')=>console.info('smirk-settlement-timing:'+JSON.stringify({operation,edge,monotonicMs:Math.floor(performance.now())}));
 async function measured<T>(operation:TimingOperation,work:()=>Promise<T>):Promise<T>{timing(operation,'begin');try{return await work();}finally{timing(operation,'end');}}
 function measuredSync<T>(operation:TimingOperation,work:()=>T):T{timing(operation,'begin');try{return work();}finally{timing(operation,'end');}}
@@ -189,7 +189,7 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
   inspectCandidateWithoutEffects('msg3',[msg3],()=>journal!.inspectLeaderRecovery!(msg3),[()=>journal!.inspectLeaderRecovery!(new Uint8Array([0]))]);
  }
  phase='ready_v5';const prepared=await measured('native-ready-prepare',()=>approved(journal!.prepareLeaderRecovery!(msg3),input.password));check(prepared.fundingReady===false,'ready_authority_widened');
- phase='settlement_enroll';await approved(journal.enrollSettlementStore!(),input.password);
+ phase='settlement_enroll';await measured('settlement-store-enroll',()=>approved(journal!.enrollSettlementStore!(),input.password));
  const policy=JSON.stringify({schema:1,wowDestination:wallet.addresses.wow,wowMaxFee:'1000000000',wowFeePerWeight:'1',wowFeeMask:'1',wowRestoreOrigin:'10',fundingValidUntil:String(Math.floor(Date.now()/1000)+600),wowMinConfirmations:10,ltcLockMinConfirmations:6,ltcReleaseMarginSeconds:3600,refundSpendMinConfirmations:6});
  phase='capsule';if(input.mode==='late-wrapper-expiry'){
    const signal=walletKeystore.captureSessionSignal(wallet),captureSignal=walletKeystore.captureSessionSignal.bind(walletKeystore),add=signal.addEventListener;
@@ -198,18 +198,18 @@ export async function run(input:{password:string;mode:PublicCase['mode'];relay:s
    walletKeystore.captureSessionSignal=((...args:Parameters<typeof captureSignal>)=>{const actual=captureSignal(...args);if(nativeAcquired)armed=true;return actual;}) as typeof walletKeystore.captureSessionSignal;
    signal.addEventListener=function(...args:Parameters<typeof add>){const value=add.apply(this,args);if(armed&&!fired&&args[0]==='abort'){fired=true;offset+=31000;}return value;};
    try{
-     let refused=false;try{settlement=await approved(journal.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve');}catch{refused=true;}
+     let refused=false;try{settlement=await measured('native-capsule-prepare',()=>approved(journal!.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve'));}catch{refused=true;}
      check(refused&&fired&&nativeCloses===1&&nativeFrees===1,'late_wrapper_not_retired_once');
      const ids=await owner.listNativeSettlements();check(ids.length===1&&acquiredPublic,'late_case_missing');await walletKeystore.lock();await new Promise(r=>setTimeout(r,20));check(nativeCloses===1&&nativeFrees===1,'wallet_lock_double_freed_wrapper');check(walletSigns===0&&(await stats()).fundingPosts===0,'late_wrapper_funded');
      phase='complete';return{schema:1,mode:input.mode,id:ids[0]!,...acquiredPublic!,properties:['controlled monotonic expiry at actual wallet-signal listener registration after genuine native return closes/frees the wrapper once; subsequent real wallet lock cannot double free or fund it']};
    }finally{walletKeystore.captureSessionSignal=captureSignal;signal.addEventListener=add;if(own)Object.defineProperty(performance,'now',own);else Reflect.deleteProperty(performance,'now');}
  }
  if(input.mode==='late-acquisition'){
-   let refused=false;try{settlement=await approved(journal.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve');}catch{refused=true;}
+   let refused=false;try{settlement=await measured('native-capsule-prepare',()=>approved(journal!.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve'));}catch{refused=true;}
    check(refused&&acquiredPublic&&nativeCloses>0&&nativeFrees>0,'late_native_exposure_not_retired');check(walletSigns===0&&(await stats()).fundingPosts===0,'late_acquisition_funded');
    const ids=await owner.listNativeSettlements();check(ids.length===1,'late_case_missing');phase='complete';return{schema:1,mode:input.mode,id:ids[0]!,...acquiredPublic!,properties:['actual native capsule acquisition completes, real31second expiry suppresses exposure, and the newly acquired native handle is closed and freed before any wallet signature or POST']};
  }
- settlement=await approved(journal.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve');check(nativeCase,'genuine_native_case');
+ settlement=await measured('native-capsule-prepare',()=>approved(journal!.prepareFundedLeader!(policy,[input.relay]),input.password,'settlement-approve'));check(nativeCase,'genuine_native_case');
  timing('native-ready-protocol','end');
  phase='watch_preflight_source';const preflight=JSON.parse(new TextDecoder().decode(nativeCase!.fixtureLtcEvidence(105n,empty,empty)));preflight.lock=null;preflight.refund=null;preflight.claim=null;preflight.unspent.lock.rows=[];preflight.unspent.refund.rows=[];await control({ltc:preflight});
  if(input.mode.startsWith('watch-')){
