@@ -47,6 +47,13 @@ export function publicSettlementTiming(text){
  return {operation:value.operation,edge:value.edge,monotonicMs:value.monotonicMs};}catch{return;}
 }
 export function remainingCaseTime(deadline,now=performance.now()){const remaining=deadline-now;if(!Number.isFinite(remaining)||remaining<=0)throw Error('Settlement case deadline exceeded');return remaining;}
+/**
+ * How long the harness observes one case. This bounds observation only; product, wire and funding
+ * deadlines are unchanged. stale-preflight-funding sleeps 31 seconds by design, and on a contended
+ * shared runner (run 19270) that case needed about 184 seconds, overrunning the former 180-second
+ * window. 300 seconds leaves margin while a genuine hang still reports within five minutes.
+ */
+export const SETTLEMENT_CASE_OBSERVATION_MS=300000;
 const settlementCaseTimeouts=new WeakMap();
 /** Observe one original absolute case deadline. Expiry does not retire browser work. */
 export async function settlementCaseDeadline(work,deadline){
@@ -224,7 +231,7 @@ try{
     const pageAt=async ctx=>{if(typeof ctx.routeWebSocket!=='function')throw Error('WebSocket interception unavailable');await ctx.routeWebSocket('**/*',route=>{if(route.url()===relay){route.connectToServer();return;}blocked++;route.close();});await ctx.route('**/*',route=>{if(allowedRequest(route.request().url(),origin))return route.continue();blocked++;return route.abort();});const page=await ctx.newPage();activePage=page;page.on('pageerror',error=>{const m=error.message;pageError=/before initialization/.test(m)?'module_initialization_cycle':/chrome/.test(m)?'chrome_unavailable':/undefined|Cannot read properties/.test(m)?'undefined_member':/export/.test(m)?'module_export':error.name==='TypeError'?'TypeError':error.name==='ReferenceError'?'ReferenceError':'script_error';});await page.goto(origin);await page.bringToFront();await page.waitForFunction(()=>!!globalThis.settlementFixture);return page;};
     let page=await pageAt(context);const tracker=await common.installOwnerPhaseSink(page,options.browser,()=>{});await common.installContinuationPeer(page,origin,tracker,peer,options.browser);const browser=await page.evaluate(()=>navigator.userAgent);
     page.on('console',message=>{const timing=publicSettlementTiming(message.text());if(timing){lastPublicTiming=Object.freeze({...timing});console.log(JSON.stringify({diagnostic:'settlement-phase',mode,...timing}));}});
-    const deadline=performance.now()+180000,running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
+    const deadline=performance.now()+SETTLEMENT_CASE_OBSERVATION_MS,running=page.evaluate(input=>settlementFixture.run(input),{password,mode,relay});void running.catch(()=>{});
     let expected;if(['ready-only','watch-missing-ltc','watch-false-wow','watch-ltc-404','late-acquisition','late-wrapper-expiry'].includes(mode))expected=await settlementCaseDeadline(running,deadline);
     else{const files=join(q,mode+'-saved-file');await mkdir(files,{mode:0o700});expected=await settlementCaseDeadline(Promise.all([running,settlementSavedFileInteraction(page,context,files,value=>{filePhase=value;},deadline,origin)]).then(([value])=>value),deadline);}
     assert.equal(expected.schema,1);assert.match(expected.id,/^[0-9a-f]{64}$/);assert.equal(expected.mode,mode);

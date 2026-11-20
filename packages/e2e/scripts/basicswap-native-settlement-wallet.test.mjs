@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import {build} from 'esbuild';
 import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin, settlementCaseDeadline, settlementFailureProjection } from './basicswap-native-settlement-wallet.mjs';
+import { SETTLEMENT_CASE_OBSERVATION_MS, admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin, settlementCaseDeadline, settlementFailureProjection } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const pairModule=await build({entryPoints:[new URL('../../core/src/swaps/basicswap/chain-pair.ts',import.meta.url).pathname],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent'});
 const {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromDirection,nativePairFromAssets}=await import('data:text/javascript;base64,'+Buffer.from(pairModule.outputFiles[0].contents).toString('base64'));
@@ -263,4 +263,14 @@ test('diagnostic selection executes only the failed finite case and cannot repor
  assert.deepEqual(select({},all),all);assert.deepEqual(select({diagnosticReadyOnly:true},all),['ready-only']);
  const result=new Function('options','results','return ('+summary.getText(tree)+');')({diagnosticReadyOnly:true},[]);
  assert.equal(result.diagnosticOnly,true);assert.equal(result.fullSuiteQualified,false);assert.ok(result.limits.includes('No activation or publication'));
+});
+
+test('every case deadline derives from the named observation budget, which fits the deliberate preflight aging and the CI step',async()=>{
+ const source=await readFile(new URL('./basicswap-native-settlement-wallet.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(source,/performance\.now\(\)\s*\+\s*[0-9]/,'no case deadline is a bare numeric literal');
+ assert.match(source,/performance\.now\(\)\s*\+\s*SETTLEMENT_CASE_OBSERVATION_MS/,'the case loop uses the named budget');
+ // Run 19270 needed about 184 seconds for stale-preflight-funding, including its deliberate 31-second wait.
+ assert.ok(SETTLEMENT_CASE_OBSERVATION_MS>=184000+60000,'at least a minute of margin over the observed slow case');
+ // Cases fail fast, so at most one per browser can sit at the deadline; both together stay within half of the 60-minute step.
+ assert.ok(2*SETTLEMENT_CASE_OBSERVATION_MS<=30*60000,'two hung cases still leave the step room to finish');
 });
