@@ -167,7 +167,8 @@ async function retainedBrowser({chromium,profile,extension,expectedProfile,expec
  }catch(error){caught=true;primary=error;}
  retiring=true;
  const failures=[];const attempt=async task=>{try{return await task();}catch{failures.push('funding_browser_retirement_step_unknown');return undefined;}};
- if(browser?.isConnected())await attempt(()=>bound((async()=>{const session=await browser.newBrowserCDPSession();try{await session.send('Browser.close');}catch{/* Browser close may retire the CDP session before acknowledgement. */}finally{try{await session.detach();}catch{}}})(),3000,'funding_browser_close_timeout'));
+ // Browser.close retires its sessions. Detaching afterward can stay pending after the process exits.
+ if(browser?.isConnected())await attempt(()=>bound((async()=>{const session=await browser.newBrowserCDPSession();try{await session.send('Browser.close');}catch{/* Browser close may retire the CDP session before acknowledgement. */}})(),3000,'funding_browser_close_timeout'));
  if(child&&!directTerminal)await attempt(()=>bound(closed,3000,'funding_browser_child_close_timeout'));
  if(child&&group){
   let observed=await attempt(()=>waitForFundingBrowserGroupAbsence(group,3000));
