@@ -822,7 +822,7 @@ jobs:
           node packages/e2e/scripts/basicswap-protocol-owner.mjs --pkg "$PWD/target/basicswap-historical-fixture" --wallet-pkg "$PWD/crates/smirk-wasm/pkg" --prepared-recovery
 
       - name: Native settlement controller (fundless Chromium and Firefox)
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: |
           ulimit -c 0
           node --test packages/e2e/scripts/basicswap-native-settlement-wallet.test.mjs

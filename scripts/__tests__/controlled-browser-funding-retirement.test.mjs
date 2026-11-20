@@ -62,20 +62,36 @@ test('an unfinished process metadata observer keeps retirement unqualified',asyn
  assert.equal(work,false);assert.equal(retirement.callbackTerminal,false);assert.equal(retirement.terminal,false);assert.ok(retirement.retirementErrors>0);
 });
 
-test('actual owner waits for a descendant after normal direct-child exit without forcing the group',async t=>{
+test('terminal browser close does not detach its closed session and still waits for descendants',async t=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),'funding-browser-owner-')));t.after(()=>rm(root,{recursive:true,force:true}));
  const profile=join(root,'profile'),extension=join(root,'extension'),executable=join(root,'browser');
  await mkdir(profile,{mode:0o700});await mkdir(extension,{mode:0o700});
  const script="const fs=require('node:fs');const cp=require('node:child_process');const dir=process.argv.find(x=>x.startsWith('--user-data-dir=')).split('=').slice(1).join('=');cp.spawn(process.execPath,['-e','setTimeout(()=>{},700)'],{stdio:'ignore'}).unref();process.on('SIGUSR1',()=>process.exit(0));fs.writeFileSync(dir+'/DevToolsActivePort.pending','9222\\n/devtools/browser/abc\\n',{mode:0o600});fs.renameSync(dir+'/DevToolsActivePort.pending',dir+'/DevToolsActivePort');setInterval(()=>{},1000);";
  const shellQuote=value=>"'"+value.replace(/'/g,"'\\''")+"'";
  const program=Buffer.from('#!/bin/sh\nexec '+shellQuote(process.execPath)+' -e '+shellQuote(script)+' -- "$@"\n');await writeFile(executable,program,{mode:0o700});
- const digest=createHash('sha256').update(program).digest('hex'),id='a'.repeat(32);let owned,retirement,connected=true,work=false;
+ const digest=createHash('sha256').update(program).digest('hex'),id='a'.repeat(32);let owned,retirement,connected=true,work=false,detachCalled=false;
  const worker={evaluate:async()=>id,url:()=>`chrome-extension://${id}/background.js`};
  const context={pages:()=>[],serviceWorkers:()=>[worker]};
- const browser={isConnected:()=>connected,contexts:()=>[context],newBrowserCDPSession:async()=>({send:async()=>{process.kill(owned.pid,'SIGUSR1');connected=false;},detach:async()=>{}})};
+ const browser={isConnected:()=>connected,contexts:()=>[context],newBrowserCDPSession:async()=>({send:async()=>{process.kill(owned.pid,'SIGUSR1');connected=false;},detach:()=>{detachCalled=true;return new Promise(()=>{});}})};
  const chromium={executablePath:()=>executable,connectOverCDP:async()=>{assert.ok(owned);return browser;}};
  const result=await withRetainedFundingBrowser({chromium,profile,extension,expectedProfile:await retainedFundingProfileIdentity(profile),expectedExtensionId:id,expectedExecutableSha256:digest,observeProcess:async value=>{owned=value;}},async()=>{assert.ok(owned);work=true;return 'done';},async value=>{retirement=value;});
- assert.equal(work,true);assert.equal(result.value,'done');assert.equal(retirement.processGroup,owned.processGroup);assert.equal(retirement.groupAbsent,true);assert.equal(retirement.normalExit,true);assert.deepEqual(retirement.signals,[]);
+ assert.equal(work,true);assert.equal(result.value,'done');assert.equal(detachCalled,false);assert.equal(retirement.retirementErrors,0);assert.equal(retirement.processGroup,owned.processGroup);assert.equal(retirement.groupAbsent,true);assert.equal(retirement.normalExit,true);assert.deepEqual(retirement.signals,[]);
+});
+
+test('a close acknowledgement cannot qualify a browser process that remains alive',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'funding-browser-owner-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const profile=join(root,'profile'),extension=join(root,'extension'),executable=join(root,'browser');
+ await mkdir(profile,{mode:0o700});await mkdir(extension,{mode:0o700});
+ const script="const fs=require('node:fs');const cp=require('node:child_process');const dir=process.argv.find(x=>x.startsWith('--user-data-dir=')).split('=').slice(1).join('=');cp.spawn(process.execPath,['-e','setTimeout(()=>{},700)'],{stdio:'ignore'}).unref();process.on('SIGUSR1',()=>process.exit(0));fs.writeFileSync(dir+'/DevToolsActivePort.pending','9222\\n/devtools/browser/abc\\n',{mode:0o600});fs.renameSync(dir+'/DevToolsActivePort.pending',dir+'/DevToolsActivePort');setInterval(()=>{},1000);";
+ const shellQuote=value=>"'"+value.replace(/'/g,"'\\''")+"'";
+ const program=Buffer.from('#!/bin/sh\nexec '+shellQuote(process.execPath)+' -e '+shellQuote(script)+' -- "$@"\n');await writeFile(executable,program,{mode:0o700});
+ const digest=createHash('sha256').update(program).digest('hex'),id='a'.repeat(32);let owned,retirement,connected=true,work=false,detachCalled=false;
+ const worker={evaluate:async()=>id,url:()=>`chrome-extension://${id}/background.js`};
+ const context={pages:()=>[],serviceWorkers:()=>[worker]};
+ const browser={isConnected:()=>connected,contexts:()=>[context],newBrowserCDPSession:async()=>({send:async()=>{connected=false;},detach:()=>{detachCalled=true;return new Promise(()=>{});}})};
+ const chromium={executablePath:()=>executable,connectOverCDP:async()=>{assert.ok(owned);return browser;}};
+ await assert.rejects(withRetainedFundingBrowser({chromium,profile,extension,expectedProfile:await retainedFundingProfileIdentity(profile),expectedExtensionId:id,expectedExecutableSha256:digest,observeProcess:async value=>{owned=value;}},async()=>{assert.ok(owned);work=true;return 'done';},async value=>{retirement=value;}));
+ assert.equal(work,true);assert.equal(retirement.processGroup,owned.processGroup);assert.equal(retirement.directChildTerminal,true);assert.equal(retirement.groupAbsent,true);assert.equal(retirement.normalExit,false);assert.ok(retirement.signals.length>0);assert.ok(retirement.retirementErrors>0);
 });
 
 test('Darwin owned zombie metadata is present until a later signal probe proves ESRCH',async()=>{

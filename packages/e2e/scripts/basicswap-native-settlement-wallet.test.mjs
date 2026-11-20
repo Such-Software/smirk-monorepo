@@ -7,7 +7,7 @@ import { join, dirname } from 'node:path';
 import {build} from 'esbuild';
 import {PUBLIC_PEER_HOST_IMPORTS} from './basicswap-owned-peer-worker.mjs';
 import { randomUUID } from 'node:crypto';
-import { admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin } from './basicswap-native-settlement-wallet.mjs';
+import { SETTLEMENT_CASE_OBSERVATION_MS, admit, allowedRequest, admitExports, main, nativeSettlementPrivateBindings, activateSettlementQualification, projectSettlementClosedLeader, projectSettlementClosedLtcInstallation, boundedFundedPreparationDiagnostic, publicSettlementTiming, remainingCaseTime, listenSettlementLoopback, settlementQualificationOrigin, settlementCaseDeadline, settlementFailureProjection } from './basicswap-native-settlement-wallet.mjs';
 import { nativeWalletBundle } from './basicswap-browser-builders.mjs';
 const pairModule=await build({entryPoints:[new URL('../../core/src/swaps/basicswap/chain-pair.ts',import.meta.url).pathname],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent'});
 const {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromDirection,nativePairFromAssets}=await import('data:text/javascript;base64,'+Buffer.from(pairModule.outputFiles[0].contents).toString('base64'));
@@ -72,6 +72,8 @@ test('synthetic LTC selector projection changes only the literal and rejects for
 });
 test('runner requires one explicit supported browser and closed absolute arguments', () => {
   for (const browser of ['chromium','firefox']) assert.equal(admit(args(browser),{}).browser,browser);
+  assert.equal(admit([...args('firefox'),'--diagnostic-ready-only'],{}).diagnosticReadyOnly,true);
+  assert.notEqual(admit(args('firefox'),{}).diagnosticReadyOnly,true);
   for (const input of [[],args('webkit'),[...args('chromium'),'--skip'],['--pkg','relative',...args('chromium').slice(2)],
     args('chromium').slice(0,6),['--pkg',base+'/../other',...args('chromium').slice(2)]]) assert.throws(()=>admit(input,{}));
   for (const field of ['PWDEBUG','DEBUG','NODE_OPTIONS','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','PLAYWRIGHT_FIREFOX_EXECUTABLE_PATH']) assert.throws(()=>admit(args('chromium'),{[field]:randomUUID()}));
@@ -120,6 +122,7 @@ test('an early owned-operation refusal survives approval polling without a missi
 });
 test('phase diagnostics project only fixed operation names and bounded numeric timing',()=>{
  const prefix='smirk-settlement-timing:',value={operation:'synthetic-wallet-create',edge:'end',monotonicMs:170000};assert.deepEqual(publicSettlementTiming(prefix+JSON.stringify(value)),value);
+ for(const operation of ['settlement-store-enroll','native-capsule-prepare'])assert.deepEqual(publicSettlementTiming(prefix+JSON.stringify({...value,operation})),{...value,operation});
  for(const bad of [{...value,operation:'PRIVATE_CANARY'},{...value,edge:'PRIVATE_CANARY'},{...value,detail:'PRIVATE_CANARY'},{...value,monotonicMs:-1},{...value,monotonicMs:1.5}])assert.equal(publicSettlementTiming(prefix+JSON.stringify(bad)),undefined);
  assert.equal(publicSettlementTiming('unowned console content'),undefined);
 });
@@ -164,10 +167,10 @@ test('actual outer catch preserves branded peer import refusal before any browse
  const source=await readFile(new URL('./basicswap-native-settlement-wallet.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('runner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);let clause;
  const visit=node=>{if(ts.isCatchClause(node)&&node.block.getText(tree).includes('const result=closedResult??'))clause=node;ts.forEachChild(node,visit);};visit(tree);assert.ok(clause);
  const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
- const invoke=new AsyncFunction('error','common','activePage','bounded','closedResult','mode','blocked','started','performance','results','writeReport','q','console',clause.block.getText(tree).slice(1,-1));
+ const invoke=new AsyncFunction('error','common','activePage','bounded','closedResult','mode','blocked','started','performance','results','writeReport','q','console','settlementFailureProjection','lastPublicTiming',clause.block.getText(tree).slice(1,-1));
  for(const error of [primary,Object.assign(Error('PRIVATE_CANARY'),{kind:'public-peer-refused',stage:'host-import'})]){
   const results=[],writes=[],logs=[];
-  await assert.rejects(invoke(error,common,undefined,async work=>work,undefined,'ready-only',0,0,{now:()=>17},results,async(path,bytes)=>writes.push({path,bytes}),'/inert-output',{log:value=>logs.push(value)}));
+  await assert.rejects(invoke(error,common,undefined,async work=>work,undefined,'ready-only',0,0,{now:()=>17},results,async(path,bytes)=>writes.push({path,bytes}),'/inert-output',{log:value=>logs.push(value)},settlementFailureProjection,undefined));
   assert.equal(results.length,1);assert.deepEqual(results[0].ownerFailure,common.ownerFailureProjection(error));
   assert.equal(results[0].phase,'unknown');assert.ok(!JSON.stringify({results,writes,logs}).includes('PRIVATE_CANARY'));
  }
@@ -234,4 +237,40 @@ test('actual historical callback keeps live synthetic source and stored identity
  const bind=pair=>create({current(){calls++;if(!current)throw Error('revoked');}},{schema:1},()=>Error('refused'),()=>{if(!stored)throw Error('stored');},'1'.repeat(64),()=>({}),{},()=>{throw Error('ordinary path must not be used');},()=> 'browser',{},pair,LEGACY_NATIVE_CHAIN_PAIR);
  const invoke=bind(LEGACY_NATIVE_CHAIN_PAIR);invoke();assert.equal(calls,1);current=false;assert.throws(invoke);current=true;stored=false;assert.throws(invoke);stored=true;
  assert.throws(bind(nativePairFromAssets('btc','xmr')));
+});
+
+
+test('case deadline brands only its own pending-work observation and never claims retirement',async()=>{
+ let release,settled=false;const work=new Promise(resolve=>{release=resolve;});void work.then(()=>{settled=true;});
+ let failure;try{await settlementCaseDeadline(work,performance.now()+20);}catch(error){failure=error;}
+ const unknown=()=>({kind:'unknown-owner-failure'}),projection=settlementFailureProjection(failure,unknown);
+ assert.equal(projection.kind,'settlement-case-deadline');assert.equal(projection.workRetired,false);assert.ok(projection.remainingMs>0&&projection.remainingMs<=20);assert.equal(settled,false);
+ for(const value of [Error('Settlement case observation deadline exceeded.'),Object.assign(Error('PRIVATE_CANARY'),projection),{get message(){throw Error('PRIVATE_CANARY');}}])assert.deepEqual(settlementFailureProjection(value,unknown),unknown());
+ release('late');assert.equal(await work,'late');assert.equal(settled,true);assert.equal(projection.workRetired,false);
+ const actual=Error('PRIVATE_CANARY');await assert.rejects(settlementCaseDeadline(Promise.reject(actual),performance.now()+1000),error=>error===actual);
+});
+
+
+test('diagnostic selection executes only the failed finite case and cannot report full-suite qualification',async()=>{
+ const ts=(await import('typescript')).default,source=await readFile(new URL('./basicswap-native-settlement-wallet.mjs',import.meta.url),'utf8'),tree=ts.createSourceFile('runner.mjs',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ let modes,summary;
+ const visit=node=>{
+  if(ts.isForOfStatement(node)&&ts.isVariableDeclarationList(node.initializer)&&node.initializer.declarations.some(row=>ts.isIdentifier(row.name)&&row.name.text==='mode'))modes=node.expression;
+  if(ts.isObjectLiteralExpression(node)&&node.properties.some(row=>ts.isPropertyAssignment(row)&&row.name.getText(tree)==='sourceBeforeAfterMatch'))summary=node;
+  ts.forEachChild(node,visit);
+ };visit(tree);assert.ok(modes&&summary);
+ const select=new Function('options','CASES','return ('+modes.getText(tree)+');'),all=['ready-only','funding-unknown','complete-sweep'];
+ assert.deepEqual(select({},all),all);assert.deepEqual(select({diagnosticReadyOnly:true},all),['ready-only']);
+ const result=new Function('options','results','return ('+summary.getText(tree)+');')({diagnosticReadyOnly:true},[]);
+ assert.equal(result.diagnosticOnly,true);assert.equal(result.fullSuiteQualified,false);assert.ok(result.limits.includes('No activation or publication'));
+});
+
+test('every case deadline derives from the named observation budget, which fits the deliberate preflight aging and the CI step',async()=>{
+ const source=await readFile(new URL('./basicswap-native-settlement-wallet.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(source,/performance\.now\(\)\s*\+\s*[0-9]/,'no case deadline is a bare numeric literal');
+ assert.match(source,/performance\.now\(\)\s*\+\s*SETTLEMENT_CASE_OBSERVATION_MS/,'the case loop uses the named budget');
+ // Run 19270 needed about 184 seconds for stale-preflight-funding, including its deliberate 31-second wait.
+ assert.ok(SETTLEMENT_CASE_OBSERVATION_MS>=184000+60000,'at least a minute of margin over the observed slow case');
+ // Cases fail fast, so at most one per browser can sit at the deadline; both together stay within half of the 60-minute step.
+ assert.ok(2*SETTLEMENT_CASE_OBSERVATION_MS<=30*60000,'two hung cases still leave the step room to finish');
 });
