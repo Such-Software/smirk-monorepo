@@ -56,8 +56,8 @@ export async function mainPrivateP8(args){
  if(input.mode==='--owner'){const {runPrivateP8Owner}=await import('./native-p8-owner.mjs');return runPrivateP8Owner({root:ROOT,input,review,policy});}
  if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner,prechargePrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner,args=>prechargePrivateP8StockOwner({...args,campaign:policy.campaign,campaignDirectory:policy.campaignDirectory,oldIntentIds:policy.oldIntentIds}));return null;}
  const admitted=await qualify(input,policy,source,review);
- if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
  if(review.mode==='assess'){const {preparePrivateAssessment}=await import('./native-p8-assess.mjs');await preparePrivateAssessment();}
+ if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
  need(process.platform==='linux'&&fstatSync(3).isFIFO()&&fstatSync(4).isSocket(),'p8-owned-private-public-channels-required');
  const controller=new AbortController(),parent=process.ppid,abort=()=>controller.abort(),timer=setInterval(()=>{if(process.ppid!==parent)abort();},250);process.on('SIGTERM',abort);process.on('SIGINT',abort);
 
