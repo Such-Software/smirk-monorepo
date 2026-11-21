@@ -45,3 +45,17 @@ test('only the fixed operational controller may evolve without relabeling client
  const joined=privateAliceSourceJoin(f.root,f.policy);assert.equal(joined.clientSourceCommit40,f.policy.clientSourceCommit40);assert.notEqual(joined.clientSourceCommit40,joined.controllerSourceCommit40);
  f.write('scripts/other-financial-controller.py','unreviewed unrelated control\n');f.commit('test: unrelated control must refuse');assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));
 });
+
+
+test('only named operational retirement and placement tests can evolve independently of product bytes',t=>{
+ const f=fixture(t);
+ for(const name of ['scripts/__tests__/controlled-browser-funding-retirement.test.mjs','scripts/__tests__/ordinary-artifact-placement.test.mjs','scripts/tests/test_native_p8_alice_controller.py']){
+  f.write(name,'synthetic operational regression successor\n');f.commit('test: operational regression successor');
+  const joined=privateAliceSourceJoin(f.root,f.policy);assert.equal(joined.clientSourceCommit40,f.policy.clientSourceCommit40);
+ }
+ const controller=f.git('rev-parse','HEAD');
+ for(const name of ['scripts/__tests__/other-product.test.mjs','packages/extension/src/popup/index.tsx','packages/core/src/pin.ts','crates/native/src/lib.rs','.gitea/workflows/ci.yml']){
+  f.git('checkout','-q','--detach',controller);f.write(name,'synthetic unrelated or product input change\n');f.commit('test: product input must remain bound');
+  assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));
+ }
+});

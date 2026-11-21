@@ -1,14 +1,61 @@
 /** Normal UI public balance projection. Input availability remains unknown. */
-import {need} from './native-p8-live-policy.mjs';
+import {need,hex,hash,canonicalValue} from './native-p8-live-policy.mjs';
+import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+let contracts;
+async function publicContracts(){
+ contracts??=Promise.all([import('tsx/esm/api')]).then(async([{tsImport}])=>{
+  const ts=createRequire(import.meta.url)('typescript'),path=new URL('../../extension/src/background/dapp/provider.ts',import.meta.url),source=ts.createSourceFile(path.pathname,await readFile(path,'utf8'),ts.ScriptTarget.Latest,true),keys=[];
+  // Read the source-owned key without executing its unrelated SDK workspace dist.
+  for(const statement of source.statements)if(ts.isVariableStatement(statement)&&statement.modifiers?.some(item=>item.kind===ts.SyntaxKind.ExportKeyword))for(const declaration of statement.declarationList.declarations)if(ts.isIdentifier(declaration.name)&&declaration.name.text==='PUBLIC_CACHE_KEY'&&declaration.initializer&&ts.isStringLiteral(declaration.initializer))keys.push(declaration.initializer.text);
+  need(keys.length===1&&keys[0].length>0&&keys[0].length<=128,'p8-assessment-public-cache-contract');
+  const [backend,runtime]=await Promise.all([
+   tsImport(new URL('../../core/src/api/backend-config.ts',import.meta.url).href,import.meta.url),
+   tsImport(new URL('../../core/src/swaps/basicswap/settlement-runtime.ts',import.meta.url).href,import.meta.url)]);
+  return {keys:Object.freeze([keys[0],backend.BACKEND_CONFIG_KEY]),readBackendConfig:backend.readBackendConfig,backendIdentity:runtime.settlementBackendIdentity};
+ });return contracts;
+}
+/** Pure module preparation before custody, no browser or storage read. */
+export async function preparePrivateAssessment(){await publicContracts();}
 export function privateAliceBalanceProjection(asset,readiness,atoms){
  need(['btc','ltc','wow','xmr'].includes(asset)&&['hidden','loading','unknown','observed','absent'].includes(readiness),'p8-assessment-asset-shape');
  if(readiness==='observed'){need(typeof atoms==='string'&&/^(0|[1-9][0-9]{0,19})$/.test(atoms)&&BigInt(atoms)<=0xffffffffffffffffn,'p8-assessment-balance-shape');return Object.freeze({asset,balanceAtoms:atoms,readiness:'observed',inputReadiness:'unknown',chainConfirmation:'unknown'});}
  return Object.freeze({asset,balanceAtoms:null,readiness:readiness==='hidden'?'unknown':readiness,inputReadiness:'unknown',chainConfirmation:'unknown'});
 }
-export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice'){
+/** Only the existing public cache and backend-choice keys, never a storage enumeration. */
+export async function readPrivateAssessmentPublicState(page){
+ const {keys}=await publicContracts();
+ return page.evaluate(async keys=>{
+  const values=await chrome.storage.local.get(keys),cache=values[keys[0]],backend=values[keys[1]];
+  return {cache:cache?{fingerprint:cache.fingerprint,backendUrl:cache.backendUrl,unlockedAt:cache.unlockedAt,sessionExpiresAtMs:cache.sessionExpiresAtMs,
+   ltcAddress:cache.addresses?.ltc,wowAddress:cache.addresses?.wow}:null,
+   backend:backend?{url:backend.url,apiStyle:backend.apiStyle,chosenAt:backend.chosenAt}:null};
+ },keys);
+}
+/** The public cache writer derives this identity from the newly unlocked wallet.
+ * Its unchanged unlockedAt is the cache generation, not a signing authority. */
+export async function privateAlicePrechargeIdentity(before,after,binding,now=Date.now()){
+ need(binding&&hex(binding.walletFingerprint)&&typeof binding.backend==='string'&&Number.isSafeInteger(binding.unlockedAfterMs)
+  &&Number.isSafeInteger(now)&&binding.unlockedAfterMs<=now,'p8-assessment-identity-scope');
+ need(before&&after&&canonicalValue(before)===canonicalValue(after),'p8-assessment-public-context-changed');
+ const c=before.cache;need(c&&c.fingerprint===binding.walletFingerprint&&Number.isSafeInteger(c.unlockedAt)&&c.unlockedAt>=binding.unlockedAfterMs
+  &&c.unlockedAt<=now&&now-c.unlockedAt<5000&&(c.sessionExpiresAtMs===undefined||Number.isSafeInteger(c.sessionExpiresAtMs)&&c.sessionExpiresAtMs>now),'p8-assessment-public-wallet-stale-or-changed');
+ need([c.ltcAddress,c.wowAddress].every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!/[\x00-\x20\x7f]/.test(value)),'p8-assessment-public-address-shape');
+ const {keys,readBackendConfig,backendIdentity}=await publicContracts();
+ const backend=await readBackendConfig({get:async key=>{need(key===keys[1],'p8-assessment-public-key');return before.backend;}});
+ need(backend&&backend.url===binding.backend&&c.backendUrl===binding.backend&&backend.apiStyle==='namespaced'
+  &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
+ return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),ltcAddressSha256:hash(Buffer.from(c.ltcAddress,'utf8')),wowAddressSha256:hash(Buffer.from(c.wowAddress,'utf8'))});
+}
+export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice',binding){
  need(['alice','bob'].includes(wallet),'p8-assessment-wallet-role');
- const route=page.getByTestId('native-swap-route'),identityObservedAt=Date.now();const authenticated=await route.count()===1&&await route.getAttribute('data-native-private-wallet-admitted')==='true';
+ const identityObservedAt=Date.now(),started=performance.now();
+ const current=()=>{assertCurrent();need(Date.now()>=identityObservedAt&&Date.now()-identityObservedAt<5000&&performance.now()-started<5000,'p8-assessment-identity-aged');};
+ const admitted=async()=>{current();const route=page.getByTestId('native-swap-route');return await route.count()===1&&await route.getAttribute('data-native-private-wallet-admitted')==='true'&&await page.getByTestId('lockscreen-password-input').count()===0;};
+ const authenticated=await admitted(),before=authenticated?await readPrivateAssessmentPublicState(page):null;
  await page.getByTestId('nav-tab-home').click();const assets=[];
- for(const asset of ['btc','ltc','wow','xmr']){assertCurrent();need(Date.now()-identityObservedAt<5000,'p8-assessment-identity-aged');if(!authenticated){assets.push(privateAliceBalanceProjection(asset,'unknown',null));continue;}const row=page.getByTestId('asset-row-'+asset),count=await row.count();need(count<=1,'p8-assessment-asset-not-unique');if(!count){assets.push(privateAliceBalanceProjection(asset,'absent',null));continue;}assets.push(privateAliceBalanceProjection(asset,await row.getAttribute('data-balance-readiness'),await row.getAttribute('data-balance-atoms')));}
- return Object.freeze({schema:1,kind:'private-two-pair-four-asset-readonly-assessment',observedAt:Date.now(),assets:Object.freeze(assets),wallet:authenticated?wallet:null,walletIdentity:authenticated?'source-selected-current-unlocked-wallet':'unknown',inputReadiness:'unknown',stockReadiness:'unknown',financialAuthority:false,sendPermission:false,settlementVerified:false,releaseQualified:false});
+ for(const asset of ['btc','ltc','wow','xmr']){current();if(!authenticated){assets.push(privateAliceBalanceProjection(asset,'unknown',null));continue;}const row=page.getByTestId('asset-row-'+asset),count=await row.count();need(count<=1,'p8-assessment-asset-not-unique');if(!count){assets.push(privateAliceBalanceProjection(asset,'absent',null));continue;}assets.push(privateAliceBalanceProjection(asset,await row.getAttribute('data-balance-readiness'),await row.getAttribute('data-balance-atoms')));}
+ let publicIdentity=null;
+ if(authenticated){await page.getByTestId('nav-tab-swap').click();await page.getByTestId('swap-provider-p2p_nostr').click();need(await admitted(),'p8-assessment-current-wallet-not-admitted');const after=await readPrivateAssessmentPublicState(page);current();publicIdentity=await privateAlicePrechargeIdentity(before,after,binding);current();}
+ return Object.freeze({schema:1,kind:'private-two-pair-four-asset-readonly-assessment',observedAt:Date.now(),assets:Object.freeze(assets),wallet:authenticated?wallet:null,walletIdentity:authenticated?'source-selected-current-unlocked-wallet':'unknown',publicIdentity,inputReadiness:'unknown',stockReadiness:'unknown',financialAuthority:false,sendPermission:false,settlementVerified:false,releaseQualified:false});
 }

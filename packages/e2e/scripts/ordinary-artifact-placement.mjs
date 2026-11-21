@@ -15,8 +15,8 @@ const BASE='/home/jw/Build/smirk-first-native-r6-case-20261027';
 const ORIGINAL=Object.freeze({extension:BASE+'/prepared/extension',profile:BASE+'/alice-profile-r1',
  ownerDirectory:'/home/jw/Build/smirk-ltc-funded-recovery-20261104',extensionId:'bleihakflfjkkellikdlfjkgbcbmcmil',
  preparation:BASE+'/prepared/preparation.json',preparationSha256:'ad766a68881aec2ee187afd3d1ed4b26d8f791ac8df2cbd55b06c0502ef2a5cc'});
-const FLEET='/home/jw/src/such-fleet-controlled-browser-funding-20261109';
-const FLEET_COMMIT='8f7e42b1ab411548635a3b3c2fb35235a828f40a';
+const FLEET='/home/jw/src/such-fleet-smirk-p8-verifier-20261120';
+const FLEET_COMMIT='85b1819e7f7dd2f9230fc880347cd67ba1243721';
 const SELF='packages/e2e/scripts/ordinary-artifact-placement.mjs';
 const SELECTION='packages/e2e/scripts/ordinary-artifact-placement-selection.mjs';
 const SOURCE_FILES=Object.freeze([SELF,
@@ -27,7 +27,7 @@ const SOURCE_FILES=Object.freeze([SELF,
  'packages/e2e/fixtures/E-swaps-build.mjs','packages/e2e/scripts/rebind-release-candidate.mjs',
  'packages/e2e/fixtures/release-candidate.mjs','packages/e2e/fixtures/release-candidate.json',
  'scripts/release-artifacts.mjs','scripts/release-admission.mjs','scripts/stage-collected-candidate.mjs','scripts/native-release-product.mjs']);
-const MODES=Object.freeze(['standard-vite-browser-qualification-v1','staged-recording-candidate-v1']);
+const MODES=Object.freeze(['standard-vite-browser-qualification-v1','protected-private-chrome-assembly-v1','staged-recording-candidate-v1']);
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
 const hex=(v,n=64)=>typeof v==='string'&&new RegExp('^[0-9a-f]{'+n+'}$').test(v)&&/[1-9a-f]/.test(v);
@@ -102,7 +102,9 @@ async function source(review,h){
  need(git(ROOT,['remote','get-url','such-gitea']).toString().trim()==='ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git','placement_source_remote');
  const head=git(ROOT,['rev-parse','HEAD']).toString().trim();need(hex(head,40)&&hex(review.codeBaseCommit,40),'placement_source_commit');
  fields(review.sourceInputs,SOURCE_FILES,'placement_source_inputs');git(ROOT,['merge-base','--is-ancestor',review.codeBaseCommit,head]);
- for(const name of SOURCE_FILES){const raw=git(ROOT,['show',review.codeBaseCommit+':'+name]);need(hex(review.sourceInputs[name])&&hash(raw)===review.sourceInputs[name]
+ // The protected ancestor anchors lineage. Reviewed input hashes bind the actual
+ // clean execution HEAD, including a reviewed owner correction rebased by Gitea.
+ for(const name of SOURCE_FILES){const raw=git(ROOT,['show',head+':'+name]);need(hex(review.sourceInputs[name])&&hash(raw)===review.sourceInputs[name]
   &&hash(await h.read(join(ROOT,name),4*1024*1024))===hash(raw),'placement_retained_source_changed');}
  need(hash(await h.read(join(ROOT,SELECTION),65536))===hash(git(ROOT,['show',head+':'+SELECTION])),'placement_selector_changed');
  const node=await realpath(process.execPath);need(node===review.runtime.nodePath&&process.version===review.runtime.nodeVersion
@@ -132,7 +134,10 @@ async function protectedSource(head,h){
  // Reuse the enrolled read-only protected-source gate. No Vault or full local gate.
  const before=await fleetSource(h);
  const env={PATH:process.env.PATH,HOME:homedir(),LANG:'C',LC_ALL:'C',PYTHONDONTWRITEBYTECODE:'1',...(process.env.SSH_AUTH_SOCK?{SSH_AUTH_SOCK:process.env.SSH_AUTH_SOCK}:{})};
- const child=spawn(join(FLEET,'scripts/verify-protected-green-ssh.sh'),['--target','such-gitea/smirk-monorepo','--commit',head,'--source-repo',ROOT],{detached:true,stdio:['ignore','inherit','inherit'],env});
+ const child=spawn(join(FLEET,'scripts/verify-protected-green-ssh.sh'),[
+  '--target','such-gitea/smirk-monorepo','--commit',head,'--source-repo',ROOT,
+  '--campaign-release-adapter','smirk_private_p8_qualification',
+ ],{detached:true,stdio:['ignore','inherit','inherit'],env});
  let terminal=false,code=null,spawnError=false;const done=new Promise(resolve=>{child.once('error',()=>{spawnError=true;terminal=true;resolve();});child.once('close',value=>{code=value;terminal=true;resolve();});});
  const wait=async ms=>{let timer;try{await Promise.race([done,new Promise(resolve=>{timer=setTimeout(resolve,ms);})]);}finally{clearTimeout(timer);}};
  await wait(120000);
@@ -190,6 +195,48 @@ function nativeGraph(inventory,review,h){
 }
 async function evidence(review,candidate,h){
  const mode=review.evidence.kind;
+ if(mode==='protected-private-chrome-assembly-v1'){
+  fields(review.evidence,['kind','assemblyResult','assemblyTerminal','assemblyLog','nativeAdmission','candidateEvidence'],'placement_private_evidence_schema');
+  const e=review.evidence,r=await jsonReference(e.assemblyResult,h),t=await jsonReference(e.assemblyTerminal,h,65536),
+   a=await jsonReference(e.nativeAdmission,h,65536),grant=await jsonReference(e.candidateEvidence,h,65536),
+   p=h.parse(candidate.bytes.get('native-swap/provenance.json'));
+  await reference(e.assemblyLog,h,4*1024*1024);
+  need(r.schema===1&&r.kind==='q1-actual-protected-private-chrome-assembly-result'
+   &&r.status==='protected-source-assembly-passed-runtime-admission-held'&&r.sourceCommit===review.candidateClientCommit
+   &&hex(r.sourceTree,40)&&git(ROOT,['rev-parse',r.sourceCommit+'^{tree}']).toString().trim()===r.sourceTree
+   &&r.sourceProtectedQualified===true&&r.sourceClean===true&&absolute(r.artifactDirectory)
+   &&r.artifactSha256===candidate.sha256&&equal(r.files,candidate.files)
+   &&r.provenance?.sha256===hash(candidate.bytes.get('native-swap/provenance.json'))
+   &&r.terminalReceipt?.sha256===e.assemblyTerminal.sha256&&r.nativeRebuilt===false&&r.nativeArtifactsUnchanged===true
+   &&r.profileOrCustodyRead===false&&r.financialActivation===false&&r.releaseQualified===false,'placement_private_assembly_binding');
+  need(t.schema===1&&t.kind==='actual-protected-q1-frontend-assembly-terminal'&&t.exitCode===0
+   &&t.sourceCommit===r.sourceCommit&&t.sourceTree===r.sourceTree&&t.sourceProtectedQualified===true
+   &&t.nativeBuildSourceCommit===r.nativeBuildSourceCommit&&t.nativeAdmissionSha256===r.nativeAdmissionSha256
+   &&t.candidateEvidenceSha256===r.candidateEvidenceSha256&&t.log?.sha256===e.assemblyLog.sha256
+   &&t.financialActivation===false&&t.linuxProfileBrowserOrCustodyAction===false,'placement_private_terminal_binding');
+  need(a.schema===1&&a.selector===p.selector&&a.bindingsVersion===p.bindingsVersion&&hex(a.buildSourceCommit,40)
+   &&a.buildSourceCommit===p.buildSourceCommit&&a.buildSourceCommit===r.nativeBuildSourceCommit
+   &&e.nativeAdmission.sha256===p.admissionSha256&&e.nativeAdmission.sha256===r.nativeAdmissionSha256
+   &&a.qualification?.sha256===p.qualificationSha256&&hex(p.qualificationSha256)
+   &&a.sourceManifest?.sha256===review.native.nativeInputsDigest32&&a.moduleSha256===review.native.productGlueDigest32
+   &&a.wasmSha256===review.native.productWasmDigest32,'placement_private_native_binding');
+  git(ROOT,['merge-base','--is-ancestor',a.buildSourceCommit,r.sourceCommit]);
+  need(p.privateChrome===true&&p.candidateEnabled===true&&p.releaseQualified===false
+   &&p.candidateEvidenceSha256===e.candidateEvidence.sha256&&r.candidateEvidenceSha256===e.candidateEvidence.sha256
+   &&grant.schema===1&&grant.kind==='private-chrome-p8-reverse-requester'&&grant.wallet==='alice'
+   &&hex(grant.walletFingerprint)&&grant.walletFingerprint===p.privateWalletFingerprint
+   &&grant.walletFingerprint===r.expectedWalletFingerprint&&grant.initial?.extensionId===ORIGINAL.extensionId
+   &&grant.historical?.extensionId===ORIGINAL.extensionId&&p.privateExtensionId===ORIGINAL.extensionId
+   &&r.expectedExtensionId===ORIGINAL.extensionId
+   &&equal(p.selectedRoles,['ordinary-reverse-requester','historical-reverse-requester'])
+   &&grant.initial?.purpose==='ordinary-reverse-requester'&&grant.historical?.purpose==='historical-reverse-requester'
+   &&[grant.initial,grant.historical].every(row=>row.schema===1&&row.surface==='browser'
+    &&row.source?.nativeInputsDigest32===review.native.nativeInputsDigest32&&row.source?.productGlueDigest32===review.native.productGlueDigest32
+    &&row.source?.productWasmDigest32===review.native.productWasmDigest32&&row.source?.walletWasmDigest32===review.native.walletWasmDigest32),
+   'placement_private_cohort_binding');
+  return {kind:mode,assemblyResultSha256:e.assemblyResult.sha256,nativeAdmissionSha256:e.nativeAdmission.sha256,
+   clientSourceCommit:r.sourceCommit,nativeBuildSourceCommit:a.buildSourceCommit,signedCandidate:false,recordingEligible:false};
+ }
  if(mode==='standard-vite-browser-qualification-v1'){
   fields(review.evidence,['kind','buildReceipt'],'placement_standard_evidence_schema');
   const r=await jsonReference(review.evidence.buildReceipt,h,1024*1024);
@@ -383,7 +430,7 @@ export async function runOrdinaryArtifactPlacement(args){
   &&approval.decision==='approved'&&approval.financialAuthority===false,'placement_independent_review_missing');
  if(args[0]!=='--resume')need(Date.now()>=review.reviewedAt&&Date.now()<review.validUntil,'placement_admission_expired');
  const head=await source(review,h);await protectedSource(head,h);
- const candidateSource=review.evidence.kind==='standard-vite-browser-qualification-v1'?review.candidateClientCommit:review.evidence.source;
+ const candidateSource=review.evidence.kind==='staged-recording-candidate-v1'?review.evidence.source:review.candidateClientCommit;
  need(hex(candidateSource,40),'placement_candidate_source');git(ROOT,['merge-base','--is-ancestor',candidateSource,head]);
  if(candidateSource!==head)await protectedSource(candidateSource,h);
  const token=await prepare(review,args[4],head,h,args[0]==='--resume'?'--resume':'--place');

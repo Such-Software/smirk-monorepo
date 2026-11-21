@@ -66,7 +66,7 @@ async function fixture(){
   .replace("const BASE='/home/jw/Build/smirk-first-native-r6-case-20261027';",'const BASE='+JSON.stringify(base)+';')
   .replaceAll(".startsWith('/home/jw/Build/')",".startsWith("+JSON.stringify(root+'/')+")")
   .replace(/const ORIGINAL=Object\.freeze\(\{[\s\S]*?preparationSha256:'[0-9a-f]+'\}\);/,'const ORIGINAL=Object.freeze('+JSON.stringify(original)+');')
-  +'\nexport {prepare,execute,state,retirement,nativeGraph,evidence,classify,reviewShape,groupAbsent};';
+  +'\nexport {prepare,execute,state,retirement,nativeGraph,evidence,classify,reviewShape,groupAbsent,source,SOURCE_FILES};';
  const mod=await import('data:text/javascript;base64,'+Buffer.from(projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')).toString('base64'));
  const close=()=>rm(root,{recursive:true,force:true});
  return {root,base,original,h,review,mod,projected,old,next,close,lock:join(original.ownerDirectory,'recovery-owner.lock')};
@@ -77,8 +77,11 @@ async function using(work){let f;try{f=await fixture();return await work(f);}cat
 async function prepare(f,mode='--place'){return f.mod.prepare(f.review,hash(canonical(f.review)),BASE_SOURCE,f.h,mode);}
 async function expectCause(work,cause){await assert.rejects(work,error=>error.cause===cause||error.errors?.some(e=>e.cause===cause));}
 
-test('actual closed CLI refuses before nonexistent review/profile reads',()=>{
- const result=spawnSync(process.execPath,[ENTRY,'--place','--review','/not-present/review.json','--expect-review','1'.repeat(64)],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME}});
+test('explicit NULL selection refuses the actual CLI body before nonexistent review/profile reads',async t=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),'smirk-placement-closed-')));t.after(()=>rm(root,{recursive:true,force:true}));
+ const entry=join(root,'closed-owner.mjs');
+ await writeFile(entry,raw.replace("import {ordinaryArtifactPlacementSelection} from './ordinary-artifact-placement-selection.mjs';",'const ordinaryArtifactPlacementSelection=null;'),{mode:0o600});
+ const result=spawnSync(process.execPath,[entry,'--place','--review','/not-present/review.json','--expect-review','1'.repeat(64)],{encoding:'utf8',env:{PATH:'/usr/bin:/bin',HOME:process.env.HOME}});
  assert.equal(result.status,1);assert.equal(JSON.parse(result.stderr).cause,'placement_source_closed');assert.equal(result.stdout,'');
 });
 test('actual entry refuses Node flags before NULL selection',()=>{
@@ -92,6 +95,56 @@ test('normal Vite evidence needs no staged cohort or signature hardware',()=>usi
  assert.deepEqual(await readFile(join(f.original.profile,'private-sentinel')),before);assert.equal(await present(f.lock),false);
  assert.equal(result.actualRuntimeIdentityVerified,false);assert.equal(result.profileContentsRead,false);
 }));
+async function privateAssembly(f,change=()=>{}){
+ const directory=f.review.candidateDirectory,path=join(directory,'native-swap/provenance.json');
+ const p=JSON.parse(await readFile(path)),fingerprint=hash('fictional restricted Alice');
+ const source={nativeInputsDigest32:f.review.native.nativeInputsDigest32,productGlueDigest32:f.review.native.productGlueDigest32,
+  productWasmDigest32:f.review.native.productWasmDigest32,walletWasmDigest32:f.review.native.walletWasmDigest32};
+ const grant={schema:1,kind:'private-chrome-p8-reverse-requester',wallet:'alice',walletFingerprint:fingerprint,
+  initial:{schema:1,surface:'browser',purpose:'ordinary-reverse-requester',extensionId:f.original.extensionId,source},
+  historical:{schema:1,surface:'browser',purpose:'historical-reverse-requester',extensionId:f.original.extensionId,source}};
+ const candidateEvidence=await put(join(f.root,'private-grant.json'),grant);
+ const admission={schema:1,selector:p.selector,bindingsVersion:p.bindingsVersion,buildSourceCommit:BASE_SOURCE,
+  sourceManifest:{sha256:source.nativeInputsDigest32},moduleSha256:source.productGlueDigest32,wasmSha256:source.productWasmDigest32,
+  qualification:{sha256:hash('fictional qualification')}};
+ const nativeAdmission=await put(join(f.root,'private-native.json'),admission);
+ Object.assign(p,{buildSourceCommit:BASE_SOURCE,admissionSha256:nativeAdmission.sha256,qualificationSha256:admission.qualification.sha256,
+  privateChrome:true,candidateEnabled:true,releaseQualified:false,candidateEvidenceSha256:candidateEvidence.sha256,
+  privateWalletFingerprint:fingerprint,privateExtensionId:f.original.extensionId,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester']});
+ await writeFile(path,JSON.stringify(p),{mode:0o600});f.next=await f.h.inventory(directory);f.review.newArtifactSha256=f.next.sha256;
+ const assemblyLog=await put(join(f.root,'private-assembly.log'),'fictional actual assembly log');
+ const terminal={schema:1,kind:'actual-protected-q1-frontend-assembly-terminal',exitCode:0,sourceCommit:BASE_SOURCE,sourceTree:TREE,
+  sourceProtectedQualified:true,nativeBuildSourceCommit:BASE_SOURCE,nativeAdmissionSha256:nativeAdmission.sha256,
+  candidateEvidenceSha256:candidateEvidence.sha256,log:assemblyLog,financialActivation:false,linuxProfileBrowserOrCustodyAction:false};
+ const result={schema:1,kind:'q1-actual-protected-private-chrome-assembly-result',status:'protected-source-assembly-passed-runtime-admission-held',
+  sourceCommit:BASE_SOURCE,sourceTree:TREE,sourceProtectedQualified:true,sourceClean:true,artifactDirectory:join(f.root,'producer-path-distinct-from-destination'),
+  artifactSha256:f.next.sha256,files:f.next.files,provenance:{sha256:hash(f.next.bytes.get('native-swap/provenance.json'))},
+  nativeRebuilt:false,nativeArtifactsUnchanged:true,profileOrCustodyRead:false,financialActivation:false,releaseQualified:false,
+  nativeBuildSourceCommit:BASE_SOURCE,nativeAdmissionSha256:nativeAdmission.sha256,candidateEvidenceSha256:candidateEvidence.sha256,
+  expectedWalletFingerprint:fingerprint,expectedExtensionId:f.original.extensionId};
+ change({result,terminal,admission,grant});
+ const assemblyTerminal=await put(join(f.root,'private-terminal.json'),terminal);result.terminalReceipt=assemblyTerminal;
+ const assemblyResult=await put(join(f.root,'private-result.json'),result);
+ f.review.evidence={kind:'protected-private-chrome-assembly-v1',assemblyResult,assemblyTerminal,assemblyLog,nativeAdmission,candidateEvidence};
+}
+test('true private assembly evidence keeps separate producer path and cannot grant wallet or recording authority',()=>using(async f=>{
+ await privateAssembly(f);const before=await readFile(join(f.original.profile,'private-sentinel'));
+ const token=await prepare(f),result=await f.mod.execute(token,async()=>{});
+ assert.equal(result.mode,'protected-private-chrome-assembly-v1');assert.equal(result.proof.clientSourceCommit,BASE_SOURCE);
+ assert.equal(result.financialAuthority,false);assert.equal(result.recordingAuthorized,false);assert.equal(result.proof.signedCandidate,false);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.next.sha256);assert.deepEqual(await readFile(join(f.original.profile,'private-sentinel')),before);
+}));
+for(const [name,mutate,cause]of [
+ ['foreign frontend source',({result})=>{result.sourceCommit='9'.repeat(40);},'placement_private_assembly_binding'],
+ ['mismatched native source',({result,terminal})=>{result.nativeBuildSourceCommit=terminal.nativeBuildSourceCommit='9'.repeat(40);},'placement_private_native_binding'],
+ ['changed full artifact inventory',({result})=>{result.files=result.files.slice(1);},'placement_private_assembly_binding'],
+ ['failed actual assembly terminal',({terminal})=>{terminal.exitCode=1;},'placement_private_terminal_binding'],
+ ['different assembly log digest',({terminal})=>{terminal.log={...terminal.log,sha256:'9'.repeat(64)};},'placement_private_terminal_binding'],
+ ['foreign restricted wallet fingerprint',({result})=>{result.expectedWalletFingerprint='9'.repeat(64);},'placement_private_cohort_binding'],
+])test('private placement refuses '+name+' before ownership',()=>using(async f=>{
+ await privateAssembly(f,mutate);await expectCause(()=>prepare(f),cause);assert.equal(await present(f.lock),false);
+}));
+
 test('prepared token cannot be forged or replayed',()=>using(async f=>{
  await expectCause(()=>f.mod.execute({},async()=>{}),'placement_preparation_capability');
  const token=await prepare(f);await f.mod.execute(token,async()=>{});await expectCause(()=>f.mod.execute(token,async()=>{}),'placement_preparation_capability');
@@ -281,8 +334,8 @@ async function gateFixture(f){
  const g=args=>execFileSync('/usr/bin/git',['-C',fleet,'-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false',...args],{env:{PATH:'/usr/bin:/bin',GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'},stdio:['ignore','pipe','pipe']});
  g(['init','-q']);g(['add','.']);g(['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','test: disposable gate source']);g(['remote','add','such-gitea','ssh://such-git@git.such.software:2222/such-gitea/such-fleet.git']);
  const commit=g(['rev-parse','HEAD']).toString().trim(),source=f.projected
-  .replace("const FLEET='/home/jw/src/such-fleet-controlled-browser-funding-20261109';",'const FLEET='+JSON.stringify(fleet)+';')
-  .replace("const FLEET_COMMIT='8f7e42b1ab411548635a3b3c2fb35235a828f40a';",'const FLEET_COMMIT='+JSON.stringify(commit)+';')
+  .replace(/const FLEET='[^']+';/,'const FLEET='+JSON.stringify(fleet)+';')
+  .replace(/const FLEET_COMMIT='[a-f0-9]+';/,'const FLEET_COMMIT='+JSON.stringify(commit)+';')
   .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')+'\nexport {fleetSource};';
  return {fleet,g,mod:await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))};
 }
@@ -404,4 +457,31 @@ for(const fault of ['missing','wrong-variant','foreign-source','initial-authorit
  else {const value=JSON.parse(await readFile(path));if(fault==='foreign-source')value.clientSourceCommit40='9'.repeat(40);else value.publicRoles.initial=['requester'];await writeFile(path,JSON.stringify(value));}
  await assert.rejects(()=>prepare(f));assert.equal(await present(f.lock),false);
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+}));
+
+
+test('reviewed placement inputs bind actual clean HEAD after the protected code baseline',()=>using(async f=>{
+ const root=join(f.root,'source');await mkdir(root,{mode:0o700});
+ const env={PATH:process.env.PATH,HOME:process.env.HOME,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'};
+ const git=(...args)=>execFileSync('/usr/bin/git',args,{cwd:root,env,stdio:['pipe','pipe','ignore']}).toString().trim();
+ git('init','-q');git('config','user.name','Disposable source test');git('config','user.email','source-test@example.invalid');
+ git('remote','add','such-gitea','ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git');
+ for(const name of f.mod.SOURCE_FILES)await put(join(root,name),'synthetic source '+name+'\n');
+ await put(join(root,'packages/e2e/scripts/ordinary-artifact-placement-selection.mjs'),'export const ordinaryArtifactPlacementSelection=null;\n');
+ git('add','.');git('commit','-qm','test: protected source baseline');const baseline=git('rev-parse','HEAD');
+ const owner='packages/e2e/scripts/ordinary-artifact-placement.mjs';
+ await writeFile(join(root,owner),'synthetic independently reviewed owner correction\n',{mode:0o600});
+ git('add','.');git('commit','-qm','test: reviewed owner correction');const head=git('rev-parse','HEAD');
+ const projected=f.projected.replace("const ROOT=resolve(fileURLToPath(new URL('../../../',OWNER_URL)));",'const ROOT='+JSON.stringify(root)+';');
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')).toString('base64'));
+ const node=await realpath(process.execPath),review={codeBaseCommit:baseline,sourceInputs:{},runtime:{nodePath:node,nodeVersion:process.version,nodeSha256:hash(await readFile(node))}};
+ for(const name of f.mod.SOURCE_FILES)review.sourceInputs[name]=hash(await readFile(join(root,name)));
+ assert.notEqual(head,baseline);assert.equal(await mod.source(review,f.h),head);
+ const changed=structuredClone(review);changed.sourceInputs[owner]=hash('unreviewed source');
+ await expectCause(()=>mod.source(changed,f.h),'placement_retained_source_changed');
+ git('update-index','--skip-worktree',owner);await writeFile(join(root,owner),'hidden changed source\n',{mode:0o600});assert.equal(git('status','--porcelain'),'');
+ await expectCause(()=>mod.source(review,f.h),'placement_retained_source_changed');
+ git('update-index','--no-skip-worktree',owner);git('checkout','--',owner);
+ await writeFile(join(root,owner),'new HEAD not covered by reviewed hashes\n',{mode:0o600});git('add','.');git('commit','-qm','test: unreviewed HEAD');
+ await expectCause(()=>mod.source(review,f.h),'placement_retained_source_changed');
 }));

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal} from './native-p8-live-policy.mjs';
-import {privateAliceBalanceProjection,assessPrivateAliceUi} from './native-p8-assess.mjs';
+import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 const h=n=>String(n).repeat(64),review={pairId:'btc-xmr',case32:h(1)};
 test('entry has finite commands and closed source refuses before runtime, browser or custody reads',()=>{
@@ -27,10 +27,38 @@ test('remote command fixes reviewed logical host path semantics and quotes every
 test('only branded own static cause is public, external errors remain unknown',()=>{assert.equal(privateP8FailureCause(new P8Refusal('p8-source-closed')),'p8-source-closed');for(const error of [new Error('p8-source-closed'),new P8Refusal('private value with spaces'),new P8Refusal('p8-'+ 'x'.repeat(101))])assert.equal(privateP8FailureCause(error),'p8-unknown');});
 test('four finite balance projections never convert loading or unavailable data into zero or input readiness',()=>{assert.equal(privateAliceBalanceProjection('btc','observed','100000').balanceAtoms,'100000');for(const asset of ['btc','ltc','wow','xmr']){for(const state of ['loading','unknown','hidden','absent']){const row=privateAliceBalanceProjection(asset,state,'999');assert.equal(row.balanceAtoms,null);assert.equal(row.inputReadiness,'unknown');assert.equal(row.chainConfirmation,'unknown');}}for(const amount of ['-1','1.1','01','18446744073709551616'])assert.throws(()=>privateAliceBalanceProjection('xmr','observed',amount));assert.throws(()=>privateAliceBalanceProjection('other','observed','1'));});
 
-test('Bob assessment reports the source-selected Bob identity without touching a profile',async()=>{
- const page={getByTestId:id=>id==='native-swap-route'?{count:async()=>1,getAttribute:async()=>'true'}:id==='nav-tab-home'?{click:async()=>{}}:{count:async()=>0}};
- const value=await assessPrivateAliceUi(page,()=>{},'bob');assert.equal(value.wallet,'bob');assert.equal(value.financialAuthority,false);assert.ok(value.assets.every(asset=>asset.balanceAtoms===null&&asset.inputReadiness==='unknown'));
+test('public helper preparation touches no browser storage and can finish before custody',async()=>{const prior=globalThis.chrome;globalThis.chrome={get storage(){assert.fail('module preparation read storage');}};try{await preparePrivateAssessment();}finally{if(prior===undefined)delete globalThis.chrome;else globalThis.chrome=prior;}});
+const publicState=(now=Date.now())=>({cache:{fingerprint:'a'.repeat(64),backendUrl:'https://api.smirk.cash/api/v1',unlockedAt:now-10,sessionExpiresAtMs:now+60000,ltcAddress:'fixture-ltc-public',wowAddress:'fixture-wow-public'},backend:{url:'https://api.smirk.cash/api/v1',apiStyle:'namespaced',chosenAt:now-1000}});
+const assessmentBinding=now=>({walletFingerprint:'a'.repeat(64),backend:'https://api.smirk.cash/api/v1',unlockedAfterMs:now-20});
+function assessmentPage(state,after=state,{admitted=true,changedWallet=false}={}){
+ let snapshots=0,admissions=0;
+ return {evaluate:async()=>structuredClone(++snapshots===1?state:after),getByTestId:id=>id==='native-swap-route'?{count:async()=>1,getAttribute:async()=>{admissions++;return admitted&&!(changedWallet&&admissions>1)?'true':'false';}}:id.startsWith('nav-tab-')||id==='swap-provider-p2p_nostr'?{click:async()=>{}}:{count:async()=>0}};
+}
+test('Bob assessment joins a fresh actual public cache identity and exports only its three required hashes',async()=>{
+ const now=Date.now(),state=publicState(now),value=await assessPrivateAliceUi(assessmentPage(state),()=>{},'bob',assessmentBinding(now));
+ assert.equal(value.wallet,'bob');assert.equal(value.financialAuthority,false);assert.ok(value.assets.every(asset=>asset.balanceAtoms===null&&asset.inputReadiness==='unknown'));
+ const {createHash}=await import('node:crypto'),digest=value=>createHash('sha256').update(value).digest('hex');
+ assert.equal(value.publicIdentity.ltcAddressSha256,digest(state.cache.ltcAddress));assert.equal(value.publicIdentity.wowAddressSha256,digest(state.cache.wowAddress));assert.match(value.publicIdentity.backendIdentity32,/^[0-9a-f]{64}$/);
+ assert.ok(!JSON.stringify(value).includes(state.cache.ltcAddress));assert.ok(!JSON.stringify(value).includes(state.cache.wowAddress));
  await assert.rejects(assessPrivateAliceUi({getByTestId:()=>assert.fail('unsupported wallet touched UI')},()=>{},'carol'));
+});
+test('unadmitted wallet has unknown balances and no public-storage read or identity projection',async()=>{
+ const page=assessmentPage(publicState(),undefined,{admitted:false});page.evaluate=()=>assert.fail('unadmitted public cache read');
+ const value=await assessPrivateAliceUi(page,()=>{},'alice');assert.equal(value.wallet,null);assert.equal(value.publicIdentity,null);assert.ok(value.assets.every(row=>row.balanceAtoms===null));
+});
+test('public assessment reader requests only the source-owned cache and backend keys and returns no other fields',async()=>{
+ const {tsImport}=await import('tsx/esm/api'),{PUBLIC_CACHE_KEY}=await tsImport(new URL('../../extension/src/background/dapp/provider.ts',import.meta.url).href,import.meta.url),{BACKEND_CONFIG_KEY}=await tsImport(new URL('../../core/src/api/backend-config.ts',import.meta.url).href,import.meta.url);
+ const state=publicState(),prior=globalThis.chrome;let read=false;
+ globalThis.chrome={storage:{local:{get:async keys=>{assert.ok(Array.isArray(keys));assert.ok(keys.includes(PUBLIC_CACHE_KEY)&&keys.includes(BACKEND_CONFIG_KEY));assert.ok(keys.every(key=>[PUBLIC_CACHE_KEY,BACKEND_CONFIG_KEY].includes(key)));read=true;return {[PUBLIC_CACHE_KEY]:{...state.cache,addresses:{ltc:state.cache.ltcAddress,wow:state.cache.wowAddress},publicKeys:{public:true},nostrPublicKey:'public-nostr'},[BACKEND_CONFIG_KEY]:state.backend,unrelated:{mustNotEscape:true}};}}}};
+ try{const result=await readPrivateAssessmentPublicState({evaluate:(fn,args)=>fn(args)});assert.equal(read,true);assert.equal(result.cache.ltcAddress,state.cache.ltcAddress);assert.equal(result.cache.publicKeys,undefined);assert.equal(result.cache.nostrPublicKey,undefined);assert.equal(result.unrelated,undefined);}finally{if(prior===undefined)delete globalThis.chrome;else globalThis.chrome=prior;}
+});
+test('stale, foreign, expired or changed public wallet/backend state refuses instead of reporting usable precharge identity',async()=>{
+ const now=Date.now(),state=publicState(now),binding=assessmentBinding(now);
+ const changes=[v=>v.cache.fingerprint='b'.repeat(64),v=>v.cache.unlockedAt=binding.unlockedAfterMs-1,v=>v.cache.unlockedAt=now+1,v=>v.cache.sessionExpiresAtMs=now,v=>v.cache.backendUrl='https://other.invalid/api/v1',v=>v.backend.url='https://other.invalid/api/v1',v=>v.backend.apiStyle='flat',v=>v.backend.chosenAt=now+1,v=>v.cache=null,v=>v.backend=null];
+ for(const change of changes){const invalid=structuredClone(state);change(invalid);await assert.rejects(privateAlicePrechargeIdentity(invalid,invalid,binding,now));}
+ for(const change of [v=>v.cache.unlockedAt++,v=>v.cache.ltcAddress+='changed',v=>v.cache.wowAddress+='changed',v=>v.backend.chosenAt++]){const after=structuredClone(state);change(after);await assert.rejects(privateAlicePrechargeIdentity(state,after,binding,now));}
+ await assert.rejects(privateAlicePrechargeIdentity(state,state,{...binding,unlockedAfterMs:now-10000},now+5000));
+ await assert.rejects(assessPrivateAliceUi(assessmentPage(state,state,{changedWallet:true}),()=>{},'alice',binding));
 });
 
 test('BTC cannot touch historical Alice custody even when the LTC source entry is closed',()=>{
