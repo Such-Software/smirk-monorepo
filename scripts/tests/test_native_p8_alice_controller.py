@@ -148,14 +148,34 @@ class P8BoundaryTest(unittest.TestCase):
         seen=[]
         reader=SimpleNamespace(STOCK_FLEET=Path('/public/credential-owner'))
         fleet=Path('/public/qualification')
-        helper=SimpleNamespace(clean_environment=lambda **kwargs:{},preflight=lambda argv,env,seconds:seen.append(argv),PHASE_A='fixed named gate')
+        temp=Path('/public/qualification-tmp')
+        helper=SimpleNamespace(clean_environment=lambda **kwargs:{},preflight=lambda argv,env,seconds:seen.append((argv,env)),PHASE_A='fixed named gate')
         record={'pins':{'sourceCommit40':'1'*40},'cli':{'selection':'public-fixed-cli'}}
-        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'qualification_fleet',return_value=fleet):
+        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'qualification_fleet',return_value=fleet),patch.object(c,'qualification_tmp',return_value=temp):
             c.phase_a(reader,record)
-        self.assertEqual(seen[0][0],str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'))
-        self.assertEqual(seen[1][0],str(fleet/'scripts/verify-protected-green-ssh.sh'))
-        self.assertEqual(seen[2][-2:],[str(fleet),c.QUALIFICATION_FLEET_COMMIT])
-        self.assertIn(helper.PHASE_A,seen[2])
+        self.assertEqual(seen[0][0][0],str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'))
+        self.assertEqual(seen[1][0][0],str(fleet/'scripts/verify-protected-green-ssh.sh'))
+        self.assertEqual(seen[2][0][-2:],[str(fleet),c.QUALIFICATION_FLEET_COMMIT])
+        self.assertIn(helper.PHASE_A,seen[2][0])
+        self.assertNotIn('TMPDIR',seen[0][1])
+        self.assertNotIn('TMPDIR',seen[1][1])
+        self.assertEqual(seen[2][1]['TMPDIR'],str(temp))
+
+    def test_qualification_tmp_requires_private_physical_directory(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            temp=Path(root).resolve()/'private'
+            temp.mkdir(mode=0o700)
+            with patch.object(c,'QUALIFICATION_TMP',temp):
+                self.assertEqual(c.qualification_tmp(),temp)
+                temp.chmod(0o777)
+                with self.assertRaises(c.Refusal):
+                    c.qualification_tmp()
+                temp.chmod(0o700)
+            link=temp.parent/'link'
+            link.symlink_to(temp,target_is_directory=True)
+            with patch.object(c,'QUALIFICATION_TMP',link),self.assertRaises(c.Refusal):
+                c.qualification_tmp()
 
     def test_failed_node_check_precedes_run_directory_or_password_session(self):
         from types import SimpleNamespace

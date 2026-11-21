@@ -21,6 +21,7 @@ SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
 QUALIFICATION_FLEET = Path('/home/jw/src/such-fleet-smirk-p8-verifier-20261120')
 QUALIFICATION_FLEET_COMMIT = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
+QUALIFICATION_TMP = Path('/home/jw/Build/such-fleet/phase-a-tmp')
 PURPOSE = 'private-chrome-p8-two-pair-reverse-requester'
 PAIRS = ('ltc-wow', 'btc-xmr')
 FRAME_LIMIT = 65536
@@ -128,6 +129,14 @@ def qualification_fleet(reader):
          'p8_qualification_fleet_source')
     return fleet
 
+def qualification_tmp():
+    path = QUALIFICATION_TMP
+    need(path.is_dir() and path.resolve(strict=True) == path, 'p8_qualification_tmp')
+    metadata = path.stat()
+    need(metadata.st_uid == os.getuid() and (metadata.st_mode & 0o7777) == 0o700,
+         'p8_qualification_tmp')
+    return path
+
 def phase_a(reader,record):
     h=load_support();need(not os.environ.get('BW_SESSION'),'p8_gate_outside_session')
     env=h.clean_environment(ssh=True,cli=record['cli']['selection'])
@@ -136,7 +145,8 @@ def phase_a(reader,record):
     h.preflight([str(fleet/'scripts/verify-protected-green-ssh.sh'),'--target','such-gitea/smirk-monorepo',
                  '--commit',record['pins']['sourceCommit40'],'--source-repo',str(ROOT),
                  '--campaign-release-adapter','smirk_private_p8_qualification'],env,120)
-    h.preflight(['/bin/bash','-c',h.PHASE_A,'stock-password-phase-a',str(fleet),QUALIFICATION_FLEET_COMMIT],env,600)
+    custody_env = {**env, 'TMPDIR': str(qualification_tmp())}
+    h.preflight(['/bin/bash','-c',h.PHASE_A,'stock-password-phase-a',str(fleet),QUALIFICATION_FLEET_COMMIT],custody_env,600)
 
 
 def node_check(path,expected,pair,case,mode):
