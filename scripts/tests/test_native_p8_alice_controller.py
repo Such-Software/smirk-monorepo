@@ -187,6 +187,24 @@ class P8BoundaryTest(unittest.TestCase):
             with self.assertRaises(c.Refusal)as caught:c.execute(None,Path('/public/review'),'3'*64,'btc-xmr')
         self.assertIs(caught.exception,sentinel);self.assertEqual(events,['gate','node-check'])
 
+    def test_node_check_decodes_and_retires_successful_readonly_child(self):
+        from types import SimpleNamespace
+        h=c.load_support()
+        case='2'*64
+        record={'schema':1,'kind':'private-p8-readonly-assessment-result','case32':case,
+                'pairId':'ltc-wow','ok':True,'cause':'none','financialAuthority':False}
+        calls=[]
+        def retire():
+            calls.append('retired')
+            return {'exit':0,'groupKnown':True,'groupRetired':True,'forced':False}
+        child=SimpleNamespace(
+            buffers={'out':bytearray(json.dumps(record).encode()+b'\n'),'err':bytearray()},
+            wait=lambda deadline:0,retire=retire,
+        )
+        with patch.object(h,'Child',return_value=child):
+            c.node_check(Path('/public/review'),'3'*64,'ltc-wow',case,'assess')
+        self.assertEqual(calls,['retired'])
+
     def test_node_binding_is_separate_from_fixed_live_mode(self):
         args=c.node_command(Path('/public/review'),'1'*64,'btc-xmr')
         self.assertEqual(args[2],'--run');self.assertNotIn('--password-fd',args);self.assertNotIn('--stock-read',args)

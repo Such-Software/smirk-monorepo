@@ -154,7 +154,7 @@ def node_check(path,expected,pair,case,mode):
     try:
         child=h.Child([str(h.NODE),str(CONSUMER),'--check','--review',str(path),'--expect-review',expected,'--pair',pair],h.clean_environment())
         code=child.wait(120);need(not child.buffers['err'],'p8_node_check_output')
-        result=terminal_result(h.decode_public_frame(bytes(child.buffers['out'])),pair,case,mode)
+        result=terminal_result(h.decode(bytes(child.buffers['out'])),pair,case,mode)
         terminal=child.retire();child=None;need(terminal=={'exit':code,'groupKnown':True,'groupRetired':True,'forced':False} and type(code)is int and code==(0 if result['ok'] else 1),'p8_check_retirement_unknown')
         if not result['ok']:raise Refusal(result['cause'])
     finally:
@@ -299,7 +299,7 @@ def execute(reader,path,expected,pair):
                     h.check_canceled();node.poll(.01);need(not node.buffers['out'] and not node.buffers['err'] and not stock.buffer and not select.select([public],[],[],0)[0],'p8_bridge_parallel')
                 reply=mac.read(deadline,no_parallel,FRAME_LIMIT);bridge_response(reply,sequence);need(not mac.buffer,'p8_bridge_extra_reply');total+=len(h.canonical(reply));need(total<=TOTAL_LIMIT,'p8_bridge_total');h.public_write(public.fileno(),reply,deadline);sequence+=1
         need(not stock.buffer and not mac.buffer and not node.buffers['err'],'p8_bridge_terminal_output')
-        result=terminal_result(h.decode_public_frame(bytes(node.buffers['out'])),pair,review['case32'],review['mode']);need(not result['ok'] or sequence==expected_sequence,'p8_bridge_incomplete');node.buffers['out'].clear();code=node.process.returncode;terminal=node.retire();node=None
+        result=terminal_result(h.decode(bytes(node.buffers['out'])),pair,review['case32'],review['mode']);need(not result['ok'] or sequence==expected_sequence,'p8_bridge_incomplete');node.buffers['out'].clear();code=node.process.returncode;terminal=node.retire();node=None
         need(terminal['groupKnown'] and terminal['groupRetired'] and not terminal['forced'] and code==(0 if result['ok']else 1),'p8_node_retirement_unknown')
         current_binding(reader,path,expected,pair,record);h.write_record(run/'parent-result.json',{'schema':1,'purpose':PURPOSE,'result':result,'retirement':terminal,'credentialValuesIncluded':False});h.public_write(sys.stdout.fileno(),result,time.monotonic()+5)
     finally:
