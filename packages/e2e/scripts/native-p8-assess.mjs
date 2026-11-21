@@ -9,9 +9,9 @@ async function publicContracts(){
   // Read the source-owned key without executing its unrelated SDK workspace dist.
   for(const statement of source.statements)if(ts.isVariableStatement(statement)&&statement.modifiers?.some(item=>item.kind===ts.SyntaxKind.ExportKeyword))for(const declaration of statement.declarationList.declarations)if(ts.isIdentifier(declaration.name)&&declaration.name.text==='PUBLIC_CACHE_KEY'&&declaration.initializer&&ts.isStringLiteral(declaration.initializer))keys.push(declaration.initializer.text);
   need(keys.length===1&&keys[0].length>0&&keys[0].length<=128,'p8-assessment-public-cache-contract');
-  const [backend,runtime]=await Promise.all([
-   tsImport(new URL('../../core/src/api/backend-config.ts',import.meta.url).href,import.meta.url),
-   tsImport(new URL('../../core/src/swaps/basicswap/settlement-runtime.ts',import.meta.url).href,import.meta.url)]);
+  // Concurrent tsx registration can leave the second import untransformed on Node 22.
+  const backend=await tsImport(new URL('../../core/src/api/backend-config.ts',import.meta.url).href,import.meta.url);
+  const runtime=await tsImport(new URL('../../core/src/swaps/basicswap/settlement-runtime.ts',import.meta.url).href,import.meta.url);
   return {keys:Object.freeze([keys[0],backend.BACKEND_CONFIG_KEY]),readBackendConfig:backend.readBackendConfig,backendIdentity:runtime.settlementBackendIdentity};
  });return contracts;
 }
