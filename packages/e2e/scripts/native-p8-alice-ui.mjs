@@ -6,6 +6,7 @@ import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,c
 import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
 import {awaitPublicCase,boundedTimeline,encodePublicObservation} from './native-p2p-public-record.mjs';
 import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
+import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 const PROTOCOL_CONSENTS=['protocol-owner-confirm','protocol-messaging-confirm','protocol-leader-confirm','protocol-stage-confirm','settlement-approve'];
 const ACTIONS=new Set(['reverse-requester-prepare-connect','reverse-requester-publish-connect','reverse-requester-listen','reverse-requester-accept-ack','reverse-requester-prepare-intent','reverse-requester-publish-intent','reverse-requester-accept-reverse','reverse-requester-take-handoff','reverse-leader-open-catalog','reverse-leader-enroll-catalog','reverse-leader-materialize','reverse-leader-publish-accept','reverse-leader-listen','reverse-leader-prepare-recovery','reverse-leader-open-store','reverse-leader-enroll-store','reverse-leader-prepare-settlement','reverse-leader-take-settlement','native-settlement-watch','native-settlement-backup-prepare','native-settlement-backup-verify','native-settlement-fund','native-settlement-discover-wow','native-settlement-observe-wow','native-settlement-msg4','native-settlement-msg5','native-settlement-prepare-sweep','native-settlement-wow-sweep','native-settlement-refresh','native-recovery-refresh','native-p8-check-claim','native-p8-check-recipient','native-p8-close-continuation']);
 const MAX_SESSION_MS=4*60*60*1000;
@@ -95,7 +96,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   fundingPending=true;await effect('fund-lock','native-settlement-fund','Fund exact native UTXO lock');await footage.result('UTXO funding dispatched and recovery retained');await stopClip();
   // Long chain waits run without a recorder. Each later clip has its own clock.
   await startClip('03-funding-message');await effect('msg4','native-settlement-msg4','Send native P8 MSG4');await footage.settled('P8 funding message dispatched');await stopClip();
-  await stock.waitPrivacyLock(signal);
+  const stockPrivacyLock=await stock.waitPrivacyLock(signal);
   await tap('native-settlement-discover-wow','Discover unverified privacy candidates');const candidates=page.locator('[data-testid^="native-settlement-wow-candidate-"]');need(await candidates.count()===1,'p8-deposit-candidate-not-unique');const candidateId=await candidates.getAttribute('data-testid'),transaction32=candidateId.slice('native-settlement-wow-candidate-'.length);need(hex(transaction32),'p8-deposit-candidate-identity');await candidates.click();
   await waitForPrivateP8Deposit({current,readMetadata,observe:()=>tap('native-settlement-observe-wow','Verify actual privacy deposit'),projection:async()=>{const row=await unique(page.getByTestId('native-p8-deposit-observation'));return JSON.parse(await row.inputValue());},refresh:()=>tap('native-settlement-refresh','Refresh native swap readiness'),wait:()=>pause(15000),deadline:end,transaction32});await startClip('04-deposit-release');await effect('msg5','native-settlement-msg5','Release native P8 MSG5');await footage.settled('P8 release messages dispatched');await stopClip();
   // Retire the original actor, preserving its genuine Ready row and backup.
@@ -112,6 +113,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   for(const value of clips)encodePublicObservation(value.out,value.timeline.data);
   const canary=new footageTypes.Canary();canary.addLiteral(password);
   const completedClip=await capturePrivateP8CompletedReceipt({page,context,origin,review,completion,receipt,stockStatus,assertCurrent:current,signal,footageTypes,canary});
+  savePrivateP8StockViews({review,completion,privacyLock:stockPrivacyLock,completed:stockStatus});
   return {completion,clips:[...clips.map(value=>({directory:value.out,releaseQualified:false})),{directory:completedClip.out,releaseQualified:false}],withheldSavedContinuation:{from:privateStartedAt,until:Date.now(),recorded:false,reason:'normal-saved-recovery-is-private'},recovery:recovery()};
  }finally{await stopClip();password='';}
 }
