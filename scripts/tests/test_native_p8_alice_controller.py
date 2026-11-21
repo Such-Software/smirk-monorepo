@@ -21,8 +21,12 @@ r=module(ROOT/'packages/e2e/scripts/native-ltc-recovery-password.py','p8_reader_
 
 class P8BoundaryTest(unittest.TestCase):
     def test_null_closes_before_runtime_custody_or_process(self):
-        with patch.object(c,'load_support',side_effect=AssertionError('runtime opened')):
-            with self.assertRaises(c.Refusal):c.main(['--run','--review','/public/missing','--expect-review','1'*64,'--pair','btc-xmr'])
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);(root/'scripts').mkdir()
+            (root/'scripts/native-p8-alice-password-selection.json').write_bytes(b'null\n')
+            with patch.object(c,'ROOT',root),patch.object(c,'load_support',side_effect=AssertionError('runtime opened')):
+                with self.assertRaises(c.Refusal) as caught:c.main(['--run','--review','/public/missing','--expect-review','1'*64,'--pair','btc-xmr'])
+                self.assertEqual(caught.exception.cause,'p8_password_source_closed')
         with patch.object(r,'read_owned',return_value=b'null'),patch.object(r,'_password_source_pins',side_effect=AssertionError('custody opened')):
             with self.assertRaises(r.Refusal):r.p8_local_binding(Path('/public/missing'),'1'*64,'btc-xmr')
 
@@ -126,16 +130,32 @@ class P8BoundaryTest(unittest.TestCase):
         def preflight(argv,env,seconds):
             seen.append(argv)
             if Path(argv[0]).name=='verify-protected-green-ssh.sh':
+                self.assertEqual(argv[0],'/public/qualification/scripts/verify-protected-green-ssh.sh')
                 self.assertEqual(argv[argv.index('--commit')+1],record['pins']['sourceCommit40'])
                 self.assertEqual(argv[argv.index('--source-repo')+1],str(c.ROOT))
                 self.assertEqual(argv[argv.index('--target')+1],'such-gitea/smirk-monorepo')
+                self.assertEqual(argv[argv.index('--campaign-release-adapter')+1],'smirk_private_p8_qualification')
                 raise sentinel
-        helper=SimpleNamespace(clean_environment=lambda **kwargs:{'fixed':'public'},preflight=preflight,phase_a_command=lambda _reader: (_ for _ in ()).throw(AssertionError('Fleet gate started')))
-        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'bind',return_value=(None,None,record,review)),patch.object(c,'node_check',side_effect=AssertionError('Node started')),patch.object(c,'run_directory',side_effect=AssertionError('private directory opened')),patch.object(c.sys,'stdin',SimpleNamespace(isatty=lambda:False)):
+        helper=SimpleNamespace(clean_environment=lambda **kwargs:{'fixed':'public'},preflight=preflight)
+        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'qualification_fleet',return_value=Path('/public/qualification')),patch.object(c,'bind',return_value=(None,None,record,review)),patch.object(c,'node_check',side_effect=AssertionError('Node started')),patch.object(c,'run_directory',side_effect=AssertionError('private directory opened')),patch.object(c.sys,'stdin',SimpleNamespace(isatty=lambda:False)):
             with self.assertRaises(c.Refusal)as caught:c.execute(reader,Path('/public/review'),'3'*64,'btc-xmr')
         self.assertIs(caught.exception,sentinel)
         self.assertIn('--check-available',seen[0]);self.assertIn('--existing-account-only',seen[0])
         self.assertEqual([Path(argv[0]).name for argv in seen],['vaultwarden-ops-session.sh','verify-protected-green-ssh.sh'])
+
+    def test_custody_preflight_uses_reviewed_qualification_checkout(self):
+        from types import SimpleNamespace
+        seen=[]
+        reader=SimpleNamespace(STOCK_FLEET=Path('/public/credential-owner'))
+        fleet=Path('/public/qualification')
+        helper=SimpleNamespace(clean_environment=lambda **kwargs:{},preflight=lambda argv,env,seconds:seen.append(argv),PHASE_A='fixed named gate')
+        record={'pins':{'sourceCommit40':'1'*40},'cli':{'selection':'public-fixed-cli'}}
+        with patch.dict(c.os.environ,{},clear=True),patch.object(c,'load_support',return_value=helper),patch.object(c,'qualification_fleet',return_value=fleet):
+            c.phase_a(reader,record)
+        self.assertEqual(seen[0][0],str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'))
+        self.assertEqual(seen[1][0],str(fleet/'scripts/verify-protected-green-ssh.sh'))
+        self.assertEqual(seen[2][-2:],[str(fleet),c.QUALIFICATION_FLEET_COMMIT])
+        self.assertIn(helper.PHASE_A,seen[2])
 
     def test_failed_node_check_precedes_run_directory_or_password_session(self):
         from types import SimpleNamespace

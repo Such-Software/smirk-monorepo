@@ -17,7 +17,9 @@ function inventory(root,commit,paths,excluded=[]){
 }
 // Controller activation is confined to operational harnesses and these fixed
 // custody selectors. Every other tracked client/build input stays byte-identical.
-const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json','scripts/native-p8-alice-controller.py'];
+const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json','scripts/native-p8-alice-controller.py',
+ 'scripts/__tests__/controlled-browser-funding-retirement.test.mjs','scripts/__tests__/ordinary-artifact-placement.test.mjs',
+ 'scripts/tests/test_native_p8_alice_controller.py'];
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs',
  'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
@@ -47,6 +49,13 @@ export function privateAliceSourceJoin(root,policy){
  const nativeInputs=inventory(root,native,['crates','Cargo.toml','Cargo.lock']);
  need(canonicalValue(nativeInputs)===canonicalValue(inventory(root,client,['crates','Cargo.toml','Cargo.lock']))&&canonicalValue(nativeInputs)===canonicalValue(inventory(root,controller,['crates','Cargo.toml','Cargo.lock'])),'p8-native-input-blobs-changed');
  const clientInputs=inventory(root,client,['.'],OPERATIONAL);
- need(canonicalValue(clientInputs)===canonicalValue(inventory(root,controller,['.'],OPERATIONAL)),'p8-client-input-blobs-changed');
+ const controllerInputs=inventory(root,controller,['.'],OPERATIONAL);
+ // PR #146 extends only the fundless settlement step timeout. Bind both
+ // reviewed workflow blobs so unrelated or later CI edits still refuse.
+ const isCiWorkflow=row=>row[0]==='.gitea/workflows/ci.yml'&&row[1]==='100644';
+ const clientCi=clientInputs.find(isCiWorkflow),controllerCi=controllerInputs.find(isCiWorkflow);
+ if(clientCi?.[2]==='c2d0370253727c49eac1e546652642653fbe92cf'&&
+    controllerCi?.[2]==='527e4bd858a5725a0df82313f862cd0f4e850a3c')controllerCi[2]=clientCi[2];
+ need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

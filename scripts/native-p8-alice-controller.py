@@ -19,6 +19,8 @@ READER = ROOT / 'packages/e2e/scripts/native-ltc-recovery-password.py'
 CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
 SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
+QUALIFICATION_FLEET = Path('/home/jw/src/such-fleet-smirk-p8-verifier-20261120')
+QUALIFICATION_FLEET_COMMIT = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
 PURPOSE = 'private-chrome-p8-two-pair-reverse-requester'
 PAIRS = ('ltc-wow', 'btc-xmr')
 FRAME_LIMIT = 65536
@@ -113,12 +115,28 @@ def terminal_result(value,pair,case,mode='run'):
 def clean_terminal(value):
     return type(value)is dict and value=={'exit':0,'groupKnown':True,'groupRetired':True,'forced':False} and type(value['exit'])is int and all(type(value[key])is bool for key in ('groupKnown','groupRetired','forced'))
 
+def qualification_fleet(reader):
+    fleet = QUALIFICATION_FLEET
+    def git(*args):
+        return reader.git(fleet, '--no-replace-objects', *args)
+    need(fleet.is_dir() and fleet.resolve(strict=True) == fleet
+         and git('rev-parse', 'HEAD').decode().strip() == QUALIFICATION_FLEET_COMMIT
+         and not git('status', '--porcelain=v1', '--untracked-files=all')
+         and git('remote', 'get-url', 'such-gitea').decode().strip()
+         == 'ssh://such-git@git.such.software:2222/such-gitea/such-fleet.git'
+         and all(line.startswith(b'H ') for line in git('ls-files', '-v').splitlines()),
+         'p8_qualification_fleet_source')
+    return fleet
+
 def phase_a(reader,record):
     h=load_support();need(not os.environ.get('BW_SESSION'),'p8_gate_outside_session')
     env=h.clean_environment(ssh=True,cli=record['cli']['selection'])
     h.preflight([str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--check-available','--existing-account-only'],env,30)
-    h.preflight([str(reader.STOCK_FLEET/'scripts/verify-protected-green-ssh.sh'),'--target','such-gitea/smirk-monorepo','--commit',record['pins']['sourceCommit40'],'--source-repo',str(ROOT)],env,120)
-    h.preflight(h.phase_a_command(reader),env,600)
+    fleet=qualification_fleet(reader)
+    h.preflight([str(fleet/'scripts/verify-protected-green-ssh.sh'),'--target','such-gitea/smirk-monorepo',
+                 '--commit',record['pins']['sourceCommit40'],'--source-repo',str(ROOT),
+                 '--campaign-release-adapter','smirk_private_p8_qualification'],env,120)
+    h.preflight(['/bin/bash','-c',h.PHASE_A,'stock-password-phase-a',str(fleet),QUALIFICATION_FLEET_COMMIT],env,600)
 
 
 def node_check(path,expected,pair,case,mode):
