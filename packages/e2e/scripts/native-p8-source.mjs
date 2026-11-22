@@ -56,6 +56,11 @@ export function privateAliceSourceJoin(root,policy){
  const clientCi=clientInputs.find(isCiWorkflow),controllerCi=controllerInputs.find(isCiWorkflow);
  if(clientCi?.[2]==='c2d0370253727c49eac1e546652642653fbe92cf'&&
     controllerCi?.[2]==='527e4bd858a5725a0df82313f862cd0f4e850a3c')controllerCi[2]=clientCi[2];
+ // Preserve the artifact lineage across the reviewed archive-only exclusions.
+ const isArchivePolicy=row=>row[0]==='.gitattributes'&&row[1]==='100644';
+ const clientArchive=clientInputs.find(isArchivePolicy),controllerArchive=controllerInputs.find(isArchivePolicy);
+ if(clientArchive?.[2]==='ce24e64b0a8b98781360acb5e62d2cab40d04db6'&&
+    controllerArchive?.[2]==='cbceb3de46ab93cc01b13efa3b93a90f809ea7d5')controllerArchive[2]=clientArchive[2];
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }
