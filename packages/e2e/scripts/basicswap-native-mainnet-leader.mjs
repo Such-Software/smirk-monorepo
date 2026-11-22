@@ -18,8 +18,6 @@ const PUBLIC_ADMISSION = null;
 const PUBLIC_NATIVE_PRECHARGE_ADMISSION = null;
 // Exactly two private cases may be separately source-pinned. Null entries grant nothing.
 const PRIVATE_P8_ADMISSIONS = Object.freeze({'ltc-wow':null,'btc-xmr':null});
-// Read-only first-use inspection cannot activate an ordinary financial operation.
-const PUBLIC_INVENTORY_ADMISSION = null;
 // Separate, read-only stock credit evidence; never an operation admission.
 const PUBLIC_CREDIT_ADMISSION = null;
 // Exact finite successor baselines only; history never releases cumulative charges.
@@ -112,6 +110,21 @@ export function verifyStockBudgetBinding(review, publicCase, allocationBytes, ch
     && same(allocation.reservation, own.WOW) && same(allocation.cumulativeReserved, publicTotals), 'original-wow-result');
   return Object.freeze({ case32: publicCase.case32, financialAuthority: false, sendPermission: false });
 }
+// Read-only first-use inspection cannot activate an ordinary financial operation.
+function stockInventorySelection() {
+  const file = path.join(ROOT, 'packages/e2e/scripts/native-p8-stock-inventory-selection.json');
+  let bytes;
+  try {
+    bytes = readOwned(file, 32 * 1024, false);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null; // Public source omits the private selector.
+    throw error;
+  }
+  need(hash(bytes) === '362fa90d517d2fc59f1b603a1d937eaacb56f1648d35f6a4697841771b6e4da5', 'inventory-source-selection-changed');
+  return Object.freeze(decodePublicStockJson(bytes));
+}
+const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
+
 function identity(stat) { return ['dev','ino','uid','mode','size','nlink','mtimeNs','ctimeNs'].map(key => String(stat[key])).join(':'); }
 function readOwned(file, limit = 256 * 1024, privateFile = true) {
   need(typeof file === 'string' && path.isAbsolute(file) && path.resolve(file) === file, 'absolute-owned-path');

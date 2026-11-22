@@ -440,7 +440,7 @@ test('actual parent joins read-only credit without a financial GO or changed cam
 
 test('expired inventory source refuses before parsing or reading a runtime envelope',async()=>{
  const vm=await import('node:vm'),sourcePath=new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url);
- const source=fs.readFileSync(sourcePath,'utf8').replace('const PUBLIC_INVENTORY_ADMISSION = null;','const PUBLIC_INVENTORY_ADMISSION = {notAfter:1};');
+ const source=fs.readFileSync(sourcePath,'utf8').replace('const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();','const PUBLIC_INVENTORY_ADMISSION = {notAfter:1};');
  let fileTouched=false;const context=vm.createContext({process:{argv:[]},URL});
  const module=new vm.SourceTextModule(source,{context,initializeImportMeta(meta){meta.url=sourcePath.href;}});
  await module.link(async name=>{const values=name==='node:fs'?{default:new Proxy({}, {get(){fileTouched=true;throw Error('file access before source admission');}})}:await import(name.startsWith('.')?new URL(name,sourcePath).href:name);

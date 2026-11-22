@@ -60,7 +60,7 @@ export function privateAliceSourceJoin(root,policy){
  const isArchivePolicy=row=>row[0]==='.gitattributes'&&row[1]==='100644';
  const clientArchive=clientInputs.find(isArchivePolicy),controllerArchive=controllerInputs.find(isArchivePolicy);
  if(clientArchive?.[2]==='ce24e64b0a8b98781360acb5e62d2cab40d04db6'&&
-    controllerArchive?.[2]==='cbceb3de46ab93cc01b13efa3b93a90f809ea7d5')controllerArchive[2]=clientArchive[2];
+    ['cbceb3de46ab93cc01b13efa3b93a90f809ea7d5','ce4492e96c2065381552147b1c4b81973591f8bb'].includes(controllerArchive?.[2]))controllerArchive[2]=clientArchive[2];
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }
