@@ -181,7 +181,7 @@ export interface UseWizardApi<TFields extends Record<string, unknown>> {
   cancel: () => Promise<void>;
   next: () => Promise<void>;
   back: () => Promise<void>;
-  goToStep: (step: number) => Promise<void>;
+  goToStep: Wizard<TFields>['goToStep'];
   setField: <K extends keyof TFields>(name: K, value: TFields[K]) => Promise<void>;
   patchFields: (patch: Partial<TFields>, expectedStartedAt?: number) => Promise<void>;
 }
@@ -220,7 +220,7 @@ export function useWizard<TFields extends Record<string, unknown>>(
       cancel: () => wizard.cancel(),
       next: () => wizard.next().then(() => undefined),
       back: () => wizard.back().then(() => undefined),
-      goToStep: (step) => wizard.goToStep(step),
+      goToStep: (step, transition) => wizard.goToStep(step, transition),
       setField: (name, value) => wizard.setField(name, value),
       patchFields: (patch, expectedStartedAt) => wizard.patchFields(patch, expectedStartedAt),
     }),

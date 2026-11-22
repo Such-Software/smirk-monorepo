@@ -5,6 +5,7 @@ import { h } from 'preact';
 import { InMemoryStorage, SessionStateStore, Wizard } from '@smirk/core';
 import { mustGetAsset } from '@smirk/assets';
 import { prepareSendDraft } from '../send-draft';
+import { DoneStep } from '../SendWizard';
 import { UsdEstimate } from '../UsdEstimate';
 import { formatApproximateUsd } from '../../format';
 
@@ -89,4 +90,21 @@ test('amount and review components show the same received-value estimate', () =>
     assert.ok(html.includes(testid));
   }
   assert.equal(render(h(UsdEstimate, { amount: null, assetId: 'ltc', price: 80, testid: 'estimate' })), '');
+});
+
+test('a saved UTXO receipt with server text stays open and has no success or transaction actions', () => {
+  const oldReply = '<br/>Warning text from the relay instead of an ID';
+  for (const assetId of ['btc', 'ltc']) {
+    const onClose = () => undefined;
+    const unverified = render(h(DoneStep, { txid: oldReply, assetId, onClose }));
+    assert.match(unverified, /Submission unverified/);
+    assert.match(unverified, /Check Activity/);
+    assert.doesNotMatch(unverified, /Warning text|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
+    const coerced = render(h(DoneStep, { txid: ['ab'.repeat(32)] as unknown as string, assetId, onClose }));
+    assert.match(coerced, /Submission unverified/);
+    assert.doesNotMatch(coerced, /Open in Explorer/);
+    const verified = render(h(DoneStep, { txid: 'ab'.repeat(32), assetId, onClose }));
+    assert.match(verified, />Sent</);
+    assert.match(verified, /send-done-txid/);
+  }
 });

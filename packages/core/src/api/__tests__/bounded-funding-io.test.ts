@@ -5,6 +5,7 @@ import { createWalletUtxoMethods } from '../wallet-utxo';
 import { WalletKeystore } from '../../keystore';
 import { InMemoryStorage } from '../../state/platform';
 import { generateMnemonicPhrase } from '../../hd';
+import { utxoTransactionId } from '../../payments/send-broadcast-checkpoint';
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 function deferred() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
@@ -65,7 +66,7 @@ test('real wallet lock aborts a funding body and keeps terminal cleanup separate
   } finally { cancellation.resolve(); owner.lock(); }
 });
 
-test('bounded funding refuses a real HTTP redirect without sending the wire to another destination', async () => {
+test('both broadcast transports refuse a real HTTP redirect without sending the wire to another destination', async () => {
   const { createServer } = await import('node:http');
   let originalPosts=0,redirectedPosts=0,terminal!:Promise<void>;
   let targetUrl='';
@@ -80,5 +81,50 @@ test('bounded funding refuses a real HTTP redirect without sending the wire to a
     const response=await createWalletUtxoMethods(client).broadcastTx('ltc','00',{signal:new AbortController().signal,timeoutMs:1000,maxResponseBytes:4096,
       trackTerminal:value=>{terminal=value;}});
     await terminal;assert.equal(response.data,undefined);assert.ok(response.error);assert.equal(originalPosts,1);assert.equal(redirectedPosts,0);
+    const ordinary = await createWalletUtxoMethods(client).broadcastTx('ltc', '00');
+    assert.equal(ordinary.code, 'UTXO_BROADCAST_UNVERIFIED');
+    assert.equal(originalPosts, 2);
+    assert.equal(redirectedPosts, 0);
   }finally{await Promise.all([close(source),close(target)]);}
+});
+
+test('UTXO broadcast only acknowledges the submitted wire and never returns server text as a txid', async () => {
+  // Inert SegWit fixture. The transaction ID excludes the witness bytes.
+  const wire = '02000000000101' + '11'.repeat(32) + '0000000000ffffffff01e803000000000000160014' + '22'.repeat(20) + '01014200000000';
+  const txid = utxoTransactionId(wire);
+  const warning = '<br/>The relay returned a warning instead of a transaction ID.<br/>';
+  for (const reported of [warning, 'ab'.repeat(32), null, txid.toUpperCase()]) {
+    let posts = 0;
+    await withFetch(async () => {
+      const api = createWalletUtxoMethods(new ApiClient('https://backend.example.invalid/api/v1'));
+      const reply = await api.broadcastTx('btc', wire);
+      if (reported === txid.toUpperCase()) {
+        assert.equal(reply.data?.txid, txid);
+      } else {
+        assert.equal(reply.data, undefined);
+        assert.equal(reply.code, 'UTXO_BROADCAST_UNVERIFIED');
+        assert.ok(!JSON.stringify(reply).includes(warning));
+      }
+      assert.equal(posts, 1);
+    }, async (_url, init) => {
+      posts++;
+      assert.equal(init?.method, 'POST');
+      assert.equal(JSON.parse(String(init?.body)).tx_hex, wire);
+      return Response.json({ asset: 'btc', txid: reported });
+    });
+  }
+});
+
+
+test('ordinary UTXO broadcast hides remote HTTP and JSON parse errors', async () => {
+  const canary = '<br/>Untrusted relay text.<br/>';
+  for (const status of [200, 422, 502]) {
+    await withFetch(async () => {
+      const api = createWalletUtxoMethods(new ApiClient('https://backend.example.invalid'));
+      const reply = await api.broadcastTx('btc', '00');
+      assert.equal(reply.data, undefined);
+      assert.equal(reply.code, 'UTXO_BROADCAST_UNVERIFIED');
+      assert.ok(!JSON.stringify(reply).includes(canary));
+    }, async () => new Response(canary, { status }));
+  }
 });

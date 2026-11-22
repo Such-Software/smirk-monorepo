@@ -317,12 +317,24 @@ test('actual dapp send revokes pending fee consent on navigation after exactly o
  assert.equal(result.ok,false);assert.equal(commits,1);assert.deepEqual(h.counts(),{signs:0,broadcasts:0});
 });
 
-for(const altered of [false,true])test(`BTC exact send ${altered?'rejects altered final wire before POST':'reviews and signs its actual fee-bearing PSBT'}`,async()=>{
+for(const mode of ['matching','altered','warning','foreign-id','network-error'] as const)test(`BTC exact send with ${mode}`,async()=>{
+ const altered = mode === 'altered';
  const h=await harness('ltc'),prior=chainProviders.utxo('btc'),provider=new SmirkUtxoProvider('btc',api);let posts=0,wire='';
  mock.method(provider,'listOutputs',async()=>({data:{asset:'btc',address:h.wallet.addresses.btc,utxos:[{txid:'12'.repeat(32),vout:0,value:1000000,height:1}]},status:200}));
- mock.method(provider,'broadcast',async()=>{posts++;return {data:{txid:utxoTransactionId(wire)},status:200};});chainProviders.setUtxo('btc',provider);
+ mock.method(provider,'broadcast',async()=>{
+  posts++;
+  if(mode==='network-error') throw Error('PRIVATE_RELAY_WARNING');
+  const txid = mode==='warning' ? '<br/>PRIVATE_RELAY_WARNING<br/>' : mode==='foreign-id' ? 'ab'.repeat(32) : utxoTransactionId(wire);
+  return {data:{txid},status:200};
+ });chainProviders.setUtxo('btc',provider);
  mock.method(bitcoin,'buildPsbt',params=>{const tx=new Transaction();for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address().decode(h.wallet.addresses.btc)),amount:BigInt(input.valueSat)}});
   tx.addOutputAddress(params.recipientAddress,BigInt(params.recipientSat));if(params.changeSat)tx.addOutputAddress(params.changeAddress!,BigInt(params.changeSat));const psbt=base64.encode(tx.toPSBT());if(altered)tx.updateOutput(0,{amount:BigInt(params.recipientSat)-1n});for(let index=0;index<tx.inputsLength;index++)tx.updateInput(index,{finalScriptSig:Uint8Array.of(0)});wire=hex.encode(tx.extract());return psbt;});
  mock.method(bitcoin,'extractTx',()=>wire);
- try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false});assert.equal(result.ok,!altered);assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);}finally{chainProviders.setUtxo('btc',prior);}
+ try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false});assert.equal(result.ok,mode==='matching');assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);
+ if (!result.ok) {
+  assert.ok(!result.error.includes('PRIVATE_RELAY_WARNING'));
+  assert.equal(result.submissionUnknown, altered ? undefined : true);
+ }
+ await settleHistory();
+ if(mode!=='matching')assert.equal(historyWrites.length,0);}finally{chainProviders.setUtxo('btc',prior);}
 });

@@ -565,34 +565,31 @@ async function sendBtcLtc(
     } catch (error) { return controlledFailure(error); }
   } else if (operation) {
     const result = await operation.submit(txHex);
-    if (!result.ok) return { ok: false, error: result.error ?? 'LTC submission outcome unknown; intent retained.' };
+    if (!result.ok) return {
+      ok: false,
+      submissionUnknown: true,
+      error: result.error ?? 'LTC submission outcome unknown; intent retained.',
+    };
     txid = result.txid;
   } else {
-  // 7. Broadcast. On failure, dump tx hex + the inputs/recipient/change/fee
-  //    to the browser console so we can decode the raw tx offline
-  //    (`bitcoin-cli decoderawtransaction <hex>` or
-  //    https://blockstream.info/tools/tx-decoder) and find the exact
-  //    rejection reason. Diagnostic-only; the hex carries no private data.
-  assertOperationSession(wallet);
-  ltcLease?.assertCurrent();
-  const broadcast = await provider.broadcast(txHex);
-  if (broadcast.error || !broadcast.data) {
-    console.error('[smirk send] broadcast failed', {
-      asset,
-      sweep,
-      recipient: toAddress,
-      recipientSat: selection.recipientSat,
-      changeSat: selection.changeSat,
-      feeSat: selection.feeSat,
-      feeRateSatPerVb,
-      inputs: selection.inputs.map((i) => ({ txid: i.txid, vout: i.vout, value: i.value })),
-      txHex,
-      backendError: broadcast.error,
-    });
-    return { ok: false, error: broadcast.error ?? 'Broadcast failed' };
-  }
-
-  txid = broadcast.data.txid;
+    // An Electrum-backed endpoint can return text in place of its transaction ID.
+    const expectedTxid = utxoTransactionId(txHex);
+    const unverified: SendSubmitResult = {
+      ok: false,
+      submissionUnknown: true,
+      error: 'The broadcast reply could not be verified. Check Activity before trying again.',
+    };
+    assertOperationSession(wallet);
+    ltcLease?.assertCurrent();
+    try {
+      const broadcast = await provider.broadcast(txHex);
+      const reported = broadcast.data?.txid;
+      if (broadcast.error || typeof reported !== 'string' || reported.length !== 64 ||
+          reported.toLowerCase() !== expectedTxid) return unverified;
+    } catch {
+      return unverified;
+    }
+    txid = expectedTxid;
   }
 
   // Record the destination. It is recoverable from the chain for a UTXO send,

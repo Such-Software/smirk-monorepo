@@ -119,11 +119,17 @@ export class Wizard<TFields extends Record<string, unknown>> {
     return next.wizards[this.id]?.step ?? 0;
   }
 
-  async goToStep(step: number): Promise<void> {
+  async goToStep(step: number, transition?: {
+    fromStep: number;
+    startedAt: number;
+    patch: Partial<TFields>;
+  }): Promise<void> {
     if (step < 0) throw new Error(`wizard step must be >= 0, got ${step}`);
     await this.store.update((s) => {
       const w = s.wizards[this.id];
-      if (w) w.step = step;
+      if (!w || (transition && (w.startedAt !== transition.startedAt || w.step !== transition.fromStep))) return;
+      if (transition) w.fields = { ...w.fields, ...transition.patch };
+      w.step = step;
     });
   }
 

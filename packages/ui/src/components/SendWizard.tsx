@@ -148,7 +148,7 @@ export type SendSubmitResult =
        */
       inputs?: string[];
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; submissionUnknown?: true };
 
 /**
  * Fee rates in **sat/vB** (or asset-equivalent atomic-per-vbyte). The
@@ -477,6 +477,8 @@ export function SendWizard(props: SendWizardProps) {
               ? { resolveSendFeeEstimate: props.resolveSendFeeEstimate }
               : {})}
             onSubmit={async ({ amountAtomic, feeRateSatPerVb }) => {
+              const startedAt = wizard.startedAt;
+              if (startedAt === undefined) return { ok: false, error: 'Open Send again to restore this draft.' };
               const result = await props.onSubmit({
                 fromAssetId: fields.fromAssetId!,
                 amountAtomic,
@@ -484,9 +486,12 @@ export function SendWizard(props: SendWizardProps) {
                 feeRateSatPerVb,
                 sweep: fields.sweep ?? false,
               });
-              if (result.ok) {
-                await wizard.patchFields({ lastTxid: result.txid });
-                await wizard.goToStep(TOTAL_STEPS);
+              if (result.ok || result.submissionUnknown) {
+                await wizard.goToStep(TOTAL_STEPS, {
+                  fromStep: step,
+                  startedAt,
+                  patch: { lastTxid: result.ok ? result.txid : '' },
+                });
               }
               return result;
             }}
@@ -1595,7 +1600,7 @@ function Review({
     });
     submittingRef.current = false;
     setSubmitting(false);
-    if (!result.ok) setError(result.error);
+    if (!result.ok && !result.submissionUnknown) setError(result.error);
   };
 
   return (
@@ -2033,8 +2038,8 @@ function GrinExchange(props: GrinExchangeProps) {
   );
 }
 
-function DoneStep({
-  txid,
+export function DoneStep({
+  txid: reportedTxid,
   assetId,
   onClose,
 }: {
@@ -2042,6 +2047,11 @@ function DoneStep({
   assetId?: string;
   onClose: () => void;
 }) {
+  const isUtxo = assetId === 'btc' || assetId === 'ltc';
+  const txid = typeof reportedTxid === 'string' &&
+    (!isUtxo || (reportedTxid.length === 64 && /^[0-9a-f]+$/i.test(reportedTxid)))
+    ? reportedTxid
+    : undefined;
   const explorerUrl = txid && assetId ? explorerTxUrl(assetId, txid) : null;
   const [copied, setCopied] = useState(false);
 
@@ -2054,7 +2064,7 @@ function DoneStep({
   // The countdown is visible and cancellable rather than silent: a screen that
   // vanishes while you are copying a txid is worse than one that lingers.
   const [secondsLeft, setSecondsLeft] = useState(AUTO_DISMISS_SECS);
-  const [autoDismiss, setAutoDismiss] = useState(true);
+  const [autoDismiss, setAutoDismiss] = useState(() => Boolean(txid));
   useEffect(() => {
     if (!autoDismiss) return undefined;
     const id = window.setInterval(() => {
@@ -2075,35 +2085,21 @@ function DoneStep({
       window.setTimeout(() => setCopied(false), 1400);
     }).catch(() => undefined);
   };
-  // Diagnostic: if we render the Done step without a txid, log so
-  // the next time this bug shows up we can read the cause from the
-  // console rather than guess. The wizard's inner onSubmit only
-  // patches `lastTxid` on result.ok, so an absent txid here means
-  // the wizard advanced without going through the success path
-  // (or the send-handler returned ok:true with a falsy txid).
-  // Diagnostics belong in an effect, not in render: this component now
-  // re-renders once a second for the auto-dismiss countdown, and a warn in
-  // render would emit one line per tick.
-  useEffect(() => {
-    if (!txid && typeof console !== 'undefined') {
-      console.warn('[smirk send] DoneStep rendered without txid', { assetId });
-    }
-  }, [txid, assetId]);
   // Grin-specific: the "sent" state really means "broadcast: kernel
   // is in the node's pool". On-chain confirmation takes ~10 minutes
   // (10 blocks at the conservative confirmation threshold). Make this
   // explicit so the user doesn't refresh-loop expecting an instant
   // confirmation. Other chains finalize faster and "Sent" is accurate.
   const isGrin = assetId === 'grin';
-  const headline = isGrin ? 'Broadcast' : 'Sent';
-  const sublabel = isGrin
+  const headline = !txid ? 'Submission unverified' : isGrin ? 'Broadcast' : 'Sent';
+  const sublabel = isGrin && txid
     ? 'Awaiting on-chain confirmation. Refresh in a few minutes.'
     : null;
   const fieldLabel = isGrin ? 'Kernel ID' : 'Transaction ID';
 
   return (
     <div style={{ textAlign: 'center', padding: '24px 16px' }}>
-      <div style={{ fontSize: 40 }}>✓</div>
+      {txid && <div style={{ fontSize: 40 }}>✓</div>}
       <div style={{ fontSize: 16, fontWeight: 600, marginTop: 8 }}>{headline}</div>
       {sublabel && (
         <div
@@ -2126,10 +2122,7 @@ function DoneStep({
             lineHeight: 1.4,
           }}
         >
-          Transaction submitted, but the wizard didn't capture the txid.
-          <br />
-          Check the asset's history or the recipient address to confirm
-          it landed.
+          Check Activity before trying again.
         </div>
       )}
       {txid && (
