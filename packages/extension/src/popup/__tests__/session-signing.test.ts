@@ -123,7 +123,7 @@ test('the actual Litecoin send dispatcher succeeds after popup restore without a
     assert.equal(tx.getOutput(0).amount, 10_000n);
     assert.ok(tx.getInput(0).finalScriptWitness?.length);
     broadcast = true;
-    return { data: { txid: 'cd'.repeat(32) }, status: 200 };
+    return { data: { txid: tx.id }, status: 200 };
   });
   feeUi.beforeContinue(() => { approvals++; assert.equal(broadcast, false); assert.ok(document.body.textContent?.includes(wallet.addresses.ltc)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
   const result = await send(wallet, {
