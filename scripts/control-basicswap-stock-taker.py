@@ -760,6 +760,7 @@ def prepare_runtime(review, baseline, h, journal):
 
 
 _MV3_PARENT_CHANNEL = None
+_OWNED_PARENT_SOURCE_LIMIT = 128 * 1024
 
 
 class OwnedStockRetirement(Exception):
@@ -777,7 +778,7 @@ class OwnedStockChannel:
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
         self.parent_source=Path(__file__).resolve().parents[1]/'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
-        m.no_links(self.parent_source);self.parent_source_digest=m.sha(m.read_bytes(self.parent_source,private=False))
+        m.no_links(self.parent_source);self.parent_source_digest=m.sha(m.read_bytes(self.parent_source, private=False, maximum=_OWNED_PARENT_SOURCE_LIMIT))
         self.parent_identity=self.observe_parent()
         self.nodes={fd:os.fstat(fd)for fd in (3,4)}
         need(all(stat.S_ISSOCK(node.st_mode)and node.st_uid==os.getuid()for node in self.nodes.values()), 'owned_private_socketpair_required')
@@ -799,7 +800,7 @@ class OwnedStockChannel:
 
     def check(self):
         need(self.phase!='closed' and self.observe_parent()==self.parent_identity, 'fixed_parent_revoked')
-        need(m.sha(m.read_bytes(self.parent_source,private=False))==self.parent_source_digest, 'fixed_parent_source_changed')
+        need(m.sha(m.read_bytes(self.parent_source, private=False, maximum=_OWNED_PARENT_SOURCE_LIMIT))==self.parent_source_digest, 'fixed_parent_source_changed')
         for fd,prior in self.nodes.items():
             node=os.fstat(fd);need((node.st_dev,node.st_ino,node.st_mode,node.st_uid)==(prior.st_dev,prior.st_ino,prior.st_mode,prior.st_uid), 'owned_channel_replaced')
         ready,_,_=select.select([4],[],[],0)

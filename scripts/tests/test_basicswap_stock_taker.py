@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -1015,6 +1016,25 @@ class Mv3TakerTests(unittest.TestCase):
 
 
 class OwnedStockChildTests(unittest.TestCase):
+    def test_actual_launcher_snapshot_survives_both_owned_channel_reads(self):
+        parent = SOURCE.parents[1] / 'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
+        node = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=os.getuid(), st_dev=1, st_ino=2)
+        channel_os = SimpleNamespace(
+            getppid=lambda: 123, getsid=lambda _: os.getpid(), getpid=os.getpid,
+            getuid=os.getuid, fstat=lambda _: node,
+        )
+        with (
+            patch.object(t.sys, 'platform', 'darwin'),
+            patch.object(t, 'os', channel_os),
+            patch.object(t.select, 'select', return_value=([], [], [])),
+            patch.object(t.OwnedStockChannel, 'observe_parent', return_value=('fixed-parent',)),
+            patch.object(t.OwnedStockChannel, 'send'),
+            patch.object(t.OwnedStockChannel, 'receive'),
+        ):
+            channel = t.OwnedStockChannel(Path('/owned/review.json'), REVIEW, CASE, 'inspect')
+            self.assertEqual(channel.parent_source_digest, t.m.sha(parent.read_bytes()))
+            channel.check()
+
     def test_actual_parent_command_refuses_wrong_entry_or_extra_arguments(self):
         channel=object.__new__(t.OwnedStockChannel);channel.parent=123
         channel.parent_source=SOURCE.parents[1]/'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
