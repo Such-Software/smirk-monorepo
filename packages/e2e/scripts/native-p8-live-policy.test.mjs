@@ -1,11 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,chmodSync,writeFileSync,readFileSync,symlinkSync,rmSync,realpathSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,chmodSync,writeFileSync,readFileSync,symlinkSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir,homedir} from 'node:os';
 import {join} from 'node:path';
 import {alicePrivateChromeP8Policy,privateAliceP8Policy,privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
-import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable} from './native-p8-live-policy.mjs';
+import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable,privateP8MachineSelection} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64),source='a'.repeat(40),now=1800000000000;
+test('machine custody refuses malformed routing and selects only the exact Alice case',t=>{
+ const root=mkdtempSync(join(realpathSync(tmpdir()),'smirk-machine-selection-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const directory=join(root,'packages/e2e/scripts');
+ mkdirSync(directory,{recursive:true});
+ const selector=join(directory,'native-p8-machine-selection.json');
+ const select=value=>writeFileSync(selector,canonicalBytes(value),{mode:0o600});
+ const review={pairId:'ltc-wow',case32:h(1)};
+ select(null);
+ assert.equal(privateP8MachineSelection(root,review),null);
+ select({pairId:'btc-xmr',case32:h(1),runnerSha256:h(2)});
+ assert.throws(()=>privateP8MachineSelection(root,review));
+ const row={pairId:'ltc-wow',case32:h(1),runnerSha256:h(2)};
+ select(row);
+ assert.deepEqual(privateP8MachineSelection(root,review),row);
+ assert.equal(privateP8MachineSelection(root,{...review,pairId:'btc-xmr'}),null);
+ assert.throws(()=>privateP8MachineSelection(root,{...review,case32:h(3)}));
+});
 function fixture(){
  const root='/home/jw/Build/synthetic-private-p8';
  const nativeTuple={nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4),algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'};

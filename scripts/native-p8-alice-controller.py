@@ -8,8 +8,11 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import socket
+import stat
+import struct
 import sys
 import time
 
@@ -19,6 +22,9 @@ READER = ROOT / 'packages/e2e/scripts/native-ltc-recovery-password.py'
 CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
 SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
+MACHINE_SELECTION = 'packages/e2e/scripts/native-p8-machine-selection.json'
+MACHINE_RUNNER = Path('/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs')
+MACHINE_PYTHON = Path('/usr/bin/python3')
 QUALIFICATION_FLEET = Path('/home/jw/src/such-fleet-smirk-p8-verifier-20261120')
 QUALIFICATION_FLEET_COMMIT = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
 QUALIFICATION_TMP = Path('/home/jw/Build/such-fleet/phase-a-tmp')
@@ -66,22 +72,42 @@ def load_reader(pair):
     return reader
 
 def command(mode,path,expected,pair):
-    return [str(load_support().PYTHON),'-I','-B',str(Path(__file__).resolve()),mode,'--review',str(path),'--expect-review',expected,'--pair',pair]
+    python=MACHINE_PYTHON if mode=='--run-machine' else load_support().PYTHON
+    return [str(python),'-I','-B',str(Path(__file__).resolve()),mode,'--review',str(path),'--expect-review',expected,'--pair',pair]
 
 def node_command(path,expected,pair):
     return [str(load_support().NODE),str(CONSUMER),'--run','--review',str(path),'--expect-review',expected,'--pair',pair]
 
 def run_directory(path,pair): return path.parent/('password-parent-'+pair)
 
-def bind(reader,path,expected,pair):
+def bind(reader,path,expected,pair,machine=False):
     need(pair in PAIRS and re.fullmatch('[0-9a-f]{64}',expected),'p8_fixed_case')
+    raw = reader.read_owned(ROOT / MACHINE_SELECTION, 4096)
+    selected = reader.decode(raw)
+    need(raw == reader.canonical(selected)+b'\n', 'p8_machine_selector_noncanonical')
+    if selected is not None:
+        need(type(selected) is dict and set(selected) == {'case32','pairId','runnerSha256'}
+             and selected['pairId'] == 'ltc-wow'
+             and all(type(selected[k]) is str and re.fullmatch('[0-9a-f]{64}',selected[k])
+                     for k in ('case32','runnerSha256')), 'p8_machine_selector_invalid')
+    machine_selected = selected is not None and selected['pairId'] == pair
+    need(machine == machine_selected, 'p8_machine_source_closed' if machine else 'p8_machine_route_required')
+    if machine:
+        custody,pins,review = reader.p8_consumer_binding(path,expected,pair,machine=True)
+        need(custody['case32'] == selected['case32'] == review['case32']
+             and reader.git(ROOT, 'show', pins['sourceCommit40']+':'+MACHINE_SELECTION) == raw
+             and socket.gethostname().split('.')[0] == 'deb'
+             and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'p8_machine_binding')
+        record = {'purpose':PURPOSE,'selection':custody,'pins':pins,'reviewSha256':expected,
+                  'runnerSha256':selected['runnerSha256'],'credentialValuesIncluded':False}
+        return None,None,record,review
     owner,row,record=reader.p8_local_binding(path,expected,pair)
     review=reader.decode(reader.read_owned(path,262144,private=True))
     need(review['pairId']==pair and review['case32']==record['selection']['case32'] and review.get('mode') in ('assess','run'),'p8_runtime_case')
     return owner,row,record,review
 
 def current_binding(reader,path,expected,pair,record):
-    need(bind(reader,path,expected,pair)[2]==record,'p8_binding_changed')
+    need(bind(reader,path,expected,pair,'runnerSha256' in record)[2]==record,'p8_binding_changed')
 
 def bridge_request(value,sequence,pair,case):
     fields={'schema','sequence','method','pairId','case32'}
@@ -139,8 +165,10 @@ def qualification_tmp():
 
 def phase_a(reader,record):
     h=load_support();need(not os.environ.get('BW_SESSION'),'p8_gate_outside_session')
-    env=h.clean_environment(ssh=True,cli=record['cli']['selection'])
-    h.preflight([str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--check-available','--existing-account-only'],env,30)
+    cli=record.get('cli')
+    env=h.clean_environment(ssh=True,cli=cli['selection'] if cli else None)
+    if cli:
+        h.preflight([str(reader.STOCK_FLEET/'scripts/vaultwarden-ops-session.sh'),'--check-available','--existing-account-only'],env,30)
     fleet=qualification_fleet(reader)
     h.preflight([str(fleet/'scripts/verify-protected-green-ssh.sh'),'--target','such-gitea/smirk-monorepo',
                  '--commit',record['pins']['sourceCommit40'],'--source-repo',str(ROOT),
@@ -214,7 +242,12 @@ def password_channel(preflight_path,channel_path,record):
     return h.fifo(channel_path,os.O_WRONLY)
 
 def deliver_after_retirement(frame,fd,terminal,operator_retired,wrapper_retired,check):
-    h=load_support();need(clean_terminal(terminal) and operator_retired and wrapper_retired,'p8_retirement_unknown')
+    need(clean_terminal(terminal) and operator_retired and wrapper_retired,'p8_retirement_unknown')
+    deliver_frame(frame,fd,check)
+
+
+def deliver_frame(frame,fd,check):
+    h=load_support()
     h.password_frame(frame);os.set_blocking(fd,False);offset=0;end=time.monotonic()+5
     try:
         while offset<len(frame):
@@ -265,27 +298,127 @@ def receive_password(reader,path,expected,pair,record,node,private_fd,run):
                 try:os.close(fd)
                 except OSError:pass
 
-def execute(reader,path,expected,pair):
-    h=load_support();_owner,_row,record,review=bind(reader,path,expected,pair)
+def listen_for_machine(run):
+    address = run / 'machine.sock'
+    info=run.lstat()
+    need(run.resolve(strict=True)==run and info.st_uid==os.getuid()
+         and stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode)==0o700,
+         'p8_machine_socket_parent')
+    need(len(os.fsencode(address)) < 108, 'p8_machine_socket_path')
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(address))
+        os.chmod(address,0o600)
+        listener.listen(1)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
+
+
+def receive_machine_password(listener,reader,path,expected,pair,record,node,fd,mac,deadline):
+    h=load_support()
+    end=min(deadline,time.monotonic()+120)
+    frame=bytearray()
+    peer_pid=None
+
+    def waiting():
+        h.check_canceled()
+        node.poll()
+        need(node.process.poll() is None and not node.buffers['out'] and not node.buffers['err'],
+             'p8_node_not_waiting')
+        need(time.monotonic()<end,'p8_machine_delivery_deadline')
+
+    def readable(stream):
+        while True:
+            waiting()
+            if select.select([stream],[],[],.05)[0]:
+                return
+
+    try:
+        readable(listener)
+        connection,_=listener.accept()
+        with connection:
+            peer_pid,peer_uid,_=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            need(peer_uid==os.getuid() and peer_pid>1,'p8_machine_runner_owner')
+            argv=[str(h.NODE),str(MACHINE_RUNNER),'--run']
+            identity=h.process_identity(peer_pid,argv,h.NODE)
+            need(digest(reader.read_owned(MACHINE_RUNNER,65536,private=True))==record['runnerSha256'],
+                 'p8_machine_runner_source')
+            h.public_write(connection.fileno(),{'schema':1,'phase':'machine-ready','pairId':pair,
+                           'case32':record['selection']['case32'],'reviewSha256':expected},end)
+            while True:
+                readable(connection)
+                part=connection.recv(69-len(frame))
+                if not part:
+                    break
+                frame.extend(part)
+                need(len(frame)<=68,'p8_machine_frame_bound')
+            need(len(frame)==68 and all(b in b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_' for b in frame[4:]),
+                 'p8_machine_frame_shape')
+            h.password_frame(frame)
+        while not h.gone(peer_pid):
+            waiting()
+            try:
+                current=h.process_identity(peer_pid,argv,h.NODE)
+            except h.Refusal:
+                time.sleep(.01)
+            else:
+                need(current==identity,'p8_machine_runner_changed')
+                time.sleep(.01)
+        acknowledgment=mac.read(end,waiting,4096)
+        need(type(acknowledgment) is dict and type(acknowledgment.get('schema')) is int
+             and acknowledgment=={'schema':1,'phase':'machine-broker-retired','case32':record['selection']['case32'],
+             'reviewSha256':expected} and not mac.buffer,'p8_machine_broker_retirement')
+        current_binding(reader,path,expected,pair,record)
+        need(digest(reader.read_owned(MACHINE_RUNNER,65536,private=True))==record['runnerSha256'],
+             'p8_machine_runner_source_changed')
+        need(h.gone(peer_pid),'p8_machine_runner_not_retired')
+        deliver_frame(frame,fd,waiting)
+        h.write_record(run_directory(path,pair)/'machine-handoff.json',
+                       {'schema':1,'purpose':PURPOSE,'case32':record['selection']['case32'],
+                        'reviewSha256':expected,'brokerRetired':True,'runnerRetired':True,
+                        'oneFrameDelivered':True,'credentialValuesIncluded':False})
+    finally:
+        frame[:]=b'\0'*len(frame)
+
+
+def execute(reader,path,expected,pair,machine=False):
+    h=load_support();_owner,_row,record,review=bind(reader,path,expected,pair,machine)
     need(not sys.stdin.isatty(),'p8_public_bridge_pipe');phase_a(reader,record)
     node_check(path,expected,pair,review['case32'],review['mode'])
     current_binding(reader,path,expected,pair,record)
     run=run_directory(path,pair);run.mkdir(mode=0o700);h.write_record(run/'password-preflight.json',record)
-    for name in ('operator-control.fifo','operator-ack.fifo','password.fifo'):os.mkfifo(run/name,0o600)
-    node=terminal=None;pr=pw=None;public=child_socket=None
+    if not machine:
+        for name in ('operator-control.fifo','operator-ack.fifo','password.fifo'):os.mkfifo(run/name,0o600)
+    node=terminal=None;pr=pw=None;public=child_socket=listener=None
     try:
         pr,pw=os.pipe();public,child_socket=socket.socketpair();os.fchmod(pr,0o600);os.fchmod(pw,0o600)
-        argv=[str(h.PYTHON),'-I','-B','-c',FD_EXEC,str(pr),str(child_socket.fileno()),*node_command(path,expected,pair)]
+        python=MACHINE_PYTHON if machine else h.PYTHON
+        argv=[str(python),'-I','-B','-c',FD_EXEC,str(pr),str(child_socket.fileno()),*node_command(path,expected,pair)]
         node=h.Child(argv,h.clean_environment(),pass_fds=(pr,child_socket.fileno()),output_limit=65536);os.close(pr);pr=None;child_socket.close();child_socket=None
         end=time.monotonic()+20
         while True:
             try:node_identity=h.process_identity(node.process.pid,node_command(path,expected,pair),h.NODE);break
             except h.Refusal:node.poll();need(node.process.poll()is None and time.monotonic()<end,'p8_node_start');time.sleep(.01)
-        h.write_record(run/'parent-launch.json',{'schema':1,'purpose':PURPOSE,'pairId':pair,'reviewSha256':expected,'sourceCommit':record['pins']['sourceCommit40'],'reviewPath':str(path),'parent':h.process_identity(os.getpid(),command('--run',path,expected,pair)),'node':node_identity,'phaseAComplete':True})
+        mode='--run-machine' if machine else '--run'
+        launch={'schema':1,'purpose':PURPOSE,'pairId':pair,'reviewSha256':expected,'sourceCommit':record['pins']['sourceCommit40'],'reviewPath':str(path),'parent':h.process_identity(os.getpid(),command(mode,path,expected,pair),python),'node':node_identity,'phaseAComplete':True}
+        if machine:
+            launch['case32']=review['case32']
+            listener=listen_for_machine(run)
+        h.write_record(run/'parent-launch.json',launch)
         ready={'schema':1,'phase':'ready','pairId':pair,'case32':review['case32']};h.public_write(sys.stdout.fileno(),ready,time.monotonic()+5)
-        receive_password(reader,path,expected,pair,record,node,pw,run);pw=None
+        mac=h.Lines(sys.stdin.fileno())
+        if machine:
+            deadline=time.monotonic()+(review['validUntil']-int(time.time()*1000))/1000
+            receive_machine_password(listener,reader,path,expected,pair,record,node,pw,mac,deadline)
+            listener.close();listener=None
+            os.close(pw)
+        else:
+            receive_password(reader,path,expected,pair,record,node,pw,run)
+        pw=None
         h.public_write(public.fileno(),ready,time.monotonic()+5)
-        stock=h.Lines(public.fileno());mac=h.Lines(sys.stdin.fileno());expected_sequence=1 if review['mode']=='assess' else 5;deadline=time.monotonic()+min((review['validUntil']-int(time.time()*1000))/1000,4*3600);sequence=1;total=0
+        stock=h.Lines(public.fileno());expected_sequence=1 if review['mode']=='assess' else 5;deadline=time.monotonic()+min((review['validUntil']-int(time.time()*1000))/1000,4*3600);sequence=1;total=0
         while not node.drained():
             h.check_canceled();need(time.monotonic()<deadline,'p8_runtime_deadline');node.poll(.01)
             if select.select([public],[],[],.05)[0]:
@@ -307,18 +440,18 @@ def execute(reader,path,expected,pair):
         if terminal is not None:h.write_record(run/'node-retirement.json',terminal)
         for fd in (pr,pw):
             if fd is not None:os.close(fd)
-        for stream in (public,child_socket):
+        for stream in (public,child_socket,listener):
             if stream is not None:stream.close()
 
 def main(argv=None):
     # Parse only finite public routing before the source-selected CLOSED check.
     parser=argparse.ArgumentParser(description=__doc__);mode=parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--run',action='store_true');mode.add_argument('--unlock-local',action='store_true')
+    mode.add_argument('--run',action='store_true');mode.add_argument('--run-machine',action='store_true');mode.add_argument('--unlock-local',action='store_true')
     parser.add_argument('--review',type=Path,required=True);parser.add_argument('--expect-review',required=True);parser.add_argument('--pair',choices=PAIRS,required=True);args=parser.parse_args(argv)
     reader=load_reader(args.pair);h=load_support()
     with h.cancellation():
         if args.unlock_local:return h.local_session(lambda:unlock_local(reader,args.review,args.expect_review,args.pair))
-        return execute(reader,args.review,args.expect_review,args.pair)
+        return execute(reader,args.review,args.expect_review,args.pair,args.run_machine)
 
 if __name__=='__main__':
     try:main()

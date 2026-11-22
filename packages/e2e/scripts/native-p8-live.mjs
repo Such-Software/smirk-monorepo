@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve,join} from 'node:path';
 import {Socket} from 'node:net';
 import {userInfo} from 'node:os';
-import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
+import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,privateP8MachineSelection,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
 import {requirePrivateP8ReceiptCapture} from './native-p8-receipt-capture.mjs';
 import {privateAliceSourceJoin} from './native-p8-source.mjs';
@@ -23,9 +23,12 @@ export function admitPrivateP8Request(args,policy,source,now=Date.now()){
 function environment(){
  need(process.execArgv.length===0,'p8-node-loader-override');need(process.env.HOME===userInfo().homedir,'p8-actual-user-home-required');for(const [name,value] of Object.entries(process.env))need(!value||!['NODE_OPTIONS','NODE_PATH','BW_SESSION','SUCH_FLEET_OPERATOR_CONTEXT','DEBUG','PWDEBUG','PLAYWRIGHT_BROWSERS_PATH','PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH','CHROME_PATH','CHROMIUM_PATH'].includes(name)&&!name.startsWith('VITE_'),'p8-inherited-runtime-override');
 }
-export function assertPrivateP8Custody(policy,review,original){
+export function assertPrivateP8Custody(policy,review,original,machine=null){
  const roots=[policy.custody.profile,policy.custody.ownerDirectory];
- if(review.pairId==='ltc-wow')need(roots[0]===original.profile&&roots[1]===original.ownerDirectory&&review.walletFingerprint===original.walletFingerprint&&review.extensionId===original.extensionId,'p8-fixed-original-alice-custody');
+ if(review.pairId==='ltc-wow'){
+  const profile=machine?'/home/jw/Build/smirk-first-native-r6-case-20261027/alice-vault-profile-r1':original.profile;
+  need(roots[0]===profile&&roots[1]===original.ownerDirectory&&review.walletFingerprint===original.walletFingerprint&&review.extensionId===original.extensionId,'p8-fixed-original-alice-custody');
+ }
  else {
   need(review.pairId==='btc-xmr'&&policy.custody.walletRole==='bob'&&review.walletFingerprint!==original.walletFingerprint,'p8-independent-bob-required');
   for(const left of roots)for(const right of [original.profile,original.ownerDirectory])need(left!==right&&!left.startsWith(right+'/')&&!right.startsWith(left+'/'),'p8-original-alice-custody-overlap');
@@ -50,7 +53,7 @@ export async function mainPrivateP8(args){
  if(review.mode==='run')requirePrivateP8ReceiptCapture(review);
  terminalScope={pairId:review.pairId,case32:review.case32,mode:review.mode};
  const {acquireFundingInspectionOwner,ORIGINAL_FUNDING_INSPECTION}=await import('./controlled-browser-funding-inspect.mjs');
- assertPrivateP8Custody(policy,review,ORIGINAL_FUNDING_INSPECTION);
+ assertPrivateP8Custody(policy,review,ORIGINAL_FUNDING_INSPECTION,privateP8MachineSelection(ROOT,review));
  const binding={schema:1,purpose:PURPOSE,walletRole:policy.custody.walletRole,profile:policy.custody.profile,ownerDirectory:policy.custody.ownerDirectory,pairId:review.pairId,case32:review.case32,sourceCommit40:source.controllerSourceCommit40,reviewSha256:input.sha256,walletFingerprint:review.walletFingerprint,extensionId:review.extensionId,credentialValuesIncluded:false};
  if(input.mode==='--custody-binding')return binding;
  if(input.mode==='--owner'){const {runPrivateP8Owner}=await import('./native-p8-owner.mjs');return runPrivateP8Owner({root:ROOT,input,review,policy});}

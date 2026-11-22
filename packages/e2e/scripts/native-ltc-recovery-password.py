@@ -440,12 +440,7 @@ def stock_source_pins(selection):
     return _password_source_pins(selection, STOCK_CONSUMER, STOCK_CONTROLLER, STOCK_SELECTION)
 
 
-def _password_source_pins(selection, consumer, controller, selected_source):
-    need(sys.platform.startswith('linux') and Path.home() == Path('/home/jw'), 'linux_owner_required')
-    head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
-    need(re.fullmatch('[0-9a-f]{40}', head) and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_clean')
-    need(git(ROOT, 'remote', 'get-url', 'such-gitea').decode().strip()
-         == 'ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git', 'stock_source_remote')
+def _require_stock_fleet_source():
     need(STOCK_FLEET.joinpath('.git').is_dir() and not STOCK_FLEET.joinpath('.git').is_symlink()
          and git(STOCK_FLEET, 'rev-parse', 'HEAD').decode().strip() == STOCK_FLEET_COMMIT
          and not git(STOCK_FLEET, 'status', '--porcelain', '--untracked-files=all')
@@ -454,6 +449,14 @@ def _password_source_pins(selection, consumer, controller, selected_source):
     for relative, expected in STOCK_FILES.items():
         raw = read_owned(STOCK_FLEET / relative, 512 * 1024)
         need(digest(raw) == expected and git(STOCK_FLEET, 'show', STOCK_FLEET_COMMIT + ':' + relative) == raw, 'stock_fleet_bytes')
+
+
+def linux_password_source_pins(selection, consumer, controller, selected_source, python=STOCK_PYTHON):
+    need(sys.platform.startswith('linux') and Path.home() == Path('/home/jw'), 'linux_owner_required')
+    head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
+    need(re.fullmatch('[0-9a-f]{40}', head) and not git(ROOT, 'status', '--porcelain', '--untracked-files=all'), 'source_clean')
+    need(git(ROOT, 'remote', 'get-url', 'such-gitea').decode().strip()
+         == 'ssh://such-git@git.such.software:2222/such-gitea/smirk-monorepo.git', 'stock_source_remote')
     pins = {}
     for path, expected, limit in ((Path(__file__).resolve(), selection['readerSha256'], 128 * 1024),
             (consumer, selection['consumerSha256'], 512 * 1024)):
@@ -462,15 +465,20 @@ def _password_source_pins(selection, consumer, controller, selected_source):
         pins[str(path)] = expected
         need(git(ROOT, 'show', head + ':' + str(path.relative_to(ROOT))) == raw, 'stock_tracked_source')
     for path, expected in ((STOCK_NODE.resolve(strict=True), selection['nodeSha256']),
-                           (STOCK_PYTHON.resolve(strict=True), selection['pythonSha256'])):
+                           (python.resolve(strict=True), selection['pythonSha256'])):
         need(stock_image(path, 128 * 1024 * 1024) == expected, 'stock_runtime_image')
         pins[str(path)] = expected
     for path in (selected_source, controller):
         raw = read_owned(path, 512 * 1024)
         need(git(ROOT, 'show', head + ':' + str(path.relative_to(ROOT))) == raw, 'stock_tracked_source')
         pins[str(path)] = digest(raw)
-    return {'sourceRoot': str(ROOT), 'sourceCommit40': head, 'fleetRoot': str(STOCK_FLEET),
-            'fleetCommit40': STOCK_FLEET_COMMIT, 'files': pins}
+    return {'sourceRoot': str(ROOT), 'sourceCommit40': head, 'files': pins}
+
+
+def _password_source_pins(selection, consumer, controller, selected_source):
+    pins = linux_password_source_pins(selection, consumer, controller, selected_source)
+    _require_stock_fleet_source()
+    return {**pins, 'fleetRoot': str(STOCK_FLEET), 'fleetCommit40': STOCK_FLEET_COMMIT}
 
 
 def stock_owner():
@@ -616,7 +624,7 @@ def p8_selection(pair):
     return rows[pair]
 
 
-def p8_local_binding(review_path, expected, pair=None):
+def p8_consumer_binding(review_path, expected, pair=None, *, machine=False):
     rows=p8_selections()  # Closed before CLI, platform or profile access.
     need(any(row is not None for row in rows.values()), 'p8_password_source_closed')
     need(type(expected) is str and HEX32.fullmatch(expected), 'p8_review_digest')
@@ -625,7 +633,10 @@ def p8_local_binding(review_path, expected, pair=None):
     review=decode(raw);actual_pair=review.get('pairId') if type(review)is dict else None
     need(pair is None or pair==actual_pair,'p8_review_pair');pair=actual_pair;selection=p8_selection(pair)
     need(review.get('case32')==selection['case32'],'p8_review_case')
-    pins = _password_source_pins(selection, P8_CONSUMER, P8_CONTROLLER, P8_SELECTION)
+    if machine:
+        pins = linux_password_source_pins(selection, P8_CONSUMER, P8_CONTROLLER, P8_SELECTION, Path('/usr/bin/python3'))
+    else:
+        pins = _password_source_pins(selection, P8_CONSUMER, P8_CONTROLLER, P8_SELECTION)
     need(pins['files'][str(P8_CONTROLLER)] == selection['controllerSha256'], 'p8_controller_source')
     # The fixed consumer validates fresh public runtime data against its protected
     # static selection. It cannot open a browser or receive a password in this mode.
@@ -645,6 +656,11 @@ def p8_local_binding(review_path, expected, pair=None):
          and public['extensionId'] == selection['extensionId'] and public['walletRole']==selection['walletRole']
          and public['profile']==selection['profile'] and public['ownerDirectory']==selection['ownerDirectory'] and public['credentialValuesIncluded'] is False,
          'p8_consumer_scope')
+    return selection, pins, review
+
+
+def p8_local_binding(review_path, expected, pair=None):
+    selection, pins, _review = p8_consumer_binding(review_path, expected, pair)
     owner = stock_owner(); owner.require_no_core_dumps(); enrollment_binding(selection['walletRole'])
     row = owner.admission()
     need(row['publicFingerprints'][selection['walletRole']] == selection['walletFingerprint'], 'p8_wallet_fingerprint')
