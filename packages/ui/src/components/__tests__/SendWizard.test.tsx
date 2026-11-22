@@ -93,13 +93,15 @@ test('amount and review components show the same received-value estimate', () =>
 });
 
 test('a saved UTXO receipt with server text stays open and has no success or transaction actions', () => {
-  const oldReply = '<br/>Warning text from the relay instead of an ID';
+  const oldReply = '<br/>Warning text from the relay<br><a href="https://example.invalid/">See the relay notice</a>';
   for (const assetId of ['btc', 'ltc']) {
     const onClose = () => undefined;
     const unverified = render(h(DoneStep, { txid: oldReply, assetId, onClose }));
     assert.match(unverified, /Submission unverified/);
     assert.match(unverified, /Check Activity/);
-    assert.doesNotMatch(unverified, /Warning text|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
+    assert.match(unverified, /Broadcast relay warning/);
+    assert.match(unverified, /Warning text from the relay\nSee the relay notice/);
+    assert.doesNotMatch(unverified, /&lt;br|<a\b|href=|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
     const coerced = render(h(DoneStep, { txid: ['ab'.repeat(32)] as unknown as string, assetId, onClose }));
     assert.match(coerced, /Submission unverified/);
     assert.doesNotMatch(coerced, /Open in Explorer/);

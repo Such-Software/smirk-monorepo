@@ -758,6 +758,7 @@ export interface LtcSpendOperation {
     ok: boolean;
     txid: string;
     error?: string;
+    relayWarning?: string;
   }>;
   releaseBeforeIntent(): Promise<void>;
 }
@@ -1205,11 +1206,17 @@ class Session {
         });
         this.current();
         let submitted = false;
+        let relayWarning: string | undefined;
         try {
           const response = await bounded(broadcast(wire), 10000);
           submitted = !response.error && response.data?.txid === actual.txid;
+          relayWarning = response.relayWarning;
         }
         catch { /* Retain the exact intent. */ }
+        const unverified = {
+          ok: false, txid: actual.txid, error: 'LTC submission outcome unknown; retained intent requires reconciliation.',
+          ...(relayWarning ? { relayWarning } : {}),
+        };
         try {
           await bounded(this.mutate(s => {
             const op = s.operations.find(o => o.id === id);
@@ -1219,15 +1226,9 @@ class Session {
           }), 10000);
         }
         catch {
-          return {
-            ok: false, txid: actual.txid, error: 'LTC submission outcome unknown; retained intent requires reconciliation.'
-          };
+          return unverified;
         }
-        return submitted ? {
-          ok: true, txid: actual.txid
-        } : {
-          ok: false, txid: actual.txid, error: 'LTC submission outcome unknown; retained intent requires reconciliation.'
-        };
+        return submitted ? { ok: true, txid: actual.txid } : unverified;
       },
     });
   }

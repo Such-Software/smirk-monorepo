@@ -92,7 +92,7 @@ test('UTXO broadcast only acknowledges the submitted wire and never returns serv
   // Inert SegWit fixture. The transaction ID excludes the witness bytes.
   const wire = '02000000000101' + '11'.repeat(32) + '0000000000ffffffff01e803000000000000160014' + '22'.repeat(20) + '01014200000000';
   const txid = utxoTransactionId(wire);
-  const warning = '<br/>The relay returned a warning instead of a transaction ID.<br/>';
+  const warning = '<br/>The relay reported a warning.<br><a href="https://example.invalid/">More information</a><br/>';
   for (const reported of [warning, 'ab'.repeat(32), null, txid.toUpperCase()]) {
     let posts = 0;
     await withFetch(async () => {
@@ -105,6 +105,12 @@ test('UTXO broadcast only acknowledges the submitted wire and never returns serv
         assert.equal(reply.code, 'UTXO_BROADCAST_UNVERIFIED');
         assert.ok(!JSON.stringify(reply).includes(warning));
       }
+      if (reported === warning) {
+        assert.match(reply.relayWarning ?? '', /warning\.\nMore information/);
+        assert.doesNotMatch(reply.relayWarning ?? '', /[<>]|href=/);
+      } else {
+        assert.equal(reply.relayWarning, undefined);
+      }
       assert.equal(posts, 1);
     }, async (_url, init) => {
       posts++;
@@ -116,6 +122,20 @@ test('UTXO broadcast only acknowledges the submitted wire and never returns serv
 });
 
 
+test('bounded funding keeps a warning reply behind the controlled response boundary', async () => {
+  await withFetch(async () => {
+    const api = createWalletUtxoMethods(new ApiClient('https://backend.example.invalid'));
+    const reply = await api.broadcastTx('ltc', '00', {
+      signal: new AbortController().signal,
+      timeoutMs: 1000,
+      maxResponseBytes: 4096,
+    });
+    assert.equal(reply.data, undefined);
+    assert.equal(reply.relayWarning, undefined);
+    assert.equal(reply.code, 'UTXO_BROADCAST_UNVERIFIED');
+  }, async () => Response.json({ txid: '<br/>Unexpected relay warning<br/>' }));
+});
+
 test('ordinary UTXO broadcast hides remote HTTP and JSON parse errors', async () => {
   const canary = '<br/>Untrusted relay text.<br/>';
   for (const status of [200, 422, 502]) {
@@ -125,6 +145,7 @@ test('ordinary UTXO broadcast hides remote HTTP and JSON parse errors', async ()
       assert.equal(reply.data, undefined);
       assert.equal(reply.code, 'UTXO_BROADCAST_UNVERIFIED');
       assert.ok(!JSON.stringify(reply).includes(canary));
+      assert.equal(reply.relayWarning, undefined);
     }, async () => new Response(canary, { status }));
   }
 });

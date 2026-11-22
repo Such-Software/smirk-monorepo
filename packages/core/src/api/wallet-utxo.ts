@@ -5,6 +5,24 @@
 import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 import { utxoTransactionId } from '../payments/send-broadcast-checkpoint';
 
+export type UtxoBroadcastResponse<T> = ApiResponse<T> & { relayWarning?: string };
+
+/** A legacy broadcast reply can put an Electrum warning in the txid slot. */
+export function utxoRelayWarning(value: unknown): string | undefined {
+  if (typeof value !== 'string' || /^[0-9a-f]{64}$/i.test(value)) return undefined;
+  const text = value.slice(0, 4096)
+    .replace(/<(?:br\s*\/?|\/(?:p|div|li))\s*>/gi, '\n')
+    .replace(/<!--[\s\S]*?-->|<[^<>]*>/g, '')
+    .replace(/&(?:nbsp|#160);/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[ \t]*\n[ \t]*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (text.length > 1000) return text.slice(0, 1000).trimEnd() + '…';
+  return text || undefined;
+}
+
 /** An owned address paired with its client-side BIP84 master path (G9). */
 export interface UtxoAddressRef {
   address: string;
@@ -56,7 +74,7 @@ export interface WalletUtxoMethods {
     asset: 'btc' | 'ltc',
     txHex: string,
     readOptions?: BoundedReadOptions,
-  ): Promise<ApiResponse<{ asset: string; txid: string }>>;
+  ): Promise<UtxoBroadcastResponse<{ asset: string; txid: string }>>;
 
   getHistory(
     asset: 'btc' | 'ltc',
@@ -282,8 +300,10 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
           // Without a locally verified ID the submission is uncertain.
         }
       }
+      const relayWarning = readOptions === undefined && !reply.error ? utxoRelayWarning(reported) : undefined;
       return {
         ...status,
+        ...(relayWarning ? { relayWarning } : {}),
         // Only the bounded transport supplies local error codes.
         code: (readOptions && reply.error && reply.code) || 'UTXO_BROADCAST_UNVERIFIED',
         error: 'The broadcast reply could not be verified. Check Activity before trying again.',
