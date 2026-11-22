@@ -54,7 +54,7 @@ test('only named operational retirement and placement tests can evolve independe
   const joined=privateAliceSourceJoin(f.root,f.policy);assert.equal(joined.clientSourceCommit40,f.policy.clientSourceCommit40);
  }
  const controller=f.git('rev-parse','HEAD');
- for(const name of ['scripts/__tests__/other-product.test.mjs','packages/extension/src/popup/index.tsx','packages/core/src/pin.ts','crates/native/src/lib.rs','.gitea/workflows/ci.yml']){
+ for(const name of ['scripts/__tests__/other-product.test.mjs','packages/extension/src/popup/index.tsx','packages/core/src/pin.ts','crates/native/src/lib.rs','.gitea/workflows/ci.yml','.gitattributes']){
   f.git('checkout','-q','--detach',controller);f.write(name,'synthetic unrelated or product input change\n');f.commit('test: product input must remain bound');
   assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));
  }

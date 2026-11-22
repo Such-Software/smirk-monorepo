@@ -54,6 +54,7 @@ packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
 packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
 packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
 packages/e2e/scripts/native-p8-assess.mjs export-ignore
+packages/e2e/scripts/native-p8-capture-integration.test.mjs export-ignore
 packages/e2e/scripts/native-p8-live-policy.mjs export-ignore
 packages/e2e/scripts/native-p8-live-policy.test.mjs export-ignore
 packages/e2e/scripts/native-p8-live-selection.mjs export-ignore
@@ -61,9 +62,14 @@ packages/e2e/scripts/native-p8-live.mjs export-ignore
 packages/e2e/scripts/native-p8-live.test.mjs export-ignore
 packages/e2e/scripts/native-p8-owner.mjs export-ignore
 packages/e2e/scripts/native-p8-public-channel.mjs export-ignore
+packages/e2e/scripts/native-p8-receipt-capture.mjs export-ignore
+packages/e2e/scripts/native-p8-receipt-capture.test.mjs export-ignore
 packages/e2e/scripts/native-p8-source.mjs export-ignore
 packages/e2e/scripts/native-p8-source.test.mjs export-ignore
 packages/e2e/scripts/native-p8-stock-bridge.mjs export-ignore
+packages/e2e/scripts/native-p8-stock-view.mjs export-ignore
+packages/e2e/scripts/native-p8-stock-view.test.mjs export-ignore
+packages/e2e/scripts/ordinary-artifact-placement-selection.mjs export-ignore
 packages/e2e/scripts/ordinary-artifact-placement.mjs export-ignore
 scripts/__tests__/controlled-browser-funding-inspect.test.mjs export-ignore
 scripts/__tests__/controlled-browser-stock-funding-financial.test.mjs export-ignore
