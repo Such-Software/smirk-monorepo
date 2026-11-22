@@ -324,7 +324,7 @@ for(const mode of ['matching','altered','warning','foreign-id','network-error'] 
  mock.method(provider,'broadcast',async()=>{
   posts++;
   if(mode==='network-error') throw Error('PRIVATE_RELAY_WARNING');
-  const txid = mode==='warning' ? '<br/>PRIVATE_RELAY_WARNING<br/>' : mode==='foreign-id' ? 'ab'.repeat(32) : utxoTransactionId(wire);
+  const txid = mode==='warning' ? '<br/>A relay warning<br/>' : mode==='foreign-id' ? 'ab'.repeat(32) : utxoTransactionId(wire);
   return {data:{txid},status:200};
  });chainProviders.setUtxo('btc',provider);
  mock.method(bitcoin,'buildPsbt',params=>{const tx=new Transaction();for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address().decode(h.wallet.addresses.btc)),amount:BigInt(input.valueSat)}});
@@ -334,6 +334,8 @@ for(const mode of ['matching','altered','warning','foreign-id','network-error'] 
  if (!result.ok) {
   assert.ok(!result.error.includes('PRIVATE_RELAY_WARNING'));
   assert.equal(result.submissionUnknown, altered ? undefined : true);
+  if (mode === 'warning') assert.match(result.relayWarning ?? '', /^A relay warning$/);
+  else assert.equal(result.relayWarning, undefined);
  }
  await settleHistory();
  if(mode!=='matching')assert.equal(historyWrites.length,0);}finally{chainProviders.setUtxo('btc',prior);}

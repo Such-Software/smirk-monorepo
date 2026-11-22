@@ -12,6 +12,7 @@
  * model (utxo / ring-CT lws / mimblewimble). Each shares a small base.
  */
 import type { ApiResponse, BoundedReadOptions } from '../api/client';
+import type { UtxoBroadcastResponse } from '../api/wallet-utxo';
 import type {
   FeeEstimate,
   FeeModel,
@@ -76,7 +77,7 @@ export interface UtxoChainProvider extends BaseChainProvider {
   readonly asset: UtxoAsset;
   getBalance(address: string): Promise<ApiResponse<UtxoBalance>>;
   listOutputs(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoListing>>;
-  broadcast(txHex: string): Promise<ApiResponse<UtxoBroadcastResult>>;
+  broadcast(txHex: string): Promise<UtxoBroadcastResponse<UtxoBroadcastResult>>;
   getHistory(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoHistory>>;
 
   // --- Multi-address (BIP84 gap-limit fresh addresses; gated OFF by default) ---

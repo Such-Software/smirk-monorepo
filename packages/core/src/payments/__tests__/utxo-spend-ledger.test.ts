@@ -303,8 +303,8 @@ async function fundingSessionModel(multiGuard?:(_state:unknown,_descriptor:unkno
 
   const actual=await import('../utxo-spend-ledger');const h=(n:number)=>n.toString(16).padStart(64,'0'),hash=(value:Uint8Array)=>createHash('sha256').update(value).digest('hex'),encode=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value));
   const retryBindings=new WeakMap<object,unknown>(),proofRegistry=new WeakMap<object,{wallet:unknown}>(),observed:string[]=[];
-  const constructor=new Function('validateLtcLedgerSnapshot','assertNativeBackupReservation','assertLtcMultiSnapshotUnfunded','assertNativeBackupUnsignedOperation','validateLtcSpendPlan','validateSignedProtocolLtcPlan','envelopeDigest','digest','encode','fail','consumeNativeFundingBinding','consumeExactFundingRetry','bounded','HEX32','bytesToHex','ltcLedgerLatchKey','snapshotLtcBookForBackup','backupInventories','fundingLeaseProofs','WalletKeystore','allLtcLedgerRows','archiveLtcLedgerRows','assertOrdinaryLedgerBudget','utxoRecordAsset','utxoLedgerLatchKey',compiled.code+';return Session;')(
-    actual.validateLtcLedgerSnapshot,actual.assertNativeBackupReservation,multiGuard??(()=>{throw Error('unexpected multicase');}),actual.assertNativeBackupUnsignedOperation,actual.validateLtcSpendPlan,actual.validateSignedProtocolLtcPlan,
+  const constructor=new Function('validateLtcLedgerSnapshot','assertNativeBackupReservation','assertLtcMultiSnapshotUnfunded','assertNativeBackupUnsignedOperation','validateLtcSpendPlan','validateSignedProtocolLtcPlan','validateSignedLtcPlan','envelopeDigest','digest','encode','fail','consumeNativeFundingBinding','consumeExactFundingRetry','bounded','HEX32','bytesToHex','ltcLedgerLatchKey','snapshotLtcBookForBackup','backupInventories','fundingLeaseProofs','WalletKeystore','allLtcLedgerRows','archiveLtcLedgerRows','assertOrdinaryLedgerBudget','utxoRecordAsset','utxoLedgerLatchKey',compiled.code+';return Session;')(
+    actual.validateLtcLedgerSnapshot,actual.assertNativeBackupReservation,multiGuard??(()=>{throw Error('unexpected multicase');}),actual.assertNativeBackupUnsignedOperation,actual.validateLtcSpendPlan,actual.validateSignedProtocolLtcPlan,actual.validateSignedLtcPlan,
     (value:Parameters<typeof actual.ltcLedgerAad>[0]&{ciphertext:Uint8Array})=>hash(new Uint8Array([...actual.ltcLedgerAad(value),...value.ciphertext])),hash,encode,(cause:string)=>{throw new actual.LtcLedgerRefusal(cause);},()=>{throw Error('No model Core admission');},(binding:object)=>{const value=retryBindings.get(binding);if(!value)throw new actual.LtcLedgerRefusal('exact_intent_required');retryBindings.delete(binding);return value;},(work:Promise<unknown>)=>work,
     /^[0-9a-f]{64}$/,bytesToHex,actual.ltcLedgerLatchKey,snapshotLtcBookForBackup,new WeakMap(),proofRegistry,{observeSyntheticLeaderFunding(_wallet:unknown,label:string){observed.push(label);}},actual.allLtcLedgerRows,actual.archiveLtcLedgerRows,(await import('../spend-ledger-backup')).assertOrdinaryLedgerBudget,actual.utxoRecordAsset,actual.utxoLedgerLatchKey);
   const f=await fixture(),codec=await f.owner.captureLtcLedgerCodec(f.wallet);const key=secp256k1.utils.randomPrivateKey();
@@ -554,6 +554,32 @@ test('ordinary LTC lifetime exceeds the old active count with complete authentic
     assert.notEqual(createHash('sha256').update(actual.ltcLedgerAad(old)).digest('hex'),createHash('sha256').update(actual.ltcLedgerAad(f.envelope)).digest('hex'));
     assert.deepEqual(f.codec.open(old),initial);
   } finally {await session?.close();await f.close();}
+});
+
+test('ordinary LTC surfaces the relay warning and retains its unverified signed intent', async () => {
+  const f = await fundingSessionModel();
+  const session = f.ordinary({ ...f.predecessor, operations: [] });
+  try {
+    const wire = f.sign();
+    const warning = 'The relay returned a warning.';
+    let posts = 0;
+    const operation = await session.reserve(f.plan, async (submitted: string) => {
+      posts++;
+      assert.equal(submitted, wire);
+      assert.equal(f.stored.operations[0]?.state, 'ExactBroadcastIntent');
+      return { error: 'Unverified submission', relayWarning: warning };
+    }, f.predecessor.operations[0]!.authority);
+    const result = await operation.submit(wire);
+    assert.equal(result.ok, false);
+    assert.equal(result.relayWarning, warning);
+    assert.equal(posts, 1);
+    assert.equal(f.stored.operations[0]?.state, 'Unknown');
+    assert.equal(f.stored.operations[0]?.wire, wire);
+    assert.equal(Object.hasOwn(f.stored.operations[0]!, 'relayWarning'), false);
+  } finally {
+    await session.close();
+    await f.close();
+  }
 });
 
 test('ordinary LTC history admission never archives unknown intent or acknowledgement without current positive evidence',async()=>{

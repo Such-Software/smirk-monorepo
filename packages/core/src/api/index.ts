@@ -49,10 +49,10 @@ export type {
   PublicTipInfo,
   TipSweepKeyImage,
 } from './social';
-export type { WalletUtxoMethods, TaggedUtxo } from './wallet-utxo';
+export type { WalletUtxoMethods, TaggedUtxo, UtxoBroadcastResponse } from './wallet-utxo';
 // The batch cap lives with the client that enforces it, and is re-exported here
 // so hosts and tests reference ONE constant rather than each hardcoding 32.
-export { UTXO_MULTI_MAX_ADDRESSES } from './wallet-utxo';
+export { UTXO_MULTI_MAX_ADDRESSES, utxoRelayWarning } from './wallet-utxo';
 export type { WalletLwsMethods } from './wallet-lws';
 export type { GrinMethods } from './grin';
 export type { SwapMethods, SwapRecord, CreateSwapPayload } from './swap';

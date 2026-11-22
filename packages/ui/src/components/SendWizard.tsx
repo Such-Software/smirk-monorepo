@@ -30,7 +30,7 @@ import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { mustGetAsset } from '@smirk/assets';
 import type { AssetDefinition } from '@smirk/assets';
-import { applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOutputBytes, estimateP2wpkhVsize } from '@smirk/core';
+import { applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOutputBytes, estimateP2wpkhVsize, utxoRelayWarning } from '@smirk/core';
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { Button } from './Button';
@@ -60,6 +60,7 @@ export interface SendFields extends Record<string, unknown> {
   sweep?: boolean;
   /** Filled in after a successful broadcast; surfaced on the Done step. */
   lastTxid?: string;
+  relayWarning?: string;
 
   // ----- Grin-specific persistent state -----
   //
@@ -148,7 +149,7 @@ export type SendSubmitResult =
        */
       inputs?: string[];
     }
-  | { ok: false; error: string; submissionUnknown?: true };
+  | { ok: false; error: string; submissionUnknown?: true; relayWarning?: string };
 
 /**
  * Fee rates in **sat/vB** (or asset-equivalent atomic-per-vbyte). The
@@ -372,6 +373,7 @@ export function SendWizard(props: SendWizardProps) {
     return (
       <DoneStep
         {...(fields.lastTxid ? { txid: fields.lastTxid } : {})}
+        {...(fields.relayWarning ? { relayWarning: fields.relayWarning } : {})}
         {...(fields.fromAssetId ? { assetId: fields.fromAssetId } : {})}
         onClose={() => void exit(wizard, props.onExit)}
       />
@@ -490,7 +492,10 @@ export function SendWizard(props: SendWizardProps) {
                 await wizard.goToStep(TOTAL_STEPS, {
                   fromStep: step,
                   startedAt,
-                  patch: { lastTxid: result.ok ? result.txid : '' },
+                  patch: {
+                    lastTxid: result.ok ? result.txid : '',
+                    relayWarning: result.ok ? '' : result.relayWarning ?? '',
+                  },
                 });
               }
               return result;
@@ -2040,10 +2045,12 @@ function GrinExchange(props: GrinExchangeProps) {
 
 export function DoneStep({
   txid: reportedTxid,
+  relayWarning,
   assetId,
   onClose,
 }: {
   txid?: string;
+  relayWarning?: string;
   assetId?: string;
   onClose: () => void;
 }) {
@@ -2052,6 +2059,7 @@ export function DoneStep({
     (!isUtxo || (reportedTxid.length === 64 && /^[0-9a-f]+$/i.test(reportedTxid)))
     ? reportedTxid
     : undefined;
+  const warning = isUtxo && !txid ? utxoRelayWarning(relayWarning ?? reportedTxid) : undefined;
   const explorerUrl = txid && assetId ? explorerTxUrl(assetId, txid) : null;
   const [copied, setCopied] = useState(false);
 
@@ -2111,6 +2119,12 @@ export function DoneStep({
           }}
         >
           {sublabel}
+        </div>
+      )}
+      {warning && (
+        <div role="alert" style={{ marginTop: 14, textAlign: 'left', fontSize: 12, lineHeight: 1.4 }}>
+          <strong>Broadcast relay warning</strong>
+          <div style={{ marginTop: 4, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{warning}</div>
         </div>
       )}
       {!txid && (

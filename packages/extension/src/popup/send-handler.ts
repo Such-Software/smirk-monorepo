@@ -31,6 +31,7 @@ import {
   createUtxoSpendPlan,
   assertUtxoSpendLease,
   utxoRecipientOutputBytes,
+  utxoRelayWarning,
   estimateP2wpkhVsize,
   LtcLedgerRefusal,
   type LtcSpendLease,
@@ -565,11 +566,15 @@ async function sendBtcLtc(
     } catch (error) { return controlledFailure(error); }
   } else if (operation) {
     const result = await operation.submit(txHex);
-    if (!result.ok) return {
-      ok: false,
-      submissionUnknown: true,
-      error: result.error ?? 'LTC submission outcome unknown; intent retained.',
-    };
+    if (!result.ok) {
+      const relayWarning = utxoRelayWarning(result.relayWarning);
+      return {
+        ok: false,
+        submissionUnknown: true,
+        error: result.error ?? 'LTC submission outcome unknown; intent retained.',
+        ...(relayWarning ? { relayWarning } : {}),
+      };
+    }
     txid = result.txid;
   } else {
     // An Electrum-backed endpoint can return text in place of its transaction ID.
@@ -585,7 +590,10 @@ async function sendBtcLtc(
       const broadcast = await provider.broadcast(txHex);
       const reported = broadcast.data?.txid;
       if (broadcast.error || typeof reported !== 'string' || reported.length !== 64 ||
-          reported.toLowerCase() !== expectedTxid) return unverified;
+          reported.toLowerCase() !== expectedTxid) {
+        const relayWarning = utxoRelayWarning(broadcast.relayWarning ?? (broadcast.error ? undefined : reported));
+        return { ...unverified, ...(relayWarning ? { relayWarning } : {}) };
+      }
     } catch {
       return unverified;
     }
