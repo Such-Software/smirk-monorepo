@@ -395,6 +395,29 @@ test('wizard: goToStep validates non-negative', async () => {
   store.destroy();
 });
 
+test('wizard: a guarded step change updates its own fields and leaves a replacement draft alone', async () => {
+  const store = new SessionStateStore(new InMemoryStorage());
+  const wizard = new Wizard<TipFields>(store, 'tip', {});
+  try {
+    const draft = await wizard.start();
+    await wizard.goToStep(3);
+    await wizard.goToStep(4, { fromStep: 3, startedAt: draft.startedAt, patch: { note: 'receipt' } });
+    const completed = await wizard.snapshot();
+    assert.equal(completed?.step, 4);
+    assert.equal(completed?.fields.note, 'receipt');
+
+    await store.update((state) => {
+      state.wizards.tip = { step: 3, startedAt: draft.startedAt + 1, fields: { note: 'replacement' } };
+    });
+    await wizard.goToStep(4, { fromStep: 3, startedAt: draft.startedAt, patch: { note: 'stale' } });
+    assert.deepEqual(await wizard.snapshot(), { step: 3, startedAt: draft.startedAt + 1, fields: { note: 'replacement' } });
+    await wizard.goToStep(4, { fromStep: 2, startedAt: draft.startedAt + 1, patch: { note: 'stale step' } });
+    assert.equal((await wizard.snapshot())?.fields.note, 'replacement');
+  } finally {
+    store.destroy();
+  }
+});
+
 test('wizard: two wizards with different ids are independent', async () => {
   const store = new SessionStateStore(new InMemoryStorage());
   const tip = new Wizard<TipFields>(store, 'tip', {});

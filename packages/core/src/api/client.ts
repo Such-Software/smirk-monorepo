@@ -208,9 +208,7 @@ export class ApiClient {
         ...options,
         headers,
         signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
+      }).finally(() => clearTimeout(timeoutId));
 
       // Record the refusal against the token this request carried. A refusal
       // that lands after a re-bootstrap installed a new token names the old

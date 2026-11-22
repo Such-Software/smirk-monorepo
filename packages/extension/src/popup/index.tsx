@@ -3399,14 +3399,6 @@ function HomeRouter({
                 },
               );
             }
-            // One atomic store.update writes both the pendingOutgoing
-            // entry AND the wizard's lastTxid. The wizard's inner
-            // onSubmit *also* writes lastTxid via patchFields, but
-            // running both writes through this one transaction makes
-            // the txid persisted *before* the wizard advances step,
-            // so the DoneStep render never sees step=TOTAL_STEPS
-            // without a corresponding lastTxid. The wizard's
-            // subsequent write becomes idempotent.
             const entry = {
               asset: fields.fromAssetId,
               txHash: result.txid,
@@ -3424,10 +3416,6 @@ function HomeRouter({
             };
             await store.update((s) => {
               s.pendingOutgoing.push(entry);
-              const w = s.wizards.send;
-              if (w) {
-                w.fields.lastTxid = result.txid;
-              }
             });
             // Pull the real on-chain balance forward instead of waiting for the
             // next periodic/scan poll. Two shots through the existing refresh

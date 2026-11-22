@@ -3,6 +3,7 @@
  */
 
 import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
+import { utxoTransactionId } from '../payments/send-broadcast-checkpoint';
 
 /** An owned address paired with its client-side BIP84 master path (G9). */
 export interface UtxoAddressRef {
@@ -266,10 +267,27 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
 
     async broadcastTx(asset, txHex, readOptions) {
       // Exact-intent dispatch can retain actual response/body cleanup through the bounded path.
-      return client.request(utxoPath(client, 'broadcast'), {
+      const reply = await client.request<{ asset: string; txid: string }>(utxoPath(client, 'broadcast'), {
         method: 'POST', body: JSON.stringify({ asset, tx_hex: txHex }),
-        ...(readOptions === undefined ? {} : { boundedRead: readOptions, redirect: 'error', cache: 'no-store' }),
+        redirect: 'error', cache: 'no-store',
+        ...(readOptions === undefined ? {} : { boundedRead: readOptions }),
       });
+      const status = reply.status === undefined ? {} : { status: reply.status };
+      const reported = reply.data?.txid;
+      if (!reply.error && typeof reported === 'string' && reported.length === 64) {
+        try {
+          const txid = utxoTransactionId(txHex);
+          if (reported.toLowerCase() === txid) return { ...status, data: { asset, txid } };
+        } catch {
+          // Without a locally verified ID the submission is uncertain.
+        }
+      }
+      return {
+        ...status,
+        // Only the bounded transport supplies local error codes.
+        code: (readOptions && reply.error && reply.code) || 'UTXO_BROADCAST_UNVERIFIED',
+        error: 'The broadcast reply could not be verified. Check Activity before trying again.',
+      };
     },
 
     async getHistory(asset, address, readOptions) {

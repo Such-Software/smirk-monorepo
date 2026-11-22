@@ -117,11 +117,12 @@ interface HostProps {
   estimates: Calls<bigint | null>;
   counts: Calls<number | null>;
   submits: number[];
+  submitResult?: SendSubmitResult | undefined;
   /** Replaces `fees` as the fee callback, for the popup's real mapping. */
   feeRates?: ((assetId: string) => Promise<FeeTiers>) | undefined;
 }
 
-function Host({ assetId, balance, fees, estimates, counts, submits, feeRates }: HostProps) {
+function Host({ assetId, balance, fees, estimates, counts, submits, submitResult, feeRates }: HostProps) {
   // Subscribing re-renders the host on every session write, and each render
   // hands SendWizard new callback identities, as the popup does.
   useSessionState();
@@ -135,7 +136,7 @@ function Host({ assetId, balance, fees, estimates, counts, submits, feeRates }: 
     resolveSweepInputCount: () => counts.request(),
     onSubmit: async (f: { feeRateSatPerVb: number }): Promise<SendSubmitResult> => {
       submits.push(f.feeRateSatPerVb);
-      return { ok: false, error: 'stub: nothing is broadcast in this test' };
+      return submitResult ?? { ok: false, error: 'stub: nothing is broadcast in this test' };
     },
     onExit: () => undefined,
   });
@@ -189,6 +190,7 @@ async function mount(
   fields: Record<string, unknown>,
   feeRates?: (assetId: string) => Promise<FeeTiers>,
   balance?: bigint,
+  submitResult?: SendSubmitResult,
 ): Promise<Mounted> {
   const store = new SessionStateStore(new InMemoryStorage());
   await store.update((s) => {
@@ -201,6 +203,7 @@ async function mount(
     estimates: new Calls<bigint | null>(),
     counts: new Calls<number | null>(),
     submits: [],
+    submitResult,
     feeRates,
   };
   const root = miniDocument.createElement('div');
@@ -755,4 +758,24 @@ test('restored invalid UTXO recipients cannot continue or submit', async () => {
     assert.match(m.root.textContent, /Recipient address is invalid/);
     render(null, m.root as unknown as Element);
   }
+});
+
+
+test('an uncertain broadcast retires the open send draft with an unverified receipt', async () => {
+  const m = await mount(3, { ...BTC_DRAFT, lastTxid: 'ab'.repeat(32) }, async () => TIERS, undefined, {
+    ok: false,
+    submissionUnknown: true,
+    error: 'The broadcast reply could not be verified.',
+  });
+  assert.equal(isDisabled(sendButton(m)), false);
+  click(sendButton(m));
+  await settle();
+  assert.equal(m.submits.length, 1);
+  assert.equal(shown(m.root, 'send-review-submit'), false);
+  assert.match(m.root.textContent, /Submission unverified/);
+  assert.match(m.root.textContent, /Check Activity before trying again/);
+  assert.doesNotMatch(m.root.textContent, /Open in Explorer/);
+  const draft = (await m.store.load()).wizards.send;
+  assert.equal(draft?.step, 4);
+  assert.equal(draft?.fields.lastTxid, '');
 });
