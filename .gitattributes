@@ -88,6 +88,7 @@ scripts/__tests__/controlled-funding-remote-owner.test.mjs export-ignore
 scripts/__tests__/fixtures/controlled-funding-assessment-child.mjs export-ignore
 scripts/__tests__/native-p8-alice-controller.test.mjs export-ignore
 scripts/__tests__/ordinary-artifact-placement.test.mjs export-ignore
+scripts/check-btc-xmr-stock-parent.py export-ignore
 scripts/controlled-browser-stock-funding-controller.py export-ignore
 scripts/controlled-browser-stock-funding-financial.mjs export-ignore
 scripts/controlled-browser-stock-funding-owner.mjs export-ignore
@@ -95,14 +96,23 @@ scripts/controlled-browser-stock-funding-remote-controller.py export-ignore
 scripts/controlled-browser-stock-funding-remote-owner.mjs export-ignore
 scripts/controlled-browser-stock-funding-ssh.mjs export-ignore
 scripts/controlled-browser-stock-funding-ssh.test.mjs export-ignore
+scripts/lib/basicswap_debian_stock_owner.py export-ignore
+scripts/lib/basicswap_ltc_accept_readback.py export-ignore
+scripts/lib/debian_stock_budget.py export-ignore
+scripts/lib/debian_stock_budget_selection.json export-ignore
 scripts/mac-alice-outbox-custody.py export-ignore
 scripts/native-p8-alice-controller.py export-ignore
 scripts/native-p8-alice-password-selection.json export-ignore
+scripts/prepare-btc-xmr-stock-sender.py export-ignore
 scripts/reconcile-funding-inspection.py export-ignore
 scripts/test_controlled_browser_stock_funding_controller.py export-ignore
 scripts/test_controlled_browser_stock_funding_remote_controller.py export-ignore
 scripts/test_mac_alice_outbox_custody.py export-ignore
 scripts/tests/test_basicswap_modern_stock.py export-ignore
+scripts/tests/test_debian_stock_budget.py export-ignore
+scripts/tests/test_debian_stock_owner.py export-ignore
+scripts/tests/test_debian_stock_parent.py export-ignore
+scripts/tests/test_debian_stock_sender.py export-ignore
 scripts/tests/test_funding_inspection_reconciliation.py export-ignore
 scripts/tests/test_native_p8_alice_controller.py export-ignore
 # END PRIVATE SOURCE ARCHIVE EXCLUSIONS
