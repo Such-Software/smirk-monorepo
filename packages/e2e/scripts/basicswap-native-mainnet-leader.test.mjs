@@ -4,14 +4,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { publicStockCanonical, publicStockCaseBinding } from './basicswap-public-stock-budget.mjs';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,openPrivateP8StockOwner,validatePrivateP8StockOperation } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,verifyStockAcceptanceReadback,openPrivateP8StockOwner,validatePrivateP8StockOperation } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 test('only known historical maker sources are admitted for retained journals',()=>{
  const current='1'.repeat(64),prior='74764e1e60224e825990c9458562bc40123ffd34e378583b5bae13e4eb911c63',legacy='2adfa1c8d550d8e6b4e7ac5caca5b9a645e3895e15ba83df67e19b7f45eea8ae';
  for(const schema of [4,5]){assert.ok(retainedMakerSource(schema,current,current));assert.ok(retainedMakerSource(schema,prior,current));assert.equal(retainedMakerSource(schema,'f'.repeat(64),current),false);}
  assert.ok(retainedMakerSource(4,legacy,current));assert.equal(retainedMakerSource(5,legacy,current),false);assert.equal(retainedMakerSource(6,prior,current),false);
+});
+test('acceptance readback binds exact intent, bid and current signed source summary',()=>{
+ const canonical = value => Buffer.from(publicStockCanonical(value));
+ const offer='1'.repeat(56),bid='2'.repeat(56),review='3'.repeat(64),now=1000;
+ const controller={schema:5,case:{case_id:caseId,pairId:'ltc-wow',network:'mainnet',protocol:8,source_commit:'d9313b20fc131251b50a4cf1cbcabeefbb006656',peer:'peer-a',stock_side:'Maker',stock_role:'Follower',native_role:'Leader',direction:'WowForLtc'},sources:{},referenceEvidence:{},action:{operation:'accept',offer_id:offer,bid_id:bid}};
+ const body={accept:true};
+ const intent=Buffer.from(JSON.stringify({body,body_sha256:digest(JSON.stringify(body)),case_sha256:digest(canonical(publicStockCaseBinding(controller))),operation:'accept',path:'/json/bids/'+bid,review_sha256:review,schema:1,state:'submission_may_occur'}));
+ const proof={schema:1,kind:'owned-stock-accept-readback',case32:caseId,reviewSha256:review,intentSha256:digest(intent),offerId28:offer,bidId28:bid,bidState:30,observedAt:now,wireIdsSha256:'4'.repeat(64),acknowledgementRetained:false,settlementVerified:false};
+ const exact=canonical(proof);
+ assert.doesNotThrow(()=>verifyStockAcceptanceReadback(exact,intent,controller,review,digest(exact),now));
+ for(const change of [{bidId28:'5'.repeat(56)},{bidState:3},{observedAt:now-30},{intentSha256:'6'.repeat(64)},{acknowledgementRetained:true}]){
+  const changed=canonical({...proof,...change});
+  assert.throws(()=>verifyStockAcceptanceReadback(changed,intent,controller,review,digest(changed),now));
+ }
 });
 test('stock child retains its existing public channels without a tty',()=>{
  const legacy=stockChildStdio(null),interactive=stockChildStdio({fd:3});

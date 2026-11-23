@@ -24,7 +24,7 @@ import sys
 import time
 import base64
 
-MAKER_SHA = '6f18d7baf88d61fc5c1bd5cc24e7c713abbfd25235db656076daea84aa1f610f'
+MAKER_SHA = '992a9ae3898fea9fe2c30ac4a0e982272743b2b073273880e13f1ba565fdee7a'
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
 # This is committed public source, not an operator-supplied executable.
 _source = MAKER_PATH.read_bytes()

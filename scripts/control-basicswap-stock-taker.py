@@ -31,7 +31,7 @@ from urllib.parse import quote, urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
-MAKER_SHA = '6f18d7baf88d61fc5c1bd5cc24e7c713abbfd25235db656076daea84aa1f610f'
+MAKER_SHA = '992a9ae3898fea9fe2c30ac4a0e982272743b2b073273880e13f1ba565fdee7a'
 HISTORY_PATH = Path(__file__).resolve().with_name('verify-basicswap-completed-history.py')
 HISTORY_SHA = 'c2d310239e3b14da305269b3ff385bc44528731645b48370b5fbaed530210d04'
 PENDING_OBSERVER_SHA = '9738a795a97ad6339e33b2d369c32f8f8e76f6114e7f1d2f1e161d8bc183ddfe'
@@ -56,7 +56,7 @@ _HISTORY = None
 _MV3_MODULE = None
 _PUBLIC_RETIREMENT = None
 _PUBLIC_HISTORY = None
-PUBLIC_HISTORY_SHA = '5dfaca612eba45b4eb98b22e7399120e274caf0f965cb17ebd434bc6c1687314'
+PUBLIC_HISTORY_SHA = 'bf01a65aee2ef2044faf556cfa75f5a023eb3c090e50d4c3ffd14ddeb9c196b1'
 _PUBLIC_RETIREMENT_CAUSES = set()
 # Only literal public guard codes from the exact pinned source may cross the
 # adapter boundary. Arbitrary upstream exception text is never reflected.
@@ -880,7 +880,10 @@ class OwnedStockChannel:
 
     def complete(self,result):
         need(self.phase=='spent', 'owned_dispatch_not_started');self.check();self.phase='completed'
-        self.send({'schema':1,'phase':'result','offerId28':result['offer_id'],'bidId28':result.get('bid_id')} | ({'operation':self.operation} if self.operation is not None else {}))
+        frame={'schema':1,'phase':'result','offerId28':result['offer_id'],'bidId28':result.get('bid_id')}
+        if self.operation is not None:frame['operation']=self.operation
+        if 'accept_readback_sha256' in result:frame['readbackDigest32']=result['accept_readback_sha256']
+        self.send(frame)
 
     def close(self):
         self.phase='closed';failures=[]
@@ -1211,10 +1214,10 @@ DEBIAN_STOCK_MODULES = {
 }
 
 
-def debian_stock_module(name):
+def private_stock_module(name):
     # This child is already hash-bound by the owning budget. Read and compile
     # the exact additional support it admits before opening any signing agent.
-    paths = DEBIAN_STOCK_MODULES
+    paths = {name: 'f335f72e56ef8e27d61da60be614f298f46a8093535707a294dfb18311d5f1eb'} if name == 'lib/basicswap_ltc_accept_readback.py' else DEBIAN_STOCK_MODULES
     checked = {}
     for module_path, expected in paths.items():
         path = MAKER_PATH.parent / module_path
@@ -1228,6 +1231,8 @@ def debian_stock_module(name):
     return module
 
 
+debian_stock_module=private_stock_module
+
 def public_owned_context(plan):
     m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()) + (('completed',) if 'completed' in plan else ()))
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-operation', 'owned_public_plan_required')
@@ -1235,7 +1240,7 @@ def public_owned_context(plan):
     need(m.sha(raw)==ref['sha256'], 'owned_public_review_changed');review=m.decode(raw)
     need(m.canonical(review)==raw, 'canonical_review_required')
     side=review.get('case',{}).get('stock_side')
-    budget = debian_stock_module('lib/debian_stock_budget.py') if review.get('schema') == 5 and review.get('case', {}).get('pairId') == 'btc-xmr' else None
+    budget = private_stock_module('lib/debian_stock_budget.py') if review.get('schema') == 5 and review.get('case', {}).get('pairId') == 'btc-xmr' else None
     if budget is not None and budget.uses_debian_reference(review,m):
         budget.validate_controller(review,m)
     else:
@@ -1472,7 +1477,7 @@ def run_owned_public_child(path,digest,plan):
     review=public_owned_context(plan);case=review['case'];operation=review['action']['operation']
     channel=OwnedStockChannel(path,digest,case['case_id'],operation);_MV3_PARENT_CHANNEL=channel
     if case.get('pairId') == 'btc-xmr' and review['schema'] == 5:
-        budget = debian_stock_module('lib/debian_stock_budget.py')
+        budget = private_stock_module('lib/debian_stock_budget.py')
         if budget.uses_debian_reference(review,m):
             return budget.run_owned_child(sys.modules[__name__], path, digest, plan, review, channel)
     journal=None;caught=False;primary=None;cleanup=[];result=None
@@ -1577,7 +1582,12 @@ def run_owned_public_child(path,digest,plan):
             def guarded_request(method,endpoint,body=None):
                 if method=='POST':before_post()
                 return request(method,endpoint,body)
-            result=m.execute_action(review,digest,journal,guarded_request,ready,deadline)
+            readback = {}
+            if channel.observe_bid and quiet_history and review['schema'] == 5 and case.get('pairId', 'ltc-wow') == 'ltc-wow':
+                def observe(sender):
+                    return private_stock_module('lib/basicswap_ltc_accept_readback.py').observe(m,channel,owner,journal,review,deadline,request,sender,quiet_history)
+                readback['readback_acceptance'] = observe
+            result=m.execute_action(review,digest,journal,guarded_request,ready,deadline,**readback)
         else:
             def post(body):
                 nonlocal current_bid

@@ -2,3 +2,4 @@
 /basicswap_debian_stock_owner.py export-ignore
 /debian_stock_budget.py export-ignore
 /debian_stock_budget_selection.json export-ignore
+/basicswap_ltc_accept_readback.py export-ignore

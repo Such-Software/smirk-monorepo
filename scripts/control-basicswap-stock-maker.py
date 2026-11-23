@@ -39,6 +39,10 @@ class Refusal(Exception):
     pass
 
 
+class AcceptanceResponseUncertain(Refusal):
+    """The single accepted-bid HTTP request may have reached stock."""
+
+
 def need(value, cause):
     if not value:
         raise Refusal(cause)
@@ -700,15 +704,24 @@ def allowed(method, path):
 def exchange(owner, authorization, deadline, method, path, body=None):
     need(allowed(method, path) and ((method == 'GET') == (body is None)), 'fixed_stock_endpoint_required')
     deadline.check()
+    accepting = method == 'POST' and re.fullmatch(r'/json/bids/[0-9a-f]{56}', path) is not None and body == {'accept': True}
+    response_wait = 60 if accepting else 10
+    awaiting_response = False
+
+    def timeout(*_):
+        if accepting and awaiting_response:
+            raise AcceptanceResponseUncertain('stock_accept_response_deadline')
+        raise Refusal('stock_http_deadline')
+
     class OneAttemptConnection(http.client.HTTPConnection):
         def send(self, data):
             deadline.check()
             need(self.sock is not None, 'connected_stock_socket_required')
             return super().send(data)
-    connection = OneAttemptConnection('127.0.0.1', owner.port, timeout=10)
+    connection = OneAttemptConnection('127.0.0.1', owner.port, timeout=response_wait)
     connection.auto_open = 0  # Never reconnect or send a second request.
-    prior = signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(Refusal('stock_http_deadline')))
-    signal.setitimer(signal.ITIMER_REAL, min(10, max(.001, deadline.end - time.monotonic())))
+    prior = signal.signal(signal.SIGALRM, timeout)
+    signal.setitimer(signal.ITIMER_REAL, min(response_wait, max(.001, deadline.end - time.monotonic())))
     try:
         connection.connect()
         owner.connected(connection.sock)
@@ -718,6 +731,7 @@ def exchange(owner, authorization, deadline, method, path, body=None):
         owner.check()
         deadline.check()
         connection.request(method, path, body=None if body is None else canonical(body), headers={'Authorization': header, 'Accept': 'application/json', 'Content-Type': 'application/json', 'Connection': 'close'})
+        awaiting_response = True
         response = connection.getresponse()
         need(response.status == 200, 'stock_http_status_' + str(response.status))
         need(response.getheader('Content-Type', '').split(';')[0].strip() == 'application/json', 'stock_response_type_refused')
@@ -728,6 +742,8 @@ def exchange(owner, authorization, deadline, method, path, body=None):
             raise Refusal(stock_refusal(value))
         return value
     except (OSError, http.client.HTTPException, ValueError, UnicodeError) as error:
+        if accepting and awaiting_response and isinstance(error, (OSError, http.client.RemoteDisconnected, http.client.IncompleteRead, json.JSONDecodeError)):
+            raise AcceptanceResponseUncertain('stock_accept_response_lost') from None
         raise Refusal(cause(error)) from None
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -825,7 +841,7 @@ def offer_body(case, now):
     return {'coin_from': source_id, 'coin_to': target_id, 'swap_type': 'adaptor_sig', 'amt_from': decimal(case[source + '_atoms'], source_places), 'amt_to': decimal(case[target + '_atoms'], target_places), 'amt_bid_min': decimal(case[source + '_atoms'], source_places), 'addr_from': case['local_messaging_address'], 'addr_to': offer_destination(case), 'automation_strat_id': -1, 'offer_mode': 'one_time', 'lockseconds': case['lock_secs'], 'valid_for_seconds': ttl, 'fee_rate_from': decimal(case[source + '_fee_rate'], source_places), 'fee_rate_to': decimal(case[target + '_fee_rate'], target_places)}
 
 
-def execute_action(review, review_sha256, journal, request, ready, deadline):
+def execute_action(review, review_sha256, journal, request, ready, deadline, *, readback_acceptance=None):
     case, action = review['case'], review['action']
     operation = action['operation']
     need(not journal.exists(operation + '.intent.json'), 'operation_already_attempted_never_replay')
@@ -853,9 +869,18 @@ def execute_action(review, review_sha256, journal, request, ready, deadline):
         again=request('GET','/json/bids/'+bid_id)
         bid_check(again,bid_id,offer_id,case,deadline.check(),True)
         need(again['addr_from']==received_bid['addr_from'], 'modern_authenticated_bid_sender_changed')
-    result = request('POST', path, body)
-    if review['schema']==5:need(result.get('addr_from')==received_bid['addr_from'], 'modern_authenticated_bid_sender_changed')
-    bid_check(result, bid_id, offer_id, case, deadline.check(), False)
+    response_received = False
+    try:
+        result = request('POST', path, body)
+        response_received = True
+        if review['schema'] == 5:
+            need(isinstance(result, dict) and result.get('addr_from') == received_bid['addr_from'],
+                 'modern_authenticated_bid_sender_changed')
+        bid_check(result, bid_id, offer_id, case, deadline.check(), False)
+    except Refusal as error:
+        if readback_acceptance is None or not (response_received or isinstance(error, AcceptanceResponseUncertain)):
+            raise
+        return readback_acceptance(received_bid['addr_from'])
     journal.finish(operation, {'offer_id': offer_id, 'bid_id': bid_id})
     return {'operation': operation, 'offer_id': offer_id, 'bid_id': bid_id, 'settlement_verified': False, **({'bid_sender_address':received_bid['addr_from']} if review['schema']==5 else {})}
 

@@ -232,6 +232,51 @@ class MakerTests(unittest.TestCase):
                 with self.assertRaises(m.Refusal):
                     m.Journal(self.review)
 
+    def test_lost_or_unusable_acknowledgement_uses_one_bound_readback(self):
+        for failure in ('timeout', 'unusable'):
+            with self.subTest(failure=failure):
+                self.review = fixture(self.root / failure)
+                self.publish()
+                self.review['action'] = {'operation': 'accept', 'offer_id': OFFER, 'bid_id': BID}
+                journal = m.Journal(self.review)
+                attempted = []
+                result = {'operation': 'accept', 'offer_id': OFFER, 'bid_id': BID, 'accept_readback_sha256': '1' * 64}
+                def request(method, endpoint, body=None):
+                    if method == 'POST':
+                        self.assertTrue(journal.exists('accept.intent.json'))
+                        attempted.append(endpoint)
+                        if failure == 'timeout':
+                            raise m.AcceptanceResponseUncertain('stock_accept_response_deadline')
+                        return bid(self.review['case'], 3)
+                    return offer(self.review['case']) if '/offers/' in endpoint else bid(self.review['case'])
+                def readback(sender):
+                    self.assertEqual(sender, self.review['case']['peer_messaging_address'])
+                    self.assertFalse(journal.exists('accept.receipt.json'))
+                    return result
+                try:
+                    self.assertEqual(m.execute_action(self.review, '7' * 64, journal, request, lambda _: None,
+                                     m.Deadline(self.review['case']['valid_until']), readback_acceptance=readback), result)
+                    self.assertEqual(attempted, ['/json/bids/' + BID])
+                    self.assertFalse(journal.exists('accept.receipt.json'))
+                finally:
+                    journal.close()
+
+    def test_pre_request_refusal_cannot_trigger_acceptance_readback(self):
+        self.publish()
+        self.review['action'] = {'operation': 'accept', 'offer_id': OFFER, 'bid_id': BID}
+        journal = m.Journal(self.review)
+        def request(method, endpoint, body=None):
+            if method == 'POST':
+                raise m.Refusal('owner_authorization_unavailable')
+            return offer(self.review['case']) if '/offers/' in endpoint else bid(self.review['case'])
+        try:
+            with self.assertRaises(m.Refusal):
+                m.execute_action(self.review, '7' * 64, journal, request, lambda _: None,
+                                 m.Deadline(self.review['case']['valid_until']),
+                                 readback_acceptance=lambda _: self.fail('readback after pre-dispatch refusal'))
+        finally:
+            journal.close()
+
     def test_duplicate_operation_refuses_before_readiness_or_http(self):
         self.publish()
         journal = m.Journal(self.review)
