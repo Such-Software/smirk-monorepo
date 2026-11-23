@@ -450,6 +450,24 @@ test('explicit BTC/XMR binds modern actual coin IDs and keeps charged rows after
  for(const mutate of [f=>f.selected.source.algorithmId='BasicSwap/LTC-WOW/leader-settlement/v1',f=>f.controller.case.direction='WowForLtc',f=>f.facts.offer.proposal.coin_from='9',f=>delete f.controller.case.pairId,f=>f.selected.campaign.caps.LTC='1',f=>f.selected.feeCaps.privacyDepositAtoms='100000001',f=>f.controller.case.wow_fee_reserve_atoms='100000001']){const bad=btcFixture();bad.accept();mutate(bad);assert.throws(bad.validate);assert.deepEqual(b.bytes(),bytes);}
  for(const direction of [false,true])for(const side of ['Maker','Taker']){const g=btcFixture(side,direction);if(side==='Maker')g.accept();g.validate();}
 });
+test('canonical stock rows apply each limit to its named BTC or XMR fee',()=>{
+ const canonicalRoundTrip=value=>decodePublicStockJson(Buffer.from(publicStockCanonical(value)));
+ const btc=btcFixture();
+ btc.selected.feeCaps=canonicalRoundTrip(btc.selected.feeCaps);
+ assert.equal(btc.validate().role,'reverse-requester-leader');
+ const legacy=fixture();
+ Object.assign(legacy.selected,canonicalRoundTrip(legacy.selected));
+ assert.equal(legacy.validate().role,'reverse-requester-leader');
+
+ for(const privacy of ['privacyDepositAtoms','privacySweepAtoms']){
+  const changed=btcFixture();
+  const fees=changed.selected.feeCaps;
+  [fees.utxoFundingAtoms,fees[privacy]]=[fees[privacy],fees.utxoFundingAtoms];
+  changed.selected.feeCaps=canonicalRoundTrip(fees);
+  assert.throws(changed.validate,error=>publicStockCause(error)==='public-stock-reviewed-fee-cap');
+ }
+});
+
 test('BTC native precharge uses independent reviewed maxima and real BTC/XMR asset names',t=>{
  const f=btcFixture(),p={schema:2,kind:'private-p8-native-exposure-profile',pairId:'btc-xmr',nodeSha256:f.selected.nodeSha256,python:f.selected.python,pythonSha256:f.selected.pythonSha256,campaignDirectory:f.selected.campaignDirectory,campaign:f.selected.campaign,clientSourceCommit40:f.selected.clientSourceCommit40,source:f.selected.source,notAfter:4102444800,cases:[{caseId:h(1),role:'reverse-requester-leader',walletFingerprint:h(5),backendIdentity32:h(6),ltcAddressSha256:h(8),wowAddressSha256:h(9),ltcAtoms:'100001',wowAtoms:'1000000001',ltcFeeCap:'10000',wowFeeCap:'100000000',ltcExposure:'110001',wowExposure:'100000000'}]};
  const b=budget(t,f),rows=nativePrechargeRows(p,f.selected);checkNativePrechargeCapacity(b.owner.snapshot(),rows,f.selected,p);b.owner.reserveBatch(rows);const bytes=b.bytes();assert.equal(b.owner.reserveBatch(rows).status,'reconcile_only');assert.deepEqual(b.bytes(),bytes);assert.deepEqual(new Set(rows.map(r=>r.asset)),new Set(['BTC','XMR']));
