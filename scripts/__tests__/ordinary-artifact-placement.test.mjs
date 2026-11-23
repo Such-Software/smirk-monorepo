@@ -587,3 +587,30 @@ test('Bob placement checks newly occupied Alice profile under the shared lease b
  assert.equal(await present(f.original.extension+'.next-ordinary-'+b.review.operationId),false);
  assert.equal(await present(f.lock),true);
 }));
+
+
+test('Alice restoration admits only the preserved original backup after both exact role retirements',()=>using(async f=>{
+ const b=await bobPlacement(f),operation='bc208e9f5a784f95bcd279fd429c5766';
+ b.review.operationId=operation;b.review.out=join(f.base,'ordinary-placement/runs',operation);
+ const placed=await b.mod.execute(await b.token(),async()=>{});
+ const completion=join(b.review.out,'completion.json'),placement={path:completion,sha256:hash(await readFile(completion))};
+ const {alice,...bobReview}=b.review;
+ const restore={...bobReview,...alice,kind:'original-alice-ordinary-artifact-placement',
+  operationId:'5'.repeat(32),out:join(f.base,'ordinary-placement/runs','5'.repeat(32)),
+  oldArtifactSha256:b.next.sha256,newArtifactSha256:f.old.sha256,candidateDirectory:placed.backup,
+  candidateClientCommit:'c46c775f52c873560883347e7340cf4066f455d0',
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},
+  retiredBob:{profileIdentity:bobReview.profileIdentity,process:bobReview.process,retirement:bobReview.retirement,placement}};
+ b.mod.reviewShape(restore,hash(canonical(restore)));
+ await b.mod.retirement(restore,f.h);
+ for(const profile of [b.alice,b.bob]){
+  const occupied=join(profile,'SingletonSocket');await put(occupied,'fictional live browser');
+  await expectCause(()=>b.mod.retirement(restore,f.h),'placement_profile_lock_present');await unlink(occupied);
+ }
+ assert.throws(()=>b.mod.reviewShape({...restore,candidateDirectory:f.review.candidateDirectory},hash(canonical(restore))),
+  error=>error.cause==='placement_alice_restore_exact_profiles_and_graphs');
+ await expectCause(()=>b.mod.retirement({...restore,retiredBob:{...restore.retiredBob,placement:{...placement,sha256:'6'.repeat(64)}}},f.h),'placement_reference_changed');
+ assert.equal(await present(f.lock),false);
+ assert.equal((await f.h.inventory(placed.backup)).sha256,f.old.sha256);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,b.next.sha256);
+}));
