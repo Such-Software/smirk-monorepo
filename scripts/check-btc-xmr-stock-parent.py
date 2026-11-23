@@ -18,6 +18,9 @@ OWNER = 'scripts/lib/basicswap_debian_stock_owner.py'
 REFERENCE = 'scripts/lib/basicswap_stock_reference.py'
 MAKER = 'scripts/control-basicswap-stock-maker.py'
 BASELINE = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e'
+PREDECESSOR = 'd92ffdbe81f9376d4c85c92c904345d206232451c3d80373951d642db3b61a0d'
+TOPUP_ACK_SHA256 = None
+TOPUP_ACK = Path('/home/jw/Build/smirk-p8-deb-20261121/carol-stock-fee-transfer-r1/send.ack.json')
 RELAY = 'ws://127.0.0.1:48767'
 REMOTE_ROOT = '/home/jw/src/smirk-btc-stock-'
 LIMIT = 65536
@@ -86,7 +89,34 @@ def project_networks(networks, expected):
         'relays': [{'url': RELAY, 'connected': True, 'receiving': True}]}
 
 
-def check_inventory(original, owner, request):
+def checked_credit(original):
+    need(type(TOPUP_ACK_SHA256) is str and re.fullmatch('[a-f0-9]{64}', TOPUP_ACK_SHA256),
+         'debian_stock_credit_selection_closed')
+    raw = maker.read_bytes(TOPUP_ACK, private=True, maximum=4096)
+    need(sha(raw) == TOPUP_ACK_SHA256, 'debian_stock_credit_receipt_changed')
+    row = maker.decode(raw)
+    need(set(row) == {'schema', 'kind', 'txid', 'intentSha256', 'signedWireSha256', 'recipientSha256',
+                      'principalAtoms', 'maxFeeAtoms', 'submissionAcknowledged', 'recipientCreditVerified', 'automaticRetry'}
+         and row['kind'] == 'carol-stock-xmr-topup-acknowledgement' and row['schema'] == 1
+         and all(re.fullmatch('[0-9a-f]{64}', row[k]) for k in ('txid','intentSha256','signedWireSha256'))
+         and row['principalAtoms'] == '150000000' and 0 < maker.amount(row['maxFeeAtoms']) <= 70009999
+         and row['recipientSha256'] == original['assets']['XMR']['addressSha256']
+         and row['submissionAcknowledged'] is True and row['recipientCreditVerified'] is False
+         and row['automaticRetry'] is False, 'debian_stock_credit_receipt_changed')
+    return TOPUP_ACK_SHA256
+
+
+def confirmed_lock_capacity(wallet, principal, ceiling):
+    # d9313b20 computes max_lock_amount with the same unlocked-input model used by ensureWalletCanSend.
+    need(type(wallet) is dict and type(wallet.get('max_lock_amount')) is str
+         and type(wallet.get('balance')) is str, 'debian_stock_lock_capacity_unavailable')
+    balance = maker.atoms(wallet['balance'], 12)
+    maximum = maker.atoms(wallet.get('max_lock_amount'), 12)
+    need(principal <= maximum <= balance and balance - maximum <= ceiling, 'debian_stock_lock_capacity_insufficient')
+    return maximum
+
+
+def check_inventory(original, owner, request, credit_sha=None):
     # Match the previous independently observed wallet identities and exposure exactly.
     # In the existing maker, ltc/wow are field slots. pairId selects BTC (8) and XMR (12).
     case = {'pairId': 'btc-xmr', 'source_commit': debian.SOURCE, 'protocol': 8, 'direction': 'XmrForBtc',
@@ -95,18 +125,31 @@ def check_inventory(original, owner, request):
             'ltc_atoms': '100001', 'ltc_fee_reserve_atoms': '0',
             'wow_atoms': '1000000001', 'wow_fee_reserve_atoms': '100000000',
             'max_wow_exposure_atoms': '1100000001', 'max_ltc_exposure_atoms': '100001'}
+    capacity = {}
+    if credit_sha is not None:
+        case.update(wow_fee_reserve_atoms='250000000', max_wow_exposure_atoms='1250000001')
     def exact_request(method, path):
         result = request(method, path)
         if path in ('/json/wallets/BTC', '/json/wallets/XMR'):
             asset = path.rsplit('/', 1)[1]
+            expected = original['assets'][asset]['balanceAtoms']
+            if asset == 'XMR' and credit_sha is not None:
+                expected += 150000000
             need(type(result) is dict and maker.atoms(result.get('balance'), 8 if asset == 'BTC' else 12)
-                 == original['assets'][asset]['balanceAtoms'], 'debian_stock_inventory_changed')
+                 == expected, 'debian_stock_inventory_changed')
+            if asset == 'XMR':
+                maximum = confirmed_lock_capacity(result, int(case['wow_atoms']), int(case['wow_fee_reserve_atoms']))
+                if credit_sha is not None:
+                    capacity.update(balanceAtoms=str(expected), maxLockAmountAtoms=str(maximum),
+                                    principalAtoms=case['wow_atoms'], feeCeilingAtoms=case['wow_fee_reserve_atoms'],
+                                    topupAckSha256=credit_sha, predecessorCase32=PREDECESSOR)
         return result
     maker.check_readiness(case, 'publish', exact_request, project_networks, [RELAY])
     owner.check()
+    return capacity
 
 
-def remote_check(raw, commit):
+def remote_check(raw, commit, successor=False):
     need(sys.platform == 'linux' and source_commit() == commit
          and str(ROOT) == REMOTE_ROOT + commit, 'debian_stock_source_checkout')
     no_core_dumps()
@@ -119,20 +162,22 @@ def remote_check(raw, commit):
         need(sha(debian.reference.checked_bytes(debian.PROFILE / 'basicswap.json', private=True, maximum=LIMIT))
              == original['configSha256'], 'debian_stock_bound_configuration_changed')
         return maker.exchange(owner, authenticate, deadline, method, path)
-    check_inventory(original, owner, request)
+    credit_sha = checked_credit(original) if successor else None
+    capacity = check_inventory(original, owner, request, credit_sha)
     return {'schema': 1, 'kind': 'debian-btc-xmr-stock-preflight', 'pairId': 'btc-xmr', 'sourceCommit': commit,
             'originalInventorySha256': BASELINE, 'enginePid': owner.pid, 'engineStartTicks': owner.started,
             'acceptedSocketVerified': True, 'makerPublishReadiness': True, 'observedAt': int(time.time()),
+            **({'lockCapacity': capacity} if successor else {}),
             'financialAuthority': False}
 
 
 def checked_command(commit, mode='check'):
-    need(mode in ('check', 'prepare', 'execute', 'status'), 'debian_stock_worker_mode')
+    need(mode in ('check', 'successor-check', 'prepare', 'execute', 'status'), 'debian_stock_worker_mode')
     need(re.fullmatch('[0-9a-f]{40}', commit) and source_commit() == commit, 'debian_stock_parent_commit')
     git = ['/usr/bin/git', '-C', str(ROOT)]
     expected = {}
     files = [ENTRY, OWNER, REFERENCE, MAKER, 'scripts/basicswap-stock-reference.json']
-    if mode != 'check':
+    if mode not in ('check','successor-check'):
         files += ['scripts/control-basicswap-stock-taker.py', 'scripts/lib/debian_stock_budget.py',
                   'scripts/lib/debian_stock_budget_selection.json']
     for name in files:
@@ -156,13 +201,13 @@ runpy.run_path(str(root/entry),run_name='__main__')
             '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', 'jw@deb', shlex.join(command)]
 
 
-def parent_check(path):
+def parent_check(path, successor=False):
     need(sys.platform == 'darwin', 'debian_stock_mac_parent_required')
     raw = maker.read_bytes(path, maximum=LIMIT)
     original = baseline(raw)
     commit = source_commit()
     started = int(time.time())
-    result = subprocess.run(checked_command(commit), input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    result = subprocess.run(checked_command(commit, 'successor-check' if successor else 'check'), input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=90, check=False)
     need(len(result.stdout) <= 4096, 'debian_stock_reply_bound')
     reply = maker.decode(result.stdout) if result.stdout else {}
@@ -175,6 +220,14 @@ def parent_check(path):
                 'originalInventorySha256': BASELINE, 'enginePid': original['enginePid'],
                 'engineStartTicks': original['engineStartTicks'], 'acceptedSocketVerified': True,
                 'makerPublishReadiness': True, 'financialAuthority': False}
+    if successor:
+        capacity = reply.get('lockCapacity', {}) if type(reply) is dict else {}
+        need(type(capacity) is dict and set(capacity) == {'balanceAtoms','maxLockAmountAtoms','principalAtoms',
+             'feeCeilingAtoms','topupAckSha256','predecessorCase32'} and capacity['topupAckSha256'] == TOPUP_ACK_SHA256
+             and capacity['predecessorCase32'] == PREDECESSOR and capacity['balanceAtoms'] == '1250000001'
+             and capacity['principalAtoms'] == '1000000001' and capacity['feeCeilingAtoms'] == '250000000'
+             and 1000000001 <= maker.amount(capacity['maxLockAmountAtoms']) <= 1250000001, 'debian_stock_parent_readback')
+        expected['lockCapacity'] = capacity
     need(type(reply) is dict and set(reply) == set(expected) | {'observedAt'}
          and all(type(reply[k]) is type(v) and reply[k] == v for k, v in expected.items())
          and type(reply['observedAt']) is int and started - 5 <= reply['observedAt'] <= int(time.time()) + 5,
@@ -189,6 +242,8 @@ PUBLIC_CAUSES = frozenset(('debian_stock_source_checkout', 'debian_stock_origina
     'exclusive_maker_case_unknown', 'other_stock_work_present', 'stock_version_unknown',
     'isolated_nostr_readiness_unknown', 'dedicated_wallet_address_changed', 'dedicated_wallet_locked_or_unknown',
     'public_wallet_exposure_exceeded_btc', 'public_wallet_exposure_exceeded_xmr',
+    'debian_stock_credit_selection_closed','debian_stock_credit_receipt_changed','debian_stock_lock_capacity_insufficient',
+    'debian_stock_lock_capacity_unavailable',
     'wow_principal_and_fee_reserve_unavailable','stock_http_status_401','stock_http_deadline'))
 
 
@@ -196,6 +251,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', metavar='ORIGINAL_INVENTORY_PATH', type=Path)
+    mode.add_argument('--check-successor', metavar='ORIGINAL_INVENTORY_PATH', type=Path)
+    mode.add_argument('--remote-successor-check', metavar='COMMIT', help=argparse.SUPPRESS)
     mode.add_argument('--remote-check', metavar='COMMIT', help=argparse.SUPPRESS)
     for stage in ('prepare','execute','status'):
         mode.add_argument('--remote-' + stage, metavar='COMMIT', help=argparse.SUPPRESS)
@@ -203,7 +260,7 @@ def main():
     parser.add_argument('--valid-until', type=int)
     args = parser.parse_args()
     need((args.case32 is None) == (args.valid_until is None)
-         and (args.case32 is None or args.check and re.fullmatch('[0-9a-f]{64}', args.case32)
+         and (args.case32 is None or (args.check or args.check_successor) and re.fullmatch('[0-9a-f]{64}', args.case32)
               and args.case32 != '0'*64), 'debian_stock_case_receipt_arguments')
     for stage in ('prepare','execute','status'):
         commit = getattr(args, 'remote_' + stage)
@@ -219,8 +276,8 @@ def main():
                 if type(code) is str and code in budget.BUDGET_CAUSES:
                     return {'ok': False, 'cause': code}
                 raise
-    if args.check:
-        proof = parent_check(args.check)
+    if args.check or args.check_successor:
+        proof = parent_check(args.check or args.check_successor, successor=bool(args.check_successor))
         if args.case32 is None:
             return proof
         now = proof['observedAt']
@@ -229,8 +286,9 @@ def main():
                 'sourceCommit': debian.SOURCE, 'version': '0.19.2', 'protocol': 8, 'peer': 'peer-a',
                 'case32': args.case32, 'observedAt': now, 'validUntil': args.valid_until,
                 'stockPlanSha256': BASELINE, 'preflight': proof, 'financialAuthority': False}
-    need(re.fullmatch('[a-f0-9]{40}', args.remote_check), 'debian_stock_parent_commit')
-    return remote_check(sys.stdin.buffer.read(LIMIT + 1), args.remote_check)
+    commit = args.remote_check or args.remote_successor_check
+    need(re.fullmatch('[a-f0-9]{40}', commit), 'debian_stock_parent_commit')
+    return remote_check(sys.stdin.buffer.read(LIMIT + 1), commit, successor=bool(args.remote_successor_check))
 
 
 if __name__ == '__main__':

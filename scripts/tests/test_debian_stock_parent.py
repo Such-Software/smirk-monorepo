@@ -32,7 +32,8 @@ class ParentTest(unittest.TestCase):
         self.answers = {'/json': self.summary, '/json/updatestatus': {'current_version': '0.19.2'},
                         '/json/networks': self.net,
                         '/json/wallets/BTC': wallet | {'connection_type': 'rpc', 'deposit_address': 'btc-fixture', 'balance': '0'},
-                        '/json/wallets/XMR': wallet | {'wallet_blocks': 100, 'deposit_address': 'xmr-fixture', 'balance': '0.001100000001'}}
+                        '/json/wallets/XMR': wallet | {'wallet_blocks': 100, 'deposit_address': 'xmr-fixture',
+                                                      'balance': '0.001100000001', 'max_lock_amount': '0.001025000001'}}
         self.owner = Mock()
         self.calls = []
 
@@ -45,6 +46,33 @@ class ParentTest(unittest.TestCase):
         parent.check_inventory(self.original, self.owner, self.request)
         self.assertEqual(set(self.calls), set(self.answers))
         self.owner.check.assert_called_once_with()
+
+    def test_confirmed_credit_requires_both_exact_growth_and_one_lock_capacity(self):
+        wallet = self.answers['/json/wallets/XMR']
+        wallet.update(balance='0.001250000001', max_lock_amount='0.001072790001')
+        result = parent.check_inventory(self.original, self.owner, self.request, 'a' * 64)
+        self.assertEqual(result['maxLockAmountAtoms'], '1072790001')
+        self.assertEqual(result['balanceAtoms'], '1250000001')
+        self.assertEqual(result['feeCeilingAtoms'], '250000000')
+        self.assertEqual(result['predecessorCase32'], parent.PREDECESSOR)
+        for field, invalid in [('balance', '0.001249999999'), ('max_lock_amount', '0.000922790001'),
+                               ('max_lock_amount', None), ('unconfirmed', '0.000150000000')]:
+            with self.subTest(field=field, invalid=invalid), patch.dict(wallet, {field: invalid}), self.assertRaises((parent.debian.reference.Refusal, parent.maker.Refusal)):
+                parent.check_inventory(self.original, self.owner, self.request, 'a' * 64)
+
+    def test_generic_fee_quote_cannot_substitute_for_actual_lock_capacity(self):
+        with patch.dict(self.answers['/json/wallets/XMR'], {'max_lock_amount':'0.000922790001'}):
+            with self.assertRaisesRegex(parent.debian.reference.Refusal, 'lock_capacity_insufficient'):
+                parent.check_inventory(self.original, self.owner, self.request)
+
+    def test_closed_or_unbound_credit_cannot_change_original_scope(self):
+        with patch.object(parent, 'TOPUP_ACK_SHA256', None), patch.object(parent.maker, 'read_bytes') as read:
+            with self.assertRaisesRegex(parent.debian.reference.Refusal, 'credit_selection_closed'):
+                parent.checked_credit(self.original)
+            read.assert_not_called()
+        with patch.object(parent, 'TOPUP_ACK_SHA256', 'a' * 64), patch.object(parent.maker, 'read_bytes', return_value=b'{}'):
+            with self.assertRaisesRegex(parent.debian.reference.Refusal, 'credit_receipt_changed'):
+                parent.checked_credit(self.original)
 
     def test_new_bid_wallet_drift_external_relay_and_spoofed_coin_refuse(self):
         for record, field, invalid in [(self.summary, 'num_recv_bids', 1),
