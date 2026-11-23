@@ -24,6 +24,12 @@ test('remote command fixes reviewed logical host path semantics and quotes every
  const input={sha256:h(2)},selected={...review,remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};const command=privateP8RemoteCommand(selected,input);assert.ok(command.includes("'--pair' 'btc-xmr'"));assert.ok(command.includes("'/home/jw/Build/owner-public/runtime.json'"));assert.ok(!command.includes('password'));for(const root of ['/tmp/source','/home/jw/src/x/../y','/home/jw/src/x;touch_bad'])assert.throws(()=>privateP8RemoteCommand({...selected,remoteSourceDirectory:root},input));
 });
 
+test('Debian machine preflight creates private fixtures and preserves core-dump isolation',()=>{
+ const selected={pairId:'ltc-wow',remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};
+ const command=privateP8RemoteCommand(selected,{sha256:h(2)},true);
+ assert.match(command,/^umask 077 && ulimit -c 0 && exec /);
+ assert.match(command,/'--run-machine'/);
+});
 test('only branded own static cause is public, external errors remain unknown',()=>{assert.equal(privateP8FailureCause(new P8Refusal('p8-source-closed')),'p8-source-closed');for(const error of [new Error('p8-source-closed'),new P8Refusal('private value with spaces'),new P8Refusal('p8-'+ 'x'.repeat(101))])assert.equal(privateP8FailureCause(error),'p8-unknown');});
 test('four finite balance projections never convert loading or unavailable data into zero or input readiness',()=>{assert.equal(privateAliceBalanceProjection('btc','observed','100000').balanceAtoms,'100000');for(const asset of ['btc','ltc','wow','xmr']){for(const state of ['loading','unknown','hidden','absent']){const row=privateAliceBalanceProjection(asset,state,'999');assert.equal(row.balanceAtoms,null);assert.equal(row.inputReadiness,'unknown');assert.equal(row.chainConfirmation,'unknown');}}for(const amount of ['-1','1.1','01','18446744073709551616'])assert.throws(()=>privateAliceBalanceProjection('xmr','observed',amount));assert.throws(()=>privateAliceBalanceProjection('other','observed','1'));});
 

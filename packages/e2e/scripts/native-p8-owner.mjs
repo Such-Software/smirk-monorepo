@@ -10,7 +10,7 @@ export function privateP8RemoteCommand(review,input,machine=false){
  const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
  const python=machine?'/usr/bin/python3':'/home/jw/src/such-fleet/.venv/bin/python';
  const command=[python,'-I','-B',root+'/scripts/native-p8-alice-controller.py',machine?'--run-machine':'--run','--review',review.remoteReviewPath,'--expect-review',input.sha256,'--pair',review.pairId].map(quote).join(' ');
- return machine?'ulimit -c 0 && exec '+command:command;
+ return machine?'umask 077 && ulimit -c 0 && exec '+command:command;
 }
 function startMachineBroker(machine,input,review){
  const broker=join(homedir(),'Library','Application Support','Smirk Test Custody','alice-keychain');
