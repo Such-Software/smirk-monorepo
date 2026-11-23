@@ -538,6 +538,101 @@ test('Debian BTC/XMR stock evidence binds the original inventory and the exact a
  assert.throws(validate);
 });
 
+test('only the proven Debian BTC/XMR successor has a larger stock fee; Bob keeps his sweep ceiling', t => {
+ const f=btcFixture(),c=f.controller.case;
+ const prior='d92ffdbe81f9376d4c85c92c904345d206232451c3d80373951d642db3b61a0d';
+ const inventory='56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e';
+ const home='/public/home',owners=path.join(home,'Library/Application Support');
+ const books=path.join(owners,'Smirk-controlled-funding');
+ const newName='btc-xmr-'+c.case_id.slice(0,12);
+ const files={
+  checkpoint:path.join(books,'btc-xmr-d92ffdbe81f9','checkpoint.json'),
+  macIntent:path.join(owners,'Smirk-stock-maker-'+prior,'publish.intent.json'),
+  debianIntent:path.join(home,'Build','debian-publish.intent.json'),
+  refusal:path.join(home,'Build','debian-refusal.json'),
+ };
+ Object.assign(f.selected,{
+  campaignDirectory:path.join(books,newName),
+  campaign:{campaignId:'smirk-'+newName,reviewDigest:h(8),network:'mainnet',caps:{BTC:'220002',XMR:'1350000001'}},
+  stockPlanSha256:inventory,maxExposure:{BTC:'110001',XMR:'1250000001'},
+  feeCaps:{utxoFundingAtoms:'10000',privacyDepositAtoms:'250000000',privacySweepAtoms:'100000000'},
+ });
+ Object.assign(c,{wow_fee_reserve_atoms:'250000000',max_wow_exposure_atoms:'1250000001'});
+ f.controller.sources.stock_plan_sha256=inventory;
+ const reference=STOCK_REFERENCE['modern-0192'];
+ const proof={schema:1,kind:'debian-btc-xmr-stock-preflight',pairId:'btc-xmr',
+  sourceCommit:'a'.repeat(40),originalInventorySha256:inventory,enginePid:c.engine_pid,
+  engineStartTicks:123,acceptedSocketVerified:true,makerPublishReadiness:true,
+  observedAt:900,financialAuthority:false,lockCapacity:{balanceAtoms:'1250000001',
+   maxLockAmountAtoms:'1072790001',principalAtoms:'1000000001',feeCeilingAtoms:'250000000',
+   topupAckSha256:h(6),predecessorCase32:prior}};
+ const observation={schema:1,kind:'stock-reference-observation',platform:'debian-stock-peer',
+  case32:c.case_id,sourceCommit:reference.sourceCommit,version:reference.version,
+  protocol:reference.protocol,peer:reference.peer,stockPlanSha256:inventory,
+  observedAt:900,validUntil:c.valid_until,preflight:proof,financialAuthority:false};
+ const checkpoint={version:1,campaign:{campaignId:'smirk-btc-xmr-d92ffdbe81f9',reviewDigest:h(5),
+  network:'mainnet',caps:{BTC:'220002',XMR:'1200000001'}},reservations:[
+   ['native','BTC','110001'],['native','XMR','100000000'],
+   ['stock','BTC','110001'],['stock','XMR','1100000001'],
+  ].map(([role,asset,amount])=>({reportedTransactionId:null,intent:{
+   intentId:role+'-'+prior+'-'+asset,caseId:(role==='native'?'native-':'')+prior,asset,amount,
+   maxSourceFee:'0',sourceWalletScope:asset+':'+h(3),backend:role+':'+(role==='stock'?inventory:h(4)),
+   targetIdentity:role+'-case:'+prior}}))};
+ const body={coin_from:6,coin_to:2};
+ const macIntent={schema:1,case_sha256:h(1),operation:'publish',path:'/json/offers/new',body,
+  body_sha256:hash(publicStockCanonical(body)),review_sha256:h(3),state:'submission_may_occur'};
+ const debianIntent={...macIntent,case_sha256:h(2),body:{...body}};
+ const refusal={schema:1,kind:'debian-btc-xmr-stock-publication-refused',case32:prior,
+  sourceCommit:'448bf30aebefe396c9182f6ef8aaf8b8d8267c12',macIntentSha256:null,debianIntentSha256:null,
+  originalInventorySha256:inventory,observedAt:890,balanceAtoms:'1100000001',principalAtoms:'1000000001',
+  requiredFeeAtoms:'177210000',shortfallAtoms:'77210000',counts:{offers:0,bids:0,transactions:0},
+  macOwnerRetired:true,debianOwnerRetired:true,financialAuthority:false};
+ const encode=value=>Buffer.from(publicStockCanonical(value));
+ const prepare=()=>{
+  f.selected.debianPreflightSha256=hash(encode(proof));
+  const current=encode(observation);
+  f.controller.referenceEvidence.sha256=hash(current);
+  const retained={checkpoint:encode(checkpoint),macIntent:encode(macIntent),debianIntent:encode(debianIntent)};
+  refusal.macIntentSha256=hash(retained.macIntent);
+  refusal.debianIntentSha256=hash(retained.debianIntent);
+  retained.refusal=encode(refusal);
+  f.selected.failedDebianPredecessor={case32:c.case_id,evidence:Object.fromEntries(
+   Object.entries(retained).map(([key,value])=>[key,{path:files[key],sha256:hash(value)}]))};
+  return {current,retained};
+ };
+ const validate=()=>{
+  const {current,retained}=prepare();
+  return validatePublicStockPlan(f.selected,f.plan,f.controller,null,1000,home,current,retained);
+ };
+ validate();
+ const book=budget(t,f);
+ const exposure=reservePublicStockExposure(book.owner,f.selected,f.controller);
+ assert.equal(exposure.snapshot.cumulativeReserved.XMR,'1250000001');
+ const p={schema:2,kind:'private-p8-native-exposure-profile',pairId:'btc-xmr',
+  nodeSha256:f.selected.nodeSha256,python:f.selected.python,pythonSha256:f.selected.pythonSha256,
+  campaignDirectory:f.selected.campaignDirectory,campaign:f.selected.campaign,
+  clientSourceCommit40:f.selected.clientSourceCommit40,source:f.selected.source,notAfter:2000,
+  campaignBaseline:{path:'/public/home/Build/empty.json',sha256:h(6)},oldCampaignIntentIds:[],
+  cases:[{caseId:c.case_id,role:'reverse-requester-leader',walletFingerprint:h(5),backendIdentity32:h(6),
+   ltcAddressSha256:h(8),wowAddressSha256:h(9),ltcAtoms:'100001',wowAtoms:'1000000001',ltcFeeCap:'10000',
+   wowFeeCap:'100000000',ltcExposure:'110001',wowExposure:'100000000'}]};
+ assert.equal(nativePrechargeRows(p,f.selected).find(row=>row.asset==='XMR').amount,'100000000');
+ for(const [target,key,bad] of [[checkpoint.reservations[3].intent,'amount','0'],
+  [debianIntent,'review_sha256',h(4)],[refusal,'debianOwnerRetired',false],[refusal.counts,'offers',1],
+  [refusal,'observedAt',901],[proof.lockCapacity,'maxLockAmountAtoms','1000000000'],
+  [f.selected.feeCaps,'privacySweepAtoms','250000000']]){
+  const value=target[key];
+  target[key]=bad;
+  assert.throws(validate);
+  target[key]=value;
+ }
+ const {current}=prepare();
+ assert.throws(()=>validatePublicStockPlan(f.selected,f.plan,f.controller,null,1000,home,current));
+ delete f.selected.failedDebianPredecessor;
+ assert.throws(()=>validatePublicStockPlan(f.selected,f.plan,f.controller,null,1000,home,current),
+  error=>publicStockCause(error)==='public-stock-reviewed-fee-cap');
+});
+
 test('unfunded accepted predecessor needs matching browser, wire, terminal bid and expired offer',()=>{
  const f=fixture(),r=STOCK_REFERENCE['modern-0192'];
  const active={...f.controller,schema:5,referenceEvidence:{path:'/public/ref',sha256:h(7)},

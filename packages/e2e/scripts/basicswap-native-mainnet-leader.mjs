@@ -7,7 +7,7 @@ import { spawn,execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget, verifyCampaignBaseline } from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,isPrivateP8Precharge,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge,publicStockPair,provePrivateP8RefundedStockCase} from './basicswap-public-stock-budget.mjs';
+import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,isPrivateP8Precharge,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge,publicStockPair,provePrivateP8RefundedStockCase,verifyFailedDebianStockPredecessor} from './basicswap-public-stock-budget.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
 const ADMISSION = null;
@@ -637,6 +637,14 @@ function checkSelectedCampaignBaseline(owner,profile,baseline){
  need(identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))===baseline.node,'private-p8-baseline-changed');reference(profile.campaignBaseline);
  return verifyCampaignBaseline(owner.snapshot(),baseline.snapshot,profile.oldCampaignIntentIds);
 }
+function failedDebianStockEvidence(selected,refs){
+ const scope=selected.failedDebianPredecessor;
+ return Object.fromEntries(Object.entries(scope.evidence).map(([key,value])=>{
+  const bytes=reference(value);
+  refs.push({value,privateFile:true,identity:identity(fs.lstatSync(value.path,{bigint:true}))});
+  return [key,bytes];
+ }));
+}
 async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null, unfunded=null) {
   const selection=privateSelection?.owner??PUBLIC_ADMISSION,nativeProfile=privateSelection?.precharge??PUBLIC_NATIVE_PRECHARGE_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(nativeProfile!==null,'native-precharge-source-admission-unavailable');
@@ -648,12 +656,14 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
   const controller=decodePublicStockJson(reference(review.controller)),facts=review.nativeFacts===null?null:decodePublicStockJson(reference(review.nativeFacts));
   let modernEvidence=null;
   if(selection.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');modernEvidence=reference(controller.referenceEvidence);}
-  const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir(),modernEvidence);
+  const predecessorRefs=[];
+  const predecessorEvidence=Object.hasOwn(selection,'failedDebianPredecessor')?failedDebianStockEvidence(selection,predecessorRefs):null;
+  const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir(),modernEvidence,predecessorEvidence);
   if(privateSelection)validatePrivateP8StockOperation(nativeProfile,controller,cell,session?'accept':'publish');
   need(!quietHistory||privateSelection&&quietHistory.case32===controller.case.case_id&&controller.case.pairId==='ltc-wow'&&!review.retired&&!review.completed
     &&(!Object.hasOwn(quietHistory,'expiredBidSha256')||session),'private-p8-quiet-history-case');
   const completedSelection=selectPublicStockCompletedHistory(PUBLIC_COMPLETED_HISTORY_ADMISSION,review,controller,os.homedir(),ROOT);
-  const refs=[...referenceSources,...(modernEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
+  const refs=[...referenceSources,...predecessorRefs,...(modernEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
     {value:{path:CHILD,sha256:selection.childSha256},privateFile:false},{value:{path:path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),sha256:selection.makerSha256},privateFile:false},
     ...['observer','helper','stock_plan'].map(name=>({value:{path:controller.sources[name+'_path'],sha256:controller.sources[name+'_sha256']},privateFile:name==='stock_plan'}))];
@@ -672,7 +682,12 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     return [key,reference(value)];
   })) : null;
   const refundEvidence=retainedEvidence(refunded),unfundedEvidence=retainedEvidence(unfunded);
-  for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
+  for(const ref of refs){
+   reference(ref.value,ref.privateFile);
+   const observed=identity(fs.lstatSync(ref.value.path,{bigint:true}));
+   need(!ref.identity||ref.identity===observed,'retained-input-identity-changed');
+   ref.identity=observed;
+  }
   const baseline=Object.hasOwn(nativeProfile,'campaignBaseline')?selectedCampaignBaseline(nativeProfile):null;
   if(baseline)refs.push({value:nativeProfile.campaignBaseline,privateFile:true,identity:baseline.node});
   let owner,value,primary,caught=false;const cleanup=[];
@@ -705,6 +720,11 @@ async function nativePrechargeMain(args, privateSelection=null) {
   need(review.schema===1&&review.kind==='ordinary-native-exposure-precharge'&&review.selectionSha256===hash(Buffer.from(stable(profile)))
     &&Number.isSafeInteger(review.valid_until)&&review.valid_until>0&&review.valid_until<=profile.notAfter,'native-precharge-review');
   const rows=nativePrechargeRows(profile,selected);
+  const predecessorRefs=[];
+  if(Object.hasOwn(selected,'failedDebianPredecessor')){
+    const proof=failedDebianStockEvidence(selected,predecessorRefs);
+    verifyFailedDebianStockPredecessor(selected,proof,profile.cases[0].caseId,now,os.homedir());
+  }
   const refs=[{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selected.budgetModuleSha256},
     {path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selected.comparisonModuleSha256}];
   for(const ref of refs){reference(ref,false);ref.identity=identity(fs.lstatSync(ref.path,{bigint:true}));}
@@ -715,12 +735,14 @@ async function nativePrechargeMain(args, privateSelection=null) {
     const before=owner.snapshot(),alreadyCharged=nativePrechargePresent(before,rows);
     need(alreadyCharged||(review.valid_until>now&&review.valid_until<=now+86400),'native-precharge-expired');
     if(!alreadyCharged)checkNativePrechargeCapacity(before,rows,selected,profile);
+    for(const ref of predecessorRefs){reference(ref.value);need(identity(fs.lstatSync(ref.value.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
     value=owner.reserveBatch(rows);
     need(!alreadyCharged||value.status==='reconcile_only','native-precharge-reconciliation-required');
     need(value.reservations.length===rows.length&&value.reservations.every(row=>row.reportedTransactionId===null),'native-precharge-reconciliation-required');
     if(baseline)checkSelectedCampaignBaseline(owner,profile,baseline);
     snapshot=owner.snapshot();need(nativePrechargePresent(snapshot,rows),'native-precharge-reconciliation-required');
     for(const ref of refs){const binding={path:ref.path,sha256:ref.sha256};reference(binding,false);need(identity(fs.lstatSync(ref.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
+    for(const ref of predecessorRefs){reference(ref.value);need(identity(fs.lstatSync(ref.value.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
     need(hash(readOwned(input.file))===input.digest,'review-changed');
   }catch(error){caught=true;primary=error;}
   const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);
