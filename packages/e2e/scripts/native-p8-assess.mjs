@@ -1,5 +1,5 @@
 /** Normal UI public balance projection. Input availability remains unknown. */
-import {need,hex,hash,canonicalValue} from './native-p8-live-policy.mjs';
+import {need,hex,hash,canonicalValue,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 let contracts;
@@ -48,23 +48,24 @@ export async function privateAlicePrechargeIdentity(before,after,binding,now=Dat
  return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),ltcAddressSha256:hash(Buffer.from(c.ltcAddress,'utf8')),wowAddressSha256:hash(Buffer.from(c.wowAddress,'utf8'))});
 }
 async function openNativeSwap(page){
- await page.getByTestId('nav-tab-swap').click({timeout:12000});
+ const timeout=PRIVATE_P8_READINESS_MS;
+ await privateP8UiStep('swap-tab',()=>page.getByTestId('nav-tab-swap').click({timeout}));
  const route=page.getByTestId('native-swap-route');
  // Switching tabs can restore the existing native subroute.
- await page.locator('[data-testid="native-swap-route"], [data-testid="swap-provider-p2p_nostr"]').first().waitFor({timeout:4000});
- if(!await route.isVisible())await page.getByTestId('swap-provider-p2p_nostr').click({timeout:4000});
+ await privateP8UiStep('swap-route',()=>page.locator('[data-testid="native-swap-route"], [data-testid="swap-provider-p2p_nostr"]').first().waitFor({timeout}));
+ if(!await route.isVisible())await privateP8UiStep('swap-provider',()=>page.getByTestId('swap-provider-p2p_nostr').click({timeout}));
  return route;
 }
 
 export async function openPrivateAssessmentUi(page,pair){
- const route=await openNativeSwap(page);
- await route.getByRole('button',{name:'Browse',exact:true}).click({timeout:10000});
- await route.getByTestId('native-pair-utxo').selectOption(pair.utxo,{timeout:10000});
- await route.getByTestId('native-pair-privacy').selectOption(pair.privacy,{timeout:10000});
- await route.getByRole('button',{name:'Saved swaps',exact:true}).click({timeout:10000});
+ const route=await openNativeSwap(page),timeout=PRIVATE_P8_READINESS_MS;
+ await privateP8UiStep('browse-tab',()=>route.getByRole('button',{name:'Browse',exact:true}).click({timeout}));
+ await privateP8UiStep('select-utxo',()=>route.getByTestId('native-pair-utxo').selectOption(pair.utxo,{timeout}));
+ await privateP8UiStep('select-privacy',()=>route.getByTestId('native-pair-privacy').selectOption(pair.privacy,{timeout}));
+ await privateP8UiStep('saved-tab',()=>route.getByRole('button',{name:'Saved swaps',exact:true}).click({timeout}));
  // Refresh initializes the session owner by reading local summaries only.
- await route.getByTestId('native-recovery-refresh').click({timeout:10000});
- await page.locator('[data-testid="native-swap-route"][data-native-private-wallet-admitted="true"]').waitFor({timeout:10000});
+ await privateP8UiStep('saved-refresh',()=>route.getByTestId('native-recovery-refresh').click({timeout}));
+ await privateP8UiStep('wallet-admission',()=>page.locator('[data-testid="native-swap-route"][data-native-private-wallet-admitted="true"]').waitFor({timeout}));
 }
 
 export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice',binding){

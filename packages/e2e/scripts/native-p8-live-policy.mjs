@@ -23,6 +23,14 @@ export function pairScope(pairId){need(Object.hasOwn(PAIR_SCOPES,pairId),'p8-pai
 export const STOCK=Object.freeze({source:'d9313b20fc131251b50a4cf1cbcabeefbb006656',version:'0.19.2',protocol:8,peer:'peer-a'});
 export class P8Refusal extends Error {constructor(cause){super(cause);this.name='P8Refusal';}}
 export const need=(ok,cause)=>{if(!ok)throw new P8Refusal(cause);};
+export const PRIVATE_P8_READINESS_MS=60_000;
+export async function privateP8UiStep(stage,operation){
+ try{return await operation();}
+ catch(error){
+  if(error instanceof P8Refusal)throw error;
+  throw new P8Refusal('p8-'+stage+(error?.name==='TimeoutError'?'-timeout':'-failed'));
+ }
+}
 export const hash=raw=>createHash('sha256').update(raw).digest('hex');
 export function canonicalValue(value){
  if(Array.isArray(value))return '['+value.map(canonicalValue).join(',')+']';

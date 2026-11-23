@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve,join} from 'node:path';
 import {Socket} from 'node:net';
 import {userInfo} from 'node:os';
-import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,privateP8MachineSelection,requirePrivateP8ExactCase,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
+import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,privateP8MachineSelection,requirePrivateP8ExactCase,PURPOSE,P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {privateAliceP8Policy,privateP8CaptureScopes} from './native-p8-live-selection.mjs';
 import {requirePrivateP8ReceiptCapture} from './native-p8-receipt-capture.mjs';
 import {privateAliceSourceJoin} from './native-p8-source.mjs';
@@ -12,7 +12,19 @@ import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {drivePrivateAliceP8Ui} from './native-p8-alice-ui.mjs';
 let terminalScope=null;
 const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url)));
-export function privateP8FailureCause(error){return error instanceof P8Refusal&&/^p8-[a-z0-9-]{1,100}$/.test(error.message)?error.message:'p8-unknown';}
+const browserReadinessCauses=Object.freeze({
+  funding_browser_start_timeout:'p8-browser-start-timeout',
+  funding_browser_cdp_timeout:'p8-browser-cdp-timeout',
+  funding_browser_service_worker_timeout:'p8-browser-service-worker-timeout',
+  funding_browser_work_deadline:'p8-browser-work-deadline',
+  funding_browser_unexpected_pages:'p8-browser-unexpected-pages',
+  funding_browser_extension_identity_timeout:'p8-browser-extension-identity-timeout',
+  funding_original_extension_identity:'p8-browser-extension-identity',
+ });
+export function privateP8FailureCause(error){
+ if(error instanceof P8Refusal&&/^p8-[a-z0-9-]{1,100}$/.test(error.message))return error.message;
+ return Object.hasOwn(browserReadinessCauses,error?.message)?browserReadinessCauses[error.message]:'p8-unknown';
+}
 export function parsePrivateP8Args(args){
  need(args.length===7&&['--check','--custody-binding','--run','--stock-server','--owner'].includes(args[0])&&args[1]==='--review'&&args[3]==='--expect-review'&&args[5]==='--pair'&&hex(args[4])&&['ltc-wow','btc-xmr'].includes(args[6]),'p8-fixed-command');
  need(resolve(args[2])===args[2],'p8-review-path');return {mode:args[0],path:args[2],sha256:args[4],pairId:args[6]};
@@ -50,7 +62,7 @@ async function qualify(args,policy,source,review){
 export async function waitForPrivateP8LockedWallet(page) {
  const lock=page.getByTestId('lockscreen-password-input');
  try {
-  await lock.waitFor({state:'visible',timeout:15000});
+  await lock.waitFor({state:'visible',timeout:PRIVATE_P8_READINESS_MS});
  } catch {
   need(false,'p8-original-wallet-not-locked');
  }
@@ -59,12 +71,13 @@ export async function waitForPrivateP8LockedWallet(page) {
 }
 export async function configurePrivateP8AutoLock(page){
  const tab=page.getByTestId('nav-tab-settings'),select=page.getByTestId('settings-autolock-select');
- await tab.click({timeout:12000});
+ const timeout=PRIVATE_P8_READINESS_MS;
+ await privateP8UiStep('settings-tab',()=>tab.click({timeout}));
  // The first click can restore a Settings subpage. Clicking the active tab
  // returns to Settings itself, where the auto-lock option belongs.
- await tab.and(page.locator('[aria-selected="true"]')).waitFor({timeout:12000});
- if(!await select.isVisible())await tab.click({timeout:12000});
- await select.selectOption('240',{timeout:12000});
+ await privateP8UiStep('settings-selection',()=>tab.and(page.locator('[aria-selected="true"]')).waitFor({timeout}));
+ if(!await select.isVisible())await privateP8UiStep('settings-root',()=>tab.click({timeout}));
+ await privateP8UiStep('settings-autolock',()=>select.selectOption('240',{timeout}));
  need(await select.inputValue()==='240','p8-autolock-not-applied');
 }
 export async function mainPrivateP8(args){
@@ -98,12 +111,14 @@ export async function mainPrivateP8(args){
   const {tsImport}=await import('tsx/esm/api'),footageTypes=review.mode==='run'?await tsImport('../fixtures/E-swaps-footage.ts',import.meta.url):null;
   await admitted.browser.withPrivateAliceP8Browser(review,{chromium:admitted.chromium,profile:review.profile,extension:review.artifactDirectory,expectedProfile:admitted.profile,expectedExtensionId:review.extensionId,expectedExecutableSha256:policy.chromiumSha256,workTimeoutMs:Math.min(14400000,review.validUntil-Date.now()-1000),signal:controller.signal,observeProcess:async value=>writeFileSync(join(review.out,'owned-browser.json'),canonicalBytes(value),{mode:0o600,flag:'wx'})},async({context,origin,assertCurrent})=>{
    const page=await context.newPage();await context.route('**/*',route=>{const url=route.request().url();let allowed=url.startsWith(origin+'/');try{allowed ||=new URL(url).origin===new URL(review.backend).origin;}catch{}return allowed?route.continue():route.abort();});await context.routeWebSocket(()=>true,route=>{if(review.relayUrls.includes(route.url()))route.connectToServer();else route.close();});
-   await page.goto(origin+'/popup.html',{waitUntil:'domcontentloaded',timeout:15000});
-   await page.bringToFront();
+   const timeout=PRIVATE_P8_READINESS_MS;
+   await privateP8UiStep('popup-load',()=>page.goto(origin+'/popup.html',{waitUntil:'domcontentloaded',timeout}));
+   await privateP8UiStep('popup-focus',()=>page.bringToFront());
    const lock=await waitForPrivateP8LockedWallet(page);
    const unlockedAfterMs=Date.now();
-   await lock.fill(password);
-   await page.getByTestId('lockscreen-unlock-btn').click();
+   await privateP8UiStep('wallet-input',()=>lock.fill(password,{timeout}));
+   await privateP8UiStep('wallet-unlock',()=>page.getByTestId('lockscreen-unlock-btn').click({timeout}));
+   await privateP8UiStep('wallet-unlocked-state',()=>lock.waitFor({state:'hidden',timeout}));
    if(review.mode==='assess'){
     const {pairScope}=await import('./native-p8-live-policy.mjs');
     const {openPrivateAssessmentUi,assessPrivateAliceUi}=await import('./native-p8-assess.mjs');
@@ -116,7 +131,7 @@ export async function mainPrivateP8(args){
    const {pairScope}=await import('./native-p8-live-policy.mjs');
    const {openPrivateAssessmentUi}=await import('./native-p8-assess.mjs');
    await openPrivateAssessmentUi(page,pairScope(review.pairId));
-   await page.getByTestId('native-swap-route').getByRole('button',{name:'Browse',exact:true}).click({timeout:10000});
+   await privateP8UiStep('return-to-browse',()=>page.getByTestId('native-swap-route').getByRole('button',{name:'Browse',exact:true}).click({timeout}));
    return drivePrivateAliceP8Ui({context,page,origin,review,password,assertCurrent,stock:channel,footageTypes,signal:controller.signal});
   },async value=>{retirement=value;writeFileSync(join(review.out,'browser-retirement.json'),canonicalBytes(value),{mode:0o600,flag:'wx'});});
  }catch(error){caught=error;}finally{password='';try{await channel?.close();}catch(error){caught??=error;}channel?.dispose();clearInterval(timer);process.off('SIGTERM',abort);process.off('SIGINT',abort);if(release)try{await release(retirement?.terminal===true);}catch(error){caught??=error;}}

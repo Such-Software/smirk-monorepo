@@ -74,6 +74,18 @@ export function privateAliceSourceJoin(root,policy){
  const clientStock=clientInputs.find(isStockChild),controllerStock=controllerInputs.find(isStockChild);
  if(clientStock?.[2]==='654545918fc5379aa268f31e4b6b9ac7774cb343'&&
     ['4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b','07088e7ce611fd209ff61e37f75761436af337fc','17be8c1eb2417c64fa979b86c64162822af2dc87','39e71a031f3c89ff3c04e5452848d0ce5ac20c6a'].includes(controllerStock?.[2]))controllerStock[2]=clientStock[2];
+ // Protected #174 adds Bob's separate private build cohort alongside the
+ // identical Alice selection. Compare only its two reviewed blob transitions.
+ if(policy.pairId==='ltc-wow'){
+  for(const [name,aliceBlob,bobBlob] of [
+   ['packages/core/src/internal/native-private-browser-candidate.ts','91840c2bf4e102d3a5e11767cccccbf7a7d615ad','ce4c26310ca5c8abda38b6763c695ac6388d465d'],
+   ['packages/extension/src/popup/__tests__/native-private-browser-candidate.test.ts','f2a2bca9cff69cfe55b4ad56dcf1322fba9d76ba','e41db127c154a0358b60b7381cae758f058b88c8'],
+  ]){
+   const before=clientInputs.find(row=>row[0]===name&&row[1]==='100644');
+   const after=controllerInputs.find(row=>row[0]===name&&row[1]==='100644');
+   if(before?.[2]===aliceBlob&&after?.[2]===bobBlob)after[2]=aliceBlob;
+  }
+ }
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

@@ -6,7 +6,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createOwnedGroupObserver, ownedChromiumEndpoint, sameOwnedChromiumProfile } from './basicswap-native-maker-session.mjs';
-import { isBoundRuntimeReview } from './native-p8-live-policy.mjs';
+import { isBoundRuntimeReview, PRIVATE_P8_READINESS_MS } from './native-p8-live-policy.mjs';
 const need = (value, cause) => { if (!value) throw Error(cause); };
 const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
 const bound = async (work,ms,cause) => { let timer; try { return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(cause)),ms);})]); } finally { clearTimeout(timer); } };
@@ -116,9 +116,15 @@ export function withPrivateAliceP8Browser(review,options,work,observeRetirement)
  need(isBoundRuntimeReview(review),'p8_browser_review_not_admitted');
  need(options.profile===review.profile&&options.extension===review.artifactDirectory&&options.expectedExtensionId===review.extensionId,'p8_browser_review_binding');
  need(Number.isSafeInteger(options.workTimeoutMs)&&options.workTimeoutMs<=14400000&&Date.now()+options.workTimeoutMs<=review.validUntil,'p8_browser_session_bound');
- return retainedBrowser(options,work,observeRetirement,14400000);
+ return retainedBrowser(options,work,observeRetirement,14400000,review.validUntil);
 }
-async function retainedBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,observeProcess,signal,workTimeoutMs=30000},work,observeRetirement,maximumMs) {
+async function retainedBrowser({chromium,profile,extension,expectedProfile,expectedExtensionId,expectedExecutableSha256,observeProcess,signal,workTimeoutMs=30000},work,observeRetirement,maximumMs,expiresAt=null) {
+ const startupMs=expiresAt===null?10000:PRIVATE_P8_READINESS_MS;
+ const remaining=maximum=>expiresAt===null?maximum:Math.min(maximum,Math.max(1,expiresAt-Date.now()));
+ const startup=async (operation,cause)=>{
+  try{return await operation();}
+  catch(error){if(expiresAt!==null&&error?.name==='TimeoutError')throw Error(cause);throw error;}
+ };
  need(['linux','darwin'].includes(process.platform),'funding_browser_platform');
  need(typeof expectedExtensionId==='string'&&/^[a-p]{32}$/.test(expectedExtensionId),'funding_original_extension_id_required');
  need(typeof observeRetirement==='function','funding_browser_retirement_observer_required');
@@ -135,7 +141,10 @@ async function retainedBrowser({chromium,profile,extension,expectedProfile,expec
  let interrupted=false,primary,caught=false,value,retiring=false,stopReject;const signals=[];
  const stopped=new Promise((_,reject)=>{stopReject=reject;});void stopped.catch(()=>{});
  const cancel=(cause='funding_browser_owner_revoked')=>{interrupted=true;stopReject(Error(cause));};const onInt=()=>cancel(),onTerm=()=>cancel(),onAbort=()=>cancel();
- const assertCurrent=()=>need(!interrupted&&!signal?.aborted&&!directTerminal,'funding_browser_owner_revoked');
+ const assertCurrent=()=>{
+  need(expiresAt===null||Date.now()<expiresAt,'funding_browser_work_deadline');
+  need(!interrupted&&!signal?.aborted&&!directTerminal,'funding_browser_owner_revoked');
+ };
  signal?.addEventListener('abort',onAbort,{once:true});process.on('SIGINT',onInt);process.on('SIGTERM',onTerm);
  const env={PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C',LC_ALL:'C',...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})};
  try {
@@ -152,17 +161,22 @@ async function retainedBrowser({chromium,profile,extension,expectedProfile,expec
   processTask=Promise.resolve().then(()=>observeProcess(processReceipt));void processTask.then(()=>{processTerminal=true;},()=>{processTerminal=true;});
   await bound(Promise.race([processTask,stopped]),3000,'funding_browser_process_observer_timeout');assertCurrent();
   const current=await fundingBrowserProcessIdentity(processGroup);assertCurrent();need(current.uid===identity.uid&&current.startKind===identity.startKind&&current.start===identity.start,'funding_browser_process_changed');
-  let found;const end=performance.now()+20000;
+  let found;const end=performance.now()+remaining(expiresAt===null?20000:startupMs);
   while(!found){assertCurrent();need(performance.now()<end,'funding_browser_start_timeout');const next=await endpoint(profile);if(next&&next.stamp!==previous?.stamp)found=next;else await delay(25);}
-  connect=chromium.connectOverCDP(found.url,{timeout:10000,isLocal:true});browser=await connect;assertCurrent();
+  connect=startup(()=>chromium.connectOverCDP(found.url,{timeout:remaining(startupMs),isLocal:true}),'funding_browser_cdp_timeout');
+  browser=await connect;assertCurrent();
   const contexts=browser.contexts();need(contexts.length===1&&contexts[0].pages().length===0,'funding_browser_unexpected_pages');const context=contexts[0];
-  let worker=context.serviceWorkers()[0];if(!worker)worker=await context.waitForEvent('serviceworker',{timeout:10000});assertCurrent();
-  const id=await worker.evaluate(()=>chrome.runtime.id);
+  let worker=context.serviceWorkers()[0];
+  if(!worker)worker=await startup(()=>context.waitForEvent('serviceworker',{timeout:remaining(startupMs)}),'funding_browser_service_worker_timeout');
+  assertCurrent();
+  const identityRead=worker.evaluate(()=>chrome.runtime.id);
+  const id=await (expiresAt===null?identityRead:bound(Promise.race([identityRead,stopped]),remaining(startupMs),'funding_browser_extension_identity_timeout'));
   need(/^[a-p]{32}$/.test(id)&&id===expectedExtensionId&&context.serviceWorkers().length===1&&worker.url()==='chrome-extension://'+id+'/background.js','funding_original_extension_identity');
+  if(expiresAt!==null)assertCurrent();
   // Work is published before its callback, and retirement keeps its terminal promise.
   workTask=Promise.resolve().then(()=>work({context,browser,origin:'chrome-extension://'+id,extensionId:id,assertCurrent}));
   void workTask.then(()=>{workTerminal=true;},()=>{workTerminal=true;});
-  const workTimer=setTimeout(()=>cancel('funding_browser_work_deadline'),workTimeoutMs);
+  const workTimer=setTimeout(()=>cancel('funding_browser_work_deadline'),remaining(workTimeoutMs));
   try{value=await Promise.race([workTask,stopped]);assertCurrent();}finally{clearTimeout(workTimer);}
  }catch(error){caught=true;primary=error;}
  retiring=true;
