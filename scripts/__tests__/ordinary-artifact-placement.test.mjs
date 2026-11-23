@@ -485,3 +485,37 @@ test('reviewed placement inputs bind actual clean HEAD after the protected code 
  await writeFile(join(root,owner),'new HEAD not covered by reviewed hashes\n',{mode:0o600});git('add','.');git('commit','-qm','test: unreviewed HEAD');
  await expectCause(()=>mod.source(review,f.h),'placement_retained_source_changed');
 }));
+
+test('Debian placement source proof verifies a retained signing key and exact approved graph',async()=>using(async f=>{
+ const root=join(f.root,'proof-source');await mkdir(root,{mode:0o700});
+ const env={PATH:'/usr/bin:/bin',HOME:process.env.HOME,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'};
+ const git=(...args)=>execFileSync('/usr/bin/git',args,{cwd:root,env,stdio:['ignore','pipe','ignore']}).toString().trim();
+ git('init','-q');git('config','user.name','Disposable source test');git('config','user.email','source-test@example.invalid');
+ git('commit','--allow-empty','-qm','Candidate');const candidate=git('rev-parse','HEAD'),candidateTree=git('rev-parse',candidate+'^{tree}');
+ git('commit','--allow-empty','-qm','Placement controller');const head=git('rev-parse','HEAD');
+ git('update-ref','refs/remotes/such-gitea/main',head);
+ const key=join(f.root,'fixture-signing-key');
+ execFileSync('/usr/bin/ssh-keygen',['-q','-t','ed25519','-N','','-f',key],{stdio:'ignore'});
+ const signer=await put(join(f.root,'fixture-signers'),'smirk-release-owner '+await readFile(key+'.pub','utf8'));
+ const projected=f.projected.replace("const ROOT=resolve(fileURLToPath(new URL('../../../',OWNER_URL)));",'const ROOT='+JSON.stringify(root)+';')
+  .replace(/const DEBIAN_SIGNERS='[^']+';/,'const DEBIAN_SIGNERS='+JSON.stringify(signer.path)+';')
+  .replace(/const DEBIAN_SIGNERS_SHA='[a-f0-9]+';/,'const DEBIAN_SIGNERS_SHA='+JSON.stringify(signer.sha256)+';')
+  +'\nexport {debianAssemblyProof};';
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')).toString('base64'));
+ const kind='mac-verified-private-chrome-assembly-v1',assessment={path:join(f.root,'assessment.json'),sha256:hash('assessed')};
+ const review={...f.review,candidateClientCommit:candidate,evidence:{kind,assessment}};
+ const reviewSha256=hash(canonical(review)+'\n'),reviewPath=join(f.root,'review.json');
+ const readback=commit=>`WAIVED target=such-gitea/smirk-monorepo branch=main commit=${commit} adapter=smirk_private_p8_qualification reason=campaign_required_status_disabled anchored=refs/remotes/such-gitea/main@${head}`;
+ const row={schema:1,kind,operationId:review.operationId,reviewSha256,controllerCommit:head,candidateCommit:candidate,candidateTree,
+  protectedHead:head,controllerReadback:readback(head),candidateReadback:readback(candidate),artifactSha256:review.newArtifactSha256,
+  predecessorSha256:review.oldArtifactSha256,profileIdentitySha256:hash(canonical(review.profileIdentity)+'\n'),assessmentSha256:assessment.sha256,
+  processSha256:review.process.sha256,retirementSha256:review.retirement.sha256,assemblyResultSha256:hash('assembly'),
+  assemblyTerminalSha256:hash('terminal'),assemblyLogSha256:hash('retained on Mac'),nativeAdmissionSha256:hash('native'),
+  candidateEvidenceSha256:hash('candidate'),observedAt:Date.now(),financialAuthority:false};
+ const file=await put(reviewPath+'.source-proof.json',canonical(row)+'\n');
+ execFileSync('/usr/bin/ssh-keygen',['-Y','sign','-f',key,'-n','smirk-debian-placement-v1',file.path],{stdio:'ignore'});
+ assert.deepEqual(await mod.debianAssemblyProof(review,reviewPath,reviewSha256,head,f.h,'--check'),{row,sha256:file.sha256});
+ await expectCause(()=>mod.debianAssemblyProof(review,reviewPath,hash('foreign review'),head,f.h,'--check'),'placement_debian_proof_binding');
+ await writeFile(file.path,canonical({...row,assemblyLogSha256:hash('tampered digest')})+'\n',{mode:0o600});
+ await expectCause(()=>mod.debianAssemblyProof(review,reviewPath,reviewSha256,head,f.h,'--check'),'placement_debian_proof_bad_signature');
+}));
