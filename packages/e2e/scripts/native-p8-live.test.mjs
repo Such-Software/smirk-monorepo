@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {Duplex} from 'node:stream';
 import {spawnSync} from 'node:child_process';
@@ -8,6 +10,7 @@ import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
+import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
 const h=n=>String(n).repeat(64),review={pairId:'btc-xmr',case32:h(1)};
 test('entry has finite commands and closed source refuses before runtime, browser or custody reads',()=>{
  const args=['--run','--review','/synthetic/no-file','--expect-review',h(2),'--pair','btc-xmr'];assert.equal(parsePrivateP8Args(args).pairId,'btc-xmr');assert.throws(()=>admitPrivateP8Request(parsePrivateP8Args(args),null,'a'.repeat(40)));
@@ -24,6 +27,13 @@ test('remote command fixes reviewed logical host path semantics and quotes every
  const input={sha256:h(2)},selected={...review,remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};const command=privateP8RemoteCommand(selected,input);assert.ok(command.includes("'--pair' 'btc-xmr'"));assert.ok(command.includes("'/home/jw/Build/owner-public/runtime.json'"));assert.ok(!command.includes('password'));for(const root of ['/tmp/source','/home/jw/src/x/../y','/home/jw/src/x;touch_bad'])assert.throws(()=>privateP8RemoteCommand({...selected,remoteSourceDirectory:root},input));
 });
 
+test('both custody selections pin the actual locked-browser consumer',()=>{
+ const file=readFileSync(new URL('./native-p8-live.mjs',import.meta.url));
+ const password=JSON.parse(readFileSync(new URL('../../../scripts/native-p8-alice-password-selection.json',import.meta.url)));
+ const expected=createHash('sha256').update(file).digest('hex');
+ assert.equal(password.pairs['ltc-wow'].consumerSha256,expected);
+ assert.equal(privateAliceP8Policy('ltc-wow').custodyConsumerSha256,expected);
+});
 test('locked browser startup waits before accepting a uniquely visible password field',async()=>{
  let visible=false;
  const lock={async waitFor(options){assert.equal(options.state,'visible');assert.ok(options.timeout>0);visible=true;},
