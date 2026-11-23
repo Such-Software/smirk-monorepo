@@ -443,7 +443,10 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
             &&(binding.operation==='publish'||message.offerId28===binding.controller.action.offer_id)
             &&(binding.operation!=='accept'||message.bidId28===binding.controller.action.bid_id),'child-result');
           if(readback){
-            need(binding.session&&binding.quietHistory&&binding.operation==='accept','stock-accept-readback-scope');
+            const debian=selection.pairId==='btc-xmr'&&binding.controller.case.pairId==='btc-xmr'
+              &&typeof selection.debianPreflightSha256==='string'&&HASH.test(selection.debianPreflightSha256)
+              &&selection.stockPlanSha256==='56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e';
+            need(binding.session&&(binding.quietHistory||debian)&&binding.operation==='accept','stock-accept-readback-scope');
             const directory=binding.controller.case.directory;
             verifyStockAcceptanceReadback(readOwned(path.join(directory,'accept.readback.json')),readOwned(path.join(directory,'accept.intent.json')),
               binding.controller,binding.reviewDigest,message.readbackDigest32,Math.floor(Date.now()/1000));

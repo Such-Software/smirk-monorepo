@@ -1207,7 +1207,7 @@ def public_custody_support(plan):
 
 
 DEBIAN_STOCK_MODULES = {
-    'lib/debian_stock_budget.py': '06a9d38858c410229a206fb8ac4ed91309e2bf4cafcf49b624df478ff6e8a4e8',
+    'lib/debian_stock_budget.py': '8d1912afc8b1e77dbc8c4bf409ebfc9297a020afc2584e6ecd7c2bd65a9bc119',
     'lib/basicswap_debian_stock_owner.py': 'a16574de66e9284ee6d0fc9879c77e45f822689d21db313e2498dd3b41eaddc1',
     'lib/basicswap_stock_reference.py': 'd984678fa7065e83d3cd1a8bd9e4ddc4e627837ee4d26cf696d4ceae5b286c82',
     'check-btc-xmr-stock-parent.py': 'd6a7e2177f181c82ca7e648e6e95e67a80149c31ac56ea8606cb134eb351d71a',
@@ -1217,7 +1217,7 @@ DEBIAN_STOCK_MODULES = {
 def private_stock_module(name):
     # This child is already hash-bound by the owning budget. Read and compile
     # the exact additional support it admits before opening any signing agent.
-    paths = {name: 'f335f72e56ef8e27d61da60be614f298f46a8093535707a294dfb18311d5f1eb'} if name == 'lib/basicswap_ltc_accept_readback.py' else DEBIAN_STOCK_MODULES
+    paths = {name: '23f1dc246c64a36d167560d411897d960dc753de7e1d62710d9558178cf2a368'} if name == 'lib/basicswap_ltc_accept_readback.py' else DEBIAN_STOCK_MODULES
     checked = {}
     for module_path, expected in paths.items():
         path = MAKER_PATH.parent / module_path
