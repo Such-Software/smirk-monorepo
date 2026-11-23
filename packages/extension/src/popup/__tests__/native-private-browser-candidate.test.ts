@@ -14,13 +14,19 @@ const evidence={schema:1,kind:'private-chrome-p8-reverse-requester',wallet:'alic
 const bytes=Buffer.from(JSON.stringify(evidence));
 const pin={evidenceSha256:createHash('sha256').update(bytes).digest('hex'),walletFingerprint:h('6'),initial,historical};
 const metadata:any={selector:'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse',sourceManifestSha256:h('1'),wasmSha256:h('2'),moduleSha256:h('3')};
-test('the expected Alice cohort needs its private build injection while public and Bob authoring remain closed',()=>{
- const selected=currentPrivateBrowserCandidatePin();assert.ok(selected);
- assert.equal(selected.walletFingerprint,'58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3');
- assert.equal(selected.initial.extensionId,'bleihakflfjkkellikdlfjkgbcbmcmil');
- assert.equal(selected.initial.source.algorithmId,'BasicSwap/LTC-WOW/reverse-settlement/v1');
- assert.ok(currentPrivateBrowserCandidatePins().every(row=>row.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'));
- assert(Object.isFrozen(currentPrivateBrowserCandidatePins())&&Object.isFrozen(selected.initial.source));
+test('each reviewed private cohort needs its exact build injection', () => {
+ const pins=currentPrivateBrowserCandidatePins();
+ const alice=pins.find(row=>row.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1');
+ const bob=pins.find(row=>row.initial.source.algorithmId==='BasicSwap/BTC-XMR/reverse-settlement/v1');
+ assert.ok(alice && bob);
+ assert.equal(alice.walletFingerprint,'58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3');
+ assert.equal(bob.walletFingerprint,'8e742f6a07bcfff4e5503a0acf934faa0bf1b715c2b8edc7c68036a6db194eba');
+ assert.equal(alice.initial.extensionId,'bleihakflfjkkellikdlfjkgbcbmcmil');
+ assert.equal(bob.initial.extensionId,alice.initial.extensionId);
+ assert.equal(currentPrivateBrowserCandidatePin(),null);
+ assert.equal(currentPrivateBrowserCandidatePin(alice.evidenceSha256),alice);
+ assert.equal(currentPrivateBrowserCandidatePin(bob.evidenceSha256),bob);
+ assert(Object.isFrozen(pins)&&Object.isFrozen(alice.initial.source)&&Object.isFrozen(bob.initial.source));
  assert.equal(activePrivateBrowserCandidate(),null);
  assert.equal(currentOrdinaryReverseRequesterAdmission('browser'),null);
  assert.equal(currentOrdinaryReverseMakerAdmission('browser'),null);
