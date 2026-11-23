@@ -37,7 +37,7 @@ def validate_receipt(reader, raw, record, fleet_commit, now):
     selected = record['selection']
     app_commit = record['pins']['sourceCommit40']
     require(value['appSourceCommit'] == app_commit and value['fleetSourceCommit'] == fleet_commit
-            and value['pairId'] == selected['pairId'] == 'ltc-wow' and value['case32'] == selected['case32']
+            and value['pairId'] == selected['pairId'] and value['pairId'] in ('ltc-wow','btc-xmr') and value['case32'] == selected['case32']
             and value['reviewSha256'] == record['reviewSha256'], 'p8_machine_phase_a_receipt_binding')
     observed = value['observedAt']
     require(type(observed) is int and 0 <= now - observed <= MAX_AGE, 'p8_machine_phase_a_receipt_expired')

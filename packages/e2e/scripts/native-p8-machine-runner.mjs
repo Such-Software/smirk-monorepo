@@ -52,10 +52,11 @@ export async function runAliceMachineRelay(scope) {
   const {argv,stdin} = process;
   const mode = argv[2];
   const parent = '/home/jw/Build/smirk-p8-deb-20261121/';
-  const socketName = '/password-parent-ltc-wow/machine.sock';
+  const socketName = pairId === 'ltc-wow' ? '/password-parent-ltc-wow/machine.sock' :
+    pairId === 'btc-xmr' ? '/password-parent-btc-xmr/machine.sock' : null;
   if (process.platform !== 'linux' || process.getuid() !== 1000 || process.geteuid() !== 1000
       || argv.length !== 3 || !['--check','--run'].includes(mode)
-      || pairId !== 'ltc-wow' || !/^[0-9a-f]{64}$/.test(case32) || !/^[0-9a-f]{64}$/.test(reviewSha256)
+      || socketName === null || !/^[0-9a-f]{64}$/.test(case32) || !/^[0-9a-f]{64}$/.test(reviewSha256)
       || typeof reviewPath !== 'string' || !/^\/home\/jw\/Build\/[a-zA-Z0-9._/-]+\.json$/.test(reviewPath)
       || typeof sourceDirectory !== 'string' || !/^\/home\/jw\/src\/[a-zA-Z0-9._/-]+$/.test(sourceDirectory)
       || typeof socketPath !== 'string' || !socketPath.startsWith(parent) || !socketPath.endsWith(socketName)

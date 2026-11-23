@@ -8,7 +8,9 @@ export function privateP8MachineSelection(root,review){
  const route=decodePublic(publicFile(join(root,'packages/e2e/scripts/native-p8-machine-selection.json'),4096));
  if(route===null)return null;
  exact(route,['pairId','case32','runnerSha256'],'p8-machine-selection-fields');
- need(route.pairId==='ltc-wow'&&hex(route.case32)&&hex(route.runnerSha256),'p8-machine-selection');
+ need(typeof route.pairId==='string','p8-machine-selection');
+ pairScope(route.pairId);
+ need(hex(route.case32)&&hex(route.runnerSha256),'p8-machine-selection');
  if(route.pairId!==review.pairId)return null;
  need(route.case32===review.case32,'p8-machine-selection-case');
  return route;
@@ -146,8 +148,9 @@ export function validateAssociation(value,review,factsSha256,now=Date.now()){
 }
 /** The capture selector binds the independently reviewed signed offer and stock inputs. */
 export function requirePrivateP8ExactCase(review,policy,scope){
+ const {walletRole}=pairScope(review.pairId);
  need(scope&&Object.isFrozen(scope)&&hash(canonicalBytes(scope))===policy.activationReviewSha256&&
-  scope.schema===1&&scope.kind==='private-alice-ltc-wow-qualification-scope'&&review.pairId==='ltc-wow'&&
+  scope.schema===1&&scope.kind===`private-${walletRole}-${review.pairId}-qualification-scope`&&review.wallet===walletRole&&
   scope.case32===review.case32&&scope.clientSourceCommit40===review.clientSourceCommit40&&scope.artifactSha256===review.artifactSha256&&
   scope.profileIdentitySha256===policy.profileIdentitySha256&&scope.runtimeSha256===policy.runtimeSha256&&
   canonicalValue(scope.publishedOffer)===canonicalValue(review.offer)&&

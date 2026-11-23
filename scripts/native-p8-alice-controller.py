@@ -24,7 +24,10 @@ SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
 MACHINE_SELECTION = 'packages/e2e/scripts/native-p8-machine-selection.json'
 MACHINE_PHASE_A = 'packages/e2e/scripts/native-p8-machine-phase-a.py'
-MACHINE_RUNNER = Path('/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs')
+MACHINE_RUNNERS = {
+    'ltc-wow': Path('/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs'),
+    'btc-xmr': Path('/home/jw/Build/smirk-p8-deb-20261121/bob-machine-runner.mjs'),
+}
 MACHINE_PYTHON = Path('/usr/bin/python3')
 MACHINE_GATE_VENV = Path('/home/jw/Build/such-fleet/smirk-p8-local-tooling/venv')
 QUALIFICATION_FLEET = Path('/home/jw/src/such-fleet-smirk-p8-verifier-20261120')
@@ -89,7 +92,7 @@ def bind(reader,path,expected,pair,machine=False):
     need(raw == reader.canonical(selected)+b'\n', 'p8_machine_selector_noncanonical')
     if selected is not None:
         need(type(selected) is dict and set(selected) == {'case32','pairId','runnerSha256'}
-             and selected['pairId'] == 'ltc-wow'
+             and type(selected['pairId']) is str and selected['pairId'] in MACHINE_RUNNERS
              and all(type(selected[k]) is str and re.fullmatch('[0-9a-f]{64}',selected[k])
                      for k in ('case32','runnerSha256')), 'p8_machine_selector_invalid')
     machine_selected = selected is not None and selected['pairId'] == pair
@@ -339,6 +342,7 @@ def listen_for_machine(run):
 
 def receive_machine_password(listener,reader,path,expected,pair,record,node,fd,mac,deadline):
     h=load_support()
+    runner=MACHINE_RUNNERS[pair]
     end=min(deadline,time.monotonic()+120)
     frame=bytearray()
     peer_pid=None
@@ -362,9 +366,9 @@ def receive_machine_password(listener,reader,path,expected,pair,record,node,fd,m
         with connection:
             peer_pid,peer_uid,_=struct.unpack('3i',connection.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
             need(peer_uid==os.getuid() and peer_pid>1,'p8_machine_runner_owner')
-            argv=[str(h.NODE),str(MACHINE_RUNNER),'--run']
+            argv=[str(h.NODE),str(runner),'--run']
             identity=h.process_identity(peer_pid,argv,h.NODE)
-            need(digest(reader.read_owned(MACHINE_RUNNER,65536,private=True))==record['runnerSha256'],
+            need(digest(reader.read_owned(runner,65536,private=True))==record['runnerSha256'],
                  'p8_machine_runner_source')
             h.public_write(connection.fileno(),{'schema':1,'phase':'machine-ready','pairId':pair,
                            'case32':record['selection']['case32'],'reviewSha256':expected},end)
@@ -392,7 +396,7 @@ def receive_machine_password(listener,reader,path,expected,pair,record,node,fd,m
              and acknowledgment=={'schema':1,'phase':'machine-broker-retired','case32':record['selection']['case32'],
              'reviewSha256':expected} and not mac.buffer,'p8_machine_broker_retirement')
         current_binding(reader,path,expected,pair,record)
-        need(digest(reader.read_owned(MACHINE_RUNNER,65536,private=True))==record['runnerSha256'],
+        need(digest(reader.read_owned(runner,65536,private=True))==record['runnerSha256'],
              'p8_machine_runner_source_changed')
         need(h.gone(peer_pid),'p8_machine_runner_not_retired')
         deliver_frame(frame,fd,waiting)

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {alicePrivateChromeP8Policy,privateAliceP8Policy,privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
 import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable,privateP8MachineSelection} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64),source='a'.repeat(40),now=1800000000000;
-test('machine custody refuses malformed routing and selects only the exact Alice case',t=>{
+test('machine custody refuses malformed routing and selects only the exact wallet case',t=>{
  const root=mkdtempSync(join(realpathSync(tmpdir()),'smirk-machine-selection-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const directory=join(root,'packages/e2e/scripts');
@@ -16,7 +16,12 @@ test('machine custody refuses malformed routing and selects only the exact Alice
  const review={pairId:'ltc-wow',case32:h(1)};
  select(null);
  assert.equal(privateP8MachineSelection(root,review),null);
- select({pairId:'btc-xmr',case32:h(1),runnerSha256:h(2)});
+ const bob={pairId:'btc-xmr',case32:h(3),runnerSha256:h(4)};
+ select(bob);
+ assert.equal(privateP8MachineSelection(root,review),null);
+ assert.deepEqual(privateP8MachineSelection(root,{pairId:'btc-xmr',case32:h(3)}),bob);
+ assert.throws(()=>privateP8MachineSelection(root,{pairId:'btc-xmr',case32:h(1)}));
+ select({...bob,pairId:'foreign'});
  assert.throws(()=>privateP8MachineSelection(root,review));
  const row={pairId:'ltc-wow',case32:h(1),runnerSha256:h(2)};
  select(row);
