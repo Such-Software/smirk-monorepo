@@ -842,11 +842,12 @@ class OwnedStockChannel:
         if phase=='bound-go' and 'quietHistory' in value:
             keys+=('quietHistory',)
             history=value['quietHistory']
-            continuing = 'expiredBidSha256' in history
-            m.exact(history,('case32','device','inode','rowsSha256') + (('expiredBidSha256',) if continuing else ()))
+            retired_fields = tuple(key for key in ('expiredBidSha256', 'abandonedBidSha256') if key in history)
+            m.exact(history,('case32','device','inode','rowsSha256') + retired_fields)
             need(self.operation in ('publish','accept') and history['case32']==self.case32
-                 and (not continuing or self.operation=='accept' and isinstance(history['expiredBidSha256'],str)
-                      and m.HEX.fullmatch(history['expiredBidSha256']))
+                 and (not retired_fields or self.operation=='accept')
+                 and ('abandonedBidSha256' not in history or 'expiredBidSha256' in history)
+                 and all(isinstance(history[key],str) and m.HEX.fullmatch(history[key]) for key in retired_fields)
                  and all(type(history[key]) is int and 0<history[key]<2**53 for key in ('device','inode'))
                  and isinstance(history['rowsSha256'],str) and m.HEX.fullmatch(history['rowsSha256']),
                  'owned_quiet_history_scope')
@@ -1297,19 +1298,20 @@ def private_p8_quiet_history(channel, owner, action, now, history):
                 'SELECT offer_id,state,active_ind,was_sent,protocol_version,created_at,expire_at,coin_from,coin_to,bid_reversed FROM offers LIMIT 3'
             ).fetchall()
             bids = connection.execute(
-                'SELECT bid_id,offer_id,state,active_ind,was_sent,was_received,in_progress,protocol_version,created_at,expire_at FROM bids LIMIT 4'
+                'SELECT bid_id,offer_id,state,active_ind,was_sent,was_received,in_progress,protocol_version,created_at,expire_at FROM bids LIMIT 5'
             ).fetchall()
             accepting = action['operation'] == 'accept'
-            continuing = 'expiredBidSha256' in history
-            need(not continuing or accepting, 'private_p8_history_continuation_requires_accept')
+            retired_states = [(key, state) for key, state in
+                              (('expiredBidSha256', 31), ('abandonedBidSha256', 22)) if key in history]
+            need(not retired_states or accepting, 'private_p8_history_continuation_requires_accept')
             offer_count = 2 if accepting else 1
-            bid_count = offer_count + int(continuing)
+            bid_count = offer_count + len(retired_states)
             need(len(offers) == offer_count and len(bids) == bid_count, 'private_p8_history_inventory')
 
             def normalized(row):
                 return [value.hex() if isinstance(value, bytes) else value for value in row]
 
-            retained_bid_id = None
+            retained_bid_ids = set()
             if accepting:
                 offer_id, bid_id = (bytes.fromhex(action[key]) for key in ('offer_id', 'bid_id'))
                 live = [row for row in offers if row[0] == offer_id]
@@ -1319,14 +1321,19 @@ def private_p8_quiet_history(channel, owner, action, now, history):
                      and incoming[0][7] == 8 and incoming[0][9] > now, 'private_p8_history_current_bid')
                 offers.remove(live[0])
                 bids.remove(incoming[0])
-                if continuing:
-                    expired = [row for row in bids if row[1] == offer_id
-                               and m.sha(m.canonical(normalized(row))) == history['expiredBidSha256']]
-                    need(len(expired) == 1 and expired[0][2:6] == (31, 1, 0, 1)
-                         and expired[0][6] in (0, None) and expired[0][7] == 8
-                         and expired[0][9] <= now, 'private_p8_history_previous_bid_not_expired')
-                    retained_bid_id = expired[0][0]
-                    bids.remove(expired[0])
+                for key, state in retired_states:
+                    retired = [row for row in bids if row[1] == offer_id
+                               and m.sha(m.canonical(normalized(row))) == history[key]]
+                    need(len(retired) == 1 and retired[0][2:6] == (state, 1, 0, 1)
+                         and retired[0][7] == 8, 'private_p8_history_previous_bid_not_terminal')
+                    prior = retired[0]
+                    if state == 31:
+                        need(prior[6] in (0, None) and prior[9] <= now,
+                             'private_p8_history_previous_bid_not_expired')
+                    else:
+                        need(prior[6] == 0, 'private_p8_history_abandoned_bid_in_progress')
+                    retained_bid_ids.add(prior[0])
+                    bids.remove(prior)
             old_offer, old_bid = offers[0], bids[0]
             need(old_bid[1] == old_offer[0] and old_offer[1:5] == (4, 1, 1, 8)
                  and old_bid[2:8] == (21, 1, 0, 1, 0, 8)
@@ -1337,11 +1344,10 @@ def private_p8_quiet_history(channel, owner, action, now, history):
             if accepting:
                 offer_ids.add(offer_id)
                 bid_ids.add(bid_id)
-            if retained_bid_id is not None:
-                bid_ids.add(retained_bid_id)
+            bid_ids.update(retained_bid_ids)
             for table, key, expected_ids in (('sentoffers', 'offer_id', offer_ids),
                     ('xmr_offers', 'offer_id', offer_ids), ('xmr_swaps', 'bid_id', bid_ids)):
-                actual = connection.execute('SELECT ' + key + ' FROM ' + table + ' LIMIT 4').fetchall()
+                actual = connection.execute('SELECT ' + key + ' FROM ' + table + ' LIMIT 5').fetchall()
                 need(len(actual) == len(expected_ids) and {row[0] for row in actual} == expected_ids,
                      'private_p8_history_related_rows_changed')
         finally:
@@ -1403,8 +1409,8 @@ def run_owned_public_child(path,digest,plan):
             value = checked_request(method, endpoint, body)
             if method == 'GET' and endpoint == '/json':
                 history_snapshot()
-                historical_counts = {'num_sent_offers': 1,
-                                     'num_recv_bids': 2 if 'expiredBidSha256' in quiet_history else 1}
+                retired_count = sum(key in quiet_history for key in ('expiredBidSha256', 'abandonedBidSha256'))
+                historical_counts = {'num_sent_offers': 1, 'num_recv_bids': 1 + retired_count}
                 need(isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= count
                      for key, count in historical_counts.items()), 'private_p8_history_summary_changed')
                 value = dict(value)

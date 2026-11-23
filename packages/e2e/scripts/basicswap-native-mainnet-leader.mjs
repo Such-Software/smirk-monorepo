@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='b7b2f37a46fb343b98f57351ec370b48b0839c4c4fd23b5feaeafb088ebc405d','private-p8-stock-selection-changed');
+  need(hash(bytes)==='9e43c89cf1b44c1adea34eb0db42556ec43b831c94ac8b4405046e98076330b9','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -127,10 +127,11 @@ function privateP8StockSelection() {
       need(Object.values(entry.publishRecovery).every(value=>typeof value==='string'&&HASH.test(value)),'private-p8-publish-recovery-digests');
     }
     if(Object.hasOwn(entry,'quietHistory')){
-      const continuing=Object.hasOwn(entry.quietHistory,'expiredBidSha256');
-      exact(entry.quietHistory,['case32','device','inode','rowsSha256',...(continuing?['expiredBidSha256']:[])]);
+      const retired=['expiredBidSha256','abandonedBidSha256'].filter(key=>Object.hasOwn(entry.quietHistory,key));
+      exact(entry.quietHistory,['case32','device','inode','rowsSha256',...retired]);
       need(HASH.test(entry.quietHistory.case32)&&HASH.test(entry.quietHistory.rowsSha256)
-        &&(!continuing||typeof entry.quietHistory.expiredBidSha256==='string'&&HASH.test(entry.quietHistory.expiredBidSha256))
+        &&(!retired.includes('abandonedBidSha256')||retired.includes('expiredBidSha256'))
+        &&retired.every(key=>typeof entry.quietHistory[key]==='string'&&HASH.test(entry.quietHistory[key]))
         &&['device','inode'].every(key=>Number.isSafeInteger(entry.quietHistory[key])&&entry.quietHistory[key]>0),'private-p8-quiet-history');
     }
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
@@ -147,7 +148,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '5f0a1c0f49bd57ff412c23737c5a29d050e6869f362480260c09854619c55de3', 'inventory-source-selection-changed');
+  need(hash(bytes) === 'db245b1dc396459e4485370cba30df2ee37a80d01c975a528aa1617ee6a8020a', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
@@ -705,6 +706,20 @@ function selectPrivateP8Admission(pairId,caseId=null,pairs=privateP8StockSelecti
   &&typeof precharge.cases[0].caseId==='string'&&HASH.test(precharge.cases[0].caseId)
   &&(caseId===null||precharge.cases[0].caseId===caseId),'private-p8-selected-case');
  return selected;
+}
+/** Verify the source-selected stock owner before launching the requester. */
+export function checkPrivateP8StockOwnerSource(pairId,case32){
+ const pairs=privateP8StockSelection();
+ const {owner}=selectPrivateP8Admission(pairId,case32,pairs);
+ need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
+ assertSelectedRuntime(owner);
+ stockReferenceSources(owner);
+ for(const [source,sha256] of [
+  [CHILD,owner.childSha256],
+  [path.join(ROOT,'scripts/control-basicswap-stock-maker.py'),owner.makerSha256],
+  [path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),owner.budgetModuleSha256],
+  [path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),owner.comparisonModuleSha256],
+ ])reference({path:source,sha256},false);
 }
 /** Source policy fixes the reservation rows; this only materializes their fresh data reference. */
 export async function prechargePrivateP8StockOwner({pairId,directory,validUntil,campaign,campaignDirectory,oldIntentIds}){

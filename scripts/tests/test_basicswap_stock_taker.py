@@ -101,6 +101,20 @@ class PrivateP8ContinuationTest(unittest.TestCase):
         with self.assertRaises(t.Refusal):
             self.check_history()
 
+    def test_exact_abandoned_bid_can_coexist_with_expired_and_current_bids(self):
+        abandoned_id = '6' * 56
+        row = [abandoned_id, self.action['offer_id'], 22, 1, 0, 1, 0, 8, 155, 275]
+        self.history['abandonedBidSha256'] = t.m.sha(t.m.canonical(row))
+        self.connection.execute('INSERT INTO bids VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                (bytes.fromhex(row[0]), bytes.fromhex(row[1]), *row[2:]))
+        self.connection.execute('INSERT INTO xmr_swaps VALUES (?)', (bytes.fromhex(row[0]),))
+        self.connection.commit()
+        self.check_history()
+        self.connection.execute('UPDATE bids SET in_progress=1 WHERE bid_id=?', (bytes.fromhex(row[0]),))
+        self.connection.commit()
+        with self.assertRaises(t.Refusal):
+            self.check_history()
+
     def test_live_previous_bid_or_pending_transaction_refuses(self):
         self.connection.execute('UPDATE bids SET state=3 WHERE state=31')
         self.connection.commit()

@@ -22,8 +22,16 @@ function startMachineBroker(machine,input,review){
 export async function runPrivateP8Owner({root,input,review,policy}){
  need(process.platform==='darwin'&&!process.env.BW_SESSION&&!process.env.SUCH_FLEET_OPERATOR_CONTEXT,'p8-fixed-mac-owner-required');
  need(hash(publicFile(join(root,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');
- const {openPrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');
- if(review.mode==='run')assertPrivateP8StockInputs(review);
+ const {checkPrivateP8StockOwnerSource,openPrivateP8StockOwner,stockOperatorCause}=await import('./basicswap-native-mainnet-leader.mjs');
+ if(review.mode==='run'){
+  assertPrivateP8StockInputs(review);
+  try {
+   checkPrivateP8StockOwnerSource(review.pairId,review.case32);
+  } catch(error) {
+   const cause=stockOperatorCause(error);
+   need(false,/^[a-z][a-z0-9-]{1,84}$/.test(cause)?'p8-stock-source-'+cause:'p8-stock-source-refused');
+  }
+ }
  const machine=privateP8MachineSelection(root,review);
  const child=spawn('/usr/bin/ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',machine?'jw@deb':'jw-laptop',privateP8RemoteCommand(review,input,Boolean(machine))],{shell:false,detached:false,stdio:['pipe','pipe','pipe']});
  const requests=new PassThrough(),replies=child.stdin;let total=0,buffer='',ready=false,terminal,exited=false,closed=false,stopSent=false,diagnostics=0,failure;
