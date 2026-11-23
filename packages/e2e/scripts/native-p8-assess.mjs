@@ -23,29 +23,34 @@ export function privateAliceBalanceProjection(asset,readiness,atoms){
  return Object.freeze({asset,balanceAtoms:null,readiness:readiness==='hidden'?'unknown':readiness,inputReadiness:'unknown',chainConfirmation:'unknown'});
 }
 /** Only the existing public cache and backend-choice keys, never a storage enumeration. */
-export async function readPrivateAssessmentPublicState(page){
+function assessmentAssets(wallet){
+ need(wallet==='bob'||wallet==='alice','p8-assessment-wallet-role');
+ return wallet==='bob'?['btc','xmr']:['ltc','wow'];
+}
+export async function readPrivateAssessmentPublicState(page,wallet='alice'){
  const {keys}=await publicContracts();
- return page.evaluate(async keys=>{
+ return page.evaluate(async ({keys,assets})=>{
   const values=await chrome.storage.local.get(keys),cache=values[keys[0]],backend=values[keys[1]];
   return {cache:cache?{fingerprint:cache.fingerprint,backendUrl:cache.backendUrl,unlockedAt:cache.unlockedAt,sessionExpiresAtMs:cache.sessionExpiresAtMs,
-   ltcAddress:cache.addresses?.ltc,wowAddress:cache.addresses?.wow}:null,
+   ...Object.fromEntries(assets.map(asset=>[asset+'Address',cache.addresses?.[asset]]))}:null,
    backend:backend?{url:backend.url,apiStyle:backend.apiStyle,chosenAt:backend.chosenAt}:null};
- },keys);
+ },{keys,assets:assessmentAssets(wallet)});
 }
 /** The public cache writer derives this identity from the newly unlocked wallet.
  * Its unchanged unlockedAt is the cache generation, not a signing authority. */
-export async function privateAlicePrechargeIdentity(before,after,binding,now=Date.now()){
+export async function privateAlicePrechargeIdentity(before,after,binding,now=Date.now(),wallet='alice'){
  need(binding&&hex(binding.walletFingerprint)&&typeof binding.backend==='string'&&Number.isSafeInteger(binding.unlockedAfterMs)
   &&Number.isSafeInteger(now)&&binding.unlockedAfterMs<=now,'p8-assessment-identity-scope');
  need(before&&after&&canonicalValue(before)===canonicalValue(after),'p8-assessment-public-context-changed');
  const c=before.cache;need(c&&c.fingerprint===binding.walletFingerprint&&Number.isSafeInteger(c.unlockedAt)&&c.unlockedAt>=binding.unlockedAfterMs
   &&c.unlockedAt<=now&&now-c.unlockedAt<5000&&(c.sessionExpiresAtMs===undefined||Number.isSafeInteger(c.sessionExpiresAtMs)&&c.sessionExpiresAtMs>now),'p8-assessment-public-wallet-stale-or-changed');
- need([c.ltcAddress,c.wowAddress].every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!/[\x00-\x20\x7f]/.test(value)),'p8-assessment-public-address-shape');
+ const assets=assessmentAssets(wallet);
+ need(assets.map(asset=>c[asset+'Address']).every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!/[\x00-\x20\x7f]/.test(value)),'p8-assessment-public-address-shape');
  const {keys,readBackendConfig,backendIdentity}=await publicContracts();
  const backend=await readBackendConfig({get:async key=>{need(key===keys[1],'p8-assessment-public-key');return before.backend;}});
  need(backend&&backend.url===binding.backend&&c.backendUrl===binding.backend&&backend.apiStyle==='namespaced'
   &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
- return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),ltcAddressSha256:hash(Buffer.from(c.ltcAddress,'utf8')),wowAddressSha256:hash(Buffer.from(c.wowAddress,'utf8'))});
+ return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),...Object.fromEntries(assets.map(asset=>[asset+'AddressSha256',hash(Buffer.from(c[asset+'Address'],'utf8'))]))});
 }
 export async function openNativeSwap(page){
  const timeout=PRIVATE_P8_READINESS_MS;
@@ -81,7 +86,7 @@ export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice',bin
  const identityObservedAt=Date.now(),started=performance.now();
  const current=()=>{assertCurrent();need(Date.now()>=identityObservedAt&&Date.now()-identityObservedAt<5000&&performance.now()-started<5000,'p8-assessment-identity-aged');};
  const admitted=async()=>{current();const route=page.getByTestId('native-swap-route');return await route.count()===1&&await route.getAttribute('data-native-private-wallet-admitted')==='true'&&await page.getByTestId('lockscreen-password-input').count()===0;};
- const authenticated=await admitted(),before=authenticated?await readPrivateAssessmentPublicState(page):null;
+ const authenticated=await admitted(),before=authenticated?await readPrivateAssessmentPublicState(page,wallet):null;
  await page.getByTestId('nav-tab-home').click({timeout:3000});
  if(authenticated)await page.locator('[data-testid="asset-row-btc"],[data-testid="asset-row-ltc"],[data-testid="asset-row-wow"],[data-testid="asset-row-xmr"]').first().waitFor({timeout:3000});
  const assets=[];
@@ -90,8 +95,8 @@ export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice',bin
  if(authenticated){
   const lock=page.getByTestId('lockscreen-password-input');
   current();need(await lock.count()===0,'p8-assessment-current-wallet-locked');
-  const after=await readPrivateAssessmentPublicState(page);
-  publicIdentity=await privateAlicePrechargeIdentity(before,after,binding);
+  const after=await readPrivateAssessmentPublicState(page,wallet);
+  publicIdentity=await privateAlicePrechargeIdentity(before,after,binding,Date.now(),wallet);
   current();need(await lock.count()===0,'p8-assessment-current-wallet-locked');
  }
  return Object.freeze({schema:1,kind:'private-two-pair-four-asset-readonly-assessment',observedAt:Date.now(),assets:Object.freeze(assets),wallet:authenticated?wallet:null,walletIdentity:authenticated?'source-selected-current-unlocked-wallet':'unknown',publicIdentity,inputReadiness:'unknown',stockReadiness:'unknown',financialAuthority:false,sendPermission:false,settlementVerified:false,releaseQualified:false});
