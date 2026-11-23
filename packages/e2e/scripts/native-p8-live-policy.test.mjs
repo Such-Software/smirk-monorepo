@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,chmodSync,writeFileSync,readFileSync,symlinkSync,r
 import {tmpdir,homedir} from 'node:os';
 import {join} from 'node:path';
 import {alicePrivateChromeP8Policy,privateAliceP8Policy,privateP8CaptureScopes,privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
-import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable,privateP8MachineSelection} from './native-p8-live-policy.mjs';
+import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable,privateP8MachineSelection,requirePrivateP8ExactCase} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64),source='a'.repeat(40),now=1800000000000;
 test('machine custody refuses malformed routing and selects only the exact wallet case',t=>{
  const root=mkdtempSync(join(realpathSync(tmpdir()),'smirk-machine-selection-'));
@@ -37,6 +37,33 @@ function fixture(){
  const review={schema:1,purpose:PURPOSE,pairId:'ltc-wow',mode:'run',remoteSourceDirectory:'/home/jw/src/synthetic-private-p8',remoteReviewPath:root+'/runtime.json',catalogMode:'open',storeMode:'open',case32:h(1),createdAt:now-1000,validUntil:now+86400000-1000,controllerSourceCommit40:source,clientSourceCommit40:policy.clientSourceCommit40,nativeBuildSourceCommit40:policy.nativeBuildSourceCommit40,nativeCanonicalSourceCommit40:policy.nativeCanonicalSourceCommit40,artifactSha256:h(2),artifactDirectory:root+'/artifact',profile:root+'/profile',out:root+'/out',wallet:'alice',walletFingerprint:policy.walletFingerprint,extensionId:policy.extensionId,nativeTuple,amounts:AMOUNTS,feeCaps:FEE_CAPS,backend:policy.backend,relayUrls:policy.relayUrls,stockReference:{...STOCK,observedAt:Math.floor(now/1000)-100,validUntil:Math.floor(now/1000)+80000,receiptPath:root+'/stock.json',receiptSha256:h(3)},offer:{eventId32:h(4),digest32:h(5),offerId28:'6'.repeat(56),sender33:'02'+h(7),validUntil:Math.floor(now/1000)+80000},campaign,associationApproval:root+'/out/stock-association.json',stockAcceptReview:{path:root+'/accept.json',sha256:h(8)},stockInspectReview:{path:root+'/inspect.json',sha256:h(9)}};
  return {policy,review};
 }
+test('a one-second signed offer offset cannot extend the source-bound stock runtime',()=>{
+ const {policy,review}=fixture();
+ const ceiling=review.stockReference.validUntil*1000;
+ review.offer.validUntil=review.stockReference.validUntil+1;
+ review.stockInspectReview.sha256=review.stockReference.receiptSha256;
+ review.validUntil=ceiling;
+ const scopeFor=(candidate,fields={})=>Object.freeze({
+  schema:1,kind:'private-alice-ltc-wow-qualification-scope',case32:candidate.case32,
+  clientSourceCommit40:candidate.clientSourceCommit40,artifactSha256:candidate.artifactSha256,
+  profileIdentitySha256:policy.profileIdentitySha256,runtimeSha256:policy.runtimeSha256,
+  publishedOffer:candidate.offer,stockAcceptReviewSha256:candidate.stockAcceptReview.sha256,
+  stockObservationSha256:candidate.stockReference.receiptSha256,fundingPrincipalAtoms:candidate.amounts.utxoAtoms,
+  privacyPrincipalAtoms:candidate.amounts.privacyAtoms,utxoFeeCeilingAtoms:candidate.feeCaps.utxoFundingAtoms,
+  privacyFeeCeilingAtoms:candidate.feeCaps.privacySweepAtoms,runtimeCeilingMs:ceiling,...fields,
+ });
+ const check=(candidate,scope=scopeFor(candidate))=>requirePrivateP8ExactCase(candidate,
+  {...policy,activationReviewSha256:hash(canonicalBytes(scope))},scope);
+ check(review);
+ check({...review,validUntil:ceiling-1});
+ for(const bad of [
+  {...review,validUntil:ceiling+1},
+  {...review,stockReference:{...review.stockReference,validUntil:review.stockReference.validUntil+1}},
+  {...review,offer:{...review.offer,validUntil:review.offer.validUntil+1}},
+  {...review,offer:{...review.offer,validUntil:review.offer.validUntil-1}},
+ ])assert.throws(()=>check(bad));
+ assert.throws(()=>check(review,scopeFor(review,{runtimeCeilingMs:ceiling+1000})));
+});
 test('source selection admits only the reviewed minimum Alice case and runtime cannot activate another scope',()=>{
  const selected=privateAliceP8Policy('ltc-wow');validatePolicy(selected);
  assert.equal(selected.custody.walletRole,'alice');assert.equal(privateAliceP8Policy('btc-xmr'),null);assert.throws(()=>validatePolicy(null));
