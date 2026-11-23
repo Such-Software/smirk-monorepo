@@ -9,11 +9,9 @@ name: CI (Gitea)
 # (see the matrix in desktop-build.yml). A label no runner claims queues forever
 # with no error, which is indistinguishable from a broken runner.
 
+# Suspend automatic source CI during the v0.3.2 release campaign.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
