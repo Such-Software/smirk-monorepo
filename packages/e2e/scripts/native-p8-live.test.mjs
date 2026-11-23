@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {Duplex} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
+import {configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
@@ -24,6 +24,16 @@ test('remote command fixes reviewed logical host path semantics and quotes every
  const input={sha256:h(2)},selected={...review,remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};const command=privateP8RemoteCommand(selected,input);assert.ok(command.includes("'--pair' 'btc-xmr'"));assert.ok(command.includes("'/home/jw/Build/owner-public/runtime.json'"));assert.ok(!command.includes('password'));for(const root of ['/tmp/source','/home/jw/src/x/../y','/home/jw/src/x;touch_bad'])assert.throws(()=>privateP8RemoteCommand({...selected,remoteSourceDirectory:root},input));
 });
 
+test('auto-lock setup returns to the Settings root if navigation restores a subpage',async()=>{
+ for(const retainedSubpage of [false,true]){
+  let selected=false,opened=false,root=false;
+  const tab={async click(){root=opened||!retainedSubpage;opened=true;},and(){return {async waitFor(){assert.ok(opened);}};}};
+  const select={async isVisible(){return root;},async selectOption(value){assert.ok(root);selected=value==='240';},async inputValue(){return selected?'240':'';}};
+  const page={getByTestId(id){return id==='nav-tab-settings'?tab:select;},locator(){return {};}};
+  await configurePrivateP8AutoLock(page);
+  assert.ok(selected);
+ }
+});
 test('Debian machine preflight creates private fixtures and preserves core-dump isolation',()=>{
  const selected={pairId:'ltc-wow',remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};
  const command=privateP8RemoteCommand(selected,{sha256:h(2)},true);
