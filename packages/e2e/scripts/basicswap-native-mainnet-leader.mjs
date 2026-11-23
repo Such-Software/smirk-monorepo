@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='d38a055312b106feae73ed5d0b050708a56e66cdf05d14072f563a6dc0855c0c','private-p8-stock-selection-changed');
+  need(hash(bytes)==='c31886723131cb210ed41f84d9cb8284a25a36aa1850441e7c130bca03cbb032','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -169,7 +169,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '4ca63177406a7c7a1542e3e0096c69fe4872ab2ff3842e79e3c3b3796526ab0b', 'inventory-source-selection-changed');
+  need(hash(bytes) === '7024e938b72b66c38cacda45a15455319e868278b9a0d919b68ef89fa0278cc7', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
@@ -628,7 +628,10 @@ export function readCompletedPublicStockPriors(baseline,refs) {
 
 function selectedCampaignBaseline(profile){
  exact(profile.campaignBaseline,['path','sha256']);need(Array.isArray(profile.oldCampaignIntentIds)&&profile.oldCampaignIntentIds.length<=64&&new Set(profile.oldCampaignIntentIds).size===profile.oldCampaignIntentIds.length&&profile.oldCampaignIntentIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(id)),'private-p8-baseline-intents');
- const raw=reference(profile.campaignBaseline);return {snapshot:decodePublicStockJson(raw),node:identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))};
+ const raw=reference(profile.campaignBaseline);
+ // The Bob book owner retains its hash-bound baseline in original JSON field order.
+ const snapshot=profile.pairId==='btc-xmr'?decodeReviewedStockEvidence(raw):decodePublicStockJson(raw);
+ return {snapshot,node:identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))};
 }
 function checkSelectedCampaignBaseline(owner,profile,baseline){
  need(identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))===baseline.node,'private-p8-baseline-changed');reference(profile.campaignBaseline);
@@ -782,7 +785,9 @@ export async function prechargePrivateP8StockOwner({pairId,directory,validUntil,
  return nativePrechargeMain(['--review',file,'--expect-review',sha256],selected);
 }
 export function openPrivateP8StockOwner({pairId,reviewPath,reviewSha256}){
- const selected=selectPrivateP8Admission(pairId),pair=publicStockPair(pairId);
+ const pairs=privateP8StockSelection(),pair=publicStockPair(pairId);
+ need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
+ const selected=selectPrivateP8Admission(pairId,null,pairs);
  const input=parse(['--review',reviewPath,'--expect-review',reviewSha256]),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');
  const review=decodePublicStockJson(raw),controller=decodePublicStockJson(reference(review.controller));
  need(controller.schema===5&&controller.action.operation==='accept'&&(controller.case.pairId??'ltc-wow')===pair.pairId,'private-p8-accept-plan');selectPrivateP8Admission(pairId,controller.case.case_id);
