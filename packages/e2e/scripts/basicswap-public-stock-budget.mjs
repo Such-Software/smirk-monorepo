@@ -366,6 +366,7 @@ function completedBudgetCases(proof,snapshot,selected,controller){
 }
 
 const retainedStockProofs = new WeakMap();
+const retainedUnfundedBindings = new WeakMap();
 function verifyRetainedStockEvidence(refs,evidence,keys,cause){
  exact(refs,keys);exact(evidence,keys);
  for(const [key,ref] of Object.entries(refs)){
@@ -423,13 +424,21 @@ export function provePrivateP8RefundedStockCase(snapshot, selected, controller, 
  return proof;
 }
 
-/** Admit one exact abandoned, unfunded predecessor alongside the confirmed refund. */
-export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,admission,evidence,refundProof,terminalSnapshot,now){
- exact(admission,['schema','case32','offerId28','bidId28','reservationsSha256','evidence']);
- verifyRetainedStockEvidence(admission.evidence,evidence,['controller','published','acceptIntent','actualFacts','acceptReadback','nativeRetirement','abandoned','expiredOffer'],'private-p8-unfunded-evidence-changed');
+/** Retain the original unknown acknowledgement, then one separately acknowledged successor. */
+export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,admission,evidence,parentProof,terminalSnapshot,now){
+ const successor=Object.hasOwn(admission,'priorTerminalSnapshot');
+ exact(admission,['schema','case32','offerId28','bidId28','reservationsSha256','evidence',...(successor?['priorTerminalSnapshot']:[])]);
+ verifyRetainedStockEvidence(admission.evidence,evidence,['controller','published','acceptIntent','actualFacts','acceptReadback','nativeRetirement','abandoned','expiredOffer',...(successor?['acceptAck']:[])],'private-p8-unfunded-evidence-changed');
  const c=controller.case,old=decodePublicStockJson(evidence.controller),prior=old.case;
- const refundedRows=retainedStockProofs.get(refundProof);
- need(refundedRows&&refundProof.case32===c.case_id&&refundProof.retainedCase32!==admission.case32
+ const priorRows=retainedStockProofs.get(parentProof),earlier=retainedUnfundedBindings.get(parentProof);
+ const snapshotKeys=['offerCount','bidCount','transactionCount','sha256'];
+ if(successor){
+  exact(admission.priorTerminalSnapshot,snapshotKeys);
+  need(earlier&&same(admission.priorTerminalSnapshot,earlier.snapshot)
+    &&parentProof.retainedUnfundedCase32!==admission.case32&&earlier.offerId28!==admission.offerId28&&earlier.bidId28!==admission.bidId28,
+    'private-p8-unfunded-predecessor-snapshot');
+ }else need(!parentProof?.retainedUnfundedCase32,'private-p8-unfunded-original-proof');
+ need(priorRows&&parentProof.case32===c.case_id&&parentProof.retainedCase32!==admission.case32
   &&admission.schema===1&&H.test(admission.case32)&&H.test(admission.reservationsSha256)
   &&ID.test(admission.offerId28)&&ID.test(admission.bidId28)&&prior.case_id===admission.case32
   &&prior.case_id!==c.case_id&&old.schema===5&&old.action.operation==='publish'
@@ -446,9 +455,23 @@ export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,adm
  const facts=decodePublicStockJson(evidence.actualFacts),readback=decodeReviewedStockEvidence(evidence.acceptReadback);
  const native=decodeReviewedStockEvidence(evidence.nativeRetirement),abandoned=decodePublicStockJson(evidence.abandoned);
  const expired=decodeReviewedStockEvidence(evidence.expiredOffer);
+ if(successor){
+  const ack=decodePublicStockJson(evidence.acceptAck),ackSha256=hash(evidence.acceptAck);
+  exact(ack,['schema','operation','case_sha256','offer_id','bid_id','state']);
+  need(ack.schema===1&&ack.operation==='accept'&&ack.case_sha256===priorCaseDigest
+    &&ack.offer_id===admission.offerId28&&ack.bid_id===admission.bidId28&&ack.state==='unverified_stock_acknowledgement'
+    &&readback.ackSha256===ackSha256&&expired.stockAcceptAckSha256===ackSha256
+    &&readback.stockSwapping===0&&readback.watchedOutputs===0&&native.nativeUnsignedReservationRetained===true,
+    'private-p8-unfunded-positive-acknowledgement');
+  const before=earlier.snapshot;
+  need(same(expired.priorTerminalSnapshot,before)&&expired.observedAt>=earlier.observedAt
+    &&expired.terminalSnapshot?.offerCount===before.offerCount+1&&expired.terminalSnapshot?.bidCount===before.bidCount+1
+    &&expired.terminalSnapshot?.transactionCount===before.transactionCount&&expired.terminalSnapshot?.sha256!==before.sha256,
+    'private-p8-unfunded-successor-snapshot');
+ }
  need(facts.offer?.offerId28===admission.offerId28&&facts.submittedBid?.id28===admission.bidId28
   &&readback.case32===prior.case_id&&readback.stockBidState===30&&readback.sameAuthenticatedReceivedBid===true
-  &&readback.stockAcceptReceipt===false&&readback.acceptMessageCount===5&&readback.exactBidTransactions===0
+  &&readback.stockAcceptReceipt===successor&&readback.acceptMessageCount===5&&readback.exactBidTransactions===0
   &&readback.acceptIntentSha256===hash(evidence.acceptIntent)&&readback.actualNativeFactsSha256===hash(evidence.actualFacts)
   &&H.test(readback.expectedAbandonedRowSha256),'private-p8-unfunded-accepted-wire');
  need(native.case32===prior.case_id&&native.browserNormalExit===true&&native.ownerLockAbsent===true
@@ -467,7 +490,7 @@ export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,adm
   &&Number.isSafeInteger(expired.offerExpiredAt)&&expired.offerExpiredAt<=expired.observedAt
   &&Number.isSafeInteger(expired.observedAt)&&expired.observedAt<=now
   &&H.test(expired.offerRowSha256)&&typeof terminalSnapshot==='object'&&terminalSnapshot!==null
-  &&['offerCount','bidCount','transactionCount','sha256'].every(key=>expired.terminalSnapshot?.[key]===terminalSnapshot[key]),
+  &&snapshotKeys.every(key=>expired.terminalSnapshot?.[key]===terminalSnapshot[key]),
   'private-p8-unfunded-expired-offer');
  const rows=snapshot.reservations.filter(row=>row.intent.caseId===prior.case_id);
  need(rows.length===2&&hash(Buffer.from(publicStockCanonical(rows)))===admission.reservationsSha256
@@ -477,8 +500,12 @@ export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,adm
     sourceWalletScope:asset+':'+prior[asset.toLowerCase()+'_address_sha256'],
     backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+prior.case_id,
   }))), 'private-p8-unfunded-stock-reservations');
- const proof=Object.freeze({...refundProof,retainedUnfundedCase32:prior.case_id});
- retainedStockProofs.set(proof,structuredClone([...refundedRows,...rows]));
+ const proof=Object.freeze({...parentProof,[successor?'retainedSuccessorUnfundedCase32':'retainedUnfundedCase32']:prior.case_id});
+ retainedStockProofs.set(proof,structuredClone([...priorRows,...rows]));
+ if(!successor)retainedUnfundedBindings.set(proof,{
+  snapshot:Object.fromEntries(snapshotKeys.map(key=>[key,terminalSnapshot[key]])),
+  observedAt:expired.observedAt,offerId28:admission.offerId28,bidId28:admission.bidId28,
+ });
  return proof;
 }
 
@@ -500,7 +527,7 @@ export function reservePublicStockExposure(budget,selected,controller,pending=nu
   need(pair.pairId==='ltc-wow'&&pending===null&&completed===null&&refunded.case32===c.case_id
     &&retainedStockProofs.has(refunded),'private-p8-retained-reservation-proof');
   reconciledRows=retainedStockProofs.get(refunded);
-  for(const caseId of [refunded.retainedCase32,...(refunded.retainedUnfundedCase32?[refunded.retainedUnfundedCase32]:[])]){
+  for(const caseId of [refunded.retainedCase32,refunded.retainedUnfundedCase32,refunded.retainedSuccessorUnfundedCase32].filter(Boolean)){
    need(same(reconciledRows.filter(row=>row.intent.caseId===caseId),snapshot.reservations.filter(row=>row.intent.caseId===caseId)),
      'private-p8-retained-stock-reservations');
   }

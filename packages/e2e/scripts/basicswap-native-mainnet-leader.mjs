@@ -114,13 +114,13 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='fc69af5a0aaaa5548df02a9600b6648e2d59abdc3bf2f11a51ba0b323567e207','private-p8-stock-selection-changed');
+  need(hash(bytes)==='d38a055312b106feae73ed5d0b050708a56e66cdf05d14072f563a6dc0855c0c','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
   for(const entry of Object.values(row.pairs)){
     if(entry===null)continue;
-    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[]),...(Object.hasOwn(entry,'unfunded')?['unfunded']:[])]);
+    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[]),...(Object.hasOwn(entry,'unfunded')?['unfunded']:[]),...(Object.hasOwn(entry,'unfundedSuccessor')?['unfundedSuccessor']:[])]);
     if(Object.hasOwn(entry,'publishRecovery')){
       const later=Object.hasOwn(entry.publishRecovery,'001.retired.json');
       exact(entry.publishRecovery,['binding.json','000.intent.json','000.retired.json',...(later?['001.intent.json','001.retired.json']:[])]);
@@ -155,6 +155,10 @@ function privateP8StockSelection() {
     }
     need(!Object.hasOwn(entry,'refunded')||Object.hasOwn(entry.quietHistory??{},'terminalSnapshot'),'private-p8-refunded-history-binding');
     need(!Object.hasOwn(entry,'unfunded')||Object.hasOwn(entry,'refunded'),'private-p8-unfunded-history-binding');
+    if(Object.hasOwn(entry,'unfundedSuccessor')){
+      need(entry.terms?.owner?.pairId==='ltc-wow'&&entry.unfunded&&entry.unfundedSuccessor?.priorTerminalSnapshot,
+        'private-p8-unfunded-successor-history-binding');
+    }
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
   }
@@ -169,7 +173,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '5a9fc76c01eb490f6e417dacabba3a0d0269e76b6c9d6f4a0fedcbde467be866', 'inventory-source-selection-changed');
+  need(hash(bytes) === 'c677937f51342a166ed0415d087b39bd76fae55b1a9a53c3d4249f1cec7e910f', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
@@ -645,7 +649,7 @@ function failedDebianStockEvidence(selected,refs){
   return [key,bytes];
  }));
 }
-async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null, unfunded=null) {
+async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null, unfunded=null, unfundedSuccessor=null) {
   const selection=privateSelection?.owner??PUBLIC_ADMISSION,nativeProfile=privateSelection?.precharge??PUBLIC_NATIVE_PRECHARGE_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(nativeProfile!==null,'native-precharge-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
@@ -682,6 +686,7 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     return [key,reference(value)];
   })) : null;
   const refundEvidence=retainedEvidence(refunded),unfundedEvidence=retainedEvidence(unfunded);
+  const successorEvidence=retainedEvidence(unfundedSuccessor);
   for(const ref of refs){
    reference(ref.value,ref.privateFile);
    const observed=identity(fs.lstatSync(ref.value.path,{bigint:true}));
@@ -697,7 +702,10 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner,publishRecovery);
     for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
     const refundProof=refunded?provePrivateP8RefundedStockCase(owner.snapshot(),selection,controller,refunded,refundEvidence):null;
-    const retainedProof=unfunded?provePrivateP8UnfundedStockCase(owner.snapshot(),selection,controller,unfunded,unfundedEvidence,refundProof,quietHistory?.terminalSnapshot,Math.floor(Date.now()/1000)):refundProof;
+    const now=Math.floor(Date.now()/1000),terminalSnapshot=quietHistory?.terminalSnapshot;
+    const firstSnapshot=unfundedSuccessor?.priorTerminalSnapshot??terminalSnapshot;
+    const unfundedProof=unfunded?provePrivateP8UnfundedStockCase(owner.snapshot(),selection,controller,unfunded,unfundedEvidence,refundProof,firstSnapshot,now):refundProof;
+    const retainedProof=unfundedSuccessor?provePrivateP8UnfundedStockCase(owner.snapshot(),selection,controller,unfundedSuccessor,successorEvidence,unfundedProof,terminalSnapshot,now):unfundedProof;
     const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds,...(selection.schema===2?{observations:priorObservations}:{})}:null,attempt.resume?owner.snapshot():null,completed,os.homedir(),retainedProof);
     beginPreIntentAttempt(attempt,controller,exposure);
     const binding={ordinary:true,...(session?{session:true,onSession:value=>fs.writeSync(3,JSON.stringify(value)+'\n')} : {}),operation:cell.operation,controller,exposure,completed,refs,attempt,quietHistory,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
@@ -852,12 +860,12 @@ export async function main(args = process.argv.slice(2)) {
     const selected=selectPrivateP8Admission(pairId,null,pairs),reviewArgs=args.slice(3);
     if(args[0]==='--private-p8-session'){
       need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
-      return ordinaryMain(reviewArgs,true,selected,null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null);
+      return ordinaryMain(reviewArgs,true,selected,null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null,pairs[pairId]?.unfundedSuccessor??null);
     }
     const precharge=args[0]==='--private-p8-precharge',operation=precharge?'precharge':'publish';
     const input=parse(reviewArgs);
     need(pairs[pairId]?.[operation]===input.digest,'private-p8-reviewed-stock-operation');
-    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected,pairs[pairId]?.publishRecovery??null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null);
+    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected,pairs[pairId]?.publishRecovery??null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null,pairs[pairId]?.unfundedSuccessor??null);
   }
   if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){
