@@ -1,5 +1,5 @@
 /** Fixed private two-pair product UI caller. Operational source admission is closed. */
-import {createReadStream,fstatSync,mkdirSync,writeFileSync,realpathSync} from 'node:fs';
+import {createReadStream,fstatSync,lstatSync,mkdirSync,writeFileSync,realpathSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {resolve,join} from 'node:path';
 import {Socket} from 'node:net';
@@ -12,6 +12,12 @@ import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {drivePrivateAliceP8Ui} from './native-p8-alice-ui.mjs';
 let terminalScope=null;
 const ROOT=resolve(fileURLToPath(new URL('../../../',import.meta.url)));
+const ALICE_MACHINE_PROFILE='/home/jw/Build/smirk-first-native-r6-case-20261027/alice-vault-profile-r1';
+const ALICE_MACHINE_PROFILE_SHA='eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e';
+export const BOB_FUNDED_CUSTODY=Object.freeze({
+ profile:'/home/jw/Build/smirk-first-native-r6-case-20261027/bob-vault-profile-r2',
+ ownerDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-funded-owner',
+});
 const browserReadinessCauses=Object.freeze({
   funding_browser_start_timeout:'p8-browser-start-timeout',
   funding_browser_cdp_timeout:'p8-browser-cdp-timeout',
@@ -38,13 +44,41 @@ function environment(){
 export function assertPrivateP8Custody(policy,review,original,machine=null){
  const roots=[policy.custody.profile,policy.custody.ownerDirectory];
  if(review.pairId==='ltc-wow'){
-  const profile=machine?'/home/jw/Build/smirk-first-native-r6-case-20261027/alice-vault-profile-r1':original.profile;
+  const profile=machine?ALICE_MACHINE_PROFILE:original.profile;
   need(roots[0]===profile&&roots[1]===original.ownerDirectory&&review.walletFingerprint===original.walletFingerprint&&review.extensionId===original.extensionId,'p8-fixed-original-alice-custody');
  }
  else {
   need(review.pairId==='btc-xmr'&&policy.custody.walletRole==='bob'&&review.walletFingerprint!==original.walletFingerprint,'p8-independent-bob-required');
-  for(const left of roots)for(const right of [original.profile,original.ownerDirectory])need(left!==right&&!left.startsWith(right+'/')&&!right.startsWith(left+'/'),'p8-original-alice-custody-overlap');
+  for(const left of roots)for(const right of [original.profile,ALICE_MACHINE_PROFILE,original.ownerDirectory])need(left!==right&&!left.startsWith(right+'/')&&!right.startsWith(left+'/'),'p8-original-alice-custody-overlap');
+  need(roots[0]===BOB_FUNDED_CUSTODY.profile&&roots[1]===BOB_FUNDED_CUSTODY.ownerDirectory,'p8-fixed-funding-bob-custody');
  }
+}
+function requireAbsent(path,cause){
+ try{lstatSync(path);}catch(error){if(error.code==='ENOENT')return;throw error;}
+ need(false,cause);
+}
+export async function checkPrivateP8BobQuiescence({aliceProfile,aliceIdentitySha,bobProfile,bobIdentitySha},profileIdentity){
+ for(const [role,path,digest] of [['alice',aliceProfile,aliceIdentitySha],['bob',bobProfile,bobIdentitySha]]){
+  need(hash(canonicalBytes(await profileIdentity(path)))===digest,`p8-${role}-profile-changed`);
+  for(const singleton of ['SingletonLock','SingletonSocket','SingletonCookie'])requireAbsent(join(path,singleton),`p8-${role}-profile-occupied`);
+ }
+}
+export async function acquirePrivateP8BobOwners(commonDirectory,bobDirectory,checkQuiescence,acquire){
+ const shared=await acquire(commonDirectory);
+ let role;
+ try{
+  role=await acquire(bobDirectory);
+  await checkQuiescence();
+ }catch(error){
+  // The browser has not started, including if either profile was already busy.
+  if(role)try{await role(true);}catch{await shared(false).catch(()=>{});throw error;}
+  await shared(true).catch(()=>{});
+  throw error;
+ }
+ return async known=>{
+  try{await role(known);}catch(error){await shared(false).catch(()=>{});throw error;}
+  await shared(known);
+ };
 }
 async function qualify(args,policy,source,review){
  const runtime=await import('./controlled-browser-funding-runtime.mjs');runtime.assertFundingRuntimeArguments();
@@ -98,13 +132,24 @@ export async function mainPrivateP8(args){
  if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {assertPrivateP8StockInputs,servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');assertPrivateP8StockInputs(review);await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner);return null;}
  const admitted=await qualify(input,policy,source,review);
  if(review.mode==='assess'){const {preparePrivateAssessment}=await import('./native-p8-assess.mjs');await preparePrivateAssessment();}
+ const bob=review.pairId==='btc-xmr',sharedDirectory=ORIGINAL_FUNDING_INSPECTION.ownerDirectory,ownerDirectory=policy.custody.ownerDirectory;
+ const verifyBobQuiescence=()=>checkPrivateP8BobQuiescence({aliceProfile:ALICE_MACHINE_PROFILE,aliceIdentitySha:ALICE_MACHINE_PROFILE_SHA,
+  bobProfile:review.profile,bobIdentitySha:policy.profileIdentitySha256},admitted.browser.retainedFundingProfileIdentity);
+ if(bob&&input.mode==='--check'){
+  for(const [role,directory] of [['shared',sharedDirectory],['bob',ownerDirectory]]){
+   await admitted.browser.retainedFundingProfileIdentity(directory);
+   requireAbsent(join(directory,'recovery-owner.lock'),`p8-${role}-owner-occupied`);
+  }
+  await verifyBobQuiescence();
+ }
  if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
  need(process.platform==='linux'&&fstatSync(3).isFIFO()&&fstatSync(4).isSocket(),'p8-owned-private-public-channels-required');
  const controller=new AbortController(),parent=process.ppid,abort=()=>controller.abort(),timer=setInterval(()=>{if(process.ppid!==parent)abort();},250);process.on('SIGTERM',abort);process.on('SIGINT',abort);
 
  let password='',retirement,release,channel,caught;
  try{
-  release=await acquireFundingInspectionOwner(policy.custody.ownerDirectory);mkdirSync(review.out,{mode:0o700});
+  release=bob?await acquirePrivateP8BobOwners(sharedDirectory,ownerDirectory,verifyBobQuiescence,acquireFundingInspectionOwner):await acquireFundingInspectionOwner(ownerDirectory);
+  mkdirSync(review.out,{mode:0o700});
   const {readRemoteFundingPassword}=await import('../../../scripts/controlled-browser-stock-funding-remote-owner.mjs');password=await readRemoteFundingPassword(createReadStream(null,{fd:3,autoClose:true}),controller.signal);
   need(!controller.signal.aborted&&process.ppid===parent&&hash(publicFile(input.path))===input.sha256,'p8-custody-owner-revoked');
   if(review.mode==='run')channel=privateP8PublicChannel(new Socket({fd:4,readable:true,writable:true}),review,controller.signal);

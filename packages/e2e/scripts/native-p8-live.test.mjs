@@ -1,13 +1,15 @@
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,mkdirSync,rmSync,symlinkSync,unlinkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 import {Duplex} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
+import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody,BOB_FUNDED_CUSTODY,checkPrivateP8BobQuiescence,acquirePrivateP8BobOwners} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
-import {P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
+import {P8Refusal,canonicalBytes,hash,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment,openNativeSwap} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
@@ -178,10 +180,50 @@ test('stale, foreign, expired or changed public wallet/backend state refuses ins
 
 test('BTC cannot touch historical Alice custody even when the LTC source entry is closed',()=>{
  const original={profile:'/home/jw/Build/original/alice-profile',ownerDirectory:'/home/jw/Build/old-alice-owner',walletFingerprint:h(1),extensionId:'a'.repeat(32)};
- const policy={custody:{walletRole:'bob',profile:'/home/jw/Build/independent-bob/profile',ownerDirectory:'/home/jw/Build/independent-bob/owner'}},review={pairId:'btc-xmr',walletFingerprint:h(2)};
+ const policy={custody:{walletRole:'bob',...BOB_FUNDED_CUSTODY}},review={pairId:'btc-xmr',walletFingerprint:h(2)};
  assertPrivateP8Custody(policy,review,original);
  for(const [key,value]of [['profile',original.profile],['ownerDirectory',original.ownerDirectory],['profile',original.ownerDirectory+'/nested']])assert.throws(()=>assertPrivateP8Custody({...policy,custody:{...policy.custody,[key]:value}},review,original));
  assert.throws(()=>assertPrivateP8Custody(policy,{...review,walletFingerprint:original.walletFingerprint},original));
  const legacy={custody:{walletRole:'alice',profile:original.profile,ownerDirectory:original.ownerDirectory}};assertPrivateP8Custody(legacy,{pairId:'ltc-wow',walletFingerprint:original.walletFingerprint,extensionId:original.extensionId},original);
  assert.throws(()=>assertPrivateP8Custody({...legacy,custody:{...legacy.custody,profile:policy.custody.profile}},{pairId:'ltc-wow',walletFingerprint:original.walletFingerprint,extensionId:original.extensionId},original));
+});
+
+
+test('both enrolled profiles have fixed identities and reject every occupied Chromium singleton',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'smirk-profile-absence-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const aliceProfile=join(root,'alice'),bobProfile=join(root,'bob');
+ for(const profile of [aliceProfile,bobProfile])mkdirSync(profile);
+ const identity=async path=>({path});
+ const scope={aliceProfile,bobProfile,aliceIdentitySha:hash(canonicalBytes(await identity(aliceProfile))),
+  bobIdentitySha:hash(canonicalBytes(await identity(bobProfile)))};
+ await checkPrivateP8BobQuiescence(scope,identity);
+ for(const profile of [aliceProfile,bobProfile])for(const singleton of ['SingletonLock','SingletonSocket','SingletonCookie']){
+  const path=join(profile,singleton);
+  symlinkSync('absent-target',path);
+  await assert.rejects(checkPrivateP8BobQuiescence(scope,identity),P8Refusal);
+  unlinkSync(path);
+ }
+ await assert.rejects(checkPrivateP8BobQuiescence({...scope,bobIdentitySha:scope.aliceIdentitySha},identity),P8Refusal);
+});
+
+test('Bob owns both leases before proceeding and releases them in reverse order after retirement',async()=>{
+ const events=[];
+ const acquire=async scope=>{
+  events.push(`take ${scope}`);
+  return async known=>{events.push(`${known?'release':'retain'} ${scope}`);if(!known)throw Error('retirement unknown');};
+ };
+ const check=async()=>events.push('check profiles');
+ const release=await acquirePrivateP8BobOwners('shared','bob',check,acquire);
+ assert.deepEqual(events,['take shared','take bob','check profiles']);
+ await release(true);
+ assert.deepEqual(events.slice(-2),['release bob','release shared']);
+ const retain=await acquirePrivateP8BobOwners('shared','bob',check,acquire);
+ await assert.rejects(retain(false));
+ assert.deepEqual(events.slice(-2),['retain bob','retain shared']);
+ const occupied=async scope=>{if(scope==='bob')throw Error('busy');return acquire(scope);};
+ await assert.rejects(acquirePrivateP8BobOwners('shared','bob',check,occupied));
+ assert.deepEqual(events.slice(-2),['take shared','release shared']);
+ await assert.rejects(acquirePrivateP8BobOwners('shared','bob',async()=>{throw Error('busy profile');},acquire));
+ assert.deepEqual(events.slice(-2),['release bob','release shared']);
 });
