@@ -1,0 +1,208 @@
+"""Join the original BTC/XMR inventory to a fresh authenticated Debian stock read."""
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import resource
+import shlex
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+ENTRY = 'scripts/check-btc-xmr-stock-parent.py'
+OWNER = 'scripts/lib/basicswap_debian_stock_owner.py'
+REFERENCE = 'scripts/lib/basicswap_stock_reference.py'
+MAKER = 'scripts/control-basicswap-stock-maker.py'
+BASELINE = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e'
+RELAY = 'ws://127.0.0.1:48767'
+REMOTE_ROOT = '/home/jw/src/smirk-btc-stock-'
+LIMIT = 65536
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+debian = module('debian_stock_owner', OWNER)
+maker = module('stock_maker', MAKER)
+need = debian.reference.need
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def source_commit():
+    return subprocess.check_output(['/usr/bin/git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+                                   stderr=subprocess.DEVNULL, timeout=5).decode().strip()
+
+
+def baseline(raw):
+    need(sha(raw) == BASELINE, 'debian_stock_original_inventory_changed')
+    value = json.loads(raw)
+    need(value['ownedAcceptedSocketVerified'] is True and value['network'] == 'mainnet'
+         and value['stockSource'] == debian.SOURCE and value['stockVersion'] == '0.19.2'
+         and value['relayReceiving'] is True and value['financialAuthority'] is False,
+         'debian_stock_original_inventory_scope')
+    return value
+
+
+def no_core_dumps():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    need(resource.getrlimit(resource.RLIMIT_CORE) == (0, 0), 'debian_stock_core_limit')
+
+
+def authenticate():
+    # maker.exchange calls this closure only after the accepted descriptor has been verified.
+    data = debian.reference.checked_bytes(debian.PROFILE / 'local-controller-auth.json', private=True, maximum=4096)
+    value = maker.decode(data)
+    user, password = value.get('http_user', ''), value.get('http_password')
+    need(type(user) is str and user.isascii() and len(user) <= 64 and ':' not in user
+         and type(password) is str and password.isascii() and 20 <= len(password) <= 128
+         and (not user or user.isprintable()) and password.isprintable(), 'debian_stock_controller_auth_shape')
+    return 'Basic ' + base64.b64encode((user + ':' + password).encode()).decode()
+
+
+def project_networks(networks, expected):
+    need(expected == [RELAY] and type(networks) is list and 1 <= len(networks) <= 16
+         and all(type(row) is dict for row in networks), 'debian_stock_network_set')
+    selected = [row for row in networks if row.get('type') == 'nostr']
+    need(len(selected) == 1 and selected[0].get('relays') == expected, 'debian_stock_relay_selection')
+    row = selected[0]
+    need(all(type(row.get(k)) is bool for k in ('enabled', 'active', 'key_pending_restart', 'restart_required'))
+         and type(row.get('relays_receiving')) is int and row['relays_receiving'] == 1, 'debian_stock_relay_status')
+    states = row.get('relay_status')
+    need(type(states) is list and len(states) == 1 and type(states[0]) is dict
+         and states[0].get('url') == RELAY and states[0].get('connected') is True
+         and states[0].get('receiving') is True, 'debian_stock_relay_liveness')
+    return {k: row[k] for k in ('enabled', 'active', 'key_pending_restart', 'restart_required', 'relays_receiving')} | {
+        'relays': [{'url': RELAY, 'connected': True, 'receiving': True}]}
+
+
+def check_inventory(original, owner, request):
+    # Match the previous independently observed wallet identities and exposure exactly.
+    # In the existing maker, ltc/wow are field slots. pairId selects BTC (8) and XMR (12).
+    case = {'pairId': 'btc-xmr', 'source_commit': debian.SOURCE, 'protocol': 8, 'direction': 'XmrForBtc',
+            'stock_role': 'Follower', 'ltc_address_sha256': original['assets']['BTC']['addressSha256'],
+            'wow_address_sha256': original['assets']['XMR']['addressSha256'],
+            'ltc_atoms': '100001', 'ltc_fee_reserve_atoms': '0',
+            'wow_atoms': '1000000001', 'wow_fee_reserve_atoms': '100000000',
+            'max_wow_exposure_atoms': '1100000001', 'max_ltc_exposure_atoms': '100001'}
+    def exact_request(method, path):
+        result = request(method, path)
+        if path in ('/json/wallets/BTC', '/json/wallets/XMR'):
+            asset = path.rsplit('/', 1)[1]
+            need(type(result) is dict and maker.atoms(result.get('balance'), 8 if asset == 'BTC' else 12)
+                 == original['assets'][asset]['balanceAtoms'], 'debian_stock_inventory_changed')
+        return result
+    maker.check_readiness(case, 'publish', exact_request, project_networks, [RELAY])
+    owner.check()
+
+
+def remote_check(raw, commit):
+    need(sys.platform == 'linux' and source_commit() == commit
+         and str(ROOT) == REMOTE_ROOT + commit, 'debian_stock_source_checkout')
+    no_core_dumps()
+    original = baseline(raw)
+    owner = debian.DebianStockOwner(expected_pid=original['enginePid'], expected_start_ticks=original['engineStartTicks'])
+    deadline = maker.Deadline(int(time.time()) + 60)
+    def request(method, path):
+        need(method == 'GET' and path in ('/json', '/json/updatestatus', '/json/networks',
+                                          '/json/wallets/BTC', '/json/wallets/XMR'), 'debian_stock_check_endpoint')
+        need(sha(debian.reference.checked_bytes(debian.PROFILE / 'basicswap.json', private=True, maximum=LIMIT))
+             == original['configSha256'], 'debian_stock_bound_configuration_changed')
+        return maker.exchange(owner, authenticate, deadline, method, path)
+    check_inventory(original, owner, request)
+    return {'schema': 1, 'kind': 'debian-btc-xmr-stock-preflight', 'pairId': 'btc-xmr', 'sourceCommit': commit,
+            'originalInventorySha256': BASELINE, 'enginePid': owner.pid, 'engineStartTicks': owner.started,
+            'acceptedSocketVerified': True, 'makerPublishReadiness': True, 'observedAt': int(time.time()),
+            'financialAuthority': False}
+
+
+def checked_command(commit):
+    need(re.fullmatch('[0-9a-f]{40}', commit) and source_commit() == commit, 'debian_stock_parent_commit')
+    git = ['/usr/bin/git', '-C', str(ROOT)]
+    expected = {}
+    for name in (ENTRY, OWNER, REFERENCE, MAKER, 'scripts/basicswap-stock-reference.json'):
+        raw = subprocess.check_output([*git, 'show', commit + ':' + name], stderr=subprocess.DEVNULL, timeout=5)
+        need(raw == (ROOT / name).read_bytes(), 'debian_stock_parent_source_changed')
+        expected[name] = sha(raw)
+    root = REMOTE_ROOT + commit
+    # Before loading imports, the fixed Debian interpreter checks the selected source files.
+    program = """import hashlib,os,pathlib,runpy,sys
+root=pathlib.Path(sys.argv[1]); entry=sys.argv[2]; commit=sys.argv[3]
+import json
+for name, digest in json.loads(sys.argv[4]).items():
+    p=root/name
+    if p.resolve()!=p or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
+        raise SystemExit(3)
+sys.argv=[str(root/entry),'--remote-check',commit]
+runpy.run_path(str(root/entry),run_name='__main__')
+"""
+    command = ['/usr/bin/python3', '-I', '-B', '-c', program, root, ENTRY, commit, json.dumps(expected)]
+    return ['/usr/bin/ssh', '-a', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+            '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', 'jw@deb', shlex.join(command)]
+
+
+def parent_check(path):
+    need(sys.platform == 'darwin', 'debian_stock_mac_parent_required')
+    raw = maker.read_bytes(path, maximum=LIMIT)
+    original = baseline(raw)
+    commit = source_commit()
+    started = int(time.time())
+    result = subprocess.run(checked_command(commit), input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=90, check=False)
+    need(len(result.stdout) <= 4096, 'debian_stock_reply_bound')
+    reply = maker.decode(result.stdout) if result.stdout else {}
+    if result.returncode:
+        code = reply.get('cause') if type(reply) is dict else None
+        if code in PUBLIC_CAUSES:
+            raise debian.reference.Refusal(code)
+        raise debian.reference.Refusal('debian_stock_ssh_or_worker_refused')
+    expected = {'schema': 1, 'kind': 'debian-btc-xmr-stock-preflight', 'pairId': 'btc-xmr', 'sourceCommit': commit,
+                'originalInventorySha256': BASELINE, 'enginePid': original['enginePid'],
+                'engineStartTicks': original['engineStartTicks'], 'acceptedSocketVerified': True,
+                'makerPublishReadiness': True, 'financialAuthority': False}
+    need(type(reply) is dict and set(reply) == set(expected) | {'observedAt'}
+         and all(type(reply[k]) is type(v) and reply[k] == v for k, v in expected.items())
+         and type(reply['observedAt']) is int and started - 5 <= reply['observedAt'] <= int(time.time()) + 5,
+         'debian_stock_parent_readback')
+    return reply
+
+
+PUBLIC_CAUSES = frozenset(('debian_stock_source_checkout', 'debian_stock_original_inventory_changed',
+    'debian_stock_reviewed_lifetime_changed', 'debian_stock_bound_configuration_changed', 'debian_stock_check_endpoint',
+    'debian_stock_accepted_socket_not_owned', 'debian_stock_accepted_socket_ambiguous', 'debian_stock_listener_not_owned',
+    'debian_stock_controller_auth_shape', 'debian_stock_inventory_changed', 'debian_stock_relay_selection', 'debian_stock_relay_liveness',
+    'exclusive_maker_case_unknown', 'other_stock_work_present', 'stock_version_unknown',
+    'isolated_nostr_readiness_unknown', 'dedicated_wallet_address_changed', 'dedicated_wallet_locked_or_unknown',
+    'public_wallet_exposure_exceeded_btc', 'public_wallet_exposure_exceeded_xmr',
+    'wow_principal_and_fee_reserve_unavailable','stock_http_status_401','stock_http_deadline'))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--check', metavar='ORIGINAL_INVENTORY_PATH', type=Path)
+    mode.add_argument('--remote-check', metavar='COMMIT', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.check:
+        return parent_check(args.check)
+    need(re.fullmatch('[a-f0-9]{40}', args.remote_check), 'debian_stock_parent_commit')
+    return remote_check(sys.stdin.buffer.read(LIMIT + 1), args.remote_check)
+
+
+if __name__ == '__main__':
+    try:
+        print(json.dumps(main(), sort_keys=True))
+    except Exception as error:
+        code = error.args[0] if type(error) in (debian.reference.Refusal, maker.Refusal) and len(error.args) == 1 else None
+        print(json.dumps({'ok': False, 'cause': code if code in PUBLIC_CAUSES else 'debian_stock_check_refused'}))
+        raise SystemExit(1)
