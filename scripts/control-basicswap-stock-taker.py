@@ -1261,7 +1261,12 @@ class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
 
 
 def validate_private_p8_terminal_snapshot(snapshot):
-    m.exact(snapshot, ('offerCount', 'bidCount', 'transactionCount', 'sha256'))
+    refund_keys = ('refundedOfferId28', 'refundedBidId28')
+    has_refund = any(key in snapshot for key in refund_keys)
+    m.exact(snapshot, ('offerCount', 'bidCount', 'transactionCount', 'sha256')
+            + (refund_keys if has_refund else ()))
+    need(not has_refund or all(isinstance(snapshot[key], str) and m.ID.fullmatch(snapshot[key])
+                               for key in refund_keys), 'private_p8_terminal_refund_identity')
     need(all(type(snapshot[key]) is int and 0 <= snapshot[key] <= 16
              for key in ('offerCount', 'bidCount', 'transactionCount'))
          and snapshot['offerCount'] > 0 and snapshot['bidCount'] > 0
@@ -1286,6 +1291,11 @@ def private_p8_terminal_snapshot(connection, offers, bids, now, snapshot):
         if state == 21:
             timed_out.add(bid_id)
     need(len(bids) == len(bid_ids) == snapshot['bidCount'], 'private_p8_history_inventory')
+    if 'refundedBidId28' in snapshot:
+        refund_bid = bytes.fromhex(snapshot['refundedBidId28'])
+        refund_offer = bytes.fromhex(snapshot['refundedOfferId28'])
+        need(refund_bid in timed_out and any(row[:2] == (refund_bid, refund_offer) for row in bids),
+             'private_p8_terminal_refund_identity')
 
     transactions = connection.execute(
         'SELECT bid_id, tx_type, state, txid, vout, script, tx_data, chain_height, conf, '

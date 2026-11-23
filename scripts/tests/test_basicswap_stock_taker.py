@@ -168,7 +168,9 @@ class PrivateP8ContinuationTest(unittest.TestCase):
         self.history.pop('rowsSha256')
         self.history.pop('expiredBidSha256')
         self.history['terminalSnapshot'] = {'offerCount': 2, 'bidCount': 3, 'transactionCount': 1,
-                                            'sha256': t.m.sha(t.m.canonical(snapshot))}
+                                            'sha256': t.m.sha(t.m.canonical(snapshot)),
+                                            'refundedOfferId28': self.action['offer_id'],
+                                            'refundedBidId28': self.action['bid_id']}
         expected = {'num_sent_offers': 2, 'num_recv_bids': 3}
         self.assertEqual(t.private_p8_quiet_history(self.channel, self.owner,
                                                   {'operation': 'publish'}, 200, self.history), expected)
@@ -183,6 +185,11 @@ class PrivateP8ContinuationTest(unittest.TestCase):
         con.commit()
         self.action = {'operation': 'accept', 'offer_id': new_offer.hex(), 'bid_id': new_bid.hex()}
         self.assertEqual(t.private_p8_quiet_history(self.channel, self.owner, self.action, 200, self.history), expected)
+        actual_offer = self.history['terminalSnapshot']['refundedOfferId28']
+        self.history['terminalSnapshot']['refundedOfferId28'] = new_offer.hex()
+        with self.assertRaises(t.Refusal):
+            self.check_history()
+        self.history['terminalSnapshot']['refundedOfferId28'] = actual_offer
 
         for update, revert in (
             ('UPDATE transactions SET state=2', 'UPDATE transactions SET state=1'),

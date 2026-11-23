@@ -56,6 +56,9 @@ export function privateAliceSourceJoin(root,policy){
  const clientCi=clientInputs.find(isCiWorkflow),controllerCi=controllerInputs.find(isCiWorkflow);
  if(clientCi?.[2]==='c2d0370253727c49eac1e546652642653fbe92cf'&&
     controllerCi?.[2]==='527e4bd858a5725a0df82313f862cd0f4e850a3c')controllerCi[2]=clientCi[2];
+ // PR #183 changes only when the workflow runs during the release campaign.
+ if(clientCi?.[2]==='527e4bd858a5725a0df82313f862cd0f4e850a3c'&&
+    controllerCi?.[2]==='2cb12850f6e4b7b8c93e2d3549d9b5b463fac8ba')controllerCi[2]=clientCi[2];
  // Preserve the artifact lineage across the reviewed archive-only exclusions.
  const isArchivePolicy=row=>row[0]==='.gitattributes'&&row[1]==='100644';
  const clientArchive=clientInputs.find(isArchivePolicy),controllerArchive=controllerInputs.find(isArchivePolicy);
@@ -73,7 +76,7 @@ export function privateAliceSourceJoin(root,policy){
  const isStockChild=row=>row[0]==='scripts/control-basicswap-stock-taker.py'&&row[1]==='100644';
  const clientStock=clientInputs.find(isStockChild),controllerStock=controllerInputs.find(isStockChild);
  if(clientStock?.[2]==='654545918fc5379aa268f31e4b6b9ac7774cb343'&&
-    ['4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b','07088e7ce611fd209ff61e37f75761436af337fc','17be8c1eb2417c64fa979b86c64162822af2dc87','39e71a031f3c89ff3c04e5452848d0ce5ac20c6a','af3b6adec63c40262b8913a70ac25536fad419a7','65b27abba14a54f97e6748caac865a6495f0d3c1'].includes(controllerStock?.[2]))controllerStock[2]=clientStock[2];
+    ['4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b','07088e7ce611fd209ff61e37f75761436af337fc','17be8c1eb2417c64fa979b86c64162822af2dc87','39e71a031f3c89ff3c04e5452848d0ce5ac20c6a','af3b6adec63c40262b8913a70ac25536fad419a7','65b27abba14a54f97e6748caac865a6495f0d3c1','9f7fab45e7d4b078bd5b98aec92f6e8e2a516d75'].includes(controllerStock?.[2]))controllerStock[2]=clientStock[2];
  // Protected #174 adds Bob's separate private build cohort alongside the
  // identical Alice selection. Compare only its two reviewed blob transitions.
  if(policy.pairId==='ltc-wow'){
