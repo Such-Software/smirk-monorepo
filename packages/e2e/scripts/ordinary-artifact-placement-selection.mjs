@@ -1,10 +1,10 @@
-/** Exact independently reviewed Debian candidate placement only. */
+/** Exact independently reviewed Alice restoration after Bob's normal retirement. */
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/bc208e9f5a784f95bcd279fd429c5766.json',
-  reviewSha256: '3de705f6a8e7b8582fb312b3b3e7ea95b15e45ff86c94e3f0882b15d2ae75eb2',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/0868a6b6b23d4af995b6a4052de97a46.json',
+  reviewSha256: 'f068a56562fbb3d42ae82cf216a66836ff7065537fa021f4e0a5bdeb5de5f939',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/bc208e9f5a784f95bcd279fd429c5766.independent.json',
-    sha256: '44d5efd551ebc758e920984fa7015d88b9898d286b2da39129981f2b7e884213',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/0868a6b6b23d4af995b6a4052de97a46.independent.json',
+    sha256: '8c2a47c8acb43605289599e72a768cbe2ec37d25c6a0aba9e3356393c5470d8b',
   }),
 });
