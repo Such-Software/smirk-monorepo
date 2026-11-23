@@ -633,7 +633,7 @@ test('only the proven Debian BTC/XMR successor has a larger stock fee; Bob keeps
   error=>publicStockCause(error)==='public-stock-reviewed-fee-cap');
 });
 
-test('unfunded accepted predecessor needs matching browser, wire, terminal bid and expired offer',()=>{
+test('successive unfunded predecessors keep distinct acknowledgements, terminal snapshots, and reservations',()=>{
  const f=fixture(),r=STOCK_REFERENCE['modern-0192'];
  const active={...f.controller,schema:5,referenceEvidence:{path:'/public/ref',sha256:h(7)},
    case:{...f.controller.case,case_id:h(1),pairId:'ltc-wow',source_commit:r.sourceCommit,protocol:8,peer:r.peer}};
@@ -676,4 +676,39 @@ test('unfunded accepted predecessor needs matching browser, wire, terminal bid a
  assert.throws(()=>verify({...evidence,expiredOffer:line({...expiry,bidRowSha256:h(6)})}));
  assert.throws(()=>verify({...evidence,actualFacts:encode({offer:{offerId28:id(3)},submittedBid:{id28:id(5)}})}));
  assert.throws(()=>verify(evidence,{...terminalSnapshot,bidCount:6}));
+
+ const next={...active,case:{...active.case,case_id:h(4)}};
+ const nextRows=rowsFor(next),nextSnapshot={reservations:[...snapshot.reservations,...nextRows]};
+ const nextTerminal={offerCount:4,bidCount:6,transactionCount:1,sha256:h('a')};
+ const nextAck=ack(next,'accept',id(5),id(6));
+ const nextIntent=encode({...decodePublicStockJson(acceptIntent),case_sha256:hash(encode(publicStockCaseBinding(next))),path:'/json/bids/'+id(6)});
+ const nextFacts=encode({offer:{offerId28:id(5)},submittedBid:{id28:id(6)}});
+ const nextReadback=line({...decodeReviewedStockEvidence(acceptReadback),case32:h(4),stockAcceptReceipt:true,
+   acceptIntentSha256:hash(nextIntent),actualNativeFactsSha256:hash(nextFacts),expectedAbandonedRowSha256:h('b'),
+   ackSha256:hash(nextAck),stockSwapping:0,watchedOutputs:0});
+ const nextNative=line({...decodeReviewedStockEvidence(nativeRetirement),case32:h(4),
+   actualNativeFactsSha256:hash(Buffer.concat([nextFacts,Buffer.from('\n')])),nativeUnsignedReservationRetained:true});
+ const nextAbandoned=encode({...decodePublicStockJson(abandoned),case32:h(4),actualBidRowSha256:h('b'),
+   acceptIntentSha256:hash(nextIntent),acceptReadbackSha256:hash(nextReadback),nativeRetirementSha256:hash(nextNative)});
+ const nextExpiry={...expiry,case32:h(4),offerExpiredAt:950,observedAt:951,offerRowSha256:h('c'),bidRowSha256:h('b'),
+   acceptReadbackSha256:hash(nextReadback),nativeRetirementSha256:hash(nextNative),abandonmentReceiptSha256:hash(nextAbandoned),
+   stockAcceptAckSha256:hash(nextAck),priorTerminalSnapshot:terminalSnapshot,terminalSnapshot:nextTerminal};
+ const nextEvidence={controller:encode(next),published:ack(next,'publish',id(5)),acceptIntent:nextIntent,actualFacts:nextFacts,
+   acceptReadback:nextReadback,nativeRetirement:nextNative,abandoned:nextAbandoned,expiredOffer:line(nextExpiry),acceptAck:nextAck};
+ const first=verify();
+ const verifyNext=(values=nextEvidence,earlier=first,priorTerminalSnapshot=terminalSnapshot,currentSnapshot=nextTerminal)=>
+   provePrivateP8UnfundedStockCase(nextSnapshot,f.selected,active,{schema:1,case32:h(4),offerId28:id(5),bidId28:id(6),
+     reservationsSha256:hash(encode(nextRows)),evidence:refs(values),priorTerminalSnapshot},values,earlier,currentSnapshot,1000);
+ const final=verifyNext();
+ assert.deepEqual(final,{...first,retainedSuccessorUnfundedCase32:h(4)});
+ assert.deepEqual(nextSnapshot.reservations,[...rowsRefund,...rowsOld,...nextRows]);
+ assert.throws(()=>verifyNext(nextEvidence,refundProof));
+ assert.throws(()=>verifyNext(nextEvidence,final));
+ assert.throws(()=>verifyNext(nextEvidence,first,nextTerminal));
+ assert.throws(()=>verifyNext(nextEvidence,first,terminalSnapshot,terminalSnapshot));
+ assert.throws(()=>verifyNext({...nextEvidence,acceptAck:ack(next,'accept',id(5),id(4))}));
+ assert.throws(()=>verifyNext({...nextEvidence,expiredOffer:line({...nextExpiry,priorTerminalSnapshot:nextTerminal})}));
+ assert.throws(()=>verifyNext({...nextEvidence,expiredOffer:line({...nextExpiry,observedAt:850,offerExpiredAt:849})}));
+ assert.throws(()=>verifyNext({...nextEvidence,expiredOffer:line({...nextExpiry,terminalSnapshot:{...nextTerminal,transactionCount:2}})},
+   first,terminalSnapshot,{...nextTerminal,transactionCount:2}));
 });
