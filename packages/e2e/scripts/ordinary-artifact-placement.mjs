@@ -30,7 +30,9 @@ const BOB=Object.freeze({
  assessmentSha256:'b9367ddf96b33811c7596ffacb67a9c37be3617d7378af0c36dee5fc025aff7b',
  nativeAdmissionSha256:'60514f5d63d9ab82b11a04046955f58c43c4c00d6ef4a56ad087f5fb88bb3ea4',
  candidateEvidenceSha256:'28bf347317ba04bfdafe5dc2c9defc89e14bb73a1120a7276fd63072135c7c83',
- assemblyLogSha256:'0d41e87abd38f868926039d0f80023a1bc797909207441b15a36c8202cb807a3',
+ assemblyResultSha256:'cf4940bf16be2fa88cbb88f3fa42bd40891c52fe1a3952686da15cb65a9a22c3',
+ assemblyTerminalSha256:'0e07a35b3bdbfa98a2d74a6fd9ff316d21393538774b49a78cb7c4d31703673e',
+ assemblyLogSha256:'71513341b31cfc359f95aa949442fa93836f9f4933abc483fa42e3c6f07f29a9',
 });
 const bobPlacement=review=>review.evidence?.kind===BOB_ASSEMBLY;
 const debianPlacement=review=>review.evidence?.kind===DEBIAN_ASSEMBLY||bobPlacement(review);
@@ -271,7 +273,8 @@ async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
  if(bob)need(row.walletRole==='bob'&&row.aliceProfileIdentitySha256===profileDigest(review.alice.profileIdentity)
   &&row.aliceProcessSha256===review.alice.process.sha256&&row.aliceRetirementSha256===review.alice.retirement.sha256
   &&row.assessmentSha256===BOB.assessmentSha256&&row.nativeAdmissionSha256===BOB.nativeAdmissionSha256
-  &&row.candidateEvidenceSha256===BOB.candidateEvidenceSha256&&row.assemblyLogSha256===BOB.assemblyLogSha256,
+  &&row.candidateEvidenceSha256===BOB.candidateEvidenceSha256&&row.assemblyLogSha256===BOB.assemblyLogSha256
+  &&row.assemblyResultSha256===BOB.assemblyResultSha256&&row.assemblyTerminalSha256===BOB.assemblyTerminalSha256,
   'placement_bob_proof_scope');
  need([row.candidateTree,row.protectedHead].every(value=>hex(value,40))&&[row.assemblyResultSha256,row.assemblyTerminalSha256,row.assemblyLogSha256,
   row.nativeAdmissionSha256,row.candidateEvidenceSha256].every(value=>hex(value)),'placement_debian_proof_digests');
