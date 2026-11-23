@@ -3,13 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {readFileSync,writeFileSync,mkdtempSync,realpathSync,rmSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,mkdirSync,realpathSync,rmSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {mainPrivateP8} from './native-p8-live.mjs';
 import {privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
 import {requirePrivateP8ReceiptCapture,validateCompletedReceiptBinding} from './native-p8-receipt-capture.mjs';
 import {verifyAliceP8Completion} from './native-p8-alice-ui.mjs';
+import {NativeRecordRefusal} from './native-p2p-public-record.mjs';
 import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 import {pairScope,need,P8Refusal,hash,canonicalBytes} from './native-p8-live-policy.mjs';
 
@@ -36,6 +37,35 @@ test('native capture captions satisfy the live recorder policy',()=>{
  }
  visit(ast);
  for(const name of ['tap','effect','footage.secret','footage.settled','footage.result'])assert.ok(checked.has(name));
+});
+
+test('a post-funding recording refusal leaves a receipt without blocking the protocol',async t=>{
+ const out=realpathSync(mkdtempSync(join(tmpdir(),'smirk-p8-capture-admission-')));
+ t.after(()=>rmSync(out,{recursive:true,force:true}));
+ const url=new URL('./native-p8-alice-ui.mjs',import.meta.url);
+ const ast=ts.createSourceFile('caller.mjs',readFileSync(url,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const owner=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='drivePrivateAliceP8Ui');
+ const recorder=owner.body.statements.filter(ts.isVariableStatement)
+  .flatMap(node=>[...node.declarationList.declarations]).find(node=>node.name.getText(ast)==='startClip');
+ const refusal=new NativeRecordRefusal('synthetic unstable public surface');
+ let sameCase=true;
+ const realm=vm.createContext({
+  clip:null,review:{out,offer:{eventId32:'a'.repeat(64)}},
+  origin:'chrome-extension://'+'a'.repeat(32),context:{},end:Date.now()+60000,signal:{aborted:false},
+  mkdirSync,join,writeFileSync,need,canonicalBytes,Date,Math,NativeRecordRefusal,
+  nativeP2PCaptureRestriction:()=>({}),async awaitPublicCase(){throw refusal;},
+  current(){need(sameCase,'p8-original-public-page-changed');},
+ });
+ const module=new vm.SourceTextModule('export const '+recorder.getText(ast),{context:realm});
+ await module.link(()=>assert.fail('recording admission imported another owner'));await module.evaluate();
+ const startClip=module.namespace.startClip;
+ await assert.rejects(startClip('01-request'),error=>error===refusal);
+ await startClip('03-funding-message',{allowUnavailable:true});
+ const path=join(out,'03-funding-message','capture-status.json');
+ assert.deepEqual(JSON.parse(readFileSync(path)),{schema:1,recorded:false,reason:'public-case-not-admitted'});
+ sameCase=false;
+ await assert.rejects(startClip('04-deposit-release',{allowUnavailable:true}),P8Refusal);
+ assert.equal(existsSync(join(out,'04-deposit-release','capture-status.json')),false);
 });
 
 const h=n=>n.toString(16).padStart(64,'0');
