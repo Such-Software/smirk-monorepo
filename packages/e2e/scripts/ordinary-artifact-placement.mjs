@@ -2,10 +2,10 @@
 /** Replace one retired original-origin public extension graph. Never opens a wallet or browser. */
 import {createHash,randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
-import {lstat,mkdir,open,realpath,rename} from 'node:fs/promises';
+import {lstat,mkdir,mkdtemp,open,realpath,rename,rm} from 'node:fs/promises';
 import {execFileSync,spawn} from 'node:child_process';
 import {dirname,join,resolve} from 'node:path';
-import {homedir} from 'node:os';
+import {homedir,hostname} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {ordinaryArtifactPlacementSelection} from './ordinary-artifact-placement-selection.mjs';
 
@@ -15,6 +15,11 @@ const BASE='/home/jw/Build/smirk-first-native-r6-case-20261027';
 const ORIGINAL=Object.freeze({extension:BASE+'/prepared/extension',profile:BASE+'/alice-profile-r1',
  ownerDirectory:'/home/jw/Build/smirk-ltc-funded-recovery-20261104',extensionId:'bleihakflfjkkellikdlfjkgbcbmcmil',
  preparation:BASE+'/prepared/preparation.json',preparationSha256:'ad766a68881aec2ee187afd3d1ed4b26d8f791ac8df2cbd55b06c0502ef2a5cc'});
+const RESTORED_ALICE=BASE+'/alice-vault-profile-r1';
+const DEBIAN_ASSEMBLY='mac-verified-private-chrome-assembly-v1';
+const DEBIAN_SIGNERS='/home/jw/Build/such-fleet/smirk-p8-local-tooling/source-status-readback/allowed-signers';
+const DEBIAN_SIGNERS_SHA='d0f45780e77acc04be3e71e155745ec12a3514eca5317ea89b7184ffb766ae76';
+const originalProfile=review=>review.evidence?.kind===DEBIAN_ASSEMBLY?RESTORED_ALICE:ORIGINAL.profile;
 const FLEET='/home/jw/src/such-fleet-smirk-p8-verifier-20261120';
 const FLEET_COMMIT='85b1819e7f7dd2f9230fc880347cd67ba1243721';
 const SELF='packages/e2e/scripts/ordinary-artifact-placement.mjs';
@@ -27,7 +32,7 @@ const SOURCE_FILES=Object.freeze([SELF,
  'packages/e2e/fixtures/E-swaps-build.mjs','packages/e2e/scripts/rebind-release-candidate.mjs',
  'packages/e2e/fixtures/release-candidate.mjs','packages/e2e/fixtures/release-candidate.json',
  'scripts/release-artifacts.mjs','scripts/release-admission.mjs','scripts/stage-collected-candidate.mjs','scripts/native-release-product.mjs']);
-const MODES=Object.freeze(['standard-vite-browser-qualification-v1','protected-private-chrome-assembly-v1','staged-recording-candidate-v1']);
+const MODES=Object.freeze(['standard-vite-browser-qualification-v1','protected-private-chrome-assembly-v1',DEBIAN_ASSEMBLY,'staged-recording-candidate-v1']);
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
 const hex=(v,n=64)=>typeof v==='string'&&new RegExp('^[0-9a-f]{'+n+'}$').test(v)&&/[1-9a-f]/.test(v);
@@ -67,7 +72,8 @@ async function helpers(){
  const reader=await import(new URL('./controlled-browser-funding-addon.mjs',OWNER_URL));
  const json=await import(new URL('../../../scripts/stage-collected-candidate.mjs',OWNER_URL));stageRefusalType=json.StageRefusal;
  return {inventory:inventory.fundingArtifactInventory,acquire:inventory.acquireFundingInspectionOwner,
-  profile:browser.retainedFundingProfileIdentity,read:reader.readFundingPublicInput,parse:json.strictStageJson};
+  profile:browser.retainedFundingProfileIdentity,read:reader.readFundingPublicInput,parse:json.strictStageJson,
+  originalWalletFingerprint:inventory.ORIGINAL_FUNDING_INSPECTION.walletFingerprint};
 }
 async function absent(path,cause){
  try{await lstat(path);}catch(error){if(error.code==='ENOENT')return;throw error;}throw new PlacementRefusal(cause);
@@ -85,7 +91,7 @@ async function directory(path,{privateLeaf=false}={}){
 const rootIdentity=s=>({device:String(s.dev),inode:String(s.ino),uid:String(s.uid)});
 async function reference(value,h,limit=1024*1024){
  fields(value,['path','sha256'],'placement_reference_schema');need(absolute(value.path)&&hex(value.sha256),'placement_reference_schema');
- need(value.path.startsWith('/home/jw/Build/')&&value.path!==ORIGINAL.profile&&!value.path.startsWith(ORIGINAL.profile+'/'),'placement_public_reference_scope');
+ need(value.path.startsWith('/home/jw/Build/')&&[ORIGINAL.profile,RESTORED_ALICE].every(profile=>value.path!==profile&&!value.path.startsWith(profile+'/')),'placement_public_reference_scope');
  await directory(dirname(value.path));const raw=await h.read(value.path,limit);need(hash(raw)===value.sha256,'placement_reference_changed');return raw;
 }
 async function jsonReference(value,h,limit){return h.parse(await reference(value,h,limit));}
@@ -159,7 +165,7 @@ function reviewShape(review,expected){
   &&review.validUntil>review.reviewedAt&&review.validUntil<=review.reviewedAt+86400000,'placement_review_scope');
  need(review.out===BASE+'/ordinary-placement/runs/'+review.operationId&&absolute(review.candidateDirectory)&&review.candidateDirectory.startsWith('/home/jw/Build/')
   &&hex(review.candidateClientCommit,40)&&hex(review.oldArtifactSha256)&&hex(review.newArtifactSha256)&&review.oldArtifactSha256!==review.newArtifactSha256,'placement_review_paths');
- for(const fixed of [ORIGINAL.extension,ORIGINAL.profile,ORIGINAL.ownerDirectory,review.out])need(review.candidateDirectory!==fixed&&!review.candidateDirectory.startsWith(fixed+'/')&&!fixed.startsWith(review.candidateDirectory+'/'),'placement_candidate_overlap');
+ for(const fixed of [ORIGINAL.extension,ORIGINAL.profile,RESTORED_ALICE,ORIGINAL.ownerDirectory,review.out])need(review.candidateDirectory!==fixed&&!review.candidateDirectory.startsWith(fixed+'/')&&!fixed.startsWith(review.candidateDirectory+'/'),'placement_candidate_overlap');
  fields(review.runtime,['nodePath','nodeVersion','nodeSha256'],'placement_runtime_schema');need(absolute(review.runtime.nodePath)&&hex(review.runtime.nodeSha256)&&/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(review.runtime.nodeVersion),'placement_runtime_schema');
  fields(review.native,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','walletJavascriptDigest32'],'placement_native_schema');
  need(Object.values(review.native).every(v=>hex(v)),'placement_native_schema');
@@ -174,8 +180,12 @@ async function retirement(review,h){
   &&r.directChildTerminal===true&&r.groupAbsent===true&&r.cdpDisconnected===true&&r.callbackTerminal===true&&r.originalProfileRetained===true
   &&r.normalExit===true&&r.terminal===true&&r.retirementErrors===0&&Array.isArray(r.signals)&&r.signals.length===0
   &&r.executableSha256===processReceipt.reviewedExecutableSha256,'placement_retirement_unqualified');
- groupAbsent(r.processGroup);await absent(join(ORIGINAL.profile,'SingletonLock'),'placement_profile_lock_present');
- const profile=await h.profile(ORIGINAL.profile);need(equal(profile,review.profileIdentity),'placement_profile_identity_changed');
+ if(review.evidence.kind===DEBIAN_ASSEMBLY)need(processReceipt.uid===1000&&processReceipt.startKind==='linux-proc-start-ticks'
+  &&/^[1-9][0-9]*$/.test(processReceipt.start),'placement_debian_process_identity');
+ groupAbsent(r.processGroup);
+ const profilePath=originalProfile(review);
+ for(const name of ['SingletonLock','SingletonCookie','SingletonSocket'])await absent(join(profilePath,name),'placement_profile_lock_present');
+ const profile=await h.profile(profilePath);need(equal(profile,review.profileIdentity),'placement_profile_identity_changed');
  return {processReceipt,retirement:r};
 }
 function nativeGraph(inventory,review,h){
@@ -193,6 +203,69 @@ function nativeGraph(inventory,review,h){
  for(const name of ['popup.html','popup.js','background.js','content.js','inject.js'])need(inventory.bytes.has(name),'placement_normal_entry_missing');
  return {provenanceSha256:hash(raw),manifestSha256:hash(inventory.bytes.get('manifest.json'))};
 }
+async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
+ const e=review.evidence;
+ fields(e,['kind','assessment'],'placement_debian_evidence_schema');
+ const proofPath=reviewPath+'.source-proof.json';
+ await directory(dirname(proofPath),{privateLeaf:true});
+ const raw=await h.read(proofPath,8192),row=h.parse(raw),signature=await h.read(proofPath+'.sig',4096);
+ let clock=Date.now();
+ if(mode==='--resume'){
+  const intent=h.parse(await h.read(join(review.out,'intent.json'),65536));
+  need(intent.schema===1&&intent.kind==='ordinary-public-artifact-placement-intent'&&intent.operationId===review.operationId
+   &&intent.reviewSha256===reviewSha256&&intent.sourceCommit===head&&Number.isSafeInteger(intent.admittedAt)
+   &&intent.admittedAt>=review.reviewedAt&&intent.admittedAt<review.validUntil&&intent.admittedAt<=clock
+   &&intent.sourceProofSha256===hash(raw),'placement_debian_resume_source_proof');
+  clock=intent.admittedAt;
+ }
+ const signer=await reference({path:DEBIAN_SIGNERS,sha256:DEBIAN_SIGNERS_SHA},h,4096);
+ fields(row,['schema','kind','operationId','reviewSha256','controllerCommit','candidateCommit','candidateTree','protectedHead',
+  'controllerReadback','candidateReadback','artifactSha256','predecessorSha256','profileIdentitySha256',
+  'assessmentSha256','processSha256','retirementSha256','assemblyResultSha256','assemblyTerminalSha256',
+  'assemblyLogSha256','nativeAdmissionSha256','candidateEvidenceSha256','observedAt','financialAuthority'],'placement_debian_proof_schema');
+ need(canonical(row)+'\n'===raw.toString('utf8')&&row.schema===1&&row.kind===DEBIAN_ASSEMBLY&&row.operationId===review.operationId&&row.reviewSha256===reviewSha256
+  &&row.controllerCommit===head&&row.candidateCommit===review.candidateClientCommit&&row.artifactSha256===review.newArtifactSha256
+  &&row.predecessorSha256===review.oldArtifactSha256&&row.profileIdentitySha256===hash(Buffer.from(canonical(review.profileIdentity)+'\n'))
+  &&row.assessmentSha256===e.assessment.sha256&&row.processSha256===review.process.sha256&&row.retirementSha256===review.retirement.sha256
+  &&row.financialAuthority===false&&Number.isSafeInteger(row.observedAt)&&row.observedAt<=clock&&clock-row.observedAt<=1800000,
+  'placement_debian_proof_binding');
+ need([row.candidateTree,row.protectedHead].every(value=>hex(value,40))&&[row.assemblyResultSha256,row.assemblyTerminalSha256,row.assemblyLogSha256,
+  row.nativeAdmissionSha256,row.candidateEvidenceSha256].every(value=>hex(value)),'placement_debian_proof_digests');
+ const prefix=commit=>'WAIVED target=such-gitea/smirk-monorepo branch=main commit='+commit+' adapter=smirk_private_p8_qualification reason=campaign_required_status_disabled anchored=refs/remotes/such-gitea/main@'+row.protectedHead;
+ need(row.controllerReadback===prefix(head)&&row.candidateReadback===prefix(row.candidateCommit),'placement_debian_specific_protected_readback');
+ const current=git(ROOT,['rev-parse','refs/remotes/such-gitea/main']).toString().trim();
+ const firstParents=commit=>git(ROOT,['rev-list','--first-parent',commit]).toString().trim().split('\n');
+ need(firstParents(current).includes(row.protectedHead),'placement_debian_protected_anchor');
+ const history=firstParents(row.protectedHead);
+ need(history.includes(head)&&history.includes(row.candidateCommit)&&git(ROOT,['rev-parse',row.candidateCommit+'^{tree}']).toString().trim()===row.candidateTree,
+  'placement_debian_protected_history');
+ const scratch=await mkdtemp(join(dirname(proofPath),'verify-placement-'));
+ try {
+  const allowed=join(scratch,'allowed-signers'),sig=join(scratch,'proof.sig');
+  await newFile(allowed,signer);await newFile(sig,signature);
+  try{execFileSync('/usr/bin/ssh-keygen',['-Y','verify','-f',allowed,'-I','smirk-release-owner','-n','smirk-debian-placement-v1','-s',sig],
+   {input:raw,timeout:10000,maxBuffer:4096,stdio:['pipe','ignore','ignore'],env:{PATH:'/usr/bin:/bin',LC_ALL:'C'}});}
+  catch{throw new PlacementRefusal('placement_debian_proof_bad_signature');}
+ }finally{await rm(scratch,{recursive:true});}
+ return {row,sha256:hash(raw)};
+}
+
+async function restoredAliceEvidence(review,candidate,h,proof){
+ const e=review.evidence,assessment=await jsonReference(e.assessment,h,65536),provenance=h.parse(candidate.bytes.get('native-swap/provenance.json'));
+ need(assessment.schema===1&&assessment.kind==='private-two-pair-four-asset-readonly-assessment'&&assessment.wallet==='alice'
+  &&assessment.walletIdentity==='source-selected-current-unlocked-wallet'&&assessment.financialAuthority===false&&assessment.sendPermission===false
+  &&assessment.settlementVerified===false&&assessment.releaseQualified===false&&assessment.publicIdentity
+  &&['backendIdentity32','ltcAddressSha256','wowAddressSha256'].every(key=>hex(assessment.publicIdentity[key])),'placement_debian_assessment_binding');
+ need(provenance.privateChrome===true&&provenance.candidateEnabled===true&&provenance.releaseQualified===false
+  &&provenance.privateExtensionId===ORIGINAL.extensionId&&provenance.privateWalletFingerprint===h.originalWalletFingerprint
+  &&equal(provenance.selectedRoles,['ordinary-reverse-requester','historical-reverse-requester'])
+  &&provenance.candidateEvidenceSha256===proof.candidateEvidenceSha256
+  &&provenance.admissionSha256===proof.nativeAdmissionSha256&&hex(provenance.buildSourceCommit,40),'placement_debian_candidate_provenance');
+ git(ROOT,['merge-base','--is-ancestor',provenance.buildSourceCommit,review.candidateClientCommit]);
+ return {kind:e.kind,assemblyResultSha256:proof.assemblyResultSha256,nativeAdmissionSha256:proof.nativeAdmissionSha256,
+  clientSourceCommit:proof.candidateCommit,nativeBuildSourceCommit:provenance.buildSourceCommit,signedCandidate:false,recordingEligible:false};
+}
+
 async function evidence(review,candidate,h){
  const mode=review.evidence.kind;
  if(mode==='protected-private-chrome-assembly-v1'){
@@ -331,16 +404,19 @@ async function recordAttempt(p,release,acquisition,intentReference){
  return {reference:{path,sha256:hash(raw)},marker,owner,originalIntent:intentReference};
 }
 const preparedPlacements=new WeakMap();
-async function prepare(review,reviewSha256,head,h,mode){
- const preparation=await jsonReference({path:ORIGINAL.preparation,sha256:ORIGINAL.preparationSha256},h,4*1024*1024);
- need(preparation.extensionDirectory===ORIGINAL.extension&&preparation.expectedExtensionId===ORIGINAL.extensionId&&equal(preparation.profileIdentity,review.profileIdentity),'placement_original_origin_binding');
+async function prepare(review,reviewSha256,head,h,mode,debianProof=null){
+ if(debianProof===null){
+  const preparation=await jsonReference({path:ORIGINAL.preparation,sha256:ORIGINAL.preparationSha256},h,4*1024*1024);
+  need(preparation.extensionDirectory===ORIGINAL.extension&&preparation.expectedExtensionId===ORIGINAL.extensionId&&equal(preparation.profileIdentity,review.profileIdentity),'placement_original_origin_binding');
+ }
  await retirement(review,h);await directory(dirname(ORIGINAL.extension));await directory(review.candidateDirectory,{privateLeaf:true});await directory(dirname(review.out),{privateLeaf:true});
  const candidate=await h.inventory(review.candidateDirectory);need(candidate.sha256===review.newArtifactSha256,'placement_candidate_graph_changed');nativeGraph(candidate,review,h);
- const proof=await evidence(review,candidate,h),observed=await state(review,h);
+ const proof=debianProof===null?await evidence(review,candidate,h):await restoredAliceEvidence(review,candidate,h,debianProof.row);
+ const observed=await state(review,h);
  if(mode==='--place'){need(observed.phase==='unprepared','placement_initial_state');await absent(review.out,'placement_output_exists');}
  else{await directory(review.out,{privateLeaf:true});await absent(join(review.out,'completion.json'),'placement_already_complete');}
  const parent=await lstat(dirname(ORIGINAL.extension)),outParent=await lstat(dirname(review.out));need(parent.dev===outParent.dev,'placement_same_filesystem_required');
- const token=Object.freeze({});preparedPlacements.set(token,{review,reviewSha256,head,h,candidate,proof,observed,mode});return token;
+ const token=Object.freeze({});preparedPlacements.set(token,{review,reviewSha256,head,h,candidate,proof,observed,mode,debianProof});return token;
 }
 async function copyCandidate(path,candidate,h){
  await absent(path,'placement_candidate_destination_exists');await mkdir(path,{mode:0o700});
@@ -350,13 +426,19 @@ async function copyCandidate(path,candidate,h){
 function intentBody(p,admittedAt,oldRoot){
  return {schema:1,kind:'ordinary-public-artifact-placement-intent',operationId:p.review.operationId,sourceCommit:p.head,reviewSha256:p.reviewSha256,
   mode:p.review.evidence.kind,oldArtifactSha256:p.review.oldArtifactSha256,newArtifactSha256:p.review.newArtifactSha256,
-  originalExtension:ORIGINAL.extension,extensionId:ORIGINAL.extensionId,profileIdentity:p.review.profileIdentity,oldRoot,admittedAt,financialAuthority:false};
+  originalExtension:ORIGINAL.extension,extensionId:ORIGINAL.extensionId,profileIdentity:p.review.profileIdentity,oldRoot,admittedAt,financialAuthority:false,
+  ...(p.debianProof?{sourceProofSha256:p.debianProof.sha256}:{})};
 }
 async function execute(token,assertCurrent){
  const p=preparedPlacements.get(token);need(p,'placement_preparation_capability');preparedPlacements.delete(token);
  const {review,h}=p;let release,attempt,outOwned=false,phase='before-owner',primary=null,known=false,result;
  try{
-  const admittedAt=Date.now();if(p.mode==='--place')need(admittedAt>=review.reviewedAt&&admittedAt<review.validUntil,'placement_admission_expired');
+  const admittedAt=Date.now();
+  if(p.mode==='--place'){
+   need(admittedAt>=review.reviewedAt&&admittedAt<review.validUntil,'placement_admission_expired');
+   if(p.debianProof)need(admittedAt>=p.debianProof.row.observedAt&&admittedAt-p.debianProof.row.observedAt<=1800000,
+    'placement_debian_proof_expired');
+  }
   const acquisitionFrom=Date.now();release=await h.acquire(ORIGINAL.ownerDirectory);phase='owner-unattributed';
   const acquisition={from:acquisitionFrom,until:Date.now()};let intent,intentRaw;
   if(p.mode==='--place'){
@@ -429,16 +511,27 @@ export async function runOrdinaryArtifactPlacement(args){
  need(approval.schema===1&&approval.kind==='independent-original-origin-placement-execution-review'&&approval.reviewSha256===args[4]
   &&approval.decision==='approved'&&approval.financialAuthority===false,'placement_independent_review_missing');
  if(args[0]!=='--resume')need(Date.now()>=review.reviewedAt&&Date.now()<review.validUntil,'placement_admission_expired');
- const head=await source(review,h);await protectedSource(head,h);
- const candidateSource=review.evidence.kind==='staged-recording-candidate-v1'?review.evidence.source:review.candidateClientCommit;
- need(hex(candidateSource,40),'placement_candidate_source');git(ROOT,['merge-base','--is-ancestor',candidateSource,head]);
- if(candidateSource!==head)await protectedSource(candidateSource,h);
- const token=await prepare(review,args[4],head,h,args[0]==='--resume'?'--resume':'--place');
+ const head=await source(review,h);
+ let debianProof=null;
+ if(review.evidence.kind===DEBIAN_ASSEMBLY){
+  need(hostname().split('.')[0]==='deb'&&process.getuid()===1000&&process.geteuid()===1000,'placement_debian_fixed_owner');
+  debianProof=await debianAssemblyProof(review,args[2],args[4],head,h,args[0]);
+ }else{
+  await protectedSource(head,h);
+  const candidateSource=review.evidence.kind==='staged-recording-candidate-v1'?review.evidence.source:review.candidateClientCommit;
+  need(hex(candidateSource,40),'placement_candidate_source');git(ROOT,['merge-base','--is-ancestor',candidateSource,head]);
+  if(candidateSource!==head)await protectedSource(candidateSource,h);
+ }
+ const token=await prepare(review,args[4],head,h,args[0]==='--resume'?'--resume':'--place',debianProof);
  if(args[0]==='--check')return {schema:1,kind:'ordinary-public-artifact-placement-plan',sourceCommit:head,reviewSha256:args[4],mode:review.evidence.kind,
   changes:['retain exact old public artifact graph','place exact full normal artifact at original public path'],profileContentsRead:false,browserLaunched:false,financialAuthority:false};
  const current=async()=>{
   need(await source(review,h)===head&&hash(await h.read(args[2],256*1024))===args[4]
    &&hash(await reference(selection.independentReview,h,65536))===selection.independentReview.sha256,'placement_source_or_review_changed');
+  if(debianProof){
+   need(hash(await h.read(args[2]+'.source-proof.json',8192))===debianProof.sha256,'placement_debian_proof_changed');
+   await reference(review.evidence.assessment,h,65536);
+  }
  };
  return execute(token,current);
 }
