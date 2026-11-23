@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,openPrivateP8StockOwner } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,openPrivateP8StockOwner,validatePrivateP8StockOperation } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 test('only known historical maker sources are admitted for retained journals',()=>{
@@ -75,6 +75,17 @@ test('null admission refuses before arguments, files or child activity', async (
   for (const args of [[], ['--review','/missing/public.json','--expect-review','c'.repeat(64)], ['--budget', 'forged']])
     await assert.rejects(closedMain(args), error => error === denied);
 });
+test('private publish stays closed and cannot reuse a different case or accept plan', async () => {
+  await assert.rejects(main(['--private-p8-publish','--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
+    error => stockOperatorCause(error)==='private-p8-source-admission-unavailable');
+  const profile={schema:2,kind:'private-alice-p8-native-exposure-profile',campaignBaseline:{},cases:[{caseId}]};
+  const controller={schema:5,case:{case_id:caseId},action:{operation:'publish'}},cell={role:'reverse-requester-leader'};
+  assert.doesNotThrow(()=>validatePrivateP8StockOperation(profile,controller,cell,'publish'));
+  assert.throws(()=>validatePrivateP8StockOperation(profile,controller,cell,'accept'));
+  assert.throws(()=>validatePrivateP8StockOperation(profile,{...controller,case:{case_id:oldCase}},cell,'publish'));
+  assert.throws(()=>validatePrivateP8StockOperation(profile,controller,{role:'reverse-maker-follower'},'publish'));
+});
+
 test('real existing budget retains its exclusive owner without reserving again', () => {
   const value = syntheticCase();
   try {

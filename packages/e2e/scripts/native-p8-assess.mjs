@@ -47,15 +47,43 @@ export async function privateAlicePrechargeIdentity(before,after,binding,now=Dat
   &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
  return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),ltcAddressSha256:hash(Buffer.from(c.ltcAddress,'utf8')),wowAddressSha256:hash(Buffer.from(c.wowAddress,'utf8'))});
 }
+async function openNativeSwap(page){
+ await page.getByTestId('nav-tab-swap').click({timeout:12000});
+ const route=page.getByTestId('native-swap-route');
+ // Switching tabs can restore the existing native subroute.
+ await page.locator('[data-testid="native-swap-route"], [data-testid="swap-provider-p2p_nostr"]').first().waitFor({timeout:4000});
+ if(!await route.isVisible())await page.getByTestId('swap-provider-p2p_nostr').click({timeout:4000});
+ return route;
+}
+
+export async function openPrivateAssessmentUi(page,pair){
+ const route=await openNativeSwap(page);
+ await route.getByRole('button',{name:'Browse',exact:true}).click({timeout:10000});
+ await route.getByTestId('native-pair-utxo').selectOption(pair.utxo,{timeout:10000});
+ await route.getByTestId('native-pair-privacy').selectOption(pair.privacy,{timeout:10000});
+ await route.getByRole('button',{name:'Saved swaps',exact:true}).click({timeout:10000});
+ // Refresh initializes the session owner by reading local summaries only.
+ await route.getByTestId('native-recovery-refresh').click({timeout:10000});
+ await page.locator('[data-testid="native-swap-route"][data-native-private-wallet-admitted="true"]').waitFor({timeout:10000});
+}
+
 export async function assessPrivateAliceUi(page,assertCurrent,wallet='alice',binding){
  need(['alice','bob'].includes(wallet),'p8-assessment-wallet-role');
  const identityObservedAt=Date.now(),started=performance.now();
  const current=()=>{assertCurrent();need(Date.now()>=identityObservedAt&&Date.now()-identityObservedAt<5000&&performance.now()-started<5000,'p8-assessment-identity-aged');};
  const admitted=async()=>{current();const route=page.getByTestId('native-swap-route');return await route.count()===1&&await route.getAttribute('data-native-private-wallet-admitted')==='true'&&await page.getByTestId('lockscreen-password-input').count()===0;};
  const authenticated=await admitted(),before=authenticated?await readPrivateAssessmentPublicState(page):null;
- await page.getByTestId('nav-tab-home').click();const assets=[];
+ await page.getByTestId('nav-tab-home').click({timeout:3000});
+ if(authenticated)await page.locator('[data-testid="asset-row-btc"],[data-testid="asset-row-ltc"],[data-testid="asset-row-wow"],[data-testid="asset-row-xmr"]').first().waitFor({timeout:3000});
+ const assets=[];
  for(const asset of ['btc','ltc','wow','xmr']){current();if(!authenticated){assets.push(privateAliceBalanceProjection(asset,'unknown',null));continue;}const row=page.getByTestId('asset-row-'+asset),count=await row.count();need(count<=1,'p8-assessment-asset-not-unique');if(!count){assets.push(privateAliceBalanceProjection(asset,'absent',null));continue;}assets.push(privateAliceBalanceProjection(asset,await row.getAttribute('data-balance-readiness'),await row.getAttribute('data-balance-atoms')));}
  let publicIdentity=null;
- if(authenticated){await page.getByTestId('nav-tab-swap').click();await page.getByTestId('swap-provider-p2p_nostr').click();need(await admitted(),'p8-assessment-current-wallet-not-admitted');const after=await readPrivateAssessmentPublicState(page);current();publicIdentity=await privateAlicePrechargeIdentity(before,after,binding);current();}
+ if(authenticated){
+  const lock=page.getByTestId('lockscreen-password-input');
+  current();need(await lock.count()===0,'p8-assessment-current-wallet-locked');
+  const after=await readPrivateAssessmentPublicState(page);
+  publicIdentity=await privateAlicePrechargeIdentity(before,after,binding);
+  current();need(await lock.count()===0,'p8-assessment-current-wallet-locked');
+ }
  return Object.freeze({schema:1,kind:'private-two-pair-four-asset-readonly-assessment',observedAt:Date.now(),assets:Object.freeze(assets),wallet:authenticated?wallet:null,walletIdentity:authenticated?'source-selected-current-unlocked-wallet':'unknown',publicIdentity,inputReadiness:'unknown',stockReadiness:'unknown',financialAuthority:false,sendPermission:false,settlementVerified:false,releaseQualified:false});
 }

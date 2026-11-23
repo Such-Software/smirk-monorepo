@@ -30,9 +30,15 @@ test('four finite balance projections never convert loading or unavailable data 
 test('public helper preparation touches no browser storage and can finish before custody',async()=>{const prior=globalThis.chrome;globalThis.chrome={get storage(){assert.fail('module preparation read storage');}};try{await preparePrivateAssessment();}finally{if(prior===undefined)delete globalThis.chrome;else globalThis.chrome=prior;}});
 const publicState=(now=Date.now())=>({cache:{fingerprint:'a'.repeat(64),backendUrl:'https://api.smirk.cash/api/v1',unlockedAt:now-10,sessionExpiresAtMs:now+60000,ltcAddress:'fixture-ltc-public',wowAddress:'fixture-wow-public'},backend:{url:'https://api.smirk.cash/api/v1',apiStyle:'namespaced',chosenAt:now-1000}});
 const assessmentBinding=now=>({walletFingerprint:'a'.repeat(64),backend:'https://api.smirk.cash/api/v1',unlockedAfterMs:now-20});
-function assessmentPage(state,after=state,{admitted=true,changedWallet=false}={}){
- let snapshots=0,admissions=0;
- return {evaluate:async()=>structuredClone(++snapshots===1?state:after),getByTestId:id=>id==='native-swap-route'?{count:async()=>1,getAttribute:async()=>{admissions++;return admitted&&!(changedWallet&&admissions>1)?'true':'false';}}:id.startsWith('nav-tab-')||id==='swap-provider-p2p_nostr'?{click:async()=>{}}:{count:async()=>0}};
+function assessmentPage(state,after=state,{admitted=true,lockedOnHome=false}={}){
+ let snapshots=0,home=false;
+ return {evaluate:async()=>structuredClone(++snapshots===1?state:after),locator:()=>({first:()=>({waitFor:async()=>{}})}),getByTestId:id=>{
+  if(id==='native-swap-route')return {count:async()=>1,getAttribute:async()=>String(admitted)};
+  if(id==='nav-tab-home')return {click:async()=>{home=true;}};
+  if(id==='lockscreen-password-input')return {count:async()=>home&&lockedOnHome?1:0};
+  if(id.startsWith('asset-row-'))return {count:async()=>0};
+  return {click:async()=>assert.fail('assessment left Home')};
+ }};
 }
 test('Bob assessment joins a fresh actual public cache identity and exports only its three required hashes',async()=>{
  const now=Date.now(),state=publicState(now),value=await assessPrivateAliceUi(assessmentPage(state),()=>{},'bob',assessmentBinding(now));
@@ -58,7 +64,7 @@ test('stale, foreign, expired or changed public wallet/backend state refuses ins
  for(const change of changes){const invalid=structuredClone(state);change(invalid);await assert.rejects(privateAlicePrechargeIdentity(invalid,invalid,binding,now));}
  for(const change of [v=>v.cache.unlockedAt++,v=>v.cache.ltcAddress+='changed',v=>v.cache.wowAddress+='changed',v=>v.backend.chosenAt++]){const after=structuredClone(state);change(after);await assert.rejects(privateAlicePrechargeIdentity(state,after,binding,now));}
  await assert.rejects(privateAlicePrechargeIdentity(state,state,{...binding,unlockedAfterMs:now-10000},now+5000));
- await assert.rejects(assessPrivateAliceUi(assessmentPage(state,state,{changedWallet:true}),()=>{},'alice',binding));
+ await assert.rejects(assessPrivateAliceUi(assessmentPage(state,state,{lockedOnHome:true}),()=>{},'alice',binding));
 });
 
 test('BTC cannot touch historical Alice custody even when the LTC source entry is closed',()=>{

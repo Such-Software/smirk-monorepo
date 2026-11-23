@@ -565,7 +565,7 @@ async function ordinaryMain(args, session=false, privateSelection=null) {
   let modernEvidence=null;
   if(selection.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');modernEvidence=reference(controller.referenceEvidence);}
   const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir(),modernEvidence);
-  if(session)need(Object.hasOwn(nativeProfile,'campaignBaseline')&&controller.schema===5&&controller.action.operation==='accept'&&cell.role==='reverse-requester-leader'&&isPrivateP8Precharge(nativeProfile)&&nativeProfile.cases.length===1&&nativeProfile.cases[0].caseId===controller.case.case_id,'private-p8-source-scope');
+  if(privateSelection)validatePrivateP8StockOperation(nativeProfile,controller,cell,session?'accept':'publish');
   const completedSelection=selectPublicStockCompletedHistory(PUBLIC_COMPLETED_HISTORY_ADMISSION,review,controller,os.homedir(),ROOT);
   const refs=[...referenceSources,...(modernEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},
@@ -648,6 +648,13 @@ export function verifyPrivateP8StockStatus(value,controller,now){
   &&value.confirmationDepth===null&&value.stockAssertionOnly===true&&value.financialAuthority===false&&value.settlementVerified===false,'private-p8-status-assertion');
  return Object.freeze({...value});
 }
+export function validatePrivateP8StockOperation(profile,controller,cell,operation) {
+  need(Object.hasOwn(profile,'campaignBaseline')&&isPrivateP8Precharge(profile)
+    &&profile.cases.length===1&&profile.cases[0].caseId===controller.case.case_id
+    &&controller.schema===5&&controller.action.operation===operation
+    &&cell.role==='reverse-requester-leader','private-p8-source-scope');
+}
+
 /** Starts only the fixed source-selected single-case owner. Hashes bind data, never grant authority. */
 function selectPrivateP8Admission(pairId,caseId=null){
  const pair=publicStockPair(pairId),selected=PRIVATE_P8_ADMISSIONS[pair.pairId];
@@ -708,7 +715,12 @@ export function openPrivateP8StockOwner({pairId,reviewPath,reviewSha256}){
  });
 }
 export async function main(args = process.argv.slice(2)) {
-  if(['--private-p8-session','--private-p8-precharge'].includes(args[0])){need(args[1]==='--pair','private-p8-pair-argument');const selected=selectPrivateP8Admission(args[2]);return args[0]==='--private-p8-session'?ordinaryMain(args.slice(3),true,selected):nativePrechargeMain(args.slice(3),selected);}
+  if(['--private-p8-session','--private-p8-publish','--private-p8-precharge'].includes(args[0])){
+    need(args.length===7&&args[1]==='--pair'&&['ltc-wow','btc-xmr'].includes(args[2]),'private-p8-pair-argument');
+    const selected=selectPrivateP8Admission(args[2]),reviewArgs=args.slice(3);
+    if(args[0]==='--private-p8-precharge')return nativePrechargeMain(reviewArgs,selected);
+    return ordinaryMain(reviewArgs,args[0]==='--private-p8-session',selected);
+  }
   if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){
     assertInventorySelectionWindow(PUBLIC_CREDIT_ADMISSION.inventory);
