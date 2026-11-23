@@ -1,10 +1,10 @@
-/** Exact independently reviewed public artifact placement only. No wallet or spending grant. */
+/** Exact independently reviewed Debian candidate placement only. */
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4787c5d10d6045ebb871a033cdc3e074.json',
-  reviewSha256: '3cf5ff748fe10e2a6c882fa04b30be714d8226615542c631006862a80aceb0be',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/6795a60d9981463b8425f846f07ed73a.json',
+  reviewSha256: 'c84af9f15c8d51ac5ff8aa7500ba8ecf7a6898b9fc56df6dd5880c7fdae33bdf',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4787c5d10d6045ebb871a033cdc3e074.independent.json',
-    sha256: 'f8e2eab04ab16a0a55766c7f6f2daecb026efa63300c0e5d45031a34547cf175',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/6795a60d9981463b8425f846f07ed73a.independent.json',
+    sha256: 'bd0eb3012a224e8bc510a1e5f3b7cb92b1566a624dcbd3483aa7ca440ca6d4d9',
   }),
 });
