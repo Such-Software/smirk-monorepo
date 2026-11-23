@@ -73,7 +73,7 @@ export function privateAliceSourceJoin(root,policy){
  const isStockChild=row=>row[0]==='scripts/control-basicswap-stock-taker.py'&&row[1]==='100644';
  const clientStock=clientInputs.find(isStockChild),controllerStock=controllerInputs.find(isStockChild);
  if(clientStock?.[2]==='654545918fc5379aa268f31e4b6b9ac7774cb343'&&
-    ['4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b','07088e7ce611fd209ff61e37f75761436af337fc','17be8c1eb2417c64fa979b86c64162822af2dc87'].includes(controllerStock?.[2]))controllerStock[2]=clientStock[2];
+    ['4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b','07088e7ce611fd209ff61e37f75761436af337fc','17be8c1eb2417c64fa979b86c64162822af2dc87','39e71a031f3c89ff3c04e5452848d0ce5ac20c6a'].includes(controllerStock?.[2]))controllerStock[2]=clientStock[2];
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

@@ -10,6 +10,7 @@ import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
+import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
 import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
 const h=n=>String(n).repeat(64),review={pairId:'btc-xmr',case32:h(1)};
 test('entry has finite commands and closed source refuses before runtime, browser or custody reads',()=>{
@@ -33,6 +34,16 @@ test('both custody selections pin the actual locked-browser consumer',()=>{
  const expected=createHash('sha256').update(file).digest('hex');
  assert.equal(password.pairs['ltc-wow'].consumerSha256,expected);
  assert.equal(privateAliceP8Policy('ltc-wow').custodyConsumerSha256,expected);
+});
+test('actual private stock selections use canonical bytes and pin the stock child',()=>{
+ const child=readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',import.meta.url));
+ const digest=createHash('sha256').update(child).digest('hex');
+ const inventory=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-inventory-selection.json',import.meta.url)));
+ const publication=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-publication-selection.json',import.meta.url)));
+ const owner=readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url));
+ assert.equal(inventory.childSha256,digest);
+ assert.equal(publication.pairs['ltc-wow'].terms.owner.childSha256,digest);
+ assert.equal(privateAliceP8Policy('ltc-wow').stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
 });
 test('locked browser startup waits before accepting a uniquely visible password field',async()=>{
  let visible=false;

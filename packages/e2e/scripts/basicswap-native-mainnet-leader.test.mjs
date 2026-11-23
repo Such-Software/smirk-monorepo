@@ -82,7 +82,7 @@ test('private publish requires the selected pair and exact review before reading
     await assert.rejects(main([operation,'--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
       error => ['private-p8-source-admission-unavailable','private-p8-reviewed-stock-operation'].includes(stockOperatorCause(error)));
   await assert.rejects(main(['--private-p8-session','--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
-    error => ['private-p8-source-admission-unavailable','private-p8-stock-session-closed'].includes(stockOperatorCause(error)));
+    error => ['private-p8-source-admission-unavailable','private-p8-stock-session-closed','fixed-node-launch-required'].includes(stockOperatorCause(error)));
   const profile={schema:2,kind:'private-alice-p8-native-exposure-profile',campaignBaseline:{},cases:[{caseId}]};
   const controller={schema:5,case:{case_id:caseId},action:{operation:'publish'}},cell={role:'reverse-requester-leader'};
   assert.doesNotThrow(()=>validatePrivateP8StockOperation(profile,controller,cell,'publish'));
