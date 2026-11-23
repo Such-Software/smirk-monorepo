@@ -1074,14 +1074,12 @@ class HistoryIntegrationTests(unittest.TestCase):
 
 class ReferenceTests(unittest.TestCase):
     def test_actual_router_form_parser_and_stock_persistence(self):
-        generator_path = SOURCE.with_name('generate-basicswap-bid-role-fixtures.py')
-        spec = importlib.util.spec_from_file_location('stock_taker_reference_generator', generator_path)
-        generator = importlib.util.module_from_spec(spec); spec.loader.exec_module(generator)
-        sys.path.insert(0, str(REFERENCE))
-        from basicswap import js_server
-        # generate() checks exact clean commit/source bytes and uses only :memory:.
-        with patch('socket.socket', side_effect=AssertionError('network prohibited')):
-            actual = generator.generate(REFERENCE)
+        generator = SOURCE.with_name('generate-basicswap-bid-role-fixtures.py')
+        # Keep the generator's permanent memory-only and network audit hook in its own process.
+        subprocess.run([sys.executable, '-B', str(generator), '--reference', str(REFERENCE), '--check'],
+                       check=True, timeout=60)
+        fixture_path = SOURCE.parents[1] / 'crates/basicswap-desktop-engine/tests/fixtures/stock-bid-roles.json'
+        actual = t.m.decode(fixture_path.read_bytes())
         # The pinned producer records zero at publish, but no production caller
         # invokes its confirmation updater. This is a cache defect, not evidence
         # of failed broadcast; only the separate inclusion/UTXO proof can admit it.
@@ -1095,8 +1093,6 @@ class ReferenceTests(unittest.TestCase):
             tree = ast.parse(path.read_text())
             self.assertFalse(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                                  and n.func.attr == 'markTxConfirmed' for n in ast.walk(tree)), str(path.relative_to(REFERENCE)))
-        retained = t.m.decode(generator.OUTPUT.read_bytes())
-        self.assertEqual(actual, retained)
         raw = INVENTORY_REFERENCE.read_bytes()
         self.assertEqual(t.m.sha(raw), t.INVENTORY_SHA)
         nodes = [node for node in ast.parse(raw).body if isinstance(node, ast.FunctionDef) and node.name in ('assemble', 'timestamp')]
@@ -1107,6 +1103,7 @@ class ReferenceTests(unittest.TestCase):
             inventory_fixture(home, iv_review, iv_baseline, INVENTORY_REFERENCE, namespace['assemble'])
             t.inventory_check(iv_review, iv_baseline, home)
         sys.path.insert(0, str(REFERENCE))
+        self.addCleanup(sys.path.remove, str(REFERENCE))
         from basicswap import js_server
         from basicswap.basicswap_util import SwapTypes
         from basicswap.chainparams import Coins
