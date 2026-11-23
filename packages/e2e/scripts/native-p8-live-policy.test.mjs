@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,chmodSync,writeFileSync,readFileSync,symlinkSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir,homedir} from 'node:os';
 import {join} from 'node:path';
-import {alicePrivateChromeP8Policy,privateAliceP8Policy,privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
+import {alicePrivateChromeP8Policy,privateAliceP8Policy,privateP8CaptureScopes,privateP8ReceiptCapture} from './native-p8-live-selection.mjs';
 import {PURPOSE,AMOUNTS,FEE_CAPS,STOCK,canonicalBytes,decodePublic,hash,validatePolicy,validateRuntimeReview,createEffectJournal,publicFile,readBoundRuntime,isBoundRuntimeReview,PAIR_SCOPES,validatePrivateP8PolicyTable,privateP8MachineSelection} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64),source='a'.repeat(40),now=1800000000000;
 test('machine custody refuses malformed routing and selects only the exact wallet case',t=>{
@@ -40,7 +40,7 @@ function fixture(){
 test('source selection admits only the reviewed minimum Alice case and runtime cannot activate another scope',()=>{
  const selected=privateAliceP8Policy('ltc-wow');validatePolicy(selected);
  assert.equal(selected.custody.walletRole,'alice');assert.equal(privateAliceP8Policy('btc-xmr'),null);assert.throws(()=>validatePolicy(null));
- assert.equal(privateP8ReceiptCapture['ltc-wow'],true);assert.equal(privateP8ReceiptCapture['btc-xmr'],false);
+ for(const [pair,scope] of Object.entries(privateP8CaptureScopes))assert.equal(privateP8ReceiptCapture[pair],scope!==null);
  for(const [ticker,principal]of [['LTC',selected.amounts.utxoAtoms],['WOW',selected.amounts.privacyAtoms]])assert.ok(BigInt(selected.campaign.caps[ticker])>=BigInt(principal));
  assert.ok(selected.oldIntentIds.length>0);
  assert.throws(()=>{selected.campaign.caps.LTC='99999999';});assert.throws(()=>{alicePrivateChromeP8Policy.custody.walletRole='bob';});

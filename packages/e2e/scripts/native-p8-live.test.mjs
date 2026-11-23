@@ -11,7 +11,7 @@ import {P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-liv
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment,openNativeSwap} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
-import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
+import {privateAliceP8Policy,privateP8CaptureScopes} from './native-p8-live-selection.mjs';
 const h=n=>String(n).repeat(64),review={pairId:'btc-xmr',case32:h(1)};
 test('entry has finite commands and closed source refuses before runtime, browser or custody reads',()=>{
  const args=['--run','--review','/synthetic/no-file','--expect-review',h(2),'--pair','btc-xmr'];assert.equal(parsePrivateP8Args(args).pairId,'btc-xmr');assert.throws(()=>admitPrivateP8Request(parsePrivateP8Args(args),null,'a'.repeat(40)));
@@ -44,8 +44,13 @@ test('actual private stock selections use canonical bytes and pin the stock chil
  const publication=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-publication-selection.json',import.meta.url)));
  const owner=readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url));
  assert.equal(inventory.childSha256,digest);
- assert.equal(publication.pairs['ltc-wow'].terms.owner.childSha256,digest);
- assert.equal(privateAliceP8Policy('ltc-wow').stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+ for(const [pair,selected] of Object.entries(publication.pairs)){
+  if(selected!==null)assert.equal(selected.terms.owner.childSha256,digest);
+  if(privateP8CaptureScopes[pair]!==null){
+   assert.equal(selected?.session,true);
+   assert.equal(privateAliceP8Policy(pair).stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+  }
+ }
 });
 test('readiness reports only the measured step and exact safe category',async()=>{
  const provider=new Error('fixture provider supplied unsafe text');provider.name='TimeoutError';
@@ -142,6 +147,26 @@ test('public assessment reader requests only the source-owned cache and backend 
  try{const result=await readPrivateAssessmentPublicState({evaluate:(fn,args)=>fn(args)});assert.equal(read,true);assert.equal(result.cache.ltcAddress,state.cache.ltcAddress);assert.equal(result.cache.publicKeys,undefined);assert.equal(result.cache.nostrPublicKey,undefined);assert.equal(result.unrelated,undefined);assert.equal(result.cache.xmrAddress,undefined);
  const bob=await readPrivateAssessmentPublicState({evaluate:(fn,args)=>fn(args)},'bob');assert.equal(bob.cache.xmrAddress,state.cache.xmrAddress);assert.equal(bob.cache.ltcAddress,undefined);}finally{if(prior===undefined)delete globalThis.chrome;else globalThis.chrome=prior;}
 });
+test('only the enrolled Bob default can identify a live backend without a saved choice',async()=>{
+ const now=Date.now(),state=publicState(now),binding=assessmentBinding(now);
+ const saved=await privateAlicePrechargeIdentity(state,state,binding,now,'bob');
+ state.backend=null;
+ binding.enrolledDefault={url:binding.backend,apiStyle:'namespaced',authenticatedFingerprint:binding.walletFingerprint,
+  artifactSha256:'c0fd6587531fb61c5be6fcc3a3a52d5f9a75199a30898f930ab6341d5bb03d00',
+  backendChunkSha256:'69abf1be4f89d2ec821598d07b1982778a6b70cdc76ce82dbe048db96c0387af'};
+ assert.deepEqual(await privateAlicePrechargeIdentity(state,state,binding,now,'bob'),saved);
+ for(const [key,wrong] of [['authenticatedFingerprint',null],['artifactSha256',h(1)],['backendChunkSha256',h(2)],
+                           ['url','https://other.invalid/api/v1'],['apiStyle','flat']]){
+  const changed={...binding,enrolledDefault:{...binding.enrolledDefault,[key]:wrong}};
+  await assert.rejects(privateAlicePrechargeIdentity(state,state,changed,now,'bob'));
+ }
+ for(const backend of [false,{},undefined,{url:binding.backend,apiStyle:'flat',chosenAt:now}]){
+  const changed={...state,backend};
+  await assert.rejects(privateAlicePrechargeIdentity(changed,changed,binding,now,'bob'));
+ }
+ await assert.rejects(privateAlicePrechargeIdentity(state,state,binding,now,'alice'));
+});
+
 test('stale, foreign, expired or changed public wallet/backend state refuses instead of reporting usable precharge identity',async()=>{
  const now=Date.now(),state=publicState(now),binding=assessmentBinding(now);
  const changes=[v=>v.cache.fingerprint='b'.repeat(64),v=>v.cache.unlockedAt=binding.unlockedAfterMs-1,v=>v.cache.unlockedAt=now+1,v=>v.cache.sessionExpiresAtMs=now,v=>v.cache.backendUrl='https://other.invalid/api/v1',v=>v.backend.url='https://other.invalid/api/v1',v=>v.backend.apiStyle='flat',v=>v.backend.chosenAt=now+1,v=>v.cache=null,v=>v.backend=null];

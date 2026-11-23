@@ -33,7 +33,7 @@ export async function readPrivateAssessmentPublicState(page,wallet='alice'){
   const values=await chrome.storage.local.get(keys),cache=values[keys[0]],backend=values[keys[1]];
   return {cache:cache?{fingerprint:cache.fingerprint,backendUrl:cache.backendUrl,unlockedAt:cache.unlockedAt,sessionExpiresAtMs:cache.sessionExpiresAtMs,
    ...Object.fromEntries(assets.map(asset=>[asset+'Address',cache.addresses?.[asset]]))}:null,
-   backend:backend?{url:backend.url,apiStyle:backend.apiStyle,chosenAt:backend.chosenAt}:null};
+   backend:backend==null?null:{url:backend.url,apiStyle:backend.apiStyle,chosenAt:backend.chosenAt}};
  },{keys,assets:assessmentAssets(wallet)});
 }
 /** The public cache writer derives this identity from the newly unlocked wallet.
@@ -47,9 +47,20 @@ export async function privateAlicePrechargeIdentity(before,after,binding,now=Dat
  const assets=assessmentAssets(wallet);
  need(assets.map(asset=>c[asset+'Address']).every(value=>typeof value==='string'&&value.length>0&&value.length<=512&&!/[\x00-\x20\x7f]/.test(value)),'p8-assessment-public-address-shape');
  const {keys,readBackendConfig,backendIdentity}=await publicContracts();
- const backend=await readBackendConfig({get:async key=>{need(key===keys[1],'p8-assessment-public-key');return before.backend;}});
- need(backend&&backend.url===binding.backend&&c.backendUrl===binding.backend&&backend.apiStyle==='namespaced'
-  &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
+ let backend=await readBackendConfig({get:async key=>{need(key===keys[1],'p8-assessment-public-key');return before.backend;}});
+ if(wallet==='bob'&&backend===null){
+  // The enrolled build uses this exact default when no durable preference exists.
+  const observed=binding.enrolledDefault;
+  need(observed?.artifactSha256==='c0fd6587531fb61c5be6fcc3a3a52d5f9a75199a30898f930ab6341d5bb03d00'
+   &&observed.backendChunkSha256==='69abf1be4f89d2ec821598d07b1982778a6b70cdc76ce82dbe048db96c0387af'
+   &&observed.authenticatedFingerprint===binding.walletFingerprint&&observed.apiStyle==='namespaced'
+   &&observed.url==='https://api.smirk.cash/api/v1'&&observed.url===binding.backend&&observed.url===c.backendUrl,
+   'p8-assessment-unverified-enrolled-default');
+  backend=observed;
+ }else{
+  need(backend&&backend.url===binding.backend&&c.backendUrl===binding.backend&&backend.apiStyle==='namespaced'
+   &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
+ }
  return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),...Object.fromEntries(assets.map(asset=>[asset+'AddressSha256',hash(Buffer.from(c[asset+'Address'],'utf8'))]))});
 }
 export async function openNativeSwap(page){
