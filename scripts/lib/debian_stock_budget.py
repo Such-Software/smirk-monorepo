@@ -205,6 +205,19 @@ def prepare_action(maker, parent, review, original, selection, request, deadline
     return '/json/bids/' + bid_id, {'accept': True}
 
 
+def checked_readback(record, case32, action, review_sha, intent_sha, now):
+    keys = {'schema','kind','case32','reviewSha256','intentSha256','offerId28','bidId28',
+            'bidState','observedAt','wireIdsSha256','acknowledgementRetained','settlementVerified'}
+    require(type(record) is dict and set(record) == keys and record['schema'] == 1
+            and record['kind'] == 'owned-stock-accept-readback' and record['case32'] == case32
+            and record['reviewSha256'] == review_sha and record['intentSha256'] == intent_sha
+            and record['offerId28'] == action['offer_id'] and record['bidId28'] == action['bid_id']
+            and record['bidState'] == 30 and type(record['observedAt']) is int
+            and 0 <= now-record['observedAt'] < 30 and hex_digest(record['wireIdsSha256'])
+            and record['acknowledgementRetained'] is False and record['settlementVerified'] is False,
+            'debian_stock_accept_readback_binding')
+
+
 def remote_action(parent, packet, commit, mode):
     """Only a fresh signature from the existing budget GO can reach the one stock POST."""
     require(mode in ('prepare', 'execute', 'status') and type(packet) is dict, 'debian_stock_worker_mode')
@@ -242,10 +255,19 @@ def remote_action(parent, packet, commit, mode):
     if mode == 'status':
         require(grant['operation'] == 'accept', 'debian_stock_accept_endpoint')
         directory = Path(local_case['directory'])
-        receipt = maker.decode(maker.read_bytes(directory / 'accept.receipt.json', private=True))
         marker = maker.decode(maker.read_bytes(directory.with_suffix('.accepted.json'), private=True))
-        require(receipt['offer_id'] == review['action']['offer_id'] and receipt['bid_id'] == review['action']['bid_id']
-                and marker['grantSha256'] == digest(canonical(grant)), 'debian_stock_status_original_acceptance')
+        require(marker['grantSha256'] == digest(canonical(grant)), 'debian_stock_status_original_acceptance')
+        if 'readbackSha256' in marker:
+            raw = maker.read_bytes(directory / 'accept.readback.json', private=True)
+            receipt = maker.decode(raw)
+            require(digest(raw) == marker['readbackSha256'] and not os.path.lexists(directory / 'accept.receipt.json')
+                    and receipt['offerId28'] == review['action']['offer_id'] and receipt['bidId28'] == review['action']['bid_id']
+                    and receipt['case32'] == selection['case32'] and receipt['reviewSha256'] == grant['reviewSha256']
+                    and receipt['acknowledgementRetained'] is False, 'debian_stock_status_original_acceptance')
+        else:
+            receipt = maker.decode(maker.read_bytes(directory / 'accept.receipt.json', private=True))
+            require(receipt['offer_id'] == review['action']['offer_id'] and receipt['bid_id'] == review['action']['bid_id'],
+                    'debian_stock_status_original_acceptance')
         raw = request('GET', grant['endpoint'])
         taker = parent.module('stock_taker_status', 'scripts/control-basicswap-stock-taker.py')
         return taker.public_bid_status(raw, review, review['action']['bid_id'], int(time.time()), marker['sender'])
@@ -262,14 +284,34 @@ def remote_action(parent, packet, commit, mode):
             require(method == 'POST' and endpoint == grant['endpoint'] and digest(canonical(body)) == grant['bodySha256'],
                     'debian_stock_budget_intent_changed')
             return maker.exchange(owner, parent.authenticate, deadline, method, endpoint, body)
-        result = maker.execute_action(local_review, packet['reviewSha256'], journal, dispatch, ready, deadline)
+        readback = {}
+        def observe(sender):
+            # execute_action calls this only after its one authenticated acceptance POST.
+            verify()
+            require(grant['operation'] == 'accept' and journal.uncertain, 'debian_stock_accept_readback_binding')
+            taker = parent.module('stock_taker_readback', 'scripts/control-basicswap-stock-taker.py')
+            shared = taker.private_stock_module('lib/basicswap_ltc_accept_readback.py')
+            proof = shared.acceptance_wire_record(maker, owner, journal, local_review, deadline, request, sender,
+                                                  {'device':2050, 'inode':67264421}, packet['reviewSha256'])
+            verify()
+            journal.write('accept.readback.json', proof)
+            journal.uncertain = False
+            readback['proof'] = proof
+            return {'operation':'accept','offer_id':review['action']['offer_id'],
+                    'bid_id':review['action']['bid_id'],'bid_sender_address':sender,'settlement_verified':False}
+
+        result = maker.execute_action(local_review, packet['reviewSha256'], journal, dispatch, ready, deadline,
+                                      readback_acceptance=observe if grant['operation']=='accept' else None)
         if result['operation'] == 'accept':
             path = Path(local_case['directory']).with_suffix('.accepted.json')
             sender = result['bid_sender_address']
             maker.modern_reference().checked_smsg_address(sender)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, 'wb') as stream:
-                stream.write(canonical({'grantSha256': digest(canonical(grant)), 'sender': sender}))
+                marker = {'grantSha256': digest(canonical(grant)), 'sender': sender}
+                if readback:
+                    marker['readbackSha256'] = digest(canonical(readback['proof']))
+                stream.write(canonical(marker))
                 stream.flush()
                 os.fsync(stream.fileno())
             directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -279,7 +321,8 @@ def remote_action(parent, packet, commit, mode):
                 os.close(directory)
         return {'phase': 'result', 'case32': selection['case32'], 'intentSha256': grant['intentSha256'],
                 'operation': result['operation'], 'offerId28': result['offer_id'], 'bidId28': result.get('bid_id'),
-                'stockAcknowledgementOnly': True, 'settlementVerified': False}
+                'stockAcknowledgementOnly': not readback, 'settlementVerified': False,
+                **({'readback':readback['proof']} if readback else {})}
     finally:
         journal.close()
 
@@ -321,10 +364,11 @@ def mac_action(parent, review, review_sha, journal, channel, original_raw, invok
     channel.before_post(journal)
     signed = sign_after_budget(maker, review, review_sha, journal, endpoint, body, parent.source_commit())
     result = invoke('execute', packet | {'signed': signed})
-    require(type(result) is dict and set(result) == {'phase','case32','intentSha256','operation','offerId28','bidId28',
-            'stockAcknowledgementOnly','settlementVerified'} and result['phase'] == 'result'
+    fallback = type(result) is dict and 'readback' in result
+    require(type(result) is dict and set(result) == ({'phase','case32','intentSha256','operation','offerId28','bidId28',
+            'stockAcknowledgementOnly','settlementVerified'} | ({'readback'} if fallback else set())) and result['phase'] == 'result'
             and result['case32'] == case['case_id'] and result['operation'] == operation and hex_digest(result['offerId28'],56)
-            and result['intentSha256'] == signed['grant']['intentSha256'] and result['stockAcknowledgementOnly'] is True
+            and result['intentSha256'] == signed['grant']['intentSha256'] and result['stockAcknowledgementOnly'] is (not fallback)
             and result['settlementVerified'] is False, 'debian_stock_publication_or_acceptance_unknown')
     ids = {'offer_id': result['offerId28']}
     if operation == 'accept':
@@ -333,12 +377,31 @@ def mac_action(parent, review, review_sha, journal, channel, original_raw, invok
         ids['bid_id'] = result['bidId28']
     else:
         require(result['bidId28'] is None, 'debian_stock_publication_result_changed')
-    journal.finish(operation, ids)
+    readback_digest = None
+    if fallback:
+        require(operation == 'accept' and channel.observe_bid and channel.phase == 'spent' and journal.uncertain
+                and not journal.exists('accept.receipt.json'), 'debian_stock_accept_readback_binding')
+        # The remote journal has its own case directory and consequently a different case digest.
+        # Rebuild that exact signed review's local intent and bind both records to their own bytes.
+        remote = review | {'case': case | {'directory': str(parent.debian.PROFILE.parent / ('smirk-btc-stock-' + case['case_id']))}}
+        local_intent = journal.read('accept.intent.json')
+        remote_intent = local_intent | {'case_sha256': maker.case_binding(remote)}
+        proof = result['readback']
+        checked_readback(proof, case['case_id'], review['action'], review_sha, digest(canonical(remote_intent)), int(time.time()))
+        channel.check()
+        require(digest(canonical(local_intent)) == signed['grant']['intentSha256'], 'debian_stock_accept_readback_binding')
+        record = proof | {'intentSha256':signed['grant']['intentSha256']}
+        journal.write('accept.readback.json',record)
+        journal.uncertain = False
+        readback_digest = digest(canonical(record))
+    else:
+        journal.finish(operation, ids)
     def status():
         require(operation == 'accept', 'debian_stock_accept_endpoint')
         journal.check()
         return invoke('status', packet | {'signed': signed})
-    return {'operation': operation, **ids, 'settlement_verified': False}, status
+    return {'operation': operation, **ids, 'settlement_verified': False,
+            **({'accept_readback_sha256':readback_digest} if readback_digest else {})}, status
 
 
 def uses_debian_reference(review, maker):

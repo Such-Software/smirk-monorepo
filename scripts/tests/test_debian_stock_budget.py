@@ -101,15 +101,15 @@ class BudgetTest(unittest.TestCase):
         maker = parent.maker
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp).resolve()
-            for lost in (False, True):
-                case = self.case | {'directory':str(folder / ('lost' if lost else 'success')),
+            for outcome in ('acknowledged','readback','mismatched','lost'):
+                case = self.case | {'directory':str(folder / outcome),
                                     'offer_ttl_secs':600, 'lock_secs':7200, 'valid_until':self.now+1800,
                                     'local_messaging_address':'SyntheticStockSenderForUnitTestsOnly',
                                     'ltc_fee_rate':'1', 'wow_fee_rate':'1', 'max_ltc_fee_rate':'2', 'max_wow_fee_rate':'2'}
                 review = self.review | {'case': case, 'referenceEvidence': {'path': 'fixture', 'sha256': '1'*64},
                                         'action': {'operation':'accept', 'offer_id': '2'*56, 'bid_id': '3'*56}}
                 journal = maker.Journal(review)
-                channel = Mock()
+                channel = Mock(observe_bid=True,phase='spent')
                 journal.channel = channel
                 review_sha = self.grant['reviewSha256']
                 # The real maker journal requires an original acknowledged publication.
@@ -123,7 +123,7 @@ class BudgetTest(unittest.TestCase):
                 def sign(*args):
                     self.assertEqual(trace, ['prepare','go'])
                     trace.append('sign')
-                    return {'grant':{'intentSha256':self.grant['intentSha256']}}
+                    return {'grant':{'intentSha256':b.digest(b.canonical(journal.read('accept.intent.json')))}}
                 def invoke(stage, packet):
                     trace.append(stage)
                     if stage == 'prepare':
@@ -132,26 +132,44 @@ class BudgetTest(unittest.TestCase):
                                 'reviewSha256':review_sha, 'financialAuthority':False}
                     self.assertTrue(journal.exists('accept.intent.json'))
                     self.assertFalse(journal.exists('accept.receipt.json'))
-                    if lost:
+                    if outcome == 'lost':
                         raise b.Refusal('debian_stock_worker_outcome_unknown')
-                    return {'phase':'result', 'case32':case['case_id'], 'intentSha256':self.grant['intentSha256'],
-                            'operation':'accept', 'offerId28':'2'*56, 'bidId28':'3'*56,
-                            'stockAcknowledgementOnly':True, 'settlementVerified':False}
+                    intent = journal.read('accept.intent.json')
+                    result = {'phase':'result', 'case32':case['case_id'], 'intentSha256':b.digest(b.canonical(intent)),
+                              'operation':'accept', 'offerId28':'2'*56, 'bidId28':'3'*56,
+                              'stockAcknowledgementOnly':outcome=='acknowledged', 'settlementVerified':False}
+                    if outcome in ('readback','mismatched'):
+                        remote = review | {'case':case | {'directory':str(parent.debian.PROFILE.parent / ('smirk-btc-stock-' + case['case_id']))}}
+                        remote_intent = intent | {'case_sha256':maker.case_binding(remote)}
+                        proof = {'schema':1,'kind':'owned-stock-accept-readback','case32':case['case_id'],
+                                 'reviewSha256':review_sha,'intentSha256':b.digest(b.canonical(remote_intent)),
+                                 'offerId28':'2'*56,'bidId28':'3'*56,'bidState':30,'observedAt':self.now,
+                                 'wireIdsSha256':'c'*64,'acknowledgementRetained':False,'settlementVerified':False}
+                        if outcome=='mismatched':
+                            proof['intentSha256']=result['intentSha256']
+                        result['readback']=proof
+                    return result
                 with patch.object(parent,'baseline'), patch.object(b,'read_selection',return_value=self.selection), \
                      patch.object(b,'operation_review'), patch.object(maker,'require_ordinary_plan_owner'), \
                      patch.object(b,'sign_after_budget',side_effect=sign):
-                    if lost:
-                        with self.assertRaisesRegex(b.Refusal,'outcome_unknown'):
+                    failed = outcome in ('lost','mismatched')
+                    if failed:
+                        with self.assertRaisesRegex(b.Refusal,'outcome_unknown|readback_binding'):
                             b.mac_action(parent,review,review_sha,journal,channel,b'fixture',invoke)
                     else:
                         result, _ = b.mac_action(parent,review,review_sha,journal,channel,b'fixture',invoke)
                         self.assertFalse(result['settlement_verified'])
                     self.assertEqual(trace, ['prepare','go','sign','execute'])
-                    self.assertEqual(journal.exists('accept.receipt.json'), not lost)
+                    self.assertEqual(journal.exists('accept.receipt.json'),outcome=='acknowledged')
+                    self.assertEqual(journal.exists('accept.readback.json'),outcome=='readback')
+                    if outcome=='readback':
+                        record=journal.read('accept.readback.json')
+                        self.assertEqual(record['intentSha256'],b.digest(b.canonical(journal.read('accept.intent.json'))))
+                        self.assertEqual(result['accept_readback_sha256'],b.digest(b.canonical(record)))
                     with self.assertRaisesRegex(b.Refusal,'already_attempted'):
                         b.mac_action(parent,review,review_sha,journal,channel,b'fixture',invoke)
                 journal.close()
-                if lost:
+                if failed:
                     with self.assertRaisesRegex(maker.Refusal,'prior_submission_unknown'):
                         maker.Journal(review)
 

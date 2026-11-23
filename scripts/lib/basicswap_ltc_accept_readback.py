@@ -12,14 +12,28 @@ def observe(m, channel, owner, journal, review, deadline, request, sender, histo
     need = m.need
     case, action = review['case'], review['action']
     offer_id, bid_id = action['offer_id'], action['bid_id']
-    endpoint = '/json/bids/' + bid_id
     need(channel.phase == 'spent' and channel.observe_bid and journal.uncertain
          and review['schema'] == 5 and case['peer'] == 'peer-a' and case['protocol'] == 8
          and case['stock_side'] == 'Maker' and case.get('pairId', 'ltc-wow') == 'ltc-wow'
          and case['direction'] == 'WowForLtc' and action['operation'] == 'accept',
          'private_p8_accept_readback_scope')
+    record = acceptance_wire_record(m, owner, journal, review, deadline, request, sender, history, channel.review_digest)
+    channel.check()
+    journal.write('accept.readback.json', record)
+    journal.uncertain = False
+    return {'operation': 'accept', 'offer_id': offer_id, 'bid_id': bid_id,
+            'bid_sender_address': sender, 'settlement_verified': False,
+            'accept_readback_sha256': m.sha(m.canonical(record))}
+
+
+def acceptance_wire_record(m, owner, journal, review, deadline, request, sender, history, review_sha):
+    """Build a proof from the pinned stock DB node and the authenticated direct bid."""
+    need = m.need
+    case, action = review['case'], review['action']
+    offer_id, bid_id = action['offer_id'], action['bid_id']
+    endpoint = '/json/bids/' + bid_id
     intent = journal.read('accept.intent.json')
-    need(intent['review_sha256'] == channel.review_digest and intent['path'] == endpoint
+    need(intent['review_sha256'] == review_sha and intent['path'] == endpoint
          and intent['body'] == {'accept': True} and not journal.exists('accept.receipt.json'),
          'private_p8_accept_readback_intent')
     current = request('GET', endpoint)
@@ -72,16 +86,11 @@ def observe(m, channel, owner, journal, review, deadline, request, sender, histo
     finally:
         connection.close()
     owner.check()
-    channel.check()
     current_node = db.lstat()
     need((current_node.st_dev, current_node.st_ino) == expected, 'private_p8_accept_readback_database')
     record = {'schema': 1, 'kind': 'owned-stock-accept-readback', 'case32': case['case_id'],
-              'reviewSha256': channel.review_digest, 'intentSha256': m.sha(m.canonical(intent)),
+              'reviewSha256': review_sha, 'intentSha256': m.sha(m.canonical(intent)),
               'offerId28': offer_id, 'bidId28': bid_id, 'bidState': 30, 'observedAt': now,
               'wireIdsSha256': m.sha(m.canonical([row[1].hex() for row in messages])),
               'acknowledgementRetained': False, 'settlementVerified': False}
-    journal.write('accept.readback.json', record)
-    journal.uncertain = False
-    return {'operation': 'accept', 'offer_id': offer_id, 'bid_id': bid_id,
-            'bid_sender_address': sender, 'settlement_verified': False,
-            'accept_readback_sha256': m.sha(m.canonical(record))}
+    return record
