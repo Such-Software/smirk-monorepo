@@ -1,4 +1,4 @@
-/** Restrictive expected Alice P8 requester cohort. Q2 identity and custody remain separately admitted. */
+/** Private P8 requester cohorts. Each build still requires its exact evidence and wallet identity. */
 import type {OrdinaryReverseAdmission,OrdinaryReverseSupport} from './native-ordinary-reverse-admission';
 export interface PrivateBrowserCandidatePin {
  readonly evidenceSha256:string;
@@ -38,6 +38,45 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
         "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
+        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
+        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
+        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
+        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
+      },
+      "purpose": "historical-reverse-requester"
+    }
+  },
+  {
+    "evidenceSha256": "28bf347317ba04bfdafe5dc2c9defc89e14bb73a1120a7276fd63072135c7c83",
+    "walletFingerprint": "8e742f6a07bcfff4e5503a0acf934faa0bf1b715c2b8edc7c68036a6db194eba",
+    "initial": {
+      "schema": 1,
+      "reviewSha256": "b6afde9e596e886edf765c449f63ff0e83f5724b77997d2ac80a9860ac7823fb",
+      "surface": "browser",
+      "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
+      "source": {
+        "algorithmId": "BasicSwap/BTC-XMR/reverse-settlement/v1",
+        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
+        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
+        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
+        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
+      },
+      "purpose": "ordinary-reverse-requester",
+      "limits": {
+        "ltcFundingFeeAtoms": "10000",
+        "ltcPrincipalAtoms": "100001",
+        "wowDepositFeeAtoms": "100000000",
+        "wowPrincipalAtoms": "1000000001",
+        "wowSweepFeeAtoms": "100000000"
+      }
+    },
+    "historical": {
+      "schema": 1,
+      "reviewSha256": "b6afde9e596e886edf765c449f63ff0e83f5724b77997d2ac80a9860ac7823fb",
+      "surface": "browser",
+      "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
+      "source": {
+        "algorithmId": "BasicSwap/BTC-XMR/reverse-settlement/v1",
         "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
         "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
         "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
