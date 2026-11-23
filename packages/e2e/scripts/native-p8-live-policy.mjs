@@ -115,7 +115,7 @@ export function validateRuntimeReview(value,policy,source,now=Date.now()){
  need(value.profile!==value.out&&!value.profile.startsWith(value.out+'/')&&!value.out.startsWith(value.profile+'/')&&value.artifactDirectory!==value.profile&&value.artifactDirectory!==value.out,'p8-runtime-root-overlap');
  need(canonicalValue(value.campaign)===canonicalValue(policy.campaign),'p8-runtime-original-campaign');
  if(value.mode==='assess'){need(['offer','stockReference','stockAcceptReview','stockInspectReview','associationApproval'].every(key=>value[key]===null),'p8-assessment-cannot-carry-stock-or-effect-scope');return value;}
- need(typeof value.associationApproval==='string'&&value.associationApproval.startsWith('/home/jw/Build/')&&resolve(value.associationApproval)===value.associationApproval,'p8-runtime-path');
+ need(value.associationApproval===join(value.out,'stock-association.json'),'p8-stock-association-path');
  for(const name of ['stockAcceptReview','stockInspectReview']){exact(value[name],['path','sha256'],'p8-stock-review-fields');need(typeof value[name].path==='string'&&isAbsolute(value[name].path)&&resolve(value[name].path)===value[name].path&&hex(value[name].sha256),'p8-stock-review-reference');}
  exact(value.stockReference,['source','version','protocol','peer','observedAt','validUntil','receiptPath','receiptSha256'],'p8-stock-reference-fields');
  need(Object.entries(STOCK).every(([key,item])=>value.stockReference[key]===item)&&hex(value.stockReference.receiptSha256)
@@ -132,7 +132,7 @@ export function validateRuntimeReview(value,policy,source,now=Date.now()){
 export function validateAssociation(value,review,factsSha256,now=Date.now()){
  exact(value,['schema','purpose','case32','controllerSourceCommit40','clientSourceCommit40','nativeBuildSourceCommit40','nativeCanonicalSourceCommit40','factsSha256','createdAt','validUntil','stockAcceptReviewSha256','stockInspectReviewSha256'],'p8-association-fields');
  need(value.schema===1&&value.purpose==='alice-p8-exact-wire-association'&&value.case32===review.case32&&value.controllerSourceCommit40===review.controllerSourceCommit40&&value.clientSourceCommit40===review.clientSourceCommit40&&value.nativeBuildSourceCommit40===review.nativeBuildSourceCommit40&&value.nativeCanonicalSourceCommit40===review.nativeCanonicalSourceCommit40
-  &&value.factsSha256===factsSha256&&hex(value.stockAcceptReviewSha256)&&hex(value.stockInspectReviewSha256),'p8-association-binding');
+  &&value.factsSha256===factsSha256&&value.stockAcceptReviewSha256===review.stockAcceptReview.sha256&&value.stockInspectReviewSha256===review.stockInspectReview.sha256,'p8-association-binding');
  need(Number.isSafeInteger(value.createdAt)&&value.createdAt<=now&&Number.isSafeInteger(value.validUntil)&&now<value.validUntil&&value.validUntil<=review.validUntil,'p8-association-expired');
  return value;
 }

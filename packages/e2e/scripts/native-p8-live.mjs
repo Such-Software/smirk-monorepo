@@ -57,7 +57,7 @@ export async function mainPrivateP8(args){
  const binding={schema:1,purpose:PURPOSE,walletRole:policy.custody.walletRole,profile:policy.custody.profile,ownerDirectory:policy.custody.ownerDirectory,pairId:review.pairId,case32:review.case32,sourceCommit40:source.controllerSourceCommit40,reviewSha256:input.sha256,walletFingerprint:review.walletFingerprint,extensionId:review.extensionId,credentialValuesIncluded:false};
  if(input.mode==='--custody-binding')return binding;
  if(input.mode==='--owner'){const {runPrivateP8Owner}=await import('./native-p8-owner.mjs');return runPrivateP8Owner({root:ROOT,input,review,policy});}
- if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner,prechargePrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner,args=>prechargePrivateP8StockOwner({...args,campaign:policy.campaign,campaignDirectory:policy.campaignDirectory,oldIntentIds:policy.oldIntentIds}));return null;}
+ if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {assertPrivateP8StockInputs,servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');assertPrivateP8StockInputs(review);await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner);return null;}
  const admitted=await qualify(input,policy,source,review);
  if(review.mode==='assess'){const {preparePrivateAssessment}=await import('./native-p8-assess.mjs');await preparePrivateAssessment();}
  if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
@@ -82,7 +82,12 @@ export async function mainPrivateP8(args){
     writeFileSync(join(review.out,'readonly-four-asset-assessment.json'),canonicalBytes(assessment),{mode:0o600,flag:'wx'});
     return assessment;
    }
-   await page.getByTestId('nav-tab-settings').click();await page.getByTestId('settings-autolock-select').selectOption('240');await page.getByTestId('nav-tab-swap').click();await page.getByTestId('swap-provider-p2p_nostr').click();await page.getByRole('button',{name:'Browse',exact:true}).click();
+   await page.getByTestId('nav-tab-settings').click({timeout:12000});
+   await page.getByTestId('settings-autolock-select').selectOption('240',{timeout:12000});
+   const {pairScope}=await import('./native-p8-live-policy.mjs');
+   const {openPrivateAssessmentUi}=await import('./native-p8-assess.mjs');
+   await openPrivateAssessmentUi(page,pairScope(review.pairId));
+   await page.getByTestId('native-swap-route').getByRole('button',{name:'Browse',exact:true}).click({timeout:10000});
    return drivePrivateAliceP8Ui({context,page,origin,review,password,assertCurrent,stock:channel,footageTypes,signal:controller.signal});
   },async value=>{retirement=value;writeFileSync(join(review.out,'browser-retirement.json'),canonicalBytes(value),{mode:0o600,flag:'wx'});});
  }catch(error){caught=error;}finally{password='';try{await channel?.close();}catch(error){caught??=error;}channel?.dispose();clearInterval(timer);process.off('SIGTERM',abort);process.off('SIGINT',abort);if(release)try{await release(retirement?.terminal===true);}catch(error){caught??=error;}}
