@@ -17,9 +17,27 @@ const ORIGINAL=Object.freeze({extension:BASE+'/prepared/extension',profile:BASE+
  preparation:BASE+'/prepared/preparation.json',preparationSha256:'ad766a68881aec2ee187afd3d1ed4b26d8f791ac8df2cbd55b06c0502ef2a5cc'});
 const RESTORED_ALICE=BASE+'/alice-vault-profile-r1';
 const DEBIAN_ASSEMBLY='mac-verified-private-chrome-assembly-v1';
+const BOB_ASSEMBLY='mac-verified-bob-private-chrome-assembly-v1';
+const BOB=Object.freeze({
+ profile:BASE+'/bob-vault-profile-r2',
+ candidateDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-4cec2961-candidate-r3/staged',
+ candidateCommit:'4cec2961bd103d0304ded149274a4d7c9cc80e4d',
+ candidateGraph:'c0fd6587531fb61c5be6fcc3a3a52d5f9a75199a30898f930ab6341d5bb03d00',
+ predecessorGraph:'1261be386b059167e08141bafc628c3e692d19ebbd67336a9a11a72555dfcf44',
+ profileSha256:'d07cdda2e3333043381adc451face05ec041e503504eba166ea4508e41d97a47',
+ aliceProfileSha256:'eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e',
+ walletFingerprint:'8e742f6a07bcfff4e5503a0acf934faa0bf1b715c2b8edc7c68036a6db194eba',
+ assessmentSha256:'b9367ddf96b33811c7596ffacb67a9c37be3617d7378af0c36dee5fc025aff7b',
+ nativeAdmissionSha256:'60514f5d63d9ab82b11a04046955f58c43c4c00d6ef4a56ad087f5fb88bb3ea4',
+ candidateEvidenceSha256:'28bf347317ba04bfdafe5dc2c9defc89e14bb73a1120a7276fd63072135c7c83',
+ assemblyLogSha256:'0d41e87abd38f868926039d0f80023a1bc797909207441b15a36c8202cb807a3',
+});
+const bobPlacement=review=>review.evidence?.kind===BOB_ASSEMBLY;
+const debianPlacement=review=>review.evidence?.kind===DEBIAN_ASSEMBLY||bobPlacement(review);
+const profileDigest=value=>hash(Buffer.from(canonical(value)+'\n'));
 const DEBIAN_SIGNERS='/home/jw/Build/such-fleet/smirk-p8-local-tooling/source-status-readback/allowed-signers';
 const DEBIAN_SIGNERS_SHA='d0f45780e77acc04be3e71e155745ec12a3514eca5317ea89b7184ffb766ae76';
-const originalProfile=review=>review.evidence?.kind===DEBIAN_ASSEMBLY?RESTORED_ALICE:ORIGINAL.profile;
+const originalProfile=review=>bobPlacement(review)?BOB.profile:debianPlacement(review)?RESTORED_ALICE:ORIGINAL.profile;
 const FLEET='/home/jw/src/such-fleet-smirk-p8-verifier-20261120';
 const FLEET_COMMIT='85b1819e7f7dd2f9230fc880347cd67ba1243721';
 const SELF='packages/e2e/scripts/ordinary-artifact-placement.mjs';
@@ -32,7 +50,7 @@ const SOURCE_FILES=Object.freeze([SELF,
  'packages/e2e/fixtures/E-swaps-build.mjs','packages/e2e/scripts/rebind-release-candidate.mjs',
  'packages/e2e/fixtures/release-candidate.mjs','packages/e2e/fixtures/release-candidate.json',
  'scripts/release-artifacts.mjs','scripts/release-admission.mjs','scripts/stage-collected-candidate.mjs','scripts/native-release-product.mjs']);
-const MODES=Object.freeze(['standard-vite-browser-qualification-v1','protected-private-chrome-assembly-v1',DEBIAN_ASSEMBLY,'staged-recording-candidate-v1']);
+const MODES=Object.freeze(['standard-vite-browser-qualification-v1','protected-private-chrome-assembly-v1',DEBIAN_ASSEMBLY,BOB_ASSEMBLY,'staged-recording-candidate-v1']);
 const hash=raw=>createHash('sha256').update(raw).digest('hex');
 const canonical=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(canonical).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}';
 const hex=(v,n=64)=>typeof v==='string'&&new RegExp('^[0-9a-f]{'+n+'}$').test(v)&&/[1-9a-f]/.test(v);
@@ -91,7 +109,7 @@ async function directory(path,{privateLeaf=false}={}){
 const rootIdentity=s=>({device:String(s.dev),inode:String(s.ino),uid:String(s.uid)});
 async function reference(value,h,limit=1024*1024){
  fields(value,['path','sha256'],'placement_reference_schema');need(absolute(value.path)&&hex(value.sha256),'placement_reference_schema');
- need(value.path.startsWith('/home/jw/Build/')&&[ORIGINAL.profile,RESTORED_ALICE].every(profile=>value.path!==profile&&!value.path.startsWith(profile+'/')),'placement_public_reference_scope');
+ need(value.path.startsWith('/home/jw/Build/')&&[ORIGINAL.profile,RESTORED_ALICE,BOB.profile].every(profile=>value.path!==profile&&!value.path.startsWith(profile+'/')),'placement_public_reference_scope');
  await directory(dirname(value.path));const raw=await h.read(value.path,limit);need(hash(raw)===value.sha256,'placement_reference_changed');return raw;
 }
 async function jsonReference(value,h,limit){return h.parse(await reference(value,h,limit));}
@@ -158,21 +176,33 @@ async function protectedSource(head,h){
  groupAbsent(child.pid);need(await fleetSource(h)===before,'placement_fleet_gate_changed');
 }
 function reviewShape(review,expected){
+ const bob=bobPlacement(review);
  fields(review,['schema','kind','operationId','reviewedAt','validUntil','codeBaseCommit','sourceInputs','runtime','out','profileIdentity',
-  'oldArtifactSha256','newArtifactSha256','candidateDirectory','candidateClientCommit','native','evidence','process','retirement','financialAuthority'],'placement_review_schema');
- need(review.schema===1&&review.kind==='original-alice-ordinary-artifact-placement'&&review.financialAuthority===false
+  'oldArtifactSha256','newArtifactSha256','candidateDirectory','candidateClientCommit','native','evidence','process','retirement','financialAuthority',...(bob?['alice']:[])],'placement_review_schema');
+ need(review.schema===1&&review.kind===(bob?'original-bob-ordinary-artifact-placement':'original-alice-ordinary-artifact-placement')&&review.financialAuthority===false
   &&/^[0-9a-f]{32}$/.test(review.operationId)&&hex(expected)&&Number.isSafeInteger(review.reviewedAt)&&Number.isSafeInteger(review.validUntil)
   &&review.validUntil>review.reviewedAt&&review.validUntil<=review.reviewedAt+86400000,'placement_review_scope');
  need(review.out===BASE+'/ordinary-placement/runs/'+review.operationId&&absolute(review.candidateDirectory)&&review.candidateDirectory.startsWith('/home/jw/Build/')
   &&hex(review.candidateClientCommit,40)&&hex(review.oldArtifactSha256)&&hex(review.newArtifactSha256)&&review.oldArtifactSha256!==review.newArtifactSha256,'placement_review_paths');
- for(const fixed of [ORIGINAL.extension,ORIGINAL.profile,RESTORED_ALICE,ORIGINAL.ownerDirectory,review.out])need(review.candidateDirectory!==fixed&&!review.candidateDirectory.startsWith(fixed+'/')&&!fixed.startsWith(review.candidateDirectory+'/'),'placement_candidate_overlap');
+ for(const fixed of [ORIGINAL.extension,ORIGINAL.profile,RESTORED_ALICE,BOB.profile,ORIGINAL.ownerDirectory,review.out])need(review.candidateDirectory!==fixed&&!review.candidateDirectory.startsWith(fixed+'/')&&!fixed.startsWith(review.candidateDirectory+'/'),'placement_candidate_overlap');
  fields(review.runtime,['nodePath','nodeVersion','nodeSha256'],'placement_runtime_schema');need(absolute(review.runtime.nodePath)&&hex(review.runtime.nodeSha256)&&/^v[0-9]+\.[0-9]+\.[0-9]+$/.test(review.runtime.nodeVersion),'placement_runtime_schema');
  fields(review.native,['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','walletJavascriptDigest32'],'placement_native_schema');
  need(Object.values(review.native).every(v=>hex(v)),'placement_native_schema');
  need(review.evidence&&MODES.includes(review.evidence.kind),'placement_evidence_kind');
+ if(bob){
+  fields(review.alice,['profileIdentity','process','retirement'],'placement_bob_alice_retirement_schema');
+  need(review.candidateDirectory===BOB.candidateDirectory&&review.candidateClientCommit===BOB.candidateCommit
+   &&review.oldArtifactSha256===BOB.predecessorGraph&&review.newArtifactSha256===BOB.candidateGraph
+   &&profileDigest(review.profileIdentity)===BOB.profileSha256&&profileDigest(review.alice.profileIdentity)===BOB.aliceProfileSha256,
+   'placement_bob_exact_predecessor_candidate_profiles');
+  for(const receipt of [review.process,review.retirement,review.alice.process,review.alice.retirement])
+   fields(receipt,['path','sha256'],'placement_reference_schema');
+  need(review.process.sha256!==review.alice.process.sha256&&review.retirement.sha256!==review.alice.retirement.sha256,
+   'placement_bob_distinct_retirement_receipts');
+ }
 }
-async function retirement(review,h){
- const processReceipt=await jsonReference(review.process,h,65536),r=await jsonReference(review.retirement,h,65536);
+async function profileRetirement(receipts,profilePath,h,{debian=false}={}){
+ const processReceipt=await jsonReference(receipts.process,h,65536),r=await jsonReference(receipts.retirement,h,65536);
  need(processReceipt.schema===1&&processReceipt.kind==='retained-funding-browser-process'&&Number.isSafeInteger(processReceipt.pid)&&processReceipt.pid>1
   &&processReceipt.processGroup===processReceipt.pid&&processReceipt.uid===process.getuid()&&processReceipt.financialAuthority===false&&hex(processReceipt.reviewedExecutableSha256)
   &&['linux-proc-start-ticks','darwin-ps-lstart'].includes(processReceipt.startKind)&&typeof processReceipt.start==='string'&&processReceipt.start.length>0,'placement_process_receipt');
@@ -180,13 +210,21 @@ async function retirement(review,h){
   &&r.directChildTerminal===true&&r.groupAbsent===true&&r.cdpDisconnected===true&&r.callbackTerminal===true&&r.originalProfileRetained===true
   &&r.normalExit===true&&r.terminal===true&&r.retirementErrors===0&&Array.isArray(r.signals)&&r.signals.length===0
   &&r.executableSha256===processReceipt.reviewedExecutableSha256,'placement_retirement_unqualified');
- if(review.evidence.kind===DEBIAN_ASSEMBLY)need(processReceipt.uid===1000&&processReceipt.startKind==='linux-proc-start-ticks'
+ if(debian)need(processReceipt.uid===1000&&processReceipt.startKind==='linux-proc-start-ticks'
   &&/^[1-9][0-9]*$/.test(processReceipt.start),'placement_debian_process_identity');
  groupAbsent(r.processGroup);
- const profilePath=originalProfile(review);
  for(const name of ['SingletonLock','SingletonCookie','SingletonSocket'])await absent(join(profilePath,name),'placement_profile_lock_present');
- const profile=await h.profile(profilePath);need(equal(profile,review.profileIdentity),'placement_profile_identity_changed');
+ const profile=await h.profile(profilePath);need(equal(profile,receipts.profileIdentity),'placement_profile_identity_changed');
  return {processReceipt,retirement:r};
+}
+async function retirement(review,h){
+ const observed=await profileRetirement(review,originalProfile(review),h,{debian:debianPlacement(review)});
+ if(bobPlacement(review)){
+  const alice=await profileRetirement(review.alice,RESTORED_ALICE,h,{debian:true});
+  need(observed.processReceipt.processGroup!==alice.processReceipt.processGroup||observed.processReceipt.start!==alice.processReceipt.start,
+   'placement_bob_distinct_browser_observations');
+ }
+ return observed;
 }
 function nativeGraph(inventory,review,h){
  const raw=inventory.bytes.get('native-swap/provenance.json');need(raw,'placement_native_provenance_missing');const p=h.parse(raw),n=review.native;
@@ -204,7 +242,7 @@ function nativeGraph(inventory,review,h){
  return {provenanceSha256:hash(raw),manifestSha256:hash(inventory.bytes.get('manifest.json'))};
 }
 async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
- const e=review.evidence;
+ const e=review.evidence,bob=bobPlacement(review);
  fields(e,['kind','assessment'],'placement_debian_evidence_schema');
  const proofPath=reviewPath+'.source-proof.json';
  await directory(dirname(proofPath),{privateLeaf:true});
@@ -222,13 +260,19 @@ async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
  fields(row,['schema','kind','operationId','reviewSha256','controllerCommit','candidateCommit','candidateTree','protectedHead',
   'controllerReadback','candidateReadback','artifactSha256','predecessorSha256','profileIdentitySha256',
   'assessmentSha256','processSha256','retirementSha256','assemblyResultSha256','assemblyTerminalSha256',
-  'assemblyLogSha256','nativeAdmissionSha256','candidateEvidenceSha256','observedAt','financialAuthority'],'placement_debian_proof_schema');
- need(canonical(row)+'\n'===raw.toString('utf8')&&row.schema===1&&row.kind===DEBIAN_ASSEMBLY&&row.operationId===review.operationId&&row.reviewSha256===reviewSha256
+  'assemblyLogSha256','nativeAdmissionSha256','candidateEvidenceSha256','observedAt','financialAuthority',
+  ...(bob?['walletRole','aliceProfileIdentitySha256','aliceProcessSha256','aliceRetirementSha256']:[])],'placement_debian_proof_schema');
+ need(canonical(row)+'\n'===raw.toString('utf8')&&row.schema===1&&row.kind===e.kind&&row.operationId===review.operationId&&row.reviewSha256===reviewSha256
   &&row.controllerCommit===head&&row.candidateCommit===review.candidateClientCommit&&row.artifactSha256===review.newArtifactSha256
-  &&row.predecessorSha256===review.oldArtifactSha256&&row.profileIdentitySha256===hash(Buffer.from(canonical(review.profileIdentity)+'\n'))
+  &&row.predecessorSha256===review.oldArtifactSha256&&row.profileIdentitySha256===profileDigest(review.profileIdentity)
   &&row.assessmentSha256===e.assessment.sha256&&row.processSha256===review.process.sha256&&row.retirementSha256===review.retirement.sha256
   &&row.financialAuthority===false&&Number.isSafeInteger(row.observedAt)&&row.observedAt<=clock&&clock-row.observedAt<=1800000,
   'placement_debian_proof_binding');
+ if(bob)need(row.walletRole==='bob'&&row.aliceProfileIdentitySha256===profileDigest(review.alice.profileIdentity)
+  &&row.aliceProcessSha256===review.alice.process.sha256&&row.aliceRetirementSha256===review.alice.retirement.sha256
+  &&row.assessmentSha256===BOB.assessmentSha256&&row.nativeAdmissionSha256===BOB.nativeAdmissionSha256
+  &&row.candidateEvidenceSha256===BOB.candidateEvidenceSha256&&row.assemblyLogSha256===BOB.assemblyLogSha256,
+  'placement_bob_proof_scope');
  need([row.candidateTree,row.protectedHead].every(value=>hex(value,40))&&[row.assemblyResultSha256,row.assemblyTerminalSha256,row.assemblyLogSha256,
   row.nativeAdmissionSha256,row.candidateEvidenceSha256].every(value=>hex(value)),'placement_debian_proof_digests');
  const prefix=commit=>'WAIVED target=such-gitea/smirk-monorepo branch=main commit='+commit+' adapter=smirk_private_p8_qualification reason=campaign_required_status_disabled anchored=refs/remotes/such-gitea/main@'+row.protectedHead;
@@ -250,14 +294,22 @@ async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
  return {row,sha256:hash(raw)};
 }
 
-async function restoredAliceEvidence(review,candidate,h,proof){
- const e=review.evidence,assessment=await jsonReference(e.assessment,h,65536),provenance=h.parse(candidate.bytes.get('native-swap/provenance.json'));
- need(assessment.schema===1&&assessment.kind==='private-two-pair-four-asset-readonly-assessment'&&assessment.wallet==='alice'
+async function restoredDebianEvidence(review,candidate,h,proof){
+ const e=review.evidence,bob=bobPlacement(review),assessment=await jsonReference(e.assessment,h,65536),provenance=h.parse(candidate.bytes.get('native-swap/provenance.json'));
+ if(bob){
+  fields(assessment,['schema','kind','fromRole','toRole','asset','principalAtoms','estimatedFeeAtoms','recipientSha256','locked','financialAuthority'],
+   'placement_bob_quote_schema');
+  need(assessment.schema===1&&assessment.kind==='deb-bob-minimum-btc-quote'&&assessment.fromRole==='bob'
+   &&assessment.toRole==='stock'&&assessment.asset==='btc'&&assessment.principalAtoms==='100001'
+   &&typeof assessment.estimatedFeeAtoms==='string'&&/^[1-9][0-9]{0,4}$/.test(assessment.estimatedFeeAtoms)
+   &&Number(assessment.estimatedFeeAtoms)<=10000&&hex(assessment.recipientSha256)
+   &&assessment.locked===true&&assessment.financialAuthority===false,'placement_bob_quote_binding');
+ }else need(assessment.schema===1&&assessment.kind==='private-two-pair-four-asset-readonly-assessment'&&assessment.wallet==='alice'
   &&assessment.walletIdentity==='source-selected-current-unlocked-wallet'&&assessment.financialAuthority===false&&assessment.sendPermission===false
   &&assessment.settlementVerified===false&&assessment.releaseQualified===false&&assessment.publicIdentity
   &&['backendIdentity32','ltcAddressSha256','wowAddressSha256'].every(key=>hex(assessment.publicIdentity[key])),'placement_debian_assessment_binding');
  need(provenance.privateChrome===true&&provenance.candidateEnabled===true&&provenance.releaseQualified===false
-  &&provenance.privateExtensionId===ORIGINAL.extensionId&&provenance.privateWalletFingerprint===h.originalWalletFingerprint
+  &&provenance.privateExtensionId===ORIGINAL.extensionId&&provenance.privateWalletFingerprint===(bob?BOB.walletFingerprint:h.originalWalletFingerprint)
   &&equal(provenance.selectedRoles,['ordinary-reverse-requester','historical-reverse-requester'])
   &&provenance.candidateEvidenceSha256===proof.candidateEvidenceSha256
   &&provenance.admissionSha256===proof.nativeAdmissionSha256&&hex(provenance.buildSourceCommit,40),'placement_debian_candidate_provenance');
@@ -409,9 +461,10 @@ async function prepare(review,reviewSha256,head,h,mode,debianProof=null){
   const preparation=await jsonReference({path:ORIGINAL.preparation,sha256:ORIGINAL.preparationSha256},h,4*1024*1024);
   need(preparation.extensionDirectory===ORIGINAL.extension&&preparation.expectedExtensionId===ORIGINAL.extensionId&&equal(preparation.profileIdentity,review.profileIdentity),'placement_original_origin_binding');
  }
+ if(bobPlacement(review))await absent(join(ORIGINAL.ownerDirectory,'recovery-owner.lock'),'placement_bob_shared_owner_present');
  await retirement(review,h);await directory(dirname(ORIGINAL.extension));await directory(review.candidateDirectory,{privateLeaf:true});await directory(dirname(review.out),{privateLeaf:true});
  const candidate=await h.inventory(review.candidateDirectory);need(candidate.sha256===review.newArtifactSha256,'placement_candidate_graph_changed');nativeGraph(candidate,review,h);
- const proof=debianProof===null?await evidence(review,candidate,h):await restoredAliceEvidence(review,candidate,h,debianProof.row);
+ const proof=debianProof===null?await evidence(review,candidate,h):await restoredDebianEvidence(review,candidate,h,debianProof.row);
  const observed=await state(review,h);
  if(mode==='--place'){need(observed.phase==='unprepared','placement_initial_state');await absent(review.out,'placement_output_exists');}
  else{await directory(review.out,{privateLeaf:true});await absent(join(review.out,'completion.json'),'placement_already_complete');}
@@ -427,7 +480,8 @@ function intentBody(p,admittedAt,oldRoot){
  return {schema:1,kind:'ordinary-public-artifact-placement-intent',operationId:p.review.operationId,sourceCommit:p.head,reviewSha256:p.reviewSha256,
   mode:p.review.evidence.kind,oldArtifactSha256:p.review.oldArtifactSha256,newArtifactSha256:p.review.newArtifactSha256,
   originalExtension:ORIGINAL.extension,extensionId:ORIGINAL.extensionId,profileIdentity:p.review.profileIdentity,oldRoot,admittedAt,financialAuthority:false,
-  ...(p.debianProof?{sourceProofSha256:p.debianProof.sha256}:{})};
+  ...(p.debianProof?{sourceProofSha256:p.debianProof.sha256}:{}),
+  ...(bobPlacement(p.review)?{walletRole:'bob',aliceProfileIdentity:p.review.alice.profileIdentity}:{})};
 }
 async function execute(token,assertCurrent){
  const p=preparedPlacements.get(token);need(p,'placement_preparation_capability');preparedPlacements.delete(token);
@@ -480,7 +534,8 @@ async function execute(token,assertCurrent){
   result={schema:1,kind:'ordinary-public-artifact-placement-complete',sourceCommit:p.head,reviewSha256:p.reviewSha256,operationId:review.operationId,
    mode:review.evidence.kind,oldArtifactSha256:review.oldArtifactSha256,newArtifactSha256:review.newArtifactSha256,
    originalPathRetained:true,expectedExtensionId:ORIGINAL.extensionId,actualRuntimeIdentityVerified:false,profileContentsRead:false,profileWritesRequested:false,
-   oldGraphRetained:true,backup:observed.backup,proof:p.proof,signaturesVerifiedByPlacement:false,recordingAuthorized:false,financialAuthority:false};
+   oldGraphRetained:true,backup:observed.backup,proof:p.proof,signaturesVerifiedByPlacement:false,recordingAuthorized:false,financialAuthority:false,
+   ...(bobPlacement(review)?{walletRole:'bob',aliceGraphRetained:true,bothProfilesQuiescent:true}:{})};
   const readback=Buffer.from(canonical(result)+'\n');
   if(p.mode==='--resume'&&await optionalFile(join(review.out,'placement-readback.json')))need(hash(await h.read(join(review.out,'placement-readback.json'),65536))===hash(readback),'placement_retained_readback_changed');
   else await newFile(join(review.out,'placement-readback.json'),readback);
@@ -513,7 +568,7 @@ export async function runOrdinaryArtifactPlacement(args){
  if(args[0]!=='--resume')need(Date.now()>=review.reviewedAt&&Date.now()<review.validUntil,'placement_admission_expired');
  const head=await source(review,h);
  let debianProof=null;
- if(review.evidence.kind===DEBIAN_ASSEMBLY){
+ if(debianPlacement(review)){
   need(hostname().split('.')[0]==='deb'&&process.getuid()===1000&&process.geteuid()===1000,'placement_debian_fixed_owner');
   debianProof=await debianAssemblyProof(review,args[2],args[4],head,h,args[0]);
  }else{

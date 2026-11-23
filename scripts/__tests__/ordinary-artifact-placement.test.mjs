@@ -519,3 +519,71 @@ test('Debian placement source proof verifies a retained signing key and exact ap
  await writeFile(file.path,canonical({...row,assemblyLogSha256:hash('tampered digest')})+'\n',{mode:0o600});
  await expectCause(()=>mod.debianAssemblyProof(review,reviewPath,reviewSha256,head,f.h,'--check'),'placement_debian_proof_bad_signature');
 }));
+
+async function bobPlacement(f){
+ const bob=join(f.base,'bob-vault-profile-r2'),alice=join(f.base,'alice-vault-profile-r1');
+ await mkdir(bob,{mode:0o700});await mkdir(alice,{mode:0o700});
+ const profileIdentity=await f.h.profile(bob),aliceIdentity=await f.h.profile(alice);
+ const identityDigest=identity=>hash(canonical(identity)+'\n');
+ const group=await goneChild();
+ const oldProcess=JSON.parse(await readFile(f.review.process.path));
+ const oldRetirement=JSON.parse(await readFile(f.review.retirement.path));
+ const aliceProcess=await put(join(f.root,'alice-process.json'),{...oldProcess,pid:group,processGroup:group});
+ const aliceRetirement=await put(join(f.root,'alice-retirement.json'),{...oldRetirement,processGroup:group});
+ const nativeAdmissionSha256=hash('fictional Bob native admission'),candidateEvidenceSha256=hash('fictional Bob grant');
+ const walletFingerprint=hash('fictional Bob'),artifact=join(f.review.candidateDirectory,'native-swap/provenance.json');
+ const p=JSON.parse(await readFile(artifact));
+ Object.assign(p,{privateChrome:true,candidateEnabled:true,releaseQualified:false,privateExtensionId:f.original.extensionId,
+  privateWalletFingerprint:walletFingerprint,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],
+  candidateEvidenceSha256,admissionSha256:nativeAdmissionSha256,buildSourceCommit:BASE_SOURCE});
+ await writeFile(artifact,JSON.stringify(p),{mode:0o600});
+ const next=await f.h.inventory(f.review.candidateDirectory);
+ const assessment=await put(join(f.root,'bob-quote.json'),{schema:1,kind:'deb-bob-minimum-btc-quote',fromRole:'bob',toRole:'stock',
+  asset:'btc',principalAtoms:'100001',estimatedFeeAtoms:'156',recipientSha256:hash('fictional recipient'),locked:true,financialAuthority:false});
+ const bobScope={profile:bob,candidateDirectory:f.review.candidateDirectory,candidateCommit:BASE_SOURCE,candidateGraph:next.sha256,
+  predecessorGraph:f.review.oldArtifactSha256,profileSha256:identityDigest(profileIdentity),aliceProfileSha256:identityDigest(aliceIdentity),
+  walletFingerprint,assessmentSha256:assessment.sha256,nativeAdmissionSha256,candidateEvidenceSha256};
+ const source=f.projected.replace(/const BOB=Object\.freeze\(\{[\s\S]*?\n\}\);/,'const BOB=Object.freeze('+JSON.stringify(bobScope)+');')
+  .replace('if(debian)need(processReceipt.uid===1000','if(debian)need(processReceipt.uid===process.getuid()')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const review={...f.review,kind:'original-bob-ordinary-artifact-placement',profileIdentity,newArtifactSha256:next.sha256,
+  evidence:{kind:'mac-verified-bob-private-chrome-assembly-v1',assessment},
+  alice:{profileIdentity:aliceIdentity,process:aliceProcess,retirement:aliceRetirement}};
+ const proof={sha256:hash('fictional signed proof'),row:{assemblyResultSha256:hash('fictional Bob assembly'),
+  nativeAdmissionSha256,candidateEvidenceSha256,candidateCommit:BASE_SOURCE,observedAt:Date.now()}};
+ const token=()=>mod.prepare(review,hash(canonical(review)),BASE_SOURCE,f.h,'--place',proof);
+ return {mod,review,token,bob,alice,next};
+}
+
+test('Bob placement retains exact Alice graph and refuses the cooperative owner or either profile marker',()=>using(async f=>{
+ const b=await bobPlacement(f);
+ b.mod.reviewShape(b.review,hash(canonical(b.review)));
+ const wrong=structuredClone(b.review);wrong.kind='original-alice-ordinary-artifact-placement';
+ assert.throws(()=>b.mod.reviewShape(wrong,hash(canonical(wrong))),error=>error.cause==='placement_review_scope');
+ const lock=await f.h.acquire(f.original.ownerDirectory);
+ await expectCause(b.token,'placement_bob_shared_owner_present');
+ await lock(true);
+ for(const profile of [b.alice,b.bob]){
+  const file=join(profile,'SingletonLock');await put(file,'fictional browser singleton');
+  await expectCause(b.token,'placement_profile_lock_present');await unlink(file);
+ }
+ assert.equal(await present(b.review.out),false);
+ const result=await b.mod.execute(await b.token(),async()=>{});
+ assert.equal(result.walletRole,'bob');assert.equal(result.aliceGraphRetained,true);assert.equal(result.bothProfilesQuiescent,true);
+ assert.equal(result.originalPathRetained,true);assert.equal(result.financialAuthority,false);
+ assert.equal((await f.h.inventory(result.backup)).sha256,f.old.sha256);
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,b.next.sha256);
+ assert.equal(await present(f.lock),false);
+}));
+
+test('Bob placement checks newly occupied Alice profile under the shared lease before any graph change',()=>using(async f=>{
+ const b=await bobPlacement(f),token=await b.token();
+ await expectCause(()=>b.mod.execute(token,async()=>{
+  assert.equal(await present(f.lock),true);
+  await put(join(b.alice,'SingletonSocket'),'fictional late browser');
+ }),'placement_profile_lock_present');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.original.extension+'.next-ordinary-'+b.review.operationId),false);
+ assert.equal(await present(f.lock),true);
+}));
