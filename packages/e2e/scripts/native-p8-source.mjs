@@ -22,7 +22,7 @@ const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alic
  'scripts/tests/test_native_p8_alice_controller.py'];
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-machine-selection.json','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs','packages/e2e/scripts/native-p8-stock-view.mjs',
- 'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/native-p8-machine-runner.mjs','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
+ 'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/native-p8-machine-runner.mjs','packages/e2e/scripts/native-p8-machine-phase-a.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
  'scripts/native-p8-alice-controller.py','scripts/native-p8-alice-password-selection.json','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/stock-hidden-tty-reader.py',
 ]);
 function liveOperationalInputs(root,head){
@@ -60,7 +60,14 @@ export function privateAliceSourceJoin(root,policy){
  const isArchivePolicy=row=>row[0]==='.gitattributes'&&row[1]==='100644';
  const clientArchive=clientInputs.find(isArchivePolicy),controllerArchive=controllerInputs.find(isArchivePolicy);
  if(clientArchive?.[2]==='ce24e64b0a8b98781360acb5e62d2cab40d04db6'&&
-    ['cbceb3de46ab93cc01b13efa3b93a90f809ea7d5','ce4492e96c2065381552147b1c4b81973591f8bb'].includes(controllerArchive?.[2]))controllerArchive[2]=clientArchive[2];
+    ['cbceb3de46ab93cc01b13efa3b93a90f809ea7d5','ce4492e96c2065381552147b1c4b81973591f8bb','0c6f9b27dc04f7c5db04701889df72754162927b'].includes(controllerArchive?.[2]))controllerArchive[2]=clientArchive[2];
+ if(clientArchive?.[2]==='ce4492e96c2065381552147b1c4b81973591f8bb'&&
+    controllerArchive?.[2]==='0c6f9b27dc04f7c5db04701889df72754162927b')controllerArchive[2]=clientArchive[2];
+ // PR #157 changes only the restored Litecoin mock acknowledgement.
+ const isRestoreTest=row=>row[0]==='packages/extension/src/popup/__tests__/session-signing.test.ts'&&row[1]==='100644';
+ const clientRestore=clientInputs.find(isRestoreTest),controllerRestore=controllerInputs.find(isRestoreTest);
+ if(clientRestore?.[2]==='87d375fbe66f00efe3b69fec10a7b37f1d5f52b0'&&
+    controllerRestore?.[2]==='32ab32444a51ed81a0c71d21122efa6b95110602')controllerRestore[2]=clientRestore[2];
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

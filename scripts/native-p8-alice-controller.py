@@ -23,8 +23,10 @@ CONSUMER = ROOT / 'packages/e2e/scripts/native-p8-live.mjs'
 SUPPORT = ROOT / 'scripts/controlled-browser-stock-funding-remote-controller.py'
 SUPPORT_SHA = 'b0186692283dd6f7de15df0c222aa83c2e3c2cec034b6086b8c838f822d8c777'
 MACHINE_SELECTION = 'packages/e2e/scripts/native-p8-machine-selection.json'
+MACHINE_PHASE_A = 'packages/e2e/scripts/native-p8-machine-phase-a.py'
 MACHINE_RUNNER = Path('/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs')
 MACHINE_PYTHON = Path('/usr/bin/python3')
+MACHINE_GATE_VENV = Path('/home/jw/Build/such-fleet/smirk-p8-local-tooling/venv')
 QUALIFICATION_FLEET = Path('/home/jw/src/such-fleet-smirk-p8-verifier-20261120')
 QUALIFICATION_FLEET_COMMIT = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
 QUALIFICATION_TMP = Path('/home/jw/Build/such-fleet/phase-a-tmp')
@@ -98,7 +100,7 @@ def bind(reader,path,expected,pair,machine=False):
              and reader.git(ROOT, 'show', pins['sourceCommit40']+':'+MACHINE_SELECTION) == raw
              and socket.gethostname().split('.')[0] == 'deb'
              and resource.getrlimit(resource.RLIMIT_CORE)[0] == 0, 'p8_machine_binding')
-        record = {'purpose':PURPOSE,'selection':custody,'pins':pins,'reviewSha256':expected,
+        record = {'purpose':PURPOSE,'selection':custody,'pins':pins,'reviewPath':str(path),'reviewSha256':expected,
                   'runnerSha256':selected['runnerSha256'],'credentialValuesIncluded':False}
         return None,None,record,review
     owner,row,record=reader.p8_local_binding(path,expected,pair)
@@ -165,6 +167,25 @@ def qualification_tmp():
 
 def phase_a(reader,record):
     h=load_support();need(not os.environ.get('BW_SESSION'),'p8_gate_outside_session')
+    if 'runnerSha256' in record:
+        fleet = qualification_fleet(reader)
+        scratch = qualification_tmp()
+        source = ROOT / MACHINE_PHASE_A
+        raw = reader.read_owned(source, 32768)
+        need(reader.git(ROOT, 'show', record['pins']['sourceCommit40']+':'+MACHINE_PHASE_A) == raw,
+             'p8_machine_phase_a_source')
+        spec = importlib.util.spec_from_file_location('p8_machine_phase_a', source)
+        verifier = importlib.util.module_from_spec(spec)
+        exec(compile(raw, str(source), 'exec'), vars(verifier))
+        verifier.verify_receipt(reader, record, QUALIFICATION_FLEET_COMMIT, scratch)
+        python = MACHINE_GATE_VENV / 'bin/python'
+        need(MACHINE_GATE_VENV.resolve(strict=True) == MACHINE_GATE_VENV
+             and python.resolve(strict=True) == MACHINE_PYTHON.resolve(strict=True), 'p8_machine_gate_runtime')
+        env = {**h.clean_environment(), 'TMPDIR':str(scratch)}
+        h.preflight(['/usr/bin/make','-C',str(fleet),'smirk-test-wallet-custody-tools',
+                     'VENV='+str(MACHINE_GATE_VENV)],env,600)
+        qualification_fleet(reader)
+        return
     cli=record.get('cli')
     env=h.clean_environment(ssh=True,cli=cli['selection'] if cli else None)
     if cli:

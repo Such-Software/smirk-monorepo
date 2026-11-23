@@ -60,6 +60,7 @@ packages/e2e/scripts/native-p8-live-policy.test.mjs export-ignore
 packages/e2e/scripts/native-p8-live-selection.mjs export-ignore
 packages/e2e/scripts/native-p8-live.mjs export-ignore
 packages/e2e/scripts/native-p8-live.test.mjs export-ignore
+packages/e2e/scripts/native-p8-machine-phase-a.py export-ignore
 packages/e2e/scripts/native-p8-machine-runner.mjs export-ignore
 packages/e2e/scripts/native-p8-machine-selection.json export-ignore
 packages/e2e/scripts/native-p8-owner.mjs export-ignore
