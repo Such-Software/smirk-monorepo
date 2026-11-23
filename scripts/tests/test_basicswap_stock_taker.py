@@ -44,6 +44,63 @@ if '--reference' in sys.argv:
     del sys.argv[index:index + 2]
 
 
+class StockAcceptReadbackTest(unittest.TestCase):
+    def test_exact_five_wires_create_readback_and_never_create_acknowledgement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory).resolve()
+            db = profile / 'db.sqlite'
+            con = sqlite3.connect(db)
+            self.addCleanup(con.close)
+            db.chmod(0o600)
+            con.executescript('''
+                CREATE TABLE bids (bid_id, offer_id, state, was_received, was_sent,
+                                   protocol_version, created_at, expire_at, bid_addr);
+                CREATE TABLE message_links (linked_id, linked_type, msg_type, active_ind,
+                                            msg_sequence, msg_id, created_at);
+                CREATE TABLE direct_message_routes (active_ind, network_id, smsg_addr_local, smsg_addr_remote);
+            ''')
+            sender = 'RemotePublicAddress'
+            local = 'LocalPublicAddress'
+            bid = bytes.fromhex(BID)
+            con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?,?,?,?)',
+                        (bid, bytes.fromhex(OFFER), 30, 1, 0, 8, 150, 300, sender))
+            con.execute('INSERT INTO direct_message_routes VALUES (1,3,?,?)', (local, sender))
+            con.executemany('INSERT INTO message_links VALUES (?,2,13,1,?,?,200)',
+                            [(bid, i, bytes([i + 1]) * 28) for i in range(5)])
+            con.commit()
+            helper = t.private_stock_module('lib/basicswap_ltc_accept_readback.py')
+            info = db.stat()
+            history = {'device': info.st_dev, 'inode': info.st_ino}
+            channel = SimpleNamespace(phase='spent', observe_bid=True, review_digest=REVIEW, check=lambda: None)
+            owner = SimpleNamespace(profile=profile, check=lambda: None)
+            journal_data = {'accept.intent.json': {'review_sha256': REVIEW, 'path': '/json/bids/'+BID, 'body': {'accept': True}}}
+            journal = SimpleNamespace(read=journal_data.__getitem__, exists=journal_data.__contains__,
+                                      write=journal_data.__setitem__, uncertain=True)
+            review = {'schema': 5, 'case': {'case_id': CASE, 'peer': 'peer-a', 'protocol': 8,
+                      'stock_side': 'Maker', 'pairId': 'ltc-wow', 'direction': 'WowForLtc',
+                      'local_messaging_address': local},
+                      'action': {'operation': 'accept', 'offer_id': OFFER, 'bid_id': BID}}
+            def request(method, endpoint):
+                self.assertEqual((method, endpoint), ('GET','/json/bids/'+BID))
+                return {'addr_from': sender, 'created_at': 150, 'expired_at': 300}
+            with patch.object(t.m, 'bid_check') as check:
+                args = (t.m, channel, owner, journal, review, SimpleNamespace(check=lambda: 220), request, sender, history)
+                result = helper.observe(*args)
+                self.assertEqual(result['bid_id'], BID)
+                self.assertEqual(result['accept_readback_sha256'], t.m.sha(t.m.canonical(journal_data['accept.readback.json'])))
+                self.assertNotIn('accept.receipt.json', journal_data)
+                self.assertFalse(journal_data['accept.readback.json']['acknowledgementRetained'])
+                check.assert_called_once()
+                journal.uncertain = True
+                journal_data.pop('accept.readback.json')
+                con.execute('DELETE FROM message_links WHERE msg_sequence=4')
+                con.commit()
+                with self.assertRaises(t.m.Refusal): helper.observe(*args)
+                self.assertNotIn('accept.readback.json', journal_data)
+                self.assertTrue(journal.uncertain)
+            con.close()
+
+
 class StockBidObservationDeadlineTest(unittest.TestCase):
     def test_status_outlives_command_limit_and_preserves_absolute_case_expiry(self):
         with patch.object(t.time,'time',return_value=1000) as wall, patch.object(t.time,'monotonic',return_value=25) as mono:

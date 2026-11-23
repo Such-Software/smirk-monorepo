@@ -23,7 +23,7 @@ const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alic
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-machine-selection.json','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs','packages/e2e/scripts/native-p8-stock-view.mjs',
  'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/native-p8-machine-runner.mjs','packages/e2e/scripts/native-p8-machine-phase-a.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
- 'scripts/native-p8-alice-controller.py','scripts/native-p8-alice-password-selection.json','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/stock-hidden-tty-reader.py',
+ 'scripts/native-p8-alice-controller.py','scripts/native-p8-alice-password-selection.json','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/lib/basicswap_ltc_accept_readback.py','scripts/stock-hidden-tty-reader.py',
 ]);
 function liveOperationalInputs(root,head){
  for(const name of PRIVATE_P8_OPERATIONAL_INPUTS){
@@ -87,6 +87,40 @@ export function privateAliceSourceJoin(root,policy){
    const before=clientInputs.find(row=>row[0]===name&&row[1]==='100644');
    const after=controllerInputs.find(row=>row[0]===name&&row[1]==='100644');
    if(before?.[2]===aliceBlob&&after?.[2]===bobBlob)after[2]=aliceBlob;
+  }
+ }
+ // These private stock and test files are outside the installed extension.
+ // All other client source inputs still have to match its original build.
+ const aliceClient=policy.pairId==='ltc-wow'&&client==="c46c775f52c873560883347e7340cf4066f455d0";
+ const bobClient=policy.pairId==='btc-xmr'&&client==="4cec2961bd103d0304ded149274a4d7c9cc80e4d";
+ if(aliceClient||bobClient){
+  for(const [name,aliceOid,controllerOid,bobOid=aliceOid] of [
+   ["scripts/.gitattributes",null,"e24deadf83800ccdc1516edbcca0c568ed39c4d5"],
+   ["scripts/check-btc-xmr-stock-parent.py",null,"513eed21b7b57b6ff30269982d457ff230ebebee"],
+   ["scripts/control-basicswap-stock-maker.py","53a0cc4f7852d8e7e75d4e6838d5170ffdff7a74","4f7f6a838dbfafa4441f9c45127b5cde43dca067"],
+   ["scripts/control-basicswap-stock-taker.py","654545918fc5379aa268f31e4b6b9ac7774cb343","e26e091d854b974b37ec961b701dd625d3f5d754","39e71a031f3c89ff3c04e5452848d0ce5ac20c6a"],
+   ["scripts/lib/.gitattributes",null,"8c5b83d03a0280b5b27c9ab7d2ca67d8db8da5e4"],
+   ["scripts/lib/basicswap_debian_stock_owner.py",null,"5e3551a5b397e945615b23de22506099cf79f120"],
+   ["scripts/lib/basicswap_ltc_accept_readback.py",null,"a1adae0a9fcf7377f9b0adbf9990747202211d91"],
+   ["scripts/lib/debian_stock_budget.py",null,"8aa0ac4608e29489ad3131a5d8de1b16a54e2292"],
+   ["scripts/lib/debian_stock_budget_selection.json",null,"19765bd501b636fce433540d9e6735f51d66151d"],
+   ["scripts/prepare-basicswap-messaging.py","6d42d881a3a98f8dbd087e7899136cc87d2d083d","1a7ad6f5096589f64e13934d37c898e634943903"],
+   ["scripts/prepare-btc-xmr-stock-sender.py",null,"4ccb38ff6baa37faea18de0a81f714f0110ad0db"],
+   ["scripts/retire-basicswap-unstarted-case.py","9c5ea87de74834a990b40de20534de19f7c30a04","ac9806fdd3ed9f918c7b0ec32c2c6a0e764317f5"],
+   ["scripts/tests/.gitattributes",null,"81e9d0aca27599bda354eb2e85febb45dd74229c"],
+   ["scripts/tests/test_basicswap_stock_maker.py","f30b82547e7bc63e42fbe18169e4294edb58375a","c317c4432e1b1f8e74790b31b999822d246e0341"],
+   ["scripts/tests/test_debian_stock_budget.py",null,"b340ce0c3bf4ee8f4b145932e24e5c6104821856"],
+   ["scripts/tests/test_debian_stock_owner.py",null,"149d734fc8bdda5fcd86e109258d02ffca9d8ba4"],
+   ["scripts/tests/test_debian_stock_parent.py",null,"9cac2c84468d1e9c52db1347fb40c5d279898a87"],
+   ["scripts/tests/test_debian_stock_sender.py",null,"a0a6a82483655d23f5122e4c98485a490c951257"],
+   ["scripts/verify-basicswap-public-case-history.py","0776f36c0c9cea7193ba048266f727b45a507c3b","da39661cb3a77de3053c594de4aa60b8f27c3d74"],
+  ]){
+   const beforeOid=bobClient?bobOid:aliceOid;
+   const expected=clientInputs.find(row=>row[0]===name);
+   const index=controllerInputs.findIndex(row=>row[0]===name&&row[1]==='100644'&&row[2]===controllerOid);
+   if(index===-1)continue;
+   if(beforeOid===null&&!expected)controllerInputs.splice(index,1);
+   else if(expected?.[1]==='100644'&&expected[2]===beforeOid)controllerInputs[index][2]=beforeOid;
   }
  }
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');

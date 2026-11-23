@@ -259,20 +259,23 @@ function completedBudgetCases(proof,snapshot,selected,controller){
  return value.baseline.prior.map(row=>row.case_id);
 }
 
-const refundedStockProofs = new WeakMap();
+const retainedStockProofs = new WeakMap();
+function verifyRetainedStockEvidence(refs,evidence,keys,cause){
+ exact(refs,keys);exact(evidence,keys);
+ for(const [key,ref] of Object.entries(refs)){
+  exact(ref,['path','sha256']);
+  need(typeof ref.path==='string'&&path.isAbsolute(ref.path)&&Buffer.isBuffer(evidence[key])
+    &&hash(evidence[key])===ref.sha256,cause);
+ }
+}
+
 
 /** A fixed private successor can carry forward exactly one previously charged
  * LTC/WOW stock case after authentic funding and positive refund reconciliation. */
 export function provePrivateP8RefundedStockCase(snapshot, selected, controller, admission, evidence) {
  const c = controller.case;
  exact(admission, ['case32','offerId28','bidId28','reservationsSha256','evidence']);
- exact(admission.evidence, ['controller','published','accepted','funded','refund']);
- exact(evidence, Object.keys(admission.evidence));
- for (const [key, ref] of Object.entries(admission.evidence)) {
-  exact(ref, ['path','sha256']);
-  need(typeof ref.path==='string'&&path.isAbsolute(ref.path)&&Buffer.isBuffer(evidence[key])
-    &&hash(evidence[key])===ref.sha256, 'private-p8-refund-evidence-changed');
- }
+ verifyRetainedStockEvidence(admission.evidence,evidence,['controller','published','accepted','funded','refund'],'private-p8-refund-evidence-changed');
  need(c.pairId==='ltc-wow' && c.direction==='WowForLtc' && c.stock_side==='Maker'
    && admission.case32!==c.case_id && H.test(admission.case32)
    && ID.test(admission.offerId28) && ID.test(admission.bidId28) && H.test(admission.reservationsSha256),
@@ -310,7 +313,66 @@ export function provePrivateP8RefundedStockCase(snapshot, selected, controller, 
      backend:'stock:'+selected.stockPlanSha256, targetIdentity:'stock-case:'+prior.case_id,
    }))), 'private-p8-refund-stock-reservations');
  const proof = Object.freeze({case32: c.case_id, retainedCase32: prior.case_id});
- refundedStockProofs.set(proof, structuredClone(rows));
+ retainedStockProofs.set(proof, structuredClone(rows));
+ return proof;
+}
+
+/** Admit one exact abandoned, unfunded predecessor alongside the confirmed refund. */
+export function provePrivateP8UnfundedStockCase(snapshot,selected,controller,admission,evidence,refundProof,terminalSnapshot,now){
+ exact(admission,['schema','case32','offerId28','bidId28','reservationsSha256','evidence']);
+ verifyRetainedStockEvidence(admission.evidence,evidence,['controller','published','acceptIntent','actualFacts','acceptReadback','nativeRetirement','abandoned','expiredOffer'],'private-p8-unfunded-evidence-changed');
+ const c=controller.case,old=decodePublicStockJson(evidence.controller),prior=old.case;
+ const refundedRows=retainedStockProofs.get(refundProof);
+ need(refundedRows&&refundProof.case32===c.case_id&&refundProof.retainedCase32!==admission.case32
+  &&admission.schema===1&&H.test(admission.case32)&&H.test(admission.reservationsSha256)
+  &&ID.test(admission.offerId28)&&ID.test(admission.bidId28)&&prior.case_id===admission.case32
+  &&prior.case_id!==c.case_id&&old.schema===5&&old.action.operation==='publish'
+  &&c.pairId==='ltc-wow'&&c.direction==='WowForLtc'&&c.stock_side==='Maker'
+  &&['pairId','direction','stock_side','source_commit','peer','ltc_address_sha256','wow_address_sha256'].every(key=>prior[key]===c[key])
+  &&old.sources.stock_plan_sha256===selected.stockPlanSha256,'private-p8-unfunded-predecessor');
+ const published=decodePublicStockJson(evidence.published);
+ const priorCaseDigest=hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(old))));
+ need(published.schema===1&&published.operation==='publish'&&published.state==='unverified_stock_acknowledgement'
+  &&published.offer_id===admission.offerId28&&published.case_sha256===priorCaseDigest,'private-p8-unfunded-published');
+ const intent=decodePublicStockJson(evidence.acceptIntent);
+ need(H.test(intent.review_sha256),'private-p8-unfunded-original-accept');
+ verifyPublicStockIntent(evidence.acceptIntent,{...old,action:{operation:'accept',offer_id:admission.offerId28,bid_id:admission.bidId28}},intent.review_sha256);
+ const facts=decodePublicStockJson(evidence.actualFacts),readback=decodeReviewedStockEvidence(evidence.acceptReadback);
+ const native=decodeReviewedStockEvidence(evidence.nativeRetirement),abandoned=decodePublicStockJson(evidence.abandoned);
+ const expired=decodeReviewedStockEvidence(evidence.expiredOffer);
+ need(facts.offer?.offerId28===admission.offerId28&&facts.submittedBid?.id28===admission.bidId28
+  &&readback.case32===prior.case_id&&readback.stockBidState===30&&readback.sameAuthenticatedReceivedBid===true
+  &&readback.stockAcceptReceipt===false&&readback.acceptMessageCount===5&&readback.exactBidTransactions===0
+  &&readback.acceptIntentSha256===hash(evidence.acceptIntent)&&readback.actualNativeFactsSha256===hash(evidence.actualFacts)
+  &&H.test(readback.expectedAbandonedRowSha256),'private-p8-unfunded-accepted-wire');
+ need(native.case32===prior.case_id&&native.browserNormalExit===true&&native.ownerLockAbsent===true
+  &&native.profileBrowserAbsent===true&&native.nativeFundingIntentAbsent===true&&native.originalRunnerRestored===true
+  &&native.actualNativeFactsSha256===hash(Buffer.concat([evidence.actualFacts,Buffer.from('\n')]))
+  &&native.financialAuthority===false,'private-p8-unfunded-native-retired');
+ need(abandoned.schema===1&&abandoned.case32===prior.case_id&&abandoned.bidState===22
+  &&abandoned.terminalBidObserved===true&&abandoned.noOnChainEffects===true
+  &&abandoned.actualBidRowSha256===readback.expectedAbandonedRowSha256
+  &&abandoned.acceptReadbackSha256===hash(evidence.acceptReadback)&&abandoned.nativeRetirementSha256===hash(evidence.nativeRetirement)
+  &&abandoned.acceptIntentSha256===hash(evidence.acceptIntent)&&abandoned.financialAuthority===false,'private-p8-unfunded-stock-retired');
+ need(expired.schema===1&&expired.ok===true&&expired.case32===prior.case_id&&expired.noOnChainEffects===true
+  &&expired.kind==='ltc-wow-accepted-unfunded-case-expired'&&expired.financialAuthority===false
+  &&expired.nativeRetirementSha256===hash(evidence.nativeRetirement)&&expired.acceptReadbackSha256===hash(evidence.acceptReadback)
+  &&expired.abandonmentReceiptSha256===hash(evidence.abandoned)&&expired.bidRowSha256===abandoned.actualBidRowSha256
+  &&Number.isSafeInteger(expired.offerExpiredAt)&&expired.offerExpiredAt<=expired.observedAt
+  &&Number.isSafeInteger(expired.observedAt)&&expired.observedAt<=now
+  &&H.test(expired.offerRowSha256)&&typeof terminalSnapshot==='object'&&terminalSnapshot!==null
+  &&['offerCount','bidCount','transactionCount','sha256'].every(key=>expired.terminalSnapshot?.[key]===terminalSnapshot[key]),
+  'private-p8-unfunded-expired-offer');
+ const rows=snapshot.reservations.filter(row=>row.intent.caseId===prior.case_id);
+ need(rows.length===2&&hash(Buffer.from(publicStockCanonical(rows)))===admission.reservationsSha256
+  &&['LTC','WOW'].every(asset=>rows.some(row=>row.reportedTransactionId===null&&same(row.intent,{
+    intentId:'stock-'+prior.case_id+'-'+asset,caseId:prior.case_id,asset,
+    amount:prior['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',
+    sourceWalletScope:asset+':'+prior[asset.toLowerCase()+'_address_sha256'],
+    backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+prior.case_id,
+  }))), 'private-p8-unfunded-stock-reservations');
+ const proof=Object.freeze({...refundProof,retainedUnfundedCase32:prior.case_id});
+ retainedStockProofs.set(proof,structuredClone([...refundedRows,...rows]));
  return proof;
 }
 
@@ -327,15 +389,17 @@ export function reservePublicStockExposure(budget,selected,controller,pending=nu
  for(const [index,old] of prior.entries()){exact(old,['schema','sources','case','action',...(modern?['referenceEvidence']:[])]);need(old.case&&old.sources&&old.action,'public-stock-retired-record');need(old.schema===(modern?5:4)&&old.case.stock_side==='Maker'&&old.action.operation==='publish'&&old.case.case_id!==c.case_id&&old.sources.stock_plan_sha256===selected.stockPlanSha256&&(!modern||old.case.source_commit===c.source_commit&&old.case.peer===c.peer)&&['ltc','wow'].every(coin=>old.case[coin+'_address_sha256']===c[coin+'_address_sha256']),'public-stock-retired-scope');if(modern){need(typeof home==='string'&&same(pending.retired.prior[index].reference_observation,old.referenceEvidence),'public-stock-retired-reference');validateModernStockObservation(selected,old,pending.observations[index],null,home,requireStockReference('modern-0192'));}const oldRows=snapshot.reservations.filter(r=>r.intent.caseId===old.case.case_id);need(oldRows.length===2&&['LTC','WOW'].every(asset=>oldRows.some(r=>r.reportedTransactionId===null&&same(r.intent,{intentId:'stock-'+old.case.case_id+'-'+asset,caseId:old.case.case_id,asset,amount:old.case['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+old.case[asset.toLowerCase()+'_address_sha256'],backend:'stock:'+selected.stockPlanSha256,targetIdentity:'stock-case:'+old.case.case_id}))),'public-stock-retired-reservations');}
  const completedCases=completedBudgetCases(completed,snapshot,selected,controller);need(!pending||completedCases.length===0,'public-stock-mixed-history');
  const own=snapshot.reservations.filter(r=>r.intent.caseId===c.case_id);
- let refundedRows=[];
+ let reconciledRows=[];
  if(refunded!==null){
   need(pair.pairId==='ltc-wow'&&pending===null&&completed===null&&refunded.case32===c.case_id
-    &&refundedStockProofs.has(refunded), 'private-p8-refund-reservation-proof');
-  refundedRows=refundedStockProofs.get(refunded);
-  need(same(refundedRows,snapshot.reservations.filter(row=>row.intent.caseId===refunded.retainedCase32)),
-    'private-p8-refund-stock-reservations');
+    &&retainedStockProofs.has(refunded),'private-p8-retained-reservation-proof');
+  reconciledRows=retainedStockProofs.get(refunded);
+  for(const caseId of [refunded.retainedCase32,...(refunded.retainedUnfundedCase32?[refunded.retainedUnfundedCase32]:[])]){
+   need(same(reconciledRows.filter(row=>row.intent.caseId===caseId),snapshot.reservations.filter(row=>row.intent.caseId===caseId)),
+     'private-p8-retained-stock-reservations');
+  }
  }
- for(const row of snapshot.reservations){need(row.intent.caseId===c.case_id||refundedRows.some(prior=>same(prior,row))||completedCases.includes(row.intent.caseId)||prior.some(x=>x.case.case_id===row.intent.caseId)||(!rows.some(x=>x.sourceWalletScope===row.intent.sourceWalletScope)&&row.intent.backend!==rows[0].backend),'public-stock-custody-reconciliation-required');}
+ for(const row of snapshot.reservations){need(row.intent.caseId===c.case_id||reconciledRows.some(prior=>same(prior,row))||completedCases.includes(row.intent.caseId)||prior.some(x=>x.case.case_id===row.intent.caseId)||(!rows.some(x=>x.sourceWalletScope===row.intent.sourceWalletScope)&&row.intent.backend!==rows[0].backend),'public-stock-custody-reconciliation-required');}
  if(retainedSnapshot!==null)need(same(snapshot,retainedSnapshot),'public-stock-resume-snapshot-changed');
  if(cell.operation==='accept'||retainedSnapshot!==null){need(own.length===2&&rows.every(x=>own.some(y=>same(x,y.intent)&&y.reportedTransactionId===null)),'public-stock-original-exposure-required');}
  else{need(own.length===0,'public-stock-case-already-reserved');for(const asset of pair.assets)need(atoms(snapshot.cumulativeReserved[asset])+atoms(rows.find(x=>x.asset===asset).amount)<=atoms(selected.campaign.caps[asset]),'public-stock-campaign-cap');for(const row of rows)need(budget.reserve(row).status==='reserved','public-stock-fresh-reservation-required');}
