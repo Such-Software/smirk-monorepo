@@ -793,9 +793,12 @@ class OwnedStockChannel:
         need(len(raw)==7 and raw[0]==str(os.getuid()), 'fixed_parent_identity_changed')
         args=shlex.split(raw[6]);expected=str(self.parent_source)
         tail=args[2:]
-        if tail[:1]==['--private-p8-session']:
-            need(tail[1:2]==['--pair'] and tail[2:3] in (['ltc-wow'],['btc-xmr']), 'fixed_parent_pair_required');tail=tail[3:]
-        need(Path(args[0]).name=='node' and args[1]==expected and tail == ['--review',str(self.review_path),'--expect-review',self.review_digest], 'fixed_parent_entry_required')
+        private_operation={'--private-p8-publish':'publish','--private-p8-session':'accept'}.get(tail[0]) if tail else None
+        if private_operation:
+            need(private_operation==self.operation, 'fixed_parent_operation_required')
+            need(tail[1:2]==['--pair'] and tail[2:3] in (['ltc-wow'],['btc-xmr']), 'fixed_parent_pair_required')
+            tail=tail[3:]
+        need(len(args)>=2 and Path(args[0]).name=='node' and args[1]==expected and tail == ['--review',str(self.review_path),'--expect-review',self.review_digest], 'fixed_parent_entry_required')
         return tuple(raw[:6])+(tuple(args),)
 
     def check(self):

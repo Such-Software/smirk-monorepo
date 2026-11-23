@@ -114,13 +114,17 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='66aa0c53fcda99cf0e8e53a49f2cd610efc78fbf4b6da853c9a0e80ffe9ceafe','private-p8-stock-selection-changed');
+  need(hash(bytes)==='77b515f26e03336970bb16545dbe4400b0543b68dfba7ab91c267e51d7826de9','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
   for(const entry of Object.values(row.pairs)){
     if(entry===null)continue;
-    exact(entry,['terms','publish','precharge','session']);
+    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[])]);
+    if(Object.hasOwn(entry,'publishRecovery')){
+      exact(entry.publishRecovery,['binding.json','000.intent.json','000.retired.json']);
+      need(Object.values(entry.publishRecovery).every(value=>typeof value==='string'&&HASH.test(value)),'private-p8-publish-recovery-digests');
+    }
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
   }
@@ -135,7 +139,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '49f74fc64b7a87cc7b7726960249c8eb5fe70d23572057603ffae2a14a106aca', 'inventory-source-selection-changed');
+  need(hash(bytes) === '32e70230e6d9c4bc4bbb6303211716d12b45fb4ec690e2cb292e95dd8a6afc0a', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
@@ -229,15 +233,23 @@ function preIntentJournal(controller){
   const files=Object.fromEntries(names.map(name=>[name,hash(readOwned(path.join(dir,name)))]));
   need(privateDirectory(dir)===node&&same(fs.readdirSync(dir).sort(),names),'pre-intent-journal-drift');return {node,files};
 }
-function inspectPreIntentAttempt(selection,review,controller,input,owner){
+function inspectPreIntentAttempt(selection,review,controller,input,owner,publishRecovery=null){
   const dir=controller.case.directory+'.owner-'+controller.action.operation;
   const binding={schema:1,kind:'ordinary-stock-pre-intent-owner',case32:controller.case.case_id,operation:controller.action.operation,
     reviewPath:input.file,reviewDigest:input.digest,validUntil:review.valid_until,controllerDigest:review.controller.sha256,
     sourceDigest:hash(readOwned(fileURLToPath(import.meta.url),256*1024,false)),selectionDigest:hash(Buffer.from(stable(selection))),campaign:owner.snapshot().campaign};
   let exists=true;try{privateDirectory(dir);}catch(error){if(error?.code==='ENOENT')exists=false;else throw error;}
+  need(!publishRecovery||exists&&controller.action.operation==='publish','pre-intent-publish-recovery-required');
   if(!exists)return {dir,binding,index:0,resume:null,refs:[]};
   const names=fs.readdirSync(dir).sort();need(names.length>=3&&names.length<=513&&names.includes('binding.json'),'pre-intent-retirement-proof-required');
-  need(same(decodePublicStockJson(readOwned(path.join(dir,'binding.json'))),binding),'pre-intent-owner-binding-changed');
+  const retainedBinding=decodePublicStockJson(readOwned(path.join(dir,'binding.json')));
+  if(publishRecovery){
+    need(same(names,Object.keys(publishRecovery).sort()),'pre-intent-publish-recovery-already-used');
+    for(const name of names)need(hash(readOwned(path.join(dir,name)))===publishRecovery[name],'pre-intent-publish-recovery-changed');
+    // This exact retired attempt may carry the preceding launcher and child hashes.
+    binding.sourceDigest=retainedBinding.sourceDigest;binding.selectionDigest=retainedBinding.selectionDigest;
+  }
+  need(same(retainedBinding,binding),'pre-intent-owner-binding-changed');
   const count=(names.length-1)/2;need(Number.isSafeInteger(count)&&count>0&&count<=256,'pre-intent-attempt-incomplete');
   let previous=null;const refs=[];
   for(let i=0;i<count;i++){
@@ -252,7 +264,9 @@ function inspectPreIntentAttempt(selection,review,controller,input,owner){
     if(i===count-1)need(same(done.journal,preIntentJournal(controller)),'pre-intent-journal-changed');
   }
   refs.push({value:{path:path.join(dir,'binding.json'),sha256:hash(readOwned(path.join(dir,'binding.json')))},privateFile:true});
-  need(count<256,'pre-intent-attempt-bound');return {dir,binding,index:count,resume:previous,refs};
+  need(count<256,'pre-intent-attempt-bound');
+  if(publishRecovery)need(refs.every(ref=>ref.value.sha256===publishRecovery[path.basename(ref.value.path)]),'pre-intent-publish-recovery-changed');
+  return {dir,binding,index:count,resume:previous,refs};
 }
 function beginPreIntentAttempt(attempt,controller,exposure){
   if(attempt.index===0){
@@ -568,7 +582,7 @@ function checkSelectedCampaignBaseline(owner,profile,baseline){
  need(identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))===baseline.node,'private-p8-baseline-changed');reference(profile.campaignBaseline);
  return verifyCampaignBaseline(owner.snapshot(),baseline.snapshot,profile.oldCampaignIntentIds);
 }
-async function ordinaryMain(args, session=false, privateSelection=null) {
+async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null) {
   const selection=privateSelection?.owner??PUBLIC_ADMISSION,nativeProfile=privateSelection?.precharge??PUBLIC_NATIVE_PRECHARGE_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(nativeProfile!==null,'native-precharge-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
@@ -603,7 +617,7 @@ async function ordinaryMain(args, session=false, privateSelection=null) {
   try{owner=MainnetCampaignBudget.open(selection.campaignDirectory,selection.campaign);
     if(baseline)checkSelectedCampaignBaseline(owner,nativeProfile,baseline);
     verifyNativePrecharge(owner,nativeProfile,selection,controller,facts,cell);
-    const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner);
+    const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner,publishRecovery);
     for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
     const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds,...(selection.schema===2?{observations:priorObservations}:{})}:null,attempt.resume?owner.snapshot():null,completed,os.homedir());
     beginPreIntentAttempt(attempt,controller,exposure);
@@ -741,7 +755,7 @@ export async function main(args = process.argv.slice(2)) {
     const precharge=args[0]==='--private-p8-precharge',operation=precharge?'precharge':'publish';
     const input=parse(reviewArgs);
     need(pairs[pairId]?.[operation]===input.digest,'private-p8-reviewed-stock-operation');
-    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected);
+    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected,pairs[pairId]?.publishRecovery??null);
   }
   if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){

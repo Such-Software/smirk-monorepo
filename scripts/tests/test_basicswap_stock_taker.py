@@ -1047,6 +1047,26 @@ class OwnedStockChildTests(unittest.TestCase):
                 result.stdout=(str(os.getuid())+' Mon Oct 26 12:00:00 2026 '+changed).encode()
                 with self.assertRaises(t.Refusal):channel.observe_parent()
 
+    def test_private_parent_commands_bind_operation_and_review(self):
+        channel=object.__new__(t.OwnedStockChannel);channel.parent=123
+        channel.parent_source=SOURCE.parents[1]/'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'
+        channel.review_path=Path('/owned/public-review.json');channel.review_digest='a'*64
+        prefix=f"{os.getuid()} Mon Oct 26 12:00:00 2026 /owned/node {channel.parent_source}"
+        review=f"--review {channel.review_path} --expect-review {channel.review_digest}"
+        result=SimpleNamespace(returncode=0,stdout=b'')
+        with patch.object(t.os,'getppid',return_value=123),patch.object(t.subprocess,'run',return_value=result):
+            for operation,flag in [('publish','--private-p8-publish'),('accept','--private-p8-session')]:
+                valid=f"{prefix} {flag} --pair ltc-wow {review}"
+                channel.operation=operation
+                result.stdout=valid.encode()
+                self.assertEqual(channel.observe_parent()[-1][-1],channel.review_digest)
+                for changed in (valid.replace('ltc-wow','unknown'), valid.replace(channel.review_digest,'b'*64), valid+' --extra'):
+                    result.stdout=changed.encode()
+                    with self.assertRaises(t.Refusal):channel.observe_parent()
+                channel.operation='inspect'
+                result.stdout=valid.encode()
+                with self.assertRaises(t.Refusal):channel.observe_parent()
+
     def test_actual_channel_claims_one_boundary_and_refuses_duplicate_or_eof(self):
         channel=object.__new__(t.OwnedStockChannel);channel.review_digest='a'*64;channel.case32='b'*64;channel.phase='ready';channel.operation=None
         events=[];channel.check=lambda:events.append('check');channel.send=lambda value:events.append(value['phase'])
