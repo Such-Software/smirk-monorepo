@@ -19,7 +19,7 @@ function inventory(root,commit,paths,excluded=[]){
 // custody selectors. Every other tracked client/build input stays byte-identical.
 const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alice-password-selection.json','scripts/native-p8-stock-owner-selection.json','scripts/native-p8-alice-controller.py',
  'scripts/__tests__/controlled-browser-funding-retirement.test.mjs','scripts/__tests__/ordinary-artifact-placement.test.mjs',
- 'scripts/tests/test_native_p8_alice_controller.py'];
+ 'scripts/tests/test_native_p8_alice_controller.py','scripts/tests/test_basicswap_stock_taker.py'];
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-machine-selection.json','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs','packages/e2e/scripts/native-p8-stock-view.mjs',
  'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/native-p8-machine-runner.mjs','packages/e2e/scripts/native-p8-machine-phase-a.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
@@ -69,6 +69,11 @@ export function privateAliceSourceJoin(root,policy){
  const clientRestore=clientInputs.find(isRestoreTest),controllerRestore=controllerInputs.find(isRestoreTest);
  if(clientRestore?.[2]==='87d375fbe66f00efe3b69fec10a7b37f1d5f52b0'&&
     controllerRestore?.[2]==='32ab32444a51ed81a0c71d21122efa6b95110602')controllerRestore[2]=clientRestore[2];
+ // The reviewed stock child recognizes the fixed private publication parent.
+ const isStockChild=row=>row[0]==='scripts/control-basicswap-stock-taker.py'&&row[1]==='100644';
+ const clientStock=clientInputs.find(isStockChild),controllerStock=controllerInputs.find(isStockChild);
+ if(clientStock?.[2]==='654545918fc5379aa268f31e4b6b9ac7774cb343'&&
+    controllerStock?.[2]==='4e2cfe18ba1288fc9fa7b12b744bd62abefd5d0b')controllerStock[2]=clientStock[2];
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

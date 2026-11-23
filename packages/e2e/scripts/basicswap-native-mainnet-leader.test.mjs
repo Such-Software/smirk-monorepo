@@ -187,7 +187,8 @@ async function childModel(value, behavior, ordinary = null, attempts = false, in
   if(attempts){
     value.review.controller={sha256:digest(JSON.stringify(ordinary))};
     fs.writeFileSync(reviewPath,JSON.stringify(value.review),{mode:0o600});binding.reviewDigest=digest(fs.readFileSync(reviewPath));
-    const attempt=module.namespace.inspectPreIntentAttempt(selected,value.review,ordinary,{file:reviewPath,digest:binding.reviewDigest},value.owner);
+    if(attempts.successor) selected.nodeSha256='e'.repeat(64);
+    const attempt=module.namespace.inspectPreIntentAttempt(selected,value.review,ordinary,{file:reviewPath,digest:binding.reviewDigest},value.owner,attempts.recovery);
     binding.attempt=module.namespace.beginPreIntentAttempt(attempt,ordinary,binding.exposure);
   }
   const task=module.namespace.runOwnedStockChild(selected,value.review,value.publicCase,binding,value.owner);
@@ -382,6 +383,38 @@ test('private parent records joined pre-intent retirement and resumes exact case
   }
   fs.writeFileSync(path.join(directory,'publish.intent.json'),'{}',{mode:0o600});
   await assert.rejects(childModel(value,()=>assert.fail('intent-present case spawned'),controller,true));
+ }finally{value.close();}
+});
+test('reviewed publication recovery joins exact retirement and the original reservation once',async()=>{
+ const value=syntheticCase(),directory=path.join(value.directory,'case');
+ const controller={schema:4,sources:{},case:{case_id:caseId,directory},action:{operation:'publish'}};
+ const before=fs.readFileSync(path.join(value.location,'checkpoint.json'));
+ const ownerDir=directory+'.owner-publish';
+ const refusal=({message,frame,child})=>{
+  if(message.phase==='bound-go'){
+   frame({schema:1,phase:'failure',cause:'fixed_parent_entry_required',cleanupFailed:false});
+   setImmediate(()=>child.emit('close',1,null));
+  }
+ };
+ try{
+  await assert.rejects((await childModel(value,refusal,controller,true)).task);
+  const names=['binding.json','000.intent.json','000.retired.json'];
+  const recovery=Object.fromEntries(names.map(name=>[name,digest(fs.readFileSync(path.join(ownerDir,name)))]));
+  const forbidSpawn=()=>assert.fail('unverified publication started');
+  await assert.rejects(childModel(value,forbidSpawn,controller,{successor:true}));
+  await assert.rejects(childModel(value,forbidSpawn,controller,{successor:true,recovery:{...recovery,'000.retired.json':'f'.repeat(64)}}));
+  let resumed=false;
+  const successor=await childModel(value,params=>{
+   if(params.message.phase==='bound-go'){
+    assert.equal(params.message.preIntentResume,recovery['000.retired.json']);resumed=true;
+   }
+   refusal(params);
+  },controller,{successor:true,recovery});
+  await assert.rejects(successor.task);
+  assert.ok(resumed);
+  assert.deepEqual(fs.readFileSync(path.join(value.location,'checkpoint.json')),before);
+  for(const name of names)assert.equal(digest(fs.readFileSync(path.join(ownerDir,name))),recovery[name]);
+  await assert.rejects(childModel(value,forbidSpawn,controller,{successor:true,recovery}));
  }finally{value.close();}
 });
 test('unknown child retirement and changed cutoff cannot create pre-intent retry authority',async()=>{
