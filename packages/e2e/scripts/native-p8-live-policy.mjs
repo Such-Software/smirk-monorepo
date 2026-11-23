@@ -4,6 +4,15 @@ import {readFileSync,lstatSync,fstatSync,readSync,openSync,writeSync,fsyncSync,c
 import {homedir} from 'node:os';
 import {dirname,isAbsolute,join,resolve} from 'node:path';
 export const PURPOSE='private-chrome-p8-two-pair-reverse-requester';
+export function privateP8MachineSelection(root,review){
+ const route=decodePublic(publicFile(join(root,'packages/e2e/scripts/native-p8-machine-selection.json'),4096));
+ if(route===null)return null;
+ exact(route,['pairId','case32','runnerSha256'],'p8-machine-selection-fields');
+ need(route.pairId==='ltc-wow'&&hex(route.case32)&&hex(route.runnerSha256),'p8-machine-selection');
+ if(route.pairId!==review.pairId)return null;
+ need(route.case32===review.case32,'p8-machine-selection-case');
+ return route;
+}
 export const PAIR_SCOPES=Object.freeze({
  'ltc-wow':Object.freeze({walletRole:'alice',utxo:'ltc',privacy:'wow',utxoTicker:'LTC',privacyTicker:'WOW',utxoDecimals:8,privacyDecimals:11,coinFrom:9,coinTo:3,direction:'WowForLtc',amounts:Object.freeze({utxoAtoms:'110000',privacyAtoms:'11000000000'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'2000000000',privacySweepAtoms:'2000000000'})}),
  'btc-xmr':Object.freeze({walletRole:'bob',utxo:'btc',privacy:'xmr',utxoTicker:'BTC',privacyTicker:'XMR',utxoDecimals:8,privacyDecimals:12,coinFrom:6,coinTo:2,direction:'XmrForBtc',amounts:Object.freeze({utxoAtoms:'100001',privacyAtoms:'1000000001'}),feeCaps:Object.freeze({utxoFundingAtoms:'10000',privacyDepositAtoms:'100000000',privacySweepAtoms:'100000000'})}),

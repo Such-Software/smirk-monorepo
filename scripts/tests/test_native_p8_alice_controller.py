@@ -18,8 +18,51 @@ def module(path,name):
     exec(compile(path.read_bytes(),str(path),'exec'),vars(out));return out
 c=module(ROOT/'scripts/native-p8-alice-controller.py','p8_parent_test')
 r=module(ROOT/'packages/e2e/scripts/native-ltc-recovery-password.py','p8_reader_test')
+proof=module(ROOT/'packages/e2e/scripts/native-p8-machine-phase-a.py','p8_machine_phase_a_test')
 
 class P8BoundaryTest(unittest.TestCase):
+    def test_machine_source_receipt_binds_fresh_status_to_one_exact_review(self):
+        record={'pins':{'sourceCommit40':'1'*40},'reviewSha256':'2'*64,
+                'selection':{'pairId':'ltc-wow','case32':'3'*64}}
+        fleet='4'*40
+        now=100000
+        value={'schema':1,'kind':'smirk-p8-deb-source-status-readback','target':'deb',
+               'appSourceCommit':'1'*40,'fleetSourceCommit':fleet,'appReadback':(
+                 'WAIVED target=such-gitea/smirk-monorepo branch=main commit='+'1'*40+
+                 ' adapter=smirk_private_p8_qualification reason=campaign_required_status_disabled'
+                 ' anchored=refs/remotes/such-gitea/main@'+'5'*40),
+               'fleetReadback':proof.CUSTODY_PROOF,'observedAt':now-20,'runtimeActivation':False,
+               'pairId':'ltc-wow','case32':'3'*64,'reviewSha256':'2'*64}
+        def validate(candidate):
+            return proof.validate_receipt(r,r.canonical(candidate)+b'\n',record,fleet,now)
+        validate(value)
+        for changes in ({'observedAt':now-proof.MAX_AGE-1},{'observedAt':now+1},{'case32':'6'*64},
+                        {'reviewSha256':'7'*64},{'runtimeActivation':True},{'pairId':'btc-xmr'},
+                        {'fleetSourceCommit':'8'*40},{'appReadback':'WAIVED'},{'schema':True}):
+            with self.subTest(changes=changes),self.assertRaises(proof.Refusal):
+                validate({**value,**changes})
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory=Path(temporary).resolve()
+            key=directory/'test-key'
+            signers=directory/'signers'
+            proof_path=directory/'review.json.source-status.json'
+            subprocess.run(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',str(key)],check=True)
+            signers.write_bytes(proof.SIGNER.encode()+b' '+(directory/'test-key.pub').read_bytes())
+            signers.chmod(0o600)
+            proof_path.write_bytes(r.canonical(value)+b'\n')
+            proof_path.chmod(0o600)
+            subprocess.run(['/usr/bin/ssh-keygen','-Y','sign','-q','-f',str(key),'-n',proof.NAMESPACE,
+                            str(proof_path)],check=True)
+            Path(str(proof_path)+'.sig').chmod(0o600)
+            bound={**record,'reviewPath':str(directory/'review.json')}
+            with patch.object(proof,'ALLOWED_SIGNERS',signers),patch.object(proof,'SIGNERS_SHA256',c.digest(signers.read_bytes())),patch.object(proof.time,'time',return_value=now):
+                proof.verify_receipt(r,bound,fleet,directory)
+                proof_path.write_bytes(r.canonical({**value,'observedAt':now-21})+b'\n')
+                with self.assertRaises(proof.Refusal) as denied:
+                    proof.verify_receipt(r,bound,fleet,directory)
+                self.assertEqual(denied.exception.cause,'p8_machine_phase_a_signature')
+
     def test_null_closes_before_runtime_custody_or_process(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);(root/'scripts').mkdir()
