@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='d38a055312b106feae73ed5d0b050708a56e66cdf05d14072f563a6dc0855c0c','private-p8-stock-selection-changed');
+  need(hash(bytes)==='bad87c1c3da902b5f8edf6ace6e0cfc337f726ce628927fb1dbba6285a37b12d','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
