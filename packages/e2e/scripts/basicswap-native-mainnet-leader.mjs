@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='7cbc5d99b0128002137224c456f7e81eb1ba113becfed5b06e022c5d8ce48a86','private-p8-stock-selection-changed');
+  need(hash(bytes)==='b7b2f37a46fb343b98f57351ec370b48b0839c4c4fd23b5feaeafb088ebc405d','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -127,8 +127,10 @@ function privateP8StockSelection() {
       need(Object.values(entry.publishRecovery).every(value=>typeof value==='string'&&HASH.test(value)),'private-p8-publish-recovery-digests');
     }
     if(Object.hasOwn(entry,'quietHistory')){
-      exact(entry.quietHistory,['case32','device','inode','rowsSha256']);
+      const continuing=Object.hasOwn(entry.quietHistory,'expiredBidSha256');
+      exact(entry.quietHistory,['case32','device','inode','rowsSha256',...(continuing?['expiredBidSha256']:[])]);
       need(HASH.test(entry.quietHistory.case32)&&HASH.test(entry.quietHistory.rowsSha256)
+        &&(!continuing||typeof entry.quietHistory.expiredBidSha256==='string'&&HASH.test(entry.quietHistory.expiredBidSha256))
         &&['device','inode'].every(key=>Number.isSafeInteger(entry.quietHistory[key])&&entry.quietHistory[key]>0),'private-p8-quiet-history');
     }
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
@@ -145,7 +147,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '4fc58b5bc7b254beb5d6f3d6a7718bc4c38357e02eec5e61b1bc7dab1f47a8fa', 'inventory-source-selection-changed');
+  need(hash(bytes) === '5f0a1c0f49bd57ff412c23737c5a29d050e6869f362480260c09854619c55de3', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
@@ -601,7 +603,8 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
   if(selection.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');modernEvidence=reference(controller.referenceEvidence);}
   const cell=validatePublicStockPlan(selection,review,controller,facts,Math.floor(Date.now()/1000),os.homedir(),modernEvidence);
   if(privateSelection)validatePrivateP8StockOperation(nativeProfile,controller,cell,session?'accept':'publish');
-  need(!quietHistory||privateSelection&&quietHistory.case32===controller.case.case_id&&controller.case.pairId==='ltc-wow'&&!review.retired&&!review.completed,'private-p8-quiet-history-case');
+  need(!quietHistory||privateSelection&&quietHistory.case32===controller.case.case_id&&controller.case.pairId==='ltc-wow'&&!review.retired&&!review.completed
+    &&(!Object.hasOwn(quietHistory,'expiredBidSha256')||session),'private-p8-quiet-history-case');
   const completedSelection=selectPublicStockCompletedHistory(PUBLIC_COMPLETED_HISTORY_ADMISSION,review,controller,os.homedir(),ROOT);
   const refs=[...referenceSources,...(modernEvidence?[{value:controller.referenceEvidence,privateFile:true}]:[]),{value:review.controller,privateFile:true},...(review.nativeFacts===null?[]:[{value:review.nativeFacts,privateFile:true}]),
     {value:{path:path.join(ROOT,'packages/e2e/fixtures/basicswap-mainnet-budget.mjs'),sha256:selection.budgetModuleSha256},privateFile:false},{value:{path:path.join(ROOT,'packages/e2e/scripts/basicswap-public-stock-budget.mjs'),sha256:selection.comparisonModuleSha256},privateFile:false},

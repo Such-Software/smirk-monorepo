@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -41,6 +42,75 @@ if '--reference' in sys.argv:
     index = sys.argv.index('--reference')
     REFERENCE = Path(sys.argv[index + 1]).resolve()
     del sys.argv[index:index + 2]
+
+
+class PrivateP8ContinuationTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        profile = Path(directory.name).resolve()
+        database = profile / 'db.sqlite'
+        self.connection = sqlite3.connect(database)
+        self.addCleanup(self.connection.close)
+        database.chmod(0o600)
+        con = self.connection
+        con.executescript('''
+            CREATE TABLE kv_int (key, value);
+            INSERT INTO kv_int VALUES ('db_version', 42), ('db_data_version', 11);
+            CREATE TABLE offers (offer_id, state, active_ind, was_sent, protocol_version,
+                                 created_at, expire_at, coin_from, coin_to, bid_reversed);
+            CREATE TABLE bids (bid_id, offer_id, state, active_ind, was_sent, was_received,
+                               in_progress, protocol_version, created_at, expire_at);
+            CREATE TABLE sentoffers (offer_id);
+            CREATE TABLE xmr_offers (offer_id);
+            CREATE TABLE xmr_swaps (bid_id);
+        ''')
+        for table in ('actions', 'transactions', 'prefunded_transactions',
+                      'wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
+            con.execute('CREATE TABLE ' + table + ' (id)')
+        prior_offer, live_offer, original_bid, expired_bid, incoming_bid = (
+            bytes.fromhex(value * 56) for value in '12345')
+        old = (prior_offer, 4, 1, 1, 8, 1, 100, 9, 3, 1)
+        live = (live_offer, 1, 1, 1, 8, 110, 500, 9, 3, 1)
+        original = (original_bid, prior_offer, 21, 1, 0, 1, 0, 8, 2, 99)
+        expired = (expired_bid, live_offer, 31, 1, 0, 1, None, 8, 120, 150)
+        incoming = (incoming_bid, live_offer, 3, 1, 0, 1, None, 8, 160, 250)
+        con.executemany('INSERT INTO offers VALUES (?,?,?,?,?,?,?,?,?,?)', (old, live))
+        con.executemany('INSERT INTO bids VALUES (?,?,?,?,?,?,?,?,?,?)', (original, expired, incoming))
+        for table in ('sentoffers', 'xmr_offers'):
+            con.executemany('INSERT INTO ' + table + ' VALUES (?)', [(prior_offer,), (live_offer,)])
+        con.executemany('INSERT INTO xmr_swaps VALUES (?)', [(original_bid,), (expired_bid,), (incoming_bid,)])
+        con.commit()
+        node = database.stat()
+        self.channel = SimpleNamespace(check=lambda: None)
+        self.owner = SimpleNamespace(check=lambda: None, profile=profile)
+        self.action = {'operation':'accept', 'bid_id':incoming_bid.hex(), 'offer_id':live_offer.hex()}
+        normalize = lambda row: [v.hex() if isinstance(v,bytes) else v for v in row]
+        self.history = {'device':node.st_dev, 'inode':node.st_ino,
+                        'rowsSha256':t.m.sha(t.m.canonical([normalize(old), normalize(original)])),
+                        'expiredBidSha256':t.m.sha(t.m.canonical(normalize(expired)))}
+
+    def check_history(self):
+        t.private_p8_quiet_history(self.channel, self.owner, self.action, 200, self.history)
+
+    def test_exact_expired_bid_allows_received_bid_with_unset_progress(self):
+        self.check_history()
+        self.connection.execute('UPDATE bids SET in_progress=1 WHERE bid_id=?',
+                                (bytes.fromhex(self.action['bid_id']),))
+        self.connection.commit()
+        with self.assertRaises(t.Refusal):
+            self.check_history()
+
+    def test_live_previous_bid_or_pending_transaction_refuses(self):
+        self.connection.execute('UPDATE bids SET state=3 WHERE state=31')
+        self.connection.commit()
+        with self.assertRaises(t.Refusal):
+            self.check_history()
+        self.connection.execute('UPDATE bids SET state=31 WHERE state=3 AND expire_at=150')
+        self.connection.execute('INSERT INTO transactions VALUES (1)')
+        self.connection.commit()
+        with self.assertRaises(t.Refusal):
+            self.check_history()
 
 
 def fixture():
