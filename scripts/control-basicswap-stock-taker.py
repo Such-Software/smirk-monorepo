@@ -1437,7 +1437,7 @@ def run_owned_public_child(path,digest,plan):
             need(mv3_relay_urls_match(relays,facts['relayUrls']), 'owned_public_relays_changed')
         if case['stock_side']=='Maker':
             if completed is not None:ready=completed_ready
-            elif custody is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
+            elif custody is not None or quiet_history is not None:ready=lambda operation:m.check_readiness(case,operation,request,project,relays)
             def guarded_request(method,endpoint,body=None):
                 if method=='POST':before_post()
                 return request(method,endpoint,body)
