@@ -50,7 +50,7 @@ import {
   fetchDecoyRings,
 } from '@smirk/core';
 import { assertPrivacySpendAdmission, WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
-import { storage, utxoSpendLedger } from './singletons';
+import { storage, utxoSpendLedger, walletKeystore } from './singletons';
 import { mustGetAsset } from '@smirk/assets';
 import {
   bitcoin as wasmBitcoin,
@@ -664,6 +664,22 @@ async function sendXmrWow(
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
+  if (asset === 'xmr' && !controlled && api.getWalletApiStyle() === 'namespaced') {
+    // Fetch a small decoy sample before opening the spend ledger. A cold node
+    // can take more time than the ledger grants for approving a payment.
+    const walletSignal = walletKeystore.captureSessionSignal(wallet);
+    const signal = feeScope.signal ? AbortSignal.any([walletSignal, feeScope.signal]) : walletSignal;
+    const decoys = await api.getRandomOuts('xmr', 15, {
+      signal,
+      timeoutMs: 60_000,
+      maxResponseBytes: 1024 * 1024,
+      assertCurrent: feeScope.current,
+    });
+    feeScope.current();
+    if (decoys.error || !decoys.data?.outputs.length) {
+      return { ok: false, error: 'Could not fetch Monero decoys. Try again in a moment.' };
+    }
+  }
   const admission = await enterOrdinaryPrivacySpend(wallet,asset);
   try {
     assertPrivacySpendAdmission(admission,wallet,asset);

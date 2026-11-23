@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ApiClient, type BoundedReadOptions } from '../client';
 import { createWalletUtxoMethods } from '../wallet-utxo';
+import { createWalletLwsMethods } from '../wallet-lws';
 import { WalletKeystore } from '../../keystore';
 import { InMemoryStorage } from '../../state/platform';
 import { generateMnemonicPhrase } from '../../hd';
@@ -148,4 +149,55 @@ test('ordinary UTXO broadcast hides remote HTTP and JSON parse errors', async ()
       assert.equal(reply.relayWarning, undefined);
     }, async () => new Response(canary, { status }));
   }
+});
+
+test('the long XMR decoy prefetch remains bounded and cannot extend a broadcast', async () => {
+  const client = new ApiClient('https://backend.example.invalid/api/v1');
+  client.setWalletApiStyle('namespaced');
+  const methods = createWalletLwsMethods(client);
+  const caller = new AbortController();
+  const reads = { signal: caller.signal, timeoutMs: 60_000, maxResponseBytes: 1024 * 1024 };
+  const request = deferred();
+  const cancellation = deferred();
+  let terminal!: Promise<void>;
+  let retired = false;
+  let fetches = 0;
+
+  await withFetch(async () => {
+    const pending = methods.getRandomOuts('xmr', 15, {
+      ...reads,
+      trackTerminal: value => { terminal = value; void value.then(() => { retired = true; }); },
+    });
+    await Promise.race([
+      request.promise,
+      pending.then(() => assert.fail('the 60-second decoy read refused before dispatch')),
+    ]);
+    caller.abort();
+    assert.equal((await pending).code, 'BOUNDED_ABORTED');
+    await turn();
+    assert.equal(retired, false);
+    cancellation.resolve();
+    await terminal;
+    assert.equal(retired, true);
+
+    const next = { ...reads, signal: new AbortController().signal };
+    const broadcast = await methods.submitLwsTx('xmr', '00', next);
+    assert.equal(broadcast.data, undefined);
+    assert.ok(broadcast.error);
+    assert.equal((await methods.getRandomOuts('wow', 21, next)).code, 'BOUNDED_INVALID_OPTIONS');
+    assert.equal((await methods.getRandomOuts('xmr', 30, next)).code, 'BOUNDED_INVALID_OPTIONS');
+    assert.equal((await methods.getRandomOuts('xmr', 15, {...next, timeoutMs: 60_001})).code, 'BOUNDED_INVALID_OPTIONS');
+    assert.equal(fetches, 1);
+  }, async (url, options) => {
+    assert.equal(url, 'https://backend.example.invalid/api/v1/wallet/lws/random_outs');
+    assert.deepEqual(JSON.parse(String(options?.body)), { asset: 'xmr', count: 15, amounts: ['0'] });
+    fetches++;
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{'));
+        request.resolve();
+      },
+      cancel() { return cancellation.promise; },
+    }));
+  });
 });
