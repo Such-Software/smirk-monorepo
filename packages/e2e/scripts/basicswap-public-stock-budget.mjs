@@ -56,8 +56,11 @@ function pairScope(selected,controller=null){
  if(controller)need((controller.case.pairId??'ltc-wow')===pair.pairId,'public-stock-pair-binding');
  if(pair.pairId==='btc-xmr'){
   need(selected.schema===2&&selected.pairId===pair.pairId,'public-stock-modern-pair');
-  exact(selected.feeCaps,['utxoFundingAtoms','privacyDepositAtoms','privacySweepAtoms']);
-  Object.values(selected.feeCaps).forEach((fee,i)=>need(atoms(fee,true)<=BigInt(pair.fees[i]),'public-stock-reviewed-fee-cap'));
+  const feeNames=['utxoFundingAtoms','privacyDepositAtoms','privacySweepAtoms'];
+  exact(selected.feeCaps,feeNames);
+  for(const [index,name] of feeNames.entries()){
+   need(atoms(selected.feeCaps[name],true)<=BigInt(pair.fees[index]),'public-stock-reviewed-fee-cap');
+  }
  }
  return pair;
 }
