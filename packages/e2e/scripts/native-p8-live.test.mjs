@@ -11,7 +11,7 @@ import {P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-liv
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment,openNativeSwap} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
-import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
+import {privateAliceP8Policy,privateP8CaptureScopes} from './native-p8-live-selection.mjs';
 const h=n=>String(n).repeat(64),review={pairId:'btc-xmr',case32:h(1)};
 test('entry has finite commands and closed source refuses before runtime, browser or custody reads',()=>{
  const args=['--run','--review','/synthetic/no-file','--expect-review',h(2),'--pair','btc-xmr'];assert.equal(parsePrivateP8Args(args).pairId,'btc-xmr');assert.throws(()=>admitPrivateP8Request(parsePrivateP8Args(args),null,'a'.repeat(40)));
@@ -44,8 +44,13 @@ test('actual private stock selections use canonical bytes and pin the stock chil
  const publication=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-publication-selection.json',import.meta.url)));
  const owner=readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url));
  assert.equal(inventory.childSha256,digest);
- assert.equal(publication.pairs['ltc-wow'].terms.owner.childSha256,digest);
- assert.equal(privateAliceP8Policy('ltc-wow').stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+ for(const [pair,selected] of Object.entries(publication.pairs)){
+  if(selected!==null)assert.equal(selected.terms.owner.childSha256,digest);
+  if(privateP8CaptureScopes[pair]!==null){
+   assert.equal(selected?.session,true);
+   assert.equal(privateAliceP8Policy(pair).stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+  }
+ }
 });
 test('readiness reports only the measured step and exact safe category',async()=>{
  const provider=new Error('fixture provider supplied unsafe text');provider.name='TimeoutError';
