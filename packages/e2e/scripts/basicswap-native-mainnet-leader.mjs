@@ -169,7 +169,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '862ec117d132a4a6332f968c4740f6f1bd7f49e219b6bbb8e69d858621c22b08', 'inventory-source-selection-changed');
+  need(hash(bytes) === '5a9fc76c01eb490f6e417dacabba3a0d0269e76b6c9d6f4a0fedcbde467be866', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
