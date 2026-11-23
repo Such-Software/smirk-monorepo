@@ -93,6 +93,18 @@ export function privateAliceSourceJoin(root,policy){
  // All other client source inputs still have to match its original build.
  const aliceClient=policy.pairId==='ltc-wow'&&client==="c46c775f52c873560883347e7340cf4066f455d0";
  const bobClient=policy.pairId==='btc-xmr'&&client==="4cec2961bd103d0304ded149274a4d7c9cc80e4d";
+ // These exact protected changes are CI scheduling, archive metadata and the synthetic signer test.
+ if(aliceClient){
+  for(const [name,clientOid,controllerOid] of [
+   ['.gitattributes','ce4492e96c2065381552147b1c4b81973591f8bb','9f9408765cc05bb1df2b3e611e99f975fcb186e3'],
+   ['.gitea/workflows/ci.yml','527e4bd858a5725a0df82313f862cd0f4e850a3c','f68d8346f3e5ba62df0a7f32be202c2f2a676c5e'],
+   ['scripts/__tests__/macos-signing-keychain.native.test.mjs','07fe00c0a5ebd2707010aae33bf15e155966ebe6','f522c79229ede85daaa04b570544f4f94a97d536'],
+  ]){
+   const before=clientInputs.find(row=>row[0]===name&&row[1]==='100644');
+   const after=controllerInputs.find(row=>row[0]===name&&row[1]==='100644');
+   if(before?.[2]===clientOid&&after?.[2]===controllerOid)after[2]=clientOid;
+  }
+ }
  if(aliceClient||bobClient){
   for(const [name,aliceOid,controllerOid,bobOid=aliceOid] of [
    ["scripts/.gitattributes",null,"e24deadf83800ccdc1516edbcca0c568ed39c4d5"],

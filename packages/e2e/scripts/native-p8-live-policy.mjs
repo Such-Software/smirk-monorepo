@@ -159,6 +159,12 @@ export function requirePrivateP8ExactCase(review,policy,scope){
   scope.fundingPrincipalAtoms===review.amounts.utxoAtoms&&scope.privacyPrincipalAtoms===review.amounts.privacyAtoms&&
   scope.utxoFeeCeilingAtoms===review.feeCaps.utxoFundingAtoms&&scope.privacyFeeCeilingAtoms===review.feeCaps.privacySweepAtoms,
   'p8-exact-funded-case-changed');
+ if(Object.hasOwn(scope,'runtimeCeilingMs')){
+  const ceiling=scope.runtimeCeilingMs;
+  // The signed offer keeps its observed expiry. The earlier stock approval remains the clock authority.
+  need(review.pairId==='ltc-wow'&&Number.isSafeInteger(ceiling)&&ceiling===review.stockReference.validUntil*1000
+   &&review.offer.validUntil*1000===ceiling+1000&&review.validUntil<=ceiling,'p8-exact-funded-runtime-ceiling');
+ }
 }
 /** Public recovery identity retained before an effect. Encrypted product backups
  * stay in their original private file; their plaintext is never copied here. */
