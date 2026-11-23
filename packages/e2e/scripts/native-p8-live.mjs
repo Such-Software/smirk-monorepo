@@ -47,6 +47,16 @@ async function qualify(args,policy,source,review){
  need(hash(publicFile(args.path))===args.sha256&&canonicalValue(privateAliceSourceJoin(ROOT,policy))===canonicalValue(source),'p8-preflight-source-or-review-changed');
  return {chromium,profile,browser};
 }
+export async function waitForPrivateP8LockedWallet(page) {
+ const lock=page.getByTestId('lockscreen-password-input');
+ try {
+  await lock.waitFor({state:'visible',timeout:15000});
+ } catch {
+  need(false,'p8-original-wallet-not-locked');
+ }
+ need(await lock.count()===1&&await lock.isVisible(),'p8-original-wallet-not-locked');
+ return lock;
+}
 export async function configurePrivateP8AutoLock(page){
  const tab=page.getByTestId('nav-tab-settings'),select=page.getByTestId('settings-autolock-select');
  await tab.click({timeout:12000});
@@ -88,7 +98,12 @@ export async function mainPrivateP8(args){
   const {tsImport}=await import('tsx/esm/api'),footageTypes=review.mode==='run'?await tsImport('../fixtures/E-swaps-footage.ts',import.meta.url):null;
   await admitted.browser.withPrivateAliceP8Browser(review,{chromium:admitted.chromium,profile:review.profile,extension:review.artifactDirectory,expectedProfile:admitted.profile,expectedExtensionId:review.extensionId,expectedExecutableSha256:policy.chromiumSha256,workTimeoutMs:Math.min(14400000,review.validUntil-Date.now()-1000),signal:controller.signal,observeProcess:async value=>writeFileSync(join(review.out,'owned-browser.json'),canonicalBytes(value),{mode:0o600,flag:'wx'})},async({context,origin,assertCurrent})=>{
    const page=await context.newPage();await context.route('**/*',route=>{const url=route.request().url();let allowed=url.startsWith(origin+'/');try{allowed ||=new URL(url).origin===new URL(review.backend).origin;}catch{}return allowed?route.continue():route.abort();});await context.routeWebSocket(()=>true,route=>{if(review.relayUrls.includes(route.url()))route.connectToServer();else route.close();});
-   await page.goto(origin+'/popup.html',{waitUntil:'domcontentloaded',timeout:15000});await page.bringToFront();const lock=page.getByTestId('lockscreen-password-input');need(await lock.count()===1,'p8-original-wallet-not-locked');const unlockedAfterMs=Date.now();await lock.fill(password);await page.getByTestId('lockscreen-unlock-btn').click();
+   await page.goto(origin+'/popup.html',{waitUntil:'domcontentloaded',timeout:15000});
+   await page.bringToFront();
+   const lock=await waitForPrivateP8LockedWallet(page);
+   const unlockedAfterMs=Date.now();
+   await lock.fill(password);
+   await page.getByTestId('lockscreen-unlock-btn').click();
    if(review.mode==='assess'){
     const {pairScope}=await import('./native-p8-live-policy.mjs');
     const {openPrivateAssessmentUi,assessPrivateAliceUi}=await import('./native-p8-assess.mjs');

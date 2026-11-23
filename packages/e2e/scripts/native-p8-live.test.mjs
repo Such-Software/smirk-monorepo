@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {Duplex} from 'node:stream';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
+import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
@@ -24,6 +24,21 @@ test('remote command fixes reviewed logical host path semantics and quotes every
  const input={sha256:h(2)},selected={...review,remoteSourceDirectory:'/home/jw/src/smirk-private-p8-two-pair-20261118',remoteReviewPath:'/home/jw/Build/owner-public/runtime.json'};const command=privateP8RemoteCommand(selected,input);assert.ok(command.includes("'--pair' 'btc-xmr'"));assert.ok(command.includes("'/home/jw/Build/owner-public/runtime.json'"));assert.ok(!command.includes('password'));for(const root of ['/tmp/source','/home/jw/src/x/../y','/home/jw/src/x;touch_bad'])assert.throws(()=>privateP8RemoteCommand({...selected,remoteSourceDirectory:root},input));
 });
 
+test('locked browser startup waits before accepting a uniquely visible password field',async()=>{
+ let visible=false;
+ const lock={async waitFor(options){assert.equal(options.state,'visible');assert.ok(options.timeout>0);visible=true;},
+  async count(){return visible?1:0;},async isVisible(){return visible;}};
+ const page={getByTestId(id){assert.equal(id,'lockscreen-password-input');return lock;}};
+ assert.equal(await waitForPrivateP8LockedWallet(page),lock);
+ for(const changed of [
+  {waitFor:async()=>{throw Error('fixture backend timing');}},
+  {count:async()=>2},
+  {isVisible:async()=>false},
+ ]){
+  await assert.rejects(waitForPrivateP8LockedWallet({getByTestId:()=>({...lock,...changed})}),error=>
+   privateP8FailureCause(error)==='p8-original-wallet-not-locked');
+ }
+});
 test('auto-lock setup returns to the Settings root if navigation restores a subpage',async()=>{
  for(const retainedSubpage of [false,true]){
   let selected=false,opened=false,root=false;
