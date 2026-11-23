@@ -44,6 +44,27 @@ if '--reference' in sys.argv:
     del sys.argv[index:index + 2]
 
 
+class StockBidObservationDeadlineTest(unittest.TestCase):
+    def test_status_outlives_command_limit_and_preserves_absolute_case_expiry(self):
+        with patch.object(t.time,'time',return_value=1000) as wall, patch.object(t.time,'monotonic',return_value=25) as mono:
+            command = t.m.Deadline(1600)
+            observation = t.stock_bid_observation_deadline(1600)
+            wall.return_value, mono.return_value = 1091, 116
+            with self.assertRaises(t.m.Refusal):
+                command.check()
+            self.assertEqual(observation.check(),1091)
+            wall.return_value, mono.return_value = 1600, 625
+            with self.assertRaises(t.m.Refusal):
+                observation.check()
+
+    def test_status_cannot_extend_past_four_monotonic_hours(self):
+        with patch.object(t.time,'time',return_value=1000), patch.object(t.time,'monotonic',return_value=25) as mono:
+            observation = t.stock_bid_observation_deadline(1000 + 5 * 60 * 60)
+            mono.return_value = 25 + 4 * 60 * 60
+            with self.assertRaises(t.m.Refusal):
+                observation.check()
+
+
 class PrivateP8ContinuationTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

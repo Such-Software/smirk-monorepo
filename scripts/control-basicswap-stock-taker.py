@@ -1360,6 +1360,15 @@ def private_p8_quiet_history(channel, owner, action, now, history):
     channel.check()
 
 
+def stock_bid_observation_deadline(valid_until):
+    # A completed acceptance can need several blocks before its terminal state.
+    # This deadline is used only for authenticated GETs after the accept result.
+    deadline = m.Deadline(valid_until)
+    deadline.end = time.monotonic() + min(4 * 60 * 60, valid_until - time.time())
+    deadline.check()
+    return deadline
+
+
 def run_owned_public_child(path,digest,plan):
     global _MV3_PARENT_CHANNEL
     review=public_owned_context(plan);case=review['case'];operation=review['action']['operation']
@@ -1483,7 +1492,7 @@ def run_owned_public_child(path,digest,plan):
             need(review['schema']==5 and operation=='accept','owned_status_modern_accept_required')
             # Offer/bid TTL bounded POST admission, not subsequent read-only observation.
             # The original reviewed case deadline still bounds this entire session.
-            observation_deadline=m.Deadline(case['valid_until'])
+            observation_deadline=stock_bid_observation_deadline(case['valid_until'])
             for observation in range(5760):
                 journal.check();m.check_sources(review,Path(__file__) if case['stock_side']=='Taker' else None);observation_deadline.check()
                 raw_status=m.exchange(owner,authorization,observation_deadline,'GET','/json/bids/'+review['action']['bid_id'])
