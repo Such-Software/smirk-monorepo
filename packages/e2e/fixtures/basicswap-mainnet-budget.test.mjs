@@ -360,5 +360,10 @@ test('actual owned budget baseline retains every old charge without inventing re
  const book=owns(t,Budget.create(fixture(t),scope()));book.reserve(intent({intentId:'old-unknown'}));const baseline=book.snapshot();book.reserve(intent({intentId:'new-case'}));const actual=book.snapshot(),result=verifyCampaignBaseline(actual,baseline,['old-unknown']);
  assert.equal(result.originalChargesRetained,true);assert.equal(result.liabilitiesReconciled,false);assert.equal(result.reservationsReleased,false);assert.equal(result.financialAuthority,false);
  for(const change of [v=>v.reservations.shift(),v=>v.reservations[0].intent.amount='1',v=>v.reservations[0].reportedTransactionId=txid,v=>v.cumulativeReserved.LTC='0',v=>v.campaign.reviewDigest='f'.repeat(64),v=>v.sendPermission=true]){const bad=structuredClone(actual);change(bad);refusal(()=>verifyCampaignBaseline(bad,baseline,['old-unknown']));}
+ const sorted=value=>Array.isArray(value)?value.map(sorted):value&&typeof value==='object'
+  ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,sorted(value[key])])):value;
+ const stockEvidence=JSON.parse(JSON.stringify(sorted(baseline)));
+ assert.notEqual(JSON.stringify(stockEvidence),JSON.stringify(baseline));
+ assert.deepEqual(verifyCampaignBaseline(actual,stockEvidence,['old-unknown']),result);
  refusal(()=>verifyCampaignBaseline(actual,baseline,['unrecorded-old-intent']));assert.deepEqual(book.snapshot(),actual);
 });

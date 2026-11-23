@@ -75,10 +75,7 @@ function totals(state) {
   }
   return Object.fromEntries(assets.map(asset=>[asset,result[asset].toString()]));
 }
-function decode(bytes, expected) {
-  if (bytes.length > LIMIT) refuse('checkpoint_too_large');
-  let value;
-  try { value = JSON.parse(bytes.toString('utf8')); } catch { refuse('checkpoint_invalid_json'); }
+function checkpointState(value, expected) {
   exact(value, ['version', 'campaign', 'reservations']);
   if (value.version !== 1 || !Array.isArray(value.reservations)) refuse('checkpoint_schema_mismatch');
   const state = { version: 1, campaign: campaign(value.campaign), reservations: [] };
@@ -91,6 +88,13 @@ function decode(bytes, expected) {
     seen.add(item.intent.intentId); state.reservations.push(item);
   }
   totals(state);
+  return state;
+}
+function decode(bytes, expected) {
+  if (bytes.length > LIMIT) refuse('checkpoint_too_large');
+  let value;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { refuse('checkpoint_invalid_json'); }
+  const state = checkpointState(value, expected);
   // Comparing bytes refuses duplicate JSON keys, noncanonical numbers, unknown
   // fields, trailing material and alternate encodings rather than normalizing them.
   if (!bytes.equals(Buffer.from(encode(state)))) refuse('checkpoint_noncanonical');
@@ -104,7 +108,10 @@ export function verifyCampaignBaseline(snapshot,baseline,oldCampaignIntentIds){
   const checked=value=>{
     exact(value,keys);
     if(value.sendPermission!==false||value.chainConfirmation!=='unknown')refuse('baseline_not_accounting_only');
-    const selected=campaign(value.campaign),state=decode(Buffer.from(encode({version:value.version,campaign:selected,reservations:value.reservations})),selected),sum=totals(state);
+    const selected=campaign(value.campaign);
+    const state=checkpointState({version:value.version,campaign:selected,reservations:value.reservations},selected);
+    if(Buffer.byteLength(encode(state))>LIMIT)refuse('checkpoint_too_large');
+    const sum=totals(state);
     exact(value.cumulativeReserved,Object.keys(selected.caps));
     for(const asset of Object.keys(selected.caps))if(atomic(value.cumulativeReserved[asset])!==sum[asset])refuse('baseline_totals_mismatch');
     return {state,sum};
