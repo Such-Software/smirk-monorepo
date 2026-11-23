@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='2d4739144b853d04064969a8048732e0bf12cde4284884182ea68cd9d1432a09','private-p8-stock-selection-changed');
+  need(hash(bytes)==='76bab1081e79a3eb6093a9ed9938d12ff20fc5489997641e35de13db6b160b59','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -127,12 +127,24 @@ function privateP8StockSelection() {
       need(Object.values(entry.publishRecovery).every(value=>typeof value==='string'&&HASH.test(value)),'private-p8-publish-recovery-digests');
     }
     if(Object.hasOwn(entry,'quietHistory')){
-      const retired=['expiredBidSha256','abandonedBidSha256'].filter(key=>Object.hasOwn(entry.quietHistory,key));
-      exact(entry.quietHistory,['case32','device','inode','rowsSha256',...retired]);
-      need(HASH.test(entry.quietHistory.case32)&&HASH.test(entry.quietHistory.rowsSha256)
-        &&(!retired.includes('abandonedBidSha256')||retired.includes('expiredBidSha256'))
-        &&retired.every(key=>typeof entry.quietHistory[key]==='string'&&HASH.test(entry.quietHistory[key]))
-        &&['device','inode'].every(key=>Number.isSafeInteger(entry.quietHistory[key])&&entry.quietHistory[key]>0),'private-p8-quiet-history');
+      const history=entry.quietHistory;
+      need(HASH.test(history.case32) && ['device','inode'].every(key =>
+        Number.isSafeInteger(history[key]) && history[key]>0), 'private-p8-quiet-history');
+      if(Object.hasOwn(history,'terminalSnapshot')){
+        exact(history,['case32','device','inode','terminalSnapshot']);
+        const snapshot=history.terminalSnapshot;
+        exact(snapshot,['offerCount','bidCount','transactionCount','sha256']);
+        need(['offerCount','bidCount','transactionCount'].every(key =>
+          Number.isSafeInteger(snapshot[key]) && snapshot[key]>=0 && snapshot[key]<=16)
+          && snapshot.offerCount>0 && snapshot.bidCount>0
+          && typeof snapshot.sha256==='string'&&HASH.test(snapshot.sha256),'private-p8-quiet-history');
+      }else{
+        const retired=['expiredBidSha256','abandonedBidSha256'].filter(key=>Object.hasOwn(history,key));
+        exact(history,['case32','device','inode','rowsSha256',...retired]);
+        need(HASH.test(history.rowsSha256)
+          &&(!retired.includes('abandonedBidSha256')||retired.includes('expiredBidSha256'))
+          &&retired.every(key=>typeof history[key]==='string'&&HASH.test(history[key])),'private-p8-quiet-history');
+      }
     }
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
@@ -148,7 +160,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '3f7ca85e4bcec54601deefd86cb71418e6357172d0f7164249e61796c2f32163', 'inventory-source-selection-changed');
+  need(hash(bytes) === 'f762a6548bbf2bb3a44add51ed37d1ab4ac6babaf00afa18f3c75beec59e437e', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();
