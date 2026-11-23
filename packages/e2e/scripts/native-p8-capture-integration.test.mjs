@@ -13,6 +13,31 @@ import {verifyAliceP8Completion} from './native-p8-alice-ui.mjs';
 import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 import {pairScope,need,P8Refusal,hash,canonicalBytes} from './native-p8-live-policy.mjs';
 
+import {assertStaticLabel} from '../fixtures/E-swaps-guard.mjs';
+
+test('native capture captions satisfy the live recorder policy',()=>{
+ const source=new URL('./native-p8-alice-ui.mjs',import.meta.url);
+ const ast=ts.createSourceFile('caller.mjs',readFileSync(source,'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
+ const checked=new Set();
+ function visit(node){
+  if(ts.isCallExpression(node)){
+   const name=node.expression.getText(ast);
+   const captionIndex={tap:1,effect:2,'footage.settled':0,'footage.result':0,'footage.secret':0}[name];
+   if(captionIndex!==undefined){
+    const label=node.arguments[captionIndex];
+    // The effect helper forwards the caption from its already checked call site.
+    if(name==='tap'&&ts.isIdentifier(label)&&label.text==='label'&&node.arguments[0]?.getText(ast)==='id')return;
+    assert.ok(ts.isStringLiteral(label),name+' must use a fixed caption');
+    assertStaticLabel(label.text);
+    checked.add(name);
+   }
+  }
+  ts.forEachChild(node,visit);
+ }
+ visit(ast);
+ for(const name of ['tap','effect','footage.secret','footage.settled','footage.result'])assert.ok(checked.has(name));
+});
+
 const h=n=>n.toString(16).padStart(64,'0');
 async function guardRealm(selection){
  const context=vm.createContext({sourceSelection:selection,need,validatePolicy(){assert.fail('closed capture touched source policy');}});
