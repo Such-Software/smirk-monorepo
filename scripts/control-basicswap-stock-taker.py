@@ -1203,13 +1203,43 @@ def public_custody_support(plan):
     return module
 
 
+DEBIAN_STOCK_MODULES = {
+    'lib/debian_stock_budget.py': '06a9d38858c410229a206fb8ac4ed91309e2bf4cafcf49b624df478ff6e8a4e8',
+    'lib/basicswap_debian_stock_owner.py': 'a16574de66e9284ee6d0fc9879c77e45f822689d21db313e2498dd3b41eaddc1',
+    'lib/basicswap_stock_reference.py': 'd984678fa7065e83d3cd1a8bd9e4ddc4e627837ee4d26cf696d4ceae5b286c82',
+    'check-btc-xmr-stock-parent.py': 'd6a7e2177f181c82ca7e648e6e95e67a80149c31ac56ea8606cb134eb351d71a',
+}
+
+
+def debian_stock_module(name):
+    # This child is already hash-bound by the owning budget. Read and compile
+    # the exact additional support it admits before opening any signing agent.
+    paths = DEBIAN_STOCK_MODULES
+    checked = {}
+    for module_path, expected in paths.items():
+        path = MAKER_PATH.parent / module_path
+        raw = m.read_bytes(path, maximum=128 * 1024)
+        need(m.sha(raw) == expected, 'debian_stock_support_changed')
+        checked[module_path] = raw
+    path = MAKER_PATH.parent / name
+    spec = importlib.util.spec_from_file_location('reviewed_' + path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(checked[name], str(path), 'exec'), module.__dict__)
+    return module
+
+
 def public_owned_context(plan):
     m.exact(plan,('schema','kind','controller','nativeFacts','valid_until') + (('retired',) if 'retired' in plan else ()) + (('completed',) if 'completed' in plan else ()))
     need(plan['schema']==3 and plan['kind']=='ordinary-stock-operation', 'owned_public_plan_required')
     ref=plan['controller'];m.exact(ref,('path','sha256'));raw=m.read_bytes(m.absolute(ref['path']),private=True)
     need(m.sha(raw)==ref['sha256'], 'owned_public_review_changed');review=m.decode(raw)
     need(m.canonical(review)==raw, 'canonical_review_required')
-    side=review.get('case',{}).get('stock_side');review=m.validate_public_case(review,side)
+    side=review.get('case',{}).get('stock_side')
+    budget = debian_stock_module('lib/debian_stock_budget.py') if review.get('schema') == 5 and review.get('case', {}).get('pairId') == 'btc-xmr' else None
+    if budget is not None and budget.uses_debian_reference(review,m):
+        budget.validate_controller(review,m)
+    else:
+        m.validate_public_case(review,side)
     need(review['case']['valid_until']==plan['valid_until'], 'owned_public_deadline_changed')
     need(side=='Maker' or m.public_mapping(review['case'])[-1] or review['schema']==5, 'owned_public_cell_required')
     operation=review['action']['operation']
@@ -1441,6 +1471,10 @@ def run_owned_public_child(path,digest,plan):
     global _MV3_PARENT_CHANNEL
     review=public_owned_context(plan);case=review['case'];operation=review['action']['operation']
     channel=OwnedStockChannel(path,digest,case['case_id'],operation);_MV3_PARENT_CHANNEL=channel
+    if case.get('pairId') == 'btc-xmr' and review['schema'] == 5:
+        budget = debian_stock_module('lib/debian_stock_budget.py')
+        if budget.uses_debian_reference(review,m):
+            return budget.run_owned_child(sys.modules[__name__], path, digest, plan, review, channel)
     journal=None;caught=False;primary=None;cleanup=[];result=None
     try:
         custody=public_custody_support(plan)

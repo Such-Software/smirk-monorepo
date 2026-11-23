@@ -126,11 +126,16 @@ def remote_check(raw, commit):
             'financialAuthority': False}
 
 
-def checked_command(commit):
+def checked_command(commit, mode='check'):
+    need(mode in ('check', 'prepare', 'execute', 'status'), 'debian_stock_worker_mode')
     need(re.fullmatch('[0-9a-f]{40}', commit) and source_commit() == commit, 'debian_stock_parent_commit')
     git = ['/usr/bin/git', '-C', str(ROOT)]
     expected = {}
-    for name in (ENTRY, OWNER, REFERENCE, MAKER, 'scripts/basicswap-stock-reference.json'):
+    files = [ENTRY, OWNER, REFERENCE, MAKER, 'scripts/basicswap-stock-reference.json']
+    if mode != 'check':
+        files += ['scripts/control-basicswap-stock-taker.py', 'scripts/lib/debian_stock_budget.py',
+                  'scripts/lib/debian_stock_budget_selection.json']
+    for name in files:
         raw = subprocess.check_output([*git, 'show', commit + ':' + name], stderr=subprocess.DEVNULL, timeout=5)
         need(raw == (ROOT / name).read_bytes(), 'debian_stock_parent_source_changed')
         expected[name] = sha(raw)
@@ -143,10 +148,10 @@ for name, digest in json.loads(sys.argv[4]).items():
     p=root/name
     if p.resolve()!=p or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:
         raise SystemExit(3)
-sys.argv=[str(root/entry),'--remote-check',commit]
+sys.argv=[str(root/entry),'--remote-'+sys.argv[5],commit]
 runpy.run_path(str(root/entry),run_name='__main__')
 """
-    command = ['/usr/bin/python3', '-I', '-B', '-c', program, root, ENTRY, commit, json.dumps(expected)]
+    command = ['/usr/bin/python3', '-I', '-B', '-c', program, root, ENTRY, commit, json.dumps(expected), mode]
     return ['/usr/bin/ssh', '-a', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
             '-o', 'ClearAllForwardings=yes', '-o', 'ConnectTimeout=10', 'jw@deb', shlex.join(command)]
 
@@ -192,16 +197,48 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', metavar='ORIGINAL_INVENTORY_PATH', type=Path)
     mode.add_argument('--remote-check', metavar='COMMIT', help=argparse.SUPPRESS)
+    for stage in ('prepare','execute','status'):
+        mode.add_argument('--remote-' + stage, metavar='COMMIT', help=argparse.SUPPRESS)
+    parser.add_argument('--case32')
+    parser.add_argument('--valid-until', type=int)
     args = parser.parse_args()
+    need((args.case32 is None) == (args.valid_until is None)
+         and (args.case32 is None or args.check and re.fullmatch('[0-9a-f]{64}', args.case32)
+              and args.case32 != '0'*64), 'debian_stock_case_receipt_arguments')
+    for stage in ('prepare','execute','status'):
+        commit = getattr(args, 'remote_' + stage)
+        if commit:
+            need(re.fullmatch('[a-f0-9]{40}', commit), 'debian_stock_parent_commit')
+            budget = module('stock_budget', 'scripts/lib/debian_stock_budget.py')
+            raw = sys.stdin.buffer.read(LIMIT + 1)
+            need(0 < len(raw) <= LIMIT, 'debian_stock_worker_frame')
+            try:
+                return budget.remote_action(sys.modules[__name__], maker.decode(raw), commit, stage)
+            except budget.Refusal as error:
+                code = error.args[0] if len(error.args) == 1 else None
+                if type(code) is str and code in budget.BUDGET_CAUSES:
+                    return {'ok': False, 'cause': code}
+                raise
     if args.check:
-        return parent_check(args.check)
+        proof = parent_check(args.check)
+        if args.case32 is None:
+            return proof
+        now = proof['observedAt']
+        need(now < args.valid_until <= now + 86400, 'debian_stock_case_receipt_window')
+        return {'schema': 1, 'kind': 'stock-reference-observation', 'platform': 'debian-stock-peer',
+                'sourceCommit': debian.SOURCE, 'version': '0.19.2', 'protocol': 8, 'peer': 'peer-a',
+                'case32': args.case32, 'observedAt': now, 'validUntil': args.valid_until,
+                'stockPlanSha256': BASELINE, 'preflight': proof, 'financialAuthority': False}
     need(re.fullmatch('[a-f0-9]{40}', args.remote_check), 'debian_stock_parent_commit')
     return remote_check(sys.stdin.buffer.read(LIMIT + 1), args.remote_check)
 
 
 if __name__ == '__main__':
     try:
-        print(json.dumps(main(), sort_keys=True))
+        result = main()
+        sys.stdout.write(json.dumps(result, sort_keys=True, separators=(',',':')) + ('' if result.get('platform') == 'debian-stock-peer' else '\n'))
+        if result.get('ok') is False:
+            raise SystemExit(1)
     except Exception as error:
         code = error.args[0] if type(error) in (debian.reference.Refusal, maker.Refusal) and len(error.args) == 1 else None
         print(json.dumps({'ok': False, 'cause': code if code in PUBLIC_CAUSES else 'debian_stock_check_refused'}))

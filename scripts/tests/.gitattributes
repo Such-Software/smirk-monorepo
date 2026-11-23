@@ -1,3 +1,4 @@
 /.gitattributes export-ignore
 /test_debian_stock_owner.py export-ignore
 /test_debian_stock_parent.py export-ignore
+/test_debian_stock_budget.py export-ignore
