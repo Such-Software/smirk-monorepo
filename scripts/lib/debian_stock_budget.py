@@ -17,7 +17,7 @@ ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
 # inventory. A matching external review or signed message alone opens no capability.
-CASE_SELECTION_SHA256 = '93d076d220c8bff479ce2ff8b4b1996d2ff78773099dfadd9d268c830380a39f'
+CASE_SELECTION_SHA256 = None
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
@@ -238,7 +238,11 @@ def remote_action(parent, packet, commit, mode):
     def request(method, endpoint, body=None):
         require(method == 'GET' and body is None, 'debian_stock_prepare_read_only')
         verify()
-        return maker.exchange(owner, parent.authenticate, deadline, 'GET', endpoint)
+        result = maker.exchange(owner, parent.authenticate, deadline, 'GET', endpoint)
+        if endpoint == '/json/wallets/XMR' and review['action']['operation'] == 'publish':
+            case = review['case']
+            parent.confirmed_lock_capacity(result, int(case['wow_atoms']), int(case['wow_fee_reserve_atoms']))
+        return result
     if mode == 'prepare':
         endpoint, body = prepare_action(maker, parent, review, original, selection, request, deadline)
         return {'phase': 'prepared', 'case32': selection['case32'], 'endpoint': endpoint, 'body': body,

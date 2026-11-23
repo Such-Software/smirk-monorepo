@@ -51,15 +51,100 @@ export function publicStockPair(pairId='ltc-wow') {
  })[pairId];need(pair,'public-stock-pair');return Object.freeze({...pair,assets:Object.freeze(pair.assets),ids:Object.freeze(pair.ids),places:Object.freeze(pair.places),directions:Object.freeze(pair.directions),principals:Object.freeze(pair.principals),fees:Object.freeze(pair.fees)});
 }
 function pairFields(value){return Object.hasOwn(value,'pairId')?['pairId']:[];}
+const REFUSED_DEBIAN_CASE='d92ffdbe81f9376d4c85c92c904345d206232451c3d80373951d642db3b61a0d';
+const REFUSED_DEBIAN_SOURCE='448bf30aebefe396c9182f6ef8aaf8b8d8267c12';
+const DEBIAN_INVENTORY='56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e';
+const SUCCESSOR_STOCK_FEE='250000000';
+const SUCCESSOR_STOCK_BALANCE='1250000001';
+function failedDebianScope(selected){
+ if(!Object.hasOwn(selected,'failedDebianPredecessor'))return null;
+ const scope=selected.failedDebianPredecessor;
+ exact(scope,['case32','evidence']);
+ digest(scope.case32);
+ need(selected.schema===2&&selected.pairId==='btc-xmr'&&selected.stockPlanSha256===DEBIAN_INVENTORY
+  &&scope.case32!==REFUSED_DEBIAN_CASE&&scope.case32.slice(0,12)!==REFUSED_DEBIAN_CASE.slice(0,12)
+  &&same(selected.feeCaps,{utxoFundingAtoms:'10000',privacyDepositAtoms:SUCCESSOR_STOCK_FEE,privacySweepAtoms:'100000000'})
+  &&same(selected.maxExposure,{BTC:'110001',XMR:SUCCESSOR_STOCK_BALANCE})
+  &&selected.campaign.campaignId==='smirk-btc-xmr-'+scope.case32.slice(0,12)&&selected.campaign.network==='mainnet'
+  &&same(selected.campaign.caps,{BTC:'220002',XMR:'1350000001'}),'public-stock-btc-successor-scope');
+ digest(selected.debianPreflightSha256);
+ exact(scope.evidence,['checkpoint','macIntent','debianIntent','refusal']);
+ for(const value of Object.values(scope.evidence))ref(value);
+ need(new Set(Object.values(scope.evidence).map(value=>value.path)).size===4,'public-stock-btc-successor-reference-alias');
+ return scope;
+}
+/** Read-only proof of a distinct failed attempt. The old book never enters a successor writer. */
+export function verifyFailedDebianStockPredecessor(selected,bytes,case32,now,home){
+ const scope=failedDebianScope(selected);
+ need(scope&&scope.case32===case32&&Number.isSafeInteger(now),'public-stock-btc-successor-case');
+ exact(bytes,Object.keys(scope.evidence));
+ const priorDirectory=path.join(home,'Library/Application Support');
+ const bookRoot=path.join(priorDirectory,'Smirk-controlled-funding');
+ need(selected.campaignDirectory===path.join(bookRoot,'btc-xmr-'+case32.slice(0,12))
+  &&scope.evidence.checkpoint.path===path.join(bookRoot,'btc-xmr-'+REFUSED_DEBIAN_CASE.slice(0,12),'checkpoint.json')
+  &&scope.evidence.macIntent.path===path.join(priorDirectory,'Smirk-stock-maker-'+REFUSED_DEBIAN_CASE,'publish.intent.json'),'public-stock-btc-successor-owner-path');
+ const decoded={};
+ for(const [name,value] of Object.entries(scope.evidence)){
+  need(Buffer.isBuffer(bytes[name])&&hash(bytes[name])===value.sha256,'public-stock-btc-predecessor-reference');
+  decoded[name]=decodeReviewedStockEvidence(bytes[name]);
+ }
+ const {checkpoint,macIntent,debianIntent,refusal}=decoded;
+ exact(checkpoint,['version','campaign','reservations']);
+ exact(checkpoint.campaign,['campaignId','reviewDigest','network','caps']);
+ need(checkpoint.version===1&&checkpoint.campaign.campaignId==='smirk-btc-xmr-'+REFUSED_DEBIAN_CASE.slice(0,12)
+  &&checkpoint.campaign.network==='mainnet'&&same(checkpoint.campaign.caps,{BTC:'220002',XMR:'1200000001'})
+  &&Array.isArray(checkpoint.reservations)&&checkpoint.reservations.length===4,'public-stock-btc-predecessor-budget');
+ digest(checkpoint.campaign.reviewDigest);
+ const expected=new Map([['native-BTC','110001'],['native-XMR','100000000'],['stock-BTC','110001'],['stock-XMR','1100000001']]);
+ for(const row of checkpoint.reservations){
+  exact(row,['intent','reportedTransactionId']);
+  exact(row.intent,['intentId','caseId','asset','amount','maxSourceFee','sourceWalletScope','backend','targetIdentity']);
+  const intent=row.intent,role=intent.caseId==='native-'+REFUSED_DEBIAN_CASE?'native':'stock';
+  const key=role+'-'+intent.asset;
+  need(expected.has(key)&&intent.amount===expected.get(key)&&intent.maxSourceFee==='0'
+   &&intent.caseId===(role==='native'?'native-':'')+REFUSED_DEBIAN_CASE
+   &&intent.intentId===role+'-'+REFUSED_DEBIAN_CASE+'-'+intent.asset&&intent.targetIdentity===role+'-case:'+REFUSED_DEBIAN_CASE
+   &&row.reportedTransactionId===null,'public-stock-btc-predecessor-charge');
+  need(role==='native'?/^native:[0-9a-f]{64}$/.test(intent.backend):intent.backend==='stock:'+DEBIAN_INVENTORY,'public-stock-btc-predecessor-charge-owner');
+  need(typeof intent.sourceWalletScope==='string'&&intent.sourceWalletScope.startsWith(intent.asset+':'),'public-stock-btc-predecessor-charge-owner');
+  digest(intent.sourceWalletScope.slice(intent.asset.length+1));
+  expected.delete(key);
+ }
+ for(const intent of [macIntent,debianIntent]){
+  exact(intent,['schema','case_sha256','operation','path','body','body_sha256','review_sha256','state']);
+  digest(intent.case_sha256);digest(intent.review_sha256);
+  need(intent.schema===1&&intent.operation==='publish'&&intent.path==='/json/offers/new'
+   &&intent.state==='submission_may_occur'&&hash(Buffer.from(publicStockCanonical(intent.body)))===intent.body_sha256,'public-stock-btc-predecessor-intent');
+ }
+ need(macIntent.review_sha256===debianIntent.review_sha256
+  &&macIntent.body_sha256===debianIntent.body_sha256,'public-stock-btc-predecessor-review');
+ exact(refusal,['schema','kind','case32','sourceCommit','macIntentSha256','debianIntentSha256','originalInventorySha256','observedAt','balanceAtoms','principalAtoms','requiredFeeAtoms','shortfallAtoms','counts','macOwnerRetired','debianOwnerRetired','financialAuthority']);
+ need(refusal.schema===1&&refusal.kind==='debian-btc-xmr-stock-publication-refused'&&refusal.case32===REFUSED_DEBIAN_CASE
+  &&refusal.sourceCommit===REFUSED_DEBIAN_SOURCE&&refusal.macIntentSha256===scope.evidence.macIntent.sha256
+  &&refusal.debianIntentSha256===scope.evidence.debianIntent.sha256&&refusal.originalInventorySha256===DEBIAN_INVENTORY
+  &&refusal.balanceAtoms==='1100000001'&&refusal.principalAtoms==='1000000001'&&refusal.requiredFeeAtoms==='177210000'
+  &&refusal.shortfallAtoms==='77210000'&&same(refusal.counts,{offers:0,bids:0,transactions:0})
+  &&refusal.macOwnerRetired===true&&refusal.debianOwnerRetired===true&&refusal.financialAuthority===false
+  &&Number.isSafeInteger(refusal.observedAt)&&refusal.observedAt>0&&refusal.observedAt<=now,'public-stock-btc-predecessor-refusal');
+ return refusal.observedAt;
+}
 function pairScope(selected,controller=null){
  const pair=publicStockPair(selected.pairId);exact(selected.campaign.caps,pair.assets);
  if(controller)need((controller.case.pairId??'ltc-wow')===pair.pairId,'public-stock-pair-binding');
+ const successor=failedDebianScope(selected);
+ if(successor&&controller){
+  const c=controller.case;
+  need(c.case_id===successor.case32&&c.stock_side==='Maker'&&c.stock_role==='Follower'&&c.direction==='XmrForBtc'
+   &&c.ltc_fee_reserve_atoms==='10000'&&c.wow_fee_reserve_atoms===SUCCESSOR_STOCK_FEE
+   &&c.max_ltc_exposure_atoms==='110001'&&c.max_wow_exposure_atoms===SUCCESSOR_STOCK_BALANCE,'public-stock-btc-successor-case');
+ }
  if(pair.pairId==='btc-xmr'){
   need(selected.schema===2&&selected.pairId===pair.pairId,'public-stock-modern-pair');
   const feeNames=['utxoFundingAtoms','privacyDepositAtoms','privacySweepAtoms'];
   exact(selected.feeCaps,feeNames);
   for(const [index,name] of feeNames.entries()){
-   need(atoms(selected.feeCaps[name],true)<=BigInt(pair.fees[index]),'public-stock-reviewed-fee-cap');
+   const ceiling=successor&&name==='privacyDepositAtoms'?SUCCESSOR_STOCK_FEE:pair.fees[index];
+   need(atoms(selected.feeCaps[name],true)<=BigInt(ceiling),'public-stock-reviewed-fee-cap');
   }
  }
  return pair;
@@ -82,11 +167,12 @@ function validateModernStockObservation(selected,controller,bytes,now,home,refer
   need(selected.pairId==='btc-xmr'&&c.pairId==='btc-xmr'&&c.stock_side==='Maker'&&c.direction==='XmrForBtc'&&c.stock_role==='Follower','public-stock-debian-role');
   exact(row,['schema','kind','platform','sourceCommit','version','protocol','peer','case32','observedAt','validUntil','stockPlanSha256','preflight','financialAuthority']);
   const proof=row.preflight;
-  exact(proof,['schema','kind','pairId','sourceCommit','originalInventorySha256','enginePid','engineStartTicks','acceptedSocketVerified','makerPublishReadiness','observedAt','financialAuthority']);
+  const successor=failedDebianScope(selected);
+  exact(proof,['schema','kind','pairId','sourceCommit','originalInventorySha256','enginePid','engineStartTicks','acceptedSocketVerified','makerPublishReadiness','observedAt','financialAuthority',...(successor?['lockCapacity']:[])]);
   need(row.schema===1&&row.kind==='stock-reference-observation'&&row.sourceCommit===reference.sourceCommit&&row.version===reference.version
    &&row.protocol===reference.protocol&&row.peer===reference.peer&&row.case32===c.case_id&&row.financialAuthority===false
    &&row.stockPlanSha256===selected.stockPlanSha256&&row.stockPlanSha256===proof.originalInventorySha256
-   &&proof.originalInventorySha256==='56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e','public-stock-debian-reference');
+   &&proof.originalInventorySha256===DEBIAN_INVENTORY,'public-stock-debian-reference');
   need(typeof selected.debianPreflightSha256==='string'&&H.test(selected.debianPreflightSha256)&&hash(Buffer.from(publicStockCanonical(proof)))===selected.debianPreflightSha256
    &&proof.schema===1&&proof.kind==='debian-btc-xmr-stock-preflight'&&proof.pairId==='btc-xmr'&&/^[0-9a-f]{40}$/.test(proof.sourceCommit)
    &&proof.enginePid===c.engine_pid&&Number.isSafeInteger(proof.engineStartTicks)&&proof.engineStartTicks>0
@@ -94,7 +180,16 @@ function validateModernStockObservation(selected,controller,bytes,now,home,refer
   need(Number.isSafeInteger(row.observedAt)&&row.observedAt===proof.observedAt&&Number.isSafeInteger(row.validUntil)
    &&row.observedAt<c.valid_until&&c.valid_until<=row.validUntil&&row.validUntil<=row.observedAt+86400
    &&(now===null||row.observedAt<=now&&now<row.validUntil),'public-stock-debian-window');
-  return;
+  if(successor){
+   const capacity=proof.lockCapacity;
+   exact(capacity,['balanceAtoms','maxLockAmountAtoms','principalAtoms','feeCeilingAtoms','topupAckSha256','predecessorCase32']);
+   digest(capacity.topupAckSha256);
+   const maxLock=atoms(capacity.maxLockAmountAtoms,true);
+   need(capacity.balanceAtoms===SUCCESSOR_STOCK_BALANCE&&capacity.principalAtoms===c.wow_atoms
+    &&capacity.feeCeilingAtoms===SUCCESSOR_STOCK_FEE&&capacity.predecessorCase32===REFUSED_DEBIAN_CASE
+    &&maxLock>=atoms(capacity.principalAtoms,true)&&maxLock<=atoms(capacity.balanceAtoms,true),'public-stock-debian-successor-lock-capacity');
+  }
+  return proof.observedAt;
  }
  need(!Object.hasOwn(selected,'debianPreflightSha256'),'public-stock-debian-reference');
  exact(row,['schema','kind','case32','referenceId','contractSha256','stockPlanSha256','helperSha256','observerSha256','sourceCommit','version','protocol','peer','profileNode','configurationReceiptSha256','configurationState','configHashes','database','engine','supervisor','observedAt','validUntil','financialAuthority']);
@@ -107,11 +202,13 @@ function validateModernStockObservation(selected,controller,bytes,now,home,refer
  need(row.engine.pid===c.engine_pid&&row.engine.ppid===row.supervisor.pid&&row.engine.pid>1&&row.supervisor.pid>1&&row.engine.uid===row.engine.ruid&&row.engine.uid===row.supervisor.uid&&row.supervisor.uid===row.supervisor.ruid&&row.engine.started_micros<1000000&&row.supervisor.started_micros<1000000,'public-stock-reference-process');
 }
 /** A source profile is explicit, reusable scope; runtime plan bytes are separately reviewed. */
-export function validatePublicStockPlan(selected,plan,controller,facts,now,home,referenceEvidence=null){
+export function validatePublicStockPlan(selected,plan,controller,facts,now,home,referenceEvidence=null,failedDebianEvidence=null){
  modernValidations.delete(controller);
  const schema=selected&&typeof selected==='object'?Object.getOwnPropertyDescriptor(selected,'schema'):null;
  need(schema&&Object.hasOwn(schema,'value'),'public-stock-profile');const modern=schema.value===2;
- exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...(selected.pairId==='btc-xmr'&&modern&&Object.hasOwn(selected,'debianPreflightSha256')?['debianPreflightSha256']:[]),...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
+ const debianOptionals=selected.pairId==='btc-xmr'&&modern
+  ?['debianPreflightSha256','failedDebianPredecessor'].filter(key=>Object.hasOwn(selected,key)):[];
+ exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...debianOptionals,...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
  need((selected.schema===1||modern)&&selected.kind==='ordinary-stock-owner-profile','public-stock-profile');
  let stockReference=null;
  if(modern){exact(selected.reference,['id','contractSha256','moduleSha256']);digest(selected.reference.moduleSha256);need(selected.reference.id==='modern-0192'&&selected.reference.contractSha256===STOCK_REFERENCE_SHA256,'public-stock-reference');try{stockReference=requireStockReference(selected.reference.id);}catch{need(false,'public-stock-reference-evidence');}}
@@ -139,7 +236,13 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home,
  need(Number.isSafeInteger(now)&&Number.isSafeInteger(plan.valid_until)&&plan.valid_until>now&&plan.valid_until<=now+86400&&c.valid_until===plan.valid_until,'public-stock-admission-window');
  digest(c.case_id);digest(c.review_id);need((modern?c.source_commit===stockReference.sourceCommit&&c.protocol===stockReference.protocol&&c.peer===stockReference.peer:c.source_commit==='277b46b0278f1cc76199f7e847988647a1b36e38'&&c.peer==='peer-b')&&Number.isSafeInteger(c.engine_pid)&&c.engine_pid>1,'public-stock-engine');
  need(c.directory===path.join(home,'Library/Application Support','Smirk-stock-'+c.stock_side.toLowerCase()+'-'+c.case_id),'public-stock-journal');
- if(modern)validateModernStockObservation(selected,controller,referenceEvidence,now,home,stockReference);
+ if(modern){
+  const observedAt=validateModernStockObservation(selected,controller,referenceEvidence,now,home,stockReference);
+  if(Object.hasOwn(selected,'failedDebianPredecessor')){
+   const refusedAt=verifyFailedDebianStockPredecessor(selected,failedDebianEvidence,c.case_id,now,home);
+   need(refusedAt<=observedAt&&!plan.retired&&!plan.completed,'public-stock-btc-successor-observation-order');
+  }
+ }
  const s=controller.sources;exact(s,['self_sha256','observer_path','observer_sha256','helper_path','helper_sha256','stock_plan_path','stock_plan_sha256']);
  need(s.self_sha256===selected[c.stock_side==='Maker'?'makerSha256':'childSha256']&&s.observer_sha256===selected.observerSha256&&s.helper_sha256===selected.helperSha256&&s.stock_plan_sha256===selected.stockPlanSha256,'public-stock-runtime-source');
  for(const [index,asset] of pair.assets.entries()){const coin=index===0?'ltc':'wow';digest(c[coin+'_address_sha256']);const cap=atoms(c['max_'+coin+'_exposure_atoms'],true);need(cap<=atoms(selected.maxExposure[asset],true)&&atoms(c[coin+'_atoms'],true)+atoms(c[coin+'_fee_reserve_atoms'])<=cap,'public-stock-exposure');}
@@ -594,6 +697,10 @@ export function nativePrechargeRows(profile, selected) {
  for(const c of profile.cases){
   exact(c,['caseId','role','walletFingerprint','backendIdentity32','ltcAddressSha256','wowAddressSha256','ltcAtoms','wowAtoms','ltcFeeCap','wowFeeCap','ltcExposure','wowExposure']);digest(c.caseId);digest(c.walletFingerprint);digest(c.backendIdentity32);digest(c.ltcAddressSha256);digest(c.wowAddressSha256);
   const ltc=atoms(c.ltcAtoms,true),wow=atoms(c.wowAtoms,true),ltcFee=atoms(c.ltcFeeCap,true),wowFee=atoms(c.wowFeeCap,true);
+  const successor=failedDebianScope(selected);
+  if(successor)need(c.caseId===successor.case32&&privateP8&&Object.hasOwn(profile,'campaignBaseline')
+   &&Array.isArray(profile.oldCampaignIntentIds)&&profile.oldCampaignIntentIds.length===0
+   &&c.ltcFeeCap==='10000'&&c.wowFeeCap==='100000000','native-precharge-btc-successor-case');
   const nativeLtc=['forward-maker-leader','reverse-requester-leader'].includes(c.role);
   if(privateP8)need(c.role==='reverse-requester-leader'&&c.ltcAtoms===pair.principals[0]&&c.wowAtoms===pair.principals[1]
    &&ltcFee<=BigInt(pair.fees[0])&&wowFee<=BigInt(pair.fees[2])&&(pair.pairId==='ltc-wow'||ltcFee<=atoms(selected.feeCaps.utxoFundingAtoms)&&wowFee<=atoms(selected.feeCaps.privacySweepAtoms))&&atoms(c.ltcExposure,true)===ltc+ltcFee
