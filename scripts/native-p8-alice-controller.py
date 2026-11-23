@@ -440,11 +440,15 @@ def execute(reader,path,expected,pair,machine=False):
         pw=None
         h.public_write(public.fileno(),ready,time.monotonic()+5)
         stock=h.Lines(public.fileno());expected_sequence=1 if review['mode']=='assess' else 5;deadline=time.monotonic()+min((review['validUntil']-int(time.time()*1000))/1000,4*3600);sequence=1;total=0
+        public_eof=False
         while not node.drained():
             h.check_canceled();need(time.monotonic()<deadline,'p8_runtime_deadline');node.poll(.01)
-            if select.select([public],[],[],.05)[0]:
+            if not public_eof and select.select([public],[],[],.05)[0]:
                 if public.recv(1,socket.MSG_PEEK)==b'':
-                    need(sequence==expected_sequence,'p8_bridge_early_eof');continue
+                    # A failed run can close its public socket before releasing the profile owner.
+                    # Still require a bounded terminal result and the owned process's retirement.
+                    public_eof=True
+                    continue
                 need(review['mode']=='run','p8_assessment_stock_forbidden')
                 request=stock.read(deadline,maximum=FRAME_LIMIT);bridge_request(request,sequence,pair,review['case32']);total+=len(h.canonical(request));need(total<=TOTAL_LIMIT,'p8_bridge_total')
                 need(not stock.buffer and not mac.buffer and not select.select([sys.stdin.fileno()],[],[],0)[0],'p8_bridge_unsolicited')
