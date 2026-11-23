@@ -34,6 +34,8 @@ test('both custody selections pin the actual locked-browser consumer',()=>{
  const expected=createHash('sha256').update(file).digest('hex');
  assert.equal(password.pairs['ltc-wow'].consumerSha256,expected);
  assert.equal(privateAliceP8Policy('ltc-wow').custodyConsumerSha256,expected);
+ const controller=readFileSync(new URL('../../../scripts/native-p8-alice-controller.py',import.meta.url));
+ assert.equal(password.pairs['ltc-wow'].controllerSha256,createHash('sha256').update(controller).digest('hex'));
 });
 test('actual private stock selections use canonical bytes and pin the stock child',()=>{
  const child=readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',import.meta.url));

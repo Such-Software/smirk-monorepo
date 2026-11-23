@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {PassThrough} from 'node:stream';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
-import {hash,need,publicFile,canonicalBytes,exact,privateP8MachineSelection} from './native-p8-live-policy.mjs';
+import {hash,need,publicFile,canonicalBytes,exact,privateP8MachineSelection,pairScope} from './native-p8-live-policy.mjs';
 import {assertPrivateP8StockInputs,servePrivateP8Stock} from './native-p8-stock-bridge.mjs';
 export function privateP8RemoteCommand(review,input,machine=false){
  const root=review.remoteSourceDirectory;need(typeof root==='string'&&/^\/home\/jw\/src\/[A-Za-z0-9._/-]+$/.test(root)&&!root.includes('/../'),'p8-remote-source-path');
@@ -13,7 +13,9 @@ export function privateP8RemoteCommand(review,input,machine=false){
  return machine?'umask 077 && ulimit -c 0 && exec '+command:command;
 }
 function startMachineBroker(machine,input,review){
- const broker=join(homedir(),'Library','Application Support','Smirk Test Custody','alice-keychain');
+ const {walletRole}=pairScope(review.pairId);
+ need(review.wallet===walletRole,'p8-machine-broker-role');
+ const broker=join(homedir(),'Library','Application Support','Smirk Test Custody',walletRole+'-keychain');
  const expires=String(Math.floor(review.validUntil/1000));
  return spawn(broker,['run',machine.runnerSha256,expires,input.path+'.machine.sig'],{
   shell:false,detached:false,stdio:['ignore','ignore','ignore'],

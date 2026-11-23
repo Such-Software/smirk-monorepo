@@ -36,6 +36,11 @@ class P8BoundaryTest(unittest.TestCase):
         def validate(candidate):
             return proof.validate_receipt(r,r.canonical(candidate)+b'\n',record,fleet,now)
         validate(value)
+        bob={**record,'selection':{'pairId':'btc-xmr','case32':'6'*64}}
+        bob_value={**value,'pairId':'btc-xmr','case32':'6'*64}
+        proof.validate_receipt(r,r.canonical(bob_value)+b'\n',bob,fleet,now)
+        self.assertEqual(c.MACHINE_RUNNERS['btc-xmr'].name,'bob-machine-runner.mjs')
+        self.assertNotEqual(c.MACHINE_RUNNERS['btc-xmr'],c.MACHINE_RUNNERS['ltc-wow'])
         for changes in ({'observedAt':now-proof.MAX_AGE-1},{'observedAt':now+1},{'case32':'6'*64},
                         {'reviewSha256':'7'*64},{'runtimeActivation':True},{'pairId':'btc-xmr'},
                         {'fleetSourceCommit':'8'*40},{'appReadback':'WAIVED'},{'schema':True}):
