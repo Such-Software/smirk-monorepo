@@ -106,8 +106,10 @@ class MessagingJournal(m.Journal):
     Only an acknowledged new identity can admit a separately reviewed peer
     import. An uncertain or completed slot can never be attempted again.
     """
+    journal_directory = staticmethod(directory_for)
+
     def __init__(self, review, home=None):
-        self.path = directory_for(review, home)
+        self.path = self.journal_directory(review, home)
         self.fd, self.leased, self.uncertain = None, False, False
         m.no_links(self.path.parent)
         parent = self.path.parent.stat()
