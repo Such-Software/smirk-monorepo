@@ -120,7 +120,7 @@ function privateP8StockSelection() {
   need(row.schema===1,'private-p8-stock-selection-schema');
   for(const entry of Object.values(row.pairs)){
     if(entry===null)continue;
-    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[])]);
+    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[]),...(Object.hasOwn(entry,'unfunded')?['unfunded']:[])]);
     if(Object.hasOwn(entry,'publishRecovery')){
       const later=Object.hasOwn(entry.publishRecovery,'001.retired.json');
       exact(entry.publishRecovery,['binding.json','000.intent.json','000.retired.json',...(later?['001.intent.json','001.retired.json']:[])]);
@@ -154,6 +154,7 @@ function privateP8StockSelection() {
       }
     }
     need(!Object.hasOwn(entry,'refunded')||Object.hasOwn(entry.quietHistory??{},'terminalSnapshot'),'private-p8-refunded-history-binding');
+    need(!Object.hasOwn(entry,'unfunded')||Object.hasOwn(entry,'refunded'),'private-p8-unfunded-history-binding');
     need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
   }
@@ -630,7 +631,7 @@ function checkSelectedCampaignBaseline(owner,profile,baseline){
  need(identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))===baseline.node,'private-p8-baseline-changed');reference(profile.campaignBaseline);
  return verifyCampaignBaseline(owner.snapshot(),baseline.snapshot,profile.oldCampaignIntentIds);
 }
-async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null) {
+async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null, unfunded=null) {
   const selection=privateSelection?.owner??PUBLIC_ADMISSION,nativeProfile=privateSelection?.precharge??PUBLIC_NATIVE_PRECHARGE_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
   need(nativeProfile!==null,'native-precharge-source-admission-unavailable');
   need(process.platform==='darwin'&&process.execArgv.length===0&&!process.env.NODE_OPTIONS&&!process.env.NODE_PATH&&path.isAbsolute(process.argv[1])&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url),'fixed-node-launch-required');
@@ -660,10 +661,11 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
    for(const value of [baseline.stock?.initial_inventory,baseline.quiet_inventory])refs.push({value,privateFile:true});
    completed=verifyPublicStockCompletedBudget(selection,controller,baseline,approval,prior,Math.floor(Date.now()/1000),os.homedir());
   }
-  const refundEvidence = refunded ? Object.fromEntries(Object.entries(refunded.evidence).map(([key,value])=>{
+  const retainedEvidence = admission => admission ? Object.fromEntries(Object.entries(admission.evidence).map(([key,value])=>{
     refs.push({value,privateFile:true});
     return [key,reference(value)];
   })) : null;
+  const refundEvidence=retainedEvidence(refunded),unfundedEvidence=retainedEvidence(unfunded);
   for(const ref of refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));}
   const baseline=Object.hasOwn(nativeProfile,'campaignBaseline')?selectedCampaignBaseline(nativeProfile):null;
   if(baseline)refs.push({value:nativeProfile.campaignBaseline,privateFile:true,identity:baseline.node});
@@ -674,7 +676,8 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner,publishRecovery);
     for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
     const refundProof=refunded?provePrivateP8RefundedStockCase(owner.snapshot(),selection,controller,refunded,refundEvidence):null;
-    const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds,...(selection.schema===2?{observations:priorObservations}:{})}:null,attempt.resume?owner.snapshot():null,completed,os.homedir(),refundProof);
+    const retainedProof=unfunded?provePrivateP8UnfundedStockCase(owner.snapshot(),selection,controller,unfunded,unfundedEvidence,refundProof,quietHistory?.terminalSnapshot,Math.floor(Date.now()/1000)):refundProof;
+    const exposure=reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds,...(selection.schema===2?{observations:priorObservations}:{})}:null,attempt.resume?owner.snapshot():null,completed,os.homedir(),retainedProof);
     beginPreIntentAttempt(attempt,controller,exposure);
     const binding={ordinary:true,...(session?{session:true,onSession:value=>fs.writeSync(3,JSON.stringify(value)+'\n')} : {}),operation:cell.operation,controller,exposure,completed,refs,attempt,quietHistory,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
     value=await runOwnedStockChild(selection,review,{case32:controller.case.case_id},binding,owner);
@@ -819,12 +822,12 @@ export async function main(args = process.argv.slice(2)) {
     const selected=selectPrivateP8Admission(pairId,null,pairs),reviewArgs=args.slice(3);
     if(args[0]==='--private-p8-session'){
       need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
-      return ordinaryMain(reviewArgs,true,selected,null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null);
+      return ordinaryMain(reviewArgs,true,selected,null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null);
     }
     const precharge=args[0]==='--private-p8-precharge',operation=precharge?'precharge':'publish';
     const input=parse(reviewArgs);
     need(pairs[pairId]?.[operation]===input.digest,'private-p8-reviewed-stock-operation');
-    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected,pairs[pairId]?.publishRecovery??null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null);
+    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected,pairs[pairId]?.publishRecovery??null,pairs[pairId]?.quietHistory??null,pairs[pairId]?.refunded??null,pairs[pairId]?.unfunded??null);
   }
   if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){

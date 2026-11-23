@@ -4,7 +4,7 @@ import fs from 'node:fs';import os from 'node:os';import path from 'node:path';i
 import {spawnSync} from 'node:child_process';
 import {STOCK_REFERENCE_SHA256,STOCK_REFERENCE} from './basicswap-stock-reference.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
-import {decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCaseBinding,publicStockCause,stockMessagingAddress,validatePublicStockInventory,verifyPublicStockInventoryResult,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell,publicStockPair} from './basicswap-public-stock-budget.mjs';
+import {provePrivateP8RefundedStockCase,provePrivateP8UnfundedStockCase,decodePublicStockJson,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,publicStockCanonical,publicStockCaseBinding,publicStockCause,stockMessagingAddress,validatePublicStockInventory,verifyPublicStockInventoryResult,compareForwardFollowerClaim,validatePublicStockCredit,verifyPublicStockCreditResult,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,checkNativePrechargeCapacity,verifyNativePrecharge,publicStockCell,publicStockPair} from './basicswap-public-stock-budget.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex'),h=n=>String(n).repeat(64),id=n=>String(n).repeat(56);
 function fixture(side='Maker',reverse=true){
  const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',sourceCommit40:'a'.repeat(40),nativeInputsDigest32:h(1),productWasmDigest32:h(2),productGlueDigest32:h(3),walletWasmDigest32:h(4)};
@@ -518,4 +518,49 @@ test('Debian BTC/XMR stock evidence binds the original inventory and the exact a
  }
  delete f.selected.debianPreflightSha256;
  assert.throws(validate);
+});
+
+test('unfunded accepted predecessor needs matching browser, wire, terminal bid and expired offer',()=>{
+ const f=fixture(),r=STOCK_REFERENCE['modern-0192'];
+ const active={...f.controller,schema:5,referenceEvidence:{path:'/public/ref',sha256:h(7)},
+   case:{...f.controller.case,case_id:h(1),pairId:'ltc-wow',source_commit:r.sourceCommit,protocol:8,peer:r.peer}};
+ const refunded={...active,case:{...active.case,case_id:h(2)}};
+ const old={...active,case:{...active.case,case_id:h(3)}};
+ const encode=value=>Buffer.from(publicStockCanonical(value));
+ const line=value=>Buffer.concat([encode(value),Buffer.from('\n')]);
+ const ref=(name,bytes)=>({path:'/public/'+name,sha256:hash(bytes)});
+ const refs=rows=>Object.fromEntries(Object.entries(rows).map(([name,bytes])=>[name,ref(name,bytes)]));
+ const rowsFor=({case:c})=>['LTC','WOW'].map(asset=>({intent:{intentId:'stock-'+c.case_id+'-'+asset,caseId:c.case_id,asset,
+    amount:c['max_'+asset.toLowerCase()+'_exposure_atoms'],maxSourceFee:'0',sourceWalletScope:asset+':'+c[asset.toLowerCase()+'_address_sha256'],
+    backend:'stock:'+f.selected.stockPlanSha256,targetIdentity:'stock-case:'+c.case_id},reportedTransactionId:null}));
+ const rowsRefund=rowsFor(refunded),rowsOld=rowsFor(old),snapshot={reservations:[...rowsRefund,...rowsOld]};
+ const ack=(c,operation,offer,bid)=>encode({schema:1,operation,offer_id:offer,case_sha256:hash(encode(publicStockCaseBinding(c))),
+   state:'unverified_stock_acknowledgement',...(bid?{bid_id:bid}:{})});
+ const refundData={controller:encode(refunded),published:ack(refunded,'publish',id(1)),accepted:ack(refunded,'accept',id(1),id(2)),
+   funded:line({schema:1,case32:h(2),pairId:'ltc-wow',stockAcceptObserved:true,fundingUiObserved:true,browserRetired:true,fundingPrincipalAtoms:'100'}),
+   refund:line({schema:1,case32:h(2),exactStockLockJoined:true,refundSpend:'exact-wire-observed',chainHeight:20,confirmations:6,outputAtoms:99,financialAuthority:false})};
+ const refundProof=provePrivateP8RefundedStockCase(snapshot,f.selected,active,{case32:h(2),offerId28:id(1),bidId28:id(2),
+   reservationsSha256:hash(encode(rowsRefund)),evidence:refs(refundData)},refundData);
+ const body={accept:true},caseDigest=hash(encode(publicStockCaseBinding(old))),terminalSnapshot={offerCount:3,bidCount:5,transactionCount:1,sha256:h(9)};
+ const acceptIntent=encode({schema:1,operation:'accept',case_sha256:caseDigest,review_sha256:h(8),path:'/json/bids/'+id(4),body,
+   body_sha256:hash(encode(body)),state:'submission_may_occur'});
+ const actualFacts=encode({offer:{offerId28:id(3)},submittedBid:{id28:id(4)}});
+ const acceptReadback=line({case32:h(3),stockBidState:30,sameAuthenticatedReceivedBid:true,stockAcceptReceipt:false,acceptMessageCount:5,exactBidTransactions:0,
+   acceptIntentSha256:hash(acceptIntent),actualNativeFactsSha256:hash(actualFacts),expectedAbandonedRowSha256:h(5)});
+ const nativeRetirement=line({case32:h(3),browserNormalExit:true,ownerLockAbsent:true,profileBrowserAbsent:true,nativeFundingIntentAbsent:true,originalRunnerRestored:true,
+   actualNativeFactsSha256:hash(Buffer.concat([actualFacts,Buffer.from('\n')])),financialAuthority:false});
+ const abandoned=encode({schema:1,case32:h(3),bidState:22,terminalBidObserved:true,noOnChainEffects:true,actualBidRowSha256:h(5),
+   acceptReadbackSha256:hash(acceptReadback),nativeRetirementSha256:hash(nativeRetirement),acceptIntentSha256:hash(acceptIntent),financialAuthority:false});
+ const expiry={schema:1,ok:true,case32:h(3),noOnChainEffects:true,kind:'ltc-wow-accepted-unfunded-case-expired',financialAuthority:false,
+   nativeRetirementSha256:hash(nativeRetirement),acceptReadbackSha256:hash(acceptReadback),abandonmentReceiptSha256:hash(abandoned),bidRowSha256:h(5),
+   offerExpiredAt:900,observedAt:901,offerRowSha256:h(6),terminalSnapshot};
+ const evidence={controller:encode(old),published:ack(old,'publish',id(3)),acceptIntent,actualFacts,acceptReadback,nativeRetirement,abandoned,expiredOffer:line(expiry)};
+ const verify=(values=evidence,currentSnapshot=terminalSnapshot)=>provePrivateP8UnfundedStockCase(snapshot,f.selected,active,{schema:1,case32:h(3),
+   offerId28:id(3),bidId28:id(4),reservationsSha256:hash(encode(rowsOld)),evidence:refs(values)},values,refundProof,currentSnapshot,1000);
+ assert.deepEqual(verify(),{case32:h(1),retainedCase32:h(2),retainedUnfundedCase32:h(3)});
+ assert.equal(snapshot.reservations.length,4);
+ assert.throws(()=>verify({...evidence,expiredOffer:line({...expiry,offerExpiredAt:902})}));
+ assert.throws(()=>verify({...evidence,expiredOffer:line({...expiry,bidRowSha256:h(6)})}));
+ assert.throws(()=>verify({...evidence,actualFacts:encode({offer:{offerId28:id(3)},submittedBid:{id28:id(5)}})}));
+ assert.throws(()=>verify(evidence,{...terminalSnapshot,bidCount:6}));
 });
