@@ -22,11 +22,12 @@ import resource
 import signal
 import select
 import shlex
+import sqlite3
 import subprocess
 import stat
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 sys.dont_write_bytecode = True
 MAKER_PATH = Path(__file__).resolve().with_name('control-basicswap-stock-maker.py')
@@ -773,7 +774,7 @@ class OwnedStockChannel:
     """One fixed source-owned child channel, not an independently transferable permit."""
     def __init__(self, review_path, review_digest, case32, operation=None):
         need(operation in (None,'publish','accept','take','inspect'), 'fixed_owned_operation_required')
-        self.observe_bid=False;self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.wow_primary_target=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
+        self.observe_bid=False;self.quiet_history=None;self.operation=operation;self.pre_intent_resume=None;self.stock_plan_sha256=None;self.receive_targets=False;self.wow_primary_target=False;self.credit_node_sha256=None;self.credit_selection_sha256=None
         self.review_path,self.review_digest,self.case32=review_path,review_digest,case32
         self.parent=os.getppid();self.phase='binding';self.bytes=0;self.buffer=b''
         need(sys.platform=='darwin' and self.parent>1 and os.getsid(0)==os.getpid(), 'fixed_owned_child_session_required')
@@ -838,6 +839,15 @@ class OwnedStockChannel:
             keys+=('stockPlanSha256',)
             digest=value.get('stockPlanSha256');need(isinstance(digest,str) and m.HEX.fullmatch(digest) and digest!='0'*64, 'owned_parent_plan_required')
             self.stock_plan_sha256=digest
+        if phase=='bound-go' and 'quietHistory' in value:
+            keys+=('quietHistory',)
+            history=value['quietHistory']
+            m.exact(history,('case32','device','inode','rowsSha256'))
+            need(self.operation in ('publish','accept') and history['case32']==self.case32
+                 and all(type(history[key]) is int and 0<history[key]<2**53 for key in ('device','inode'))
+                 and isinstance(history['rowsSha256'],str) and m.HEX.fullmatch(history['rowsSha256']),
+                 'owned_quiet_history_scope')
+            self.quiet_history=history
         if phase=='bound-go' and 'observeBid' in value:
             keys+=('observeBid',);need(self.operation=='accept' and value['observeBid'] is True,'owned_status_accept_required');self.observe_bid=True
         if phase=='bound-go' and 'receiveTargets' in value:
@@ -876,7 +886,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','public_bid_status','public_wallet_projection','PublicOwnedJournal','PublicInventoryScope')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','public_bid_status','public_wallet_projection','private_p8_quiet_history','PublicOwnedJournal','PublicInventoryScope')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup) or bool(vars(selected).get('stock_tty_cleanup_unknown'))}
@@ -1242,6 +1252,89 @@ class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
             os.close(self.fd);self.fd=None;raise
 
 
+def private_p8_quiet_history(channel, owner, action, now, history):
+    """Join the fixed expired offer and timed-out bid without writing to stock."""
+    owner.check()
+    profile = Path(owner.profile)
+    db = profile / 'db.sqlite'
+    m.no_links(db)
+
+    def identity(path):
+        node = path.lstat()
+        need(stat.S_ISREG(node.st_mode) and node.st_uid == os.getuid()
+             and stat.S_IMODE(node.st_mode) == 0o600 and node.st_nlink == 1
+             and 0 < node.st_size <= 512 * 1024 * 1024, 'private_p8_history_database')
+        return node.st_dev, node.st_ino
+
+    expected = (history['device'], history['inode'])
+    need(identity(db) == expected, 'private_p8_history_database_changed')
+    journal, wal, shm = [Path(str(db) + suffix) for suffix in ('-journal', '-wal', '-shm')]
+    need(not os.path.lexists(journal) and (not os.path.lexists(wal) or os.path.lexists(shm)),
+         'private_p8_history_database_journal')
+    for sidecar in (wal, shm):
+        if os.path.lexists(sidecar):
+            identity(sidecar)
+
+    through = time.monotonic() + 2
+    db_uri = 'file:' + quote(str(db), safe='/') + '?mode=ro'
+    try:
+        connection = sqlite3.connect(db_uri, uri=True, timeout=.2)
+        try:
+            connection.execute('PRAGMA query_only=ON')
+            connection.set_progress_handler(lambda: int(time.monotonic() > through), 1000)
+            connection.execute('BEGIN')
+            versions = connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
+            need(len(versions) == 2 and dict(versions) == {'db_version': 42, 'db_data_version': 11},
+                 'private_p8_history_database_versions')
+            for table in ('actions', 'transactions', 'prefunded_transactions',
+                          'wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
+                need(connection.execute('SELECT COUNT(*) FROM ' + table).fetchone() == (0,),
+                     'private_p8_history_pending_work')
+            offers = connection.execute(
+                'SELECT offer_id,state,active_ind,was_sent,protocol_version,created_at,expire_at,coin_from,coin_to,bid_reversed FROM offers LIMIT 3'
+            ).fetchall()
+            bids = connection.execute(
+                'SELECT bid_id,offer_id,state,active_ind,was_sent,was_received,in_progress,protocol_version,created_at,expire_at FROM bids LIMIT 3'
+            ).fetchall()
+            accepting = action['operation'] == 'accept'
+            count = 2 if accepting else 1
+            need(len(offers) == len(bids) == count, 'private_p8_history_inventory')
+            if accepting:
+                offer_id, bid_id = (bytes.fromhex(action[key]) for key in ('offer_id', 'bid_id'))
+                live = [row for row in offers if row[0] == offer_id]
+                incoming = [row for row in bids if row[0] == bid_id and row[1] == offer_id]
+                need(len(live) == len(incoming) == 1 and live[0][2:5] == (1, 1, 8) and live[0][6] > now
+                     and incoming[0][2:8] in ((3, 1, 0, 1, 0, 8), (3, 1, None, 1, 0, 8))
+                     and incoming[0][9] > now, 'private_p8_history_current_bid')
+                offers.remove(live[0])
+                bids.remove(incoming[0])
+            old_offer, old_bid = offers[0], bids[0]
+            need(old_bid[1] == old_offer[0] and old_offer[1:5] == (4, 1, 1, 8)
+                 and old_bid[2:8] == (21, 1, 0, 1, 0, 8)
+                 and old_offer[6] < now and old_bid[9] < now, 'private_p8_history_not_terminal')
+            normalized = [[value.hex() if isinstance(value, bytes) else value for value in row]
+                          for row in (old_offer, old_bid)]
+            need(m.sha(m.canonical(normalized)) == history['rowsSha256'],
+                 'private_p8_history_rows_changed')
+            offer_ids, bid_ids = {old_offer[0]}, {old_bid[0]}
+            if accepting:
+                offer_ids.add(offer_id)
+                bid_ids.add(bid_id)
+            for table, key, expected_ids in (('sentoffers', 'offer_id', offer_ids),
+                    ('xmr_offers', 'offer_id', offer_ids), ('xmr_swaps', 'bid_id', bid_ids)):
+                actual = connection.execute('SELECT ' + key + ' FROM ' + table + ' LIMIT 3').fetchall()
+                need(len(actual) == count and {row[0] for row in actual} == expected_ids,
+                     'private_p8_history_related_rows_changed')
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        raise Refusal('private_p8_history_snapshot_unavailable') from None
+    need(identity(db) == expected, 'private_p8_history_database_changed')
+    owner.check()
+    # Budget and authenticated POST guards stay with the original private channel.
+    channel.check()
+
+
 def run_owned_public_child(path,digest,plan):
     global _MV3_PARENT_CHANNEL
     review=public_owned_context(plan);case=review['case'];operation=review['action']['operation']
@@ -1277,7 +1370,28 @@ def run_owned_public_child(path,digest,plan):
                 need(isinstance(value,dict) and type(value.get('num_sent_offers')) is int and value['num_sent_offers']>=len(plan['retired']['prior']), 'retained_offer_summary_unknown')
                 value=dict(value);value['num_sent_offers']-=len(plan['retired']['prior'])
             return value
-        request=checked_request
+        quiet_history = getattr(channel, 'quiet_history', None)
+        if quiet_history:
+            need(review['schema'] == 5 and case['case_id'] == quiet_history['case32']
+                 and case['peer'] == 'peer-a' and case.get('pairId', 'ltc-wow') == 'ltc-wow'
+                 and case['stock_side'] == 'Maker' and case['direction'] == 'WowForLtc'
+                 and custody is None and completed is None, 'private_p8_history_scope')
+
+        def history_snapshot():
+            private_p8_quiet_history(channel, owner, review['action'], deadline.check(), quiet_history)
+
+        def quiet_summary(method, endpoint, body=None):
+            value = checked_request(method, endpoint, body)
+            if method == 'GET' and endpoint == '/json':
+                history_snapshot()
+                need(isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= 1
+                     for key in ('num_sent_offers', 'num_recv_bids')), 'private_p8_history_summary_changed')
+                value = dict(value)
+                for key in ('num_sent_offers', 'num_recv_bids'):
+                    value[key] -= 1
+            return value
+
+        request=quiet_summary if quiet_history else checked_request
         def completed_ready(stage):
             module=public_completed_support(plan,review)
             candidate,_=module.load_for_successor(case['case_id'])
@@ -1302,6 +1416,7 @@ def run_owned_public_child(path,digest,plan):
                 'stage':stage,'expected_summary':proof['expected_summary'],
                 'financial_authority':False,'reservations_released':False}
         def before_post():
+            if quiet_history:history_snapshot()
             facts=unsigned_check();proof_digest=None
             if completed is not None:
                 proof=completed_ready(operation if case['stock_side']=='Maker' else 'new_offer')
