@@ -2,7 +2,7 @@
 import {mkdirSync,writeFileSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
-import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile} from './native-p8-live-policy.mjs';
+import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile,validateAssociation} from './native-p8-live-policy.mjs';
 import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
 import {awaitPublicCase,boundedTimeline,encodePublicObservation} from './native-p2p-public-record.mjs';
 import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
@@ -89,6 +89,15 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
    await page.getByTestId('native-ordinary-public-details').evaluate(node=>{node.open=true;});await page.getByTestId('native-ordinary-public-show').click();await idle();facts=validateActualAliceStockFacts(JSON.parse(await page.getByTestId('native-ordinary-public-json').inputValue()),review);writeFileSync(join(review.out,'actual-native-request.json'),canonicalBytes(facts),{mode:0o600,flag:'wx'});journal.outcome(request,'observed');
   }catch(error){journal.outcome(request,'unknown');throw error;}
   await footage.settled('Authenticated P8 bid submitted');await stopClip();
+  const factsSha256=hash(canonicalBytes(facts));
+  const association=validateAssociation({
+   schema:1,purpose:'alice-p8-exact-wire-association',case32:review.case32,
+   controllerSourceCommit40:review.controllerSourceCommit40,clientSourceCommit40:review.clientSourceCommit40,
+   nativeBuildSourceCommit40:review.nativeBuildSourceCommit40,nativeCanonicalSourceCommit40:review.nativeCanonicalSourceCommit40,
+   factsSha256,createdAt:Date.now(),validUntil:review.validUntil,
+   stockAcceptReviewSha256:review.stockAcceptReview.sha256,stockInspectReviewSha256:review.stockInspectReview.sha256,
+  },review,factsSha256);
+  writeFileSync(review.associationApproval,canonicalBytes(association),{mode:0o600,flag:'wx'});
   const accept=journal.before('stock-accept',recovery());try{await stock.accept(facts);journal.outcome(accept,'observed');}catch(error){journal.outcome(accept,'unknown');throw error;}
   await waitControl('reverse-requester-accept-reverse');await startClip('02-settlement');await tap('reverse-requester-accept-reverse','Verify accepted P8 response');await tap('reverse-requester-take-handoff','Continue as UTXO payer');
   await tap('reverse-leader-'+review.catalogMode+'-catalog','Open reviewed recovery catalog');await tap('reverse-leader-materialize','Prepare genuine native graph');await tap('reverse-leader-publish-accept','Send P8 leader response');await tap('reverse-leader-listen','Listen for recovery message');await waitControl('reverse-leader-prepare-recovery');await tap('reverse-leader-prepare-recovery','Verify peer recovery message');await tap('reverse-leader-'+review.storeMode+'-store','Open reviewed settlement store');await page.getByTestId('reverse-leader-sweep-fee').fill((BigInt(review.feeCaps.privacySweepAtoms)/10n**BigInt(scope.privacyDecimals)).toString()+'.'+(BigInt(review.feeCaps.privacySweepAtoms)%10n**BigInt(scope.privacyDecimals)).toString().padStart(scope.privacyDecimals,'0'));await tap('reverse-leader-prepare-settlement','Prepare native settlement');await tap('reverse-leader-take-settlement','Review native settlement');await readMetadata();await tap('native-settlement-watch','Register native swap watch');await tap('native-settlement-backup-prepare','Prepare encrypted recovery backup');

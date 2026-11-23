@@ -4,8 +4,8 @@ import {fileURLToPath} from 'node:url';
 import {resolve,join} from 'node:path';
 import {Socket} from 'node:net';
 import {userInfo} from 'node:os';
-import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,privateP8MachineSelection,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
-import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
+import {need,exact,hex,hash,canonicalBytes,canonicalValue,publicFile,decodePublic,validatePolicy,readBoundRuntime,privateP8MachineSelection,requirePrivateP8ExactCase,PURPOSE,P8Refusal} from './native-p8-live-policy.mjs';
+import {privateAliceP8Policy,privateP8CaptureScopes} from './native-p8-live-selection.mjs';
 import {requirePrivateP8ReceiptCapture} from './native-p8-receipt-capture.mjs';
 import {privateAliceSourceJoin} from './native-p8-source.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
@@ -50,14 +50,19 @@ async function qualify(args,policy,source,review){
 export async function mainPrivateP8(args){
  const input=parsePrivateP8Args(args),policy=privateAliceP8Policy(input.pairId);validatePolicy(policy);environment();
  const source=privateAliceSourceJoin(ROOT,policy),review=admitPrivateP8Request(input,policy,source.controllerSourceCommit40);
- if(review.mode==='run')requirePrivateP8ReceiptCapture(review);
+ if(review.mode==='run'){
+  requirePrivateP8ReceiptCapture(review);
+  const scope=privateP8CaptureScopes[review.pairId];
+  requirePrivateP8ExactCase(review,policy,scope);
+  need(privateP8MachineSelection(ROOT,review)?.runnerSha256===scope.runnerSha256,'p8-exact-funded-machine-changed');
+ }
  terminalScope={pairId:review.pairId,case32:review.case32,mode:review.mode};
  const {acquireFundingInspectionOwner,ORIGINAL_FUNDING_INSPECTION}=await import('./controlled-browser-funding-inspect.mjs');
  assertPrivateP8Custody(policy,review,ORIGINAL_FUNDING_INSPECTION,privateP8MachineSelection(ROOT,review));
  const binding={schema:1,purpose:PURPOSE,walletRole:policy.custody.walletRole,profile:policy.custody.profile,ownerDirectory:policy.custody.ownerDirectory,pairId:review.pairId,case32:review.case32,sourceCommit40:source.controllerSourceCommit40,reviewSha256:input.sha256,walletFingerprint:review.walletFingerprint,extensionId:review.extensionId,credentialValuesIncluded:false};
  if(input.mode==='--custody-binding')return binding;
  if(input.mode==='--owner'){const {runPrivateP8Owner}=await import('./native-p8-owner.mjs');return runPrivateP8Owner({root:ROOT,input,review,policy});}
- if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner,prechargePrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner,args=>prechargePrivateP8StockOwner({...args,campaign:policy.campaign,campaignDirectory:policy.campaignDirectory,oldIntentIds:policy.oldIntentIds}));return null;}
+ if(input.mode==='--stock-server'){need(process.platform==='darwin'&&!process.stdin.isTTY,'p8-stock-owner-native-pipe-required');need(hash(publicFile(join(ROOT,'packages/e2e/scripts/basicswap-native-mainnet-leader.mjs'),4*1024*1024))===policy.stockOwnerSha256,'p8-stock-owner-source-changed');const {assertPrivateP8StockInputs,servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs'),{openPrivateP8StockOwner}=await import('./basicswap-native-mainnet-leader.mjs');assertPrivateP8StockInputs(review);await servePrivateP8Stock(process.stdin,process.stdout,review,openPrivateP8StockOwner);return null;}
  const admitted=await qualify(input,policy,source,review);
  if(review.mode==='assess'){const {preparePrivateAssessment}=await import('./native-p8-assess.mjs');await preparePrivateAssessment();}
  if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
@@ -82,7 +87,12 @@ export async function mainPrivateP8(args){
     writeFileSync(join(review.out,'readonly-four-asset-assessment.json'),canonicalBytes(assessment),{mode:0o600,flag:'wx'});
     return assessment;
    }
-   await page.getByTestId('nav-tab-settings').click();await page.getByTestId('settings-autolock-select').selectOption('240');await page.getByTestId('nav-tab-swap').click();await page.getByTestId('swap-provider-p2p_nostr').click();await page.getByRole('button',{name:'Browse',exact:true}).click();
+   await page.getByTestId('nav-tab-settings').click({timeout:12000});
+   await page.getByTestId('settings-autolock-select').selectOption('240',{timeout:12000});
+   const {pairScope}=await import('./native-p8-live-policy.mjs');
+   const {openPrivateAssessmentUi}=await import('./native-p8-assess.mjs');
+   await openPrivateAssessmentUi(page,pairScope(review.pairId));
+   await page.getByTestId('native-swap-route').getByRole('button',{name:'Browse',exact:true}).click({timeout:10000});
    return drivePrivateAliceP8Ui({context,page,origin,review,password,assertCurrent,stock:channel,footageTypes,signal:controller.signal});
   },async value=>{retirement=value;writeFileSync(join(review.out,'browser-retirement.json'),canonicalBytes(value),{mode:0o600,flag:'wx'});});
  }catch(error){caught=error;}finally{password='';try{await channel?.close();}catch(error){caught??=error;}channel?.dispose();clearInterval(timer);process.off('SIGTERM',abort);process.off('SIGINT',abort);if(release)try{await release(retirement?.terminal===true);}catch(error){caught??=error;}}

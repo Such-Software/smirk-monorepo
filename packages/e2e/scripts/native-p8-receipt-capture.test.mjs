@@ -22,9 +22,10 @@ function fixture(pairId='ltc-wow'){
 }
 const bind=f=>validateCompletedReceiptBinding(f);
 test('source closed refuses before any page, output, or runtime object is trusted',async()=>{
- assert.throws(()=>requirePrivateP8ReceiptCapture(fixture().review),/source-closed/);
+ const closed={...fixture(),review:{...fixture().review,pairId:'btc-xmr'}};
+ assert.throws(()=>requirePrivateP8ReceiptCapture(closed.review),/source-closed/);
  const {capturePrivateP8CompletedReceipt}=await import('./native-p8-receipt-capture.mjs');
- await assert.rejects(capturePrivateP8CompletedReceipt({...fixture(),page:new Proxy({},{get(){throw Error('page touched');}})}),/source-closed/);
+ await assert.rejects(capturePrivateP8CompletedReceipt({...closed,page:new Proxy({},{get(){throw Error('page touched');}})}),/source-closed/);
 });
 for(const pair of ['ltc-wow','btc-xmr'])test(`${pair} binds actual same-case public proof without granting capture`,()=>{const f=fixture(pair),b=bind(f);assert.equal(b.case32,f.review.case32);assert.equal(b.receiptSha256,f.completion.recipientReceiptSha256);assert.equal(Object.isFrozen(b),true);});
 for(const [label,change]of [
