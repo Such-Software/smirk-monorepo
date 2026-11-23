@@ -32,12 +32,12 @@ function fixture(){
  const review={schema:1,purpose:PURPOSE,pairId:'ltc-wow',mode:'run',remoteSourceDirectory:'/home/jw/src/synthetic-private-p8',remoteReviewPath:root+'/runtime.json',catalogMode:'open',storeMode:'open',case32:h(1),createdAt:now-1000,validUntil:now+86400000-1000,controllerSourceCommit40:source,clientSourceCommit40:policy.clientSourceCommit40,nativeBuildSourceCommit40:policy.nativeBuildSourceCommit40,nativeCanonicalSourceCommit40:policy.nativeCanonicalSourceCommit40,artifactSha256:h(2),artifactDirectory:root+'/artifact',profile:root+'/profile',out:root+'/out',wallet:'alice',walletFingerprint:policy.walletFingerprint,extensionId:policy.extensionId,nativeTuple,amounts:AMOUNTS,feeCaps:FEE_CAPS,backend:policy.backend,relayUrls:policy.relayUrls,stockReference:{...STOCK,observedAt:Math.floor(now/1000)-100,validUntil:Math.floor(now/1000)+80000,receiptPath:root+'/stock.json',receiptSha256:h(3)},offer:{eventId32:h(4),digest32:h(5),offerId28:'6'.repeat(56),sender33:'02'+h(7),validUntil:Math.floor(now/1000)+80000},campaign,associationApproval:root+'/out/stock-association.json',stockAcceptReview:{path:root+'/accept.json',sha256:h(8)},stockInspectReview:{path:root+'/inspect.json',sha256:h(9)}};
  return {policy,review};
 }
-test('source selection admits only the reviewed Alice assessment and runtime cannot activate another scope',()=>{
+test('source selection admits only the reviewed minimum Alice case and runtime cannot activate another scope',()=>{
  const selected=privateAliceP8Policy('ltc-wow');validatePolicy(selected);
  assert.equal(selected.custody.walletRole,'alice');assert.equal(privateAliceP8Policy('btc-xmr'),null);assert.throws(()=>validatePolicy(null));
- assert.equal(privateP8ReceiptCapture['ltc-wow'],false);assert.equal(privateP8ReceiptCapture['btc-xmr'],false);
- for(const [ticker,principal]of [['LTC',selected.amounts.utxoAtoms],['WOW',selected.amounts.privacyAtoms]])assert.ok(BigInt(selected.campaign.caps[ticker])>0n&&BigInt(selected.campaign.caps[ticker])<BigInt(principal));
- assert.deepEqual(selected.oldIntentIds,[]);
+ assert.equal(privateP8ReceiptCapture['ltc-wow'],true);assert.equal(privateP8ReceiptCapture['btc-xmr'],false);
+ for(const [ticker,principal]of [['LTC',selected.amounts.utxoAtoms],['WOW',selected.amounts.privacyAtoms]])assert.ok(BigInt(selected.campaign.caps[ticker])>=BigInt(principal));
+ assert.ok(selected.oldIntentIds.length>0);
  assert.throws(()=>{selected.campaign.caps.LTC='99999999';});assert.throws(()=>{alicePrivateChromeP8Policy.custody.walletRole='bob';});
  const {policy,review}=fixture();validatePolicy(policy);validateRuntimeReview(review,policy,source,now);
  for(const change of [r=>r.wallet='bob',r=>r.walletFingerprint=h(9),r=>r.controllerSourceCommit40='b'.repeat(40),r=>r.amounts={...AMOUNTS,utxoAtoms:'110001'},r=>r.feeCaps={...FEE_CAPS,privacySweepAtoms:'2000000001'},r=>r.stockReference.protocol=7,r=>r.stockReference.source='b'.repeat(40),r=>r.stockReference.validUntil=Math.floor(now/1000),r=>r.validUntil=r.createdAt+86400001,r=>r.backend='https://foreign.invalid/',r=>r.relayUrls=['wss://foreign.invalid/'],r=>r.oldIntents=[{intentId:policy.oldIntentIds[0],state:'retired-unstarted',evidenceSha256:h(1)}]]){
