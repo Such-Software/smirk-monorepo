@@ -16,8 +16,6 @@ const ADMISSION = null;
 const PUBLIC_ADMISSION = null;
 // Explicitly reviewed accounting only; it never grants a native signing action.
 const PUBLIC_NATIVE_PRECHARGE_ADMISSION = null;
-// Exactly two private cases may be separately source-pinned. Null entries grant nothing.
-const PRIVATE_P8_ADMISSIONS = Object.freeze({'ltc-wow':null,'btc-xmr':null});
 // Separate, read-only stock credit evidence; never an operation admission.
 const PUBLIC_CREDIT_ADMISSION = null;
 // Exact finite successor baselines only; history never releases cumulative charges.
@@ -111,6 +109,23 @@ export function verifyStockBudgetBinding(review, publicCase, allocationBytes, ch
   return Object.freeze({ case32: publicCase.case32, financialAuthority: false, sendPermission: false });
 }
 // Read-only first-use inspection cannot activate an ordinary financial operation.
+function privateP8StockSelection() {
+  const file=path.join(ROOT,'packages/e2e/scripts/native-p8-stock-publication-selection.json');
+  let bytes;
+  try{bytes=readOwned(file,32768,false);}
+  catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
+  need(hash(bytes)==='66aa0c53fcda99cf0e8e53a49f2cd610efc78fbf4b6da853c9a0e80ffe9ceafe','private-p8-stock-selection-changed');
+  const row=decodePublicStockJson(bytes);
+  exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
+  need(row.schema===1,'private-p8-stock-selection-schema');
+  for(const entry of Object.values(row.pairs)){
+    if(entry===null)continue;
+    exact(entry,['terms','publish','precharge','session']);
+    need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
+    Object.freeze(entry);
+  }
+  return Object.freeze(row.pairs);
+}
 function stockInventorySelection() {
   const file = path.join(ROOT, 'packages/e2e/scripts/native-p8-stock-inventory-selection.json');
   let bytes;
@@ -656,8 +671,8 @@ export function validatePrivateP8StockOperation(profile,controller,cell,operatio
 }
 
 /** Starts only the fixed source-selected single-case owner. Hashes bind data, never grant authority. */
-function selectPrivateP8Admission(pairId,caseId=null){
- const pair=publicStockPair(pairId),selected=PRIVATE_P8_ADMISSIONS[pair.pairId];
+function selectPrivateP8Admission(pairId,caseId=null,pairs=privateP8StockSelection()){
+ const pair=publicStockPair(pairId),selected=pairs[pair.pairId]?.terms;
  need(selected!==null&&selected!==undefined,'private-p8-source-admission-unavailable');exact(selected,['owner','precharge']);
  const {owner,precharge}=selected;
  need(owner?.schema===2&&owner.kind==='ordinary-stock-owner-profile'&&(owner.pairId??'ltc-wow')===pair.pairId
@@ -717,9 +732,16 @@ export function openPrivateP8StockOwner({pairId,reviewPath,reviewSha256}){
 export async function main(args = process.argv.slice(2)) {
   if(['--private-p8-session','--private-p8-publish','--private-p8-precharge'].includes(args[0])){
     need(args.length===7&&args[1]==='--pair'&&['ltc-wow','btc-xmr'].includes(args[2]),'private-p8-pair-argument');
-    const selected=selectPrivateP8Admission(args[2]),reviewArgs=args.slice(3);
-    if(args[0]==='--private-p8-precharge')return nativePrechargeMain(reviewArgs,selected);
-    return ordinaryMain(reviewArgs,args[0]==='--private-p8-session',selected);
+    const pairId=args[2],pairs=privateP8StockSelection();
+    const selected=selectPrivateP8Admission(pairId,null,pairs),reviewArgs=args.slice(3);
+    if(args[0]==='--private-p8-session'){
+      need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
+      return ordinaryMain(reviewArgs,true,selected);
+    }
+    const precharge=args[0]==='--private-p8-precharge',operation=precharge?'precharge':'publish';
+    const input=parse(reviewArgs);
+    need(pairs[pairId]?.[operation]===input.digest,'private-p8-reviewed-stock-operation');
+    return precharge?nativePrechargeMain(reviewArgs,selected):ordinaryMain(reviewArgs,false,selected);
   }
   if(PUBLIC_NATIVE_PRECHARGE_ADMISSION!==null){assertNativePrechargeEntry();const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');if(decodePublicStockJson(raw).kind==='ordinary-native-exposure-precharge')return nativePrechargeMain(args);}
   if(PUBLIC_CREDIT_ADMISSION!==null){

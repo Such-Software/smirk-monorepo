@@ -71,6 +71,7 @@ packages/e2e/scripts/native-p8-source.mjs export-ignore
 packages/e2e/scripts/native-p8-source.test.mjs export-ignore
 packages/e2e/scripts/native-p8-stock-bridge.mjs export-ignore
 packages/e2e/scripts/native-p8-stock-inventory-selection.json export-ignore
+packages/e2e/scripts/native-p8-stock-publication-selection.json export-ignore
 packages/e2e/scripts/native-p8-stock-view.mjs export-ignore
 packages/e2e/scripts/native-p8-stock-view.test.mjs export-ignore
 packages/e2e/scripts/ordinary-artifact-placement-selection.mjs export-ignore

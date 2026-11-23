@@ -75,9 +75,14 @@ test('null admission refuses before arguments, files or child activity', async (
   for (const args of [[], ['--review','/missing/public.json','--expect-review','c'.repeat(64)], ['--budget', 'forged']])
     await assert.rejects(closedMain(args), error => error === denied);
 });
-test('private publish stays closed and cannot reuse a different case or accept plan', async () => {
-  await assert.rejects(main(['--private-p8-publish','--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
+test('private publish requires the selected pair and exact review before reading files', async () => {
+  await assert.rejects(main(['--private-p8-publish','--pair','btc-xmr','--review','/missing','--expect-review',caseId]),
     error => stockOperatorCause(error)==='private-p8-source-admission-unavailable');
+  for(const operation of ['--private-p8-publish','--private-p8-precharge'])
+    await assert.rejects(main([operation,'--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
+      error => ['private-p8-source-admission-unavailable','private-p8-reviewed-stock-operation'].includes(stockOperatorCause(error)));
+  await assert.rejects(main(['--private-p8-session','--pair','ltc-wow','--review','/missing','--expect-review',caseId]),
+    error => ['private-p8-source-admission-unavailable','private-p8-stock-session-closed'].includes(stockOperatorCause(error)));
   const profile={schema:2,kind:'private-alice-p8-native-exposure-profile',campaignBaseline:{},cases:[{caseId}]};
   const controller={schema:5,case:{case_id:caseId},action:{operation:'publish'}},cell={role:'reverse-requester-leader'};
   assert.doesNotThrow(()=>validatePrivateP8StockOperation(profile,controller,cell,'publish'));
@@ -658,7 +663,7 @@ for(const finish of ['completed','unknown'])test(`private facade keeps native TT
 test('private two-case source lookup admits both exact pairs without adopting caller profiles',async()=>{
  const vm=await import('node:vm'),text=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=text.indexOf('function selectPrivateP8Admission('),end=text.indexOf('export function openPrivateP8StockOwner(',start);
  const entry=(pair,caseId)=>({owner:{schema:2,kind:'ordinary-stock-owner-profile',pairId:pair},precharge:{schema:2,kind:pair==='ltc-wow'?'private-alice-p8-native-exposure-profile':'private-p8-native-exposure-profile',pairId:pair,campaignBaseline:{},cases:[{caseId}]}}),table={'ltc-wow':entry('ltc-wow','1'.repeat(64)),'btc-xmr':entry('btc-xmr','2'.repeat(64))};
- const context=vm.createContext({Object,Array,HASH:/^[0-9a-f]{64}$/,PRIVATE_P8_ADMISSIONS:table,isPrivateP8Precharge:(await import('./basicswap-public-stock-budget.mjs')).isPrivateP8Precharge,publicStockPair:(await import('./basicswap-public-stock-budget.mjs')).publicStockPair,need(ok){if(!ok)throw Error('refused');},exact(row,keys){assert.deepEqual(Object.keys(row).sort(),[...keys].sort());}});
+ const context=vm.createContext({Object,Array,HASH:/^[0-9a-f]{64}$/,privateP8StockSelection:()=>Object.fromEntries(Object.entries(table).map(([key,terms])=>[key,terms===null?null:{terms}])),isPrivateP8Precharge:(await import('./basicswap-public-stock-budget.mjs')).isPrivateP8Precharge,publicStockPair:(await import('./basicswap-public-stock-budget.mjs')).publicStockPair,need(ok){if(!ok)throw Error('refused');},exact(row,keys){assert.deepEqual(Object.keys(row).sort(),[...keys].sort());}});
  const module=new vm.SourceTextModule(text.slice(start,end)+'export {selectPrivateP8Admission};',{context});await module.link(()=>{});await module.evaluate();const choose=module.namespace.selectPrivateP8Admission;
  assert.equal(choose('ltc-wow','1'.repeat(64)),table['ltc-wow']);assert.equal(choose('btc-xmr','2'.repeat(64)),table['btc-xmr']);assert.throws(()=>choose('btc-xmr','1'.repeat(64)));assert.throws(()=>choose('btc-wow'));table['btc-xmr'].precharge.pairId='ltc-wow';assert.throws(()=>choose('btc-xmr'));table['ltc-wow']=null;assert.throws(()=>choose('ltc-wow'));
 });
