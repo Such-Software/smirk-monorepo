@@ -147,6 +147,26 @@ test('public assessment reader requests only the source-owned cache and backend 
  try{const result=await readPrivateAssessmentPublicState({evaluate:(fn,args)=>fn(args)});assert.equal(read,true);assert.equal(result.cache.ltcAddress,state.cache.ltcAddress);assert.equal(result.cache.publicKeys,undefined);assert.equal(result.cache.nostrPublicKey,undefined);assert.equal(result.unrelated,undefined);assert.equal(result.cache.xmrAddress,undefined);
  const bob=await readPrivateAssessmentPublicState({evaluate:(fn,args)=>fn(args)},'bob');assert.equal(bob.cache.xmrAddress,state.cache.xmrAddress);assert.equal(bob.cache.ltcAddress,undefined);}finally{if(prior===undefined)delete globalThis.chrome;else globalThis.chrome=prior;}
 });
+test('only the enrolled Bob default can identify a live backend without a saved choice',async()=>{
+ const now=Date.now(),state=publicState(now),binding=assessmentBinding(now);
+ const saved=await privateAlicePrechargeIdentity(state,state,binding,now,'bob');
+ state.backend=null;
+ binding.enrolledDefault={url:binding.backend,apiStyle:'namespaced',authenticatedFingerprint:binding.walletFingerprint,
+  artifactSha256:'c0fd6587531fb61c5be6fcc3a3a52d5f9a75199a30898f930ab6341d5bb03d00',
+  backendChunkSha256:'69abf1be4f89d2ec821598d07b1982778a6b70cdc76ce82dbe048db96c0387af'};
+ assert.deepEqual(await privateAlicePrechargeIdentity(state,state,binding,now,'bob'),saved);
+ for(const [key,wrong] of [['authenticatedFingerprint',null],['artifactSha256',h(1)],['backendChunkSha256',h(2)],
+                           ['url','https://other.invalid/api/v1'],['apiStyle','flat']]){
+  const changed={...binding,enrolledDefault:{...binding.enrolledDefault,[key]:wrong}};
+  await assert.rejects(privateAlicePrechargeIdentity(state,state,changed,now,'bob'));
+ }
+ for(const backend of [false,{},undefined,{url:binding.backend,apiStyle:'flat',chosenAt:now}]){
+  const changed={...state,backend};
+  await assert.rejects(privateAlicePrechargeIdentity(changed,changed,binding,now,'bob'));
+ }
+ await assert.rejects(privateAlicePrechargeIdentity(state,state,binding,now,'alice'));
+});
+
 test('stale, foreign, expired or changed public wallet/backend state refuses instead of reporting usable precharge identity',async()=>{
  const now=Date.now(),state=publicState(now),binding=assessmentBinding(now);
  const changes=[v=>v.cache.fingerprint='b'.repeat(64),v=>v.cache.unlockedAt=binding.unlockedAfterMs-1,v=>v.cache.unlockedAt=now+1,v=>v.cache.sessionExpiresAtMs=now,v=>v.cache.backendUrl='https://other.invalid/api/v1',v=>v.backend.url='https://other.invalid/api/v1',v=>v.backend.apiStyle='flat',v=>v.backend.chosenAt=now+1,v=>v.cache=null,v=>v.backend=null];
