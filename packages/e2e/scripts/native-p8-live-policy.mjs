@@ -136,6 +136,19 @@ export function validateAssociation(value,review,factsSha256,now=Date.now()){
  need(Number.isSafeInteger(value.createdAt)&&value.createdAt<=now&&Number.isSafeInteger(value.validUntil)&&now<value.validUntil&&value.validUntil<=review.validUntil,'p8-association-expired');
  return value;
 }
+/** The capture selector binds the independently reviewed signed offer and stock inputs. */
+export function requirePrivateP8ExactCase(review,policy,scope){
+ need(scope&&Object.isFrozen(scope)&&hash(canonicalBytes(scope))===policy.activationReviewSha256&&
+  scope.schema===1&&scope.kind==='private-alice-ltc-wow-qualification-scope'&&review.pairId==='ltc-wow'&&
+  scope.case32===review.case32&&scope.clientSourceCommit40===review.clientSourceCommit40&&scope.artifactSha256===review.artifactSha256&&
+  scope.profileIdentitySha256===policy.profileIdentitySha256&&scope.runtimeSha256===policy.runtimeSha256&&
+  canonicalValue(scope.publishedOffer)===canonicalValue(review.offer)&&
+  scope.stockAcceptReviewSha256===review.stockAcceptReview.sha256&&scope.stockObservationSha256===review.stockReference.receiptSha256&&
+  scope.stockObservationSha256===review.stockInspectReview.sha256&&
+  scope.fundingPrincipalAtoms===review.amounts.utxoAtoms&&scope.privacyPrincipalAtoms===review.amounts.privacyAtoms&&
+  scope.utxoFeeCeilingAtoms===review.feeCaps.utxoFundingAtoms&&scope.privacyFeeCeilingAtoms===review.feeCaps.privacySweepAtoms,
+  'p8-exact-funded-case-changed');
+}
 /** Public recovery identity retained before an effect. Encrypted product backups
  * stay in their original private file; their plaintext is never copied here. */
 export function validateRecoveryIdentity(value){

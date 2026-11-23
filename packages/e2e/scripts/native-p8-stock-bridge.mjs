@@ -20,6 +20,8 @@ export function assertPrivateP8StockInputs(review){
  need(template.schema===3&&template.kind==='ordinary-stock-operation'&&template.nativeFacts===null,'p8-stock-template-kind');
  exact(template.controller,['path','sha256'],'p8-stock-controller-reference');const controllerRaw=publicFile(template.controller.path);need(hash(controllerRaw)===template.controller.sha256,'p8-stock-controller-template-changed');const controller=decodePublic(controllerRaw);
  need(controller.schema===5&&controller.case?.case_id===review.case32&&(controller.case.pairId??'ltc-wow')===review.pairId&&controller.case.protocol===8&&controller.action?.operation==='accept'&&controller.action.offer_id===review.offer.offerId28&&controller.action.bid_id===null,'p8-stock-delegated-case-template');
+ exact(controller.referenceEvidence,['path','sha256'],'p8-stock-template-observation');
+ need(controller.referenceEvidence.path===reference.path&&controller.referenceEvidence.sha256===reference.sha256,'p8-stock-template-observation-changed');
  need(template.valid_until===controller.case.valid_until&&template.valid_until>Math.floor(Date.now()/1000)&&template.valid_until<=Math.floor(review.validUntil/1000),'p8-stock-template-lifetime');
  return {template,controller};
 }
