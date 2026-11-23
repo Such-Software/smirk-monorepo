@@ -485,3 +485,37 @@ for direction,amount_from,amount_to in [('BtcForXmr','0.00100000','0.00100000000
 `;
  const result=spawnSync('python3',['-B','-c',program],{cwd:new URL('../../..',import.meta.url),encoding:'utf8',env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:10000});assert.equal(result.status,0,result.stderr);
 });
+
+test('Debian BTC/XMR stock evidence binds the original inventory and the exact authenticated check', t => {
+ const f = btcFixture();
+ const c = f.controller.case;
+ const baseline = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e';
+ f.selected.stockPlanSha256 = baseline;
+ f.controller.sources.stock_plan_sha256 = baseline;
+ const proof = {schema:1, kind:'debian-btc-xmr-stock-preflight', pairId:'btc-xmr',
+  sourceCommit:'a'.repeat(40), originalInventorySha256:baseline, enginePid:c.engine_pid,
+  engineStartTicks:123, acceptedSocketVerified:true, makerPublishReadiness:true,
+  observedAt:900, financialAuthority:false};
+ const reference = STOCK_REFERENCE['modern-0192'];
+ const evidence = {schema:1, kind:'stock-reference-observation', platform:'debian-stock-peer',
+  case32:c.case_id, sourceCommit:reference.sourceCommit, version:reference.version,
+  protocol:reference.protocol, peer:reference.peer, stockPlanSha256:baseline,
+  observedAt:900, validUntil:c.valid_until, preflight:proof, financialAuthority:false};
+ f.selected.debianPreflightSha256 = hash(publicStockCanonical(proof));
+ const validate = () => {
+  const raw = Buffer.from(publicStockCanonical(evidence));
+  f.controller.referenceEvidence.sha256 = hash(raw);
+  return validatePublicStockPlan(f.selected,f.plan,f.controller,null,1000,'/public/home',raw);
+ };
+ validate();
+ const book = budget(t,f);
+ const exposure = reservePublicStockExposure(book.owner,f.selected,f.controller);
+ assert.equal(exposure.snapshot.cumulativeReserved.XMR,'1100000001');
+ for (const [target,key,unexpected] of [[proof,'engineStartTicks',124],[proof,'acceptedSocketVerified',false],
+  [evidence,'case32',h(9)],[evidence,'validUntil',999],[evidence,'financialAuthority',true]]) {
+  const previous = target[key]; target[key] = unexpected;
+  assert.throws(validate); target[key] = previous;
+ }
+ delete f.selected.debianPreflightSha256;
+ assert.throws(validate);
+});

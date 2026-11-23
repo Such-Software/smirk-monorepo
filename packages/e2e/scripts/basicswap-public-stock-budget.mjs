@@ -75,6 +75,25 @@ function validateModernStockObservation(selected,controller,bytes,now,home,refer
  const c=controller.case;ref(controller.referenceEvidence);
  need(controller.referenceEvidence.path===path.join(home,'Build','smirk-stock-reference-evidence',c.case_id+'.json')&&Buffer.isBuffer(bytes)&&hash(bytes)===controller.referenceEvidence.sha256,'public-stock-reference-observation');
  const row=decodeReviewedStockEvidence(bytes);
+ if(row.platform==='debian-stock-peer'){
+  need(selected.pairId==='btc-xmr'&&c.pairId==='btc-xmr'&&c.stock_side==='Maker'&&c.direction==='XmrForBtc'&&c.stock_role==='Follower','public-stock-debian-role');
+  exact(row,['schema','kind','platform','sourceCommit','version','protocol','peer','case32','observedAt','validUntil','stockPlanSha256','preflight','financialAuthority']);
+  const proof=row.preflight;
+  exact(proof,['schema','kind','pairId','sourceCommit','originalInventorySha256','enginePid','engineStartTicks','acceptedSocketVerified','makerPublishReadiness','observedAt','financialAuthority']);
+  need(row.schema===1&&row.kind==='stock-reference-observation'&&row.sourceCommit===reference.sourceCommit&&row.version===reference.version
+   &&row.protocol===reference.protocol&&row.peer===reference.peer&&row.case32===c.case_id&&row.financialAuthority===false
+   &&row.stockPlanSha256===selected.stockPlanSha256&&row.stockPlanSha256===proof.originalInventorySha256
+   &&proof.originalInventorySha256==='56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e','public-stock-debian-reference');
+  need(typeof selected.debianPreflightSha256==='string'&&H.test(selected.debianPreflightSha256)&&hash(Buffer.from(publicStockCanonical(proof)))===selected.debianPreflightSha256
+   &&proof.schema===1&&proof.kind==='debian-btc-xmr-stock-preflight'&&proof.pairId==='btc-xmr'&&/^[0-9a-f]{40}$/.test(proof.sourceCommit)
+   &&proof.enginePid===c.engine_pid&&Number.isSafeInteger(proof.engineStartTicks)&&proof.engineStartTicks>0
+   &&proof.acceptedSocketVerified===true&&proof.makerPublishReadiness===true&&proof.financialAuthority===false,'public-stock-debian-preflight');
+  need(Number.isSafeInteger(row.observedAt)&&row.observedAt===proof.observedAt&&Number.isSafeInteger(row.validUntil)
+   &&row.observedAt<c.valid_until&&c.valid_until<=row.validUntil&&row.validUntil<=row.observedAt+86400
+   &&(now===null||row.observedAt<=now&&now<row.validUntil),'public-stock-debian-window');
+  return;
+ }
+ need(!Object.hasOwn(selected,'debianPreflightSha256'),'public-stock-debian-reference');
  exact(row,['schema','kind','case32','referenceId','contractSha256','stockPlanSha256','helperSha256','observerSha256','sourceCommit','version','protocol','peer','profileNode','configurationReceiptSha256','configurationState','configHashes','database','engine','supervisor','observedAt','validUntil','financialAuthority']);
  need(row.schema===1&&row.kind==='stock-reference-observation'&&row.case32===c.case_id&&row.referenceId===selected.reference.id&&row.contractSha256===STOCK_REFERENCE_SHA256&&row.stockPlanSha256===selected.stockPlanSha256&&row.helperSha256===reference.configuration.helperSha256&&row.helperSha256===selected.helperSha256&&row.observerSha256===selected.observerSha256&&row.sourceCommit===reference.sourceCommit&&row.version===reference.version&&row.protocol===reference.protocol&&row.peer===reference.peer&&row.financialAuthority===false,'public-stock-reference-binding');
  need(Number.isSafeInteger(row.observedAt)&&row.observedAt>0&&Number.isSafeInteger(row.validUntil)&&row.observedAt<row.validUntil&&row.validUntil-row.observedAt<=86400&&c.valid_until<=row.validUntil&&(now===null||row.observedAt<=now&&now<row.validUntil),'public-stock-reference-window');
@@ -89,7 +108,7 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home,
  modernValidations.delete(controller);
  const schema=selected&&typeof selected==='object'?Object.getOwnPropertyDescriptor(selected,'schema'):null;
  need(schema&&Object.hasOwn(schema,'value'),'public-stock-profile');const modern=schema.value===2;
- exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
+ exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...(selected.pairId==='btc-xmr'&&modern&&Object.hasOwn(selected,'debianPreflightSha256')?['debianPreflightSha256']:[]),...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
  need((selected.schema===1||modern)&&selected.kind==='ordinary-stock-owner-profile','public-stock-profile');
  let stockReference=null;
  if(modern){exact(selected.reference,['id','contractSha256','moduleSha256']);digest(selected.reference.moduleSha256);need(selected.reference.id==='modern-0192'&&selected.reference.contractSha256===STOCK_REFERENCE_SHA256,'public-stock-reference');try{stockReference=requireStockReference(selected.reference.id);}catch{need(false,'public-stock-reference-evidence');}}
