@@ -47,6 +47,16 @@ async function qualify(args,policy,source,review){
  need(hash(publicFile(args.path))===args.sha256&&canonicalValue(privateAliceSourceJoin(ROOT,policy))===canonicalValue(source),'p8-preflight-source-or-review-changed');
  return {chromium,profile,browser};
 }
+export async function configurePrivateP8AutoLock(page){
+ const tab=page.getByTestId('nav-tab-settings'),select=page.getByTestId('settings-autolock-select');
+ await tab.click({timeout:12000});
+ // The first click can restore a Settings subpage. Clicking the active tab
+ // returns to Settings itself, where the auto-lock option belongs.
+ await tab.and(page.locator('[aria-selected="true"]')).waitFor({timeout:12000});
+ if(!await select.isVisible())await tab.click({timeout:12000});
+ await select.selectOption('240',{timeout:12000});
+ need(await select.inputValue()==='240','p8-autolock-not-applied');
+}
 export async function mainPrivateP8(args){
  const input=parsePrivateP8Args(args),policy=privateAliceP8Policy(input.pairId);validatePolicy(policy);environment();
  const source=privateAliceSourceJoin(ROOT,policy),review=admitPrivateP8Request(input,policy,source.controllerSourceCommit40);
@@ -87,8 +97,7 @@ export async function mainPrivateP8(args){
     writeFileSync(join(review.out,'readonly-four-asset-assessment.json'),canonicalBytes(assessment),{mode:0o600,flag:'wx'});
     return assessment;
    }
-   await page.getByTestId('nav-tab-settings').click({timeout:12000});
-   await page.getByTestId('settings-autolock-select').selectOption('240',{timeout:12000});
+   await configurePrivateP8AutoLock(page);
    const {pairScope}=await import('./native-p8-live-policy.mjs');
    const {openPrivateAssessmentUi}=await import('./native-p8-assess.mjs');
    await openPrivateAssessmentUi(page,pairScope(review.pairId));
