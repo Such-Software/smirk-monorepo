@@ -148,6 +148,57 @@ class PrivateP8ContinuationTest(unittest.TestCase):
             self.check_history()
 
 
+    def test_exact_terminal_snapshot_admits_one_new_offer_and_received_bid(self):
+        con = self.connection
+        con.execute('UPDATE offers SET state=4, expire_at=170 WHERE state=1')
+        con.execute('UPDATE bids SET state=21, in_progress=0, expire_at=180 WHERE state=3')
+        con.execute('DROP TABLE transactions')
+        columns = ('bid_id,tx_type,state,txid,vout,script,tx_data,chain_height,conf,spend_txid,'
+                   'spend_n,block_hash,block_height,block_time,state_time,states,tx_fee')
+        con.execute('CREATE TABLE transactions (' + columns + ')')
+        planned_lock = (bytes.fromhex(self.action['bid_id']), 7, 1, b'x' * 32, 0, b's',
+                        None, None, None, None, None, None, None, None, 160, b'u', None)
+        con.execute('INSERT INTO transactions VALUES (' + ','.join('?' for _ in planned_lock) + ')', planned_lock)
+        con.commit()
+
+        normalize = lambda rows: [[v.hex() if isinstance(v, bytes) else v for v in row] for row in rows]
+        snapshot = [normalize(con.execute(query).fetchall()) for query in (
+            'SELECT * FROM offers ORDER BY offer_id', 'SELECT * FROM bids ORDER BY bid_id',
+            'SELECT ' + columns + ' FROM transactions ORDER BY bid_id, tx_type')]
+        self.history.pop('rowsSha256')
+        self.history.pop('expiredBidSha256')
+        self.history['terminalSnapshot'] = {'offerCount': 2, 'bidCount': 3, 'transactionCount': 1,
+                                            'sha256': t.m.sha(t.m.canonical(snapshot))}
+        expected = {'num_sent_offers': 2, 'num_recv_bids': 3}
+        self.assertEqual(t.private_p8_quiet_history(self.channel, self.owner,
+                                                  {'operation': 'publish'}, 200, self.history), expected)
+
+        new_offer, new_bid = (bytes.fromhex(value * 56) for value in '67')
+        con.execute('INSERT INTO offers VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    (new_offer, 1, 1, 1, 8, 190, 500, 9, 3, 1))
+        con.execute('INSERT INTO bids VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    (new_bid, new_offer, 3, 1, 0, 1, None, 8, 195, 250))
+        for table, identifier in (('sentoffers', new_offer), ('xmr_offers', new_offer), ('xmr_swaps', new_bid)):
+            con.execute('INSERT INTO ' + table + ' VALUES (?)', (identifier,))
+        con.commit()
+        self.action = {'operation': 'accept', 'offer_id': new_offer.hex(), 'bid_id': new_bid.hex()}
+        self.assertEqual(t.private_p8_quiet_history(self.channel, self.owner, self.action, 200, self.history), expected)
+
+        for update, revert in (
+            ('UPDATE transactions SET state=2', 'UPDATE transactions SET state=1'),
+            ("UPDATE transactions SET tx_data=X'66'", 'UPDATE transactions SET tx_data=NULL'),
+            ('INSERT INTO actions VALUES (1)', 'DELETE FROM actions'),
+            ('UPDATE bids SET in_progress=1 WHERE state=31', 'UPDATE bids SET in_progress=NULL WHERE state=31'),
+        ):
+            con.execute(update)
+            con.commit()
+            with self.subTest(update=update), self.assertRaises(t.Refusal):
+                self.check_history()
+            con.execute(revert)
+            con.commit()
+
+
+
 def fixture():
     now = int(time.time())
     ref = {'path': '/public/fixture.json', 'sha256': 'e' * 64}

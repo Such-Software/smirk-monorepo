@@ -843,13 +843,17 @@ class OwnedStockChannel:
             keys+=('quietHistory',)
             history=value['quietHistory']
             retired_fields = tuple(key for key in ('expiredBidSha256', 'abandonedBidSha256') if key in history)
-            m.exact(history,('case32','device','inode','rowsSha256') + retired_fields)
+            snapshot = history.get('terminalSnapshot')
+            m.exact(history,('case32','device','inode','terminalSnapshot') if snapshot is not None
+                    else ('case32','device','inode','rowsSha256') + retired_fields)
+            if snapshot is not None:
+                validate_private_p8_terminal_snapshot(snapshot)
             need(self.operation in ('publish','accept') and history['case32']==self.case32
                  and (not retired_fields or self.operation=='accept')
                  and ('abandonedBidSha256' not in history or 'expiredBidSha256' in history)
                  and all(isinstance(history[key],str) and m.HEX.fullmatch(history[key]) for key in retired_fields)
                  and all(type(history[key]) is int and 0<history[key]<2**53 for key in ('device','inode'))
-                 and isinstance(history['rowsSha256'],str) and m.HEX.fullmatch(history['rowsSha256']),
+                 and (snapshot is not None or isinstance(history['rowsSha256'],str) and m.HEX.fullmatch(history['rowsSha256'])),
                  'owned_quiet_history_scope')
             self.quiet_history=history
         if phase=='bound-go' and 'observeBid' in value:
@@ -890,7 +894,7 @@ def owned_child_failure_frame(caught,primary,cleanup):
     selected=primary if caught else cleanup[0]
     code=public_cause(selected)
     if type(selected)is Refusal and len(selected.args)==1 and type(selected.args[0])is str:
-        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','public_bid_status','public_wallet_projection','private_p8_quiet_history','PublicOwnedJournal','PublicInventoryScope')]
+        source=ast.parse(Path(__file__).read_text());owned=[n for n in source.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))and n.name in ('OwnedStockChannel','run_owned_mv3_child','run_owned_public_child','run_owned_public_inventory','run_owned_public_credit','public_receive_decoders','public_receive_targets','public_wow_primary_target','public_owned_context','public_bid_status','public_wallet_projection','private_p8_quiet_history','PublicOwnedJournal','PublicInventoryScope','private_p8_terminal_snapshot','validate_private_p8_terminal_snapshot')]
         allowed={n.value for node in owned for n in ast.walk(node)if isinstance(n,ast.Constant)and type(n.value)is str and m.re.fullmatch('[a-z][a-z0-9_]{1,127}',n.value)}
         if selected.args[0]in allowed:code=selected.args[0]
     return {'schema':1,'phase':'failure','cause':code,'cleanupFailed':bool(cleanup) or bool(vars(selected).get('stock_tty_cleanup_unknown'))}
@@ -1256,8 +1260,54 @@ class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
             os.close(self.fd);self.fd=None;raise
 
 
+def validate_private_p8_terminal_snapshot(snapshot):
+    m.exact(snapshot, ('offerCount', 'bidCount', 'transactionCount', 'sha256'))
+    need(all(type(snapshot[key]) is int and 0 <= snapshot[key] <= 16
+             for key in ('offerCount', 'bidCount', 'transactionCount'))
+         and snapshot['offerCount'] > 0 and snapshot['bidCount'] > 0
+         and isinstance(snapshot['sha256'], str) and m.HEX.fullmatch(snapshot['sha256']),
+         'private_p8_terminal_snapshot_schema')
+
+
+def private_p8_terminal_snapshot(connection, offers, bids, now, snapshot):
+    validate_private_p8_terminal_snapshot(snapshot)
+    offer_ids = {row[0] for row in offers}
+    need(len(offers) == len(offer_ids) == snapshot['offerCount']
+         and all(row[1:5] == (4, 1, 1, 8) and row[6] <= now for row in offers),
+         'private_p8_history_not_terminal')
+    timed_out = set()
+    bid_ids = set()
+    for row in bids:
+        bid_id, offer_id, state, active, sent, received, in_progress, protocol, _, expires = row
+        need(offer_id in offer_ids and (active, sent, received, protocol) == (1, 0, 1, 8)
+             and state in (21, 22, 31) and in_progress in (0, None)
+             and expires <= now, 'private_p8_history_not_terminal')
+        bid_ids.add(bid_id)
+        if state == 21:
+            timed_out.add(bid_id)
+    need(len(bids) == len(bid_ids) == snapshot['bidCount'], 'private_p8_history_inventory')
+
+    transactions = connection.execute(
+        'SELECT bid_id, tx_type, state, txid, vout, script, tx_data, chain_height, conf, '
+        'spend_txid, spend_n, block_hash, block_height, block_time, state_time, states, tx_fee '
+        'FROM transactions ORDER BY bid_id, tx_type LIMIT 17'
+    ).fetchall()
+    # A timed-out 0.19.2 reverse bid can retain the unsigned lock record.
+    # Only TX_NONE (1) of XMR_SWAP_A_LOCK (7) on that exact bid is admissible.
+    need(len(transactions) == snapshot['transactionCount']
+         and len({row[0] for row in transactions}) == len(transactions)
+         and all(row[0] in timed_out and row[1:3] == (7, 1)
+                 and all(row[index] is None for index in (7, 8, 9, 10, 11, 12, 13))
+                 for row in transactions), 'private_p8_history_pending_work')
+    normalized = lambda rows: [[value.hex() if isinstance(value, bytes) else value
+                               for value in row] for row in rows]
+    digest = m.sha(m.canonical([normalized(rows) for rows in (offers, bids, transactions)]))
+    need(digest == snapshot['sha256'], 'private_p8_history_rows_changed')
+    return offer_ids, bid_ids
+
+
 def private_p8_quiet_history(channel, owner, action, now, history):
-    """Join the fixed expired offer and timed-out bid without writing to stock."""
+    """Verify the reviewed terminal peer history without writing to stock."""
     owner.check()
     profile = Path(owner.profile)
     db = profile / 'db.sqlite'
@@ -1290,28 +1340,27 @@ def private_p8_quiet_history(channel, owner, action, now, history):
             versions = connection.execute("SELECT key,value FROM kv_int WHERE key IN ('db_version','db_data_version') LIMIT 3").fetchall()
             need(len(versions) == 2 and dict(versions) == {'db_version': 42, 'db_data_version': 11},
                  'private_p8_history_database_versions')
-            for table in ('actions', 'transactions', 'prefunded_transactions',
-                          'wallet_locked_utxos', 'wallet_pending_txs', 'automationlinks'):
+            snapshot = history.get('terminalSnapshot')
+            pending_tables = ('actions', 'prefunded_transactions', 'wallet_locked_utxos',
+                              'wallet_pending_txs', 'automationlinks')
+            if snapshot is None:
+                pending_tables += ('transactions',)
+            for table in pending_tables:
                 need(connection.execute('SELECT COUNT(*) FROM ' + table).fetchone() == (0,),
                      'private_p8_history_pending_work')
             offers = connection.execute(
-                'SELECT offer_id,state,active_ind,was_sent,protocol_version,created_at,expire_at,coin_from,coin_to,bid_reversed FROM offers LIMIT 3'
+                'SELECT offer_id,state,active_ind,was_sent,protocol_version,created_at,expire_at,coin_from,coin_to,bid_reversed FROM offers ORDER BY offer_id LIMIT 18'
             ).fetchall()
             bids = connection.execute(
-                'SELECT bid_id,offer_id,state,active_ind,was_sent,was_received,in_progress,protocol_version,created_at,expire_at FROM bids LIMIT 5'
+                'SELECT bid_id,offer_id,state,active_ind,was_sent,was_received,in_progress,protocol_version,created_at,expire_at FROM bids ORDER BY bid_id LIMIT 18'
             ).fetchall()
-            accepting = action['operation'] == 'accept'
-            retired_states = [(key, state) for key, state in
-                              (('expiredBidSha256', 31), ('abandonedBidSha256', 22)) if key in history]
-            need(not retired_states or accepting, 'private_p8_history_continuation_requires_accept')
-            offer_count = 2 if accepting else 1
-            bid_count = offer_count + len(retired_states)
-            need(len(offers) == offer_count and len(bids) == bid_count, 'private_p8_history_inventory')
 
             def normalized(row):
                 return [value.hex() if isinstance(value, bytes) else value for value in row]
 
-            retained_bid_ids = set()
+            accepting = action['operation'] == 'accept'
+            retired_bid_ids = set()
+            live_ids = None
             if accepting:
                 offer_id, bid_id = (bytes.fromhex(action[key]) for key in ('offer_id', 'bid_id'))
                 live = [row for row in offers if row[0] == offer_id]
@@ -1321,6 +1370,14 @@ def private_p8_quiet_history(channel, owner, action, now, history):
                      and incoming[0][7] == 8 and incoming[0][9] > now, 'private_p8_history_current_bid')
                 offers.remove(live[0])
                 bids.remove(incoming[0])
+                live_ids = (offer_id, bid_id)
+            if snapshot is not None:
+                offer_ids, bid_ids = private_p8_terminal_snapshot(connection, offers, bids, now, snapshot)
+            else:
+                retired_states = [(key, state) for key, state in
+                                  (('expiredBidSha256', 31), ('abandonedBidSha256', 22)) if key in history]
+                need(not retired_states or accepting, 'private_p8_history_continuation_requires_accept')
+                need(len(offers) == 1 and len(bids) == 1 + len(retired_states), 'private_p8_history_inventory')
                 for key, state in retired_states:
                     retired = [row for row in bids if row[1] == offer_id
                                and m.sha(m.canonical(normalized(row))) == history[key]]
@@ -1332,22 +1389,22 @@ def private_p8_quiet_history(channel, owner, action, now, history):
                              'private_p8_history_previous_bid_not_expired')
                     else:
                         need(prior[6] == 0, 'private_p8_history_abandoned_bid_in_progress')
-                    retained_bid_ids.add(prior[0])
+                    retired_bid_ids.add(prior[0])
                     bids.remove(prior)
-            old_offer, old_bid = offers[0], bids[0]
-            need(old_bid[1] == old_offer[0] and old_offer[1:5] == (4, 1, 1, 8)
-                 and old_bid[2:8] == (21, 1, 0, 1, 0, 8)
-                 and old_offer[6] < now and old_bid[9] < now, 'private_p8_history_not_terminal')
-            need(m.sha(m.canonical([normalized(old_offer), normalized(old_bid)])) == history['rowsSha256'],
-                 'private_p8_history_rows_changed')
-            offer_ids, bid_ids = {old_offer[0]}, {old_bid[0]}
-            if accepting:
-                offer_ids.add(offer_id)
-                bid_ids.add(bid_id)
-            bid_ids.update(retained_bid_ids)
+                old_offer, old_bid = offers[0], bids[0]
+                need(old_bid[1] == old_offer[0] and old_offer[1:5] == (4, 1, 1, 8)
+                     and old_bid[2:8] == (21, 1, 0, 1, 0, 8)
+                     and old_offer[6] < now and old_bid[9] < now, 'private_p8_history_not_terminal')
+                need(m.sha(m.canonical([normalized(old_offer), normalized(old_bid)])) == history['rowsSha256'],
+                     'private_p8_history_rows_changed')
+                offer_ids, bid_ids = {old_offer[0]}, {old_bid[0], *retired_bid_ids}
+            historical_counts = {'num_sent_offers': len(offer_ids), 'num_recv_bids': len(bid_ids)}
+            if live_ids is not None:
+                offer_ids.add(live_ids[0])
+                bid_ids.add(live_ids[1])
             for table, key, expected_ids in (('sentoffers', 'offer_id', offer_ids),
                     ('xmr_offers', 'offer_id', offer_ids), ('xmr_swaps', 'bid_id', bid_ids)):
-                actual = connection.execute('SELECT ' + key + ' FROM ' + table + ' LIMIT 5').fetchall()
+                actual = connection.execute('SELECT ' + key + ' FROM ' + table + ' LIMIT 18').fetchall()
                 need(len(actual) == len(expected_ids) and {row[0] for row in actual} == expected_ids,
                      'private_p8_history_related_rows_changed')
         finally:
@@ -1358,6 +1415,7 @@ def private_p8_quiet_history(channel, owner, action, now, history):
     owner.check()
     # Budget and authenticated POST guards stay with the original private channel.
     channel.check()
+    return historical_counts
 
 
 def stock_bid_observation_deadline(valid_until):
@@ -1412,14 +1470,12 @@ def run_owned_public_child(path,digest,plan):
                  and custody is None and completed is None, 'private_p8_history_scope')
 
         def history_snapshot():
-            private_p8_quiet_history(channel, owner, review['action'], deadline.check(), quiet_history)
+            return private_p8_quiet_history(channel, owner, review['action'], deadline.check(), quiet_history)
 
         def quiet_summary(method, endpoint, body=None):
             value = checked_request(method, endpoint, body)
             if method == 'GET' and endpoint == '/json':
-                history_snapshot()
-                retired_count = sum(key in quiet_history for key in ('expiredBidSha256', 'abandonedBidSha256'))
-                historical_counts = {'num_sent_offers': 1, 'num_recv_bids': 1 + retired_count}
+                historical_counts = history_snapshot()
                 need(isinstance(value, dict) and all(type(value.get(key)) is int and value[key] >= count
                      for key, count in historical_counts.items()), 'private_p8_history_summary_changed')
                 value = dict(value)
