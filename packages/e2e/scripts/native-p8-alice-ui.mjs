@@ -2,7 +2,7 @@
 import {mkdirSync,writeFileSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
-import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile,validateAssociation} from './native-p8-live-policy.mjs';
+import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile,validateAssociation,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
 import {awaitPublicCase,boundedTimeline,encodePublicObservation} from './native-p2p-public-record.mjs';
 import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
@@ -81,9 +81,19 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
  const effect=async(action,id,label)=>{const ticket=journal.before(action,recovery());try{await tap(id,label);if(['msg4','msg5','wow-sweep'].includes(action)){const row=await unique(page.getByTestId('native-settlement-effect-'+action));need(['submitted','confirmed'].includes(await row.getAttribute('data-native-state'))&&await row.getAttribute('data-native-attempts')==='1'&&hex(await row.getAttribute('data-native-digest')),'p8-native-effect-outcome-unknown');}journal.outcome(ticket,'observed');}catch(error){journal.outcome(ticket,'unknown');throw error;}};
  const readMetadata=async()=>{const section=await unique(page.getByTestId('native-swap-settlement')),keys={session32:'data-native-session',graphDigest32:'data-native-graph',checkpointDigest32:'data-native-checkpoint',unsignedLockTxid:'data-native-lock-txid'},row={};for(const [key,attr]of Object.entries(keys)){row[key]=await section.getAttribute(attr);need(hex(row[key]),'p8-current-native-metadata-unavailable');}if(metadata)need(row.session32===metadata.session32&&row.graphDigest32===metadata.graphDigest32&&row.unsignedLockTxid===metadata.unsignedLockTxid,'p8-native-settlement-identity-changed');metadata=row;return row;};
  try{
-  current();await page.getByTestId('native-pair-utxo').selectOption(scope.utxo);await page.getByTestId('native-pair-privacy').selectOption(scope.privacy);await page.getByRole('button',{name:scope.privacyTicker+' for '+scope.utxoTicker,exact:true}).click();
-  const settings=page.getByTestId('reverse-browse-relays');await settings.locator('xpath=ancestor::details').evaluate(node=>{node.open=true;});await settings.fill(review.relayUrls.join('\n'));await page.getByTestId('reverse-browse-scan').click();
-  const offer=page.locator('article[data-native-offer-digest="'+review.offer.digest32+'"][data-native-offer-event="'+review.offer.eventId32+'"][data-native-offer-id="'+review.offer.offerId28+'"][data-native-offer-sender="'+review.offer.sender33+'"]');await offer.waitFor({timeout:60000});await unique(offer);await offer.getByRole('button',{name:'Review and take offer',exact:true}).click();await confirm();await idle();
+  const timeout=PRIVATE_P8_READINESS_MS;
+  current();
+  await privateP8UiStep('browse-utxo',()=>page.getByTestId('native-pair-utxo').selectOption(scope.utxo,{timeout}));
+  await privateP8UiStep('browse-privacy',()=>page.getByTestId('native-pair-privacy').selectOption(scope.privacy,{timeout}));
+  await privateP8UiStep('browse-direction',()=>page.getByRole('button',{name:scope.privacyTicker+' for '+scope.utxoTicker,exact:true}).click({timeout}));
+  const settings=page.getByTestId('reverse-browse-relays');
+  await privateP8UiStep('browse-relay-settings',()=>settings.locator('xpath=ancestor::details').evaluate(node=>{node.open=true;},undefined,{timeout}));
+  await privateP8UiStep('browse-relay-url',()=>settings.fill(review.relayUrls.join('\n'),{timeout}));
+  await privateP8UiStep('browse-scan',()=>page.getByTestId('reverse-browse-scan').click({timeout}));
+  const offer=page.locator('article[data-native-offer-digest="'+review.offer.digest32+'"][data-native-offer-event="'+review.offer.eventId32+'"][data-native-offer-id="'+review.offer.offerId28+'"][data-native-offer-sender="'+review.offer.sender33+'"]');
+  await privateP8UiStep('browse-exact-offer',()=>offer.waitFor({timeout}));await unique(offer);
+  await privateP8UiStep('browse-review-offer',()=>offer.getByRole('button',{name:'Review and take offer',exact:true}).click({timeout}));
+  await privateP8UiStep('browse-review-confirmation',confirm);await idle();
   await startClip('01-request');await tap('reverse-requester-prepare-connect','Prepare swap connection');const request=journal.before('request',recovery());
   try{await tap('reverse-requester-publish-connect','Send swap connection');await tap('reverse-requester-listen','Listen for stock reply');await waitControl('reverse-requester-accept-ack');await tap('reverse-requester-accept-ack','Verify stock connection');await tap('reverse-requester-prepare-intent','Prepare exact swap request');await tap('reverse-requester-publish-intent','Send exact swap request');
    await page.getByTestId('native-ordinary-public-details').evaluate(node=>{node.open=true;});await page.getByTestId('native-ordinary-public-show').click();await idle();facts=validateActualAliceStockFacts(JSON.parse(await page.getByTestId('native-ordinary-public-json').inputValue()),review);writeFileSync(join(review.out,'actual-native-request.json'),canonicalBytes(facts),{mode:0o600,flag:'wx'});journal.outcome(request,'observed');

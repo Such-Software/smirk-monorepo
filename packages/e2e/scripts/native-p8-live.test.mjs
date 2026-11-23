@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
-import {P8Refusal} from './native-p8-live-policy.mjs';
+import {P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
@@ -45,9 +45,18 @@ test('actual private stock selections use canonical bytes and pin the stock chil
  assert.equal(publication.pairs['ltc-wow'].terms.owner.childSha256,digest);
  assert.equal(privateAliceP8Policy('ltc-wow').stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
 });
+test('readiness reports only the measured step and exact safe category',async()=>{
+ const provider=new Error('fixture provider supplied unsafe text');provider.name='TimeoutError';
+ const refusal=new P8Refusal('p8-original-wallet-not-locked');
+ assert.equal(await privateP8UiStep('popup-load',()=>42),42);
+ await assert.rejects(privateP8UiStep('popup-load',()=>{throw provider;}),error=>privateP8FailureCause(error)==='p8-popup-load-timeout');
+ await assert.rejects(privateP8UiStep('wallet-unlock',()=>{throw Error('private fixture');}),error=>privateP8FailureCause(error)==='p8-wallet-unlock-failed');
+ await assert.rejects(privateP8UiStep('wallet-unlock',()=>{throw refusal;}),error=>error===refusal);
+ assert.equal(privateP8FailureCause(Error('funding_browser_service_worker_timeout')),'p8-browser-service-worker-timeout');
+});
 test('locked browser startup waits before accepting a uniquely visible password field',async()=>{
  let visible=false;
- const lock={async waitFor(options){assert.equal(options.state,'visible');assert.ok(options.timeout>0);visible=true;},
+ const lock={async waitFor(options){assert.equal(options.state,'visible');assert.equal(options.timeout,PRIVATE_P8_READINESS_MS);visible=true;},
   async count(){return visible?1:0;},async isVisible(){return visible;}};
  const page={getByTestId(id){assert.equal(id,'lockscreen-password-input');return lock;}};
  assert.equal(await waitForPrivateP8LockedWallet(page),lock);
