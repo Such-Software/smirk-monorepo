@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
 import {P8Refusal,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
-import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment} from './native-p8-assess.mjs';
+import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment,openNativeSwap} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
 import {privateAliceP8Policy} from './native-p8-live-selection.mjs';
@@ -77,6 +77,24 @@ test('auto-lock setup returns to the Settings root if navigation restores a subp
   const page={getByTestId(id){return id==='nav-tab-settings'?tab:select;},locator(){return {};}};
   await configurePrivateP8AutoLock(page);
   assert.ok(selected);
+ }
+});
+test('swap entry uses one normal keyboard action only for an available provider',async()=>{
+ for(const scenario of ['provider','restored-route','open-dialog','provider-disabled']){
+  let opened=scenario==='restored-route',activated=0;
+  const route={isVisible:async()=>opened,waitFor:async()=>assert.ok(opened)};
+  const provider={count:async()=>1,isVisible:async()=>true,isEnabled:async()=>scenario!=='provider-disabled',
+   press:async key=>{assert.equal(key,'Enter');activated++;opened=true;}};
+  const page={getByTestId:id=>id==='nav-tab-swap'?{click:async()=>{}}:id==='native-swap-route'?route:provider,
+   locator:query=>query.includes('[role="dialog"]')?{count:async()=>Number(scenario==='open-dialog')}:
+    {first:()=>({waitFor:async()=>{}})}};
+  if(scenario==='open-dialog'||scenario==='provider-disabled'){
+   await assert.rejects(openNativeSwap(page),P8Refusal);
+   assert.equal(activated,0);
+  }else{
+   assert.equal(await openNativeSwap(page),route);
+   assert.equal(activated,Number(scenario==='provider'));
+  }
  }
 });
 test('Debian machine preflight creates private fixtures and preserves core-dump isolation',()=>{

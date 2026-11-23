@@ -47,13 +47,21 @@ export async function privateAlicePrechargeIdentity(before,after,binding,now=Dat
   &&Number.isSafeInteger(backend.chosenAt)&&backend.chosenAt>=0&&backend.chosenAt<=now,'p8-assessment-selected-backend-changed');
  return Object.freeze({backendIdentity32:backendIdentity(backend.url,backend.apiStyle),ltcAddressSha256:hash(Buffer.from(c.ltcAddress,'utf8')),wowAddressSha256:hash(Buffer.from(c.wowAddress,'utf8'))});
 }
-async function openNativeSwap(page){
+export async function openNativeSwap(page){
  const timeout=PRIVATE_P8_READINESS_MS;
  await privateP8UiStep('swap-tab',()=>page.getByTestId('nav-tab-swap').click({timeout}));
  const route=page.getByTestId('native-swap-route');
- // Switching tabs can restore the existing native subroute.
- await privateP8UiStep('swap-route',()=>page.locator('[data-testid="native-swap-route"], [data-testid="swap-provider-p2p_nostr"]').first().waitFor({timeout}));
- if(!await route.isVisible())await privateP8UiStep('swap-provider',()=>page.getByTestId('swap-provider-p2p_nostr').click({timeout}));
+ // The tab may restore an already open native subroute.
+ const entry=page.locator('[data-testid="native-swap-route"]:visible, button[data-testid="swap-provider-p2p_nostr"]:enabled:visible');
+ await privateP8UiStep('swap-entry',()=>entry.first().waitFor({state:'visible',timeout}));
+ if(await route.isVisible())return route;
+ const provider=page.getByTestId('swap-provider-p2p_nostr');
+ need(await page.locator('[role="dialog"]:visible, [data-testid="lockscreen-password-input"]:visible').count()===0,
+  'p8-swap-entry-blocked');
+ need(await provider.count()===1&&await provider.isVisible()&&await provider.isEnabled(),'p8-swap-provider-unavailable');
+ // Normal keyboard activation avoids waiting for the row's pointer position to settle.
+ await privateP8UiStep('swap-provider-keyboard',()=>provider.press('Enter',{timeout}));
+ await privateP8UiStep('swap-route',()=>route.waitFor({state:'visible',timeout}));
  return route;
 }
 
