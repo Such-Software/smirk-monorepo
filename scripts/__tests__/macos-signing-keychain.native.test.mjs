@@ -2,16 +2,95 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {randomBytes,randomUUID} from 'node:crypto';
-import {mkdtempSync,realpathSync,writeFileSync,readFileSync,copyFileSync,chmodSync,openSync,closeSync,existsSync,rmSync,symlinkSync} from 'node:fs';
+import {randomBytes,randomUUID,X509Certificate} from 'node:crypto';
+import {mkdtempSync,realpathSync,writeFileSync,readFileSync,chmodSync,openSync,closeSync,lstatSync,existsSync,rmSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const mac=process.platform==='darwin';
+const SYNTHETIC_SIGNER='PUBLIC_DUMMY_CODE_SIGNING';
+const AD_HOC_ID='smirk-owned-synthetic-diagnostic';
+
+function signingFailure(result) {
+ if(result.error?.code==='ETIMEDOUT')return 'command-timeout';
+ if(result.error)return 'command-start-failed';
+ if(result.signal)return 'command-signaled';
+ // Match only known Security errors. Never echo diagnostics, file paths, or identity data.
+ const diagnostic=result.stderr??'';
+ if(/\bCSSMERR_TP_NOT_TRUSTED\b/.test(diagnostic))return 'certificate-not-trusted';
+ if(/\berrSecItemNotFound\b|(?:^|[^\w-])-25300(?!\d)|\bno identity found\b/i.test(diagnostic))return 'signing-item-not-found';
+ if(/\berrSecInteractionNotAllowed\b|(?:^|[^\w-])-25308(?!\d)/.test(diagnostic))return 'interaction-not-allowed';
+ if(/\berrSecInternalComponent\b/.test(diagnostic))return 'security-internal-component';
+ return 'command-failed';
+}
+
+function requireSigningSuccess(result,stage) {
+ if(result.status!==0)assert.fail(`Owned synthetic ${stage} failed (${signingFailure(result)})`);
+}
+
+// This is narrower than the redacted diagnostics classifier. Require the actual
+// tool's complete trust-refusal output for the fixed synthetic signer and file.
+function explicitSyntheticTrustRefusal(result,binary) {
+ if(result.status!==1||result.signal||result.error||result.stdout!==''||typeof result.stderr!=='string'||result.stderr.length>4096)return false;
+ const lines=result.stderr.split('\n');
+ if(lines.pop()!=='')return false;
+ if(lines[0]===`${binary}: replacing existing signature`)lines.shift();
+ const message=`Warning: unable to build chain to self-signed root for signer "${SYNTHETIC_SIGNER}"`;
+ const error=lines.at(-1);
+ return (lines.length===1&&error===`${binary}: CSSMERR_TP_NOT_TRUSTED`)
+  || (lines.length===2&&lines[0]===message&&[`${binary}: CSSMERR_TP_NOT_TRUSTED`,`${binary}: errSecInternalComponent`].includes(error));
+}
+
+function assertOwnedTarget(binary,before,contents){
+ const current=lstatSync(binary);
+ assert.ok(realpathSync(binary)===binary&&current.isFile()&&current.uid===process.getuid()&&current.nlink===1
+  &&(current.mode&0o022)===0&&current.dev===before.dev&&current.ino===before.ino&&readFileSync(binary).equals(contents),
+  'Trust refusal did not leave the exact compiled owned target');
+}
+
+function proveAdHocSignature(runAdapter,run,binary){
+ requireSigningSuccess(runAdapter(['--force','--sign','-','--timestamp=none','--identifier',AD_HOC_ID,binary]),'ad-hoc codesign');
+ requireSigningSuccess(run('/usr/bin/codesign',['--verify','--strict',binary]),'ad-hoc verification');
+ const display=run('/usr/bin/codesign',['--display','--verbose=4',binary]);
+ requireSigningSuccess(display,'ad-hoc signature inspection');
+ const details=display.stderr.split('\n');
+ assert.ok(details.includes('Signature=adhoc')&&details.includes(`Identifier=${AD_HOC_ID}`)
+  &&!details.some(line=>line.startsWith('Authority=')),'The target lacks the explicitly produced ad-hoc signature');
+}
+
+test('only exact explicit synthetic signer trust refusals admit the ad-hoc proof',()=>{
+ const binary='/private/fixture/owned-binary', warning=`Warning: unable to build chain to self-signed root for signer "${SYNTHETIC_SIGNER}"`;
+ const request=(stderr,other={})=>({status:1,stdout:'',stderr,...other});
+ const internal=`${binary}: errSecInternalComponent`, explicit=`${binary}: CSSMERR_TP_NOT_TRUSTED`;
+ for(const stderr of [`${explicit}\n`,`${warning}\n${internal}\n`,`${binary}: replacing existing signature\n${warning}\n${explicit}\n`]){
+  assert.ok(explicitSyntheticTrustRefusal(request(stderr),binary));
+ }
+ for(const stderr of [`${internal}\n`,`${warning}\n`,`${warning}\n${internal}`,`${warning}\n${internal}\n\n`,
+  `${warning}\n${binary}: errSecInteractionNotAllowed\n`,`${warning}\n${binary}: -25300\n`,
+  `${warning}\n${internal}\n${binary}: permission denied\n`,`${explicit}\n${explicit}\n`,
+  `${warning.replace(SYNTHETIC_SIGNER,'FOREIGN')}\n${internal}\n`,`${warning}\n${internal.replace(binary,binary+'-changed')}\n`,
+  `unclassified CSSMERR_TP_NOT_TRUSTED\n`])assert.equal(explicitSyntheticTrustRefusal(request(stderr),binary),false);
+ for(const other of [{status:0},{status:2},{stdout:'foreign output'},{error:{code:'ETIMEDOUT'}},{signal:'SIGTERM'}]){
+  assert.equal(explicitSyntheticTrustRefusal(request(`${explicit}\n`,other),binary),false);
+ }
+});
+
+test('synthetic signing diagnostics emit only fixed cause labels',()=>{
+ for(const [stderr,cause] of [
+  ['warning: CSSMERR_TP_NOT_TRUSTED; errSecInternalComponent','certificate-not-trusted'],
+  ['security result -25300','signing-item-not-found'],
+  ['errSecInteractionNotAllowed','interaction-not-allowed'],
+  ['errSecInternalComponent','security-internal-component'],
+  ['unrecognized failure -253000','command-failed'],
+ ])assert.equal(signingFailure({status:1,stderr:'/tmp/private-fixture PUBLIC_SYNTHETIC_CANARY '+stderr}),cause);
+ assert.equal(signingFailure({status:null,error:{code:'ETIMEDOUT'}}),'command-timeout');
+ assert.equal(signingFailure({status:null,error:{code:'ENOENT'}}),'command-start-failed');
+ assert.equal(signingFailure({status:null,signal:'SIGTERM'}),'command-signaled');
+});
 function fixture(t){
  const parent=realpathSync(mkdtempSync(join(tmpdir(),'smirk-keychain-native-'))),work=mkdtempSync(join(parent,'smirk-macos-sign.')),keychain=join(work,'signing.keychain-db');
- const password=randomBytes(32).toString('hex'),identity='PUBLIC_DUMMY_CODE_SIGNING';
+ const password=randomBytes(32).toString('hex'),identity=SYNTHETIC_SIGNER;
  const env={...process.env,OWNED_TEST_P12_PASSWORD:password,APPLE_CERTIFICATE_PASSWORD:password,APPLE_SIGNING_IDENTITY:identity,RUNNER_TEMP:parent,SMIRK_MACOS_SIGNING_KEYCHAIN:keychain};
  const run=(program,args,options={})=>{assert.ok(args.every(value=>!value.includes(password)),'Synthetic credential reached process arguments');return spawnSync(program,args,{env,encoding:'utf8',timeout:30000,...options})};
  const search=()=>{const result=run('/usr/bin/security',['list-keychains','-d','user']);assert.equal(result.status,0,'User keychain search list is unavailable');return result.stdout;};
@@ -30,11 +109,36 @@ function fixture(t){
 
 test('native helper imports and signs through the fixed adapter without changing user keychains',{skip:!mac},t=>{
  const f=fixture(t);assert.equal(f.invoke().status,0,'Synthetic native import failed');assert.equal(f.search(),f.before);
- const fingerprint=f.run('/usr/bin/openssl',['x509','-in',join(f.work,'identity.crt'),'-sha1','-fingerprint','-noout']).stdout.split('=').at(-1).replaceAll(':','').trim();assert.match(fingerprint,/^[0-9A-F]{40}$/);
- const binary=join(f.work,'owned-binary');copyFileSync('/usr/bin/true',binary);chmodSync(binary,0o700);
- const signed=f.run('/bin/bash',[join(root,'scripts/ci/codesign-with-private-keychain.sh'),'--force','--sign',fingerprint,'--timestamp=none',binary]);assert.equal(signed.status,0,'Owned synthetic signing failed');
- assert.equal(f.run('/usr/bin/codesign',['--verify','--strict',binary]).status,0,'Owned synthetic signature rejected');
- assert.notEqual(f.run('/bin/bash',[join(root,'scripts/ci/codesign-with-private-keychain.sh'),'--keychain','/unadmitted',binary]).status,0,'Caller keychain override was admitted');
+ const certificate=new X509Certificate(readFileSync(join(f.work,'identity.crt')));
+ assert.ok(certificate.subject===`CN=${SYNTHETIC_SIGNER}`&&certificate.issuer===certificate.subject&&certificate.verify(certificate.publicKey),
+  'Synthetic certificate subject, issuer or self-signature differs');
+ const fingerprint=certificate.fingerprint.replaceAll(':','');
+ assert.ok(/^[0-9A-F]{40}$/.test(fingerprint),'Synthetic certificate fingerprint differs');
+ const proveKeychainScope=()=>{
+  const imported=f.run('/usr/bin/security',['find-certificate','-a','-p',f.keychain]);
+  assert.ok(imported.status===0&&imported.stdout.trim()===certificate.toString().trim(),'Private keychain certificate inventory differs');
+  assert.equal(f.search(),f.before);
+ };
+ proveKeychainScope();
+ const binary=join(f.work,'owned-binary');
+ // Build a user-owned Mach-O with no platform signature or inherited binary metadata.
+ const built=f.run('/usr/bin/xcrun',['clang','-x','c','-','-o',binary],{input:'int main(void) { return 0; }\n'});
+ assert.equal(built.status,0,'Owned synthetic Mach-O compilation failed');
+ const compiled=lstatSync(binary),contents=readFileSync(binary);
+ assertOwnedTarget(binary,compiled,contents);
+ const runAdapter=args=>f.run('/bin/bash',[join(root,'scripts/ci/codesign-with-private-keychain.sh'),...args]);
+ const signed=runAdapter(['--force','--sign',fingerprint,'--timestamp=none',binary]);
+ if(explicitSyntheticTrustRefusal(signed,binary)){
+  assertOwnedTarget(binary,compiled,contents);
+  proveKeychainScope();
+  proveAdHocSignature(runAdapter,f.run,binary);
+  t.diagnostic('Generated self-signed identity was explicitly untrusted; the owned target passed strict ad-hoc verification.');
+ }else{
+  requireSigningSuccess(signed,'codesign');
+  requireSigningSuccess(f.run('/usr/bin/codesign',['--verify','--strict',binary]),'verification');
+ }
+ proveKeychainScope();
+ assert.notEqual(runAdapter(['--keychain','/unadmitted',binary]).status,0,'Caller keychain override was admitted');
 });
 for(const kind of ['wrong-password','wrong-identity','readable-input'])test('native helper refuses '+kind+' and deletes its owned keychain',{skip:!mac},t=>{
  const f=fixture(t);if(kind==='readable-input')chmodSync(join(f.work,'identity.p12'),0o644);
