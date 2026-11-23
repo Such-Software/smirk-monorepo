@@ -17,7 +17,7 @@ ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
 # inventory. A matching external review or signed message alone opens no capability.
-CASE_SELECTION_SHA256 = 'dc415f463d015c8827980d4eebfd24240c399e573287bdce4de2ea57fd5313ab'
+CASE_SELECTION_SHA256 = '93d076d220c8bff479ce2ff8b4b1996d2ff78773099dfadd9d268c830380a39f'
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
@@ -49,9 +49,10 @@ def read_selection(read):
     raw = read(SELECTOR, maximum=4096)
     require(digest(raw) == CASE_SELECTION_SHA256, 'debian_stock_financial_selection_changed')
     row = json.loads(raw)
-    require(set(row) == {'schema', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
+    require(set(row) == {'schema', 'operation', 'controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
                          'originalInventorySha256', 'preflightSha256', 'validUntil'} and row['schema'] == 1
-            and all(hex_digest(row[k]) for k in ('case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256', 'preflightSha256'))
+            and all(hex_digest(row[k]) for k in ('controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256', 'preflightSha256'))
+            and row['operation'] in OPERATIONS
             and row['originalInventorySha256'] == ORIGINAL_INVENTORY, 'debian_stock_financial_selection_scope')
     require(type(row['validUntil']) is int and time.time() < row['validUntil'], 'debian_stock_financial_selection_expired')
     return row
@@ -75,13 +76,13 @@ def verify_grant(grant, review, selection, now, *, observe=False):
             and digest(canonical(case)) == selection['caseSha256'] == grant['caseSha256']
             and review['sources']['stock_plan_sha256'] == selection['stockPlanSha256'] == grant['stockPlanSha256']
             and grant['originalInventorySha256'] == selection['originalInventorySha256'] == ORIGINAL_INVENTORY
-            and grant['controllerSha256'] == digest(canonical(review)), 'debian_stock_grant_scope')
+            and grant['controllerSha256'] == selection['controllerSha256'] == digest(canonical(review)), 'debian_stock_grant_scope')
     require(type(grant['createdAt']) is int and type(grant['validUntil']) is int
             and grant['createdAt'] <= now < selection['validUntil'] and now < case['valid_until']
             and grant['createdAt'] < grant['validUntil'] <= min(grant['createdAt'] + 90, case['valid_until'], selection['validUntil'])
             and (observe or now < grant['validUntil']), 'debian_stock_grant_expired')
     operation = action['operation']
-    require(operation == grant['operation'] and operation in OPERATIONS, 'debian_stock_grant_action')
+    require(operation == selection['operation'] == grant['operation'] and operation in OPERATIONS, 'debian_stock_grant_action')
     if operation == 'publish':
         require(set(action) == {'operation'} and grant['endpoint'] == '/json/offers/new' and not observe,
                 'debian_stock_publish_endpoint')
@@ -173,6 +174,8 @@ def operation_review(review, original, selection):
             and case['ltc_atoms'] == '100001' and case['wow_atoms'] == '1000000001'
             and time.time() < case['valid_until'] <= selection['validUntil'], 'debian_stock_fresh_maker_case_required')
     action = review['action']
+    require(type(action) is dict and action.get('operation') == selection['operation']
+            and digest(canonical(review)) == selection['controllerSha256'], 'debian_stock_grant_action')
     require(action == {'operation': 'publish'} or type(action) is dict
             and set(action) == {'operation', 'offer_id', 'bid_id'} and action['operation'] == 'accept'
             and hex_digest(action['offer_id'], 56) and hex_digest(action['bid_id'], 56),

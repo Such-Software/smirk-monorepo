@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='cae4660870f0c202ebb246afb88d9bfb192783603d81499bf8debfeed9f38885','private-p8-stock-selection-changed');
+  need(hash(bytes)==='c31886723131cb210ed41f84d9cb8284a25a36aa1850441e7c130bca03cbb032','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -169,7 +169,7 @@ function stockInventorySelection() {
     if (error.code === 'ENOENT') return null; // Public source omits the private selector.
     throw error;
   }
-  need(hash(bytes) === '4798e1c7aad6571a0446601f6017d36fb4d85831e5a36ce39bf062453e278363', 'inventory-source-selection-changed');
+  need(hash(bytes) === '7024e938b72b66c38cacda45a15455319e868278b9a0d919b68ef89fa0278cc7', 'inventory-source-selection-changed');
   return Object.freeze(decodePublicStockJson(bytes));
 }
 const PUBLIC_INVENTORY_ADMISSION = stockInventorySelection();

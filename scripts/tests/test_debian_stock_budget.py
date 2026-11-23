@@ -29,7 +29,8 @@ class BudgetTest(unittest.TestCase):
                      'ltc_atoms':'100001','wow_atoms':'1000000001','valid_until':self.now+600,
                      'engine_pid':1234,'ltc_address_sha256':'2'*64,'wow_address_sha256':'3'*64}
         self.review = {'schema':5,'case':self.case,'action':{'operation':'publish'},'sources':{'stock_plan_sha256':'e'*64}}
-        self.selection={'case32':self.case['case_id'],'caseSha256':b.digest(b.canonical(self.case)),
+        self.selection={'operation':'publish','controllerSha256':b.digest(b.canonical(self.review)),
+                        'case32':self.case['case_id'],'caseSha256':b.digest(b.canonical(self.case)),
                         'stockPlanSha256':'e'*64,'originalInventorySha256':b.ORIGINAL_INVENTORY,'validUntil':self.now+900}
         self.grant={'schema':1,'kind':'mac-stock-before-post','sourceCommit':'c'*40,'case32':self.case['case_id'],
                'caseSha256':self.selection['caseSha256'],'stockPlanSha256':'e'*64,'originalInventorySha256':b.ORIGINAL_INVENTORY,
@@ -39,7 +40,7 @@ class BudgetTest(unittest.TestCase):
 
     def test_default_stays_closed_before_private_reads(self):
         reader=Mock()
-        with self.assertRaisesRegex(b.Refusal,'selection_closed'):
+        with patch.object(b,'CASE_SELECTION_SHA256',None), self.assertRaisesRegex(b.Refusal,'selection_closed'):
             b.read_selection(reader)
         reader.assert_not_called()
 
@@ -57,6 +58,10 @@ class BudgetTest(unittest.TestCase):
         review=self.review|{'action':action}
         grant=self.grant|{'operation':'accept','endpoint':'/json/bids/'+action['bid_id'],
                     'controllerSha256':b.digest(b.canonical(review)),'bodySha256':b.digest(b.canonical({'accept':True}))}
+        self.selection['controllerSha256']=grant['controllerSha256']
+        with self.assertRaisesRegex(b.Refusal,'grant_action'):
+            b.verify_grant(grant,review,self.selection,self.now)
+        self.selection['operation']='accept'
         b.verify_grant(grant,review,self.selection,self.now)
         with self.assertRaises(b.Refusal):
             b.verify_grant(grant,review,self.selection,self.now+40)
@@ -180,7 +185,8 @@ class BudgetTest(unittest.TestCase):
                             'local_messaging_address':'SyntheticStockSenderForUnitTestsOnly',
                             'ltc_fee_rate':'1', 'wow_fee_rate':'1', 'max_ltc_fee_rate':'2', 'max_wow_fee_rate':'2'}
         review = self.review | {'case':case,'referenceEvidence':{'path':'fixture','sha256':'1'*64}}
-        selection = self.selection | {'caseSha256':b.digest(b.canonical(case)), 'validUntil':self.now+2000}
+        selection = self.selection | {'caseSha256':b.digest(b.canonical(case)), 'validUntil':self.now+2000,
+                                      'controllerSha256':b.digest(b.canonical(review))}
         grant = self.grant | {'controllerSha256':b.digest(b.canonical(review)), 'caseSha256':selection['caseSha256'],
                               'bodySha256':b.digest(b.canonical(maker.offer_body(case,self.now)))}
         packet = {'review':review,'baseline':base64.b64encode(b'synthetic').decode(),'reviewSha256':grant['reviewSha256'],
