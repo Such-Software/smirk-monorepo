@@ -628,7 +628,10 @@ export function readCompletedPublicStockPriors(baseline,refs) {
 
 function selectedCampaignBaseline(profile){
  exact(profile.campaignBaseline,['path','sha256']);need(Array.isArray(profile.oldCampaignIntentIds)&&profile.oldCampaignIntentIds.length<=64&&new Set(profile.oldCampaignIntentIds).size===profile.oldCampaignIntentIds.length&&profile.oldCampaignIntentIds.every(id=>typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(id)),'private-p8-baseline-intents');
- const raw=reference(profile.campaignBaseline);return {snapshot:decodePublicStockJson(raw),node:identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))};
+ const raw=reference(profile.campaignBaseline);
+ // The Bob book owner retains its hash-bound baseline in original JSON field order.
+ const snapshot=profile.pairId==='btc-xmr'?decodeReviewedStockEvidence(raw):decodePublicStockJson(raw);
+ return {snapshot,node:identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))};
 }
 function checkSelectedCampaignBaseline(owner,profile,baseline){
  need(identity(fs.lstatSync(profile.campaignBaseline.path,{bigint:true}))===baseline.node,'private-p8-baseline-changed');reference(profile.campaignBaseline);
@@ -782,7 +785,9 @@ export async function prechargePrivateP8StockOwner({pairId,directory,validUntil,
  return nativePrechargeMain(['--review',file,'--expect-review',sha256],selected);
 }
 export function openPrivateP8StockOwner({pairId,reviewPath,reviewSha256}){
- const selected=selectPrivateP8Admission(pairId),pair=publicStockPair(pairId);
+ const pairs=privateP8StockSelection(),pair=publicStockPair(pairId);
+ need(pairs[pairId]?.session===true,'private-p8-stock-session-closed');
+ const selected=selectPrivateP8Admission(pairId,null,pairs);
  const input=parse(['--review',reviewPath,'--expect-review',reviewSha256]),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');
  const review=decodePublicStockJson(raw),controller=decodePublicStockJson(reference(review.controller));
  need(controller.schema===5&&controller.action.operation==='accept'&&(controller.case.pairId??'ltc-wow')===pair.pairId,'private-p8-accept-plan');selectPrivateP8Admission(pairId,controller.case.case_id);
