@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {setTimeout as pause} from 'node:timers/promises';
 import {need,hex,hash,canonicalBytes,canonicalValue,exact,isBoundRuntimeReview,createEffectJournal,pairScope,publicFile,validateAssociation,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
-import {awaitPublicCase,boundedTimeline,encodePublicObservation} from './native-p2p-public-record.mjs';
+import {awaitPublicCase,boundedTimeline,encodePublicObservation,NativeRecordRefusal} from './native-p2p-public-record.mjs';
 import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
 import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 const PROTOCOL_CONSENTS=['protocol-owner-confirm','protocol-messaging-confirm','protocol-leader-confirm','protocol-stage-confirm','settlement-approve'];
@@ -69,10 +69,38 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
  });
  const idle=async(ms=60000)=>{const until=Math.min(end,Date.now()+ms);do{current();await confirm();const route=page.getByTestId('native-swap-route');if(await route.count()===1&&await route.getAttribute('data-native-swap-busy')==='false'&&await page.locator('[role="dialog"]').count()===0)return;await pause(200);}while(Date.now()<until);need(false,'p8-ui-step-unknown');};
  const tap=async(id,label)=>{need(ACTIONS.has(id),'p8-ui-action-outside-case');current();const control=await unique(page.getByTestId(id));need(await control.isEnabled(),'p8-ui-control-unavailable');if(footage)await footage.tap(label,control);else await control.click();await pause(100);await idle();need(await page.locator('[role="alert"]:visible').count()===0,'p8-product-operation-refused');};
- const waitControl=async(id)=>{const until=Math.min(end,Date.now()+900000);do{current();await confirm();const node=page.getByTestId(id);if(await node.count()===1&&await node.isVisible()&&await node.isEnabled())return;need(await node.count()<=1,'p8-ambiguous-peer-response');await pause(1000);}while(Date.now()<until);need(false,'p8-peer-message-unknown');};
- const startClip=async(label)=>{
+ const waitControl=async(id,{rearmRequester=false}={})=>{
+  const until=Math.min(end,Date.now()+900000);let rearmed=false;
+  do{
+   current();await confirm();
+   const node=page.getByTestId(id),count=await node.count();
+   if(count===1&&await node.isVisible()&&await node.isEnabled())return;
+   need(count<=1,'p8-ambiguous-peer-response');
+   if(rearmRequester&&!rearmed){
+    // The acknowledgement subscription may expire while stock accepts the bid.
+    // Resume the existing requester history without resending its request.
+    const listen=page.getByTestId('reverse-requester-listen');
+    if(await listen.count()===1&&await listen.isVisible()&&await listen.isEnabled()){
+     await tap('reverse-requester-listen','Listen for accepted swap response');
+     rearmed=true;
+    }
+   }
+   await pause(1000);
+  }while(Date.now()<until);
+  need(false,'p8-peer-message-unknown');
+ };
+ const startClip=async(label,{allowUnavailable=false}={})=>{
   need(!clip,'p8-clip-already-active');const out=join(review.out,label);mkdirSync(out,{mode:0o700});
-  const restriction=nativeP2PCaptureRestriction(review.offer.eventId32,origin),selected=await awaitPublicCase(context,restriction,{deadline:Math.min(end,Date.now()+60000),stopped:()=>signal?.aborted??false});need(selected===page,'p8-recorder-page-owner-changed');
+  const restriction=nativeP2PCaptureRestriction(review.offer.eventId32,origin);
+  let selected;
+  try{selected=await awaitPublicCase(context,restriction,{deadline:Math.min(end,Date.now()+60000),stopped:()=>signal?.aborted??false});}
+  catch(error){
+   if(!allowUnavailable||!(error instanceof NativeRecordRefusal))throw error;
+   current();
+   writeFileSync(join(out,'capture-status.json'),canonicalBytes({schema:1,recorded:false,reason:'public-case-not-admitted'}),{mode:0o600,flag:'wx'});
+   return;
+  }
+  need(selected===page,'p8-recorder-page-owner-changed');
   const {PageRecorder,WalletTimeline,WalletFootage,Canary}=footageTypes,canary=new Canary();canary.addLiteral(password);
   const timeline=new WalletTimeline(out,review.wallet,review.case32+'-'+label,true),bound=boundedTimeline(timeline),recorder=new PageRecorder(page,review.wallet,timeline,canary,restriction);recorder.start();
   clip={out,timeline,bound,recorder};footage=new WalletFootage(timeline,canary,()=>({page,recorder}));
@@ -109,15 +137,15 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   },review,factsSha256);
   writeFileSync(review.associationApproval,canonicalBytes(association),{mode:0o600,flag:'wx'});
   const accept=journal.before('stock-accept',recovery());try{await stock.accept(facts);journal.outcome(accept,'observed');}catch(error){journal.outcome(accept,'unknown');throw error;}
-  await waitControl('reverse-requester-accept-reverse');await startClip('02-settlement');await tap('reverse-requester-accept-reverse','Verify accepted swap response');await tap('reverse-requester-take-handoff','Continue as UTXO payer');
+  await waitControl('reverse-requester-accept-reverse',{rearmRequester:true});await startClip('02-settlement');await tap('reverse-requester-accept-reverse','Verify accepted swap response');await tap('reverse-requester-take-handoff','Continue as UTXO payer');
   await tap('reverse-leader-'+review.catalogMode+'-catalog','Open reviewed recovery catalog');await tap('reverse-leader-materialize','Prepare genuine native graph');await tap('reverse-leader-publish-accept','Send swap leader response');await tap('reverse-leader-listen','Listen for recovery message');await waitControl('reverse-leader-prepare-recovery');await tap('reverse-leader-prepare-recovery','Verify peer recovery message');await tap('reverse-leader-'+review.storeMode+'-store','Open reviewed settlement store');await page.getByTestId('reverse-leader-sweep-fee').fill((BigInt(review.feeCaps.privacySweepAtoms)/10n**BigInt(scope.privacyDecimals)).toString()+'.'+(BigInt(review.feeCaps.privacySweepAtoms)%10n**BigInt(scope.privacyDecimals)).toString().padStart(scope.privacyDecimals,'0'));await tap('reverse-leader-prepare-settlement','Prepare native settlement');await tap('reverse-leader-take-settlement','Review native settlement');await readMetadata();await tap('native-settlement-watch','Register native swap watch');await tap('native-settlement-backup-prepare','Prepare encrypted recovery backup');
   await privateWork(async()=>{const downloaded=page.waitForEvent('download');await page.getByTestId('native-settlement-backup-save').click();const download=await downloaded,path=join(review.out,'original-product-recovery.smkr');await download.saveAs(path);chmodSync(path,0o600);backup={path,sha256:hash(publicFile(path,8*1024*1024))};const choosing=page.waitForEvent('filechooser');await page.getByTestId('native-settlement-backup-reopen').click();await (await choosing).setFiles(path);});await tap('native-settlement-backup-verify','Verify saved product recovery file');
   fundingPending=true;await effect('fund-lock','native-settlement-fund','Fund exact native UTXO lock');await footage.result('UTXO funding dispatched and recovery retained');await stopClip();
   // Long chain waits run without a recorder. Each later clip has its own clock.
-  await startClip('03-funding-message');await effect('msg4','native-settlement-msg4','Send native funding message');await footage.settled('Funding message dispatched');await stopClip();
+  await startClip('03-funding-message',{allowUnavailable:true});await effect('msg4','native-settlement-msg4','Send native funding message');await footage?.settled('Funding message dispatched');await stopClip();
   const stockPrivacyLock=await stock.waitPrivacyLock(signal);
   await tap('native-settlement-discover-wow','Discover unverified privacy candidates');const candidates=page.locator('[data-testid^="native-settlement-wow-candidate-"]');need(await candidates.count()===1,'p8-deposit-candidate-not-unique');const candidateId=await candidates.getAttribute('data-testid'),transaction32=candidateId.slice('native-settlement-wow-candidate-'.length);need(hex(transaction32),'p8-deposit-candidate-identity');await candidates.click();
-  await waitForPrivateP8Deposit({current,readMetadata,observe:()=>tap('native-settlement-observe-wow','Verify actual privacy deposit'),projection:async()=>{const row=await unique(page.getByTestId('native-p8-deposit-observation'));return JSON.parse(await row.inputValue());},refresh:()=>tap('native-settlement-refresh','Refresh native swap readiness'),wait:()=>pause(15000),deadline:end,transaction32});await startClip('04-deposit-release');await effect('msg5','native-settlement-msg5','Send native release message');await footage.settled('Release message dispatched');await stopClip();
+  await waitForPrivateP8Deposit({current,readMetadata,observe:()=>tap('native-settlement-observe-wow','Verify actual privacy deposit'),projection:async()=>{const row=await unique(page.getByTestId('native-p8-deposit-observation'));return JSON.parse(await row.inputValue());},refresh:()=>tap('native-settlement-refresh','Refresh native swap readiness'),wait:()=>pause(15000),deadline:end,transaction32});await startClip('04-deposit-release',{allowUnavailable:true});await effect('msg5','native-settlement-msg5','Send native release message');await footage?.settled('Release message dispatched');await stopClip();
   // Retire the original actor, preserving its genuine Ready row and backup.
   // Saved views remain uncaptured under the existing recorder restrictions.
   const privateStartedAt=Date.now();await page.getByRole('button',{name:'Saved swaps',exact:true}).click();await page.getByTestId('native-close-reverse').click();await confirm();await idle();await tap('native-recovery-refresh','Load authenticated saved recovery');
