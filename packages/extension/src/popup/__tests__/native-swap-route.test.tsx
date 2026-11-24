@@ -131,6 +131,31 @@ test('Saved swaps exposes the private history check only for the selected idle o
  Object.assign(actual.view,{privateRetainedHistory:{result}});show({...props});await flush();
  assert(byTestId(root,'native-p8-retained-history-public-json'));
 });
+test('Saved history reports a pending rejection across parent renders only within the same wallet and Saved visit', async () => {
+ const original = presentation(), other = presentation('other');
+ for (const owner of [original, other]) Object.assign(owner.view, {maker: null, privateRetainedHistory: {result: null}});
+ let reject!: (error: Error) => void;
+ Object.assign(original.manager, {checkPrivateRetainedHistory: () => new Promise<void>((_, no) => {reject = no;})});
+ const props = {...base(), manager: original.manager};
+ await router.navigate('swap/native/saved'); show(props); await flush();
+ const start = async () => {click(byTestId(root, 'native-p8-check-retained-history')!); await flush();};
+ const refuse = async (cause = 'storage') => {reject(new Error('private test detail', {cause})); await flush();};
+ const alert = () => byTestId(root, 'native-p8-retained-history-refusal');
+ await start(); show({...props}); await flush(); await refuse();
+ assert.equal(alert()?.getAttribute('data-cause'), 'storage');
+ assert(!root.textContent.includes('private test detail'));
+ assert.equal(byTestId(root, 'native-p8-retained-history-public-json'), null);
+
+ await start(); await refuse('private test cause');
+ assert.equal(alert()?.getAttribute('data-cause'), 'unverified');
+ assert(!root.textContent.includes('private test cause'));
+ await start(); show({...props, manager: other.manager}); await flush(); await refuse();
+ assert.equal(alert(), null);
+ show({...props}); await flush(); assert.equal(alert(), null);
+ await start(); await router.navigate('swap/native/browse'); await flush();
+ await router.navigate('swap/native/saved'); await flush(); await refuse();
+ assert.equal(alert(), null);
+});
 test('reverse direction presents WOW-first terms and closed controls do not invoke initialization or discovery',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let initializes=0,scans=0;
  const props={...base(),manager:actual.manager,reverseMakerAvailable:false,reverseRequesterAvailable:false,onInitializeReverse:async()=>{initializes++;},onScanReverseOffers:async()=>{scans++;}};
