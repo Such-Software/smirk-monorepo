@@ -3,23 +3,45 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import ts from 'typescript';
 
-async function sendBranch(mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unknown' = 'submitted',asset:'wow'|'xmr'='wow',admittedAsset:'wow'|'xmr'=asset) {
+async function sendBranch(
+  mode: 'legacy' | 'ledger', outcome: 'submitted' | 'unknown' = 'submitted',
+  asset: 'wow' | 'xmr' = 'wow', admittedAsset: 'wow' | 'xmr' = asset,
+  decoyPrefetch?: (signal: AbortSignal) => Promise<void>,
+) {
   const source = await readFile(new URL('../send-handler.ts', import.meta.url), 'utf8');
   const tree = ts.createSourceFile('send-handler.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const method = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'sendXmrWow');
   assert.ok(method);
   const body = ts.transpileModule(`${method.getText(tree)}; return sendXmrWow`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const events: string[] = [], enteredWallets: unknown[] = [];
+  const walletSession = new AbortController();
+  const api = {
+    getWalletApiStyle: () => decoyPrefetch ? 'namespaced' : 'flat',
+    async getRandomOuts(asset: string, count: number, options: { signal: AbortSignal; timeoutMs: number }) {
+      assert.equal(asset, 'xmr');
+      assert.equal(count, 15);
+      assert.equal(options.timeoutMs, 60_000);
+      events.push('prefetch');
+      await decoyPrefetch?.(options.signal);
+      return { data: { outputs: [{}] } };
+    },
+  };
   const admission = { asset:admittedAsset, mode, assertLegacySpend() { events.push('legacy-check'); }, excludedKeyImages() { return new Set(['held']); }, async close() { events.push('close'); } };
   const gate = { async enter(wallet?: unknown) { enteredWallets.push(wallet); events.push('enter'); return admission; }, async reserveOrdinaryWalletSend() { events.push('reserve'); return { reference: {}, amountAtomic: '42' }; },
     async prepareAndSignExact() { events.push('sign'); return { phase: 'Signed', feeAtoms: '7', txid32: 'tx' }; },
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },
     async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
-  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', body)(
+  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', body)(
     { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string) => {assert.equal(selected,asset);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
-    () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }));
-  return { send:(...args:unknown[])=>send(...Array.from({length:8},(_,index)=>args[index]),{current(){}}), events, enteredWallets };
+    () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }),
+    api, { captureSessionSignal: () => walletSession.signal });
+  return {
+    send: (...args: unknown[]) => send(...Array.from({ length: 8 }, (_, index) => args[index]), {
+      current() { if (walletSession.signal.aborted) throw Error('Wallet locked.'); },
+    }),
+    events, enteredWallets, walletSession,
+  };
 }
 
 test('the extracted Send path forwards the same wallet to ordinary admission', async () => {
@@ -64,6 +86,45 @@ test('unknown controlled WOW outcome retains intent and skips a send receipt', a
   assert.equal(result.ok, false);
   assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'controlled-broadcast', 'close']);
 });
+test('ordinary namespaced XMR prepares decoys before starting the spend ledger', async () => {
+  const wallet = {};
+  const f = await sendBranch('ledger', 'submitted', 'xmr', 'xmr', async signal => {
+    assert.equal(signal.aborted, false);
+  });
+  assert.equal((await f.send(wallet, 'xmr', 42n, 'synthetic', new Set(), false)).ok, true);
+  assert.deepEqual(f.events, ['prefetch', 'enter', 'reserve', 'sign', 'broadcast', 'receipt', 'close']);
+  assert.equal(f.enteredWallets[0], wallet);
+});
+
+test('controlled XMR and ordinary WOW never use the long decoy preparation', async () => {
+  for (const asset of ['wow', 'xmr'] as const) {
+    const f = await sendBranch('ledger', 'submitted', asset, asset, async () => {
+      assert.fail('this send must skip prefetch');
+    });
+    const controlled = asset === 'xmr' ? {} : undefined;
+    assert.equal((await f.send({}, asset, 42n, 'synthetic', new Set(), false, undefined, controlled)).ok, true);
+    assert.equal(f.events[0], 'enter');
+  }
+});
+
+test('locking while preparing XMR decoys prevents spend admission', async () => {
+  let start!: (signal: AbortSignal) => void;
+  const started = new Promise<AbortSignal>(resolve => { start = resolve; });
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  const f = await sendBranch('ledger', 'submitted', 'xmr', 'xmr', async signal => {
+    start(signal);
+    await finished;
+  });
+  const payment = f.send({}, 'xmr', 42n, 'synthetic', new Set(), false);
+  const signal = await started;
+  f.walletSession.abort();
+  assert.equal(signal.aborted, true);
+  finish();
+  await assert.rejects(payment,/Wallet locked/);
+  assert.deepEqual(f.events, ['prefetch']);
+});
+
 test('a full WOW ledger reports the history limit and preserves review of saved payments', async () => {
   const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);

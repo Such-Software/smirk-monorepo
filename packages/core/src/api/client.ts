@@ -54,6 +54,22 @@ export interface BoundedReadOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+const BOUNDED_READ_TIMEOUT_MS = 10_000;
+const XMR_DECOY_PREFETCH_TIMEOUT_MS = 60_000;
+
+function isXmrDecoyPrefetch(endpoint: string, options: RequestInit, style: WalletApiStyle): boolean {
+  if (style !== 'namespaced' || endpoint !== '/wallet/lws/random_outs' ||
+      options.method !== 'POST' || options.redirect !== 'error' ||
+      typeof options.body !== 'string' || options.body.length > 128) return false;
+  try {
+    const body = JSON.parse(options.body);
+    return body !== null && typeof body === 'object' && Object.keys(body).length === 3 &&
+      body.asset === 'xmr' && body.count === 15 && Array.isArray(body.amounts) &&
+      body.amounts.length === 1 && body.amounts[0] === '0';
+  } catch {
+    return false;
+  }
+}
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 500;
 
@@ -275,8 +291,11 @@ export class ApiClient {
 
   /** Opt-in read transport. The timer includes headers, body streaming and parsing. */
   private async boundedRequest<T>(endpoint: string, options: RequestInit, read: BoundedReadOptions): Promise<ApiResponse<T>> {
+    const limit = read.timeoutMs > BOUNDED_READ_TIMEOUT_MS &&
+      isXmrDecoyPrefetch(endpoint, options, this.walletApiStyle)
+      ? XMR_DECOY_PREFETCH_TIMEOUT_MS : BOUNDED_READ_TIMEOUT_MS;
     if (!Number.isSafeInteger(read.maxResponseBytes) || read.maxResponseBytes < 1 ||
-        !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > 10_000) {
+        !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > limit) {
       return { error: 'Invalid bounded read limits', code: 'BOUNDED_INVALID_OPTIONS' };
     }
     const startedAt = performance.now();
