@@ -47,18 +47,18 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
     }
   },
   {
-    "evidenceSha256": "28bf347317ba04bfdafe5dc2c9defc89e14bb73a1120a7276fd63072135c7c83",
+    "evidenceSha256": "a37982b6a8ca86531f1f5b35a65739bf0b36ace1a9996daa16ac98e88a730590",
     "walletFingerprint": "8e742f6a07bcfff4e5503a0acf934faa0bf1b715c2b8edc7c68036a6db194eba",
     "initial": {
       "schema": 1,
-      "reviewSha256": "b6afde9e596e886edf765c449f63ff0e83f5724b77997d2ac80a9860ac7823fb",
+      "reviewSha256": "99947975079a77d5c9e47d6a2a560e1806f8ad0cbcd4be1375eb691e233a763a",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
         "algorithmId": "BasicSwap/BTC-XMR/reverse-settlement/v1",
-        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
-        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
-        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
+        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
+        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
         "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
       },
       "purpose": "ordinary-reverse-requester",
@@ -72,14 +72,14 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
     },
     "historical": {
       "schema": 1,
-      "reviewSha256": "b6afde9e596e886edf765c449f63ff0e83f5724b77997d2ac80a9860ac7823fb",
+      "reviewSha256": "99947975079a77d5c9e47d6a2a560e1806f8ad0cbcd4be1375eb691e233a763a",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
         "algorithmId": "BasicSwap/BTC-XMR/reverse-settlement/v1",
-        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
-        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
-        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
+        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
+        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
         "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
       },
       "purpose": "historical-reverse-requester"
