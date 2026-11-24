@@ -644,3 +644,14 @@ test('r5 Alice restoration binds the latest Bob placement and retired locked pro
  await expectCause(()=>mod.originalBobPlacement(row,f.h),'placement_alice_restore_bob_role_owner_present');
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
 }));
+
+test('Alice history graph placement stays closed before exact new artifact enrollment',()=>using(async f=>{
+ const op='b0e2066face839b0daaad3560e0ce045';
+ const draft={...f.review,operationId:op,out:join(f.base,'ordinary-placement/runs',op),
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{}};
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_history_closed');
+ assert.throws(()=>f.mod.reviewShape({...draft,evidence:f.review.evidence},hash(canonical(draft))),
+  error=>error.cause==='placement_alice_history_requires_original_profile');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.lock),false);
+}));
