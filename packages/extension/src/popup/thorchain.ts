@@ -2,13 +2,12 @@
  * The popup's THORChain instance and the checks around a memo deposit.
  *
  * One instance per popup so THORChain's one-request-per-second spacing holds
- * across the swap screen and the send path. Its policy is re-read from our
- * backend's `/capabilities` (`swaps.thorchain`) on every availability check:
- * that is how an operator turns THORChain, or one asset, off without a client
- * release. An unreachable or older backend sends no policy, which means `auto`
- * for BTC and LTC (THORChain's own pools and halt flags decide) and `off` for
- * XMR: XMR is offered only when the backend sends `assets.xmr = 'auto'`
- * (`DEFAULT_ASSET_POLICY` in @smirk/swap).
+ * across the swap screen and the send path. The chooser and fresh availability
+ * checks bypass the session's wallet-server capabilities cache. The fresh
+ * checks before confirming and signing therefore honor operator changes too.
+ * An unreachable backend preserves previously observed closures for that server.
+ * Without a policy, BTC and LTC can follow THORChain's live state. XMR requires
+ * an explicit `assets.xmr = 'auto'` from the server.
  */
 
 import { api, loadCapabilities, type PendingOutgoingContext } from '@smirk/core';
@@ -29,12 +28,30 @@ import { nativeFetch } from './native-fetch';
 import { atomicToText } from './format';
 
 let instance: ThorchainSwap | null = null;
+const lastPolicies = new Map<string, ThorchainPolicy>();
+let policyRequest = 0;
 
-async function policy(): Promise<ThorchainPolicy> {
-  const caps = await loadCapabilities(api).catch(() => null);
-  const t = caps?.swaps?.thorchain;
-  if (!t) return DEFAULT_THORCHAIN_POLICY;
-  return { enabled: t.enabled !== false, ...(t.assets ? { assets: t.assets } : {}) };
+async function policy(fresh: boolean): Promise<ThorchainPolicy> {
+  const backend = api.getBaseUrl();
+  const backendGeneration = api.getBackendGeneration();
+  const request = ++policyRequest;
+  const caps = await loadCapabilities(api, { force: fresh }).catch(() => null);
+  if (api.getBackendGeneration() !== backendGeneration) {
+    throw new Error('The wallet server changed while checking THORChain.');
+  }
+  if (request !== policyRequest) {
+    throw new Error('A newer THORChain policy check started. Try again.');
+  }
+  if (!caps) {
+    const previous = lastPolicies.get(backend);
+    return previous
+      ? { enabled: previous.enabled, assets: { ...previous.assets, xmr: 'off' } }
+      : DEFAULT_THORCHAIN_POLICY;
+  }
+  const t = caps.swaps?.thorchain;
+  const value = t ? { enabled: t.enabled !== false, ...(t.assets ? { assets: t.assets } : {}) } : DEFAULT_THORCHAIN_POLICY;
+  lastPolicies.set(backend, value);
+  return value;
 }
 
 /** The build's affiliate, a fallback for wallet servers that send no THORChain policy. */
@@ -54,16 +71,6 @@ function buildAffiliate(): ThorchainAffiliate | undefined {
 async function affiliate(): Promise<ThorchainAffiliate | undefined> {
   const caps = await loadCapabilities(api).catch(() => null);
   return serverAffiliate(caps?.swaps?.thorchain, buildAffiliate());
-}
-
-/**
- * Whether this wallet server offers THORChain at all, from its own
- * `/capabilities` (a first-party read; THORChain itself is not contacted).
- * No policy, as from an older backend, means offered, as in `policy()`.
- */
-export async function thorchainOffered(): Promise<boolean> {
-  const caps = await loadCapabilities(api).catch(() => null);
-  return caps?.swaps?.thorchain?.enabled !== false;
 }
 
 /** The popup's THORChain client. Throws if the desktop transport is missing. */

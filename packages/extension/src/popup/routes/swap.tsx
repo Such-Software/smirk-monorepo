@@ -2,7 +2,7 @@ import { NativeSwapRoute, type NativeSwapRouteProps } from './native-swap';
 import { desktopLocalSwapHandlers } from '../local-swaps';
 import { nativeFetch } from '../native-fetch';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { TrocadorSwap } from '@smirk/swap';
+import { TrocadorSwap, type ThorchainAsset } from '@smirk/swap';
 import { api, assertRestoreAssetReady, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import {
   SwapTab,
@@ -21,7 +21,7 @@ import { validateAddress } from '../address';
 import { resolveIcon } from '../icons';
 import { store } from '../singletons';
 import type { WalletSession } from '../types';
-import { confirmThorchainSwap, thorchainGatewayHost, thorchainOffered, thorchainQuoteSummary, thorchainSwap } from '../thorchain';
+import { confirmThorchainSwap, thorchainGatewayHost, thorchainQuoteSummary, thorchainSwap } from '../thorchain';
 import { nonlogsSwap } from '../nonlogs';
 import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
@@ -105,102 +105,76 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
     }
   }, [apiKey, webhookUrl]);
 
-  // THORChain needs no key. Which pairs it offers is decided live, from
-  // THORChain's pools and halt flags plus our backend's policy (XMR only when
-  // the backend opens it). It answers from a public gateway, a third party,
-  // so nothing is asked until the user taps the THORChain card or resumes a
-  // THORChain swap: opening the Swap tab sends no request there.
+  // Discovery on the chooser uses only the wallet server's policy. The
+  // wizard checks the public gateway after the user selects THORChain.
   const thor = useMemo(() => {
     try {
-      return { swap: thorchainSwap(), error: null as string | null };
-    } catch (e) {
-      return { swap: null, error: e instanceof Error ? e.message : 'THORChain is unavailable in this app.' };
+      return thorchainSwap();
+    } catch {
+      return null;
     }
   }, []);
-  const thorAsk = `Tap to check whether THORChain is live. This asks its public gateway (${thorchainGatewayHost()}), which sees your IP address.`;
-  // The wallet server's own switch for THORChain, read from our backend (a
-  // first-party request), so the card can sit with the live providers or,
-  // when the server turned THORChain off, last as paused.
-  const [thorOffered, setThorOffered] = useState<boolean | undefined>(undefined);
+  const addresses = wallet.addresses as unknown as Record<string, string | undefined>;
+  const heldThorAssets = (['btc', 'ltc', 'xmr'] as const).filter((asset) => available(asset) && !!addresses[asset]);
+  const thorScope = JSON.stringify([backendBase, wallet.fingerprint, heldThorAssets]);
+  const [thorConfig, setThorConfig] = useState<{
+    scope: string; pairs: Array<{ from: ThorchainAsset; to: ThorchainAsset }>;
+  } | null>(null);
   useEffect(() => {
+    if (!thor) return;
     let alive = true;
-    void thorchainOffered().then((v) => {
-      if (alive) setThorOffered(v);
+    void thor.configuredPairs(heldThorAssets).then((pairs) => {
+      if (alive) setThorConfig({ scope: thorScope, pairs });
+    }).catch(() => {
+      if (alive) setThorConfig({ scope: thorScope, pairs: [] });
     });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  const [thorCheck, setThorCheck] = useState(0);
-  const [thorChecking, setThorChecking] = useState(false);
-  const [thorPairs, setThorPairs] = useState<{ from: string[]; to: string[]; reason?: string }>({
-    from: [],
-    to: [],
-    reason: thorAsk,
-  });
-  useEffect(() => {
-    if (!thor.swap) {
-      setThorPairs({ from: [], to: [], reason: thor.error ?? 'Unavailable.' });
-      return;
-    }
-    if (thorCheck === 0) return; // Not asked: no request leaves the wallet.
-    let alive = true;
-    setThorChecking(true);
-    setThorPairs({ from: [], to: [], reason: 'Checking THORChain…' });
-    thor.swap
-      .availablePairs()
-      .then((pairs) => {
-        if (!alive) return;
-        const held = (a: string) => available(a) && !!(wallet.addresses as unknown as Record<string, string | undefined>)[a];
-        const usable = pairs.filter((p) => held(p.from) && held(p.to));
-        setThorPairs(
-          usable.length > 0
-            ? { from: [...new Set(usable.map((p) => p.from))], to: [...new Set(usable.map((p) => p.to))] }
-            : { from: [], to: [], reason: 'THORChain has no live pair for this wallet right now. Tap to check again.' },
-        );
-      })
-      .catch((e: unknown) => {
-        if (alive) {
-          setThorPairs({
-            from: [],
-            to: [],
-            reason: `${e instanceof Error ? e.message : 'THORChain is unreachable.'} Tap to check again.`,
-          });
-        }
-      })
-      .finally(() => {
-        if (alive) setThorChecking(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [thor, wallet, thorCheck]);
+    return () => { alive = false; };
+  }, [thor, thorScope]);
 
-  const thorLive = thorPairs.from.length > 0 && thorPairs.to.length > 0;
-  const thorHandlers: ThorchainHandlers | undefined = thor.swap
+  const configured = thorConfig?.scope === thorScope ? thorConfig.pairs : null;
+  const thorHandlers: ThorchainHandlers | undefined = thor
     ? {
-        fromAssets: thorPairs.from.filter(available),
-        toAssets: thorPairs.to.filter(available),
-        ...(thorPairs.reason ? { unavailableReason: thorPairs.reason } : {}),
-        ...(thorOffered === false
-          ? { offered: false, unavailableReason: 'Turned off by this wallet server.' }
-          : !thorLive && !thorChecking
-            ? { onCheck: () => setThorCheck((n) => n + 1) }
-            : {}),
+        fromAssets: [],
+        toAssets: [],
+        offered: !!configured?.length,
+        ...(configured?.length
+          ? {
+              discovery: {
+                scope: thorScope,
+                disclosure: `Opening THORChain contacts ${thorchainGatewayHost()}, which sees your IP address.`,
+                check: async () => {
+                  const availability = await thor.availability(true);
+                  const pairs = configured.filter(({ from, to }) => availability[from].available && availability[to].available);
+                  const chains = [...new Set(configured.flatMap(({ from, to }) => [from, to]))];
+                  return {
+                    fromAssets: [...new Set(pairs.map(({ from }) => from))],
+                    toAssets: [...new Set(pairs.map(({ to }) => to))],
+                    chains: chains.map((asset) => ({
+                      asset,
+                      available: availability[asset].available,
+                      ...(availability[asset].reason ? { reason: availability[asset].reason } : {}),
+                    })),
+                  };
+                },
+              },
+            }
+          : { unavailableReason: configured === null
+              ? 'Loading THORChain settings…'
+              : 'No THORChain route is enabled for this wallet’s available addresses.' }),
         onQuote: async (req) => {
-      requirePair(req);
+          requirePair(req);
           // Indicative: no destination yet, so no memo. Confirm quotes again
           // with the real destination, and that is the quote that is sent.
-          const q = await thor.swap!.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
+          const q = await thor.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
           return thorchainQuoteSummary(q);
         },
         onConfirm: ({ quote, toAddress }) => {
           requirePair(quote);
           return confirmThorchainSwap({
-            swap: thor.swap!,
+            swap: thor,
             quote,
             toAddress,
-            ownAddress: (asset) => (wallet.addresses as unknown as Record<string, string | undefined>)[asset],
+            ownAddress: (asset) => addresses[asset],
           });
         },
         onFetchStatus: async (id) => {
@@ -228,7 +202,7 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
             }
             return base;
           }
-          const state = await thor.swap!.status(txid);
+          const state = await thor.status(txid);
           if (journal?.swap && journalKey) {
             void recordSend({
               ...journal,

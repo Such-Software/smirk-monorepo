@@ -95,6 +95,83 @@ async function rejects(p: Promise<unknown>, code: SwapError['code']) {
   });
 }
 
+test('configured wallet pairs use first-party policy and directional address support', async () => {
+  const { swap, calls } = harness(world(true));
+  assert.deepEqual(await swap.configuredPairs(['btc', 'ltc', 'xmr']),
+    [{ from: 'btc', to: 'ltc' }, { from: 'ltc', to: 'btc' }]);
+  assert.deepEqual(await swap.configuredPairs(['btc', 'xmr']), []);
+
+  const xmrOn = harness(world(true), { policy: { enabled: true, assets: { xmr: 'auto' } } });
+  assert.deepEqual(await xmrOn.swap.configuredPairs(['ltc', 'xmr']), [{ from: 'xmr', to: 'ltc' }]);
+  const switchedOff = harness(world(true), { policy: { enabled: false } });
+  assert.deepEqual(await switchedOff.swap.configuredPairs(['btc', 'ltc']), []);
+  assert.deepEqual([...calls, ...xmrOn.calls, ...switchedOff.calls], [], 'the chooser never asks the gateway');
+});
+
+test('fresh availability retries read the gateway again and retain per-chain reasons', async () => {
+  const w = world();
+  const btcInbound = w.inbound.find((row) => row.chain === 'BTC')!;
+  w.inbound = w.inbound.map((row) => row.chain === 'BTC' ? { ...row, halted: true, chain_trading_paused: true } : row);
+  const { swap, calls } = harness(w);
+  const blocked = await swap.availability(true);
+  assert.equal(blocked.btc.available, false);
+  assert.match(blocked.btc.reason!, /halted/);
+  assert.equal(blocked.ltc.available, true);
+
+  w.inbound = w.inbound.map((row) => row.chain === 'BTC' ? btcInbound : row);
+  assert.equal((await swap.availability()).btc.available, false, 'ordinary availability is still cached');
+  const beforeRetry = calls.length;
+  const recovered = await swap.availability(true);
+  assert.equal(recovered.btc.available, true);
+  assert.ok(calls.slice(beforeRetry).some((call) => call.includes('/thorchain/inbound_addresses')));
+});
+
+test('a late gateway response cannot restore availability after a newer disabled policy', async (t) => {
+  for (const refresh of ['availability', 'configuration'] as const) {
+    await t.test(refresh, async () => {
+      let enabled = true;
+      let markInboundStarted!: () => void;
+      let respondToInbound!: (response: Response) => void;
+      const inboundStarted = new Promise<void>((resolve) => { markInboundStarted = resolve; });
+      const inboundResponse = new Promise<Response>((resolve) => { respondToInbound = resolve; });
+      const swap = new ThorchainSwap({
+        policy: () => ({ enabled }),
+        sleep: async () => {},
+        fetch: async (url) => {
+          if (String(url).endsWith('/thorchain/pools')) return Response.json(MAIN.pools);
+          assert.ok(String(url).endsWith('/thorchain/inbound_addresses'));
+          markInboundStarted();
+          return inboundResponse;
+        },
+      });
+
+      const older = swap.availability(true);
+      await inboundStarted;
+      enabled = false;
+      if (refresh === 'availability') {
+        assert.equal((await swap.availability(true)).btc.available, false);
+      } else {
+        assert.deepEqual(await swap.configuredPairs(['btc', 'ltc']), []);
+      }
+      respondToInbound(Response.json(MAIN.inbound_addresses));
+      await rejects(older, 'provider_unavailable');
+      assert.equal((await swap.availability()).btc.available, false, 'the older response never entered the cache');
+    });
+  }
+});
+
+test('refreshing configured pairs invalidates already cached availability', async () => {
+  const policy = { enabled: true };
+  const { swap, calls } = harness(world(), { policy });
+  assert.equal((await swap.availability()).btc.available, true);
+
+  const before = calls.length;
+  policy.enabled = false;
+  assert.deepEqual(await swap.configuredPairs(['btc', 'ltc']), []);
+  assert.equal((await swap.availability()).btc.available, false);
+  assert.equal(calls.length, before, 'the refreshed closure needs no gateway request');
+});
+
 test('BTC and LTC are offered while THORChain reports them live; XMR is not listed yet', async () => {
   // Opened by the operator, so the reason is THORChain's own listing state.
   const { swap } = harness(world(), { policy: { enabled: true, assets: { xmr: 'auto' } } });

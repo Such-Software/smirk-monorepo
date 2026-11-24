@@ -1,9 +1,8 @@
 /**
  * The Swap tab's honesty about third parties and fees.
  *
- * - The THORChain card does not ask THORChain anything until tapped: with an
- *   `onCheck` it is a tap target saying what the tap contacts, not a "Paused"
- *   card fed by a request made on mount.
+ * - The THORChain choice discloses who sees the live availability request.
+ *   Opening the chooser sends no request to THORChain.
  * - The WOW/GRIN panel offers prices on a tap that names neroswap.com.
  * - The quote's fee row is in the asset the provider charges, marked as part of
  *   the estimate, never "≈ 0 BTC" for a THORChain fee taken in LTC.
@@ -47,20 +46,23 @@ function swapTab(thorchain: Partial<ThorchainHandlers> | undefined) {
   return html;
 }
 
-test('unchecked THORChain offers an explicit availability check, not a swap choice', () => {
+test('configured THORChain appears in the chooser with its gateway disclosure', () => {
   let checks = 0;
-  const html = swapTab({ unavailableReason: 'Checking the public gateway asks gateway.example, which sees your IP address.', onCheck: () => { checks++; } });
-  assert.match(html, /data-testid="swap-check-thorchain"/);
+  const html = swapTab({ discovery: {
+    scope: 'wallet',
+    disclosure: 'Opening THORChain contacts gateway.example, which sees your IP address.',
+    check: async () => { checks++; return { fromAssets: [], toAssets: [], chains: [] }; },
+  } });
+  assert.match(html, /data-testid="swap-provider-thorchain"/);
   assert.match(html, /gateway\.example/);
-  assert.doesNotMatch(html, /data-testid="swap-provider-thorchain"/);
-  assert.equal(checks, 0, 'rendering the tab asks nothing');
+  assert.match(html, /IP address/);
+  assert.doesNotMatch(html, /swap-check-thorchain|swap-thorchain-retry/);
+  assert.equal(checks, 0, 'rendering the chooser asks nothing');
 });
 
-test('a provider switched off or without a live pair is not a swap choice', () => {
-  for (const state of [{ offered: false }, { unavailableReason: 'No live pair right now.' }]) {
-    const html = swapTab(state);
-    assert.doesNotMatch(html, /data-testid="swap-provider-thorchain"/);
-    assert.doesNotMatch(html, /data-testid="swap-check-thorchain"/);
+test('THORChain without configured routes does not appear in the chooser', () => {
+  for (const state of [{ offered: false }, { unavailableReason: 'No configured route.' }]) {
+    assert.doesNotMatch(swapTab(state), /data-testid="swap-provider-thorchain"/);
   }
 });
 

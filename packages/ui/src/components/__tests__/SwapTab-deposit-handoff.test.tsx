@@ -127,7 +127,7 @@ async function mountOnDepositStep(
   deposit: SwapInFlight,
   answer: (deposit: SwapInFlight) => ReturnType<OpenSendHandler>,
   providerConfirm?: () => Promise<SwapInFlight>,
-  dismissedThorCheck?: () => void,
+  dismissedThorCheck?: NonNullable<ThorchainHandlers['discovery']>['check'],
   fetchStatus?: (id: string) => Promise<SwapInFlight>,
 ): Promise<Mounted> {
   const storage = new InMemoryStorage();
@@ -155,7 +155,9 @@ async function mountOnDepositStep(
           return answer(d);
         },
         thorchain: { ...THORCHAIN_LIVE, onConfirm: providerConfirm ?? notInThisTest,
-          ...(dismissedThorCheck ? { fromAssets: [], toAssets: [], onCheck: dismissedThorCheck } : {}) },
+          ...(dismissedThorCheck ? { fromAssets: [], toAssets: [], discovery: {
+            scope: 'wallet', disclosure: 'Opening THORChain contacts the public gateway.', check: dismissedThorCheck,
+          } } : {}) },
         nonlogs: { ...THORCHAIN_LIVE, onConfirm: providerConfirm ?? notInThisTest },
       }),
     ),
@@ -313,16 +315,41 @@ test('a stale rendered resume preserves a recovery row appended concurrently', a
   assert.deepEqual(fields.retainedViews, [concurrent], 'resume reads latest state instead of replacing history from its render');
 });
 
-test('dismissed THOR view never checks provider until explicit selection', async () => {
+test('THORChain checks in its wizard, names blocked chains, and retries after the result', async () => {
   let checks = 0;
-  const m = await mountOnDepositStep(THORCHAIN_WIZARD_ID, THORCHAIN_DEPOSIT, () => false, undefined, () => { checks++; });
+  let finish!: (result: {
+    fromAssets: string[]; toAssets: string[];
+    chains: Array<{ asset: string; available: boolean; reason?: string }>;
+  }) => void;
+  const m = await mountOnDepositStep(THORCHAIN_WIZARD_ID, THORCHAIN_DEPOSIT, () => false, undefined, () => {
+    checks++;
+    return new Promise(resolve => { finish = resolve; });
+  });
   assert.equal(checks, 0, 'opening provider chooser is silent');
-  assert.equal(byTestId(m.root, 'swap-provider-thorchain'), null);
-  assert.ok(byTestId(m.root, 'swap-check-thorchain'));
-  click(byTestId(m.root, 'swap-check-thorchain')!); await settle();
-  assert.equal(checks, 1, 'explicit provider choice may check');
+  assert.equal(byTestId(m.root, 'swap-check-thorchain'), null);
+  click(byTestId(m.root, 'swap-provider-thorchain')!); await settle();
+  assert.equal(checks, 1, 'the provider selection starts the check');
+  assert.equal(byTestId(m.root, 'swap-thorchain-retry'), null);
+  assert.equal(byTestId(m.root, 'swap-pair-get-quote'), null);
+  finish({ fromAssets: [], toAssets: [], chains: [
+    { asset: 'btc', available: false, reason: 'chain is halted' },
+    { asset: 'ltc', available: true },
+  ] }); await settle();
+  assert.match(m.root.textContent, /BTC.*halted/i);
+  assert.match(m.root.textContent, /LTC.*Available/i);
+  assert.equal(checks, 1, 'a blocked result does not start another check');
+  click(byTestId(m.root, 'swap-thorchain-retry')!); await settle();
+  assert.equal(checks, 2);
+  assert.equal(byTestId(m.root, 'swap-thorchain-retry'), null);
+  finish({ fromAssets: ['btc', 'ltc'], toAssets: ['btc', 'ltc'], chains: [] }); await settle();
+  assert.ok(byTestId(m.root, 'swap-pair-get-quote'));
+  assert.equal(byTestId(m.root, 'swap-thorchain-retry'), null);
+  click(byTestId(m.root, 'swap-wizard-cancel')!); await settle();
+  assert.equal(checks, 2);
+  assert.ok(byTestId(m.root, 'swap-retained-1-0'), 'the earlier THORChain trade is still retained');
+  click(byTestId(m.root, 'swap-retained-1-0')!); await settle();
+  assert.equal(checks, 2, 'saved trade status does not request pair availability');
 });
-
 
 async function mountTrocadorStatus(trade: SwapInFlight): Promise<Mounted> {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { confirm: () => false, setInterval, clearInterval } });

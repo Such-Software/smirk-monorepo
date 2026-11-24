@@ -170,8 +170,8 @@ export interface ThorchainSwapOptions {
    * Default 300 (3 percent).
    */
   toleranceBps?: number;
-  /** Operator policy. Re-read on every availability check. */
-  policy?: () => ThorchainPolicy | Promise<ThorchainPolicy>;
+  /** Operator policy. Discovery and fresh availability may bypass the consumer's policy cache. */
+  policy?: (fresh: boolean) => ThorchainPolicy | Promise<ThorchainPolicy>;
   /** Clock, for tests. */
   now?: () => number;
   /** Sleep, for tests of the request spacing. */
@@ -281,6 +281,7 @@ export class ThorchainSwap implements Swap {
   private lastRequestAt = Number.NEGATIVE_INFINITY;
   private queue: Promise<unknown> = Promise.resolve();
   private cached: { at: number; value: ThorchainAvailability } | null = null;
+  private policyGeneration = 0;
   /** THORName checks, kept for this instance's life (one popup session). */
   private readonly thornames = new Map<string, Promise<boolean>>();
 
@@ -313,7 +314,10 @@ export class ThorchainSwap implements Swap {
   async availability(fresh = false): Promise<ThorchainAvailability> {
     const t = this.now();
     if (!fresh && this.cached && t - this.cached.at < AVAILABILITY_TTL_MS) return this.cached.value;
-    const policy = (await this.opts.policy?.()) ?? DEFAULT_THORCHAIN_POLICY;
+    const generation = ++this.policyGeneration;
+    this.cached = null;
+    const policy = (await this.opts.policy?.(fresh)) ?? DEFAULT_THORCHAIN_POLICY;
+    this.assertCurrentPolicy(generation);
     // Nothing the policy allows: answer without asking THORChain, so a
     // switched-off provider sends nothing to the gateway.
     const allowed = (Object.keys(SPEC) as ThorchainAsset[]).filter((a) => policyAllows(policy, a));
@@ -327,6 +331,7 @@ export class ThorchainSwap implements Swap {
       this.get<ThorPool[]>('/thorchain/pools'),
       this.get<ThorInbound[]>('/thorchain/inbound_addresses'),
     ]);
+    this.assertCurrentPolicy(generation);
     const value = {} as ThorchainAvailability;
     for (const asset of Object.keys(SPEC) as ThorchainAsset[]) {
       value[asset] = assess(asset, policy, pools, inbound);
@@ -335,20 +340,25 @@ export class ThorchainSwap implements Swap {
     return value;
   }
 
-  /** Pairs offered right now, for the swap screen. */
-  async availablePairs(): Promise<Array<{ from: ThorchainAsset; to: ThorchainAsset }>> {
-    const a = await this.availability();
-    const live = (Object.keys(SPEC) as ThorchainAsset[]).filter((x) => a[x].available);
-    const out: Array<{ from: ThorchainAsset; to: ThorchainAsset }> = [];
-    for (const from of live) {
-      for (const to of live) {
-        if (from === to) continue;
-        // BTC/LTC cannot carry a Monero destination in 80 bytes (see header).
-        if (to === 'xmr' && from !== 'xmr') continue;
-        out.push({ from, to });
-      }
+  /** Configured wallet pairs. Reads wallet-server policy only. */
+  async configuredPairs(assets: readonly ThorchainAsset[]): Promise<ReturnType<typeof thorchainPairs>> {
+    const generation = ++this.policyGeneration;
+    this.cached = null;
+    const policy = (await this.opts.policy?.(true)) ?? DEFAULT_THORCHAIN_POLICY;
+    this.assertCurrentPolicy(generation);
+    return thorchainPairs(assets.filter((asset) => policyAllows(policy, asset)));
+  }
+
+  private assertCurrentPolicy(generation: number): void {
+    if (generation !== this.policyGeneration) {
+      throw swapError('provider_unavailable', 'A newer THORChain policy check started. Try again.');
     }
-    return out;
+  }
+
+  /** Pairs offered right now, for the swap screen. */
+  async availablePairs(): Promise<ReturnType<typeof thorchainPairs>> {
+    const availability = await this.availability();
+    return thorchainPairs((Object.keys(SPEC) as ThorchainAsset[]).filter((asset) => availability[asset].available));
   }
 
   async quote(req: QuoteRequest): Promise<SwapQuote> {
@@ -608,6 +618,14 @@ export class ThorchainSwap implements Swap {
 
 function isThorAsset(a: string): a is ThorchainAsset {
   return Object.prototype.hasOwnProperty.call(SPEC, a);
+}
+
+/** Directional wallet pairs among the supplied assets, independent of live state. */
+function thorchainPairs(assets: readonly ThorchainAsset[]): Array<{ from: ThorchainAsset; to: ThorchainAsset }> {
+  // No admitted source can carry a Monero destination: BTC and LTC allow only
+  // 80 memo bytes, and same-asset swaps are not routes.
+  const destinations = assets.filter((asset) => asset !== 'xmr');
+  return assets.flatMap((from) => destinations.filter((to) => from !== to).map((to) => ({ from, to })));
 }
 
 /** True when the operator policy lets THORChain's live state decide `asset`. */
