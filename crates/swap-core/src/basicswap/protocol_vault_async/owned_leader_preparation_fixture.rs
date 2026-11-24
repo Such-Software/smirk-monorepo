@@ -1869,8 +1869,9 @@ mod funded_tests {
             .expect("confirmed refund plus one-block CSV");
         let sealed_before = store.bytes.borrow().clone();
         let checkpoint_before = serde_json::to_value(&spend_case).unwrap();
+        let fresh_refund = spend_case.fixture_ltc_source(1260, true, None).unwrap();
         assert!(matches!(
-            spend_case.observe_settled_sources(next, &mature, &[]),
+            spend_case.observe_settled_sources(next, &fresh_refund, &[]),
             Err(Failure::Reserved)
         ), "a mature refund cannot stand in for positive settlement sources");
         assert_eq!(serde_json::to_value(&spend_case).unwrap(), checkpoint_before);
