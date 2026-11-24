@@ -138,11 +138,11 @@ export function privateAliceSourceJoin(root,policy){
  // The Bob browser is unchanged across this exact private stock handoff.
  if(policy.pairId==='btc-xmr'&&client==='76947ab860ec0e7c84a546ee230725d9a6943e98'){
   for(const [name,clientOid,controllerOid] of [
-   ['scripts/check-btc-xmr-stock-parent.py','f127d04ff25d5121f53290e9b6f1a07bf378da6f','d807dfda1d0700f01749e33ea8ba6d19ae453e01'],
-   ['scripts/control-basicswap-stock-taker.py','2779f029050bccf272b6fb1144b8b0144de48db8','0819348dd364e74a8e11d683a3a006d705f85d18'],
+   ['scripts/check-btc-xmr-stock-parent.py','f127d04ff25d5121f53290e9b6f1a07bf378da6f','39b62d688cc8d5caeceb5f717ddbfa595697e53e'],
+   ['scripts/control-basicswap-stock-taker.py','2779f029050bccf272b6fb1144b8b0144de48db8','38f707736eb08adcc7514d561604e1c97f257f00'],
    ['scripts/lib/debian_stock_budget_selection.json','19765bd501b636fce433540d9e6735f51d66151d','394e2c0d26803dec3b18f2ffd73783acef8f2e00'],
-   ['scripts/lib/debian_stock_budget.py','9f72246957f9cac8f76d968da87a6d653620501a','2628cf8812adb232c7bee639e25f3ef0076a8024'],
-   ['scripts/tests/test_debian_stock_budget.py','b92c3a4b5ff1626a8f0a0dd1626f141260214b5b','992e7a8e96e278a79ffa20602ced33eed712005e'],
+   ['scripts/lib/debian_stock_budget.py','9f72246957f9cac8f76d968da87a6d653620501a','9ddf6b14c54f3a176181c96ac9e036edc47fa90c'],
+   ['scripts/tests/test_debian_stock_budget.py','b92c3a4b5ff1626a8f0a0dd1626f141260214b5b','47f4523a1ab702693937bf26d9137d71109fb2ae'],
   ]){
    const before=clientInputs.find(row=>row[0]===name&&row[1]==='100644');
    const after=controllerInputs.find(row=>row[0]===name&&row[1]==='100644');
