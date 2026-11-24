@@ -231,6 +231,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   return () => controller.abort();
  }, [route.current, props.draftScope?.fingerprint, props.draftScope?.backendUrl, props.draftScope?.apiStyle, props.draftScope?.apiEpoch, props.draft.pair]);
  const captureCase=section==='saved'||captureBusy||!view||view.closed||view.notice?undefined:firstCase??(/^[0-9a-f]{64}$/.test(view.captureCase32??'')&&/[1-9a-f]/.test(view.captureCase32??'')?view.captureCase32??undefined:undefined);
+ const backupRefusal=section!=='saved'&&privatePin&&!captureBusy&&view?.notice&&view.captureCase32?view.backupPreparationRefusal:undefined;
  const edit = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
  const field = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
   <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
@@ -240,6 +241,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const rateText=rate===null?'Enter both amounts to see the rate.':rate===0n?`Less than 0.000001 ${privacySymbol} per ${utxoSymbol}`:`${rate/1000000n}.${(rate%1000000n).toString().padStart(6,'0').replace(/0+$/,'')||'0'} ${privacySymbol} per ${utxoSymbol}`;
  return <section class="native-swap-page" data-testid="native-swap-route" data-native-swap-case={captureCase} data-native-private-wallet-admitted={view?.privateContinuationAvailable===true?'true':'false'}
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
+  data-native-private-backup-refusal={backupRefusal} data-native-private-backup-case={backupRefusal?view?.captureCase32:undefined}
   data-native-swap-busy={String(captureBusy)} style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere', display: 'flex', flexDirection: 'column', gap: 12 }}>
   <style>{nativeSwapLayoutCss}</style>
   <h1>Peer-to-peer swaps</h1>

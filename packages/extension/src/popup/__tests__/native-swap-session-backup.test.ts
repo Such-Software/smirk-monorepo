@@ -10,9 +10,9 @@ const turn=()=>new Promise<void>(yes=>setImmediate(yes));
 function gate(){let resolve!:()=>void,reject!:(value:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const cleanup:Array<()=>void>=[];
- const wallet={seed:new Uint8Array(64),sessionExpiresAtMs:expiry},walletAbort=new AbortController(),binding:{client?:unknown;asset:string}={asset:'ltc'},provider={asset:'ltc'};
+ const wallet={seed:new Uint8Array(64),fingerprint:'01'.repeat(32),sessionExpiresAtMs:expiry},walletAbort=new AbortController(),binding:{client?:unknown;asset:string}={asset:'ltc'},provider={asset:'ltc'};
  const m={wallet,walletAbort,phase,available:true,current:true,suspended:false,makerClosed:false,metadataReads:0,calls:[]as string[],save:gate(),reopen:gate(),verify:gate(),pause:gate(),closing:gate(),observation:gate(),holdClose:false,
-  changed:undefined as ((key?:string)=>void)|undefined};
+  changed:undefined as ((key?:string)=>void)|undefined,backupRefusal:undefined as Error|undefined,captureCase:'02'.repeat(32),pin:false};
  const api={getBackendGeneration:()=>1,getBaseUrl:()=> 'https://inert.example.invalid',getWalletApiStyle:()=> 'namespaced'};binding.client=api;
  const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
  const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window'),previousDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
@@ -26,7 +26,8 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
   const attach=`fixtureFile(handle:OwnedSettlementHandle,maker:NativeMakerCoordinator){this.#settlement=handle;this.#maker=maker;this.#readBackupFile(handle);this.#removeMakerListener=maker.subscribe(()=>this.#emit());}
   fixtureReadonly(handle:OwnedSettlementHandle){this.#settlement=undefined;this.#maker=undefined;this.#fundedRecovery=handle;this.#fundedRecoveryView={id:'02'.repeat(32),result:{state:'checking'}};this.#recoveries={state:'ready',summaries:[{id:'02'.repeat(32),phase:'Ready',backendIdentity32:'01'.repeat(32),unsignedLockTxid:'03'.repeat(32),fundingValidUntil:'2000000000'}]};}
   fixtureCold(handle:OwnedSettlementHandle){this.#maker=undefined;this.#settlement=handle;m.coldHandle=handle;}
-  fixtureRevision(){this.#emit();}`;
+  fixtureRevision(){this.#emit();}
+  fixturePrivateCapture(){const view=()=>({phase:'awaiting-accept',busy:false,foregroundSuspended:false}),close=async()=>{};this.#reverseRequester={view,close};this.#reverseRequesterOwner={transportBinding:()=>({offerEventId32:m.captureCase})};}`;
   return text.slice(0,-1)+attach+'}';
  }).join('\n');
  const prefix=`const{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds}=globalThis[${JSON.stringify(key)}];
@@ -35,15 +36,17 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';
  const backendScope=()=>({url:api.getBaseUrl(),current:()=>m.current});const settlementBackendIdentity=()=> '01'.repeat(32);
  const historicalLeaderPresentation=handle=>({settlementPreparation:handle===m.coldHandle?'available':'unavailable',settlementActions:[]});const refreshHistoricalLeaderPresentation=async()=>{};const dispatchHistoricalLeaderSettlement=async()=>{throw Error('Inert historical dispatch unavailable');};
+ const ORDINARY_LEADER_BUILD_SURFACE='browser';const readNativeReverseSourcePolicy=()=>({historicalRequester:true});
+ const activePrivateBrowserCandidate=()=>m.pin?{walletFingerprint:m.wallet.fingerprint,initial:{source:{algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'}}}:null;
  const FIRST_ORIGINAL_LEADER_SURFACE='browser',readFirstDesktopLeaderTerms=()=>null,readFirstNativeLeaderTerms=()=>null;
  const readNativeSwapRecoverySourcePolicy=()=>({historicalRecovery:'available',followerRecovery:'available'});const readNativeSwapSourcePolicy=()=>({makerAuthoring:m.available?'available':'unavailable',settlementPreparation:m.available?'available':'unavailable',settlementActions:[],historicalRecovery:'available'});const ordinaryLeaderPresentation=()=>readNativeSwapSourcePolicy();const refreshOrdinaryLeaderPresentation=async()=>{};const dispatchOrdinaryLeaderSettlement=async()=>{throw Error('Inert ordinary dispatch unavailable');};const nativeMakerRelaySelection=x=>x;const observeOwnedHistoricalRecipient=()=>m.observation.promise;const isActionPopup=()=>false;
- class ProtocolOwnerRefusal extends Error{constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}class NativeReverseRefusal extends Error{}
+ class ProtocolOwnerRefusal extends Error{static backupPreparationDiagnostic(error){return error===m.backupRefusal?'prior-cases':undefined;}constructor(cause){super('Inert owner refused');this.cause=cause;}}class NativeMakerSettlementPolicyRefusal extends Error{}class NativeFollowerCoordinatorRefusal extends Error{}class NativeReverseRefusal extends Error{}
  `;
  const output=await transform(prefix+body,{loader:'ts',format:'esm',target:'node22'});
  const loaded=await import('data:text/javascript;base64,'+Buffer.from(output.code).toString('base64')+'#'+identity++);
  const handle={readyBackupFileView:()=>({phase:m.phase,platform:['unavailable','not-prepared'].includes(m.phase)?null:'browser'}),
   metadata(){m.metadataReads++;throw Error('PRIVATE_METADATA_CANARY');},
-  async prepareReadyBackupFile(){m.calls.push('prepare');m.phase='ready-to-save';},
+  async prepareReadyBackupFile(){m.calls.push('prepare');if(m.backupRefusal)throw m.backupRefusal;m.phase='ready-to-save';},
   saveReadyBackupFile(){m.calls.push('save');return m.save.promise.then(()=>{m.phase='needs-reopen';});},
   reopenReadyBackupFile(){m.calls.push('reopen');return m.reopen.promise.then(()=>{m.phase='pending-verification';});},
   verifyReadyBackupFile(){m.calls.push('verify');return m.verify.promise.then(()=>{m.phase='verified';});},
@@ -102,6 +105,35 @@ test('inert duplicate file clicks cannot dispatch a second fixed action',async t
 test('inert original preparation stays queued and file capture retains no metadata polling',async t=>{
  const{m,manager}=await model(t,'not-prepared');const pending=manager.prepareReadyBackupFile();assert.deepEqual(m.calls,[]);await pending;
  assert.deepEqual(m.calls,['prepare']);assert.equal(manager.view().backupFile.phase,'ready-to-save');
+});
+test('failed backup preparation publishes a finite diagnostic without polling private data',async t=>{
+ const{m,manager}=await model(t,'not-prepared');
+ m.pin=true;manager.fixturePrivateCapture();
+ m.backupRefusal=Error('PRIVATE_BACKUP_CANARY');
+ await assert.rejects(manager.prepareReadyBackupFile(),error=>error===m.backupRefusal);
+ const view=manager.view();
+ assert.equal(view.backupPreparationRefusal,'prior-cases');
+ assert.equal(view.backupFile.phase,'not-prepared');
+ assert(!JSON.stringify(view).includes('PRIVATE_BACKUP_CANARY'));
+ assert.deepEqual(m.calls,['prepare']);
+ m.captureCase='03'.repeat(32);
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
+ m.pin=false;
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
+ m.pin=true;m.captureCase='02'.repeat(32);
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
+ await assert.rejects(manager.prepareReadyBackupFile(),error=>error===m.backupRefusal);
+ assert.equal(manager.view().backupPreparationRefusal,'prior-cases');
+ m.backupRefusal=undefined;
+ const next=manager.prepareReadyBackupFile();
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
+ await next;
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
+ m.phase='not-prepared';m.backupRefusal=Error('PRIVATE_BACKUP_CANARY');
+ await assert.rejects(manager.prepareReadyBackupFile(),error=>error===m.backupRefusal);
+ assert.equal(manager.view().backupPreparationRefusal,'prior-cases');
+ await manager.close();
+ assert.equal(manager.view().backupPreparationRefusal,undefined);
 });
 test('inert immutable wallet expiry rejects a late file result rather than extending custody',async t=>{
  const now=Date.now(),{m,manager}=await model(t,'ready-to-save',now+60000);const pending=manager.saveReadyBackupFile(),refused=assert.rejects(pending);
