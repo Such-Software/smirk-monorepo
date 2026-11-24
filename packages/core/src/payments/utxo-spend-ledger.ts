@@ -1291,7 +1291,7 @@ export function leaderSettlementFundingPhase(inventory:LtcBackupInventory,descri
     originalInputMatched?: true;
   }> {
   const owned=backupInventories.get(inventory);if(!owned)return fail('backup_inventory_required');owned.current();
-  const unsignedWireSha256 = authenticateNativeBackupAssociation(owned.state,descriptor);
+  const { wireHash: unsignedWireSha256 } = authenticateNativeBackupAssociation(owned.state,descriptor);
   const matches=owned.state.operations.filter(row=>row.id===descriptor.reservationOperation32);
   if(matches.length!==1)return fail('historical_funding_required');const row=matches[0]!;
   if (original !== undefined) {
@@ -1868,7 +1868,7 @@ function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protoco
 }
 
 /** Fixed data check only; no hold mutation or permission is returned. */
-function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): Uint8Array {
+function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor) {
   const retained = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
   const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string;direction:string };
   if(nativePairFromDirection(original.direction).pair.utxoAsset!==utxoRecordAsset(state))return fail('backup_protocol_asset');
@@ -1886,11 +1886,12 @@ function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, des
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
   const wireHash = sha256(tx.unsignedTx);
   if (bytesToHex(sha256(wireHash).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
-  return wireHash;
+  return { wireHash, operation: selected };
 }
-/** Read-only binding check for an archived case; never grants backup or spend admission. */
-export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
-  authenticateNativeBackupAssociation(state, descriptor);
+/** Match an encrypted case to its exact held reservation. */
+export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor, selected: boolean): void {
+  const { operation } = authenticateNativeBackupAssociation(state, descriptor);
+  if (selected) assertNativeBackupUnsignedOperation(operation);
 }
 export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
   authenticateNativeBackupAssociation(state, descriptor);

@@ -11,7 +11,7 @@ import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryName
   type NativeRecoveryCatalogCodec } from './protocol-recovery';
 import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
   settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
-import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
+import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
 
@@ -364,6 +364,13 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
   const sa=settlementCodec.open(settlementEnvelope(c.settlement.anchor)),si=settlementCodec.open(settlementEnvelope(c.settlement.index));
   if(sa.kind!=='anchor'||si.kind!=='index'||sa.fingerprint!==checked.fingerprint||sa.genesis!==si.genesis
     ||si.entries.length!==c.settlement.cases.length)return backupFail('settlement_index');
+  const ledgerStates = mixed ?? new Map([[utxoRecordAsset(ledgerState), ledgerState]]);
+  const unmatchedHolds = new Map<NativeUtxoAsset, Set<string>>();
+  for (const [asset, state] of ledgerStates) {
+    unmatchedHolds.set(asset, new Set(allLtcLedgerRows(state)
+      .filter(row => row.protocol && row.state !== 'ReleasedBeforeIntent')
+      .map(row => row.id)));
+  }
   const usedLocators=new Set<string>(),usedChildren=new Set<string>(),rows=[];
   const walletScope=hash(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(checked.fingerprint),new Uint8Array([1])));
   for(let n=0;n<c.settlement.cases.length;n++){
@@ -374,13 +381,15 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
     const original=JSON.parse(recovery.ownerDescriptorJson) as {backendIdentity32:string;direction:NativePairDirection};
     const casePair=nativePairFromDirection(original.direction).pair;
     if(!mixed&&casePair.id!==nativePairFromAlgorithm(checked.source.algorithmId,'leader-settlement').id)return backupFail('association');
-    const caseLedger=mixed?mixed.get(casePair.utxoAsset):ledgerState;if(!caseLedger)return backupFail('ledger_association');
+    const caseLedger=ledgerStates.get(casePair.utxoAsset);if(!caseLedger)return backupFail('ledger_association');
     if(recovery.session.walletScope32!==walletScope||descriptor.backendIdentity32!==original.backendIdentity32
       ||descriptor.session32!==recovery.session32||descriptor.graphDigest32!==recovery.graphDigest32
       ||descriptor.reservationOperation32!==recovery.reservation.operationId||descriptor.planDigest32!==recovery.reservation.planDigest
       ||descriptor.authorityHistory32!==recovery.reservation.authorityHistory||settlementCaseId(c.settlement.namespace32,value.descriptor)!==value.id
       ||nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)!==descriptor.readyLocatorId)return backupFail('association');
-    assertNativeBackupAssociationForInspection(caseLedger,descriptor);
+    assertNativeBackupAssociationForInspection(caseLedger, descriptor, value.id === checked.selected.caseId);
+    if (!unmatchedHolds.get(casePair.utxoAsset)?.delete(descriptor.reservationOperation32))
+      return backupFail('duplicate_protocol_hold');
     const locator=locators.get(descriptor.readyLocatorId),prepared=locator?.prepared;
     if(!locator||!prepared||usedLocators.has(locator.id)||locator.descriptor!==descriptor.recoveryDescriptorJson
       ||prepared.checkpointDigest32!==descriptor.sourceV5Digest32||prepared.preparedDigest32!==descriptor.readyPreparedDigest32
@@ -393,6 +402,7 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
       checkpointDigest32:value.capsule.digest32,originalChildDigest32:children[0]!.originalChildDigest32}));
   }
   if(usedLocators.size!==locators.size||usedChildren.size!==checked.children.length)return backupFail('association');
+  if ([...unmatchedHolds.values()].some(holds => holds.size > 0)) return backupFail('missing_protocol_hold');
   return Object.freeze(rows);
 }
 

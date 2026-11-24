@@ -8,7 +8,8 @@ import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
-import { Transaction } from '@scure/btc-signer';
+import { p2wpkh, Transaction } from '@scure/btc-signer';
+import { secp256k1 } from '@noble/curves/secp256k1';
 import { WalletKeystore } from '../../../keystore';
 import { NativeRecoveryCatalog } from '../protocol-recovery-catalog';
 import { SettlementStore } from '../settlement-store';
@@ -19,7 +20,7 @@ import { LTC_LEDGER_DB, WALLET_SPEND_PROFILE_LOCK, ltcLedgerLatchKey } from '../
 import { ChromeLocalStorage, type PlatformStorage, InMemoryStorage } from '../../../state/platform';
 import { canonicalJson } from '../../../state/session-state';
 import { validateLtcSpendPlan, archiveLtcLedgerRows } from '../../../payments/utxo-spend-ledger';
-import { encodeSpendLedgerBackup } from '../../../payments/spend-ledger-backup';
+import { decodeSpendLedgerBackup, encodeSpendLedgerBackup } from '../../../payments/spend-ledger-backup';
 import { NativeRecoveryRefusal, nativeRecoveryLocatorId, nativeRecoveryEnvelopeDigest } from '../protocol-recovery';
 import { settlementCaseId, settlementEnvelopeDigest } from '../settlement-record';
 import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, assertBackupComponentsUnchanged, decodeBackupBody, decodeNativeBackup, encodeBackupBody,
@@ -102,12 +103,20 @@ async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
 }
 
 
-/** Two unsigned synthetic cases exercise restore custody, not a completed swap. */
-function multiBundle(f:Awaited<ReturnType<typeof fixture>>) {
- const first=f.bundle,original=JSON.parse(first.selected.descriptorJson),recovery=JSON.parse(original.recoveryDescriptorJson);
- const row=structuredClone(f.state.operations[0]!),session=h(101),graph=h(102),operation=h(103);
+/** Synthetic unsigned holds and an optional signed history row exercise restore custody. */
+function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory = false) {
+ const first = f.bundle, original = JSON.parse(first.selected.descriptorJson);
+ const makeHistory = (start: number, funded = false) => {
+ const recovery = JSON.parse(original.recoveryDescriptorJson);
+ const row=structuredClone(f.state.operations[0]!),session=h(start),graph=h(start + 1),operation=h(start + 2);
  const namespace=digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'),hexToBytes(session)));
- row.id=operation;row.plan.inputs[0]!.txid=h(104);row.planDigest=jd(row.plan);
+ const privateKey = funded ? secp256k1.utils.randomPrivateKey() : undefined;
+ const payment = privateKey ? p2wpkh(secp256k1.getPublicKey(privateKey, true)) : undefined;
+ const input = row.plan.inputs[0]!;
+ input.txid = h(start + 3);
+ if (payment) input.ownerScript = bytesToHex(payment.script);
+ row.id = operation;
+ row.planDigest = jd(row.plan);
  row.protocol!.association.session=session;row.protocol!.association.graph=graph;row.protocol!.association.namespace=namespace;
  const history=jd({authority:row.authority,protocol:row.protocol});
  recovery.session32=session;recovery.graphDigest32=graph;recovery.protocolNamespace32=namespace;
@@ -115,12 +124,11 @@ function multiBundle(f:Awaited<ReturnType<typeof fixture>>) {
  const recoveryText=JSON.stringify(recovery),locatorId=nativeRecoveryLocatorId(recoveryText),oldLocator=f.cc.open(f.locator);
  if(oldLocator.kind!=='locator'||!oldLocator.prepared)throw Error('fixture');
  const ack={...oldLocator.prepared,locatorId,descriptorDigest32:digest(enc.encode(recoveryText)),session32:session,protocolNamespace32:namespace,
-  graphDigest32:graph,preparedDigest32:h(105),checkpointDigest32:h(106)};
+  graphDigest32:graph,preparedDigest32:h(start + 4),checkpointDigest32:h(start + 5)};
  const locator=f.cc.seal({...oldLocator,id:locatorId,descriptor:recoveryText,descriptorDigest32:ack.descriptorDigest32,prepared:ack});
- const oldCatalog=f.cc.open(f.ci);if(oldCatalog.kind!=='index')throw Error('fixture');
- const catalogRows=[f.locator,locator].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
- const catalogIndex=f.cc.seal({...oldCatalog,entries:catalogRows.map(v=>{const x=f.cc.open(v);if(x.kind!=='locator')throw Error('fixture');return {id:x.id,descriptorDigest32:x.descriptorDigest32,revision:x.revision,envelopeDigest32:nativeRecoveryEnvelopeDigest(v)};})});
- const tx=new Transaction({version:2,lockTime:0,allowUnknownOutputs:true});tx.addInput({txid:h(104),index:0,sequence:row.plan.inputs[0]!.sequence});
+ const tx = new Transaction({ version: 2, lockTime: 0, allowUnknownOutputs: true });
+ tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence,
+  ...(payment ? { witnessUtxo: { script: payment.script, amount: BigInt(input.valueAtoms) } } : {}) });
  tx.addOutput({script:hexToBytes(row.plan.outputs[0]!.script),amount:BigInt(row.plan.outputs[0]!.valueAtoms)});
  const second={...original,session32:session,graphDigest32:graph,sourceV5Digest32:ack.checkpointDigest32,readyLocatorId:locatorId,
   readyPreparedDigest32:ack.preparedDigest32,readyAcknowledgementDigest32:jd(ack),reservationOperation32:operation,planDigest32:row.planDigest,
@@ -128,15 +136,30 @@ function multiBundle(f:Awaited<ReturnType<typeof fixture>>) {
  const secondText=JSON.stringify(second),caseId=settlementCaseId(f.sc.namespace,secondText),oldRecord=f.sc.open(f.record);
  if(oldRecord.kind!=='case')throw Error('fixture');
  const record=f.sc.seal({...oldRecord,id:caseId,descriptor:secondText});
- const caseRows=[f.record,record].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),oldIndex=f.sc.open(f.si);
+ if (privateKey) {
+  try { tx.sign(privateKey); tx.finalize(); }
+  finally { privateKey.fill(0); }
+  const wire = tx.extract();
+  Object.assign(row, { state: 'Submitted', attempted: true, wire: bytesToHex(wire),
+   wireDigest: digest(wire), txid: tx.id, funding: { capsuleDigest32: oldRecord.capsule!.digest32,
+    authorityHistory32: history, unsignedLockTxid: second.unsignedLockTxid } });
+ }
+ const child = {...first.components.child, namespace32: namespace};
+ return {row, record, locator, child};
+ };
+ const prior = [makeHistory(101), ...(includeFundedHistory ? [makeHistory(111, true)] : [])];
+ const oldCatalog=f.cc.open(f.ci);if(oldCatalog.kind!=='index')throw Error('fixture');
+ const catalogRows=[f.locator,...prior.map(row=>row.locator)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const catalogIndex=f.cc.seal({...oldCatalog,entries:catalogRows.map(v=>{const x=f.cc.open(v);if(x.kind!=='locator')throw Error('fixture');return {id:x.id,descriptorDigest32:x.descriptorDigest32,revision:x.revision,envelopeDigest32:nativeRecoveryEnvelopeDigest(v)};})});
+ const caseRows=[f.record,...prior.map(row=>row.record)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),oldIndex=f.sc.open(f.si);
  if(oldIndex.kind!=='index')throw Error('fixture');
  const settlementIndex=f.sc.seal({...oldIndex,entries:caseRows.map(v=>({id:v.id,envelopeDigest32:settlementEnvelopeDigest(v),byteLength:v.ciphertext.length}))});
- const ledger=encodeSpendLedgerBackup(f.lc.seal({...f.state,operations:[...f.state.operations,row]}));
- const child={...first.components.child,namespace32:namespace};
+ const ledger=encodeSpendLedgerBackup(f.lc.seal({...f.state,operations:[...f.state.operations,...prior.map(row=>row.row)]}));
  return {...first,schema:2 as const,kind:'ready-maker-multicase-backup' as const,components:{...first.components,
   ltc:{...first.components.ltc,ledger},catalog:{...first.components.catalog,index:serializeBackupEnvelope(catalogIndex),locators:catalogRows.map(serializeBackupEnvelope)},
   settlement:{...first.components.settlement,index:serializeBackupEnvelope(settlementIndex),cases:caseRows.map(serializeBackupEnvelope)}},
-  children:[{child:first.components.child,originalChildDigest32:first.components.child.record.digest32},{child,originalChildDigest32:child.record.digest32}].sort((a,b)=>a.child.namespace32<b.child.namespace32?-1:a.child.namespace32>b.child.namespace32?1:0)};
+  children:[first.components.child,...prior.map(row=>row.child)].map(child=>({child,originalChildDigest32:child.record.digest32}))
+  .sort((a,b)=>a.child.namespace32<b.child.namespace32?-1:a.child.namespace32>b.child.namespace32?1:0)};
 }
 
 /** Inert event model only. It does not establish real Chrome storage, IDB durability or restart. */
@@ -382,8 +405,8 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
   }
 });
 
-for(const version of [2,3])test(`v${version} restores complete synthetic child and asset sets and leaves the profile quarantined`,async()=>{
- const original=await fixture();let bundle:any=multiBundle(original);
+for(const version of [2,3])test(`v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
+ const original=await fixture();let bundle:any=multiBundle(original, true);
  if(version===3){
    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
    const sealed=btc.seal({schema:1,genesis:original.state.genesis,revision:1,fence:original.state.fence,asset:'btc',namespace:btc.namespace,operations:[]}),{ciphertext,...header}=sealed;
@@ -391,6 +414,16 @@ for(const version of [2,3])test(`v${version} restores complete synthetic child a
    const inventory={...bundle.components.ltc,namespace32:btc.namespace,ledger:{...header,ciphertextHex:bytesToHex(ciphertext)},latch:{present:true,value:latch,digest32:cd(latch)}};
    bundle={...bundle,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:[{asset:'btc',inventory},{asset:'ltc',inventory:bundle.components.ltc}]};
  }
+ const ledger = decodeSpendLedgerBackup(bundle.components.ltc.ledger);
+ const sourceLedger = original.lc.open(ledger);
+ const incomplete = multiBundle(original);
+ incomplete.components.ltc.ledger = bundle.components.ltc.ledger;
+ assert.throws(() => original.codec.sealMulti(incomplete), /missing_protocol_hold/);
+ const overlapping = structuredClone(sourceLedger);
+ const reused = overlapping.operations[1]!;
+ reused.plan.inputs[0]!.txid = overlapping.operations[0]!.plan.inputs[0]!.txid;
+ reused.planDigest = jd(reused.plan);
+ assert.throws(() => original.lc.seal(overlapping), /conflicting_holds/);
  const archive=original.codec.sealMulti(bundle);
  const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:bundle.selected.descriptorDigest32,
   source:bundle.source,metadataDigest32:cd(bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
@@ -402,7 +435,15 @@ for(const version of [2,3])test(`v${version} restores complete synthetic child a
   const result=await restoreNativeSettlement(owner,wallet,ref);
   assert.equal(result.state,'imported-awaiting-historical-verification');
   const store=model.databases.get(PROTOCOL_DB)!;
-  assert.equal(store.fences!.length,2);assert.equal(store.records!.length,2);
+  assert.equal(store.fences!.length,bundle.children.length);assert.equal(store.records!.length,bundle.children.length);
+ const restoredLedger = model.databases.get(LTC_LEDGER_DB)!.wallets![0]!.value as typeof ledger;
+ assert.deepEqual(restoredLedger, ledger);
+ const targetLedger = await owner.captureLtcLedgerCodec(wallet);
+ const restored = targetLedger.open(restoredLedger);
+ assert.deepEqual(restored, sourceLedger);
+ assert.deepEqual(restored.operations.map(row => row.state), ['ReservedUnsigned', 'ReservedUnsigned', 'Submitted']);
+ const inputs = restored.operations.flatMap(row => row.plan.inputs.map(input => `${input.txid}:${input.vout}`));
+ assert.equal(new Set(inputs).size, inputs.length);
   assert.deepEqual(store.fences!.map(row=>row.key).sort(),bundle.children.map(row=>row.child.namespace32).sort());
   for(const row of bundle.children){const restored=store.records!.find(entry=>entry.key===row.child.namespace32);assert(restored);
    assert.equal(bytesToHex(restored.value as Uint8Array),row.child.record.ciphertextHex);}
