@@ -8,19 +8,19 @@ export interface PrivateBrowserCandidatePin {
 }
 export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCandidatePin>[]=Object.freeze([
   {
-    "evidenceSha256": "59e6b004c2e67bf5037b4dbe8a6b4513f689830a891ecb5fb8308639cc6077de",
+    "evidenceSha256": "5163b30b6276ebcca84fd232c9bea831b7568c126edd7a188dda2738833fbba6",
     "walletFingerprint": "58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3",
     "initial": {
       "schema": 1,
-      "reviewSha256": "f560687e4f93b13def3413ff49f6477d66fab2aa4df143beba1f46a27a963514",
+      "reviewSha256": "f49132340f5ac52ea16cc01066fd1edcd8d420fab557cc0b37e67bfd1b86c54c",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
-        "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
-        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
-        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
-        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
-        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
+        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
+        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
+        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439",
+        "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1"
       },
       "purpose": "ordinary-reverse-requester",
       "limits": {
@@ -33,15 +33,15 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
     },
     "historical": {
       "schema": 1,
-      "reviewSha256": "f560687e4f93b13def3413ff49f6477d66fab2aa4df143beba1f46a27a963514",
+      "reviewSha256": "f49132340f5ac52ea16cc01066fd1edcd8d420fab557cc0b37e67bfd1b86c54c",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
-        "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1",
-        "nativeInputsDigest32": "c177e9c3089c8ac455f84469cfadd7878a6e5c19137ce988f7b7bb179e8faefe",
-        "productGlueDigest32": "cdf90f800b780edb94244312609ef545d213940f128040e3d32a3fcbea3455e1",
-        "productWasmDigest32": "cf59b237bd869a0cc92f8abce76982691390be3c3ab69b2ff098a05d16b04fb1",
-        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439"
+        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
+        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
+        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439",
+        "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1"
       },
       "purpose": "historical-reverse-requester"
     }
