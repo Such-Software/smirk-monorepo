@@ -12,7 +12,7 @@ async function model(factory:(wire:Uint8Array,signal:AbortSignal,context:unknown
  const extract=(name:string)=>{const row=original.members.find(member=>ts.isMethodDeclaration(member)&&member.name.getText(tree)===name);assert(row);return row.getText(tree);};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
-  #revision=0;#busy=false;#notice=null;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
+  #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
   #maker;#taker;#followerRecovery;#fundedRecovery;#settlement;#forwardTakerCapture;#proposal;#removeTakerListener;
   #offers=new Map([[fixtureOffer.digest32,{offer:fixtureOffer,wire:new Uint8Array([1,2,3])}]]);#relays=['wss://selected.invalid/'];revoked=false;
   #check(){if(this.revoked)throw Error('revoked');} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){}

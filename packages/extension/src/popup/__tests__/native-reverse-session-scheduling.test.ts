@@ -12,7 +12,7 @@ async function model(factory:(proposal?:unknown)=>Promise<unknown>){
  const extract=(name:string)=>{const member=original.members.find(row=>ts.isMethodDeclaration(row)&&row.name.getText(tree)===name);assert(member);return member.getText(tree);};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
-  #revision=0;#busy=false;#notice=null;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
+  #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
   #reverseMaker;#reverseMakerOwner;#removeReverseMakerListener;#relays=[];revoked=false;onEmit=()=>{};
   #check(){if(this.revoked)throw Error('revoked');}
   #recordFailure(){} #emit(){this.#revision++;this.onEmit();return this.#revision;}
@@ -44,7 +44,7 @@ test('the actual reverse offer selection wipes its wire and retires a late reque
  const digest='12'.repeat(32),offer={proposal:{coin_from:'9',coin_to:'3'},digest32:digest,validUntil:'5000',eventId32:'34'.repeat(32)};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
-  #revision=0;#busy=false;#notice=null;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
+  #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
   #reverseOffers=new Map([['${digest}',{offer:fixtureOffer,wire:new Uint8Array([1,2,3])}]]);#relays=['wss://selected.invalid/'];
   #reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#removeReverseRequesterListener;revoked=false;
   #check(){if(this.revoked)throw Error('revoked');} #recordFailure(){} #emit(){return ++this.#revision;}
@@ -91,7 +91,7 @@ test('reverse request selection validates its candidate before configuring the e
  const extract=(name:string)=>{const member=original.members.find(row=>ts.isMethodDeclaration(row)&&row.name.getText(tree)===name);assert(member);return member.getText(tree);};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
-  #revision=0;#busy=false;#notice=null;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
+  #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
   #reverseMaker;#reverseMakerOwner;#reverseMakerMaxFee;#taker;#removeTakerListener;#relays=[];
   constructor(parent,owner){this.#reverseMaker=parent;this.#reverseMakerOwner=owner;}
   #check(){} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){} #reverseCurrent(){return true;}

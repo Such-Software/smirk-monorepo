@@ -31,7 +31,7 @@ async function sessionViewModel(f:any,kind:'forward'|'reverse'|'historical',owne
  const body=`class SessionView {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #closing=false;#maker;#firstCaseOwner;#reverseLeaderOwner;#settlement;#backupFile={phase:'not-prepared',platform:'browser'};#scopeKey='scope';#revision=1;#busy=true;#foregroundJobs=0;#backend={url:'http://127.0.0.1'};#style='namespaced';
-  #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;
+  #reverseMaker;#reverseMakerMaxFee;#reverseRequester;#reverseLeader;#reverseOffers=new Map();#taker;#followerRecovery;#offers=new Map();#offerScan='idle';#settlementView={state:'ready'};#fundedRecoveryView=null;#recoveries={state:'not-loaded'};#relays=[];#proposal=null;#notice=null;#backupPreparationFailure;
   constructor(handle,kind,owner){this.#settlement=handle;if(kind==='forward')this.#maker={view:()=>({phase:'active'})};if(kind==='reverse')this.#reverseLeaderOwner=owner;}
   // Public follower claims and private Alice continuation are outside this modeled role view.
   #privateContinuation=null;#privateDepositObservation=null;

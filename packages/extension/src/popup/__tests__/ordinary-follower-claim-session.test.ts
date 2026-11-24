@@ -22,7 +22,7 @@ async function model(f:ReturnType<typeof fixture>){
  const code=ts.transpileModule(`class ActualSession {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
  #taker=f.taker;#forwardTakerCapture={digest32:digest,eventId32:id,offer:f.offer};#relays=Object.freeze(['wss://relay.invalid/']);
- #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#jobs=new Set();
+ #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#backupPreparationFailure;#jobs=new Set();
  #check(){if(!f.valid())throw Error('closed');}#takerForeground(){this.#check();}#hasReverse(){return false;}#emit(){return ++this.#revision;}#recordFailure(){}
  changeRevision(){this.#revision++;} ${methods.join('\n')}
  }`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
