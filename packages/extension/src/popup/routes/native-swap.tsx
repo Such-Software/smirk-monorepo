@@ -58,7 +58,36 @@ type PublicOfferDetails = Readonly<{
  manager: NativeSwapSession; scopeKey: string; case32: string; revision: number; epoch: number;
  expiresAt: number; text: string;
 }>;
+// The WASM leader rejects with a data record rather than a JavaScript Error.
+function savedNativeHistoryFailure(error: object) {
+ try {
+  if (Object.getPrototypeOf(error) !== Object.prototype) return 'unverified';
+  const fields = Object.getOwnPropertyDescriptors(error);
+  if (Reflect.ownKeys(fields).length !== 5 || fields.schema?.value !== 1) return 'unverified';
+  const kind: unknown = fields.kind?.value, cause: unknown = fields.cause?.value;
+  const operation: unknown = fields.operation?.value, notWritten: unknown = fields.notWritten?.value;
+  if (typeof operation !== 'bigint' || operation < 0n || operation > 0xffffffffffffffffn) return 'unverified';
+  if (cause === 'leader storage refused') {
+   if ((kind === 'Conflict' || kind === 'LeaseLost') && operation === 0n && notWritten === null
+     || kind === 'OutcomeUnknown' && notWritten === null
+     || kind === 'ConfirmedNotWritten' && (notWritten === 'NotSubmitted' || notWritten === 'TerminalAbort')) return 'native-storage';
+   return 'unverified';
+  }
+  if (kind !== 'Refused' || operation !== 0n || notWritten !== null) return 'unverified';
+  switch (cause) {
+   case 'leader admission differs': return 'native-identity';
+   case 'leader preparation expired': return 'native-clock';
+   case 'leader busy': return 'native-busy';
+   case 'leader entropy unavailable': return 'native-entropy';
+   case 'leader preparation refused': return 'native-refused';
+   default: return 'unverified';
+  }
+ } catch {
+  return 'unverified';
+ }
+}
 function savedHistoryFailure(error: unknown) {
+ if (error !== null && typeof error === 'object' && !(error instanceof Error)) return savedNativeHistoryFailure(error);
  const cause: unknown = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'cause')?.value : undefined;
  switch (cause) {
   case 'backend': case 'artifact': case 'storage': case 'retirement': case 'canceled':
