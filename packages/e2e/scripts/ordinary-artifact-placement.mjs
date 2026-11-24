@@ -34,6 +34,24 @@ const BOB=Object.freeze({
  assemblyTerminalSha256:'0e07a35b3bdbfa98a2d74a6fd9ff316d21393538774b49a78cb7c4d31703673e',
  assemblyLogSha256:'71513341b31cfc359f95aa949442fa93836f9f4933abc483fa42e3c6f07f29a9',
 });
+const BOB_UPGRADE=Object.freeze({
+ ...BOB,
+ operationId:'0ca24b929ca50d42ef948543ece6d9ae',
+ candidateDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-98b69806-candidate-r4/staged',
+ candidateCommit:'98b698060c0d346038097a80df151aafa227db7e',
+ candidateGraph:'747cf6ea0edf1dab32cd2c9a5256fe2a3923033d91510439a0ee19ebe8b37dfd',
+ predecessorGraph:'c0fd6587531fb61c5be6fcc3a3a52d5f9a75199a30898f930ab6341d5bb03d00',
+ assemblyResultSha256:'398c79416d8464dfbe05e9b7935b9b22c6a408389e202cea71f953ee89a76eca',
+ assemblyTerminalSha256:'896feb15041c46a890fe16f6c85b00f1bd9914a14c141944810b0772f73318b8',
+ assemblyLogSha256:'97c5a74e3fe0da0fe0a55359cfcbd8c998a10eec758e965bec2ce4897808147a',
+});
+const upgradedBob=review=>bobPlacement(review)&&review.candidateClientCommit===BOB_UPGRADE.candidateCommit;
+const bobCohort=review=>upgradedBob(review)?BOB_UPGRADE:BOB;
+const REINSTALLED_BOB_COMPLETION=Object.freeze({
+ path:BASE+'/ordinary-placement/runs/7f108e133fff47879f19db5310cbc1cf/completion.json',
+ sha256:'44d2fde58a373330b5efa9e2659eeb3d77071072d556b4c51312385f3c66f43c',
+});
+const REINSTALLED_ALICE_BACKUP=ORIGINAL.extension+'.pre-ordinary-7f108e133fff47879f19db5310cbc1cf';
 const bobPlacement=review=>review.evidence?.kind===BOB_ASSEMBLY;
 const aliceRestoration=review=>review.evidence?.kind===DEBIAN_ASSEMBLY&&Object.hasOwn(review,'retiredBob');
 const debianPlacement=review=>review.evidence?.kind===DEBIAN_ASSEMBLY||bobPlacement(review);
@@ -196,9 +214,11 @@ function reviewShape(review,expected){
  need(Object.values(review.native).every(v=>hex(v)),'placement_native_schema');
  need(review.evidence&&MODES.includes(review.evidence.kind),'placement_evidence_kind');
  if(bob){
+  const cohort=bobCohort(review);
+  if(upgradedBob(review))need(review.operationId===cohort.operationId,'placement_bob_upgrade_operation');
   fields(review.alice,['profileIdentity','process','retirement'],'placement_bob_alice_retirement_schema');
-  need(review.candidateDirectory===BOB.candidateDirectory&&review.candidateClientCommit===BOB.candidateCommit
-   &&review.oldArtifactSha256===BOB.predecessorGraph&&review.newArtifactSha256===BOB.candidateGraph
+  need(review.candidateDirectory===cohort.candidateDirectory&&review.candidateClientCommit===cohort.candidateCommit
+   &&review.oldArtifactSha256===cohort.predecessorGraph&&review.newArtifactSha256===cohort.candidateGraph
    &&profileDigest(review.profileIdentity)===BOB.profileSha256&&profileDigest(review.alice.profileIdentity)===BOB.aliceProfileSha256,
    'placement_bob_exact_predecessor_candidate_profiles');
   for(const receipt of [review.process,review.retirement,review.alice.process,review.alice.retirement])
@@ -241,6 +261,7 @@ async function retirement(review,h){
   const alice=await profileRetirement(review.alice,RESTORED_ALICE,h,{debian:true});
   need(observed.processReceipt.processGroup!==alice.processReceipt.processGroup||observed.processReceipt.start!==alice.processReceipt.start,
    'placement_bob_distinct_browser_observations');
+  if(upgradedBob(review))await bobUpgradePredecessor(h);
  }
  if(aliceRestoration(review)){
   await originalBobPlacement(review,h);
@@ -249,6 +270,22 @@ async function retirement(review,h){
    'placement_alice_restore_distinct_browser_observations');
  }
  return observed;
+}
+async function bobUpgradePredecessor(h){
+ const prior=await jsonReference(REINSTALLED_BOB_COMPLETION,h,65536);
+ need(prior.schema===1&&prior.kind==='ordinary-public-artifact-placement-complete'
+  &&prior.operationId==='7f108e133fff47879f19db5310cbc1cf'&&prior.sourceCommit==='ddf8dc34a422f3a488b8d021754ce579bee676e3'
+  &&prior.mode===BOB_ASSEMBLY&&prior.walletRole==='bob'&&prior.backup===REINSTALLED_ALICE_BACKUP
+  &&prior.oldArtifactSha256===BOB.predecessorGraph&&prior.newArtifactSha256===BOB_UPGRADE.predecessorGraph
+  &&prior.originalPathRetained===true&&prior.oldGraphRetained===true&&prior.aliceGraphRetained===true
+  &&prior.cooperativeOwnerReleased===true&&prior.bothProfilesQuiescent===true&&prior.financialAuthority===false,
+  'placement_bob_upgrade_prior_completion');
+ need((await h.inventory(REINSTALLED_ALICE_BACKUP)).sha256===BOB.predecessorGraph,
+  'placement_bob_upgrade_alice_archive_changed');
+ for(const name of ['SingletonLock','SingletonCookie','SingletonSocket'])
+  await absent(join(BASE+'/carol-vault-profile-r1',name),'placement_bob_upgrade_carol_profile_lock');
+ await absent('/home/jw/Build/smirk-p8-deb-20261121/carol-xmr-quote-owner/recovery-owner.lock',
+  'placement_bob_upgrade_carol_quote_owner');
 }
 async function originalBobPlacement(review,h){
  const proof=await jsonReference(review.retiredBob.placement,h,65536);
@@ -275,7 +312,7 @@ function nativeGraph(inventory,review,h){
  return {provenanceSha256:hash(raw),manifestSha256:hash(inventory.bytes.get('manifest.json'))};
 }
 async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
- const e=review.evidence,bob=bobPlacement(review);
+ const e=review.evidence,bob=bobPlacement(review),cohort=bobCohort(review);
  fields(e,['kind','assessment'],'placement_debian_evidence_schema');
  const proofPath=reviewPath+'.source-proof.json';
  await directory(dirname(proofPath),{privateLeaf:true});
@@ -303,9 +340,9 @@ async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
   'placement_debian_proof_binding');
  if(bob)need(row.walletRole==='bob'&&row.aliceProfileIdentitySha256===profileDigest(review.alice.profileIdentity)
   &&row.aliceProcessSha256===review.alice.process.sha256&&row.aliceRetirementSha256===review.alice.retirement.sha256
-  &&row.assessmentSha256===BOB.assessmentSha256&&row.nativeAdmissionSha256===BOB.nativeAdmissionSha256
-  &&row.candidateEvidenceSha256===BOB.candidateEvidenceSha256&&row.assemblyLogSha256===BOB.assemblyLogSha256
-  &&row.assemblyResultSha256===BOB.assemblyResultSha256&&row.assemblyTerminalSha256===BOB.assemblyTerminalSha256,
+  &&row.assessmentSha256===cohort.assessmentSha256&&row.nativeAdmissionSha256===cohort.nativeAdmissionSha256
+  &&row.candidateEvidenceSha256===cohort.candidateEvidenceSha256&&row.assemblyLogSha256===cohort.assemblyLogSha256
+  &&row.assemblyResultSha256===cohort.assemblyResultSha256&&row.assemblyTerminalSha256===cohort.assemblyTerminalSha256,
   'placement_bob_proof_scope');
  need([row.candidateTree,row.protectedHead].every(value=>hex(value,40))&&[row.assemblyResultSha256,row.assemblyTerminalSha256,row.assemblyLogSha256,
   row.nativeAdmissionSha256,row.candidateEvidenceSha256].every(value=>hex(value)),'placement_debian_proof_digests');
