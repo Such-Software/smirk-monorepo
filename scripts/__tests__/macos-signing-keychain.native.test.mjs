@@ -42,6 +42,36 @@ function explicitSyntheticTrustRefusal(result,binary) {
   || (lines.length===2&&lines[0]===message&&[`${binary}: CSSMERR_TP_NOT_TRUSTED`,`${binary}: errSecInternalComponent`].includes(error));
 }
 
+// The original macOS 15 runner recorded this error in unified logging even
+// when codesign did not report the trust result on stderr.
+function currentSyntheticTrustEvents(output,pid,startedAt,endedAt) {
+ if(typeof output!=='string'||Buffer.byteLength(output)>65536)return false;
+ let rows;
+ try{rows=JSON.parse(output)}catch{return false}
+ if(!Array.isArray(rows)||rows.length>128)return false;
+ let matched=false;
+ for(const row of rows){
+  if(!row||typeof row!=='object'||Array.isArray(row)||typeof row.timestamp!=='string')return false;
+  const timestamp=Date.parse(row.timestamp);
+  if(!Number.isFinite(timestamp))return false;
+  if(timestamp<startedAt||timestamp>endedAt)continue;
+  if(row.processImagePath!=='/usr/bin/codesign'||typeof row.eventMessage!=='string')return false;
+  if(!Number.isSafeInteger(row.processID)||row.processID<=1)return false;
+  if(Object.hasOwn(row,'processIdentifier')&&row.processIdentifier!==row.processID)return false;
+  if(row.processID===pid&&/\bCSSMERR_TP_NOT_TRUSTED\b/.test(row.eventMessage))matched=true;
+ }
+ return matched;
+}
+
+function loggedSyntheticTrustRefusal(result,binary,startedAt,endedAt,readLog) {
+ if(result.status!==1||result.error||result.signal||result.stdout!==''||!Number.isSafeInteger(result.pid)||result.pid<=1
+  ||!Number.isSafeInteger(startedAt)||!Number.isSafeInteger(endedAt)||endedAt<startedAt||endedAt-startedAt>30000)return false;
+ const internal=`${binary}: errSecInternalComponent\n`;
+ if(!['',internal,`${binary}: replacing existing signature\n${internal}`].includes(result.stderr))return false;
+ const log=readLog();
+ return log.status===0&&!log.error&&!log.signal&&currentSyntheticTrustEvents(log.stdout,result.pid,startedAt,endedAt);
+}
+
 function assertOwnedTarget(binary,before,contents){
  const current=lstatSync(binary);
  assert.ok(realpathSync(binary)===binary&&current.isFile()&&current.uid===process.getuid()&&current.nlink===1
@@ -73,6 +103,33 @@ test('only exact explicit synthetic signer trust refusals admit the ad-hoc proof
   `unclassified CSSMERR_TP_NOT_TRUSTED\n`])assert.equal(explicitSyntheticTrustRefusal(request(stderr),binary),false);
  for(const other of [{status:0},{status:2},{stdout:'foreign output'},{error:{code:'ETIMEDOUT'}},{signal:'SIGTERM'}]){
   assert.equal(explicitSyntheticTrustRefusal(request(`${explicit}\n`,other),binary),false);
+ }
+});
+
+test('a native trust event can qualify only the exact synthetic codesign process and invocation',()=>{
+ const binary='/private/fixture/owned-binary',pid=2352,startedAt=Date.parse('2026-11-24T14:42:46.475Z'),endedAt=startedAt+50;
+ const result={status:1,pid,stdout:'',stderr:''};
+ const event={timestamp:'2026-11-24 14:42:46.500000+0000',processImagePath:'/usr/bin/codesign',
+  processID:pid,eventMessage:'CSSMERR_TP_NOT_TRUSTED'};
+ const check=(signed=result,rows=[event],log={})=>loggedSyntheticTrustRefusal(signed,binary,startedAt,endedAt,
+  ()=>({status:0,stdout:JSON.stringify(rows),...log}));
+ assert.equal(check(),true);
+ assert.equal(check({...result,stderr:`${binary}: errSecInternalComponent\n`}),true);
+ for(const stderr of ['unknown error','errSecInteractionNotAllowed','no identity found','-25300',
+  `${binary}: errSecInternalComponent\n${binary}: permission denied\n`]){
+  assert.equal(check({...result,stderr}),false);
+ }
+ for(const change of [{processID:pid+1},{processID:String(pid)},{processIdentifier:pid+1},
+  {timestamp:'2026-11-24 14:41:46.500000+0000'},{timestamp:'2026-11-24 14:42:46.550000+0000'},
+  {eventMessage:'CSSMERR_TP_NOT_TRUSTED_OTHER'},{processImagePath:'/usr/bin/security'}]){
+  assert.equal(check(result,[{...event,...change}]),false);
+ }
+ for(const rows of [[],null,[event,null],Array(129).fill(event)])assert.equal(check(result,rows),false);
+ for(const log of [{status:1},{signal:'SIGTERM'},{error:{code:'ETIMEDOUT'}},{stdout:'invalid'},{stdout:' '.repeat(65_537)}]){
+  assert.equal(check(result,[event],log),false);
+ }
+ for(const change of [{status:0},{status:2},{stdout:'foreign'},{error:{code:'ENOENT'}},{signal:'SIGKILL'},{pid:1}]){
+  assert.equal(loggedSyntheticTrustRefusal({...result,...change},binary,startedAt,endedAt,()=>assert.fail('Unqualified failure read the log')),false);
  }
 });
 
@@ -127,8 +184,13 @@ test('native helper imports and signs through the fixed adapter without changing
  const compiled=lstatSync(binary),contents=readFileSync(binary);
  assertOwnedTarget(binary,compiled,contents);
  const runAdapter=args=>f.run('/bin/bash',[join(root,'scripts/ci/codesign-with-private-keychain.sh'),...args]);
+ const startedAt=Date.now();
  const signed=runAdapter(['--force','--sign',fingerprint,'--timestamp=none',binary]);
- if(explicitSyntheticTrustRefusal(signed,binary)){
+ const endedAt=Date.now();
+ const readTrustLog=()=>f.run('/usr/bin/log',['show','--style','json','--last','1m','--info','--debug','--predicate',
+  'processImagePath == "/usr/bin/codesign" AND eventMessage CONTAINS "CSSMERR_TP_NOT_TRUSTED"'],
+  {timeout:8000,maxBuffer:65536,env:{PATH:'/usr/bin:/bin',LANG:'C',LC_ALL:'C'}});
+ if(explicitSyntheticTrustRefusal(signed,binary)||loggedSyntheticTrustRefusal(signed,binary,startedAt,endedAt,readTrustLog)){
   assertOwnedTarget(binary,compiled,contents);
   proveKeychainScope();
   proveAdHocSignature(runAdapter,f.run,binary);
