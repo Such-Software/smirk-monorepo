@@ -181,7 +181,7 @@ async function publicCaseSessionModel(exporter:(maker:object)=>Promise<unknown>)
  const ts=(await import('typescript')).default,source=ts.createSourceFile('session.ts',await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const owner=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(owner&&ts.isClassDeclaration(owner));
  const methods=['publicStockCase','#run','#emit','subscribe'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(source)===name);assert(method);return method.getText(source);});
- const code=ts.transpileModule(`class ActualPublicSession{#maker;#revision=0;#busy=false;#notice=null;#jobs=new Set();#closed=false;#closing=false;#listeners=new Set();#finishQueued;
+ const code=ts.transpileModule(`class ActualPublicSession{#maker;#revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#closed=false;#closing=false;#listeners=new Set();#finishQueued;
  constructor(maker){this.#maker=maker;}#check(){if(this.#closed)throw false;}#owner(){this.#check();if(!this.#maker)throw undefined;return this.#maker;}#snapshot(){return{closed:this.#closed,busy:this.#busy,revision:this.#revision};}#recordFailure(){}
  changeMaker(maker){this.#maker=maker;this.#revision++;}changeRevision(){this.#revision++;}pending(){return this.#jobs.size;}close(){this.#closed=true;this.#closing=true;}
  queueSameMakerWork(){return this.#run(async()=>{this.#maker.phase='changed';await new Promise(resolve=>{this.#finishQueued=resolve;});});}finishQueuedWork(){this.#finishQueued?.();}

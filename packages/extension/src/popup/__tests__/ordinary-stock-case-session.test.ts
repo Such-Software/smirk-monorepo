@@ -30,7 +30,7 @@ async function model(f:ReturnType<typeof fixture>){
  const code=ts.transpileModule(`class ActualSession{
  pair=LEGACY_NATIVE_CHAIN_PAIR;
  #maker;#taker;#forwardTakerCapture;#reverseMaker;#reverseMakerOwner;#reverseRequester;#reverseRequesterOwner;#reverseRequesterOffer;#reverseLeader;
- #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#relays=Object.freeze(['relay']);#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#jobs=new Set();
+ #wallet={fingerprint:'wallet'};#backend={url:'backend'};#style='test';#relays=Object.freeze(['relay']);#revision=0;#busy=false;#foregroundJobs=0;#notice=null;#backupPreparationFailure;#jobs=new Set();
  constructor(){if(f.role==='forwardMaker'){this.#maker=f.forwardMaker;}else if(f.role==='forward'){this.#taker=f.forward;this.#forwardTakerCapture={digest32:digest,eventId32:id,offer:offer(false),owner:f.forwardOwner};}else if(f.role==='maker'){this.#reverseMaker=f.reverse;this.#reverseMakerOwner=f.reverseOwner;}else{this.#reverseRequester=f.reverse;this.#reverseRequesterOwner=f.reverseOwner;this.#reverseRequesterOffer=offer(true);}}
  #check(){if(!f.valid())throw Error('closed');}#takerForeground(){this.#check();}#reverseCurrent(){return f.valid();}#emit(){return ++this.#revision;}#recordFailure(){}
  changeRevision(){this.#revision++;} replaceMaker(){this.#maker={};} ${methods.join('\n')}
