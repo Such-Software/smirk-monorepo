@@ -15,7 +15,7 @@ const handlers = (over: Partial<ProviderHandlers> = {}): ProviderHandlers => ({
 test('missing configuration and unfinished routes never become swap choices', () => {
   const cards = swapProviderCards(undefined, undefined);
   assert.ok(!cards.some(c => c.id === 'trocador'), 'Trocador needs configured wallet pairs');
-  assert.ok(!cards.some(c => c.id === 'thorchain'), 'THORChain needs a live pair');
+  assert.ok(!cards.some(c => c.id === 'thorchain'), 'THORChain needs a configured route');
   assert.ok(!cards.some(c => c.id === 'p2p_nostr'), 'peer entry needs an admitted handler');
   assert.ok(cards.every(c => c.status === 'active'));
 });
@@ -25,12 +25,12 @@ test('retired provider is absent even if a consumer still supplies live handlers
   assert.ok(!cards.some(c => c.id === 'nonlogs'));
 });
 
-test('only a configured Trocador and live, offered THORChain become provider choices', () => {
+test('configured Trocador and THORChain become provider choices', () => {
   const cards = swapProviderCards(handlers({ fromAssets: ['btc'], toAssets: ['ltc'] }), undefined, false, false, true);
   assert.ok(cards.some(c => c.id === 'trocador'));
   assert.ok(cards.some(c => c.id === 'thorchain' && c.status === 'active'));
   assert.ok(cards.every(c => c.status === 'active' && !c.badge));
-  for (const unavailable of [handlers({ onCheck() {} }), handlers({ offered: false, fromAssets: ['btc'], toAssets: ['ltc'] }), handlers({ fromAssets: ['btc'], toAssets: ['btc'] })]) {
+  for (const unavailable of [handlers(), handlers({ offered: false, fromAssets: ['btc'], toAssets: ['ltc'] }), handlers({ fromAssets: ['btc'], toAssets: ['btc'] })]) {
     assert.ok(!swapProviderCards(unavailable, undefined).some(c => c.id === 'thorchain'));
   }
 });
@@ -51,12 +51,14 @@ test('chooser contains no branded link-outs or unfinished choices and contacts n
       fromAssets: [], toAssets: [], resolveBalance: () => null, parseAmount: () => null,
       onTrocadorQuote: noop, onTrocadorConfirm: noop, onOpenSend() {},
       onOpenPeerToPeer: async () => {},
-      thorchain: handlers({ onCheck() { checks++; }, unavailableReason: 'This checks the public gateway.' }),
+      thorchain: handlers({ discovery: { scope: 'wallet', disclosure: 'This checks the public gateway.',
+        async check() { checks++; return { fromAssets: [], toAssets: [], chains: [] }; } } }),
       nonlogs: handlers({ fromAssets: ['wow'], toAssets: ['btc'] }),
     }) }));
     assert.match(html, /data-testid="swap-provider-p2p_nostr"/);
-    assert.match(html, /data-testid="swap-check-thorchain"/);
-    assert.doesNotMatch(html, /data-testid="swap-provider-(trocador|thorchain|nonlogs|serai|native_atomic)"/);
+    assert.match(html, /data-testid="swap-provider-thorchain"/);
+    assert.doesNotMatch(html, /data-testid="swap-check-thorchain"/);
+    assert.doesNotMatch(html, /data-testid="swap-provider-(trocador|nonlogs|serai|native_atomic)"/);
     assert.doesNotMatch(html, /NonLogs|CEXSwap|BasicSwap|coming soon|In development|neroswap\.com/i);
     assert.equal(checks, 0);
   } finally { store.destroy(); }

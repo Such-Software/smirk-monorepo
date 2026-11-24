@@ -14,12 +14,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ThorchainSwap, type SwapError } from '@smirk/swap';
+import { api, invalidateCapabilities, type BackendCapabilities } from '@smirk/core';
 
 import {
   MAX_REQUOTE_DRIFT_BPS,
   confirmThorchainSwap,
   thorchainGatewayHost,
   thorchainQuoteSummary,
+  thorchainSwap,
 } from '../thorchain';
 
 const MAIN = JSON.parse(
@@ -59,6 +61,108 @@ function market(bindingDriftBps: number) {
 async function indicative(swap: ThorchainSwap) {
   return thorchainQuoteSummary(await swap.quote({ fromAsset: 'btc', toAsset: 'ltc', fromAmount: '1000000' }));
 }
+
+test('chooser and wizard retries read the current wallet-server THORChain switch', async (t) => {
+  invalidateCapabilities();
+  t.after(invalidateCapabilities);
+  let enabled = true;
+  let reachable = true;
+  t.mock.method(api, 'getCapabilities', async () => {
+    if (!reachable) throw new Error('wallet server unavailable');
+    return { data: { swaps: { thorchain: { enabled } } } as BackendCapabilities };
+  });
+  const gatewayReads: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = new URL(url).pathname;
+    gatewayReads.push(path);
+    if (path.endsWith('/thorchain/pools')) return Response.json(MAIN.pools);
+    if (path.endsWith('/thorchain/inbound_addresses')) return Response.json(MAIN.inbound_addresses);
+    throw new Error('unexpected gateway request');
+  });
+
+  const swap = thorchainSwap();
+  assert.ok((await swap.configuredPairs(['btc', 'ltc'])).length > 0);
+  enabled = false;
+  assert.deepEqual(await swap.configuredPairs(['btc', 'ltc']), []);
+  assert.deepEqual(gatewayReads, [], 'first-party discovery never contacts the gateway');
+
+  enabled = true;
+  assert.ok((await swap.configuredPairs(['btc', 'ltc'])).length > 0);
+  assert.deepEqual(gatewayReads, []);
+  assert.equal((await swap.availability(true)).btc.available, true);
+  const enabledReads = gatewayReads.length;
+  assert.ok(enabledReads > 0);
+
+  enabled = false;
+  const disabled = await swap.availability(true);
+  assert.equal(disabled.btc.available, false);
+  assert.equal(disabled.ltc.available, false);
+  assert.match(disabled.btc.reason!, /turned off/);
+  assert.equal(gatewayReads.length, enabledReads, 'a switched-off retry sends no gateway request');
+
+  reachable = false;
+  assert.equal((await swap.availability(true)).btc.available, false, 'an unreadable refresh cannot erase a known disabled policy');
+  assert.equal(gatewayReads.length, enabledReads);
+
+  reachable = true;
+  enabled = true;
+  const recovered = await swap.availability(true);
+  assert.ok(recovered.btc.available && recovered.ltc.available, 'a newly enabled retry restores the route');
+  assert.ok(gatewayReads.slice(enabledReads).some((read) => read.endsWith('/thorchain/inbound_addresses')));
+});
+
+test('a late enabled response cannot contact the gateway after a newer disabled policy', async (t) => {
+  const initialBackend = api.getBaseUrl();
+  api.setBaseUrl('https://policy-race.example/api/v1');
+  t.after(() => { api.setBaseUrl(initialBackend); invalidateCapabilities(); });
+  const policyResponse = (enabled: boolean) => ({ data: { swaps: { thorchain: { enabled } } } as BackendCapabilities });
+  let finish!: (response: ReturnType<typeof policyResponse>) => void;
+  let delayed = true;
+  t.mock.method(api, 'getCapabilities', () => delayed
+    ? new Promise<ReturnType<typeof policyResponse>>((resolve) => { finish = resolve; })
+    : Promise.resolve(policyResponse(false)));
+  const gateway = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected gateway request'); });
+  const swap = thorchainSwap();
+
+  const stale = swap.availability(true);
+  delayed = false;
+  assert.equal((await swap.availability(true)).btc.available, false);
+  finish(policyResponse(true));
+  await assert.rejects(stale, /newer THORChain policy check/);
+
+  delayed = true;
+  const beforeSwitch = api.getBaseUrl();
+  const detached = swap.availability(true);
+  api.setBaseUrl('https://other-policy-race.example/api/v1');
+  api.setBaseUrl(beforeSwitch);
+  finish(policyResponse(true));
+  await assert.rejects(detached, /wallet server changed/);
+  assert.equal(gateway.mock.callCount(), 0);
+});
+
+test('a wallet server keeps its own disabled policy across a switch and unavailable read', async (t) => {
+  const initialBackend = api.getBaseUrl();
+  const serverA = 'https://closed-policy.example/api/v1';
+  const serverB = 'https://open-policy.example/api/v1';
+  t.after(() => { api.setBaseUrl(initialBackend); invalidateCapabilities(); });
+  let reachable = true;
+  t.mock.method(api, 'getCapabilities', async () => {
+    if (!reachable) throw new Error('wallet server unavailable');
+    return { data: { swaps: { thorchain: { enabled: api.getBaseUrl() === serverB } } } as BackendCapabilities };
+  });
+  const gateway = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected gateway request'); });
+  const swap = thorchainSwap();
+
+  api.setBaseUrl(serverA);
+  assert.deepEqual(await swap.configuredPairs(['btc', 'ltc']), []);
+  api.setBaseUrl(serverB);
+  assert.ok((await swap.configuredPairs(['btc', 'ltc'])).length > 0);
+  api.setBaseUrl(serverA);
+  reachable = false;
+  assert.equal((await swap.availability(true)).btc.available, false);
+  assert.deepEqual(await swap.configuredPairs(['btc', 'ltc']), []);
+  assert.equal(gateway.mock.callCount(), 0);
+});
 
 test('the fee row carries THORChain\'s own fees, in the destination asset, as part of the estimate', async () => {
   const shown = await indicative(market(0).swap);

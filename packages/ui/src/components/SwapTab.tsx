@@ -216,9 +216,8 @@ export interface SwapTabProps {
   onResumeSwap?: (swap: SwapSummary) => Promise<void> | void;
   resolveIcon?: (iconKey: string) => string | undefined;
   /**
-   * THORChain. Pairs are decided live by the consumer using the provider's
-   * state and wallet server policy. Without a usable pair, only an explicit
-   * availability check and its status may be shown.
+   * THORChain. The consumer checks configured wallet routes for discovery
+   * and resolves live pairs only when the user opens the provider wizard.
    */
   thorchain?: ThorchainHandlers;
   /** Retained provider status only. New trades through this provider are closed. */
@@ -232,22 +231,20 @@ export type ProviderHandlers = ThorchainHandlers;
 export interface ThorchainHandlers {
   fromAssets: ReadonlyArray<string>;
   toAssets: ReadonlyArray<string>;
-  /** Shown on the provider card when no pair is live. */
+  /** Shown in the wizard when the wallet-server policy admits no route. */
   unavailableReason?: string;
-  /**
-   * Whether the wallet server offers this provider (its `/capabilities`
-   * switch). `false` hides it; a usable pair is also required before it
-   * becomes a new-swap choice.
-   */
+  /** The chooser hides providers explicitly turned off by wallet policy. */
   offered?: boolean;
-  /**
-   * Ask the provider whether it is live. Opening the Swap tab is not a
-   * request to contact a third party, so a provider that answers from its
-   * own servers is checked only when the user taps its card (or has already
-   * chosen it). Present while there is no live answer and no check running;
-   * this is an availability action, separate from the new-swap choices.
-   */
-  onCheck?: () => void;
+  /** Selecting this configured provider consents to the disclosed live check. */
+  discovery?: {
+    scope: string;
+    disclosure: string;
+    check: () => Promise<{
+      fromAssets: ReadonlyArray<string>;
+      toAssets: ReadonlyArray<string>;
+      chains: ReadonlyArray<{ asset: string; available: boolean; reason?: string }>;
+    }>;
+  };
   onQuote: (req: { fromAsset: string; toAsset: string; fromAmountAtomic: string }) => Promise<SwapQuoteSummary>;
   onConfirm: (args: { quote: SwapQuoteSummary; toAddress: string; refundAddress: string }) => Promise<SwapInFlight>;
   onFetchStatus?: (id: string) => Promise<SwapInFlight>;
@@ -332,7 +329,7 @@ const liveProvider = (h: ProviderHandlers | undefined): boolean =>
 const tickerList = (h: ProviderHandlers): string =>
   [...new Set([...h.fromAssets, ...h.toAssets])].map((a) => a.toUpperCase()).join(', ');
 
-/** Only configured routes with usable pairs become new-swap choices.
+/** Configured THORChain routes check live pairs inside the wizard.
  * The legacy provider argument remains for saved-trade consumers, never discovery.
  * A native entry opens discovery and saved swaps; each operation retains its own admission.
  */
@@ -347,8 +344,11 @@ export function swapProviderCards(
   return PROVIDERS.flatMap(p => {
     if (p.id === 'trocador') return trocadorAvailable ? [p] : [];
     if (p.id === 'native_atomic') return nativeEntry && localSwaps ? [p] : [];
-    if (p.id === 'thorchain') return liveProvider(thor)
-      ? [{ ...p, blurb: `Cross-chain pools. Available assets: ${tickerList(thor!)}.` }] : [];
+    if (p.id === 'thorchain') {
+      if (thor?.offered === false) return [];
+      if (thor?.discovery) return [{ ...p, blurb: thor.discovery.disclosure }];
+      return liveProvider(thor) ? [{ ...p, blurb: `Cross-chain pools. Available assets: ${tickerList(thor!)}.` }] : [];
+    }
     return nativeEntry || localSwaps ? [{ ...p, ...(nativeEntry && savedPeerOnly
       ? { name: 'Find saved peer-to-peer swaps', blurb: 'Find saved swap status and recovery options.' } : {}) }] : [];
   });
@@ -466,17 +466,6 @@ export function SwapTab(props: SwapTabProps) {
       .finally(() => { peerEntry.current.pending = false; });
   };
 
-  // A THORChain wizard restored from an earlier session is the user's own
-  // choice of provider, so it may ask THORChain, once per mount (a failed
-  // check must not loop); the provider list never does.
-  const thorNeedsCheck = thorchain.active && !thorchain.fields.viewDismissed && !!thor?.onCheck && !liveProvider(thor);
-  const thorAutoChecked = useRef(false);
-  useEffect(() => {
-    if (!thorNeedsCheck || thorAutoChecked.current) return;
-    thorAutoChecked.current = true;
-    thor!.onCheck!();
-  }, [thorNeedsCheck]);
-
   if (localOpen && props.localSwaps) {
     return <LocalSwapControl handlers={props.localSwaps} onClose={() => setLocalOpen(false)} />;
   }
@@ -539,14 +528,6 @@ export function SwapTab(props: SwapTabProps) {
             );
           })}
         </div>
-        {thor && thor.offered !== false && !liveProvider(thor) && (
-          <section aria-label="Swap availability">
-            {thor.onCheck && <button type="button" data-testid="swap-check-thorchain" onClick={thor.onCheck}>
-              Check THORChain availability
-            </button>}
-            {thor.unavailableReason && <p role="status">{thor.unavailableReason}</p>}
-          </section>
-        )}
         {cards.length === 0 && <p>{props.unavailableReason ?? 'No swap routes are available for this wallet right now.'}</p>}
       </div>
     );
@@ -590,6 +571,10 @@ export function SwapTab(props: SwapTabProps) {
   return (
     <TrocadorWizard
       provider={card}
+      {...(usingThor && thor.offered !== false && thor.discovery ? {
+        thorchainDiscovery: { ...thor.discovery, scope: JSON.stringify([wizard.startedAt, thor.discovery.scope]) },
+      } : {})}
+      {...(usingThor && thor.unavailableReason ? { pairUnavailableReason: thor.unavailableReason } : {})}
       fields={wizard.fields}
       step={stepFromFields}
       patchFields={(patch) => wizard.patchFields(patch, wizard.startedAt)}
@@ -726,7 +711,7 @@ function SwapHeader() {
           lineHeight: 1.5,
         }}
       >
-        Choose an available swap route. Review the terms and fees before confirming.
+        Choose a swap route. Review the terms and fees before confirming.
       </div>
     </header>
   );
@@ -834,6 +819,8 @@ function ProviderRow({
 
 interface TrocadorWizardProps {
   provider: ProviderCard;
+  thorchainDiscovery?: ThorchainHandlers['discovery'];
+  pairUnavailableReason?: string;
   fields: Partial<TrocadorFields>;
   step: 0 | 1 | 2 | 3;
   patchFields: (patch: Partial<TrocadorFields>) => Promise<void>;
@@ -865,6 +852,19 @@ function TrocadorWizard(props: TrocadorWizardProps) {
   const { fields, step } = props;
   const setStep = (next: 0 | 1 | 2 | 3) => void props.patchFields({ step: next });
   const canGoBack = step > 0 && step < 3;
+  const pairProps: Parameters<typeof PairStep>[0] = {
+    fromAssets: props.fromAssets,
+    toAssets: props.toAssets,
+    fields,
+    resolveBalance: props.resolveBalance,
+    parseAmount: props.parseAmount,
+    onPatch: (patch) => void props.patchFields(patch),
+    onQuote: async (request) => {
+      const quote = await props.onQuote(request);
+      await props.patchFields({ quote, step: 1 });
+    },
+    ...(props.resolveIcon ? { resolveIcon: props.resolveIcon } : {}),
+  };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Single-row compact header: back chevron + badge + title + step
@@ -920,20 +920,11 @@ function TrocadorWizard(props: TrocadorWizardProps) {
         </button>
       </header>
 
-      {step === 0 && (
-        <PairStep
-          fromAssets={props.fromAssets}
-          toAssets={props.toAssets}
-          fields={fields}
-          resolveBalance={props.resolveBalance}
-          parseAmount={props.parseAmount}
-          onPatch={(p) => void props.patchFields(p)}
-          onQuote={async (q) => {
-            const sum = await props.onQuote(q);
-            await props.patchFields({ quote: sum, step: 1 });
-          }}
-          {...(props.resolveIcon ? { resolveIcon: props.resolveIcon } : {})}
-        />
+      {step === 0 && (props.thorchainDiscovery
+        ? <ThorchainPairStep {...pairProps} key={props.thorchainDiscovery.scope} check={props.thorchainDiscovery.check} />
+        : props.pairUnavailableReason
+          ? <p role="status">{props.pairUnavailableReason}</p>
+          : <PairStep {...pairProps} />
       )}
 
       {step === 1 && fields.quote && (
@@ -1014,6 +1005,59 @@ function TrocadorWizard(props: TrocadorWizardProps) {
 }
 
 // ----- Step 0: Pair ----------------------------------------------------
+
+type CheckThorchain = NonNullable<ThorchainHandlers['discovery']>['check'];
+
+function ThorchainPairStep({ check, ...props }: Parameters<typeof PairStep>[0] & { check: CheckThorchain }) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<CheckThorchain>> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const currentCheck = useRef(check);
+  currentCheck.current = check;
+  useEffect(() => {
+    let alive = true;
+    void Promise.resolve().then(() => alive ? currentCheck.current() : undefined).then((availability) => {
+      if (alive && availability) setResult(availability);
+    }).catch((cause: unknown) => {
+      if (alive) setError(cause instanceof Error && cause.message ? cause.message : 'THORChain is unreachable.');
+    });
+    return () => { alive = false; };
+  }, [attempt]);
+
+  if (!result && !error) return <p role="status">Checking THORChain…</p>;
+  const live = result?.fromAssets.some((from) => result.toAssets.some((to) => to !== from)) ?? false;
+  const chains = result?.chains.filter((chain) => !live || !chain.available) ?? [];
+  const { fromAsset: savedFrom, toAsset: savedTo, ...fields } = props.fields;
+  const fromAsset = savedFrom && result?.fromAssets.includes(savedFrom) ? savedFrom : undefined;
+  const toAsset = savedTo && savedTo !== (fromAsset ?? result?.fromAssets[0])
+    && result?.toAssets.includes(savedTo) ? savedTo : undefined;
+  const retry = () => {
+    setResult(null);
+    setError(null);
+    setAttempt((previous) => previous + 1);
+  };
+  return (
+    <>
+      {error && <p role="alert">{error}</p>}
+      {chains.length > 0 && (
+        <ul aria-label="THORChain chain availability" style={{ margin: 0, paddingInlineStart: 18 }}>
+          {chains.map(({ asset, available, reason }) => (
+            <li key={asset}>{asset.toUpperCase()}: {available ? 'Available' : reason ?? 'Unavailable'}</li>
+          ))}
+        </ul>
+      )}
+      {live && result ? (
+        <PairStep {...props} fromAssets={result.fromAssets} toAssets={result.toAssets} fields={{
+          ...fields,
+          ...(fromAsset ? { fromAsset } : {}),
+          ...(toAsset ? { toAsset } : {}),
+        }} />
+      ) : (
+        <button type="button" data-testid="swap-thorchain-retry" onClick={retry}>Retry</button>
+      )}
+    </>
+  );
+}
 
 function PairStep({
   fromAssets,
