@@ -2702,16 +2702,16 @@ type OriginalInputInspection = Readonly<{
 }>;
 type OriginalInputInspectionResult = Readonly<{ originalInputMatched: true }>;
 
-// Replaced only in a separately reviewed private assessment artifact.
-function selectedOriginalInputReceipt(): string | null { return null; }
+function selectedOriginalInputReceipt(): string | null { return selectedRetainedHistory()?.originalInputReceipt ?? null; }
 export async function inspectPrivateOriginalLtcInput(relays:readonly string[],signal:AbortSignal):Promise<OriginalInputInspectionResult> {
+  const selection=selectedRetainedHistory();
   const raw=selectedOriginalInputReceipt();
-  if(raw===null||raw.length>4096||bytesToHex(sha256(new TextEncoder().encode(raw)))!=='94a3737bf991b511d70b8e8d9ce3b92535ec99b22b24a26cc04b24d5ac0a6e5c')
+  if(!selection||raw===null)
     return fail('capability');
   if(!(signal instanceof AbortSignal)||signal.aborted)return fail('canceled');
   const observed=JSON.parse(raw);
   const pin=activePrivateBrowserCandidate();
-  if(!pin||pin.evidenceSha256!=='59e6b004c2e67bf5037b4dbe8a6b4513f689830a891ecb5fb8308639cc6077de'||
+  if(!pin||pin.evidenceSha256!==selection.evidenceSha256||
     ORDINARY_LEADER_BUILD_SURFACE!=='browser'||isActionPopup()||
     pin.initial.source.algorithmId!==nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'reverse-settlement'))
     return fail('capability');
@@ -2725,16 +2725,24 @@ export async function inspectPrivateOriginalLtcInput(relays:readonly string[],si
   const catalog=await listNativeSettlementSummaries(signal);current();
   if(catalog.state!=='ready')return fail('storage');
   const matches=catalog.summaries.filter(row=>row.unsignedLockTxid===observed.unsignedLockTxid);
-  if(matches.length!==1||matches[0]!.phase!=='Ready'||
+  if(matches.length!==1||matches[0]!.id!==selection.unsignedCaseId||matches[0]!.phase!=='Ready'||
     matches[0]!.backendIdentity32!==settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle()))return fail('storage');
   return openNativeSettlementOwned(matches[0]!.id,relays,signal,false,undefined,undefined,false,
     Object.freeze({unsignedLockTxid:observed.unsignedLockTxid,unsignedLockWireSha256:observed.unsignedLockWireSha256,
       originalInputSha256:observed.originalInputSha256,assertCurrent:current}));
 }
-type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string}>;
+type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string}>;
+declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?: RetainedHistorySelection | null}}
 
-// A private source admission must fix both history case IDs and the installed product.
-function selectedRetainedHistory(): RetainedHistorySelection | null { return null; }
+const retainedHistorySelection=import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__ ?? null;
+const admittedRetainedHistory=(()=>{
+  if(!retainedHistorySelection)return null;
+  const {evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt}=retainedHistorySelection;
+  if(typeof originalInputReceipt!=='string'||originalInputReceipt.length>4096||
+    bytesToHex(sha256(new TextEncoder().encode(originalInputReceipt)))!=='94a3737bf991b511d70b8e8d9ce3b92535ec99b22b24a26cc04b24d5ac0a6e5c')return null;
+  return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt});
+})();
+function selectedRetainedHistory(): RetainedHistorySelection | null { return admittedRetainedHistory; }
 function retainedHistoryForCase(id:string) {
   const selection = selectedRetainedHistory();
   if (!selection || (id !== selection.refundCaseId && id !== selection.unsignedCaseId)) return null;
