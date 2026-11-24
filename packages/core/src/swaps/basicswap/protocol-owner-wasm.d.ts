@@ -135,6 +135,8 @@ declare module '@smirk/internal/protocol-owner-wasm' {
     retainedWowSweep():string;
     sweepInclusionRequest():string;
     originalChildIdentity(host:object):string;
+    refundHistoryRequest?(host:object):string;
+    observeRefundHistory?(host:object,ltc:string):string;
     observeSettledSources(host:object,ltc:string,wow:string):PlatformSettledSources;
     previewAction(action:string,input32?:string):string;
     takeFundingBinding():object;

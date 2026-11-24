@@ -14,6 +14,16 @@ import { nativeSwapProductPlugin, freezeFollowerOriginModule, readNativeProductA
 import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, nativeReverseExports, REVERSE_PRODUCT_SELECTOR, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
+test('the browser may load an older product or the complete readonly refund history methods', () => {
+  const refundMethods = ['refundHistoryRequest', 'observeRefundHistory'].map(name => ({
+    name: `platformleadersettlement_${name}`, kind: 'function' as const,
+  }));
+  assert.doesNotThrow(() => assertNativeProductExports(full()));
+  assert.doesNotThrow(() => assertNativeProductExports([...full(), ...refundMethods]));
+  for (const method of refundMethods)
+    assert.throws(() => assertNativeProductExports([...full(), method]), /cohort/);
+});
+
 test('the admitted ABI refuses fixture constructors, secret getters and missing recovery', () => {
   assertNativeProductExports(full());
   for (const name of ['platformownedjournal_inspectConnect', 'platformownedjournal_inspectFollowerCandidate',

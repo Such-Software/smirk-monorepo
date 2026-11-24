@@ -21,6 +21,11 @@ const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PROD
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
   const base=source+`
+
+;{
+  const methods=["refundHistoryRequest","observeRefundHistory"].map(name=>Object.getOwnPropertyDescriptor(PlatformLeaderSettlement.prototype,name));
+  if(methods.some(Boolean)&&methods.some(method=>typeof method?.value!=="function"))throw new Error("Native refund history ABI refused.");
+}
 ;for(const [cls,required] of [
   [PlatformLeaderSettlement,["metadata","ltcEvidenceRequest","sweepInclusionRequest","observeSettledSources","originalChildIdentity","free","__destroy_into_raw"]],
   [PlatformSettledSources,["inspect","free","__destroy_into_raw"]]

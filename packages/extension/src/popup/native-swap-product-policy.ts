@@ -54,10 +54,12 @@ export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExp
   ...Object.fromEntries([...application, ...closures].map(name => [name, 'function' as const])),
   memory: 'memory', __wbindgen_externrefs: 'table',
 });
+// Read-only history observation is admitted only as a complete pair on newer products.
+const refundHistoryExports = ['platformleadersettlement_refundHistoryRequest', 'platformleadersettlement_observeRefundHistory'] as const;
 // Read-only candidate inspection, explicitly admitted as optional across product revisions.
 const optional = new Set(['platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectFollowerMessage',
-  'platformownedjournal_inspectLeaderRecovery']);
+  'platformownedjournal_inspectLeaderRecovery', ...refundHistoryExports]);
 export const FOLLOWER_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower' as const;
 export const FOLLOWER_RECOVERY_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower-recovery' as const;
 export const REVERSE_PRODUCT_SELECTOR = 'browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse' as const;
@@ -112,6 +114,7 @@ export function assertNativeProductExports(entries: readonly WebAssembly.ModuleE
       policyRefusal('unadmitted');
     seen.add(entry.name);
   }
+  if (seen.has(refundHistoryExports[0]) !== seen.has(refundHistoryExports[1])) policyRefusal('cohort');
   const cohort = closureCohorts.find(names => names.every(name => seen.has(name)));
   if (!cohort || [...closureNames].some(name => seen.has(name) && !cohort.includes(name))) policyRefusal('cohort');
   for (const name of Object.keys(required)) {
