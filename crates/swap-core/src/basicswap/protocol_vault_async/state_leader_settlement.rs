@@ -986,6 +986,18 @@ impl Record {
 }
 
 impl Record {
+    /// Same authenticated transport request as a historical Litecoin observation,
+    /// with both recovery transaction IDs derived from the sealed original graph.
+    #[allow(dead_code)]
+    pub(super) fn refund_history_request(&self) -> Result<String> {
+        self.ltc_anchor.as_ref().ok_or(Failure::Reserved)?;
+        let mut request: serde_json::Value = serde_json::from_str(&self.ltc_request()?)
+            .map_err(|_| Failure::Encoding)?;
+        let (spend, swipe) = self.capsule.refund_history_txids()?;
+        request["refund_spend_txid"] = spend.to_string().into();
+        request["swipe_txid"] = swipe.to_string().into();
+        serde_json::to_string(&request).map_err(|_| Failure::Encoding)
+    }
     pub(super) fn ltc_request(&self) -> Result<String> {
         use bitcoin::hashes::Hash;
         let lock: bitcoin::Transaction =

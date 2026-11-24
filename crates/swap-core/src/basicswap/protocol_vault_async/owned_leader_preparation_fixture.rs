@@ -1840,6 +1840,14 @@ mod funded_tests {
             let proof = history.observe_confirmed_refund_spend(checkpoint, &source).unwrap();
             let facts: serde_json::Value = serde_json::from_str(&proof.inspect(&history, checkpoint).unwrap()).unwrap();
             let frame: serde_json::Value = serde_json::from_slice(&source).unwrap();
+            let mut request: serde_json::Value = serde_json::from_str(&history.refund_history_request().unwrap()).unwrap();
+            let original_request: serde_json::Value = serde_json::from_str(&history.ltc_request().unwrap()).unwrap();
+            let roles = request.as_object_mut().unwrap();
+            let spend = roles.remove("refund_spend_txid").unwrap();
+            let swipe = roles.remove("swipe_txid").unwrap();
+            assert_eq!(spend, frame["refund_spend"]["transaction"]);
+            assert_ne!(spend, swipe);
+            assert_eq!(request, original_request);
             assert_eq!(facts["kind"], "native-confirmed-ltc-refund-spend");
             assert_eq!(facts["financialAuthority"], false);
             assert_eq!(facts["fundingTxid32"], frame["lock"]["transaction"]);
