@@ -9,8 +9,9 @@ import {canonicalJson} from '../../../state/session-state';
 
 async function model(){
  const text=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',text,ts.ScriptTarget.Latest,true);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='collectLeaderMultiBackupPass');assert(node);
- const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const js=ts.transpileModule(['collectLeaderMultiBackupPass','readRetainedBackupChild'].map(name=>{
+  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree);
+ }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const h=(n:number)=>n.toString(16).padStart(64,'0'),same=(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b);
  const selectedBytes=new Uint8Array(80).fill(1),oldBytes=new Uint8Array(80).fill(2),originalV6=sha256(selectedBytes),oldDigest=bytesToHex(sha256(oldBytes));
  const selectedRecovery=JSON.stringify({protocolNamespace32:h(10)}),oldRecovery=JSON.stringify({protocolNamespace32:h(11)});
@@ -130,4 +131,48 @@ test('prior case discovery requires one current owner and complete ready same-ba
  assert.deepEqual(await run(host),['a','b']);rows.push(row('a'));await assert.rejects(run(host));rows.pop();
  rows[1]!.backendIdentity32='other';await assert.rejects(run(host));rows[1]!.backendIdentity32='backend';
  rows[1]!.phase='Pending';await assert.rejects(run(host));live=false;await assert.rejects(run(host));
+});
+
+test('standalone history inspection requires both opaque holds and a stable released child and ledger readback',async()=>{
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ const name='inspectNativeRetainedHistoryHolds';
+ const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(entry);
+ const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const fault of ['none','ledger-drift','child-drift','case-drift','retirement','foreign-proof','revoked'] as const){
+  const wallet={},first={},second={},proofs=[first,second],signal=new AbortController().signal;
+  const admissions=new WeakMap(proofs.map((proof,index)=>[proof,{
+   state:{wallet,id:String(index),descriptorJson:'sealed descriptor',revision:2,store:{async readCase(id:string){
+    return {id,phase:'Ready',descriptor:fault==='case-drift'?'other':'sealed descriptor',capsule:{digest32:'checkpoint'+index},revision:2};
+   }}},history:{caseId:String(index),disposition:index===0?'confirmed-refund':'retained-unsigned',privateCanary:'excluded'},
+   facts:{protocolNamespace32:'ns'+index,originalChildDigest32:'child'+index,checkpointDigest32:'checkpoint'+index},
+   current(){if(fault==='revoked'&&reads===1)throw Error('proof-revoked');},
+  }]));
+  const ciphertexts=[Uint8Array.of(1),Uint8Array.of(2)];
+  let opens=0,closes=0,reads=0,ledgerChecks=0,childReads=0;
+  const gate={async openBackupSnapshot(owner:object){
+   assert.equal(owner,wallet);opens++;
+   return {async read(){reads++;return {ledger:{id:fault==='ledger-drift'?reads:1}};},async close(){closes++;if(fault==='retirement')throw Error('failed-close');}};
+  }};
+  const bindings={WalletKeystore:{utxoSpendGateFor(owner:object,asset:string){assert.equal(owner,wallet);assert.equal(asset,'ltc');return gate;}},
+   settledSourceProofs:admissions,settlementPair:()=>LEGACY_NATIVE_CHAIN_PAIR,LEGACY_NATIVE_CHAIN_PAIR,backupFail:(why:string)=>{throw Error(why);},
+   assertUtxoSettledBackupInventory(_row:object,w:object,seen:object[]){assert.equal(w,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;},
+   async readRetainedBackupChild(namespace:string,checksum:string,check:()=>void,currentSignal:AbortSignal){
+    const n=childReads++;assert.equal(namespace,'ns'+n);assert.equal(checksum,'child'+n);assert.equal(currentSignal,signal);check();
+    if(fault==='child-drift')throw Error('original_child_digest');
+    return {record:{ciphertext:ciphertexts[n]!}};
+   },backupLtcEnvelopeDigest:canonicalJson,encodeSpendLedgerBackup:(row:object)=>row};
+  const inspect=new Function(...Object.keys(bindings),code+';return '+name+';')(...Object.values(bindings));
+  const work=inspect(wallet,fault==='foreign-proof'?[{...first},second]:proofs,{signal,assertCurrent(){}});
+  if(fault==='none'){
+   const result=await work;
+   assert.deepEqual(result,[{caseId:'0',disposition:'confirmed-refund'},{caseId:'1',disposition:'retained-unsigned'}]);
+   assert.equal(ledgerChecks,2);assert.equal(reads,2);assert.equal(childReads,2);
+   assert.deepEqual(ciphertexts.map(value=>[...value]),[[0],[0]]);
+  }else{
+   await assert.rejects(work);
+   if(fault==='foreign-proof')assert.equal(opens,0);
+  }
+  assert.equal(closes,opens);
+ }
 });

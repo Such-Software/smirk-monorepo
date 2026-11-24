@@ -124,3 +124,46 @@ test('a failed store retirement is reported rather than downgraded to unavailabl
     await assert.rejects(listNativeSettlementSummaries(), error => { assert(error instanceof ProtocolOwnerRefusal); assert.equal(error.cause, 'retirement'); return true; });
   } finally { await close.call(store); }
 });
+
+test('standalone retained history exposes only exact proof dispositions after resource retirement', async () => {
+  const ts=(await import('typescript')).default;
+  const source=await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8');
+  const tree=ts.createSourceFile('owner.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  const name='inspectPrivateRetainedHistory';
+  const entry=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(entry);
+  const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  for(const fault of ['none','closed','missing-row','binding','cleanup','revoked'] as const) {
+    const wallet={},refundCaseId='f'.repeat(64),unsignedCaseId='e'.repeat(64),backend='same-backend';
+    const signal=new AbortController().signal,relays=Object.freeze(['wss://relay.example']);
+    const expected=[{caseId:refundCaseId,disposition:'confirmed-refund'},{caseId:unsignedCaseId,disposition:'retained-unsigned'}];
+    const bindings={
+      selectedRetainedHistory:()=>fault==='closed'?null:{refundCaseId,unsignedCaseId},
+      retainedHistoryForCase:(id:string)=>({selection:{disposition:id===refundCaseId?'confirmed-refund':'retained-unsigned'},assertCurrent(){}}),
+      walletKeystore:{getUnlocked:()=>wallet},api:{getBaseUrl:()=>backend,getWalletApiStyle:()=> 'namespaced',getBackendGeneration:()=>version},
+      settlementBackendIdentity:()=>backend,
+      async listNativeSettlementSummaries(actual:AbortSignal) {
+        reads++;assert.equal(actual,signal);
+        return {state:'ready',summaries:[{id:refundCaseId,phase:'Ready',backendIdentity32:backend},
+          ...(fault==='missing-row'?[]:[{id:unsignedCaseId,phase:'Ready',backendIdentity32:backend}])]};
+      },
+      async capturePriorSettledProofs(ids:string[],currentRelays:()=>readonly string[],check:()=>void,actual:AbortSignal) {
+        opens++;assert.deepEqual(ids,[refundCaseId,unsignedCaseId]);assert.equal(currentRelays(),relays);assert.equal(actual,signal);check();
+        return {proofs:Object.freeze([{},{}]),async close(){closes++;if(fault==='cleanup')throw Error('close');
+          if(fault==='revoked')version++;}};
+      },
+      async inspectNativeRetainedHistoryHolds(actual:object,proofs:readonly object[],continuity:{signal:AbortSignal;assertCurrent():void}) {
+        assert.equal(actual,wallet);assert.equal(proofs.length,2);assert.equal(continuity.signal,signal);continuity.assertCurrent();
+        return fault==='binding'?[expected[1],expected[0]]:expected;
+      },
+      fail:(why:string)=>{throw Error(why);},
+    };
+    let reads=0,opens=0,closes=0,version=1;
+    const inspect=new Function(...Object.keys(bindings),code+';return '+name+';')(...Object.values(bindings));
+    if(fault==='none')assert.deepEqual(await inspect(relays,signal),{schema:1,kind:'private-ltc-retained-history-preflight',
+      rows:expected,resourcesRetired:true,financialAuthority:false});
+    else await assert.rejects(inspect(relays,signal));
+    assert.equal(reads,fault==='closed'?0:1);
+    assert.equal(opens,fault==='closed'||fault==='missing-row'?0:1);
+    assert.equal(closes,opens);
+  }
+});

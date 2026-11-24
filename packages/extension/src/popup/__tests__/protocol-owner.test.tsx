@@ -26,7 +26,7 @@ import {homedir} from 'node:os';
 const {initialize} = await import('@smirk/wasm');
 const {generateMnemonicPhrase,api,writeBackendConfig} = await import('@smirk/core');
 const {walletKeystore,storage} = await import('../singletons');
-const {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,inspectPrivateOriginalLtcInput,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} = await import('../protocol-owner');
+const {createInitialActiveOwnedFollower,claimInitialActiveFollowerOwner,createOwnedFollower,inspectNativeFollowerOffer,claimFollowerOwner,claimFollowerStage,observeFollowerStage,claimFollowerSibling,claimHistoricalPrepared,openHistoricalPrepared,openNativeSettlement,openNativeFundedSettlement,inspectPrivateOriginalLtcInput,inspectPrivateRetainedHistory,privateRetainedHistoryPreflightAvailable,observeOwnedHistoricalLeaderFunding,observeOwnedHistoricalLeaderClaim,observeOwnedHistoricalLeaderSweep,probeNativeSettlementRestart,createNativeMaker,createNativeReverseMaker,createNativeReverseRequester,createOwnedJournal,createTradeOwnedJournal,claimTradeStage,observeOwnedJournal,claimOwner,claimMessagingPreparation,claimLeaderPreparation,claimLeaderSibling,ProtocolOwnerRefusal,qualifyOriginalFundingContinuity,createFirstNativeLeaderMaker,createFirstDesktopLeaderMaker,readFirstDesktopLeaderTerms} = await import('../protocol-owner');
 const {advanceBackendGeneration} = await import('../backend-generation');
 import {installMiniDom,miniDocument,MiniElement,byTestId,click} from '../../../../ui/src/components/__tests__/mini-dom';
 const p=()=>({protocol_version:'7',coin_from:'3',coin_to:'9',amount_from:'101000',amount_to:'50000000000',min_bid_amount:'101000',time_valid:'3600',lock_type:'2',lock_value:'7680',swap_type:'5',message_nets:'nostr',fee_from:'1000',fee_to:'260000000',deadline:String(Math.floor(Date.now()/1000)+7200)});
@@ -98,6 +98,12 @@ test('copied historical labels cannot import custody and malformed locator refus
  for(const value of [{},{type:'historical-prepared-observation'},{approved:true,descriptor:'{}'}])assert.throws(()=>claimHistoricalPrepared(value),check('capability'));
  await assert.rejects(openHistoricalPrepared('PRIVATE_CANARY'),check('arguments'));
  assert.equal(body.childNodes.length,0);
+});
+test('closed retained history check refuses before reading caller inputs or opening the wallet',async()=>{
+  const poison=new Proxy({},{get(){throw Error('unexpected inspection input');}});
+  assert.equal(privateRetainedHistoryPreflightAvailable(),false);
+  await assert.rejects(inspectPrivateRetainedHistory(poison as never,poison as never),check('capability'));
+  assert.equal(body.childNodes.length,0);
 });
 test('closed original LTC input inspection never opens the wallet or requests consent',async()=>{
   const poison=new Proxy({},{get(){throw Error('unexpected inspection input');}});

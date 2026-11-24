@@ -314,6 +314,13 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      if (props.availability.state === 'needs-full-unlock') { startUnlock(); return; }
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
+   {view?.privateRetainedHistory&&<section>
+    <Button testid="native-p8-check-retained-history" variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.checkPrivateRetainedHistory(props.draft.relays)))}>
+     Verify two saved Litecoin cases
+    </Button>
+    {view.privateRetainedHistory.result&&<textarea data-testid="native-p8-retained-history-public-json" aria-label="Saved Litecoin history check" readOnly
+     value={JSON.stringify(view.privateRetainedHistory.result)} rows={6}/>}
+   </section>}
    <details class="native-swap-card native-swap-file-recovery" data-testid="native-recovery-file-section" open={view?.followerRecovery ? true : undefined}>
     <summary>Restore from a recovery file</summary>
    <NativeFollowerRecoveryPanel available={props.followerRecoveryAvailable&&props.availability.state!=='needs-full-unlock'&&props.availability.state!=='needs-persistent-window'} busy={Boolean(view?.busy)} activeSession={Boolean(view?.maker||view?.taker||view?.settlement.state==='ready'||reverseActive)} view={view?.followerRecovery??null} relays={props.draft.relays}

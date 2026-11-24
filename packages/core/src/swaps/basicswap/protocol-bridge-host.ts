@@ -1846,6 +1846,81 @@ function sameMultiBackupHistory(snapshot:NativeMultiBackupPass,bundle:NativeSett
 function proofsForAsset(proofs:readonly NativePriorCaseProof[],wallet:UnlockedWallet,asset:NativeUtxoAsset):readonly NativePriorCaseProof[]{
  return proofs.filter(proof=>{const value=settledSourceProofs.get(proof);if(!value||value.state.wallet!==wallet)throw refused();value.current();return settlementPair(value.state).utxoAsset===asset;});
 }
+/** Read one released child through the same fenced snapshot used by backup. */
+async function readRetainedBackupChild(namespace32:string,digest32:string,current:()=>void,signal:AbortSignal) {
+  const database=new ProtocolDatabase(hexToBytes(namespace32),current,()=>{});
+  let child:Awaited<ReturnType<ProtocolDatabase['snapshotReleasedForBackup']>>|undefined,primary:unknown,failed=false;
+  try{child=await database.snapshotReleasedForBackup({id:1n,submitted:false},signal);}
+  catch(error){failed=true;primary=error;}
+  const cleanup:unknown[]=[];
+  for(const close of [()=>database.revoke(),()=>database.drain(),()=>database.close()]){
+    try{await close();}catch(error){cleanup.push(error);}
+  }
+  if(cleanup.length)throw new AggregateError([...(failed?[primary]:[]),...cleanup],'Multi-case child retirement refused');
+  if(failed)throw primary;
+  current();
+  if(!child||child.namespace32!==namespace32||bytesToHex(sha256(child.record.ciphertext))!==digest32)
+    return backupFail('original_child_digest');
+  return child;
+}
+
+export interface NativeRetainedHistoryRow {
+  readonly caseId:string;
+  readonly disposition:NativeRetainedHistory['disposition'];
+}
+
+/** Read and retire the exact held inventory. Native proof handles stay with their owner. */
+export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[],
+  continuity:Readonly<{signal:AbortSignal;assertCurrent():void}>):Promise<readonly Readonly<NativeRetainedHistoryRow>[]> {
+  if(!Array.isArray(proofs)||proofs.length!==2||!continuity||!(continuity.signal instanceof AbortSignal)||typeof continuity.assertCurrent!=='function')
+    return backupFail('arguments');
+  const descriptors=Object.getOwnPropertyDescriptors(proofs);
+  if(Reflect.ownKeys(proofs).length!==3||!descriptors[0]||!Object.hasOwn(descriptors[0],'value')
+    ||!descriptors[1]||!Object.hasOwn(descriptors[1],'value'))return backupFail('arguments');
+  const owned=[descriptors[0].value,descriptors[1].value] as readonly NativePriorCaseProof[];
+  const matching=owned.map(proof=>{
+    const saved=settledSourceProofs.get(proof);
+    if(!saved?.history||saved.state.wallet!==wallet||settlementPair(saved.state)!==LEGACY_NATIVE_CHAIN_PAIR)
+      return backupFail('additional_settlement_case');
+    const {caseId,disposition}=saved.history;
+    return {saved,row:Object.freeze({caseId,disposition})};
+  });
+  if(matching[0]!.row.caseId===matching[1]!.row.caseId||matching[0]!.row.disposition===matching[1]!.row.disposition)
+    return backupFail('additional_settlement_case');
+  const current=()=>{
+    continuity.assertCurrent();
+    if(continuity.signal.aborted) return backupFail('changed');
+    for(const {saved} of matching)saved.current();
+  };
+
+  let snapshot:LtcBackupSnapshotSession|undefined,primary:unknown,failed=false;
+  try {
+    current();
+    snapshot=await WalletKeystore.utxoSpendGateFor(wallet,'ltc').openBackupSnapshot(wallet);current();
+    const before=await snapshot.read();current();
+    assertUtxoSettledBackupInventory(before,wallet,owned);current();
+    for(const {saved} of matching){
+      const {protocolNamespace32,originalChildDigest32}=saved.facts;
+      if(typeof protocolNamespace32!=='string'||typeof originalChildDigest32!=='string')return backupFail('original_child_digest');
+      const child=await readRetainedBackupChild(protocolNamespace32,originalChildDigest32,current,continuity.signal);
+      child.record.ciphertext.fill(0);current();
+      const state=saved.state,record=await state.store.readCase(state.id);current();
+      if(record.id!==state.id||record.phase!=='Ready'||record.descriptor!==state.descriptorJson
+        ||record.capsule?.digest32!==saved.facts.checkpointDigest32||record.revision!==state.revision)
+        return backupFail('settlement_association');
+    }
+    const after=await snapshot.read();current();
+    assertUtxoSettledBackupInventory(after,wallet,owned);current();
+    if(backupLtcEnvelopeDigest(encodeSpendLedgerBackup(before.ledger))!==backupLtcEnvelopeDigest(encodeSpendLedgerBackup(after.ledger)))
+      return backupFail('changed_between_passes');
+  } catch(error) {primary=error;failed=true;}
+  try {await snapshot?.close();}
+  catch(error){throw new AggregateError([...(failed?[primary]:[]),error],'History inventory retirement refused');}
+  if(failed)throw primary;
+  current();
+  return Object.freeze(matching.map(({row})=>row));
+}
+
 /** Source-only V2 collector. It does not alter existing backup, signing, or funding admission. */
 async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:SettlementHostState,checkpoint:string,originalV6:Uint8Array,
   snapshot:LtcBackupSnapshotSession|Readonly<{funding:LtcFundingLeaseContinuity}>,proofs:readonly NativePriorCaseProof[]):Promise<NativeMultiBackupPass> {
@@ -1884,17 +1959,7 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
       ||bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(locator.prepared))))!==caseDescriptor.readyAcknowledgementDigest32)return backupFail('catalog_association');
     const expected=record.id===state.id?bytesToHex(originalV6):saved!.facts.originalChildDigest32;
     if(typeof expected!=='string'||! /^[0-9a-f]{64}$/.test(expected))return backupFail('original_child_digest');
-    const database=new ProtocolDatabase(hexToBytes(recovery.protocolNamespace32),current,()=>{});
-    let child:Awaited<ReturnType<ProtocolDatabase['snapshotReleasedForBackup']>>|undefined,primary:unknown,failed=false;
-    try{child=await database.snapshotReleasedForBackup({id:1n,submitted:false},state.runtime.signal);}
-    catch(error){failed=true;primary=error;}
-    const cleanup:unknown[]=[];
-    for(const close of [()=>database.revoke(),()=>database.drain(),()=>database.close()]){
-      try{await close();}catch(error){cleanup.push(error);}
-    }
-    if(cleanup.length)throw new AggregateError([...(failed?[primary]:[]),...cleanup],'Multi-case child retirement refused');
-    if(failed)throw primary;
-    current();if(!child||child.namespace32!==recovery.protocolNamespace32||bytesToHex(sha256(child.record.ciphertext))!==expected)return backupFail('original_child_digest');
+    const child=await readRetainedBackupChild(recovery.protocolNamespace32,expected,current,state.runtime.signal);
     const value=Object.freeze({namespace32:child.namespace32,fence:Object.freeze({present:true as const,value:Object.freeze({...child.fence.value})}),
       record:Object.freeze({present:true as const,ciphertextHex:bytesToHex(child.record.ciphertext),digest32:expected})});
     children.push(Object.freeze({child:value,originalChildDigest32:expected}));
