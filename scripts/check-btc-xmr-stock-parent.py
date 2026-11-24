@@ -135,8 +135,20 @@ def check_inventory(original, owner, request, credit_sha=None):
             expected = original['assets'][asset]['balanceAtoms']
             if asset == 'XMR' and credit_sha is not None:
                 expected += 150000000
-            need(type(result) is dict and maker.atoms(result.get('balance'), 8 if asset == 'BTC' else 12)
-                 == expected, 'debian_stock_inventory_changed')
+            need(type(result) is dict, 'debian_stock_inventory_changed')
+            unlocked = maker.atoms(result.get('balance'), 8 if asset == 'BTC' else 12)
+            if asset == 'XMR' and credit_sha is not None and unlocked != expected:
+                old = original['assets']['XMR']
+                address, blocks, wallet_blocks = (result.get(k) for k in ('deposit_address', 'blocks', 'wallet_blocks'))
+                if (old.get('unconfirmedAtoms') == 0 and old['balanceAtoms'] <= unlocked < expected
+                        and result.get('expected_seed') is True and result.get('locked') is False
+                        and type(address) is str and sha(address.encode()) == old['addressSha256']
+                        and type(blocks) is int and type(wallet_blocks) is int and 0 < blocks <= wallet_blocks
+                        and type(result.get('unconfirmed')) is str
+                        and maker.atoms(result['unconfirmed'], 12) == expected - unlocked):
+                    owner.check()
+                    need(False, 'debian_stock_aggregate_pending_unlock')
+            need(unlocked == expected, 'debian_stock_inventory_changed')
             if asset == 'XMR':
                 maximum = confirmed_lock_capacity(result, int(case['wow_atoms']), int(case['wow_fee_reserve_atoms']))
                 if credit_sha is not None:
@@ -239,6 +251,7 @@ PUBLIC_CAUSES = frozenset(('debian_stock_source_checkout', 'debian_stock_origina
     'debian_stock_reviewed_lifetime_changed', 'debian_stock_bound_configuration_changed', 'debian_stock_check_endpoint',
     'debian_stock_accepted_socket_not_owned', 'debian_stock_accepted_socket_ambiguous', 'debian_stock_listener_not_owned',
     'debian_stock_controller_auth_shape', 'debian_stock_inventory_changed', 'debian_stock_relay_selection', 'debian_stock_relay_liveness',
+    'debian_stock_aggregate_pending_unlock',
     'exclusive_maker_case_unknown', 'other_stock_work_present', 'stock_version_unknown',
     'isolated_nostr_readiness_unknown', 'dedicated_wallet_address_changed', 'dedicated_wallet_locked_or_unknown',
     'public_wallet_exposure_exceeded_btc', 'public_wallet_exposure_exceeded_xmr',
