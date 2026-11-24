@@ -14,6 +14,7 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type Storage
 import { WALLET_SPEND_PROFILE_LOCK } from './utxo-spend-ledger';
 import type { LwsChainProvider } from '../chain/provider';
 import type { BoundedReadOptions } from '../api/client';
+import { ownOrdinaryXmrDecoyRead } from '../api/ordinary-xmr-decoy-read';
 import { chainProviders, lwsProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
@@ -450,11 +451,14 @@ async function followerQuery(session: OperationSession, binding: NativeFollowerW
 }
 async function ordinaryQuery(session: OperationSession, kind: 'outputs' | 'decoys', viewKeyHex: string, count: number): Promise<LwsUnspent | LwsRandomOuts> {
   session.current();
-  const timeoutMs = Math.min(10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now());
+  // Decoy sampling shares the session deadline with the rest of the operation.
+  const ownedXmrDecoys = kind === 'decoys' && session.gate.asset === 'xmr' && api.getWalletApiStyle() === 'namespaced';
+  const timeoutMs = Math.min(ownedXmrDecoys ? 30000 : 10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now());
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fail('operation_lifetime_or_module_changed');
   const io = ownWowBoundedIo(session); let invoked = false;
   const options: BoundedReadOptions = { signal: session.signal, timeoutMs, maxResponseBytes: 1024 * 1024,
     assertCurrent: session.current, trackTerminal: io.trackTerminal };
+  if (ownedXmrDecoys) ownOrdinaryXmrDecoyRead(options);
   let result: Awaited<ReturnType<LwsChainProvider['listOutputs']>> | Awaited<ReturnType<LwsChainProvider['getRandomOutputs']>> | undefined;
   let caught = false, primary: unknown;
   try {

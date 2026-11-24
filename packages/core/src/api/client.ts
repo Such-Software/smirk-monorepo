@@ -2,6 +2,8 @@
  * Base API client with request handling, retry policy, and bearer-token auth.
  */
 
+import { isOwnedOrdinaryXmrDecoyRead } from './ordinary-xmr-decoy-read';
+
 // Canonical public v0.3 backend. Real builds pass VITE_SMIRK_BACKEND_URL and a
 // stored selection overrides this; it is only the last-resort fallback.
 const DEFAULT_API_BASE = 'https://api.smirk.cash/api/v1';
@@ -57,18 +59,26 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const BOUNDED_READ_TIMEOUT_MS = 10_000;
 const XMR_DECOY_PREFETCH_TIMEOUT_MS = 60_000;
 
-function isXmrDecoyPrefetch(endpoint: string, options: RequestInit, style: WalletApiStyle): boolean {
-  if (style !== 'namespaced' || endpoint !== '/wallet/lws/random_outs' ||
-      options.method !== 'POST' || options.redirect !== 'error' ||
-      typeof options.body !== 'string' || options.body.length > 128) return false;
+const ORDINARY_XMR_DECOY_TIMEOUT_MS = 30_000;
+// The ordinary ledger can select 64 inputs and requests one spare decoy bucket.
+const MAX_ORDINARY_XMR_DECOY_BUCKETS = 65;
+
+function boundedReadTimeoutLimit(endpoint: string, options: RequestInit, style: WalletApiStyle, read: BoundedReadOptions): number {
+  if (!(read.timeoutMs > BOUNDED_READ_TIMEOUT_MS) || style !== 'namespaced' ||
+      endpoint !== '/wallet/lws/random_outs' || options.method !== 'POST' || options.redirect !== 'error' ||
+      typeof options.body !== 'string' || options.body.length > 320) return BOUNDED_READ_TIMEOUT_MS;
   try {
     const body = JSON.parse(options.body);
-    return body !== null && typeof body === 'object' && Object.keys(body).length === 3 &&
-      body.asset === 'xmr' && body.count === 15 && Array.isArray(body.amounts) &&
-      body.amounts.length === 1 && body.amounts[0] === '0';
-  } catch {
-    return false;
-  }
+    if (body === null || typeof body !== 'object' || Object.keys(body).length !== 3 ||
+        body.asset !== 'xmr' || body.count !== 15 || !Array.isArray(body.amounts) ||
+        !body.amounts.every((amount: unknown) => amount === '0')) return BOUNDED_READ_TIMEOUT_MS;
+    if (body.amounts.length === 1 && options.body.length <= 128) return XMR_DECOY_PREFETCH_TIMEOUT_MS;
+    if (body.amounts.length >= 2 && body.amounts.length <= MAX_ORDINARY_XMR_DECOY_BUCKETS &&
+        isOwnedOrdinaryXmrDecoyRead(read) && typeof read.trackTerminal === 'function' && read.maxResponseBytes <= 1024 * 1024) {
+      return ORDINARY_XMR_DECOY_TIMEOUT_MS;
+    }
+  } catch { /* Invalid JSON retains the default read limit. */ }
+  return BOUNDED_READ_TIMEOUT_MS;
 }
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 500;
@@ -291,9 +301,7 @@ export class ApiClient {
 
   /** Opt-in read transport. The timer includes headers, body streaming and parsing. */
   private async boundedRequest<T>(endpoint: string, options: RequestInit, read: BoundedReadOptions): Promise<ApiResponse<T>> {
-    const limit = read.timeoutMs > BOUNDED_READ_TIMEOUT_MS &&
-      isXmrDecoyPrefetch(endpoint, options, this.walletApiStyle)
-      ? XMR_DECOY_PREFETCH_TIMEOUT_MS : BOUNDED_READ_TIMEOUT_MS;
+    const limit = boundedReadTimeoutLimit(endpoint, options, this.walletApiStyle, read);
     if (!Number.isSafeInteger(read.maxResponseBytes) || read.maxResponseBytes < 1 ||
         !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > limit) {
       return { error: 'Invalid bounded read limits', code: 'BOUNDED_INVALID_OPTIONS' };
