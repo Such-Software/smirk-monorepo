@@ -477,7 +477,7 @@ test('historical recipient funding uses authenticated exact signed ledger state 
     const actual=await import('../utxo-spend-ledger'),ts=(await import('typescript')).default;
     const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');
     const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
-    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','leaderSettlementFundingPhase','assertNativeBackupUnsignedOperation','authenticateNativeBackupAssociation','protocolAuthorityIncludes'].includes(n.name?.text??''));
+    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','leaderSettlementFundingPhase','assertNativeBackupUnsignedOperation','authenticateNativeBackupAssociation','assertOriginalLtcInput','protocolAuthorityIncludes'].includes(n.name?.text??''));
     const code=ts.transpileModule(nodes.map(n=>n.getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
     const registry=new WeakMap<object,unknown>(),inventory={};let live=true;
     const route={getBaseUrl:()=>f.stored.operations[0]!.authority.url,getWalletApiStyle:()=>f.stored.operations[0]!.authority.dialect};
@@ -496,6 +496,38 @@ test('historical recipient funding uses authenticated exact signed ledger state 
       assert.equal(phase(inventory,f.descriptor).state,status);assert.equal(JSON.stringify(signed.operations[0].wire),JSON.stringify(state.operations[0]!.wire));}
     const unsigned=JSON.parse(before);Object.assign(unsigned.operations[0],{state:'ReservedUnsigned',attempted:false,wire:null,wireDigest:null,txid:null});delete unsigned.operations[0].funding;install(unsigned);
     assert.deepEqual(phase(inventory,f.descriptor),{state:'ReservedUnsigned',capsuleDigest32:null});
+    // The authentic pre-funding reservation can be inspected after its owner
+    // exits. A clean unsigned row alone cannot prove expiry or authorize reuse.
+    const originalEnvelope = f.codec.seal(f.predecessor);
+    const originalBytes = new Uint8Array(originalEnvelope.ciphertext);
+    const originalRows = f.codec.open(originalEnvelope);
+    install(originalRows);
+    assert.deepEqual(phase(inventory, f.descriptor), {state: 'ReservedUnsigned', capsuleDigest32: null});
+    const syntheticInput = originalRows.operations[0]!.plan.inputs[0]!;
+    const syntheticWire = Transaction.fromRaw(hexToBytes(state.operations[0]!.wire!),
+      { allowUnknownOutputs:true }).unsignedTx;
+    const observations = {
+      unsignedLockTxid:f.descriptor.unsignedLockTxid,
+      unsignedLockWireSha256:createHash('sha256').update(syntheticWire).digest('hex'),
+      originalInputSha256:createHash('sha256').update(JSON.stringify({
+        ownerScript:syntheticInput.ownerScript, txid:syntheticInput.txid,
+        valueAtoms:syntheticInput.valueAtoms, vout:syntheticInput.vout,
+      })).digest('hex'),
+    };
+    assert.deepEqual(phase(inventory, f.descriptor, observations),
+      { state:'ReservedUnsigned', capsuleDigest32:null, originalInputMatched:true });
+    for (const name of Object.keys(observations)) {
+      assert.throws(() => phase(inventory, f.descriptor, {...observations,[name]:'fa'.repeat(32)}));
+    }
+    assert.throws(() => phase({...inventory}, f.descriptor, observations));
+    install(state);
+    assert.throws(() => phase(inventory, f.descriptor, observations));
+    install(originalRows);
+    assert.throws(() => read(inventory, f.descriptor),
+      (error: unknown) => error instanceof LtcLedgerRefusal && error.cause === 'historical_funding_required');
+    assert.deepEqual(f.codec.open(originalEnvelope), originalRows);
+    assert.deepEqual(new Uint8Array(originalEnvelope.ciphertext), originalBytes);
+    install(unsigned);
     for(const field of ['wire','wireDigest','txid']){const changed=JSON.parse(JSON.stringify(unsigned));changed.operations[0][field]=state.operations[0]![field as 'wire'];install(changed);assert.throws(()=>phase(inventory,f.descriptor));}
     for(const status of ['ReleasedBeforeIntent','Consumed']){const changed=JSON.parse(before);changed.operations[0].state=status;install(changed);assert.throws(()=>phase(inventory,f.descriptor));}
     install(state);

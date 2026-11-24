@@ -238,6 +238,23 @@ pub(in crate::basicswap) struct SettlementCapsule {
 }
 impl SettlementCapsule {
     pub(in crate::basicswap::protocol_vault_async) fn chain_pair(&self) -> crate::basicswap::chain_pair::ChainPair { self.pair.unwrap_or_default() }
+    /// Derive both optional Litecoin evidence roles from the original public graph.
+    pub(in crate::basicswap::protocol_vault_async) fn refund_history_txids(&self) -> Result<(bitcoin::Txid, bitcoin::Txid)> {
+        if !self.chain_pair().is_legacy() { return Err(Failure::Identity); }
+        let descriptor = owned_leader_recovery::Descriptor::parse(
+            &self.association.recovery_descriptor, self.association.wallet,
+        )?;
+        let (session, public) = descriptor.settlement_public(self.association.wallet)?;
+        let (lock, terms, graph) = public.lock_spend_graph(self.leader_key)?;
+        if session.digest() != self.session || session.direction.pair() != self.chain_pair()
+            || crate::basicswap::otves_statement::graph_digest(&lock, &terms, &graph)
+                .map_err(Failure::Protocol)? != self.graph {
+            return Err(Failure::Identity);
+        }
+        let retained: Transaction = deserialize(self.refund(true)).map_err(|_| Failure::Identity)?;
+        if retained.compute_txid() != graph.refund_spend.compute_txid() { return Err(Failure::Identity); }
+        Ok((retained.compute_txid(), graph.swipe.compute_txid()))
+    }
     pub(in crate::basicswap::protocol_vault_async) fn preparation_digest(&self) -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(DOMAIN);

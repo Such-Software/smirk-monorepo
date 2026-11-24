@@ -9,8 +9,9 @@ import {canonicalJson} from '../../../state/session-state';
 
 async function model(){
  const text=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',text,ts.ScriptTarget.Latest,true);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='collectLeaderMultiBackupPass');assert(node);
- const js=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const js=ts.transpileModule(['collectLeaderMultiBackupPass','readRetainedBackupChild'].map(name=>{
+  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree);
+ }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const h=(n:number)=>n.toString(16).padStart(64,'0'),same=(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b);
  const selectedBytes=new Uint8Array(80).fill(1),oldBytes=new Uint8Array(80).fill(2),originalV6=sha256(selectedBytes),oldDigest=bytesToHex(sha256(oldBytes));
  const selectedRecovery=JSON.stringify({protocolNamespace32:h(10)}),oldRecovery=JSON.stringify({protocolNamespace32:h(11)});
@@ -38,6 +39,19 @@ test('multi-case collector captures both exact children and refuses drift or rev
  const held=await model(),heldResult=await held.runLease();assert.equal(heldResult.children.length,2);assert.equal(held.reads,2);assert.equal(held.closes,2);
  const changed=await model();changed.oldBytes[0]^=1;await assert.rejects(changed.run(),/original_child_digest/);assert.equal(changed.reads,2);assert.equal(changed.closes,2);
  const stale=await model();stale.saved.revoked=true;await assert.rejects(stale.run(),/stale/);assert.equal(stale.reads,0);
+});
+
+test('retained history travels with the same ciphertext into file and held funding snapshots', async()=>{
+ const f=await model();
+ const history={caseId:'old',disposition:'confirmed-refund',refundSpendTxid32:'a'.repeat(64)};
+ f.saved.history=history;
+ const first=await f.run(), successor=await f.runLease();
+ assert.deepEqual(first,successor);
+ assert.deepEqual(first.history,[history]);
+ assert.equal(first.ledgers?.[0]?.asset,'ltc');
+ assert.equal(first.children.length,2);
+ f.saved.revoked=true;
+ await assert.rejects(f.runLease(),/stale/);
 });
 
 test('multi-case capture retires every owned proof on success and changed readback',async()=>{
@@ -83,11 +97,13 @@ test('v2 export retains proof through encryption and disposes it on both paths',
 
 test('v2 file verification binds readback and fresh proofs, and retires them on success or drift',async()=>{
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='verifyLeaderReadyMultiBackupFile');assert(node);
- const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- for(const mode of ['ok','drift','owner-refusal'] as const){
+ const code=ts.transpileModule(['verifyLeaderReadyMultiBackupFile','sameMultiBackupHistory'].map(name=>{
+  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');
+ }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const mode of ['ok','drift','owner-refusal','history-drift'] as const){
   const host={},wallet={},proof={},componentRef={},reference={},bytes=new Uint8Array([1,2,3]);
-  const bundle={schema:2,selected:{id:'s'},components:{id:'c'},children:[{id:'child'}]};
+  const bundle={schema:mode==='history-drift'?4:2,selected:{id:'s'},components:{id:'c'},children:[{id:'child'}],
+   ...(mode==='history-drift'?{ledgers:[{}],history:[{caseId:'old',disposition:'confirmed-refund'}]}:{})};
   const state:any={wallet,backupResources:new Set()},file:any={stamp:{host},phase:'pending-verification',flow:{},proof:{},bundle};
   const proofs=new WeakMap([[proof,{}]]),verified=new WeakMap();let retired=0,read=0;
   const codec={openMulti(input:Uint8Array){assert.equal(input,bytes);return bundle;}};
@@ -96,7 +112,7 @@ test('v2 file verification binds readback and fresh proofs, and retires them on 
    (p:object)=>{retired++;proofs.delete(p);},(_file:unknown,fn:()=>Promise<unknown>)=>fn(),()=>({}),()=>{},()=>{read++;return bytes;},canonicalJson,
    async()=>componentRef,()=>({selected:bundle.selected,components:bundle.components,children:mode==='drift'?[]:bundle.children}),verified,
    ()=>{retired++;proofs.delete(proof);});
-  if(mode==='drift')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/changed/);
+  if(mode==='drift'||mode==='history-drift')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/changed/);
   else if(mode==='owner-refusal')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/owner/);
   else {const result=await run(host,reference,codec,{},'metadata',[proof]);assert(verified.has(result));assert.equal(file.phase,'verified');}
   assert.equal(read,mode==='owner-refusal'?0:1);assert.equal(retired,1);assert(!proofs.has(proof));
@@ -115,4 +131,48 @@ test('prior case discovery requires one current owner and complete ready same-ba
  assert.deepEqual(await run(host),['a','b']);rows.push(row('a'));await assert.rejects(run(host));rows.pop();
  rows[1]!.backendIdentity32='other';await assert.rejects(run(host));rows[1]!.backendIdentity32='backend';
  rows[1]!.phase='Pending';await assert.rejects(run(host));live=false;await assert.rejects(run(host));
+});
+
+test('standalone history inspection requires both opaque holds and a stable released child and ledger readback',async()=>{
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
+ const name='inspectNativeRetainedHistoryHolds';
+ const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(entry);
+ const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const fault of ['none','ledger-drift','child-drift','case-drift','retirement','foreign-proof','revoked'] as const){
+  const wallet={},first={},second={},proofs=[first,second],signal=new AbortController().signal;
+  const admissions=new WeakMap(proofs.map((proof,index)=>[proof,{
+   state:{wallet,id:String(index),descriptorJson:'sealed descriptor',revision:2,store:{async readCase(id:string){
+    return {id,phase:'Ready',descriptor:fault==='case-drift'?'other':'sealed descriptor',capsule:{digest32:'checkpoint'+index},revision:2};
+   }}},history:{caseId:String(index),disposition:index===0?'confirmed-refund':'retained-unsigned',privateCanary:'excluded'},
+   facts:{protocolNamespace32:'ns'+index,originalChildDigest32:'child'+index,checkpointDigest32:'checkpoint'+index},
+   current(){if(fault==='revoked'&&reads===1)throw Error('proof-revoked');},
+  }]));
+  const ciphertexts=[Uint8Array.of(1),Uint8Array.of(2)];
+  let opens=0,closes=0,reads=0,ledgerChecks=0,childReads=0;
+  const gate={async openBackupSnapshot(owner:object){
+   assert.equal(owner,wallet);opens++;
+   return {async read(){reads++;return {ledger:{id:fault==='ledger-drift'?reads:1}};},async close(){closes++;if(fault==='retirement')throw Error('failed-close');}};
+  }};
+  const bindings={WalletKeystore:{utxoSpendGateFor(owner:object,asset:string){assert.equal(owner,wallet);assert.equal(asset,'ltc');return gate;}},
+   settledSourceProofs:admissions,settlementPair:()=>LEGACY_NATIVE_CHAIN_PAIR,LEGACY_NATIVE_CHAIN_PAIR,backupFail:(why:string)=>{throw Error(why);},
+   assertUtxoSettledBackupInventory(_row:object,w:object,seen:object[]){assert.equal(w,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;},
+   async readRetainedBackupChild(namespace:string,checksum:string,check:()=>void,currentSignal:AbortSignal){
+    const n=childReads++;assert.equal(namespace,'ns'+n);assert.equal(checksum,'child'+n);assert.equal(currentSignal,signal);check();
+    if(fault==='child-drift')throw Error('original_child_digest');
+    return {record:{ciphertext:ciphertexts[n]!}};
+   },backupLtcEnvelopeDigest:canonicalJson,encodeSpendLedgerBackup:(row:object)=>row};
+  const inspect=new Function(...Object.keys(bindings),code+';return '+name+';')(...Object.values(bindings));
+  const work=inspect(wallet,fault==='foreign-proof'?[{...first},second]:proofs,{signal,assertCurrent(){}});
+  if(fault==='none'){
+   const result=await work;
+   assert.deepEqual(result,[{caseId:'0',disposition:'confirmed-refund'},{caseId:'1',disposition:'retained-unsigned'}]);
+   assert.equal(ledgerChecks,2);assert.equal(reads,2);assert.equal(childReads,2);
+   assert.deepEqual(ciphertexts.map(value=>[...value]),[[0],[0]]);
+  }else{
+   await assert.rejects(work);
+   if(fault==='foreign-proof')assert.equal(opens,0);
+  }
+  assert.equal(closes,opens);
+ }
 });

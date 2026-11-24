@@ -554,6 +554,27 @@ impl PlatformSettledSources {
 pub struct PlatformLeaderSettlement {
     inner: Rc<Actor>,
 }
+impl PlatformLeaderSettlement {
+    fn with_refund_history(
+        &self, host: &JsValue, operation: impl FnOnce(&state::Record, [u8; 32]) -> native::Result<String>,
+    ) -> std::result::Result<String, JsValue> {
+        let actor = &self.inner;
+        if actor.allow_initial_funding || !js_sys::Object::is(host, &actor.store.host) {
+            return Err(leader_failure(native::Failure::Identity));
+        }
+        actor.store.check_live().map_err(leader_failure)?;
+        if actor.closed.get() || actor.abort.borrow().is_some() {
+            return Err(leader_failure(native::Failure::Busy));
+        }
+        let result = operation(
+            actor.record.borrow().as_ref().ok_or_else(|| leader_failure(native::Failure::NotInitialized))?,
+            actor.checkpoint.get(),
+        ).map_err(leader_failure)?;
+        actor.store.check_live().map_err(leader_failure)?;
+        Ok(result)
+    }
+}
+
 #[wasm_bindgen]
 impl PlatformLeaderSettlement {
     pub fn metadata(&self) -> std::result::Result<String, JsValue> {
@@ -596,6 +617,23 @@ impl PlatformLeaderSettlement {
             .map_err(leader_failure)?;
         self.inner.store.check_live().map_err(leader_failure)?;
         Ok(PlatformSettledSources { actor: Rc::downgrade(&self.inner), proof })
+    }
+
+    /// Fixed Litecoin lookup for the sealed original refund graph.
+    #[wasm_bindgen(js_name=refundHistoryRequest)]
+    pub fn refund_history_request(&self, host: &JsValue) -> std::result::Result<String, JsValue> {
+        self.with_refund_history(host, |record, _| record.refund_history_request())
+    }
+
+    /// Check source evidence for the historical refund. The observation grants no authority.
+    #[wasm_bindgen(js_name=observeRefundHistory)]
+    pub fn observe_refund_history(&self, host: &JsValue, ltc: &str) -> std::result::Result<String, JsValue> {
+        if ltc.is_empty() || ltc.len() > 2 * 1024 * 1024 {
+            return Err(leader_failure(native::Failure::Encoding));
+        }
+        self.with_refund_history(host, |record, checkpoint| {
+            record.observe_confirmed_refund_spend(checkpoint, ltc.as_bytes())?.inspect(record, checkpoint)
+        })
     }
 
     /// Identity of the exact original child inside this live historical actor.

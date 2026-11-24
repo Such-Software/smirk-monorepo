@@ -18,7 +18,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement,ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, exportOrdinaryMakerPublicOffer, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, openSyntheticFundedSettlementQualification, captureSyntheticSettlementHistoricalSession, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
-  inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ordinaryPublicNativeSource, openPrivateAliceP8FundedContinuation, observeOwnedHistoricalLeaderClaim, ProtocolOwnerRefusal, type BackupPreparationRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
+  inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ordinaryPublicNativeSource, openPrivateAliceP8FundedContinuation, observeOwnedHistoricalLeaderClaim, ProtocolOwnerRefusal, inspectPrivateRetainedHistory, privateRetainedHistoryPreflightAvailable, type PrivateRetainedHistoryResult, type BackupPreparationRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy, readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
@@ -84,6 +84,7 @@ export interface NativeSwapSessionView {
   readonly wowDepositCandidates:readonly string[];
   readonly fundedRecovery: Readonly<{id:string;result:NativeFundedRecipientView|Readonly<{state:'checking'}>}>|null;
   readonly privateContinuationAvailable:boolean;
+  readonly privateRetainedHistory?:Readonly<{result:PrivateRetainedHistoryResult|null}>;
   readonly privateContinuation:Readonly<{id:string;claim:Awaited<ReturnType<typeof observeOwnedHistoricalLeaderClaim>>|null;recipient:NativeFundedRecipientView|null}>|null;
   readonly privateDepositObservation:Readonly<{state:'verified'|'waiting'|'unknown';transaction32:string;session32:string;graphDigest32:string;checkpointDigest32:string;minimumConfirmations:10;trust:'untrusted-selected-backend-hint'|'native-deposit-admission'|'unknown';nativeVerificationRequired:boolean;verified:boolean;canFund:false;financialAuthority:false}>|null;
   readonly backupFile: NativeSwapBackupFileView;
@@ -167,6 +168,8 @@ export class NativeSwapSession {
   #fundedRecovery: OwnedSettlementHandle | undefined;
   #fundedRecoveryView: NativeSwapSessionView['fundedRecovery']=null;
   #privateContinuation:NativeSwapSessionView['privateContinuation']=null;
+  #privateRetainedHistory:Readonly<{result:PrivateRetainedHistoryResult;revision:number}>|null=null;
+  #retainedHistoryController:AbortController|undefined;
   #privateDepositObservation:NativeSwapSessionView['privateDepositObservation']=null;
   #revision = 0;
   #busy = false;
@@ -294,6 +297,10 @@ export class NativeSwapSession {
       &&this.#wallet.fingerprint===pin.walletFingerprint&&readNativeReverseSourcePolicy(this.pair).historicalRequester;}
     catch{return false;}
   }
+  #privateRetainedHistoryAvailable():boolean {
+    return this.#privateAliceAvailable()&&this.pair.utxo==='ltc'&&this.pair.privacy==='wow'
+      &&!this.#foregroundJobs&&this.#reverseFree()&&privateRetainedHistoryPreflightAvailable();
+  }
   #settlementPolicy(handle?:OwnedSettlementHandle) {
     if(this.#reverseLeaderOwner)return ordinaryReverseLeaderPresentation(this.#reverseLeaderOwner,handle);
     if(!this.#firstCaseOwner){if(handle&&!this.#maker)return historicalLeaderPresentation(handle);return ordinaryLeaderPresentation(this.#maker??undefined,handle);}
@@ -334,6 +341,7 @@ export class NativeSwapSession {
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy(this.pair).historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
       captureCase32,publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
       maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
+      ...(this.#privateRetainedHistoryAvailable()?{privateRetainedHistory:Object.freeze({result:!this.#busy&&this.#privateRetainedHistory?.revision===this.#revision?this.#privateRetainedHistory.result:null})}:{}),
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
       privateDepositObservation:this.#closing||this.#busy||!this.#privateAliceAvailable()?null:this.#privateDepositObservation,backupFile: this.#backupFile, recoveries: this.#recoveries,
       relays: this.#relays, proposal: this.#proposal, notice: this.#notice,
@@ -637,6 +645,23 @@ export class NativeSwapSession {
       this.#recoveries = Object.freeze({ state: 'loading' }); this.#emit(); this.#check();
       try { const result = await listNativeSettlementSummaries(this.#controller.signal); this.#check(); this.#recoveries = result; }
       catch (error) { this.#recoveries = Object.freeze({ state: 'unknown', reason: 'unavailable' }); throw error; }
+    });
+  }
+  checkPrivateRetainedHistory(relayUrls:readonly string[]):Promise<void> {
+    this.#check();
+    if(!this.#privateRetainedHistoryAvailable())return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
+    const relays=nativeMakerRelaySelection(relayUrls);
+    return this.#run(async revision=>{
+      if(this.#revision!==revision||!this.#privateRetainedHistoryAvailable())return refuse('changed');
+      const inspection=new AbortController();
+      this.#retainedHistoryController=inspection;
+      try{
+        const result=await inspectPrivateRetainedHistory(relays,AbortSignal.any([inspection.signal,this.#controller.signal]));
+        this.#check();
+        if(inspection.signal.aborted||this.#revision!==revision||!this.#privateRetainedHistoryAvailable())return refuse('changed');
+        // Only the final idle view for this operation may expose its result.
+        this.#privateRetainedHistory=Object.freeze({result,revision:revision+1});
+      }finally{this.#retainedHistoryController=undefined;}
     });
   }
   openRecovery(id: string, relayUrls: readonly string[]): Promise<void> {
@@ -1140,6 +1165,8 @@ export class NativeSwapSession {
   }
   async suspendForeground(): Promise<void> {
     if (this.#closing) return this.#closing;
+    this.#privateRetainedHistory=null;
+    this.#retainedHistoryController?.abort();
     if(this.#fundedRecovery||this.#fundedRecoveryView)return this.close();
     this.#backupPreparationFailure=undefined;
     this.#foregroundJobs++;

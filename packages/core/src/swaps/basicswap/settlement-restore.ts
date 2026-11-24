@@ -1,6 +1,6 @@
 import { nativePairFromAlgorithm, type NativeUtxoAsset } from './chain-pair';
 import { utxoLedgerDatabase } from '../../payments/utxo-spend-ledger';
-import {assertNativeOriginalChildProof,type NativeOriginalChildProof} from './protocol-bridge-host';
+import {assertNativeOriginalChildProof,assertNativeRestartHistory,type NativeOriginalChildProof,type NativeRetainedHistoryProof} from './protocol-bridge-host';
 import { NATIVE_RECOVERY_DB } from './protocol-recovery';
 /** Fixed recovery-only import. Labels and copied objects never mint restore authority. */
 import { sha256 } from '@noble/hashes/sha256';
@@ -404,13 +404,17 @@ export function consumeNativeSettlementMultiRestartProbe(ref:NativeSettlementRes
  const value=restart(ref,['ready','probing']);if(value.owner!==owner||value.wallet!==wallet||!value.multiCases||!value.verifiedCases||value.activeCase)return backupFail('restart_reference');
  const next=value.multiCases.find(row=>!value.verifiedCases!.has(row.caseId));if(!next)return null;
  value.phase='probing';value.activeCase=next.caseId;return Object.freeze({...next,source:Object.freeze({...value.bundle.source}),
+  ...(value.bundle.schema===4?{retainedHistoryArchive:true as const}:{}),
   archiveDigest32:value.archiveDigest,metadataDigest32:jsonHash(value.bundle.nativeMetadata),selected:next.caseId===value.bundle.selected.caseId,metadata:next.caseId===value.bundle.selected.caseId?value.bundle.nativeMetadata:null});
 }
 /** The proof must come from the exact live native historical actor for this case. */
-export function confirmNativeSettlementMultiRestartCase(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet,proof:NativeOriginalChildProof):void {
+export function confirmNativeSettlementMultiRestartCase(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet,proof:NativeOriginalChildProof|NativeRetainedHistoryProof):void {
  const value=restart(ref,['probing']);if(value.owner!==owner||value.wallet!==wallet||!value.multiCases||!value.verifiedCases||!value.activeCase)return backupFail('restart_reference');
  const expected=value.multiCases.find(row=>row.caseId===value.activeCase);if(!expected)return backupFail('restart_reference');
- assertNativeOriginalChildProof(proof,wallet,expected);value.current();
+ if (expected.history)
+  assertNativeRestartHistory(proof as NativeRetainedHistoryProof,wallet,{...expected,history:expected.history});
+ else assertNativeOriginalChildProof(proof as NativeOriginalChildProof,wallet,expected);
+ value.current();
  value.verifiedCases.add(expected.caseId);delete value.activeCase;value.current();
 }
 

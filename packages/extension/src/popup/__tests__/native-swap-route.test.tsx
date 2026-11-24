@@ -113,6 +113,24 @@ test('Browse states unavailable without discovery; Saved loads only on explicit 
  click(buttonsByText(root, /^Saved swaps$/)[0]!); await flush(); assert.equal(loads, 0); click(byTestId(root, 'native-recovery-refresh')!); await flush(); assert.equal(loads, 1);
  assert.ok(!root.textContent.includes('No recovery records were found'));
 });
+test('Saved swaps exposes the private history check only for the selected idle owner',async()=>{
+ const actual=presentation();Object.assign(actual.view,{maker:null});
+ let inspected=0;
+ Object.assign(actual.manager,{async checkPrivateRetainedHistory(relays:readonly string[]){assert.deepEqual(relays,draft().relays);inspected++;}});
+ const props={...base(),manager:actual.manager,availability:{state:'ready' as const}};
+ await router.navigate('swap/native/saved');show(props);await flush();
+ assert.equal(byTestId(root,'native-p8-check-retained-history'),null);
+ Object.assign(actual.view,{privateRetainedHistory:{result:null},busy:true});show({...props});await flush();
+ assert(isDisabled(byTestId(root,'native-p8-check-retained-history')!));
+ assert.equal(inspected,0);
+ Object.assign(actual.view,{busy:false});show({...props});await flush();
+ click(byTestId(root,'native-p8-check-retained-history')!);await flush();
+ assert.equal(inspected,1);
+ const result={schema:1,kind:'private-ltc-retained-history-preflight',financialAuthority:false,resourcesRetired:true,
+  rows:[{caseId:hash(8),disposition:'confirmed-refund'},{caseId:hash(9),disposition:'retained-unsigned'}]};
+ Object.assign(actual.view,{privateRetainedHistory:{result}});show({...props});await flush();
+ assert(byTestId(root,'native-p8-retained-history-public-json'));
+});
 test('reverse direction presents WOW-first terms and closed controls do not invoke initialization or discovery',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let initializes=0,scans=0;
  const props={...base(),manager:actual.manager,reverseMakerAvailable:false,reverseRequesterAvailable:false,onInitializeReverse:async()=>{initializes++;},onScanReverseOffers:async()=>{scans++;}};

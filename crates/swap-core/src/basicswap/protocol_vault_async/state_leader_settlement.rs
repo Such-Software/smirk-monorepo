@@ -60,6 +60,50 @@ pub(super) struct SettledSources {
     ltc_evidence: [u8; 32], wow: super::wow_settlement::wow_deposit_evidence::VerifiedSweepInclusion,
 }
 
+/// The selected node showed the retained Litecoin refund spend. This evidence
+/// cannot release a reservation or establish the state of the privacy-chain leg.
+#[allow(dead_code)]
+pub(super) struct ConfirmedRefundSpend {
+    checkpoint: [u8; 32],
+    revision: u64,
+    capsule: [u8; 32],
+    original_child: [u8; 32],
+    funding_wire: [u8; 32],
+    funding_txid: bitcoin::Txid,
+    refund_txid: bitcoin::Txid,
+    refund_spend: bitcoin::Txid,
+    anchor: LtcAnchor,
+    evidence: [u8; 32],
+}
+
+impl ConfirmedRefundSpend {
+    #[allow(dead_code)]
+    pub(super) fn inspect(&self, record: &Record, checkpoint: [u8; 32]) -> Result<String> {
+        use bitcoin::hashes::Hash;
+        if checkpoint != self.checkpoint || record.revision != self.revision
+            || record.capsule.digest() != self.capsule
+            || record.capsule.original_child_digest() != self.original_child {
+            return Err(Failure::Identity);
+        }
+        let a = &record.capsule.association;
+        serde_json::to_string(&serde_json::json!({
+            "schema": 1, "kind": "native-confirmed-ltc-refund-spend",
+            "wallet32": hex::encode(a.wallet), "session32": hex::encode(a.session),
+            "graphDigest32": hex::encode(a.graph), "protocolNamespace32": hex::encode(a.protocol_namespace),
+            "reservationOperation32": hex::encode(a.reservation), "planDigest32": hex::encode(a.plan),
+            "authorityHistory32": hex::encode(a.history), "capsuleDigest32": hex::encode(self.capsule),
+            "originalChildDigest32": hex::encode(self.original_child), "fundingWireDigest32": hex::encode(self.funding_wire),
+            "checkpointDigest32": hex::encode(checkpoint), "checkpointRevision": self.revision.to_string(),
+            "fundingTxid32": self.funding_txid.to_string(), "refundTxid32": self.refund_txid.to_string(),
+            "refundSpendTxid32": self.refund_spend.to_string(), "ltcSource32": hex::encode(self.anchor.source),
+            "ltcTipHeight": self.anchor.height.to_string(),
+            "ltcTipHash32": bitcoin::BlockHash::from_byte_array(self.anchor.hash).to_string(),
+            "ltcEvidenceDigest32": hex::encode(self.evidence), "chainTrust": "selected-backend-node",
+            "chainworkVerified": false, "financialAuthority": false,
+        })).map_err(|_| Failure::Encoding)
+    }
+}
+
 impl SettledSources {
     /// Owner revalidation only. The host must also revalidate both source scopes.
     pub(super) fn inspect(&self, record: &Record, checkpoint: [u8; 32]) -> Result<String> {
@@ -513,6 +557,64 @@ impl Record {
             ltc_source:anchor.source, ltc_height:anchor.height, ltc_tip:anchor.hash, ltc_evidence:hash(ltc), wow })
     }
 
+    /// Read-only native evidence for the LTC/WOW leader's exact refund exit.
+    /// The host must bind the current checkpoint, original funding wire and
+    /// selected transport before using this result to inspect a historical case.
+    #[allow(dead_code)]
+    pub(super) fn observe_confirmed_refund_spend(
+        &self, checkpoint: [u8; 32], ltc: &[u8],
+    ) -> Result<ConfirmedRefundSpend> {
+        use bitcoin::consensus::serialize;
+        if checkpoint == [0; 32] || !self.capsule.chain_pair().is_legacy() {
+            return Err(Failure::Identity);
+        }
+        let prior = self.ltc_anchor.as_ref().ok_or(Failure::Reserved)?;
+        let (source, anchor, mtp) = inspect_ltc_source(ltc, Some(prior))?;
+        if self.observed_claim.is_some() || source.claim.is_some() || !matches!(source.swipe, Some(None)) {
+            return Err(Failure::Reserved);
+        }
+        let spend = source.refund_spend.as_ref().and_then(Option::as_ref).ok_or(Failure::Reserved)?;
+        let lock = raw_transaction(source.lock.as_ref().ok_or(Failure::Reserved)?, anchor.height, true)?;
+        let refund = raw_transaction(source.refund.as_ref().ok_or(Failure::Reserved)?, anchor.height, true)?;
+        let spend = raw_transaction(spend, anchor.height, false)?;
+        let lock_tx = source_transaction(&lock)?;
+        let mut unsigned = lock_tx.clone();
+        for input in &mut unsigned.input {
+            if !input.script_sig.is_empty() { return Err(Failure::Identity); }
+            input.witness = bitcoin::Witness::new();
+        }
+        let refund_tx = source_transaction(&refund)?;
+        let spend_tx = source_transaction(&spend)?;
+        if serialize(&unsigned) != self.capsule.unsigned_lock()
+            || serialize(&spend_tx) != self.capsule.refund(true) {
+            return Err(Failure::Identity);
+        }
+        self.capsule.verify_observed_refund(&refund_tx)?;
+        let parent = refund_tx.input.first().ok_or(Failure::Identity)?;
+        let exit = spend_tx.input.first().ok_or(Failure::Identity)?;
+        if parent.previous_output.txid != lock_tx.compute_txid()
+            || exit.previous_output.txid != refund_tx.compute_txid()
+            || exit.sequence.to_consensus_u32() != 1
+            || positive_unspent(&source.unspent.lock, &lock_tx, parent.previous_output.vout)?
+            || positive_unspent(&source.unspent.refund, &refund_tx, exit.previous_output.vout)? {
+            return Err(Failure::Identity);
+        }
+        let tip = LtcTip { height: anchor.height.to_string(), median_time: mtp.to_string() };
+        let (lock_height, lock_birth) = confirmed(&lock, &tip, 6)?;
+        let (refund_height, refund_birth) = confirmed(&refund, &tip, 6)?;
+        let (spend_height, _) = confirmed(&spend, &tip, 6)?;
+        if refund_height <= lock_height || spend_height <= refund_height
+            || refund_birth < lock_birth.checked_add(csv_seconds(parent.sequence)?).ok_or(Failure::Clock)? {
+            return Err(Failure::Clock);
+        }
+        Ok(ConfirmedRefundSpend {
+            checkpoint, revision: self.revision, capsule: self.capsule.digest(),
+            original_child: self.capsule.original_child_digest(), funding_wire: hash(&serialize(&lock_tx)),
+            funding_txid: lock_tx.compute_txid(), refund_txid: refund_tx.compute_txid(),
+            refund_spend: spend_tx.compute_txid(), anchor, evidence: hash(ltc),
+        })
+    }
+
     /// Fixed original child identity from this authenticated capsule, not a restore permit.
     pub(super) fn original_child_identity(&self,checkpoint:[u8;32])->Result<String> {
         if checkpoint==[0;32] {return Err(Failure::Identity);}
@@ -884,6 +986,18 @@ impl Record {
 }
 
 impl Record {
+    /// Same authenticated transport request as a historical Litecoin observation,
+    /// with both recovery transaction IDs derived from the sealed original graph.
+    #[allow(dead_code)]
+    pub(super) fn refund_history_request(&self) -> Result<String> {
+        self.ltc_anchor.as_ref().ok_or(Failure::Reserved)?;
+        let mut request: serde_json::Value = serde_json::from_str(&self.ltc_request()?)
+            .map_err(|_| Failure::Encoding)?;
+        let (spend, swipe) = self.capsule.refund_history_txids()?;
+        request["refund_spend_txid"] = spend.to_string().into();
+        request["swipe_txid"] = swipe.to_string().into();
+        serde_json::to_string(&request).map_err(|_| Failure::Encoding)
+    }
     pub(super) fn ltc_request(&self) -> Result<String> {
         use bitcoin::hashes::Hash;
         let lock: bitcoin::Transaction =
@@ -956,9 +1070,15 @@ impl Record {
         refund_seen: bool,
         claim_raw: Option<&[u8]>,
     ) -> Result<Vec<u8>> {
+        self.fixture_ltc_outcome(tip_height, refund_seen, claim_raw, false)
+    }
+    pub(super) fn fixture_ltc_outcome(
+        &self, tip_height: u64, refund_seen: bool, claim_raw: Option<&[u8]>, spend_seen: bool,
+    ) -> Result<Vec<u8>> {
         let refund_height = self.fixture_refund_inclusion_height()?;
         if !(100..=2000).contains(&tip_height)
             || (refund_seen && tip_height < refund_height)
+            || (spend_seen && (!refund_seen || tip_height <= refund_height || claim_raw.is_some()))
             || (claim_raw.is_some() && tip_height < 150)
             || self.ltc_anchor.as_ref().is_some_and(|anchor| anchor.height > tip_height)
         {
@@ -981,6 +1101,8 @@ impl Record {
                 lock.compute_txid().to_byte_array()
             } else if height == refund_height && refund_seen {
                 refund.compute_txid().to_byte_array()
+            } else if height == refund_height + 1 && spend_seen {
+                spend.compute_txid().to_byte_array()
             } else if height == 150 && claim_raw.is_some() {
                 claim.compute_txid().to_byte_array()
             } else {
@@ -1003,9 +1125,14 @@ impl Record {
         let transaction = |tx: &bitcoin::Transaction, height: u64, parent: bool| serde_json::json!({"transaction":tx.compute_txid().to_string(),"raw":hex::encode(serialize(tx)),"inclusion":{"height":height.to_string(),"header":hex::encode(serialize(&all[height as usize])),"block_hash":all[height as usize].block_hash().to_string(),"position":"0","merkle":[]},"birth_previous_headers":if parent{batch(height-1)}else{Vec::new()}});
         let unspent = |tx: &bitcoin::Transaction, vout: u32, height: u64, present: bool| serde_json::json!({"script_pubkey":hex::encode(tx.output[vout as usize].script_pubkey.as_bytes()),"rows":if present{vec![serde_json::json!({"transaction":tx.compute_txid().to_string(),"index":vout.to_string(),"value":tx.output[vout as usize].value.to_sat().to_string(),"height":height.to_string()})]}else{Vec::new()}});
         let prior=self.ltc_anchor.as_ref().map(|anchor|serde_json::json!({"height":anchor.height.to_string(),"hash":BlockHash::from_byte_array(anchor.hash).to_string(),"hex":hex::encode(serialize(&all[anchor.height as usize]))}));
-        serde_json::to_vec(&serde_json::json!({"schema_version":1,"source_id":hex::encode(hash(b"synthetic-selected-Fulcrum-source")),"tip":{"height":tip_height.to_string(),"hash":prior_hash(&all),"headers":batch(tip_height)},"prior_anchor":prior,
+        let mut source = serde_json::json!({"schema_version":1,"source_id":hex::encode(hash(b"synthetic-selected-Fulcrum-source")),"tip":{"height":tip_height.to_string(),"hash":prior_hash(&all),"headers":batch(tip_height)},"prior_anchor":prior,
             "lock":transaction(&lock,100,true),"refund":if refund_seen{Some(transaction(&refund,refund_height,true))}else{None},"claim":claim_raw.map(|raw|transaction(&deserialize(raw).unwrap(),150,false)),
-            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,refund_height,refund_seen)}})).map_err(|_| Failure::Encoding)
+            "unspent":{"lock":unspent(&lock,claim.input[0].previous_output.vout,100,!refund_seen&&claim_raw.is_none()),"refund":unspent(&refund,spend.input[0].previous_output.vout,refund_height,refund_seen&&!spend_seen)}});
+        if spend_seen {
+            source["refund_spend"] = transaction(&spend, refund_height + 1, false);
+            source["swipe"] = serde_json::Value::Null;
+        }
+        serde_json::to_vec(&source).map_err(|_| Failure::Encoding)
     }
 }
 #[cfg(any(test, feature = "browser-funded-leader-fixtures"))]
