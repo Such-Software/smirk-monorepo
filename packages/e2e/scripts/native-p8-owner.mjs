@@ -38,7 +38,11 @@ export async function runPrivateP8Owner({root,input,review,policy}){
  const child=spawn('/usr/bin/ssh',['-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ForwardAgent=no',machine?'jw@deb':'jw-laptop',privateP8RemoteCommand(review,input,Boolean(machine))],{shell:false,detached:false,stdio:['pipe','pipe','pipe']});
  const requests=new PassThrough(),replies=child.stdin;let total=0,buffer='',ready=false,terminal,exited=false,closed=false,stopSent=false,diagnostics=0,failure;
  let broker,brokerClosed=false,brokerRetired=false,brokerCompletion;
- const stop=()=>{if(broker&&!brokerClosed)broker.kill('SIGTERM');if(!exited&&!closed&&!stopSent){stopSent=true;child.kill('SIGTERM');}};
+ const stop=()=>{
+  if(review.mode==='run'&&!terminal)requests.destroy();
+  if(broker&&!brokerClosed)broker.kill('SIGTERM');
+  if(!exited&&!closed&&!stopSent){stopSent=true;child.kill('SIGTERM');}
+ };
  const refuseBroker=()=>{failure??=Error('p8-machine-broker-refused');requests.destroy(failure);stop();};
  if(machine){requests.on('error',()=>{});replies.on('error',refuseBroker);}
  const startBroker=()=>{
@@ -53,7 +57,15 @@ export async function runPrivateP8Owner({root,input,review,policy}){
   }));
  };
  child.once('exit',()=>{exited=true;});child.stderr.on('data',chunk=>{diagnostics+=chunk.length;if(diagnostics>8192){failure??=Error('p8-remote-diagnostic-bound');stop();}});child.once('error',error=>{failure=Error('p8-remote-start-unknown');requests.destroy(failure);});
- const completion=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;requests.end();resolve({code,signal});}));
+ const completion=new Promise(resolve=>child.once('close',(code,signal)=>{
+  closed=true;
+  if(terminal||review.mode!=='run')requests.end();
+  else{
+   failure??=Error('p8-remote-ended-before-terminal');
+   requests.destroy();
+  }
+  resolve({code,signal});
+ }));
  child.stdout.on('data',chunk=>{try{total+=chunk.length;need(total<=8*1024*1024&&chunk.every(b=>b===10||b>=32&&b<=126)&&buffer.length+chunk.length<=131072,'p8-remote-public-bound');buffer+=chunk.toString('ascii');let at;while((at=buffer.indexOf('\n'))>=0){need(at>0&&at<=65536,'p8-remote-frame-bound');const raw=buffer.slice(0,at),value=JSON.parse(raw);buffer=buffer.slice(at+1);if(!ready){exact(value,['schema','phase','pairId','case32'],'p8-remote-ready-fields');need(value.schema===1&&value.phase==='ready'&&value.pairId===review.pairId&&value.case32===review.case32,'p8-remote-ready-binding');ready=true;if(machine)startBroker();continue;}need(!machine||brokerRetired,'p8-machine-broker-not-retired');if(value.kind===(review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result')){exact(value,['schema','kind','pairId','case32','ok','cause','financialAuthority'],'p8-remote-terminal-fields');need(!terminal&&value.schema===1&&value.pairId===review.pairId&&value.case32===review.case32&&typeof value.ok==='boolean'&&typeof value.cause==='string'&&/^(?:none|p8-[a-z0-9-]{1,100})$/.test(value.cause)&&value.financialAuthority===false,'p8-remote-terminal-binding');terminal=value;requests.end();}else{need(review.mode==='run'&&!terminal,'p8-remote-after-terminal');requests.write(Buffer.from(raw+'\n'));}}}catch{failure??=Error('p8-remote-public-unknown');requests.destroy(failure);stop();}});
  const abort=()=>{failure??=Error('p8-remote-interrupted');requests.destroy(failure);stop();},timer=setTimeout(abort,Math.min(14400000,review.validUntil-Date.now()));process.on('SIGTERM',abort);process.on('SIGINT',abort);
  try{if(review.mode==='run')await servePrivateP8Stock(requests,replies,review,openPrivateP8StockOwner);const result=await completion;need(!failure&&!buffer.length&&terminal?.ok===true&&terminal.cause==='none'&&result.code===0&&result.signal===null,'p8-remote-completion-unknown');return terminal;}

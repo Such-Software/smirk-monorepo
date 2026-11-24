@@ -35,15 +35,29 @@ export function materializePrivateP8StockData(review,facts,directory){
  return {reviewPath:selected.path,reviewSha256:selected.sha256};
 }
 export async function servePrivateP8Stock(input,output,review,openOwner){
- let bytes=0,buffer='',sequence=0,owner=null,busy=false,accepted=false,terminal=false;
+ let bytes=0,buffer='',sequence=0,owner=null,busy=false,accepted=false,terminal=false,interrupted=false,retirement;
+ const retire=()=>retirement??=Promise.resolve().then(()=>owner?.close());
+ const interrupt=()=>{
+  if(terminal)return;
+  interrupted=true;
+  // The iterator can be suspended in an owner call. Closing it must not
+  // depend on the operator completing a pre-accept approval first.
+  void retire().catch(()=>{});
+ };
+ input.once('end',interrupt);
+ for(const stream of [input,output]){stream.once('close',interrupt);stream.once('error',interrupt);}
  const write=value=>new Promise((yes,no)=>output.write(canonicalBytes(value),error=>error?no(Error('p8-stock-public-write-unknown')):yes()));
  try{
-  for await(const chunk of input){need(!terminal&&Buffer.isBuffer(chunk)&&chunk.every(b=>b===10||b>=32&&b<=126),'p8-stock-public-channel');bytes+=chunk.length;need(bytes<=8*1024*1024&&buffer.length+chunk.length<=131072,'p8-stock-public-bound');buffer+=chunk.toString('ascii');let at;
-   while((at=buffer.indexOf('\n'))>=0){need(!busy&&at>0&&at<=65536,'p8-stock-public-frame-bound');const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);exact(frame,frame.method==='accept'?['schema','sequence','method','pairId','case32','facts']:['schema','sequence','method','pairId','case32'],'p8-stock-public-frame-fields');
+  for await(const chunk of input){need(!terminal&&!interrupted&&Buffer.isBuffer(chunk)&&chunk.every(b=>b===10||b>=32&&b<=126),'p8-stock-public-channel');bytes+=chunk.length;need(bytes<=8*1024*1024&&buffer.length+chunk.length<=131072,'p8-stock-public-bound');buffer+=chunk.toString('ascii');let at;
+   while((at=buffer.indexOf('\n'))>=0){need(!busy&&!interrupted&&at>0&&at<=65536,'p8-stock-public-frame-bound');const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);exact(frame,frame.method==='accept'?['schema','sequence','method','pairId','case32','facts']:['schema','sequence','method','pairId','case32'],'p8-stock-public-frame-fields');
     need(frame.schema===1&&frame.sequence===++sequence&&sequence<=4&&frame.pairId===review.pairId&&frame.case32===review.case32&&frame.method===['accept','waitPrivacyLock','waitCompleted','close'][sequence-1],'p8-stock-public-case-binding');busy=true;
-    let value;try{if(frame.method==='accept'){need(!accepted,'p8-stock-accept-once');accepted=true;validateActualAliceStockFacts(frame.facts,review);const data=materializePrivateP8StockData(review,frame.facts,join(homedir(),'Build','smirk-private-p8-'+review.case32));owner=openOwner({pairId:review.pairId,reviewPath:data.reviewPath,reviewSha256:data.reviewSha256});value=await owner.accept(frame.facts);}else if(frame.method==='close'){await owner?.close();terminal=true;value={closed:true};}else{need(owner&&accepted,'p8-stock-owner-not-accepted');value=await owner[frame.method]();}await write({schema:1,sequence,ok:true,value});}catch{await write({schema:1,sequence,ok:false,cause:'p8-stock-owner-unknown'});throw Error('p8-stock-owner-unknown');}finally{busy=false;}
+    let value;try{if(frame.method==='accept'){need(!accepted,'p8-stock-accept-once');accepted=true;validateActualAliceStockFacts(frame.facts,review);const data=materializePrivateP8StockData(review,frame.facts,join(homedir(),'Build','smirk-private-p8-'+review.case32));owner=openOwner({pairId:review.pairId,reviewPath:data.reviewPath,reviewSha256:data.reviewSha256});value=await owner.accept(frame.facts);}else if(frame.method==='close'){await retire();terminal=true;value={closed:true};}else{need(owner&&accepted,'p8-stock-owner-not-accepted');value=await owner[frame.method]();}need(!interrupted,'p8-stock-public-owner-interrupted');await write({schema:1,sequence,ok:true,value});}catch{if(!interrupted)await write({schema:1,sequence,ok:false,cause:'p8-stock-owner-unknown'});throw Error('p8-stock-owner-unknown');}finally{busy=false;}
    }
   }
   need(terminal&&buffer.length===0,'p8-stock-public-owner-ended-unknown');
- }finally{await owner?.close();}
+ }finally{
+  input.off('end',interrupt);
+  for(const stream of [input,output]){stream.off('close',interrupt);stream.off('error',interrupt);}
+  await retire();
+ }
 }
