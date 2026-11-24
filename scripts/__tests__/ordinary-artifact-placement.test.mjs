@@ -656,3 +656,19 @@ test('Alice history graph placement refuses a foreign graph or ordinary placemen
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
  assert.equal(await present(f.lock),false);
 }));
+
+test('Alice diagnostic placement refuses until the exact successor source and artifact are selected',()=>using(async f=>{
+ const operationId='84537efb4f6d2629c6cd98835f014995';
+ const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
+   retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
+ const closed=f.projected.replace(/^const ALICE_DIAGNOSTIC=.*;$/m,'const ALICE_DIAGNOSTIC=null;')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const controller=await import('data:text/javascript;base64,'+Buffer.from(closed).toString('base64'));
+ assert.throws(()=>controller.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_diagnostic_source_closed');
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>[
+  'placement_alice_diagnostic_source_closed','placement_alice_restore_exact_profiles_and_graphs',
+ ].includes(error.cause));
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.lock),false);
+}));
