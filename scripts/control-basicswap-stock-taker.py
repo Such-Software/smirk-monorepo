@@ -1207,10 +1207,10 @@ def public_custody_support(plan):
 
 
 DEBIAN_STOCK_MODULES = {
-    'lib/debian_stock_budget.py': '8493b994452335e7e449f7069c35fc8035a7fbb402610743c2a8da2b377f9dfd',
+    'lib/debian_stock_budget.py': 'fb38b0c8abf8fb503d6a78a48ceb9d3a2ef27658f3cc6d1d127a7b7e4af57d3a',
     'lib/basicswap_debian_stock_owner.py': 'a16574de66e9284ee6d0fc9879c77e45f822689d21db313e2498dd3b41eaddc1',
     'lib/basicswap_stock_reference.py': 'd984678fa7065e83d3cd1a8bd9e4ddc4e627837ee4d26cf696d4ceae5b286c82',
-    'check-btc-xmr-stock-parent.py': 'c0f718497e1272d7ca23d69d6ca5db9acaed2adf7c51c1e320164065a7d0946f',
+    'check-btc-xmr-stock-parent.py': 'ee4d6251c3ab62dbfa02dd9dd5896f530fa7dd81159a451d35c9a68e378de8c3',
 }
 
 

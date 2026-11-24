@@ -317,15 +317,39 @@ def checked_runtime(parent, original, review, selection):
     return owner, verify
 
 
+_BTC_FEE_SOURCES = frozenset(('override_feerate','min_relay_fee','electrum','electrum_default',
+                             'estimatesmartfee','paytxfee','relayfee'))
+
+
+def btc_successor_scope(case32):
+    scope = RETAINED_OBSOLETE
+    require(type(scope) is dict and set(scope) == {'successorCase32','expiryProofSha256','btcFeeSource'}
+            and scope['successorCase32'] == case32 and case32 != _OBSOLETE_CASE
+            and hex_digest(case32) and hex_digest(scope['expiryProofSha256'])
+            and type(scope['btcFeeSource']) is str and scope['btcFeeSource'] in _BTC_FEE_SOURCES,
+            'debian_stock_retained_obsolete_scope')
+    return scope
+
+
+def verify_btc_publication_fee(case, quote):
+    scope = btc_successor_scope(case['case_id'])
+    requested, ceiling = case['ltc_fee_rate'], case['max_ltc_fee_rate']
+    require(type(requested) is str and type(ceiling) is str
+            and all(re.fullmatch('[1-9][0-9]{0,18}', value) for value in (requested,ceiling))
+            and int(requested) <= int(ceiling), 'debian_stock_publication_fee_review')
+    actual = quote()
+    require(type(actual) is dict and set(actual) == {'target','source','rateAtoms'}
+            and type(actual['target']) is int and actual['target'] == 2
+            and actual['source'] == scope['btcFeeSource'], 'debian_stock_publication_fee_basis_changed')
+    require(type(actual['rateAtoms']) is int and actual['rateAtoms'] == int(requested),
+            'debian_stock_publication_fee_rate_changed')
+
+
 def retained_obsolete_offer(maker, case32, request, now):
     """One marked-old row only; an absent receipt cannot adjust readiness."""
-    scope = RETAINED_OBSOLETE
-    if scope is None:
+    if RETAINED_OBSOLETE is None:
         return False
-    require(type(scope) is dict and set(scope) == {'successorCase32','expiryProofSha256'}
-            and scope['successorCase32'] == case32 and case32 != _OBSOLETE_CASE
-            and hex_digest(case32) and hex_digest(scope['expiryProofSha256']),
-            'debian_stock_retained_obsolete_scope')
+    scope = btc_successor_scope(case32)
     raw = maker.read_bytes(_OBSOLETE_PATH, private=True, maximum=4096)
     proof = maker.decode(raw)
     require(digest(raw) == scope['expiryProofSha256'] and canonical(proof) + b'\n' == raw
@@ -348,12 +372,13 @@ def retained_obsolete_offer(maker, case32, request, now):
     return historical == 1
 
 
-def prepare_action(maker, parent, review, original, selection, request, deadline):
+def prepare_action(maker, parent, review, original, selection, request, deadline, fee_quote):
     operation_review(review, original, selection)
     case, action = review['case'], review['action']
     retained = retained_obsolete_offer(maker,case['case_id'],request,deadline.check())
     maker.check_readiness(case, action['operation'], request, parent.project_networks, [parent.RELAY],retained_checked=retained)
     if action['operation'] == 'publish':
+        verify_btc_publication_fee(case, fee_quote)
         return '/json/offers/new', maker.offer_body(case, deadline.check())
     offer_id, bid_id = action['offer_id'], action['bid_id']
     maker.offer_check(request('GET', '/json/offers/' + offer_id + '?with_extra_info=true'), offer_id, case, deadline.check())
@@ -391,6 +416,10 @@ def remote_action(parent, packet, commit, mode):
         selection = handoff_selection(review, selection)
     require(set(packet) == fields and hex_digest(packet['reviewSha256'])
             and (not handoff or hex_digest(packet['factsSha256']) and type(packet['nativeOfferValidUntil']) is int), 'debian_stock_worker_frame')
+    if review['action'].get('operation') == 'publish':
+        case = review.get('case')
+        require(type(case) is dict and hex_digest(case.get('case_id')), 'debian_stock_worker_frame')
+        btc_successor_scope(case['case_id'])
     approval = (verify_handoff(packet['handoff'], review, selection, packet, commit, int(time.time()), observe=mode=='status')
                 if handoff and mode != 'inspect-accept' else None)
     original = parent.baseline(base64.b64decode(packet['baseline'], validate=True))
@@ -401,6 +430,12 @@ def remote_action(parent, packet, commit, mode):
     # The existing remote journal has the same selected case with its fixed Debian path.
     local_case = review['case'] | {'directory': str(parent.debian.PROFILE.parent / ('smirk-btc-stock-' + selection['case32']))}
     local_review = review | {'case': local_case}
+
+    def fee_quote():
+        verify()
+        quote = parent.stock_publication_fee_basis(owner,deadline,original)
+        verify()
+        return quote
 
     def request(method, endpoint, body=None):
         require(method == 'GET' and body is None, 'debian_stock_prepare_read_only')
@@ -438,7 +473,7 @@ def remote_action(parent, packet, commit, mode):
                     now + HANDOFF_MAX_SECONDS, stock['offerExpiresAt'], stock['bidExpiresAt'],
                     packet['nativeOfferValidUntil'], selection['validUntil'], local_case['valid_until'])}
     if mode == 'prepare':
-        endpoint, body = prepare_action(maker, parent, review, original, selection, request, deadline)
+        endpoint, body = prepare_action(maker, parent, review, original, selection, request, deadline, fee_quote)
         return {'phase': 'prepared', 'case32': selection['case32'], 'endpoint': endpoint, 'body': body,
                 'reviewSha256': packet['reviewSha256'], 'financialAuthority': False}
 
@@ -468,6 +503,8 @@ def remote_action(parent, packet, commit, mode):
         raw = request('GET', grant['endpoint'])
         taker = parent.module('stock_taker_status', 'scripts/control-basicswap-stock-taker.py')
         return taker.public_bid_status(raw, review, review['action']['bid_id'], int(time.time()), marker['sender'])
+    if grant['operation'] == 'publish':
+        verify_btc_publication_fee(local_case,fee_quote)
     journal = maker.Journal(local_review)
     try:
         def ready(operation):
@@ -483,6 +520,8 @@ def remote_action(parent, packet, commit, mode):
                 deadline.check()
             require(method == 'POST' and endpoint == grant['endpoint'] and digest(canonical(body)) == grant['bodySha256'],
                     'debian_stock_budget_intent_changed')
+            if grant['operation'] == 'publish':
+                verify_btc_publication_fee(local_case,fee_quote)
             return maker.exchange(owner, parent.authenticate, deadline, method, endpoint, body)
         readback = {}
         def observe(sender):

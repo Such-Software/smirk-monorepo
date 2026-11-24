@@ -2,12 +2,14 @@
 import argparse
 import base64
 import hashlib
+import http.client
 import importlib.util
 import json
 from pathlib import Path
 import re
 import resource
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -71,6 +73,62 @@ def authenticate():
          and type(password) is str and password.isascii() and 20 <= len(password) <= 128
          and (not user or user.isprintable()) and password.isprintable(), 'debian_stock_controller_auth_shape')
     return 'Basic ' + base64.b64encode((user + ':' + password).encode()).decode()
+
+
+def stock_publication_fee_basis(owner, deadline, original):
+    """Request only the engine's read-only BTC fee estimate on its owned socket."""
+    def same_runtime():
+        owner.check()
+        config = debian.reference.checked_bytes(debian.PROFILE / 'basicswap.json', private=True, maximum=LIMIT)
+        need(sha(config) == original['configSha256'], 'debian_stock_bound_configuration_changed')
+        chains = maker.decode(config).get('chainclients')
+        bitcoin = chains.get('bitcoin') if type(chains) is dict else None
+        target = bitcoin.get('conf_target', 2) if type(bitcoin) is dict else None
+        # page_offers ignores the destination BTC override. When the app omits
+        # fee_to_conf, BasicSwap postOffer queries target 2. The quote handler
+        # uses the BTC interface's configured target instead.
+        need(type(target) is int and target == 2, 'debian_stock_publication_fee_target_changed')
+        return target
+
+    target = same_runtime()
+    deadline.check()
+    connection = http.client.HTTPConnection(debian.LOOPBACK, owner.port, timeout=8)
+    connection.auto_open = False
+    def expired(*_):
+        need(False, 'debian_stock_publication_fee_quote_timeout')
+    prior = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, min(8, max(.001, deadline.end-time.monotonic())))
+    try:
+        connection.connect()
+        owner.connected(connection.sock)
+        deadline.check()
+        authorization = authenticate()
+        owner.check()
+        deadline.check()
+        # This HTTP POST carries the stock estimate form only. The handler in
+        # the pinned engine reads the fee estimator and returns a quote.
+        connection.request('POST', '/json/offerfeeestimate',
+                           maker.canonical({'coin_from':2,'coin_to':6}),
+                           {'Authorization':authorization,'Content-Type':'application/json','Connection':'close'})
+        response = connection.getresponse()
+        need(response.status == 200 and response.getheader('Content-Type','').split(';')[0].strip() == 'application/json',
+             'debian_stock_publication_fee_quote_response')
+        raw = response.read(8193)
+        need(0 < len(raw) <= 8192, 'debian_stock_publication_fee_quote_response')
+        value = maker.decode(raw)
+    except (OSError, http.client.HTTPException, ValueError, UnicodeError):
+        need(False, 'debian_stock_publication_fee_quote_unavailable')
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, prior)
+        connection.close()
+    need(same_runtime() == target, 'debian_stock_publication_fee_target_changed')
+    deadline.check()
+    fee_rate = value.get('fee_rate') if type(value) is dict else None
+    need(type(value) is dict and value.get('coin_from') == 'BTC' and 'error' not in value
+         and type(fee_rate) is str and re.fullmatch(r'(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,8})?', fee_rate)
+         and type(value.get('fee_src')) is str, 'debian_stock_publication_fee_quote_response')
+    return {'target':target,'source':value['fee_src'],'rateAtoms':maker.atoms(fee_rate,8)}
 
 
 def project_networks(networks, expected):
@@ -266,6 +324,8 @@ PUBLIC_CAUSES = frozenset(('debian_stock_source_checkout', 'debian_stock_origina
     'debian_stock_aggregate_pending_unlock',
     'debian_stock_retained_obsolete_scope','debian_stock_retained_obsolete_proof',
     'debian_stock_retained_obsolete_shape','debian_stock_retained_obsolete_exact_current_row',
+    'debian_stock_publication_fee_target_changed','debian_stock_publication_fee_quote_timeout',
+    'debian_stock_publication_fee_quote_response','debian_stock_publication_fee_quote_unavailable',
     'exclusive_maker_case_unknown', 'other_stock_work_present', 'stock_version_unknown',
     'isolated_nostr_readiness_unknown', 'dedicated_wallet_address_changed', 'dedicated_wallet_locked_or_unknown',
     'public_wallet_exposure_exceeded_btc', 'public_wallet_exposure_exceeded_xmr',
