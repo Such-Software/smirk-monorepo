@@ -261,6 +261,38 @@ class PrivateP8ContinuationTest(unittest.TestCase):
             con.execute(revert)
             con.commit()
 
+    def test_retained_unsigned_snapshot_only_accepts_the_bound_state22_tx_none(self):
+        support = t.private_stock_module('lib/basicswap_ltc_accept_readback.py')
+        refund, held = b'r' * 28, b'h' * 28
+        offer, old_offer = b'o' * 28, b'p' * 28
+        offers = [(offer, 4, 1, 1, 8, 90, 160, 9, 3, 1), (old_offer, 4, 1, 1, 8, 95, 165, 9, 3, 1)]
+        bids = [(held, offer, 22, 1, 0, 1, 0, 8, 111, 170),
+                (refund, old_offer, 21, 1, 0, 1, 0, 8, 110, 171)]
+        txs = [(held, 7, 1, b'w' * 32, 0, b'x', None, None, None, None, None, None, None, None, 150, b'y', None)]
+        normalize = lambda records: [[value.hex() if isinstance(value, bytes) else value for value in row] for row in records]
+        connection = SimpleNamespace(execute=lambda _query: SimpleNamespace(fetchall=lambda: txs))
+        digest = lambda: t.m.sha(t.m.canonical([normalize(rows) for rows in (offers, bids, txs)]))
+        row_hash = t.m.sha(t.m.canonical(normalize([txs[0][1:]])[0]))
+        support.C09_TERMINAL_LOCK = (held.hex(), row_hash)
+        base = {'offerCount': 2, 'bidCount': 2, 'transactionCount': 1,
+                'refundedOfferId28': old_offer.hex(), 'refundedBidId28': refund.hex()}
+        scope = base | {'retainedUnsignedBidId28': held.hex(), 'retainedUnsignedLockRowSha256': row_hash}
+        run = lambda selected: support.terminal_snapshot(t.m, t.need, connection, offers, bids, 200,
+                                                         selected | {'sha256': digest()})
+        self.assertEqual(run(scope), ({offer, old_offer}, {refund, held}))
+        with self.assertRaises(t.Refusal):
+            run(base)
+        with self.assertRaises(t.Refusal):
+            run(scope | {'retainedUnsignedBidId28': refund.hex()})
+        initial = txs[0]
+        txs[0] = (*initial[:3], b'z' * 32, *initial[4:])
+        with self.assertRaises(t.Refusal):
+            run(scope)
+        txs[0] = initial
+        bids[0] = (*bids[0][:2], 21, *bids[0][3:])
+        with self.assertRaises(t.Refusal):
+            run(scope)
+
 
 
 def fixture():
