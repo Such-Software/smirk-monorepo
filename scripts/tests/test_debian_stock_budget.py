@@ -38,6 +38,85 @@ class BudgetTest(unittest.TestCase):
                'intentSha256':'6'*64,'endpoint':'/json/offers/new','bodySha256':'7'*64,'operation':'publish',
                'createdAt':self.now,'validUntil':self.now+30}
 
+    def test_retained_old_offer_adjusts_only_expired_exact_owner_history(self):
+        case = 'a'*64
+        now = b._OBSOLETE_EXPIRES + 5
+        row = {'offer_id':b._OBSOLETE_OFFER,'is_expired':True,'is_revoked':False}
+        normalized = row | {'is_expired':False}
+        proof = {'kind':'exact-btc-xmr-retained-obsolete-offer','case32':b._OBSOLETE_CASE,
+                 'offerId28':b._OBSOLETE_OFFER,'relayRevokeProofSha256':b._OBSOLETE_RELAY_PROOF,
+                 'validUntil':b._OBSOLETE_EXPIRES,'observedAt':now,'localStockExpired':True,
+                 'localStockMarkedRevoked':False,'noBidsOrChainWork':True,'financialAuthority':False,
+                 'retainedInactiveOwnOfferCount':1}
+        raw=b.canonical(proof)+b'\n'
+        policy={'successorCase32':case,'expiryProofSha256':b.digest(raw),'btcFeeSource':'electrum'}
+        maker=SimpleNamespace(read_bytes=Mock(return_value=raw),decode=json.loads)
+        get=Mock(return_value=[row])
+        self.assertFalse(b.retained_obsolete_offer(maker,case,get,now))
+        maker.read_bytes.assert_not_called()
+        get.assert_not_called()
+        with patch.object(b,'RETAINED_OBSOLETE',policy), \
+             patch.object(b,'_OBSOLETE_DETAIL',b.digest(b.canonical([normalized]))):
+            self.assertTrue(b.retained_obsolete_offer(maker,case,get,now))
+            get.assert_called_once_with('GET','/json/offers/'+b._OBSOLETE_OFFER+'?with_extra_info=true')
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,b._OBSOLETE_CASE,get,now)
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,case,get,now-10)
+            get.return_value=[row|{'is_expired':False}]
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,case,get,now)
+
+    def test_publication_fee_requires_the_exact_admitted_case_target_source_and_rate(self):
+        case = self.case | {'ltc_fee_rate':'2000','max_ltc_fee_rate':'2500'}
+        quote = Mock(return_value={'target':2,'source':'electrum','rateAtoms':2000})
+        with self.assertRaises(b.Refusal):
+            b.verify_btc_publication_fee(case,quote)
+        quote.assert_not_called()
+        selection = {'successorCase32':case['case_id'],'expiryProofSha256':'3'*64,'btcFeeSource':'electrum'}
+        with patch.object(b,'RETAINED_OBSOLETE',selection):
+            b.verify_btc_publication_fee(case,quote)
+            for drift in ({'rateAtoms':2001},{'target':3},{'source':'electrum_default'},{'rateAtoms':True}):
+                with self.subTest(drift=drift):
+                    quote.return_value = {'target':2,'source':'electrum','rateAtoms':2000} | drift
+                    with self.assertRaises(b.Refusal):
+                        b.verify_btc_publication_fee(case,quote)
+            with self.assertRaises(b.Refusal):
+                b.verify_btc_publication_fee(case|{'max_ltc_fee_rate':'1999'},quote)
+
+    def test_publication_fee_quote_uses_accepted_socket_and_refuses_changed_runtime_target(self):
+        config = b.canonical({'chainclients':{'bitcoin':{'conf_target':2}}})
+        runtime = {'configSha256':b.digest(config)}
+        owner, deadline = Mock(port=18830), Mock(end=time.monotonic()+15)
+        calls = []
+        reply = Mock(status=200)
+        reply.getheader.return_value = 'application/json'
+        reply.read.return_value = b.canonical({'coin_from':'BTC','fee_src':'electrum','fee_rate':'0.00002000'})
+        connection = Mock()
+        connection.connect.side_effect = lambda: calls.append('connect')
+        owner.connected.side_effect = lambda _: calls.append('accepted')
+        connection.request.side_effect = lambda *_,**__: calls.append('quote')
+        connection.getresponse.return_value = reply
+        with patch.object(parent.debian.reference,'checked_bytes',return_value=config), \
+             patch.object(parent.http.client,'HTTPConnection',return_value=connection), \
+             patch.object(parent,'authenticate',side_effect=lambda: calls.append('authenticate') or 'fixture-synthetic'):
+            self.assertEqual(parent.stock_publication_fee_basis(owner,deadline,runtime),
+                             {'target':2,'source':'electrum','rateAtoms':2000})
+        self.assertEqual(calls,['connect','accepted','authenticate','quote'])
+        args = connection.request.call_args.args
+        self.assertEqual(args[:3],('POST','/json/offerfeeestimate',b.canonical({'coin_from':2,'coin_to':6})))
+        other = b.canonical({'chainclients':{'bitcoin':{'conf_target':3}}})
+        with patch.object(parent.debian.reference,'checked_bytes',return_value=other), \
+             patch.object(parent.http.client,'HTTPConnection') as no_connection:
+            with self.assertRaises(parent.debian.reference.Refusal):
+                parent.stock_publication_fee_basis(owner,deadline,{'configSha256':b.digest(other)})
+            no_connection.assert_not_called()
+        with patch.object(parent.debian.reference,'checked_bytes',side_effect=[config,other]), \
+             patch.object(parent.http.client,'HTTPConnection',return_value=connection), \
+             patch.object(parent,'authenticate',return_value='fixture-synthetic'):
+            with self.assertRaises(parent.debian.reference.Refusal):
+                parent.stock_publication_fee_basis(owner,deadline,runtime)
+
     def test_exact_prejournal_publication_can_open_fresh_maker(self):
         case32, review_sha, retirement = b.PUBLICATION_RESUME
         with tempfile.TemporaryDirectory() as directory:
@@ -238,7 +317,10 @@ class BudgetTest(unittest.TestCase):
             root = Path(tmp).resolve()
             remote = SimpleNamespace(ROOT=Path(parent.REMOTE_ROOT+commit), REMOTE_ROOT=parent.REMOTE_ROOT,
                                      source_commit=lambda:commit, maker=maker, debian=SimpleNamespace(PROFILE=root/'peer'),
-                                     authenticate=Mock(), project_networks=Mock(), RELAY=parent.RELAY, baseline=Mock())
+                                     authenticate=Mock(), project_networks=Mock(), RELAY=parent.RELAY, baseline=Mock(),
+                                     stock_publication_fee_basis=Mock())
+            fee = {'target':2,'source':'electrum','rateAtoms':1}
+            scope = {'successorCase32':case['case_id'],'expiryProofSha256':'3'*64,'btcFeeSource':'electrum'}
             posts = []
             def exchange(owner, auth, deadline, method, endpoint, body=None):
                 if method == 'GET':
@@ -251,7 +333,8 @@ class BudgetTest(unittest.TestCase):
                 return {'offer_id':'2'*56}
             with patch.object(b.sys,'platform','linux'), patch.object(b,'read_selection',return_value=selection), \
                  patch.object(b,'checked_runtime',return_value=(Mock(),Mock())), \
-                 patch.object(maker,'check_readiness'), patch.object(maker,'offer_check'), \
+                 patch.object(b,'RETAINED_OBSOLETE',scope), patch.object(b,'retained_obsolete_offer',return_value=True), \
+                 patch.object(b,'operation_review'), patch.object(maker,'check_readiness'), patch.object(maker,'offer_check'), \
                  patch.object(maker,'exchange',side_effect=exchange):
                 with patch.object(b,'check_signature',side_effect=b.Refusal('debian_stock_grant_signature_invalid')):
                     with self.assertRaisesRegex(b.Refusal,'signature_invalid'):
@@ -259,12 +342,31 @@ class BudgetTest(unittest.TestCase):
                 self.assertEqual(posts,[])
                 self.assertEqual(list(root.iterdir()),[])
                 with patch.object(b,'check_signature'):
+                    remote.stock_publication_fee_basis.return_value = fee | {'rateAtoms':2}
+                    with self.assertRaises(b.Refusal):
+                        b.remote_action(remote,{k:v for k,v in packet.items() if k != 'signed'},commit,'prepare')
+                    with self.assertRaises(b.Refusal):
+                        b.remote_action(remote,packet,commit,'execute')
+                    self.assertEqual(list(root.iterdir()),[])
+                    self.assertEqual(posts,[])
+                    remote.stock_publication_fee_basis.return_value = fee
                     result = b.remote_action(remote,packet,commit,'execute')
                     self.assertEqual(result['offerId28'],'2'*56)
                     self.assertFalse(result['settlementVerified'])
                     with self.assertRaisesRegex(maker.Refusal,'already_attempted'):
                         b.remote_action(remote,packet,commit,'execute')
                     self.assertEqual(len(posts),1)
+                    maker.offer_check.assert_called_once()
+                    with tempfile.TemporaryDirectory() as changed:
+                        changed_root = Path(changed).resolve()
+                        remote.debian.PROFILE = changed_root/'peer'
+                        remote.stock_publication_fee_basis.side_effect = [fee,fee|{'rateAtoms':2}]
+                        with self.assertRaises(b.Refusal):
+                            b.remote_action(remote,packet,commit,'execute')
+                        retained = changed_root/('smirk-btc-stock-'+case['case_id'])
+                        self.assertTrue((retained/'publish.intent.json').is_file())
+                        self.assertFalse((retained/'publish.receipt.json').exists())
+                        self.assertEqual(len(posts),1)
 
     def handoff_fixture(self):
         case = self.case | {'offer_ttl_secs':600, 'lock_secs':7200, 'valid_until':self.now+1800,
