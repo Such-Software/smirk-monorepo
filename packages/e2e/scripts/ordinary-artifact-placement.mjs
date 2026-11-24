@@ -45,8 +45,25 @@ const BOB_UPGRADE=Object.freeze({
  assemblyTerminalSha256:'896feb15041c46a890fe16f6c85b00f1bd9914a14c141944810b0772f73318b8',
  assemblyLogSha256:'97c5a74e3fe0da0fe0a55359cfcbd8c998a10eec758e965bec2ce4897808147a',
 });
-const upgradedBob=review=>bobPlacement(review)&&review.candidateClientCommit===BOB_UPGRADE.candidateCommit;
-const bobCohort=review=>upgradedBob(review)?BOB_UPGRADE:BOB;
+const BOB_FRESH=Object.freeze({
+ ...BOB_UPGRADE,
+ operationId:'6d325d97aa584086baaf4e25aa54965b',
+ candidateDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-76947ab8-candidate-r5/staged',
+ candidateCommit:'76947ab860ec0e7c84a546ee230725d9a6943e98',
+ candidateGraph:'f753d35fef4e890eabf409ebd15d59992af76074c7faa5327f8f1c41555ee8ee',
+ predecessorGraph:BOB_UPGRADE.candidateGraph,
+ assemblyResultSha256:'2e6cdfd27e7d41a2218ae04eb43cd3ba09bdea3d3aeb978b4ae7343e1cf0452c',
+ assemblyTerminalSha256:'e0ab510a828267e842225e29eabf5dccebbaaec6b5321a070a8efb47857c144d',
+ assemblyLogSha256:'6f084bc36f62ea41c04d6198496c22fdf41fcc8786d15009d65915e80c30bba8',
+});
+const BOB_UPGRADE_COMPLETION=Object.freeze({
+ path:BASE+'/ordinary-placement/runs/'+BOB_UPGRADE.operationId+'/completion.json',
+ sha256:'38202a6c4fb340e68b2e75e039732f9bb434414ac17baa87a89c37f18c645063',
+});
+const BOB_UPGRADE_BACKUP=ORIGINAL.extension+'.pre-ordinary-'+BOB_UPGRADE.operationId;
+const freshBob=review=>bobPlacement(review)&&review.operationId===BOB_FRESH.operationId;
+const upgradedBob=review=>bobPlacement(review)&&(freshBob(review)||review.candidateClientCommit===BOB_UPGRADE.candidateCommit);
+const bobCohort=review=>freshBob(review)?BOB_FRESH:upgradedBob(review)?BOB_UPGRADE:BOB;
 const REINSTALLED_BOB_COMPLETION=Object.freeze({
  path:BASE+'/ordinary-placement/runs/7f108e133fff47879f19db5310cbc1cf/completion.json',
  sha256:'44d2fde58a373330b5efa9e2659eeb3d77071072d556b4c51312385f3c66f43c',
@@ -262,6 +279,7 @@ async function retirement(review,h){
   need(observed.processReceipt.processGroup!==alice.processReceipt.processGroup||observed.processReceipt.start!==alice.processReceipt.start,
    'placement_bob_distinct_browser_observations');
   if(upgradedBob(review))await bobUpgradePredecessor(h);
+  if(freshBob(review))await bobFreshPredecessor(h);
  }
  if(aliceRestoration(review)){
   await originalBobPlacement(review,h);
@@ -286,6 +304,18 @@ async function bobUpgradePredecessor(h){
   await absent(join(BASE+'/carol-vault-profile-r1',name),'placement_bob_upgrade_carol_profile_lock');
  await absent('/home/jw/Build/smirk-p8-deb-20261121/carol-xmr-quote-owner/recovery-owner.lock',
   'placement_bob_upgrade_carol_quote_owner');
+}
+async function bobFreshPredecessor(h){
+ const prior=await jsonReference(BOB_UPGRADE_COMPLETION,h,65536);
+ need(prior.schema===1&&prior.kind==='ordinary-public-artifact-placement-complete'
+  &&prior.operationId===BOB_UPGRADE.operationId&&prior.sourceCommit==='8c2138d979914537d24bf99682f951cc14e89e70'
+  &&prior.mode===BOB_ASSEMBLY&&prior.walletRole==='bob'&&prior.backup===BOB_UPGRADE_BACKUP
+  &&prior.oldArtifactSha256===BOB_UPGRADE.predecessorGraph&&prior.newArtifactSha256===BOB_FRESH.predecessorGraph
+  &&prior.originalPathRetained===true&&prior.oldGraphRetained===true&&prior.aliceGraphRetained===true
+  &&prior.cooperativeOwnerReleased===true&&prior.bothProfilesQuiescent===true&&prior.financialAuthority===false,
+  'placement_bob_fresh_prior_completion');
+ need((await h.inventory(BOB_UPGRADE_BACKUP)).sha256===BOB_UPGRADE.predecessorGraph,
+  'placement_bob_fresh_old_bob_archive_changed');
 }
 async function originalBobPlacement(review,h){
  const proof=await jsonReference(review.retiredBob.placement,h,65536);
