@@ -1822,6 +1822,48 @@ mod funded_tests {
         refund_case
             .authorize_refund(false, &mature)
             .expect("actual lock CSV MTP maturity");
+        {
+            // Keep this refund history separate from the claim branch below.
+            let history_store = Store::new();
+            history_store.revision.set(store.revision.get());
+            history_store.bytes.replace(store.bytes.borrow().clone());
+            let original = run(&backend, history_store.readback()).unwrap();
+            refund_case.next_revision().unwrap();
+            let checkpoint = run(&backend, sealed::persist(
+                &history_store, &refund_case, &key, original.revision, original.digest,
+                &mut Rng::new(Rc::new(Cell::new(0))),
+            )).unwrap();
+            let (history, readback) = run(&backend, sealed::open_ready(&history_store, &key, &association)).unwrap();
+            assert_eq!(readback, checkpoint);
+            let bytes = history_store.bytes.borrow().clone();
+            let source = history.fixture_ltc_outcome(1260, true, None, true).unwrap();
+            let proof = history.observe_confirmed_refund_spend(checkpoint, &source).unwrap();
+            let facts: serde_json::Value = serde_json::from_str(&proof.inspect(&history, checkpoint).unwrap()).unwrap();
+            let frame: serde_json::Value = serde_json::from_slice(&source).unwrap();
+            assert_eq!(facts["kind"], "native-confirmed-ltc-refund-spend");
+            assert_eq!(facts["financialAuthority"], false);
+            assert_eq!(facts["fundingTxid32"], frame["lock"]["transaction"]);
+            assert_eq!(facts["refundTxid32"], frame["refund"]["transaction"]);
+            assert_eq!(facts["refundSpendTxid32"], frame["refund_spend"]["transaction"]);
+            assert!(proof.inspect(&history, [0; 32]).is_err());
+            let old_tip = history.fixture_ltc_outcome(1259, true, None, true).unwrap();
+            assert!(matches!(history.observe_confirmed_refund_spend(checkpoint, &old_tip), Err(Failure::Clock)));
+            let parent_only = history.fixture_ltc_source(1260, true, None).unwrap();
+            assert!(history.observe_confirmed_refund_spend(checkpoint, &parent_only).is_err());
+            let mut conflicting = frame.clone();
+            conflicting["swipe"] = frame["refund_spend"].clone();
+            assert!(history.observe_confirmed_refund_spend(checkpoint, &serde_json::to_vec(&conflicting).unwrap()).is_err());
+            let mut tampered = frame;
+            let mut wire = hex::decode(tampered["refund_spend"]["raw"].as_str().unwrap()).unwrap();
+            let mut exit: bitcoin::Transaction = bitcoin::consensus::deserialize(&wire).unwrap();
+            let mut witness = exit.input[0].witness.to_vec();
+            witness[1][5] ^= 1;
+            exit.input[0].witness = bitcoin::Witness::from_slice(&witness);
+            wire = bitcoin::consensus::serialize(&exit);
+            tampered["refund_spend"]["raw"] = hex::encode(wire).into();
+            assert!(history.observe_confirmed_refund_spend(checkpoint, &serde_json::to_vec(&tampered).unwrap()).is_err());
+            assert_eq!(history_store.bytes.borrow().as_ref(), bytes.as_ref());
+        }
         let (mut spend_case, _) =
             run(&backend, sealed::open_ready(&store, &key, &association)).unwrap();
         assert_eq!(spend_case.fixture_refund_inclusion_height().unwrap(), 1254);
