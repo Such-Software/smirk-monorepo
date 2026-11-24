@@ -114,7 +114,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='25baf6b946b614fe441ff772d65217420e0cbd4ef8d881bcd1292624e5d582a2','private-p8-stock-selection-changed');
+  need(hash(bytes)==='6d8f084de3618b3833892140505a3a7ef3040cd2c481dc48fee2cd8a1552bb4d','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -295,6 +295,9 @@ function inspectPreIntentAttempt(selection,review,controller,input,owner,publish
       &&Number.isSafeInteger(done.childPid)&&done.childPid>1&&done.retirement==='joined-group-absent-clean'&&done.dispatched===false,'pre-intent-retirement-binding');
     need(same(intent.rows,owner.snapshot().reservations.filter(row=>row.intent.caseId===controller.case.case_id)),'pre-intent-charged-rows-changed');
     previous=hash(doneRaw);refs.push({value:{path:path.join(dir,intentName),sha256:hash(raw)},privateFile:true},{value:{path:path.join(dir,doneName),sha256:previous},privateFile:true});
+    if(publishRecovery&&controller.case.pairId==='btc-xmr'){
+      need(intent.journal===null&&done.journal===null,'pre-intent-btc-publication-journal-exists');
+    }
     if(i===count-1)need(same(done.journal,preIntentJournal(controller)),'pre-intent-journal-changed');
   }
   refs.push({value:{path:path.join(dir,'binding.json'),sha256:hash(readOwned(path.join(dir,'binding.json')))},privateFile:true});

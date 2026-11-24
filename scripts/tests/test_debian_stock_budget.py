@@ -38,6 +38,49 @@ class BudgetTest(unittest.TestCase):
                'intentSha256':'6'*64,'endpoint':'/json/offers/new','bodySha256':'7'*64,'operation':'publish',
                'createdAt':self.now,'validUntil':self.now+30}
 
+    def test_exact_prejournal_publication_can_open_fresh_maker(self):
+        case32, review_sha, retirement = b.PUBLICATION_RESUME
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory)/'maker'
+            review = self.review | {'case': self.case | {'case_id':case32, 'directory':str(journal)}}
+            channel = SimpleNamespace(quiet_history=None, operation='publish', pre_intent_resume=retirement)
+            b.require_owned_maker_start({}, review, review_sha, channel)
+            variants = [
+                ({},review,'3'*64,channel),
+                ({},review,review_sha,SimpleNamespace(**(vars(channel)|{'pre_intent_resume':'4'*64}))),
+                ({},review,review_sha,SimpleNamespace(**(vars(channel)|{'quiet_history':{}}))),
+                ({'retired':[]},review,review_sha,channel),
+                ({},review|{'action':{'operation':'accept'}},review_sha,channel),
+                ({},review|{'case':review['case'] | {'case_id':'5'*64}},review_sha,channel),
+            ]
+            for args in variants:
+                with self.subTest(args=args), self.assertRaises(b.Refusal):
+                    b.require_owned_maker_start(*args)
+            journal.mkdir()
+            with self.assertRaises(b.Refusal):
+                b.require_owned_maker_start({}, review, review_sha, channel)
+            journal.rmdir()
+            journal.symlink_to(journal.parent/'absent')
+            with self.assertRaises(b.Refusal):
+                b.require_owned_maker_start({}, review, review_sha, channel)
+
+    def test_preaccept_observation_uses_exact_checked_transport(self):
+        commit = '1'*40
+        def checked_show(arguments, **_):
+            selected, file = arguments[-1].split(':',1)
+            self.assertEqual(selected, commit)
+            self.assertEqual(arguments[-2], 'show')
+            return (root/file).read_bytes()
+        with patch.object(parent,'source_commit',return_value=commit), \
+             patch.object(parent.subprocess,'check_output',side_effect=checked_show):
+            command = parent.checked_command(commit,'inspect-accept')
+            self.assertIn('jw@deb',command)
+            self.assertIn('scripts/lib/debian_stock_budget.py',command[-1])
+            self.assertIn('scripts/lib/debian_stock_budget_selection.json',command[-1])
+            self.assertEqual(command[-1].split()[-1], 'inspect-accept')
+            with self.assertRaises(parent.debian.reference.Refusal):
+                parent.checked_command(commit,'publish')
+
     def test_default_stays_closed_before_private_reads(self):
         reader=Mock()
         with patch.object(b,'CASE_SELECTION_SHA256',None), self.assertRaisesRegex(b.Refusal,'selection_closed'):

@@ -23,6 +23,12 @@ CASE_SELECTION_SHA256 = '59428c7b165d7d10deb86dbf27bd89121f500fd6331d849b8166a7c
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
+# Only the exact clean, pre-journal publication retirement can reach a fresh maker.
+PUBLICATION_RESUME = (
+    'be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f',
+    '5c1f41149a233b7c1d037daae889af6e3198d10e16eee6e99b20bd8eb3d38d81',
+    '57dce5d26e11f49286f482ee704c33a2c4b9d55f45000dad7a176e2c582db47b',
+)
 
 
 class Refusal(Exception):
@@ -668,6 +674,18 @@ def invoke(parent, stage, packet):
     return reply
 
 
+def require_owned_maker_start(plan, review, review_sha, channel):
+    case = review['case']
+    require(case['stock_side'] == 'Maker' and not ('completed' in plan or 'retired' in plan)
+            and channel.quiet_history is None, 'debian_stock_fresh_maker_only')
+    if channel.pre_intent_resume is None:
+        return
+    require(review['schema'] == 5 and case['pairId'] == 'btc-xmr'
+            and review['action'] == {'operation':'publish'} and channel.operation == 'publish'
+            and (case['case_id'], review_sha, channel.pre_intent_resume) == PUBLICATION_RESUME
+            and not os.path.lexists(case['directory']), 'debian_stock_fresh_maker_only')
+
+
 def run_owned_child(child, path, digest, plan, review, channel):
     maker = child.m
     journal = parent = None
@@ -675,8 +693,7 @@ def run_owned_child(child, path, digest, plan, review, channel):
     primary = None
     cleanup = []
     try:
-        require(review['case']['stock_side'] == 'Maker' and not ('completed' in plan or 'retired' in plan)
-             and channel.quiet_history is None and channel.pre_intent_resume is None, 'debian_stock_fresh_maker_only')
+        require_owned_maker_start(plan, review, digest, channel)
         parent = child.debian_stock_module('check-btc-xmr-stock-parent.py')
         refs = [{'path': str(path), 'sha256': digest}, plan['controller'], review['referenceEvidence']]
         facts = None

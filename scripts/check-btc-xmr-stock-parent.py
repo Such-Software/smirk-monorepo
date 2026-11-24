@@ -184,7 +184,7 @@ def remote_check(raw, commit, successor=False):
 
 
 def checked_command(commit, mode='check'):
-    need(mode in ('check', 'successor-check', 'prepare', 'execute', 'status'), 'debian_stock_worker_mode')
+    need(mode in ('check', 'successor-check', 'inspect-accept', 'prepare', 'execute', 'status'), 'debian_stock_worker_mode')
     need(re.fullmatch('[0-9a-f]{40}', commit) and source_commit() == commit, 'debian_stock_parent_commit')
     git = ['/usr/bin/git', '-C', str(ROOT)]
     expected = {}
