@@ -1277,12 +1277,37 @@ export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventor
   if (!value) return fail('backup_inventory_required');
   value.current(); assertNativeBackupReservation(value.state, descriptor); value.current();
 }
+/** Public commitments from an external observation, used only for equality. */
+export interface OriginalLtcInputIdentity {
+  readonly unsignedLockTxid: string;
+  readonly unsignedLockWireSha256: string;
+  readonly originalInputSha256: string;
+}
 /** Public state of one authenticated association. No wire, signer, retry or release permit. */
-export function leaderSettlementFundingPhase(inventory:LtcBackupInventory,descriptor:SettlementDescriptor):Readonly<{state:'ReservedUnsigned'|'ExactBroadcastIntent'|'Unknown'|'Submitted';capsuleDigest32:string|null}> {
+export function leaderSettlementFundingPhase(inventory:LtcBackupInventory,descriptor:SettlementDescriptor,
+  original?: Readonly<OriginalLtcInputIdentity>): Readonly<{
+    state:'ReservedUnsigned'|'ExactBroadcastIntent'|'Unknown'|'Submitted';
+    capsuleDigest32:string|null;
+    originalInputMatched?: true;
+  }> {
   const owned=backupInventories.get(inventory);if(!owned)return fail('backup_inventory_required');owned.current();
-  authenticateNativeBackupAssociation(owned.state,descriptor);
+  const unsignedWireSha256 = authenticateNativeBackupAssociation(owned.state,descriptor);
   const matches=owned.state.operations.filter(row=>row.id===descriptor.reservationOperation32);
   if(matches.length!==1)return fail('historical_funding_required');const row=matches[0]!;
+  if (original !== undefined) {
+    assertNativeBackupUnsignedOperation(row);
+    const input = row.plan.inputs[0];
+    if (utxoRecordAsset(owned.state) !== 'ltc' || !input ||
+        descriptor.unsignedLockTxid !== original.unsignedLockTxid ||
+        bytesToHex(unsignedWireSha256) !== original.unsignedLockWireSha256)
+      return fail('historical_unsigned_lock_mismatch');
+    // Same sorted public fields as the owned-node input-zero observation.
+    const { ownerScript, txid, valueAtoms, vout } = input;
+    if (digest(encode({ ownerScript, txid, valueAtoms, vout })) !== original.originalInputSha256)
+      return fail('historical_original_input_mismatch');
+    owned.current();
+    return Object.freeze({ state:'ReservedUnsigned', capsuleDigest32:null, originalInputMatched:true });
+  }
   if(row.state==='ReservedUnsigned'){assertNativeBackupUnsignedOperation(row);owned.current();return Object.freeze({state:'ReservedUnsigned',capsuleDigest32:null});}
   if(!['ExactBroadcastIntent','Unknown','Submitted'].includes(row.state)||!row.attempted||!row.wire||!row.wireDigest||!row.funding
     ||row.txid!==descriptor.unsignedLockTxid||row.funding.unsignedLockTxid!==row.txid||row.funding.authorityHistory32!==descriptor.authorityHistory32
@@ -1843,7 +1868,7 @@ function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protoco
 }
 
 /** Fixed data check only; no hold mutation or permission is returned. */
-function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
+function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): Uint8Array {
   const retained = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
   const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string;direction:string };
   if(nativePairFromDirection(original.direction).pair.utxoAsset!==utxoRecordAsset(state))return fail('backup_protocol_asset');
@@ -1859,7 +1884,9 @@ function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, des
   const tx = new Transaction({ version: selected.plan.version, lockTime: selected.plan.lockTime, allowUnknownOutputs: true });
   for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
-  if (bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
+  const wireHash = sha256(tx.unsignedTx);
+  if (bytesToHex(sha256(wireHash).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
+  return wireHash;
 }
 /** Read-only binding check for an archived case; never grants backup or spend admission. */
 export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {

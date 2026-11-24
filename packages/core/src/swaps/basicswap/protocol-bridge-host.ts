@@ -19,7 +19,7 @@ import type { FirstOriginalLeaderAdmission } from '../../internal/first-original
 import { api } from '../../api';
 import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
-import { leaderSettlementFundingPhase, historicalSettlementFunding, assertLtcBackupInventoryUnfunded, assertLtcMultiBackupInventoryUnfunded, assertUtxoSettledBackupInventory,readUtxoFundingLeaseAssetInventory, claimLtcFundingLeaseContinuity, claimLtcMultiFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
+import { type OriginalLtcInputIdentity, leaderSettlementFundingPhase, historicalSettlementFunding, assertLtcBackupInventoryUnfunded, assertLtcMultiBackupInventoryUnfunded, assertUtxoSettledBackupInventory,readUtxoFundingLeaseAssetInventory, claimLtcFundingLeaseContinuity, claimLtcMultiFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, validateNativeSettlementBackupBundleV2, validateNativeSettlementBackupBundleV3, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementBackupBundleV3, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
@@ -1620,8 +1620,13 @@ export function consumeExactFundingRetry(binding:NativeExactFundingRetryBinding,
     refreshNative:async()=>{assertCurrent();await checkFirstSettlementState(state);assertCurrent();}});
 }
 /** Read-only, owned ledger and current capsule association for ordinary recovery presentation. */
-export async function readLeaderSettlementFundingPhase(host:NativeSettlementHost,nativeMetadata:string) {
+export async function readLeaderSettlementFundingPhase(host:NativeSettlementHost,nativeMetadata:string,original?: Readonly<OriginalLtcInputIdentity>) {
   if(typeof nativeMetadata!=='string'||nativeMetadata.length>64*1024)throw refused();
+  const expected = original === undefined ? undefined : Object.freeze({
+    unsignedLockTxid: original.unsignedLockTxid,
+    unsignedLockWireSha256: original.unsignedLockWireSha256,
+    originalInputSha256: original.originalInputSha256,
+  });
   const state=settlementOwner(host),descriptor=state.descriptor,metadata=backupMetadata(JSON.parse(nativeMetadata));
   if(metadata.session32!==descriptor.session32||metadata.graphDigest32!==descriptor.graphDigest32||metadata.unsignedLockTxid!==descriptor.unsignedLockTxid
     ||metadata.checkpointDigest32!==state.readback||metadata.checkpointRevision!==String(state.revision))throw refused();
@@ -1630,11 +1635,11 @@ export async function readLeaderSettlementFundingPhase(host:NativeSettlementHost
   let snapshot:LtcBackupSnapshotSession|undefined,primary:unknown,caught=false,result:ReturnType<typeof leaderSettlementFundingPhase>|undefined;
   try{
     current();snapshot=await WalletKeystore.utxoSpendGateFor(state.wallet,settlementPair(state).utxoAsset).openBackupSnapshot(state.wallet);current();
-    result=leaderSettlementFundingPhase(await snapshot.read(),descriptor);current();
+    result=leaderSettlementFundingPhase(await snapshot.read(),descriptor,expected);current();
     if(result.capsuleDigest32!==null&&result.capsuleDigest32!==metadata.capsuleDigest32)throw refused();
     const record=await state.store.readCase(state.id);current();
     if(record.phase!=='Ready'||record.descriptor!==state.descriptorJson||record.revision!==revision||record.capsule?.digest32!==checkpoint)throw refused();
-    const again=leaderSettlementFundingPhase(await snapshot.read(),descriptor);current();if(canonicalJson(again)!==canonicalJson(result))throw refused();
+    const again=leaderSettlementFundingPhase(await snapshot.read(),descriptor,expected);current();if(canonicalJson(again)!==canonicalJson(result))throw refused();
   }catch(error){caught=true;primary=error;}
   try{await snapshot?.close();}catch(error){throw new AggregateError([...(caught?[primary]:[]),error],'Ordinary settlement inspection retirement refused.');}
   if(caught)throw primary;current();return result!;
