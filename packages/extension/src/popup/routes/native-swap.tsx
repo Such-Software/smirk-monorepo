@@ -3,7 +3,7 @@ import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/nati
 import { nativeSwapLayoutCss } from '../native-swap-layout';
 import { NATIVE_SWAP_DEFAULTS } from '../native-swap-defaults';
 import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
@@ -58,6 +58,18 @@ type PublicOfferDetails = Readonly<{
  manager: NativeSwapSession; scopeKey: string; case32: string; revision: number; epoch: number;
  expiresAt: number; text: string;
 }>;
+function savedHistoryFailure(error: unknown) {
+ const cause: unknown = error instanceof Error ? Object.getOwnPropertyDescriptor(error, 'cause')?.value : undefined;
+ switch (cause) {
+  case 'backend': case 'artifact': case 'storage': case 'retirement': case 'canceled':
+  case 'changed': case 'unavailable': case 'foreground': case 'clock': case 'busy':
+  case 'wallet': case 'capability': case 'selection': case 'settlement_association':
+  case 'additional_settlement_case': case 'original_child_digest': case 'changed_between_passes':
+   return cause;
+  default:
+   return 'unverified';
+ }
+}
 /** Route lifetime owns presentation subscriptions only, never the wallet-scoped actor. */
 export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const pair=nativeDraftPair(props.draft),utxoSymbol=pair.utxo.toUpperCase(),privacySymbol=pair.privacy.toUpperCase();
@@ -224,6 +236,27 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   onSaveBackupFile:invoke(manager=>manager.saveReadyBackupFile()),onReopenBackupFile:invoke(manager=>manager.reopenReadyBackupFile()),
   onVerifyBackupFile:invoke(manager=>manager.resumeForeground())};
  const section = route.current.split('/')[2] ?? 'my-offers';
+ const historyScope = useMemo(() => ({ manager: props.manager, key: view?.scopeKey }), [
+  props.manager, view?.scopeKey, route.current, unlocking, props.walletExpiryMs,
+  props.draftScope?.fingerprint, props.draftScope?.backendUrl, props.draftScope?.apiStyle, props.draftScope?.apiEpoch,
+ ]);
+ const currentHistoryScope = useRef(historyScope);
+ currentHistoryScope.current = historyScope;
+ const historyAttempt = useRef(0);
+ const [historyFailure, setHistoryFailure] = useState<{scope: typeof historyScope; cause: ReturnType<typeof savedHistoryFailure>} | null>(null);
+ const checkSavedHistory = async () => {
+  if (section !== 'saved' || !view?.privateRetainedHistory || view.busy || !props.manager) return;
+  const attempt = ++historyAttempt.current;
+  setHistoryFailure(null);
+  setMessage(null);
+  try {
+   await invoke(manager => manager.checkPrivateRetainedHistory(props.draft.relays))();
+  } catch (error) {
+   if (alive.current && currentHistoryScope.current === historyScope && historyAttempt.current === attempt) {
+    setHistoryFailure({scope: historyScope, cause: savedHistoryFailure(error)});
+   }
+  }
+ };
  useEffect(() => {
   if (!['swap/native/my-offers', 'swap/native/browse'].includes(route.current) || !props.onLoadDefaults) return;
   const controller = new AbortController();
@@ -315,9 +348,13 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      report(invoke(manager => manager.openRecovery(id, props.draft.relays)));
     }} />
    {view?.privateRetainedHistory&&<section>
-    <Button testid="native-p8-check-retained-history" variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.checkPrivateRetainedHistory(props.draft.relays)))}>
+    <Button testid="native-p8-check-retained-history" variant="secondary" disabled={view.busy} onClick={checkSavedHistory}>
      Verify two saved Litecoin cases
     </Button>
+    {historyFailure?.scope === historyScope && !view.privateRetainedHistory.result &&
+     <p role="alert" data-testid="native-p8-retained-history-refusal" data-cause={historyFailure.cause}>
+      Saved Litecoin history verification failed ({historyFailure.cause}).
+     </p>}
     {view.privateRetainedHistory.result&&<textarea data-testid="native-p8-retained-history-public-json" aria-label="Saved Litecoin history check" readOnly
      value={JSON.stringify(view.privateRetainedHistory.result)} rows={6}/>}
    </section>}
