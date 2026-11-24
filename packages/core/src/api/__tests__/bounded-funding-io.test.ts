@@ -201,3 +201,24 @@ test('the long XMR decoy prefetch remains bounded and cannot extend a broadcast'
     }));
   });
 });
+
+
+test('direct XMR decoy reads cannot extend their deadline by registering a terminal callback', async () => {
+  const client = new ApiClient('https://backend.example.invalid/api/v1');
+  const methods = createWalletLwsMethods(client);
+  client.setWalletApiStyle('namespaced');
+  const read = { signal: new AbortController().signal, timeoutMs: 30_000, maxResponseBytes: 1024 * 1024,
+    trackTerminal(terminal: Promise<void>) { void terminal.catch(() => {}); } };
+  const bodies: unknown[] = [];
+  await withFetch(async () => {
+    for (const count of [30, 15 * 65]) {
+      assert.equal((await methods.getRandomOuts('xmr', count, read)).code, 'BOUNDED_INVALID_OPTIONS');
+    }
+    assert.ok((await methods.getRandomOuts('xmr', 30, { ...read, timeoutMs: 10_000 })).data);
+    assert.deepEqual(bodies, [{ asset: 'xmr', count: 15, amounts: ['0', '0'] }]);
+  }, async (url, options) => {
+    assert.equal(url, 'https://backend.example.invalid/api/v1/wallet/lws/random_outs');
+    bodies.push(JSON.parse(String(options?.body)));
+    return new Response(JSON.stringify({ amount_outs: [{ outputs: [] }] }));
+  });
+});

@@ -8,6 +8,9 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { LwsUnspent, LwsRandomOuts } from '../../chain/types';
 import { selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from '../wow-follower-plan';
 import { fetchDecoyRings } from '../../decoy-ring';
+import { ApiClient, type BoundedReadOptions } from '../../api/client';
+import { createWalletLwsMethods } from '../../api/wallet-lws';
+import { ownOrdinaryXmrDecoyRead } from '../../api/ordinary-xmr-decoy-read';
 import { WowLedgerRefusal, allWowLedgerRows, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
 const point=(n:number)=>bytesToHex(ed25519.ExtendedPoint.BASE.multiply(BigInt(n)).toRawBytes());
 function fixture(){
@@ -180,6 +183,86 @@ test('ordinary WOW query refuses a changed wallet or backend before using return
   assert.equal(returned,true);assert.equal(session.tasks.size,0);
  }
 });
+test('ordinary XMR decoy reads use the remaining owned clock budget on their real transport', async t => {
+  const client = new ApiClient('https://backend.example.invalid/api/v1');
+  client.setWalletApiStyle('namespaced');
+  const methods = createWalletLwsMethods(client);
+  const signal = new AbortController().signal;
+  const requests: Array<{ path: string; body: unknown }> = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    requests.push({ path: new URL(url).pathname, body: JSON.parse(String(options.body)) });
+    return new Response(JSON.stringify({ amount_outs: [{ outputs: [] }], outputs: [] }));
+  });
+  const ownWowBoundedIo = await actualLedgerFunction('ownWowBoundedIo', { WowLedgerRefusal });
+  const query = await actualLedgerFunction('ordinaryQuery', {
+    ownWowBoundedIo, ownOrdinaryXmrDecoyRead, api: client,
+    Date: { now: () => 100_000 }, performance: { now: () => 500 },
+    fail: (cause: string): never => { throw new WowLedgerRefusal(cause); },
+  });
+  for (const scenario of [
+    { asset: 'xmr', kind: 'decoys', wall: 40_000, mono: 40_000, expected: 30_000 },
+    { asset: 'xmr', kind: 'decoys', wall: 30_000, mono: 30_000, expected: 30_000, buckets: 65 },
+    { asset: 'xmr', kind: 'decoys', wall: 30_000, mono: 30_000, expected: 30_000, buckets: 66 },
+    { asset: 'xmr', kind: 'decoys', wall: 24_000, mono: 29_000, expected: 24_000 },
+    { asset: 'xmr', kind: 'decoys', wall: 28_000, mono: 21_000, expected: 21_000 },
+    { asset: 'xmr', kind: 'decoys', wall: 5_000, mono: 29_000, expected: 5_000 },
+    { asset: 'xmr', kind: 'outputs', wall: 29_000, mono: 29_000, expected: 10_000 },
+    { asset: 'wow', kind: 'decoys', wall: 29_000, mono: 29_000, expected: 10_000 },
+    { asset: 'xmr', kind: 'decoys', wall: 29_000, mono: 29_000, expected: 10_000, flat: true },
+    { asset: 'xmr', kind: 'decoys', wall: 0, mono: 29_000, expected: 0 },
+    { asset: 'xmr', kind: 'decoys', wall: 29_000, mono: 0, expected: 0 },
+  ] as const) {
+    const { asset, kind, wall, mono, expected } = scenario;
+    const flat = 'flat' in scenario;
+    client.setWalletApiStyle(flat ? 'flat' : 'namespaced');
+    const check = (options: BoundedReadOptions) => {
+      assert.equal(options.timeoutMs, expected);
+      assert.equal(options.maxResponseBytes, 1024 * 1024);
+      assert.equal(options.signal, signal);
+    };
+    const session = {
+      gate: { asset }, deadline: 100_000 + wall, monotonicDeadline: 500 + mono, signal,
+      current() {}, tasks: new Set(), provider: {}, wallet: { addresses: { xmr: 'fixture' } },
+      async getRandomOutputs(count: number, options: BoundedReadOptions) {
+        check(options);
+        if (expected > 10_000) {
+          const copied = await methods.getRandomOuts(asset, count, { ...options });
+          assert.equal(copied.code, 'BOUNDED_INVALID_OPTIONS');
+        }
+        return methods.getRandomOuts(asset, count, options);
+      },
+      listOutputs(address: string, key: string, options: BoundedReadOptions) {
+        check(options);
+        return methods.getUnspentOuts(asset, address, key, options);
+      },
+    };
+    const buckets = 'buckets' in scenario ? scenario.buckets : 2;
+    const count = (asset === 'xmr' ? 15 : 21) * buckets;
+    const before = requests.length;
+    if (!expected) {
+      await assert.rejects(query(session, kind, 'view', count),
+        (error: unknown) => error instanceof WowLedgerRefusal && error.cause === 'operation_lifetime_or_module_changed');
+      assert.equal(requests.length, before);
+      continue;
+    }
+    if (buckets === 66) {
+      await assert.rejects(query(session, kind, 'view', count),
+        (error: unknown) => error instanceof AggregateError && error.errors.some(
+          cause => cause instanceof WowLedgerRefusal && cause.cause === 'io_terminal_unobserved'));
+      assert.equal(requests.length, before);
+      continue;
+    }
+    await query(session, kind, 'view', count);
+    assert.equal(requests.length, before + 1);
+    if (kind === 'decoys') {
+      assert.deepEqual(requests.at(-1), flat
+        ? { path: '/api/v1/wallet/lws/decoys', body: { asset, count } }
+        : { path: '/api/v1/wallet/lws/random_outs', body: { asset, count: asset === 'xmr' ? 15 : 21, amounts: Array(buckets).fill('0') } });
+    } else assert.equal(requests.at(-1)?.path, '/api/v1/wallet/lws/unspent_outs');
+    assert.equal(session.tasks.size, 0);
+  }
+});
+
 test('actual follower-query finalizer keeps falsy primary distinct from missing terminal cleanup',async()=>{
  const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
  const fn=tree.statements.find(value=>ts.isFunctionDeclaration(value)&&value.name?.text==='followerQuery');assert.ok(fn&&ts.isFunctionDeclaration(fn)&&fn.body);
