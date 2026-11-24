@@ -156,6 +156,32 @@ test('Saved history reports a pending rejection across parent renders only withi
  await router.navigate('swap/native/saved'); await flush(); await refuse();
  assert.equal(alert(), null);
 });
+test('Saved history names only bounded native leader refusals from their original record shape', async () => {
+ const owner = presentation();
+ Object.assign(owner.view, {maker: null, privateRetainedHistory: {result: null}});
+ const refusal = {schema: 1, kind: 'Refused', cause: 'leader admission differs', operation: 0n, notWritten: null};
+ const cases: [object, string][] = [
+  [refusal, 'native-identity'],
+  [{...refusal, cause: 'leader preparation expired'}, 'native-clock'],
+  [{...refusal, cause: 'leader preparation refused'}, 'native-refused'],
+  [{...refusal, kind: 'ConfirmedNotWritten', cause: 'leader storage refused', operation: 1n, notWritten: 'TerminalAbort'}, 'native-storage'],
+  [{...refusal, operation: 1n}, 'unverified'],
+  [{...refusal, kind: 'Refused', cause: 'leader storage refused'}, 'unverified'],
+  [{...refusal, detail: 'private test value'}, 'unverified'],
+  [{...refusal, get cause() {throw Error('private test value');}}, 'unverified'],
+  [{...refusal, cause: 'private test value'}, 'unverified'],
+ ];
+ let rejected: object = refusal;
+ Object.assign(owner.manager, {checkPrivateRetainedHistory: async () => {throw rejected;}});
+ await router.navigate('swap/native/saved'); show({...base(), manager: owner.manager}); await flush();
+ for (const [error, label] of cases) {
+  rejected = error;
+  click(byTestId(root, 'native-p8-check-retained-history')!); await flush();
+  assert.equal(byTestId(root, 'native-p8-retained-history-refusal')?.getAttribute('data-cause'), label);
+  assert(!root.textContent.includes('private test value'));
+  assert.equal(byTestId(root, 'native-p8-retained-history-public-json'), null);
+ }
+});
 test('reverse direction presents WOW-first terms and closed controls do not invoke initialization or discovery',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let initializes=0,scans=0;
  const props={...base(),manager:actual.manager,reverseMakerAvailable:false,reverseRequesterAvailable:false,onInitializeReverse:async()=>{initializes++;},onScanReverseOffers:async()=>{scans++;}};
