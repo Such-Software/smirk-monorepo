@@ -157,6 +157,8 @@ export interface OnboardingWizardProps {
   registration?: OnboardingRegistration;
   /** Advertised policy from the explicitly selected server. No network work in the UI. */
   restorePolicy?: ImportRestorePolicy;
+  /** Secondary actions shown only at the entry to the wizard. */
+  welcomeFooter?: ComponentChildren;
   /**
    * Whether the backend's registration policy has actually been RESOLVED (a
    * successful capabilities read). When explicitly `false`, the wizard refuses to
@@ -403,6 +405,8 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         />
       )}
 
+      {step.kind === 'welcome' && props.welcomeFooter}
+
       {step.kind === 'backend-picker' && props.backendPicker && (
         <BackendPicker
           context="onboarding"
@@ -630,7 +634,10 @@ function WalletServerSummary({ selection, importing = false }: {
   const url = current?.url ?? selection.defaultUrl;
   const loading = selection.selectionResolved === false;
   return (
-    <div data-testid="onboarding-selected-server" style={{ fontSize: 12, lineHeight: 1.45, textAlign: 'left', minWidth: 0 }}>
+    <div data-testid="onboarding-selected-server" style={{
+      fontSize: 12, lineHeight: 1.45, textAlign: 'left', minWidth: 0,
+      padding: '10px 12px', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 8px)',
+    }}>
       <strong>Wallet server{!loading && (current?.isDefault ?? !!selection.defaultUrl) ? ' (default)' : ''}</strong>
       <div style={{ overflowWrap: 'anywhere', color: 'var(--smirk-fg-muted)', marginTop: 3 }}>
         {loading ? (selection.selectionError ? 'Server selection unavailable.' : 'Loading server selection…') : url ?? 'Choose a server before continuing.'}
@@ -1144,49 +1151,23 @@ function ImportWarning({
   return (
     <div>
       <ScreenHeader title="Before you import" onBack={onBack} />
-      <p style={{ ...bodyTextStyle, margin: '4px 0 14px' }}>
-        Import a compatible 12-word BIP39 recovery phrase. Recovering existing
-        funds also requires matching derivation paths and a scan that covers their history.
+      <p style={{ ...bodyTextStyle, margin: '0 0 12px' }}>
+        Use the 12-word BIP39 recovery phrase from your wallet.
       </p>
-      <div
-        style={{
-          borderLeft: '3px solid var(--smirk-warning, #f59e0b)',
-          background: 'rgba(245, 158, 11, 0.06)',
-          padding: '12px 14px',
-          borderRadius: 8,
-          marginBottom: 18,
-          fontSize: 13,
-          lineHeight: 1.5,
-        }}
-      >
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>
-          Good to know before you import
-        </div>
-        <ul
-          style={{
-            margin: 0,
-            paddingLeft: 18,
-            opacity: 0.85,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-          }}
-        >
-          <li>
-            A valid phrase alone does not establish compatibility with every wallet.
-            Native Monero and Wownero seed formats are not BIP39 phrases.
-          </li>
-          <li>
-            A different derivation path can produce different addresses. Verify
-            your original receive address before relying on a restored balance.
-          </li>
-          <li>
-            You can also send funds to a Smirk receive address anytime
-            after onboarding.
-          </li>
-        </ul>
+      <div style={{
+        padding: '12px 14px', marginBottom: 12, borderRadius: 'var(--smirk-radius, 8px)',
+        border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-elevated)',
+      }}>
+        <ImportRestoreSummary policy={policy} />
       </div>
-      <ImportRestoreSummary policy={policy} />
+      <details style={{ marginBottom: 16, fontSize: 12, lineHeight: 1.5, color: 'var(--smirk-fg-muted)' }}>
+        <summary style={{ cursor: 'pointer' }}>Importing from another wallet</summary>
+        <p style={{ margin: '8px 0 0' }}>
+          Native Monero and Wownero seeds use different formats. Wallets can also derive
+          different addresses from the same phrase. Check your original receive address
+          and make sure the scan covers when you first received funds.
+        </p>
+      </details>
       <Button onClick={onContinue} testid="onboarding-import-warning-continue">Continue</Button>
     </div>
   );

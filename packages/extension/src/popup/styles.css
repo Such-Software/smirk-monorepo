@@ -95,56 +95,6 @@ html[data-surface='popup'] body {
   flex: 1;
 }
 
-/* Recovery is a footer, never a sibling column competing with the form. */
-.wallet-gate {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-}
-
-.wallet-gate-content {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 16px;
-  box-sizing: border-box;
-}
-
-.wallet-gate-content > * {
-  flex-shrink: 0;
-  margin-block: auto;
-  width: 100%;
-  max-width: 560px;
-  min-width: 0;
-  margin-inline: auto;
-  box-sizing: border-box;
-}
-
-.wallet-gate-recovery {
-  flex-shrink: 0;
-  padding: 12px 16px;
-  text-align: center;
-  font-size: 12px;
-  line-height: 1.5;
-  border-top: 1px solid var(--smirk-border);
-}
-
-.wallet-gate-recovery a {
-  color: var(--smirk-fg);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.wallet-gate-recovery a:focus-visible {
-  outline: 2px solid var(--smirk-fg);
-  outline-offset: 3px;
-}
-
 h1 {
   margin: 0 0 4px;
   font-size: 20px;

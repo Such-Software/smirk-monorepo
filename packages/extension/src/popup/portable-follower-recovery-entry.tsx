@@ -11,7 +11,14 @@ import {nativeMakerRelaySelection} from './native-maker-relay';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 
 /** A query change forces a document load, so the ordinary App owner retires. */
-export function PortableFollowerRecoveryLink(){return <a data-testid="portable-recovery-enter" href="popup.html?followerRecovery=1">Open a saved WOW for LTC recovery file</a>;}
+export function PortableFollowerRecoveryLink() {
+  return <details style={{ marginTop: 4, padding: '10px 0', textAlign: 'center', fontSize: 12, lineHeight: 1.5, color: 'var(--smirk-fg-muted)' }}>
+    <summary style={{ cursor: 'pointer' }}>Swap recovery</summary>
+    <a data-testid="portable-recovery-enter" href="popup.html?followerRecovery=1" style={{ display: 'inline-block', marginTop: 6, color: 'var(--smirk-fg)', textDecoration: 'underline', textUnderlineOffset: 3 }}>
+      Open a swap recovery file
+    </a>
+  </details>;
+}
 export function isPortableFollowerRecoveryRoute(href:string):boolean{return new URL(href).searchParams.get('followerRecovery')==='1';}
 
 export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promise<void>}){
