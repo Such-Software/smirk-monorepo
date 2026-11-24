@@ -614,3 +614,33 @@ test('Alice restoration admits only the preserved original backup after both exa
  assert.equal((await f.h.inventory(placed.backup)).sha256,f.old.sha256);
  assert.equal((await f.h.inventory(f.original.extension)).sha256,b.next.sha256);
 }));
+
+test('r5 Alice restoration binds the latest Bob placement and retired locked probe',()=>using(async f=>{
+ const bobOp='6d325d97aa584086baaf4e25aa54965b',restoreOp='4654f283f6141d6367354ed8bc69960e';
+ const r5={sourceCommit:'50f3e9263473dc37bf6535e9ef413cddc8b9387e',mode:'mac-verified-bob-private-chrome-assembly-v1',
+  schema:1,kind:'ordinary-public-artifact-placement-complete',operationId:bobOp,walletRole:'bob',
+  backup:f.original.extension+'.pre-ordinary-'+bobOp,
+  oldArtifactSha256:'747cf6ea0edf1dab32cd2c9a5256fe2a3923033d91510439a0ee19ebe8b37dfd',
+  newArtifactSha256:'f753d35fef4e890eabf409ebd15d59992af76074c7faa5327f8f1c41555ee8ee',
+  expectedExtensionId:f.original.extensionId,oldGraphRetained:true,aliceGraphRetained:true,originalPathRetained:true,
+  cooperativeOwnerReleased:true,bothProfilesQuiescent:true,financialAuthority:false};
+ const placement=await put(join(f.base,'ordinary-placement/runs',bobOp,'completion.json'),r5);
+ const lockedObservation=await put(join(f.base,'ordinary-placement/reviews',restoreOp+'.bob-locked.json'),{
+  sourceCommit:'54e965f06469b63a67aa2ee521d945d85feda631',locked:true,retired:true,financialAuthority:false});
+ const ownerPath=join(f.root,'bob-recovery-owner.lock');
+ const source=f.projected.replace("'/home/jw/Build/smirk-p8-deb-20261121/bob-funded-owner/recovery-owner.lock'",JSON.stringify(ownerPath))
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')
+  +'\nexport {originalBobPlacement};';
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const row={operationId:restoreOp,retiredBob:{placement,lockedObservation}};
+ await mod.originalBobPlacement(row,f.h);
+ await expectCause(()=>mod.originalBobPlacement({...row,operationId:'1'.repeat(32)},f.h),'placement_alice_restore_original_bob_placement');
+ const badCompletion=await put(join(f.root,'bob-wrong-source.json'),{...r5,sourceCommit:'1'.repeat(40)});
+ await expectCause(()=>mod.originalBobPlacement({...row,retiredBob:{...row.retiredBob,placement:badCompletion}},f.h),'placement_alice_restore_r5_predecessor_source');
+ const badRetirement=await put(join(f.root,'bob-not-retired.json'),{sourceCommit:'54e965f06469b63a67aa2ee521d945d85feda631',
+  locked:true,retired:false,financialAuthority:false});
+ await expectCause(()=>mod.originalBobPlacement({...row,retiredBob:{...row.retiredBob,lockedObservation:badRetirement}},f.h),'placement_alice_restore_r5_locked_observation');
+ await put(ownerPath,'fictional Bob role owner');
+ await expectCause(()=>mod.originalBobPlacement(row,f.h),'placement_alice_restore_bob_role_owner_present');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+}));

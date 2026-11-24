@@ -76,6 +76,21 @@ const profileDigest=value=>hash(Buffer.from(canonical(value)+'\n'));
 const BOB_OPERATION='bc208e9f5a784f95bcd279fd429c5766';
 const ORIGINAL_ALICE_CLIENT='c46c775f52c873560883347e7340cf4066f455d0';
 const ALICE_BACKUP=ORIGINAL.extension+'.pre-ordinary-'+BOB_OPERATION;
+const ALICE_R5_RESTORE='4654f283f6141d6367354ed8bc69960e';
+const BOB_R5_RESTORE=Object.freeze({
+ operationId:BOB_FRESH.operationId,graph:BOB_FRESH.candidateGraph,previousGraph:BOB_FRESH.predecessorGraph,
+ source:'50f3e9263473dc37bf6535e9ef413cddc8b9387e',
+ completionSha256:'61daae6cf2e228b815c26eb9df5f1215ae0964cccf76881e3d0dec1477b633ab',
+});
+const BOB_R5_LOCKED=Object.freeze({
+ path:BASE+'/ordinary-placement/reviews/'+ALICE_R5_RESTORE+'.bob-locked.json',
+ sha256:'5a3afa6748d273bde96742743dc241c401a5cbf78b7b224e0079252d12b7b6c2',
+});
+const BOB_R5_OWNER='/home/jw/Build/smirk-p8-deb-20261121/bob-funded-owner/recovery-owner.lock';
+const r5Restoration=review=>review.operationId===ALICE_R5_RESTORE;
+const retiredBobCohort=review=>r5Restoration(review)?BOB_R5_RESTORE:Object.freeze({
+ operationId:BOB_OPERATION,graph:BOB.candidateGraph,previousGraph:BOB.predecessorGraph,
+});
 const DEBIAN_SIGNERS='/home/jw/Build/such-fleet/smirk-p8-local-tooling/source-status-readback/allowed-signers';
 const DEBIAN_SIGNERS_SHA='d0f45780e77acc04be3e71e155745ec12a3514eca5317ea89b7184ffb766ae76';
 const originalProfile=review=>bobPlacement(review)?BOB.profile:debianPlacement(review)?RESTORED_ALICE:ORIGINAL.profile;
@@ -244,16 +259,19 @@ function reviewShape(review,expected){
    'placement_bob_distinct_retirement_receipts');
  }
  if(restore){
-  fields(review.retiredBob,['profileIdentity','process','retirement','placement'],'placement_alice_restore_bob_schema');
+  const cohort=retiredBobCohort(review),r5=r5Restoration(review);
+  fields(review.retiredBob,['profileIdentity','process','retirement','placement',...(r5?['lockedObservation']:[])],'placement_alice_restore_bob_schema');
   need(review.candidateDirectory===ALICE_BACKUP&&review.candidateClientCommit===ORIGINAL_ALICE_CLIENT
-   &&review.oldArtifactSha256===BOB.candidateGraph&&review.newArtifactSha256===BOB.predecessorGraph
+   &&review.oldArtifactSha256===cohort.graph&&review.newArtifactSha256===BOB.predecessorGraph
    &&profileDigest(review.profileIdentity)===BOB.aliceProfileSha256&&profileDigest(review.retiredBob.profileIdentity)===BOB.profileSha256,
    'placement_alice_restore_exact_profiles_and_graphs');
   for(const receipt of [review.retiredBob.process,review.retiredBob.retirement,review.retiredBob.placement])
    fields(receipt,['path','sha256'],'placement_reference_schema');
-  need(review.retiredBob.placement.path===BASE+'/ordinary-placement/runs/'+BOB_OPERATION+'/completion.json'
+  need(review.retiredBob.placement.path===BASE+'/ordinary-placement/runs/'+cohort.operationId+'/completion.json'
    &&review.retiredBob.process.sha256!==review.process.sha256&&review.retiredBob.retirement.sha256!==review.retirement.sha256,
    'placement_alice_restore_distinct_bob_receipts');
+  if(r5)need(equal(review.retiredBob.lockedObservation,BOB_R5_LOCKED)&&review.retiredBob.placement.sha256===cohort.completionSha256,
+   'placement_alice_restore_r5_exact_evidence');
  }
 }
 async function profileRetirement(receipts,profilePath,h,{debian=false}={}){
@@ -318,13 +336,22 @@ async function bobFreshPredecessor(h){
   'placement_bob_fresh_old_bob_archive_changed');
 }
 async function originalBobPlacement(review,h){
+ const cohort=retiredBobCohort(review),r5=r5Restoration(review);
  const proof=await jsonReference(review.retiredBob.placement,h,65536);
- need(proof.schema===1&&proof.kind==='ordinary-public-artifact-placement-complete'&&proof.operationId===BOB_OPERATION
-  &&proof.walletRole==='bob'&&proof.backup===ALICE_BACKUP&&proof.oldArtifactSha256===BOB.predecessorGraph
-  &&proof.newArtifactSha256===BOB.candidateGraph&&proof.oldGraphRetained===true&&proof.aliceGraphRetained===true
+ need(proof.schema===1&&proof.kind==='ordinary-public-artifact-placement-complete'&&proof.operationId===cohort.operationId
+  &&proof.walletRole==='bob'&&proof.backup===ORIGINAL.extension+'.pre-ordinary-'+cohort.operationId
+  &&proof.oldArtifactSha256===cohort.previousGraph&&proof.newArtifactSha256===cohort.graph
+  &&proof.oldGraphRetained===true&&proof.aliceGraphRetained===true
   &&proof.originalPathRetained===true&&proof.expectedExtensionId===ORIGINAL.extensionId
   &&proof.cooperativeOwnerReleased===true&&proof.bothProfilesQuiescent===true&&proof.financialAuthority===false,
   'placement_alice_restore_original_bob_placement');
+ if(r5){
+  need(proof.sourceCommit===cohort.source&&proof.mode===BOB_ASSEMBLY,'placement_alice_restore_r5_predecessor_source');
+  const observed=await jsonReference(review.retiredBob.lockedObservation,h,4096);
+  need(observed.sourceCommit==='54e965f06469b63a67aa2ee521d945d85feda631'&&observed.locked===true
+   &&observed.retired===true&&observed.financialAuthority===false,'placement_alice_restore_r5_locked_observation');
+  await absent(BOB_R5_OWNER,'placement_alice_restore_bob_role_owner_present');
+ }
 }
 function nativeGraph(inventory,review,h){
  const raw=inventory.bytes.get('native-swap/provenance.json');need(raw,'placement_native_provenance_missing');const p=h.parse(raw),n=review.native;

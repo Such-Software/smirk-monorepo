@@ -1,10 +1,10 @@
-// Exact original-origin Bob artifact placement after the retained #217 completion.
+// One exact restoration of the original Alice graph with Bob r5 retained.
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/6d325d97aa584086baaf4e25aa54965b.json',
-  reviewSha256: '816d1a5d47e0c5606d474c50dfc073e98281558ed0997879210c21c3d70caff4',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4654f283f6141d6367354ed8bc69960e.json',
+  reviewSha256: '3cd132f351c4d07061edd21d66fda18ef8e2ce0a9bd7ea1a8b55ab936315da52',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/6d325d97aa584086baaf4e25aa54965b.independent.json',
-    sha256: '99d2348efde419f27adf891a917d88b8212abf9d6f0cdaf2b9d44d9ee3ae1610',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4654f283f6141d6367354ed8bc69960e.independent.json',
+    sha256: '4d196d6eaa792ab904a254fbe84a0c0d1dcd27c4bfc39cc0c57c19ce91f16ade',
   }),
 });
