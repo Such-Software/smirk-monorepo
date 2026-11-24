@@ -1217,7 +1217,7 @@ DEBIAN_STOCK_MODULES = {
 def private_stock_module(name):
     # This child is already hash-bound by the owning budget. Read and compile
     # the exact additional support it admits before opening any signing agent.
-    paths = {name: '23f1dc246c64a36d167560d411897d960dc753de7e1d62710d9558178cf2a368'} if name == 'lib/basicswap_ltc_accept_readback.py' else DEBIAN_STOCK_MODULES
+    paths = {name: 'c711eddfec52a4c20833d48090ab39689750d602bf04c649ad5b68b66662c427'} if name == 'lib/basicswap_ltc_accept_readback.py' else DEBIAN_STOCK_MODULES
     checked = {}
     for module_path, expected in paths.items():
         path = MAKER_PATH.parent / module_path
@@ -1296,59 +1296,11 @@ class PublicTakeJournal(PublicOwnedJournal,TakeJournal):
 
 
 def validate_private_p8_terminal_snapshot(snapshot):
-    refund_keys = ('refundedOfferId28', 'refundedBidId28')
-    has_refund = any(key in snapshot for key in refund_keys)
-    m.exact(snapshot, ('offerCount', 'bidCount', 'transactionCount', 'sha256')
-            + (refund_keys if has_refund else ()))
-    need(not has_refund or all(isinstance(snapshot[key], str) and m.ID.fullmatch(snapshot[key])
-                               for key in refund_keys), 'private_p8_terminal_refund_identity')
-    need(all(type(snapshot[key]) is int and 0 <= snapshot[key] <= 16
-             for key in ('offerCount', 'bidCount', 'transactionCount'))
-         and snapshot['offerCount'] > 0 and snapshot['bidCount'] > 0
-         and isinstance(snapshot['sha256'], str) and m.HEX.fullmatch(snapshot['sha256']),
-         'private_p8_terminal_snapshot_schema')
+    return private_stock_module('lib/basicswap_ltc_accept_readback.py').validate_terminal_snapshot(m, need, snapshot)
 
 
 def private_p8_terminal_snapshot(connection, offers, bids, now, snapshot):
-    validate_private_p8_terminal_snapshot(snapshot)
-    offer_ids = {row[0] for row in offers}
-    need(len(offers) == len(offer_ids) == snapshot['offerCount']
-         and all(row[1:5] == (4, 1, 1, 8) and row[6] <= now for row in offers),
-         'private_p8_history_not_terminal')
-    timed_out = set()
-    bid_ids = set()
-    for row in bids:
-        bid_id, offer_id, state, active, sent, received, in_progress, protocol, _, expires = row
-        need(offer_id in offer_ids and (active, sent, received, protocol) == (1, 0, 1, 8)
-             and state in (21, 22, 31) and in_progress in (0, None)
-             and expires <= now, 'private_p8_history_not_terminal')
-        bid_ids.add(bid_id)
-        if state == 21:
-            timed_out.add(bid_id)
-    need(len(bids) == len(bid_ids) == snapshot['bidCount'], 'private_p8_history_inventory')
-    if 'refundedBidId28' in snapshot:
-        refund_bid = bytes.fromhex(snapshot['refundedBidId28'])
-        refund_offer = bytes.fromhex(snapshot['refundedOfferId28'])
-        need(refund_bid in timed_out and any(row[:2] == (refund_bid, refund_offer) for row in bids),
-             'private_p8_terminal_refund_identity')
-
-    transactions = connection.execute(
-        'SELECT bid_id, tx_type, state, txid, vout, script, tx_data, chain_height, conf, '
-        'spend_txid, spend_n, block_hash, block_height, block_time, state_time, states, tx_fee '
-        'FROM transactions ORDER BY bid_id, tx_type LIMIT 17'
-    ).fetchall()
-    # A timed-out 0.19.2 reverse bid can retain the unsigned lock record.
-    # Only TX_NONE (1) of XMR_SWAP_A_LOCK (7) on that exact bid is admissible.
-    need(len(transactions) == snapshot['transactionCount']
-         and len({row[0] for row in transactions}) == len(transactions)
-         and all(row[0] in timed_out and row[1:3] == (7, 1)
-                 and all(row[index] is None for index in (7, 8, 9, 10, 11, 12, 13))
-                 for row in transactions), 'private_p8_history_pending_work')
-    normalized = lambda rows: [[value.hex() if isinstance(value, bytes) else value
-                               for value in row] for row in rows]
-    digest = m.sha(m.canonical([normalized(rows) for rows in (offers, bids, transactions)]))
-    need(digest == snapshot['sha256'], 'private_p8_history_rows_changed')
-    return offer_ids, bid_ids
+    return private_stock_module('lib/basicswap_ltc_accept_readback.py').terminal_snapshot(m, need, connection, offers, bids, now, snapshot)
 
 
 def private_p8_quiet_history(channel, owner, action, now, history):

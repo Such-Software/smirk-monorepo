@@ -163,6 +163,20 @@ export function privateAliceSourceJoin(root,policy){
    if(before?.[2]===clientOid&&after?.[2]===controllerOid)after[2]=clientOid;
   }
  }
+ // The exact diagnostic Alice artifact predates c09's retained stock comparator.
+ // Both stock-only inputs must move together. Neither participates in Chrome assembly.
+ if(policy.pairId==='ltc-wow'&&client==='eb1e703122937be34c646793ed559fd0c4961fe0'&&
+    native==='b44f004363e8a8ac6bb2a2c5ce287cd1ded9c4b5'&&nativeBuild===native){
+  const stockChanges=[
+   ['scripts/control-basicswap-stock-taker.py','558b2994855fb0ce618942652faf76fcaef7a14d','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8'],
+   ['scripts/lib/basicswap_ltc_accept_readback.py','2e0fd6cc7f169ae8556ed2195f038d334d2ca563','1719417eaf45da0737dc734e8af6b377a1c0064a'],
+  ].map(([name,clientOid,controllerOid])=>({
+   client:clientInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===clientOid),
+   controller:controllerInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===controllerOid),
+  }));
+  if(stockChanges.every(change=>change.client&&change.controller))
+   for(const change of stockChanges)change.controller[2]=change.client[2];
+ }
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }
