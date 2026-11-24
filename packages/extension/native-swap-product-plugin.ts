@@ -17,6 +17,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
 const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
 const PRIVATE_CHROME_DEFINE = 'import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
+const PRIVATE_LTC_HISTORY_DEFINE = 'import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
@@ -229,9 +230,13 @@ export function validatePrivateDesktopCandidate(pin:Readonly<PrivateDesktopCandi
 
 /** Source-selected authoring and historical support are separate release facts. */
 export function validatePrivateBrowserCandidate(pin:Readonly<PrivateBrowserCandidatePin>|null,bytes:Uint8Array,metadata:NativeProductMetadata,walletSha256:string):string {
+  return privateBrowserDefines(pin,bytes,metadata,walletSha256).candidate;
+}
+function privateBrowserDefines(pin:Readonly<PrivateBrowserCandidatePin>|null,bytes:Uint8Array,metadata:NativeProductMetadata,walletSha256:string) {
   need(pin&&hex(pin.evidenceSha256)&&hex(pin.walletFingerprint),'Private Chrome source selection is closed.');
   need(metadata.selector===REVERSE_PRODUCT_SELECTOR&&digest(bytes)===pin.evidenceSha256,'Private Chrome product or evidence differs.');
-  const evidence=parse(Buffer.from(bytes));exact(evidence,['schema','kind','wallet','walletFingerprint','initial','historical']);
+  const evidence=parse(Buffer.from(bytes));exact(evidence,['schema','kind','wallet','walletFingerprint','initial','historical',
+    ...(Object.hasOwn(evidence,'retainedLtcHistory')?['retainedLtcHistory']:[])]);
   need(evidence.schema===1&&evidence.kind==='private-chrome-p8-reverse-requester'
     &&evidence.walletFingerprint===pin.walletFingerprint&&JSON.stringify(evidence.initial)===JSON.stringify(pin.initial)
     &&JSON.stringify(evidence.historical)===JSON.stringify(pin.historical),'Private Chrome evidence differs from source.');
@@ -249,7 +254,22 @@ export function validatePrivateBrowserCandidate(pin:Readonly<PrivateBrowserCandi
   need(wallet!==null&&evidence.wallet===wallet,'Private Chrome pair wallet differs.');
   const expected=approved[initial.source.algorithmId];
   need(expected&&Object.entries(expected).every(([key,value])=>limits[key as keyof typeof limits]===value),'Private Chrome pair limits differ.');
-  return JSON.stringify(pin);
+  return {candidate:JSON.stringify(pin),history:privateLtcHistoryDefine(evidence,pin)};
+}
+
+function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<PrivateBrowserCandidatePin>):string {
+  if(!Object.hasOwn(evidence,'retainedLtcHistory'))return 'null';
+  const history=evidence.retainedLtcHistory;
+  exact(history,['schema','refundCaseId','unsignedCaseId','historyIdsReceiptSha256','externalHistoryReceiptSha256','originalInputReceipt']);
+  need(evidence.wallet==='alice'&&pin.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'&&history.schema===1
+    &&hex(history.refundCaseId)&&hex(history.unsignedCaseId)&&history.refundCaseId!==history.unsignedCaseId
+    &&history.historyIdsReceiptSha256==='d2f87024b3a6d33a04cb7f4288bc513573c76dd4adeef21932e6e94da46c5b32'
+    &&history.externalHistoryReceiptSha256==='aa87daf9cb347c9e7af163df403f0c210bc85c3b8fbbbd4ea02edfec953e0840'
+    &&typeof history.originalInputReceipt==='string'&&history.originalInputReceipt.length<=4096
+    &&digest(Buffer.from(history.originalInputReceipt))==='94a3737bf991b511d70b8e8d9ce3b92535ec99b22b24a26cc04b24d5ac0a6e5c',
+    'Private LTC history lacks exact Alice and observation evidence.');
+  return JSON.stringify({evidenceSha256:pin.evidenceSha256,refundCaseId:history.refundCaseId,
+    unsignedCaseId:history.unsignedCaseId,originalInputReceipt:history.originalInputReceipt});
 }
 
 export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'desktop'='browser') {
@@ -280,7 +300,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
   const candidatePath = process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
   const chromePath=process.env.SMIRK_PRIVATE_CHROME_CANDIDATE;
   need(!chromePath||!candidatePath,'Private Chrome and desktop selectors cannot be combined.');
-  let chromeDefine='null',chromeEvidenceSha256:string|undefined;
+  let chromeDefine='null',privateHistoryDefine='null',chromeEvidenceSha256:string|undefined;
   let candidateDefine:string='null', candidateEvidenceSha256:string|undefined, candidateWalletSha256:string|undefined, publicWalletSha256:string|undefined, publicWalletJavascriptSha256:string|undefined;
   const checkCandidate=()=>{
     if(publicWalletSha256)need(digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===publicWalletSha256,'Public wallet input changed.');
@@ -288,6 +308,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
     const selected=resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE];
     need(selected===candidateDefine, 'Private desktop candidate define changed.');
     need(resolvedConfiguration?.define?.[PRIVATE_CHROME_DEFINE]===chromeDefine,'Private Chrome candidate define changed.');
+    need(resolvedConfiguration?.define?.[PRIVATE_LTC_HISTORY_DEFINE]===privateHistoryDefine,'Private LTC history define changed.');
     if(chromeEvidenceSha256!==undefined){need(surface==='browser'&&resolvedConfiguration?.root===resolve(ROOT,'packages/extension')
       &&resolvedConfiguration.configFile===resolve(ROOT,'packages/extension/vite.config.ts')&&chromePath
       &&digest(read(chromePath,128*1024))===chromeEvidenceSha256,'Private Chrome build or evidence changed.');
@@ -301,18 +322,20 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
   return {
     name: 'native-swap-product',
     config(config, environment) {
-      need(!Object.hasOwn(config.define ?? {}, CLIENT_SOURCE_DEFINE)&&!Object.hasOwn(config.define??{},ORDINARY_PRODUCT_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_DESKTOP_DEFINE)&&!Object.hasOwn(config.define??{},PRIVATE_CHROME_DEFINE), 'Client source define is owned by the fixed producer.');
+      need(![CLIENT_SOURCE_DEFINE,ORDINARY_PRODUCT_DEFINE,PRIVATE_DESKTOP_DEFINE,PRIVATE_CHROME_DEFINE,PRIVATE_LTC_HISTORY_DEFINE]
+        .some(key=>Object.hasOwn(config.define??{},key)), 'Client source define is owned by the fixed producer.');
       need(!chromePath||(surface==='browser'&&environment.mode==='private-chrome-p8'&&environment.command==='build'&&admissionPath),'Private Chrome requires its fixed normal Chrome build.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       need(!candidatePath || surface==='desktop', 'Private candidate is restricted to the desktop build.');
       need(!candidatePath || admissionPath, 'Private desktop candidate requires the native product.');
       if(candidatePath)need(currentPrivateDesktopCandidatePin(),'Private desktop candidate source selection is closed.');
-      if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine}};
+      if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine,[PRIVATE_LTC_HISTORY_DEFINE]:privateHistoryDefine}};
       need(environment.command === 'build', 'Native product admission supports explicit builds only.');
       admitted = readNativeProductAdmission(admissionPath, admissionSha!);
       try{runtimeWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath||chromePath)throw error;}
       if(chromePath){const bytes=read(chromePath,128*1024),pin=currentPrivateBrowserCandidatePin(digest(bytes));need(pin,'Private Chrome source selection is closed.');
-        chromeDefine=validatePrivateBrowserCandidate(pin,bytes,admitted.metadata,runtimeWalletSha256!);chromeEvidenceSha256=pin.evidenceSha256;}
+        const defines=privateBrowserDefines(pin,bytes,admitted.metadata,runtimeWalletSha256!);
+        chromeDefine=defines.candidate;privateHistoryDefine=defines.history;chromeEvidenceSha256=pin.evidenceSha256;}
       if(publicRelease){publicWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));publicWalletJavascriptSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm.js'),4*1024*1024));}
       if(candidatePath){
         const pin=currentPrivateDesktopCandidatePin();need(pin,'Private desktop candidate source selection is closed.');
@@ -321,7 +344,8 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       }
       if(publicRelease)publicRoles=publicNativeReleaseRoles(releaseTuple(),surface);
       clientSource = captureNativeClientSource(ROOT);
-      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine } };
+      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),
+        [PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine,[PRIVATE_LTC_HISTORY_DEFINE]:privateHistoryDefine } };
     },
     configResolved(config) {
       resolvedConfiguration = config;
@@ -385,7 +409,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       checkCandidate();
       const chromePin=chromeEvidenceSha256===undefined?null:currentPrivateBrowserCandidatePin(chromeEvidenceSha256);
       need(chromeEvidenceSha256===undefined||chromePin&&JSON.stringify(chromePin)===chromeDefine,'Private Chrome selected source changed.');
-      if (publicRelease) { need(candidateDefine === 'null' && candidateEvidenceSha256 === undefined&&chromeDefine==='null'&&chromeEvidenceSha256===undefined, 'Public release contains private authority.'); need(JSON.stringify(publicRoles)===JSON.stringify(publicNativeReleaseRoles(releaseTuple(),surface)), 'Public support projection changed.'); }
+      if (publicRelease) { need(candidateDefine === 'null' && candidateEvidenceSha256 === undefined&&chromeDefine==='null'&&chromeEvidenceSha256===undefined&&privateHistoryDefine==='null', 'Public release contains private authority.'); need(JSON.stringify(publicRoles)===JSON.stringify(publicNativeReleaseRoles(releaseTuple(),surface)), 'Public support projection changed.'); }
       if (!admitted) return;
       need(clientSource, 'Client source identity is missing.');
       need(resolvedConfiguration?.define?.[CLIENT_SOURCE_DEFINE] === JSON.stringify(clientSource.sourceCommit40)&&resolvedConfiguration.define?.[ORDINARY_PRODUCT_DEFINE]===ordinaryProductIdentity(admitted.metadata,surface), 'Client source define changed during build.');

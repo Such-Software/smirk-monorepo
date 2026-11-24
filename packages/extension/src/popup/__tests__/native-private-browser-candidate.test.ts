@@ -89,17 +89,20 @@ test('actual build hooks retain the selected pin when two reviewed pairs are pre
  other.evidenceSha256=createHash('sha256').update(bytes).digest('hex');let selected:typeof other|null=other;
  const wallet=Buffer.from('inert wallet'),calls:(string|undefined)[]=[],emitted:any[]=[];
  const chromeKey='import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
- const make=new Function('process','PRIVATE_DESKTOP_DEFINE','PRIVATE_CHROME_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need',
-  'currentPrivateBrowserCandidatePin','readNativeProductAdmission','read','resolve','ROOT','digest','validatePrivateBrowserCandidate',
+ const historyKey='import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
+ const make=new Function('process','PRIVATE_DESKTOP_DEFINE','PRIVATE_CHROME_DEFINE','PRIVATE_LTC_HISTORY_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need',
+  'currentPrivateBrowserCandidatePin','readNativeProductAdmission','read','resolve','ROOT','digest','privateBrowserDefines',
   'captureNativeClientSource','ordinaryProductIdentity','CONFIG','PRODUCT',code);
  const plugin:any=make({env:{SMIRK_PRIVATE_CHROME_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},
-  'desktop',chromeKey,'client','product',(ok:unknown,message:string)=>{if(!ok)throw Error(message);},
+  'desktop',chromeKey,historyKey,'client','product',(ok:unknown,message:string)=>{if(!ok)throw Error(message);},
   (hash?:string)=>{calls.push(hash);return hash===other.evidenceSha256?selected:null;},
   ()=>({metadata:{...metadata,buildSourceCommit:'a'.repeat(40)},wasm:Buffer.from('wasm'),check(){}}),
   (path:string)=>path==='/candidate'?bytes:wallet,(...parts:string[])=>parts.join('/'),'/root',
-  (value:Uint8Array)=>value===wallet?h('4'):createHash('sha256').update(value).digest('hex'),validatePrivateBrowserCandidate,
+  (value:Uint8Array)=>value===wallet?h('4'):createHash('sha256').update(value).digest('hex'),
+  (...args:Parameters<typeof validatePrivateBrowserCandidate>)=>({candidate:validatePrivateBrowserCandidate(...args),history:'null'}),
   ()=>({sourceCommit40:'b'.repeat(40),check(){}}),(value:unknown)=>JSON.stringify(value),'config','product')('browser');
  const configuration=plugin.config({},{command:'build',mode:'private-chrome-p8'});
+ assert.equal(configuration.define[historyKey],'null');
  plugin.configResolved({command:'build',root:'/root/packages/extension',configFile:'/root/packages/extension/vite.config.ts',define:{...configuration.define}});
  plugin.buildStart.call({emitFile:(value:unknown)=>{emitted.push(value);return 'wasm-id';}});
  const bundle={'native-swap/swap_core.js':{type:'chunk',fileName:'native-swap/swap_core.js',code:'public inert module'}};
@@ -142,9 +145,14 @@ test('the direct Firefox workspace guard refuses private Chrome selection',()=>{
  assert.match(run.stderr,/Firefox refuses/);
 });
 
-test('an ordinary browser build keeps private injections null and public initial roles closed',()=>{
+test('ordinary browser and public builds keep private history closed and reject a caller define',()=>{
  const keys=['SMIRK_PRIVATE_CHROME_CANDIDATE','SMIRK_PRIVATE_DESKTOP_CANDIDATE','SMIRK_NATIVE_SWAP_ADMISSION','SMIRK_NATIVE_SWAP_ADMISSION_SHA256','SMIRK_PUBLIC_RELEASE'],saved=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
  try{for(const key of keys)delete process.env[key];const plugin:any=nativeSwapProductPlugin('browser'),configuration=plugin.config({},{command:'build',mode:'production'});
+  const historyKey='import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
   assert.equal(configuration.define['import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__'],'null');assert.equal(configuration.define['import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__'],'null');assert.deepEqual(publicNativeReleaseRoles().initial,[]);
+  assert.equal(configuration.define[historyKey],'null');
+  assert.throws(()=>plugin.config({define:{[historyKey]:'{}'}},{command:'build',mode:'production'}));
+  process.env.SMIRK_PUBLIC_RELEASE='1';
+  assert.equal((nativeSwapProductPlugin('browser') as any).config({},{command:'build',mode:'production'}).define[historyKey],'null');
  }finally{for(const key of keys){const value=saved[key];if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });
