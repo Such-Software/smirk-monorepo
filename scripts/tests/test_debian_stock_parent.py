@@ -60,6 +60,21 @@ class ParentTest(unittest.TestCase):
             with self.subTest(field=field, invalid=invalid), patch.dict(wallet, {field: invalid}), self.assertRaises((parent.debian.reference.Refusal, parent.maker.Refusal)):
                 parent.check_inventory(self.original, self.owner, self.request, 'a' * 64)
 
+    def test_same_synced_wallet_with_exact_locked_shortfall_reports_aggregate_pending(self):
+        self.original['assets']['XMR']['unconfirmedAtoms'] = 0
+        wallet = self.answers['/json/wallets/XMR']
+        wallet.update(unconfirmed='0.000150000000')
+        with self.assertRaisesRegex(parent.debian.reference.Refusal, 'aggregate_pending_unlock'):
+            parent.check_inventory(self.original, self.owner, self.request, 'a' * 64)
+        self.owner.check.assert_called_once_with()
+        for changed in [
+            {'unconfirmed': '0.000149999999'}, {'wallet_blocks': 99},
+            {'expected_seed': False}, {'deposit_address': 'foreign'}, {'locked': True},
+        ]:
+            with self.subTest(changed=changed), patch.dict(wallet, changed):
+                with self.assertRaisesRegex(parent.debian.reference.Refusal, 'inventory_changed'):
+                    parent.check_inventory(self.original, self.owner, self.request, 'a' * 64)
+
     def test_generic_fee_quote_cannot_substitute_for_actual_lock_capacity(self):
         with patch.dict(self.answers['/json/wallets/XMR'], {'max_lock_amount':'0.000922790001'}):
             with self.assertRaisesRegex(parent.debian.reference.Refusal, 'lock_capacity_insufficient'):
