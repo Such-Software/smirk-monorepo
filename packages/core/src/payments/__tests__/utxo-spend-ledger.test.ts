@@ -477,7 +477,7 @@ test('historical recipient funding uses authenticated exact signed ledger state 
     const actual=await import('../utxo-spend-ledger'),ts=(await import('typescript')).default;
     const source=await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8');
     const ast=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
-    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','leaderSettlementFundingPhase','assertNativeBackupUnsignedOperation','authenticateNativeBackupAssociation','protocolAuthorityIncludes'].includes(n.name?.text??''));
+    const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&['historicalSettlementFunding','leaderSettlementFundingPhase','assertNativeBackupUnsignedOperation','authenticateNativeBackupAssociation','assertOriginalLtcInput','protocolAuthorityIncludes'].includes(n.name?.text??''));
     const code=ts.transpileModule(nodes.map(n=>n.getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
     const registry=new WeakMap<object,unknown>(),inventory={};let live=true;
     const route={getBaseUrl:()=>f.stored.operations[0]!.authority.url,getWalletApiStyle:()=>f.stored.operations[0]!.authority.dialect};

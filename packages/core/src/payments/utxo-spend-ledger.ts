@@ -1,3 +1,4 @@
+import type { NativeRetainedHistory } from '../swaps/basicswap/settlement-backup';
 import {nativePairFromDirection} from '../swaps/basicswap/chain-pair';
 import type { NativeUtxoAsset } from '../swaps/basicswap/chain-pair';
 import { decodeSpendLedgerBackup, assertLedgerHistoryBudget, assertOrdinaryLedgerBudget } from './spend-ledger-backup';
@@ -17,7 +18,7 @@ import { api } from '../api';
 import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
 import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
-import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, type NativeSettledSourceProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
+import { consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, assertNativeRetainedHistoryProof, type NativePriorCaseProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;
@@ -907,7 +908,7 @@ class Session {
   }
   excluded(): Set<string> { return new Set(allLtcLedgerRows(this.state).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
   claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor,
-    multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativeSettledSourceProof[]}>): FundingLedgerCursor {
+    multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativePriorCaseProof[]}>): FundingLedgerCursor {
     this.current();const acquired=this.acquisition;
     if(!acquired||this.fundingCursor||this.mutations||!HEX32.test(predecessorDigest32)
       ||predecessorDigest32!==acquired.predecessorDigest32||envelopeDigest(this.record)!==acquired.successorDigest32
@@ -1295,16 +1296,7 @@ export function leaderSettlementFundingPhase(inventory:LtcBackupInventory,descri
   const matches=owned.state.operations.filter(row=>row.id===descriptor.reservationOperation32);
   if(matches.length!==1)return fail('historical_funding_required');const row=matches[0]!;
   if (original !== undefined) {
-    assertNativeBackupUnsignedOperation(row);
-    const input = row.plan.inputs[0];
-    if (utxoRecordAsset(owned.state) !== 'ltc' || !input ||
-        descriptor.unsignedLockTxid !== original.unsignedLockTxid ||
-        bytesToHex(unsignedWireSha256) !== original.unsignedLockWireSha256)
-      return fail('historical_unsigned_lock_mismatch');
-    // Same sorted public fields as the owned-node input-zero observation.
-    const { ownerScript, txid, valueAtoms, vout } = input;
-    if (digest(encode({ ownerScript, txid, valueAtoms, vout })) !== original.originalInputSha256)
-      return fail('historical_original_input_mismatch');
+    assertOriginalLtcInput(owned.state,descriptor,row,unsignedWireSha256,original);
     owned.current();
     return Object.freeze({ state:'ReservedUnsigned', capsuleDigest32:null, originalInputMatched:true });
   }
@@ -1349,34 +1341,47 @@ export function assertLtcBackupInventoryUnfunded(inventory: LtcBackupInventory, 
  * This does not alter the v1 reservation or funding gates and does not release inputs.
  */
 export function assertLtcMultiBackupInventoryUnfunded(inventory:LtcBackupInventory,descriptor:SettlementDescriptor,
-  wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+  wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[]):void {
   const value=backupInventories.get(inventory);
   if(!value||wallet.fingerprint!==inventory.fingerprint||!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
   value.current();assertLtcMultiSnapshotUnfunded(value.state,descriptor,wallet,proofs);value.current();
 }
 /** Historical-only asset inventory still requires every protocol hold's live source proof. */
-export function assertUtxoSettledBackupInventory(inventory:LtcBackupInventory,wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+export function assertUtxoSettledBackupInventory(inventory:LtcBackupInventory,wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[]):void {
  const value=backupInventories.get(inventory);if(!value||inventory.fingerprint!==wallet.fingerprint)return fail('backup_inventory_required');
  value.current();assertLtcMultiSnapshotUnfunded(value.state,undefined,wallet,proofs);value.current();
 }
 /** Internal fixed predecessor check, usable without reacquiring the profile lock. */
 function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor:SettlementDescriptor|undefined,
- wallet:UnlockedWallet,proofs:readonly NativeSettledSourceProof[]):void {
+ wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[]):void {
   if(!Array.isArray(proofs)||proofs.length>256)return fail('backup_inventory_required');
   const descriptors=Object.getOwnPropertyDescriptors(proofs);
   if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!, 'value')))return fail('backup_inventory_required');
-  const copied=Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof);
+  const copied=Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativePriorCaseProof);
   const selected=descriptor?state.operations.find(row=>row.id===descriptor.reservationOperation32):undefined;
   if(descriptor){authenticateNativeBackupAssociation(state,descriptor);if(!selected)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(selected);}
   const additional=state.operations.filter(row=>row.protocol&&row.id!==selected?.id&&row.state!=='ReleasedBeforeIntent');
   if(additional.length!==copied.length||new Set(copied).size!==copied.length)return fail('backup_additional_protocol_hold');
-  const used=new Set<NativeSettledSourceProof>();
+  const used=new Set<NativePriorCaseProof>();
   for(const row of additional){
-    if(!row.protocol||!row.funding||!row.txid||!row.wireDigest)return fail('backup_additional_protocol_hold');
-    const a=row.protocol.association,expected={operation32:row.id,planDigest32:row.planDigest,
-      authorityHistory32:row.funding.authorityHistory32,session32:a.session,graphDigest32:a.graph,
-      protocolNamespace32:a.namespace,fundingTxid32:row.txid,fundingWireDigest32:row.wireDigest};
-    const matches=copied.filter(proof=>{try{assertNativeSettledSourceProof(proof,wallet,expected);return true;}catch{return false;}});
+    if (!row.protocol) return fail('backup_additional_protocol_hold');
+    const association = row.protocol.association;
+    const expected = {operation32:row.id,planDigest32:row.planDigest,session32:association.session,
+      graphDigest32:association.graph,protocolNamespace32:association.namespace};
+    const matches = copied.filter(proof => {
+      if (!proof || typeof proof !== 'object') return false;
+      try {
+        if (Object.getOwnPropertyDescriptor(proof,'type')?.value === 'native-retained-history-proof') {
+          const owned = assertNativeRetainedHistoryProof(proof as Extract<NativePriorCaseProof,{type:'native-retained-history-proof'}>,wallet,expected);
+          assertNativeBackupAssociationForInspection(state,owned.descriptor,false,owned.history);
+        } else {
+          if (!row.funding || !row.txid || !row.wireDigest) return false;
+          assertNativeSettledSourceProof(proof as Extract<NativePriorCaseProof,{type:'native-settled-source-proof'}>,wallet,
+            {...expected,authorityHistory32:row.funding.authorityHistory32,fundingTxid32:row.txid,fundingWireDigest32:row.wireDigest});
+        }
+        return true;
+      } catch { return false; }
+    });
     if(matches.length!==1||used.has(matches[0]!))return fail('backup_additional_protocol_hold');
     used.add(matches[0]!);
   }
@@ -1412,12 +1417,12 @@ export function claimLtcFundingLeaseContinuity(lease:LtcSpendLease,wallet:Unlock
 }
 /** Fixed multicase held-lease lane. Every prior proof remains live through each cursor check. */
 export function claimLtcMultiFundingLeaseContinuity(lease:LtcSpendLease,wallet:UnlockedWallet,predecessorDigest32:string,
- descriptor:SettlementDescriptor,proofs:readonly NativeSettledSourceProof[]):LtcFundingLeaseContinuity {
+ descriptor:SettlementDescriptor,proofs:readonly NativePriorCaseProof[]):LtcFundingLeaseContinuity {
   assertLtcSpendLease(lease,wallet);const held=leases.get(lease);
   if(!held?.session||lease.mode!=='ledger'||storageAuthority(held.storage)!=='persistent'||!Array.isArray(proofs)||proofs.length>256)return fail('funding_lease_required');
   const descriptors=Object.getOwnPropertyDescriptors(proofs);
   if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!,'value')))return fail('funding_lease_required');
-  const owned=Object.freeze(Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativeSettledSourceProof));
+  const owned=Object.freeze(Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativePriorCaseProof));
   const proof:LtcFundingLeaseContinuity=Object.freeze({type:'ltc-funding-lease-continuity'});
   const cursor=held.session.claimFundingContinuity(proof,predecessorDigest32,descriptor,{wallet,proofs:owned});
   fundingLeaseProofs.set(proof,{lease,wallet,session:held.session,cursor,storage:held.storage});return proof;
@@ -1888,10 +1893,28 @@ function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, des
   if (bytesToHex(sha256(wireHash).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
   return { wireHash, operation: selected };
 }
+function assertOriginalLtcInput(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor,
+  operation: StoredOperation, unsignedWireHash: Uint8Array, original: Readonly<OriginalLtcInputIdentity>): void {
+  assertNativeBackupUnsignedOperation(operation);
+  const input = operation.plan.inputs[0];
+  if (utxoRecordAsset(state) !== 'ltc' || !input || descriptor.unsignedLockTxid !== original.unsignedLockTxid
+    || bytesToHex(unsignedWireHash) !== original.unsignedLockWireSha256) return fail('historical_unsigned_lock_mismatch');
+  const { ownerScript, txid, valueAtoms, vout } = input;
+  if (digest(encode({ ownerScript, txid, valueAtoms, vout })) !== original.originalInputSha256)
+    return fail('historical_original_input_mismatch');
+}
 /** Match an encrypted case to its exact held reservation. */
-export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor, selected: boolean): void {
-  const { operation } = authenticateNativeBackupAssociation(state, descriptor);
+export function assertNativeBackupAssociationForInspection(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor, selected: boolean, retained?: NativeRetainedHistory, requireHistory = false): void {
+  const { operation, wireHash } = authenticateNativeBackupAssociation(state, descriptor);
   if (selected) assertNativeBackupUnsignedOperation(operation);
+  else if (requireHistory && operation.state === 'ReservedUnsigned' && retained?.disposition !== 'retained-unsigned')
+    return fail('historical_unsigned_proof_required');
+  if (retained?.disposition === 'retained-unsigned') assertOriginalLtcInput(state, descriptor, operation, wireHash, retained.original);
+  if (retained?.disposition === 'confirmed-refund' && (utxoRecordAsset(state) !== 'ltc'
+    || (operation.state !== 'Submitted' && operation.state !== 'Unknown')
+    || operation.wireDigest !== retained.fundingWireDigest32 || operation.funding?.capsuleDigest32 !== retained.capsuleDigest32
+    || operation.funding?.authorityHistory32 !== descriptor.authorityHistory32))
+    return fail('historical_refund_funding_mismatch');
 }
 export function assertNativeBackupReservation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor): void {
   authenticateNativeBackupAssociation(state, descriptor);

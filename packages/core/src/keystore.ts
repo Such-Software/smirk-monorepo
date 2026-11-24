@@ -83,7 +83,7 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, type NativeSettlementMultiBackupBundle,
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, type NativeSettlementMultiBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
@@ -233,7 +233,7 @@ export interface NativeSettlementBackupCodec {
   assertCurrent(): void;
   seal(bundle: NativeSettlementBackupBundle): Uint8Array;
   open(archive: Uint8Array): NativeSettlementBackupBundle;
-  identifyVersion(archive:Uint8Array):1|2|3;
+  identifyVersion(archive:Uint8Array):1|2|3|4;
   /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
   sealMulti(bundle:NativeSettlementMultiBackupBundle):Uint8Array;
   openMulti(archive:Uint8Array):NativeSettlementMultiBackupBundle;
@@ -1816,12 +1816,13 @@ export class WalletKeystore {
       const ledgerFor = (bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle) => nativePairFromAlgorithm(bundle.source.algorithmId,'leader-settlement').utxoAsset==='ltc'?ltc:btc;
       const catalog = await this.captureNativeRecoveryCatalogCodec(wallet); check();
       const settlement = await this.captureSettlementCodec(wallet); check();
-      const inspectMulti=(bundle:NativeSettlementMultiBackupBundle)=>bundle.schema===3
+      const inspectMulti=(bundle:NativeSettlementMultiBackupBundle)=>bundle.schema===4
+        ?inspectNativeSettlementBackupBundleV4(bundle,{ltc,btc},catalog,settlement):bundle.schema===3
         ?inspectNativeSettlementBackupBundleV3(bundle,{ltc,btc},catalog,settlement)
         :inspectNativeSettlementBackupBundleV2(bundle,ledgerFor(bundle),catalog,settlement);
       const decodeMulti=(bytes:Uint8Array):NativeSettlementMultiBackupBundle=>{
         let schema:unknown;try{schema=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)).schema;}catch{return backupFail('encoding');}
-        return schema===3?decodeBackupBodyV3(bytes):decodeBackupBodyV2(bytes);
+        return schema===4?decodeBackupBodyV4(bytes):schema===3?decodeBackupBodyV3(bytes):decodeBackupBodyV2(bytes);
       };
       const use = <T>(operation: (key: Uint8Array) => T): T => {
         check();
@@ -1862,13 +1863,15 @@ export class WalletKeystore {
                 inspectNativeSettlementBackupBundleV2(bundle,ledgerFor(bundle),catalog,settlement);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 2 as const;}
               if(version===3){const bundle=decodeBackupBodyV3(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
                 inspectMulti(bundle);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 3 as const;}
+              if(version===4){const bundle=decodeBackupBodyV4(bytes);if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');
+                inspectMulti(bundle);if(header.direction!==nativeSettlementBackupDirection(bundle))return backupFail('direction');check();return 4 as const;}
               return backupFail('schema');
             }finally{bytes.fill(0);}
           });
         },
         inspectMulti: (bundle:NativeSettlementMultiBackupBundle) => {check();const result=inspectMulti(bundle);check();return result;},
         sealMulti: (input:NativeSettlementMultiBackupBundle) => {
-          check();const body=input.schema===3?encodeBackupBodyV3(input):encodeBackupBodyV2(input);
+          check();const body=input.schema===4?encodeBackupBodyV4(input):input.schema===3?encodeBackupBodyV3(input):encodeBackupBodyV2(input);
           try {
             const bundle=decodeMulti(body);
             if(bundle.fingerprint!==fingerprint)return backupFail('wallet_identity');

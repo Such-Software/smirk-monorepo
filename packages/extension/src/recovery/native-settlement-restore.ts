@@ -147,7 +147,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
     if(phase==='import') {stage='header-stage';target=await run(()=>walletKeystore.stageNativeSettlementRestoreHeader(archive,digest,abort.signal));routeCurrent();}
     stage='unlock-admission';const admission=walletKeystore.captureNativeUnlockAdmission(abort.signal);routeCurrent();
     stage='unlock';const wallet=await run(()=>walletKeystore.unlockForNative(password,admission));password='';routeCurrent();walletKeystore.assertUnlockedWallet(wallet);
-    stage='archive-version';const codec=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));routeCurrent();let version:1|2|3;
+    stage='archive-version';const codec=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));routeCurrent();let version:ReturnType<typeof codec.identifyVersion>;
     try{version=codec.identifyVersion(archive);routeCurrent();}finally{codec.close();}
     if(phase==='import') {
       stage='prepare-restore';const ref=await run(()=>version>=2?walletKeystore.prepareNativeSettlementMultiRestore(wallet,target!,expected):walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();

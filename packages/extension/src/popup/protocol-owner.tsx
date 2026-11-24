@@ -55,8 +55,8 @@ import { ensureSessionSecrets } from './session-signing';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction, observeLeaderSettlement,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
-  readLeaderPriorBackupCases,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,closeNativeSettledSourceProof,
-  type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativeSettledSourceProof,
+  readLeaderPriorBackupCases,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,closeNativeSettledSourceProof,
+  type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativePriorCaseProof,
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
   closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, NativeSettlementBackupRefusal, type NativeSettlementBackupBundle,
   type LeaderReadyBackupExport, type LeaderReadyBackupFile, type LeaderReadyBackupVerifiedData, type LeaderFundingContinuity,
@@ -217,7 +217,7 @@ function assertOriginalBackupAction(original: Session, action: BackupActionBindi
 }
 interface FundingActionBinding {
   readonly host:NativeSettlementHost;readonly file:LeaderReadyBackupFile;readonly verified:LeaderReadyBackupVerifiedData|LeaderReadyMultiBackupVerifiedData;readonly capsule32:string;
-  readonly mode:'single'|'multi';readonly takePriorProofs?:()=>readonly NativeSettledSourceProof[];
+  readonly mode:'single'|'multi';readonly takePriorProofs?:()=>readonly NativePriorCaseProof[];
   metadata:ReturnType<typeof readyBackupMetadata>;continuity?:LeaderFundingContinuity;
   assertContext():void;assertCurrent():void;
 }
@@ -2731,15 +2731,42 @@ export async function inspectPrivateOriginalLtcInput(relays:readonly string[],si
     Object.freeze({unsignedLockTxid:observed.unsignedLockTxid,unsignedLockWireSha256:observed.unsignedLockWireSha256,
       originalInputSha256:observed.originalInputSha256,assertCurrent:current}));
 }
+type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string}>;
+
+// A private source admission must fix both history case IDs and the installed product.
+function selectedRetainedHistory(): RetainedHistorySelection | null { return null; }
+function retainedHistoryForCase(id:string) {
+  const selection = selectedRetainedHistory();
+  if (!selection || (id !== selection.refundCaseId && id !== selection.unsignedCaseId)) return null;
+  const pin=activePrivateBrowserCandidate();
+  if (!pin || selection.refundCaseId === selection.unsignedCaseId || pin.evidenceSha256 !== selection.evidenceSha256
+    || ORDINARY_LEADER_BUILD_SURFACE !== 'browser' || isActionPopup()
+    || pin.initial.source.algorithmId !== nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'reverse-settlement')) return fail('capability');
+  const wallet = walletKeystore.getUnlocked();
+  const assertCurrent = () => {
+    foreground();walletKeystore.assertUnlockedWallet(wallet);
+    if (activePrivateBrowserCandidate() !== pin || walletKeystore.getUnlocked() !== wallet || wallet.fingerprint !== pin.walletFingerprint)
+      return fail('wallet');
+  };
+  assertCurrent();
+  if (id === selection.refundCaseId) return Object.freeze({ selection: Object.freeze({disposition:'confirmed-refund' as const}), assertCurrent });
+  const receipt = selectedOriginalInputReceipt();
+  if (receipt === null) return fail('capability');
+  return Object.freeze({ selection: Object.freeze({disposition:'retained-unsigned' as const,receipt}), assertCurrent });
+}
+
 const historicalProofHandles=new WeakMap<OwnedSettlementHandle,{native:NativeSettlement;host:NativeSettlementHost;recipient:NativeHistoricalRecipientBinding}>();
+type RetainedHistoryOwner = Readonly<{native:NativeSettlement;host:NativeSettlementHost;close():Promise<void>}>;
+function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal,fundedRecipient:false,proofAccess:()=>void):Promise<RetainedHistoryOwner>;
 function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void,syntheticSource?:LeaderPresentationSource,privateAliceContinuation?:boolean):Promise<OwnedSettlementHandle>;
 function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal,fundedRecipient:false,proofAccess:undefined,syntheticSource:undefined,privateAliceContinuation:false,inspection:OriginalInputInspection):Promise<OriginalInputInspectionResult>;
-async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void,syntheticSource?:LeaderPresentationSource,privateAliceContinuation=false,inspection?:OriginalInputInspection):Promise<OwnedSettlementHandle|OriginalInputInspectionResult> {
+async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],cancelSignal:AbortSignal|undefined,fundedRecipient:boolean,proofAccess?:()=>void,syntheticSource?:LeaderPresentationSource,privateAliceContinuation=false,inspection?:OriginalInputInspection):Promise<OwnedSettlementHandle|OriginalInputInspectionResult|RetainedHistoryOwner> {
   if(cancelSignal!==undefined&&!(cancelSignal instanceof AbortSignal))return fail('arguments');
   if(cancelSignal?.aborted)return fail('canceled');
   if(syntheticSource)syntheticSource.check(false);
   else if(readNativeSwapRecoverySourcePolicy().historicalRecovery!=='available')return fail('capability');
   h32(id);const relays=settlementRelaySelection(relayUrls);
+  const retainedOnly=!fundedRecipient&&proofAccess!==undefined;
   const privatePin=privateAliceContinuation?activePrivateBrowserCandidate():null;
   if(privateAliceContinuation&&(!privatePin||!fundedRecipient||proofAccess||syntheticSource||ORDINARY_LEADER_BUILD_SURFACE!=='browser'||isActionPopup()))return fail('capability');
   const wallet=walletKeystore.getUnlocked();
@@ -2762,12 +2789,12 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
     const nativeDrain=handle?handle.close():(async()=>{if(native){try{await native.close();}finally{native.free();}}})();
     const results=await Promise.allSettled([nativeDrain,host?closeLeaderSettlement(host):store?.close(),cancellationDrain]);
     if(results.some(result=>result.status==='rejected'))return fail('retirement');
-    if(inspection)await session.drain();
+    if(inspection||retainedOnly)await session.drain();
   })();
   try{
     if(cancelSignal?.aborted){cancel();return fail('canceled');}
     foreground();session.checkOwner();
-    if(proofAccess){if(!fundedRecipient)return fail('capability');proofAccess();}
+    if(proofAccess){if(retainedOnly&&!retainedHistoryForCase(id))return fail('capability');proofAccess();}
     else {await settlementConfirmation(session,inspection?'Inspect saved P2P swap':'Resume saved P2P swap',
       inspection?'Compare this unsigned Litecoin swap with the recorded input.':'Open encrypted recovery data for this swap. Each claim or refund requires a separate approval.',
       [['Saved swap',id],['Backend',api.getBaseUrl()],['Offer relays',relays.join(', ')]]);
@@ -2800,6 +2827,11 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
       await retire();inspection.assertCurrent();
       return Object.freeze({originalInputMatched:true});
     }
+    if (retainedOnly) {
+      proofAccess!();session.checkOwner();
+      // This private branch exposes proof and retirement only.
+      return Object.freeze({native,host,close:retire});
+    }
     proofAccess?.();const recipient=fundedRecipient?await bindHistoricalLeaderRecipient(host,native.metadata(),()=>({metadata:native!.metadata(),request:native!.ltcEvidenceRequest()}),()=>({metadata:native!.metadata(),identity:native!.retainedWowSweep()})):undefined;session.checkOwner();
     // The descriptor is authenticated by both the retained store and the native capsule opener above.
     const recovery=validateRecoveryDescriptor(validateSettlementDescriptor(opening.descriptor).recoveryDescriptorJson);
@@ -2829,11 +2861,13 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
 // A timed-out retirement remains owned and blocks further prior-case observations.
 const unknownPriorRetirements=new Set<Promise<unknown>>();let priorRetirementUnknown=false;
 /** Private to an already approved backup or funding stage; no actor opens on page load. */
-async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>readonly string[],check:()=>void,signal:AbortSignal):Promise<{proofs:readonly NativeSettledSourceProof[];transfer():readonly NativeSettledSourceProof[];close():Promise<void>}> {
+async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>readonly string[],check:()=>void,signal:AbortSignal):Promise<{proofs:readonly NativePriorCaseProof[];transfer():readonly NativePriorCaseProof[];close():Promise<void>}> {
  if(priorRetirementUnknown)return fail('retirement');
+ const retention=selectedRetainedHistory();
+ if(retention&&(!ids.includes(retention.refundCaseId)||!ids.includes(retention.unsignedCaseId)))return fail('capability');
  check();if(signal.aborted)return fail('canceled');const relays=settlementRelaySelection(relaySource());
  const current=()=>{check();if(signal.aborted)return fail('canceled');const live=settlementRelaySelection(relaySource());if(live.length!==relays.length||live.some((url,index)=>url!==relays[index]))return fail('capability');check();if(signal.aborted)return fail('canceled');};current();
- const handles:OwnedSettlementHandle[]=[],proofs:NativeSettledSourceProof[]=[];let transferred=false,closed=false;
+ const handles:Readonly<{close():Promise<void>}>[]=[],proofs:NativePriorCaseProof[]=[];let transferred=false,closed=false;
  const close=async()=>{if(closed)return;closed=true;const errors:unknown[]=[];
   if(!transferred)for(const proof of proofs)try{closeNativeSettledSourceProof(proof);}catch(error){errors.push(error);}
   const pending=Promise.allSettled(handles.map(handle=>Promise.resolve().then(()=>handle.close())));unknownPriorRetirements.add(pending);
@@ -2844,9 +2878,19 @@ async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>r
   }catch(error){priorRetirementUnknown=true;errors.push(error);}finally{if(timer!==undefined)clearTimeout(timer);}
   if(errors.length){priorRetirementUnknown=true;throw new AggregateError(errors,'Prior settlement retirement refused');}};
  try{
-  for(const id of ids){current();const handle=await openNativeSettlementOwned(id,relays,signal,true,current);handles.push(handle);current();
-   const saved=historicalProofHandles.get(handle);if(!saved)return fail('capability');
-   const proof=await observeHistoricalSettledSources(saved.recipient,saved.host,saved.native,{signal,assertCurrent:current});proofs.push(proof);current();}
+  for (const id of ids) {
+   current();const history=retainedHistoryForCase(id);
+   const assertCurrent=()=>{current();history?.assertCurrent();};
+   if (history) {
+    const retained=await openNativeSettlementOwned(id,relays,signal,false,assertCurrent);handles.push(retained);assertCurrent();
+    proofs.push(await observeNativeRetainedHistory(retained.host,retained.native,history.selection,{signal,assertCurrent}));
+   } else {
+    const handle=await openNativeSettlementOwned(id,relays,signal,true,assertCurrent);handles.push(handle);assertCurrent();
+    const saved=historicalProofHandles.get(handle);if(!saved)return fail('capability');
+    proofs.push(await observeHistoricalSettledSources(saved.recipient,saved.host,saved.native,{signal,assertCurrent}));
+   }
+   assertCurrent();
+  }
   return Object.freeze({proofs:Object.freeze(proofs),transfer(){if(transferred||closed)return fail('capability');current();transferred=true;return proofs;},close});
  }catch(error){try{await close();}catch(cleanup){throw new AggregateError([error,cleanup],'Prior settlement observation or retirement failed.');}throw error;}
 }
@@ -4360,6 +4404,7 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
     if(!registered)return fail('capability');
     let session:Session|undefined,store:SettlementStore|undefined,host:NativeSettlementHost|undefined,capability:object|undefined,native:NativeSettlement|undefined;
     let result:NativeSettlementRestartProbeResult|undefined,failure:unknown,failed=false,proof:Awaited<ReturnType<typeof captureNativeOriginalChildProof>>|undefined;
+    let historyProof:Awaited<ReturnType<typeof observeNativeRetainedHistory>>|undefined;
     try{
       current();
       if(!projection)return fail('capability');
@@ -4367,6 +4412,9 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
       session=await capture(undefined,false);deadline=Math.min(deadline,session.deadline*1000);current();session.checkOwner();
       source=await settlementBackupArtifact();current();
       if(canonicalJson(source.value)!==canonicalJson(selected.source))return fail('artifact');
+      const retainedCases=new Set<string>();
+      const requiredRetention=selected.retainedHistoryArchive?selectedRetainedHistory():null;
+      if(selected.retainedHistoryArchive&&!requiredRetention)return fail('capability');
       let selectedResult:NativeSettlementRestartProbeResult|undefined;
       while(projection){
         const row=projection;
@@ -4387,11 +4435,22 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
           }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);capability=undefined;}
           if(row.selected)assertBackupMetadataUnchanged(readyBackupMetadata(JSON.stringify(row.metadata)),native.metadata());
           requireHistoricalFundingRefusal(native,'binding');current();requireHistoricalFundingRefusal(native,'window');current();
-          proof=await captureNativeOriginalChildProof(host,native);current();confirmNativeSettlementMultiRestartCase(ref,walletKeystore,wallet,proof);current();
+          const requiresHistory=requiredRetention&&(row.caseId===requiredRetention.refundCaseId||row.caseId===requiredRetention.unsignedCaseId);
+          if (row.history || requiresHistory) {
+            const retained=retainedHistoryForCase(row.caseId);
+            if(!retained||retained.selection.disposition!==row.history?.disposition)return fail('capability');
+            historyProof=await observeNativeRetainedHistory(host,native,retained.selection,{signal,assertCurrent:()=>{current();retained.assertCurrent();}});
+            current();confirmNativeSettlementMultiRestartCase(ref,walletKeystore,wallet,historyProof);current();
+            retainedCases.add(row.caseId);
+          } else {
+            proof=await captureNativeOriginalChildProof(host,native);current();
+            confirmNativeSettlementMultiRestartCase(ref,walletKeystore,wallet,proof);current();
+          }
           if(row.selected)selectedResult=Object.freeze({schema:1,state:'historical-readonly-verified',caseId:row.caseId,
             archiveDigest32:row.archiveDigest32,metadataDigest32:row.metadataDigest32,initialFundingBindingRefused:true,fundingWindowRefused:true,resourcesRetired:true});
         }catch(error){caseFailed=true;caseFailure=error;}
         const caseCleanup:unknown[]=[];
+        try{if(historyProof){closeNativeSettledSourceProof(historyProof);historyProof=undefined;}}catch(error){caseCleanup.push(error);}
         try{if(proof){closeNativeOriginalChildProof(proof);proof=undefined;}}catch(error){caseCleanup.push(error);}
         let nativeClosed=!native;
         try{if(native){await native.close();nativeClosed=true;}}catch(error){caseCleanup.push(error);}
@@ -4402,10 +4461,12 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
         if(caseFailed)throw caseFailure;
         current();projection=consumeNativeSettlementMultiRestartProbe(ref,walletKeystore,wallet);
       }
-      if(!selectedResult)return fail('storage');result=selectedResult;
+      if(!selectedResult||(requiredRetention&&(!retainedCases.has(requiredRetention.refundCaseId)||!retainedCases.has(requiredRetention.unsignedCaseId))))return fail('storage');
+      result=selectedResult;
     }catch(error){failed=true;failure=error;}
-    const retired=await Promise.allSettled([Promise.resolve().then(()=>{if(proof)closeNativeOriginalChildProof(proof);}),Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
-      Promise.resolve().then(()=>store?.close()),Promise.resolve().then(()=>session?.dispose()),Promise.resolve().then(()=>session?.drain())]);
+    const retired=await Promise.allSettled([Promise.resolve().then(()=>{if(proof)closeNativeOriginalChildProof(proof);}),
+      Promise.resolve().then(()=>native?.close()),Promise.resolve().then(()=>host?closeLeaderSettlement(host):undefined),
+      Promise.resolve().then(()=>store?.close()),Promise.resolve().then(()=>session?.dispose()),Promise.resolve().then(()=>session?.drain()),Promise.resolve().then(()=>{if(historyProof)closeNativeSettledSourceProof(historyProof);})]);
     const cleanup=retired.flatMap(value=>value.status==='rejected'?[value.reason]:[]);
     if(retired[1].status==='fulfilled')try{native?.free();}catch(error){cleanup.push(error);}
     if(cleanup.length){failure=new AggregateError([...(failed?[failure]:[]),...cleanup],'Native historical probe or retirement failed.');failed=true;}

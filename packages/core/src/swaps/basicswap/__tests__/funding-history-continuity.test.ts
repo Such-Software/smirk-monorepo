@@ -148,8 +148,9 @@ test('shipping funding backup counts and fingerprints retained ledger history',a
 test('multicase held-lease continuity preserves all children and refuses stale proof or changed history',async()=>{
  for(const fault of ['none','child','stale'] as const){
   const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
-  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='bindLeaderFundingLease');assert(node);
-  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const code=ts.transpileModule(['bindLeaderFundingLease','sameMultiBackupHistory'].map(name=>{
+   const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');
+  }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const proof={},lease={},reference={},prior=[{child:'old'},{child:'selected'}],successor={case:'next'};
   const baseline={ltc:{ledger:'before',latch:'same'},settlement:{case:'before'},catalog:'same',child:'same'};
   const state:any={wallet:{},descriptor:{},readback:'checkpoint'},saved:any={state,host:{},phase:'finished',successor,priorProofs:[proof],
@@ -168,7 +169,7 @@ test('multicase held-lease continuity preserves all children and refuses stale p
 test('multicase funding owns fresh proofs until abandonment and retires them on drift',async()=>{
  for(const drift of [false,true]){
   const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
-  const names=['beginLeaderMultiFundingWatch','retireMultiFundingProofs','abandonLeaderFundingContinuity'];
+  const names=['beginLeaderMultiFundingWatch','retireMultiFundingProofs','abandonLeaderFundingContinuity','sameMultiBackupHistory'];
   const code=ts.transpileModule(names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');}).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const host={},proof={},verified={},capability={},binding={},wallet={},file:any={closed:false,phase:'verified'},bundle:any={schema:2,selected:{},components:{ltc:{ledger:'ledger'}},children:[{id:'child'}]};
   const state:any={wallet,fundingBinding:binding,readback:'checkpoint',descriptor:{},backupResources:new Set()};

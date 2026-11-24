@@ -23,6 +23,7 @@ import { validateLtcSpendPlan, archiveLtcLedgerRows } from '../../../payments/ut
 import { decodeSpendLedgerBackup, encodeSpendLedgerBackup } from '../../../payments/spend-ledger-backup';
 import { NativeRecoveryRefusal, nativeRecoveryLocatorId, nativeRecoveryEnvelopeDigest } from '../protocol-recovery';
 import { settlementCaseId, settlementEnvelopeDigest } from '../settlement-record';
+import type { NativeRetainedHistory } from '../settlement-backup';
 import { NATIVE_SETTLEMENT_BACKUP_ALGORITHM, assertBackupComponentsUnchanged, decodeBackupBody, decodeNativeBackup, encodeBackupBody,
   encodeNativeBackup, serializeBackupEnvelope, validateNativeSettlementBackupBundle } from '../settlement-backup';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES, sameNativeBackupStorageRecord } from '../settlement-backup-format';
@@ -405,9 +406,9 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
   }
 });
 
-for(const version of [2,3])test(`v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
+for(const version of [2,3,4])test(`v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
  const original=await fixture();let bundle:any=multiBundle(original, true);
- if(version===3){
+ if(version>=3){
    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
    const sealed=btc.seal({schema:1,genesis:original.state.genesis,revision:1,fence:original.state.fence,asset:'btc',namespace:btc.namespace,operations:[]}),{ciphertext,...header}=sealed;
    const latch={...bundle.components.ltc.latch.value,namespace:btc.namespace};
@@ -416,6 +417,37 @@ for(const version of [2,3])test(`v${version} restores exact ciphertext and disti
  }
  const ledger = decodeSpendLedgerBackup(bundle.components.ltc.ledger);
  const sourceLedger = original.lc.open(ledger);
+ if (version === 4) {
+  const history: NativeRetainedHistory[] = [];
+  for (const {ciphertextHex,...header} of bundle.components.settlement.cases) {
+   const record = original.sc.open({...header,ciphertext:hexToBytes(ciphertextHex)});
+   if (record.kind !== 'case' || record.id === bundle.selected.caseId) continue;
+   const descriptor = JSON.parse(record.descriptor);
+   const row = sourceLedger.operations.find(item=>item.id===descriptor.reservationOperation32)!;
+   if (row.funding) {
+    history.push({caseId:record.id,disposition:'confirmed-refund',capsuleDigest32:row.funding.capsuleDigest32,
+     fundingWireDigest32:row.wireDigest!,refundSpendTxid32:h(150)});
+   } else {
+    const input=row.plan.inputs[0]!;
+    const tx = new Transaction({version:row.plan.version,lockTime:row.plan.lockTime,allowUnknownOutputs:true});
+    tx.addInput({txid:input.txid,index:input.vout,sequence:input.sequence});
+    for (const output of row.plan.outputs) tx.addOutput({script:hexToBytes(output.script),amount:BigInt(output.valueAtoms)});
+    const {ownerScript,txid,valueAtoms,vout}=input;
+    history.push({caseId:record.id,disposition:'retained-unsigned',original:{unsignedLockTxid:descriptor.unsignedLockTxid,
+     unsignedLockWireSha256:digest(tx.unsignedTx),originalInputSha256:jd({ownerScript,txid,valueAtoms,vout})}});
+   }
+  }
+  history.sort((a,b)=>a.caseId.localeCompare(b.caseId));
+  bundle={...bundle,schema:4,kind:'ready-maker-retained-history-backup',history};
+  const unsigned=history.find(row=>row.disposition==='retained-unsigned')!;
+  const refunded=history.find(row=>row.disposition==='confirmed-refund')!;
+  assert.throws(()=>original.codec.sealMulti({...bundle,history:[refunded]}), /historical_unsigned_proof_required/);
+  assert.throws(()=>original.codec.sealMulti({...bundle,history:[{...unsigned,original:{...unsigned.original,originalInputSha256:h(999)}}]}),
+   /historical_original_input_mismatch/);
+  assert.throws(()=>original.codec.sealMulti({...bundle,history:[{...refunded,fundingWireDigest32:h(999)}]}), /historical_refund_funding_mismatch|historical_unsigned_proof_required/);
+  assert.throws(()=>original.codec.sealMulti({...bundle,history:[{...refunded,caseId:bundle.selected.caseId}]}),/history_binding/);
+ }
+
  const incomplete = multiBundle(original);
  incomplete.components.ltc.ledger = bundle.components.ltc.ledger;
  assert.throws(() => original.codec.sealMulti(incomplete), /missing_protocol_hold/);
@@ -425,6 +457,8 @@ for(const version of [2,3])test(`v${version} restores exact ciphertext and disti
  reused.planDigest = jd(reused.plan);
  assert.throws(() => original.lc.seal(overlapping), /conflicting_holds/);
  const archive=original.codec.sealMulti(bundle);
+ assert.equal(original.codec.identifyVersion(archive),version);
+ assert.deepEqual(original.codec.openMulti(archive),bundle);
  const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:bundle.selected.descriptorDigest32,
   source:bundle.source,metadataDigest32:cd(bundle.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
  const model=targetModel(),owner=new WalletKeystore(model.storage),abort=new AbortController();let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
@@ -449,7 +483,7 @@ for(const version of [2,3])test(`v${version} restores exact ciphertext and disti
    assert.equal(bytesToHex(restored.value as Uint8Array),row.child.record.ciphertextHex);}
   assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
   assert.equal(model.held.size,0);
-  if(version===3){const {utxoLedgerDatabase,utxoLedgerLatchKey}=await import('../../../payments/utxo-spend-ledger');
+  if(version>=3){const {utxoLedgerDatabase,utxoLedgerLatchKey}=await import('../../../payments/utxo-spend-ledger');
     assert.ok(model.databases.has(utxoLedgerDatabase('btc')));assert.ok(model.databases.has(utxoLedgerDatabase('ltc')));
     assert.equal((model.rows.get(utxoLedgerLatchKey(wallet.fingerprint,'btc')) as {namespace:string}).namespace,bundle.ledgers[0].inventory.namespace32);}
   await owner.closeNativeSettlementRestoreTarget(target);target=undefined;
@@ -460,6 +494,9 @@ for(const version of [2,3])test(`v${version} restores exact ciphertext and disti
    const first=consumeNativeSettlementMultiRestartProbe(restart,owner,wallet);assert(first);
    assert.throws(()=>consumeNativeSettlementMultiRestartProbe(restart,owner,wallet));
    assert.throws(()=>confirmNativeSettlementMultiRestartCase(restart,owner,wallet,{} as never));
+   assert.throws(()=>confirmNativeSettlementMultiRestartCase(restart,owner,wallet,{type:'native-retained-history-proof'}));
+   assert.throws(()=>confirmNativeSettlementMultiRestartCase(restart,owner,wallet,{type:'native-original-child-proof'}));
+   if(version===4)assert.deepEqual(first.history,bundle.history.find((row:NativeRetainedHistory)=>row.caseId===first.caseId));
    await assert.rejects(verifyNativeSettlementRestartRows(restart));
    assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
   }finally{await closeNativeSettlementRestart(restart);}

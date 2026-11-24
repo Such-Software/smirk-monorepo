@@ -40,6 +40,19 @@ test('multi-case collector captures both exact children and refuses drift or rev
  const stale=await model();stale.saved.revoked=true;await assert.rejects(stale.run(),/stale/);assert.equal(stale.reads,0);
 });
 
+test('retained history travels with the same ciphertext into file and held funding snapshots', async()=>{
+ const f=await model();
+ const history={caseId:'old',disposition:'confirmed-refund',refundSpendTxid32:'a'.repeat(64)};
+ f.saved.history=history;
+ const first=await f.run(), successor=await f.runLease();
+ assert.deepEqual(first,successor);
+ assert.deepEqual(first.history,[history]);
+ assert.equal(first.ledgers?.[0]?.asset,'ltc');
+ assert.equal(first.children.length,2);
+ f.saved.revoked=true;
+ await assert.rejects(f.runLease(),/stale/);
+});
+
 test('multi-case capture retires every owned proof on success and changed readback',async()=>{
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
  const nodes=['collectLeaderSettlementMultiBackupComponents','closeLeaderSettlementMultiBackupRef'].map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');});
@@ -83,11 +96,13 @@ test('v2 export retains proof through encryption and disposes it on both paths',
 
 test('v2 file verification binds readback and fresh proofs, and retires them on success or drift',async()=>{
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
- const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='verifyLeaderReadyMultiBackupFile');assert(node);
- const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- for(const mode of ['ok','drift','owner-refusal'] as const){
+ const code=ts.transpileModule(['verifyLeaderReadyMultiBackupFile','sameMultiBackupHistory'].map(name=>{
+  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');
+ }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const mode of ['ok','drift','owner-refusal','history-drift'] as const){
   const host={},wallet={},proof={},componentRef={},reference={},bytes=new Uint8Array([1,2,3]);
-  const bundle={schema:2,selected:{id:'s'},components:{id:'c'},children:[{id:'child'}]};
+  const bundle={schema:mode==='history-drift'?4:2,selected:{id:'s'},components:{id:'c'},children:[{id:'child'}],
+   ...(mode==='history-drift'?{ledgers:[{}],history:[{caseId:'old',disposition:'confirmed-refund'}]}:{})};
   const state:any={wallet,backupResources:new Set()},file:any={stamp:{host},phase:'pending-verification',flow:{},proof:{},bundle};
   const proofs=new WeakMap([[proof,{}]]),verified=new WeakMap();let retired=0,read=0;
   const codec={openMulti(input:Uint8Array){assert.equal(input,bytes);return bundle;}};
@@ -96,7 +111,7 @@ test('v2 file verification binds readback and fresh proofs, and retires them on 
    (p:object)=>{retired++;proofs.delete(p);},(_file:unknown,fn:()=>Promise<unknown>)=>fn(),()=>({}),()=>{},()=>{read++;return bytes;},canonicalJson,
    async()=>componentRef,()=>({selected:bundle.selected,components:bundle.components,children:mode==='drift'?[]:bundle.children}),verified,
    ()=>{retired++;proofs.delete(proof);});
-  if(mode==='drift')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/changed/);
+  if(mode==='drift'||mode==='history-drift')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/changed/);
   else if(mode==='owner-refusal')await assert.rejects(run(host,reference,codec,{},'metadata',[proof]),/owner/);
   else {const result=await run(host,reference,codec,{},'metadata',[proof]);assert(verified.has(result));assert.equal(file.phase,'verified');}
   assert.equal(read,mode==='owner-refusal'?0:1);assert.equal(retired,1);assert(!proofs.has(proof));
