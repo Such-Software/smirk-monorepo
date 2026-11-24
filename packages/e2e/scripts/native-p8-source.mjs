@@ -149,6 +149,20 @@ export function privateAliceSourceJoin(root,policy){
    if(before?.[2]===clientOid&&after?.[2]===controllerOid)after[2]=clientOid;
   }
  }
+ // The refreshed protected Bob browser predates the closed BTC stock guards.
+ // Only these exact controller-only blobs may differ from that browser build.
+ if(policy.pairId==='btc-xmr'&&client==='9556d80f8cd00fdb198ee1c9052a553e269591a6'){
+  for(const [name,clientOid,controllerOid] of [
+   ['scripts/check-btc-xmr-stock-parent.py','39b62d688cc8d5caeceb5f717ddbfa595697e53e','c2da6c759a00310a0e7f43c467296c7feb5b2fa5'],
+   ['scripts/control-basicswap-stock-taker.py','38f707736eb08adcc7514d561604e1c97f257f00','558b2994855fb0ce618942652faf76fcaef7a14d'],
+   ['scripts/lib/debian_stock_budget.py','9ddf6b14c54f3a176181c96ac9e036edc47fa90c','360941d06628de21b69c862935f0842fac360dfa'],
+   ['scripts/tests/test_debian_stock_budget.py','47f4523a1ab702693937bf26d9137d71109fb2ae','d01e02408882023d25653069d520a268c897c4bc'],
+  ]){
+   const before=clientInputs.find(row=>row[0]===name&&row[1]==='100644');
+   const after=controllerInputs.find(row=>row[0]===name&&row[1]==='100644');
+   if(before?.[2]===clientOid&&after?.[2]===controllerOid)after[2]=clientOid;
+  }
+ }
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }
