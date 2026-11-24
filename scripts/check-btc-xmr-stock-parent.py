@@ -267,7 +267,7 @@ def main():
     mode.add_argument('--check-successor', metavar='ORIGINAL_INVENTORY_PATH', type=Path)
     mode.add_argument('--remote-successor-check', metavar='COMMIT', help=argparse.SUPPRESS)
     mode.add_argument('--remote-check', metavar='COMMIT', help=argparse.SUPPRESS)
-    for stage in ('prepare','execute','status'):
+    for stage in ('inspect-accept','prepare','execute','status'):
         mode.add_argument('--remote-' + stage, metavar='COMMIT', help=argparse.SUPPRESS)
     parser.add_argument('--case32')
     parser.add_argument('--valid-until', type=int)
@@ -275,8 +275,8 @@ def main():
     need((args.case32 is None) == (args.valid_until is None)
          and (args.case32 is None or (args.check or args.check_successor) and re.fullmatch('[0-9a-f]{64}', args.case32)
               and args.case32 != '0'*64), 'debian_stock_case_receipt_arguments')
-    for stage in ('prepare','execute','status'):
-        commit = getattr(args, 'remote_' + stage)
+    for stage in ('inspect-accept','prepare','execute','status'):
+        commit = getattr(args, 'remote_' + stage.replace('-', '_'))
         if commit:
             need(re.fullmatch('[a-f0-9]{40}', commit), 'debian_stock_parent_commit')
             budget = module('stock_budget', 'scripts/lib/debian_stock_budget.py')

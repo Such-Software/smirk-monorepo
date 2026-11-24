@@ -13,6 +13,8 @@ import time
 
 NAMESPACE = 'smirk-btc-stock-budget-v1'
 PRINCIPAL = 'smirk-mac-stock-budget'
+HANDOFF_NAMESPACE = 'smirk-btc-xmr-pre-accept-v1'
+HANDOFF_MAX_SECONDS = 180
 ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f263a9e'
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
@@ -49,8 +51,12 @@ def read_selection(read):
     raw = read(SELECTOR, maximum=4096)
     require(digest(raw) == CASE_SELECTION_SHA256, 'debian_stock_financial_selection_changed')
     row = json.loads(raw)
-    require(set(row) == {'schema', 'operation', 'controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
-                         'originalInventorySha256', 'preflightSha256', 'validUntil'} and row['schema'] == 1
+    fields = {'schema', 'operation', 'controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
+              'originalInventorySha256', 'preflightSha256', 'validUntil'}
+    handoff = {'acceptTemplateSha256'}
+    require(type(row) is dict and type(row.get('schema')) is int and ((set(row) == fields and row['schema'] == 1)
+            or (set(row) == fields | handoff and row['schema'] == 2 and row['operation'] == 'publish'
+                and all(hex_digest(row[key]) for key in handoff)))
             and all(hex_digest(row[k]) for k in ('controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256', 'preflightSha256'))
             and row['operation'] in OPERATIONS
             and row['originalInventorySha256'] == ORIGINAL_INVENTORY, 'debian_stock_financial_selection_scope')
@@ -92,10 +98,16 @@ def verify_grant(grant, review, selection, now, *, observe=False):
                 and grant['bodySha256'] == digest(canonical({'accept': True})), 'debian_stock_accept_endpoint')
 
 
-def sign_after_budget(maker, review, review_sha, journal, endpoint, body, commit):
+def sign_after_budget(maker, review, review_sha, journal, endpoint, body, commit, handoff_packet=None):
     """Only the existing fixed child can reach this after its parent sends pre-post GO."""
     require(sys.platform == 'darwin', 'debian_stock_mac_budget_required')
     selection = read_selection(maker.read_bytes)
+    if selection.get('schema') == 2 and review['action']['operation'] == 'accept':
+        require(handoff_packet is not None, 'debian_stock_handoff_review_required')
+        selection = handoff_selection(review, selection)
+        verify_handoff(handoff_packet['handoff'], review, selection, handoff_packet, commit, int(time.time()))
+    else:
+        require(handoff_packet is None, 'debian_stock_handoff_mode_closed')
     entry = sys.modules['__main__']
     channel = getattr(journal, 'channel', None)
     require(getattr(entry, '__file__', None) == str(HERE.parent / 'control-basicswap-stock-taker.py')
@@ -143,8 +155,9 @@ def signer_bytes(public, selection):
     return data
 
 
-def check_signature(grant, signature, selection, public):
+def check_signature(grant, signature, selection, public, *, handoff=False):
     data = signer_bytes(public, selection)
+    namespace = HANDOFF_NAMESPACE if handoff else NAMESPACE
     require(type(signature) is str and 0 < len(signature) <= 5500, 'debian_stock_grant_signature_shape')
     raw = base64.b64decode(signature, validate=True)
     # SSH verification reads only these already-bound public bytes.
@@ -153,10 +166,104 @@ def check_signature(grant, signature, selection, public):
         (path / 'signers').write_bytes(data)
         (path / 'request.sig').write_bytes(raw)
         verify = subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(path/'signers'),
-                                 '-I', PRINCIPAL, '-n', NAMESPACE, '-s', str(path/'request.sig')],
+                                 '-I', PRINCIPAL, '-n', namespace, '-s', str(path/'request.sig')],
                                 input=canonical(grant), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=10, check=False)
     require(verify.returncode == 0, 'debian_stock_grant_signature_invalid')
+
+
+def handoff_selection(review, selection):
+    """Bind the exact template before the stock assigns an offer or a bid exists."""
+    action = review['action']
+    require(selection.get('schema') == 2 and selection['operation'] == 'publish'
+            and set(action) == {'operation', 'offer_id', 'bid_id'} and action['operation'] == 'accept'
+            and hex_digest(action['offer_id'], 56) and hex_digest(action['bid_id'], 56)
+            and digest(canonical(review | {'action': action | {'offer_id': None, 'bid_id': None}})) == selection['acceptTemplateSha256'],
+            'debian_stock_handoff_template_changed')
+    return selection | {'operation':'accept', 'controllerSha256': digest(canonical(review))}
+
+
+def verify_handoff(approval, review, selection, packet, commit, now, *, observe=False):
+    require(type(approval) is dict and set(approval) == {'receipt','independentReview','signature','publicKey'},
+            'debian_stock_handoff_approval_shape')
+    receipt = approval['receipt']
+    require(type(receipt) is dict and set(receipt) == {'schema','kind','commit','case32','offerId28','bidId28',
+            'controllerSha256','reviewSha256','factsSha256','senderSha256','observedAt','offerExpiresAt','bidExpiresAt',
+            'nativeOfferValidUntil','validUntil'}
+            and type(receipt['schema']) is int and receipt['schema'] == 1 and receipt['kind'] == 'debian-stock-pre-accept-bid'
+            and receipt['commit'] == commit and receipt['case32'] == review['case']['case_id']
+            and receipt['offerId28'] == review['action']['offer_id'] and receipt['bidId28'] == review['action']['bid_id']
+            and receipt['controllerSha256'] == selection['controllerSha256']
+            and receipt['reviewSha256'] == packet['reviewSha256'] and receipt['factsSha256'] == packet['factsSha256']
+            and receipt['nativeOfferValidUntil'] == packet['nativeOfferValidUntil']
+            and hex_digest(receipt['senderSha256']) and hex_digest(receipt['factsSha256']),
+            'debian_stock_handoff_approval_binding')
+    require(all(type(receipt[key]) is int for key in ('observedAt','offerExpiresAt','bidExpiresAt','nativeOfferValidUntil','validUntil'))
+            and receipt['observedAt'] <= now and receipt['observedAt'] < receipt['validUntil'] == min(
+                receipt['observedAt'] + HANDOFF_MAX_SECONDS, receipt['offerExpiresAt'], receipt['bidExpiresAt'],
+                receipt['nativeOfferValidUntil'],
+                selection['validUntil'], review['case']['valid_until']) and (observe or now < receipt['validUntil']),
+            'debian_stock_handoff_expired')
+    independent = approval['independentReview']
+    require(type(independent) is dict and type(independent.get('schema')) is int and
+            independent == {'schema':1, 'kind':'independent-stock-pre-accept-review', 'decision':'approved',
+                            'reviewSha256':digest(canonical(receipt)), 'financialAuthority':False}
+            and independent['financialAuthority'] is False, 'debian_stock_handoff_independent_review')
+    # The existing owner attests to receipt of the separate technical review. The
+    # signature distinguishes the action domain, while reviewer independence is procedural.
+    payload = {'receipt':receipt, 'independentReview':independent}
+    check_signature(payload, approval['signature'], selection, approval['publicKey'], handoff=True)
+    return receipt
+
+
+def observe_handoff(maker, review, request, deadline):
+    case, action = review['case'], review['action']
+    offer, bid = action['offer_id'], action['bid_id']
+    offer_expires = maker.offer_check(request('GET', '/json/offers/' + offer + '?with_extra_info=true'), offer, case, deadline.check())
+    received = request('GET', '/json/bids/' + bid)
+    bid_expires = maker.bid_check(received, bid, offer, case, deadline.check(), True)
+    return {'offerExpiresAt': offer_expires, 'bidExpiresAt': bid_expires,
+            'senderSha256': digest(received['addr_from'].encode('ascii'))}
+
+
+def wait_for_handoff(maker, review, journal, review_path, selection, packet, invoke, commit):
+    observation = invoke('inspect-accept', packet)
+    start = int(time.time())
+    end = time.monotonic() + HANDOFF_MAX_SECONDS
+    require(type(observation) is dict and type(observation.get('validUntil')) is int
+            and start < observation['validUntil'] <= start + HANDOFF_MAX_SECONDS,
+            'debian_stock_handoff_observation_window')
+    # This directory was exclusively materialized by the Mac bridge before the stock child started.
+    directory = review_path.parent
+    proposal = directory / 'pre-accept-review.json'
+    independent = directory / 'pre-accept-independent-review.json'
+    approval = directory / 'pre-accept-approval.json'
+    with os.fdopen(os.open(proposal, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as stream:
+        stream.write(canonical(observation))
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory_fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    while not os.path.lexists(approval):
+        journal.check()
+        require(start <= int(time.time()) < observation['validUntil'] and time.monotonic() < end,
+                'debian_stock_handoff_expired')
+        time.sleep(.25)
+    raw = maker.read_bytes(approval, private=True, maximum=8192)
+    accepted = maker.decode(raw)
+    require(raw == canonical(accepted) and type(accepted) is dict and accepted.get('receipt') == observation
+            and digest(maker.read_bytes(proposal, private=True)) == digest(canonical(observation)),
+            'debian_stock_handoff_approval_changed')
+    verify_handoff(accepted, review, selection, packet, commit, int(time.time()))
+    independent_raw = maker.read_bytes(independent, private=True, maximum=4096)
+    require(independent_raw == canonical(accepted['independentReview']), 'debian_stock_handoff_independent_review_changed')
+    journal.public_refs.extend({'path':str(path), 'sha256':digest(data)} for path, data in
+                               ((proposal, canonical(observation)), (independent, independent_raw), (approval, raw)))
+    journal.check()
+    return accepted
 
 
 def operation_review(review, original, selection):
@@ -223,17 +330,31 @@ def checked_readback(record, case32, action, review_sha, intent_sha, now):
 
 def remote_action(parent, packet, commit, mode):
     """Only a fresh signature from the existing budget GO can reach the one stock POST."""
-    require(mode in ('prepare', 'execute', 'status') and type(packet) is dict, 'debian_stock_worker_mode')
+    require(mode in ('inspect-accept', 'prepare', 'execute', 'status') and type(packet) is dict, 'debian_stock_worker_mode')
     require(sys.platform == 'linux' and parent.source_commit() == commit
             and str(parent.ROOT) == parent.REMOTE_ROOT + commit, 'debian_stock_source_checkout')
     maker = parent.maker
     selection = read_selection(maker.read_bytes)
-    fields = {'review', 'baseline', 'reviewSha256'} | ({'signed'} if mode != 'prepare' else set())
-    require(set(packet) == fields and hex_digest(packet['reviewSha256']), 'debian_stock_worker_frame')
+    review = packet.get('review')
+    require(type(review) is dict and type(review.get('action')) is dict, 'debian_stock_worker_frame')
+    handoff = selection.get('schema') == 2 and review['action'].get('operation') == 'accept'
+    require(mode != 'inspect-accept' or handoff, 'debian_stock_handoff_mode_closed')
+    fields = {'review', 'baseline', 'reviewSha256'} | ({'signed'} if mode in ('execute','status') else set())
+    if handoff:
+        fields |= {'factsSha256','nativeOfferValidUntil'} | ({'handoff'} if mode != 'inspect-accept' else set())
+        selection = handoff_selection(review, selection)
+    require(set(packet) == fields and hex_digest(packet['reviewSha256'])
+            and (not handoff or hex_digest(packet['factsSha256']) and type(packet['nativeOfferValidUntil']) is int), 'debian_stock_worker_frame')
+    approval = (verify_handoff(packet['handoff'], review, selection, packet, commit, int(time.time()), observe=mode=='status')
+                if handoff and mode != 'inspect-accept' else None)
     original = parent.baseline(base64.b64decode(packet['baseline'], validate=True))
-    review = packet['review']
     owner, verify = checked_runtime(parent, original, review, selection)
     deadline = maker.Deadline(review['case']['valid_until'])
+    if approval is not None and mode != 'status':
+        deadline.narrow(approval['validUntil'])
+    # The existing remote journal has the same selected case with its fixed Debian path.
+    local_case = review['case'] | {'directory': str(parent.debian.PROFILE.parent / ('smirk-btc-stock-' + selection['case32']))}
+    local_review = review | {'case': local_case}
 
     def request(method, endpoint, body=None):
         require(method == 'GET' and body is None, 'debian_stock_prepare_read_only')
@@ -242,7 +363,33 @@ def remote_action(parent, packet, commit, mode):
         if endpoint == '/json/wallets/XMR' and review['action']['operation'] == 'publish':
             case = review['case']
             parent.confirmed_lock_capacity(result, int(case['wow_atoms']), int(case['wow_fee_reserve_atoms']))
+        if approval is not None and mode != 'status':
+            offer_id, bid_id = review['action']['offer_id'], review['action']['bid_id']
+            if endpoint == '/json/offers/' + offer_id + '?with_extra_info=true':
+                require(maker.offer_check(result, offer_id, local_case, deadline.check()) == approval['offerExpiresAt'],
+                        'debian_stock_handoff_offer_changed')
+            if endpoint == '/json/bids/' + bid_id:
+                require(type(result) is dict and result.get('expired_at') == approval['bidExpiresAt']
+                        and type(result.get('addr_from')) is str
+                        and digest(maker.modern_reference().checked_smsg_address(result['addr_from']).encode('ascii')) == approval['senderSha256'],
+                        'debian_stock_handoff_bid_changed')
         return result
+    if mode == 'inspect-accept':
+        directory = Path(local_case['directory'])
+        retained = maker.decode(maker.read_bytes(directory / 'publish.receipt.json', private=True))
+        require(retained == {'schema':1, 'case_sha256':maker.case_binding(local_review), 'operation':'publish',
+                             'offer_id':review['action']['offer_id'], 'state':'unverified_stock_acknowledgement'}
+                and not os.path.lexists(directory / 'accept.intent.json'), 'debian_stock_prior_publication_required')
+        maker.check_readiness(local_case, 'accept', request, parent.project_networks, [parent.RELAY])
+        stock = observe_handoff(maker, review, request, deadline)
+        now = deadline.check()
+        return {'schema':1, 'kind':'debian-stock-pre-accept-bid', 'commit':commit, 'case32':selection['case32'],
+                'offerId28':review['action']['offer_id'], 'bidId28':review['action']['bid_id'],
+                'controllerSha256':selection['controllerSha256'], 'reviewSha256':packet['reviewSha256'],
+                'factsSha256':packet['factsSha256'], 'nativeOfferValidUntil':packet['nativeOfferValidUntil'],
+                'observedAt':now, **stock, 'validUntil':min(
+                    now + HANDOFF_MAX_SECONDS, stock['offerExpiresAt'], stock['bidExpiresAt'],
+                    packet['nativeOfferValidUntil'], selection['validUntil'], local_case['valid_until'])}
     if mode == 'prepare':
         endpoint, body = prepare_action(maker, parent, review, original, selection, request, deadline)
         return {'phase': 'prepared', 'case32': selection['case32'], 'endpoint': endpoint, 'body': body,
@@ -255,10 +402,6 @@ def remote_action(parent, packet, commit, mode):
             'debian_stock_worker_grant_identity')
     verify_grant(grant, review, selection, int(time.time()), observe=mode == 'status')
     check_signature(grant, signed['signature'], selection, signed['publicKey'])
-    # Keep the original Mac journal intact. The Debian journal provides its own
-    # durable one-attempt fence if SSH breaks after the stock server accepted a POST.
-    local_case = review['case'] | {'directory': str(parent.debian.PROFILE.parent / ('smirk-btc-stock-' + selection['case32']))}
-    local_review = review | {'case': local_case}
     if mode == 'status':
         require(grant['operation'] == 'accept', 'debian_stock_accept_endpoint')
         directory = Path(local_case['directory'])
@@ -288,6 +431,8 @@ def remote_action(parent, packet, commit, mode):
                 return request(method, endpoint, body)
             verify()
             verify_grant(grant, review, selection, int(time.time()))
+            if approval is not None:
+                deadline.check()
             require(method == 'POST' and endpoint == grant['endpoint'] and digest(canonical(body)) == grant['bodySha256'],
                     'debian_stock_budget_intent_changed')
             return maker.exchange(owner, parent.authenticate, deadline, method, endpoint, body)
@@ -334,11 +479,14 @@ def remote_action(parent, packet, commit, mode):
         journal.close()
 
 
-def mac_action(parent, review, review_sha, journal, channel, original_raw, invoke):
+def mac_action(parent, review, review_sha, journal, channel, original_raw, invoke, *, review_path=None, facts_sha=None, native_offer_expiry=None):
     """Run inside the genuine budget-owned child. Keep every unknown attempt in its original journal."""
     maker = parent.maker
     selection = read_selection(maker.read_bytes)
     original = parent.baseline(original_raw)
+    handoff = selection.get('schema') == 2 and review['action']['operation'] == 'accept'
+    if handoff:
+        selection = handoff_selection(review, selection)
     operation_review(review, original, selection)
     require(journal.channel is channel, 'debian_stock_budget_child_required')
     maker.require_ordinary_plan_owner(review, journal)
@@ -348,6 +496,13 @@ def mac_action(parent, review, review_sha, journal, channel, original_raw, invok
     if operation == 'accept':
         require(journal.read('publish.receipt.json').get('offer_id') == review['action']['offer_id'],
                 'debian_stock_prior_publication_required')
+    if handoff:
+        require(isinstance(review_path, Path) and hex_digest(facts_sha)
+                and type(native_offer_expiry) is str and re.fullmatch('[1-9][0-9]{0,13}', native_offer_expiry),
+                'debian_stock_handoff_review_required')
+        packet['factsSha256'] = facts_sha
+        packet['nativeOfferValidUntil'] = int(native_offer_expiry)
+        packet['handoff'] = wait_for_handoff(maker, review, journal, review_path, selection, packet, invoke, parent.source_commit())
     prepared = invoke('prepare', packet)
     require(type(prepared) is dict and set(prepared) == {'phase','case32','endpoint','body','reviewSha256','financialAuthority'}
             and prepared['phase'] == 'prepared' and prepared['case32'] == case['case_id']
@@ -367,9 +522,12 @@ def mac_action(parent, review, review_sha, journal, channel, original_raw, invok
                 'debian_stock_publication_ttl_would_change')
         expected = maker.offer_body(case, int(time.time()))
         require(body == expected | {'valid_for_seconds': ttl}, 'debian_stock_publication_terms_changed')
+    if handoff:
+        verify_handoff(packet['handoff'], review, selection, packet, parent.source_commit(), int(time.time()))
     journal.begin(operation, endpoint, body, review_sha)
     channel.before_post(journal)
-    signed = sign_after_budget(maker, review, review_sha, journal, endpoint, body, parent.source_commit())
+    signed = sign_after_budget(maker, review, review_sha, journal, endpoint, body, parent.source_commit(),
+                               **({'handoff_packet':packet} if handoff else {}))
     result = invoke('execute', packet | {'signed': signed})
     fallback = type(result) is dict and 'readback' in result
     require(type(result) is dict and set(result) == ({'phase','case32','intentSha256','operation','offerId28','bidId28',
@@ -521,6 +679,7 @@ def run_owned_child(child, path, digest, plan, review, channel):
              and channel.quiet_history is None and channel.pre_intent_resume is None, 'debian_stock_fresh_maker_only')
         parent = child.debian_stock_module('check-btc-xmr-stock-parent.py')
         refs = [{'path': str(path), 'sha256': digest}, plan['controller'], review['referenceEvidence']]
+        facts = None
         if plan['nativeFacts'] is not None:
             refs.append(plan['nativeFacts'])
             facts = maker.decode(maker.read_bytes(maker.absolute(plan['nativeFacts']['path']), private=True))
@@ -531,7 +690,9 @@ def run_owned_child(child, path, digest, plan, review, channel):
             journal.check()
             maker.check_sources(review)
             return invoke(parent, stage, packet)
-        result, status = mac_action(parent, review, digest, journal, channel, original, checked_invoke)
+        result, status = mac_action(parent, review, digest, journal, channel, original, checked_invoke,
+                                    review_path=path, facts_sha=None if facts is None else plan['nativeFacts']['sha256'],
+                                    native_offer_expiry=None if facts is None else facts['offer'].get('validUntil'))
         channel.complete(result)
         if channel.observe_bid:
             require(review['action']['operation'] == 'accept', 'owned_status_modern_accept_required')

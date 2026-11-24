@@ -223,6 +223,177 @@ class BudgetTest(unittest.TestCase):
                         b.remote_action(remote,packet,commit,'execute')
                     self.assertEqual(len(posts),1)
 
+    def handoff_fixture(self):
+        case = self.case | {'offer_ttl_secs':600, 'lock_secs':7200, 'valid_until':self.now+1800,
+                            'local_messaging_address':'SyntheticStockSenderForUnitTestsOnly',
+                            'ltc_fee_rate':'1', 'wow_fee_rate':'1', 'max_ltc_fee_rate':'2', 'max_wow_fee_rate':'2'}
+        template = self.review | {'case':case,'referenceEvidence':{'path':'fixture','sha256':'1'*64},
+                                  'action':{'operation':'accept','offer_id':None,'bid_id':None}}
+        review = template | {'action':{'operation':'accept','offer_id':'2'*56,'bid_id':'3'*56}}
+        publication = template | {'action':{'operation':'publish'}}
+        selection = self.selection | {'schema':2,'acceptTemplateSha256':b.digest(b.canonical(template)),
+                                      'caseSha256':b.digest(b.canonical(case)), 'validUntil':case['valid_until'],
+                                      'controllerSha256':b.digest(b.canonical(publication)),
+                                      'allowedSignersSha256':'d'*64}
+        packet = {'review':review,'reviewSha256':'5'*64,'factsSha256':'6'*64,'nativeOfferValidUntil':self.now+70,
+                  'baseline':base64.b64encode(b'fixture').decode()}
+        receipt = {'schema':1,'kind':'debian-stock-pre-accept-bid','commit':self.grant['sourceCommit'],
+                   'case32':self.case['case_id'],'offerId28':'2'*56,'bidId28':'3'*56,
+                   'controllerSha256':b.digest(b.canonical(review)),'factsSha256':packet['factsSha256'],
+                   'reviewSha256':packet['reviewSha256'],'senderSha256':'7'*64,'observedAt':self.now,
+                   'offerExpiresAt':self.now+90,'bidExpiresAt':self.now+60,'nativeOfferValidUntil':packet['nativeOfferValidUntil'],
+                   'validUntil':self.now+60}
+        return review, selection, packet, receipt
+
+    def handoff_review(self, receipt):
+        return {'schema':1, 'kind':'independent-stock-pre-accept-review', 'decision':'approved',
+                'reviewSha256':b.digest(b.canonical(receipt)), 'financialAuthority':False}
+
+    def test_owner_attestation_binds_exact_technical_review_case_and_expiry(self):
+        review, source_policy, packet, receipt = self.handoff_fixture()
+        self.assertEqual(source_policy['operation'],'publish')
+        with self.assertRaisesRegex(b.Refusal,'template_changed'):
+            b.handoff_selection(review | {'case':review['case'] | {'network':'other'}}, source_policy)
+        selection = b.handoff_selection(review, source_policy)
+        commit = receipt['commit']
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder)/'fixture'
+            subprocess.run(['/usr/bin/ssh-keygen','-q','-t','ed25519','-N','','-f',str(key)],check=True)
+            public = ' '.join(key.with_suffix('.pub').read_text().split()[:2])
+            selection['allowedSignersSha256'] = b.digest((b.PRINCIPAL+' '+public+'\n').encode())
+            payload = {'receipt':receipt,'independentReview':self.handoff_review(receipt)}
+            def sign(namespace):
+                signature = subprocess.run(['/usr/bin/ssh-keygen','-Y','sign','-f',str(key),'-n',namespace,'-'],
+                                           input=b.canonical(payload),stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True)
+                return base64.b64encode(signature.stdout).decode()
+            approved = payload | {'signature':sign(b.HANDOFF_NAMESPACE),'publicKey':public}
+            b.verify_handoff(approved,review,selection,packet,commit,self.now)
+            with self.assertRaisesRegex(b.Refusal,'signature_invalid'):
+                b.verify_handoff(approved | {'signature':sign(b.NAMESPACE)},review,selection,packet,commit,self.now)
+            with self.assertRaisesRegex(b.Refusal,'handoff_independent_review'):
+                denied = approved | {'independentReview':payload['independentReview'] | {'decision':'denied'}}
+                b.verify_handoff(denied,review,selection,packet,commit,self.now)
+            with self.assertRaisesRegex(b.Refusal,'signature_invalid'):
+                changed = receipt | {'senderSha256':'8'*64}
+                b.verify_handoff(approved | {'receipt':changed,'independentReview':self.handoff_review(changed)},
+                                 review,selection,packet,commit,self.now)
+            for drift in ({'factsSha256':'a'*64}, {'reviewSha256':'b'*64}, {'nativeOfferValidUntil':self.now+80}):
+                with self.subTest(drift=drift), self.assertRaisesRegex(b.Refusal,'approval_binding'):
+                    b.verify_handoff(approved,review,selection,packet|drift,commit,self.now)
+            with self.assertRaisesRegex(b.Refusal,'handoff_expired'):
+                b.verify_handoff(approved,review,selection,packet,commit,receipt['validUntil'])
+            b.verify_handoff(approved,review,selection,packet,commit,receipt['validUntil'],observe=True)
+
+    def test_mac_waits_on_same_materialized_case_before_intent(self):
+        review, source_policy, packet, receipt = self.handoff_fixture()
+        journal = Mock(public_refs=[])
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            proof = root/'pre-accept-review.json'
+            approval = root/'pre-accept-approval.json'
+            approved = {'receipt':receipt,'independentReview':self.handoff_review(receipt),
+                        'signature':'synthetic','publicKey':'synthetic'}
+            invoke = Mock(return_value=receipt)
+            selection = b.handoff_selection(review, source_policy)
+            def independent_review(_):
+                self.assertEqual(proof.read_bytes(),b.canonical(receipt))
+                self.assertFalse((root/'accept.intent.json').exists())
+                independent = root/'pre-accept-independent-review.json'
+                independent.write_bytes(b.canonical(approved['independentReview']))
+                independent.chmod(0o600)
+                approval.write_bytes(b.canonical(approved))
+                approval.chmod(0o600)
+            with patch.object(b.time,'sleep',side_effect=independent_review), patch.object(b,'check_signature') as verify:
+                result = b.wait_for_handoff(parent.maker,review,journal,root/'actual-stock-review.json',
+                                            selection,packet,invoke,receipt['commit'])
+                self.assertEqual(result,approved)
+                verify.assert_called_once()
+                self.assertTrue(journal.check.called)
+                self.assertIn({'path':str(root/'pre-accept-independent-review.json'),
+                               'sha256':b.digest(b.canonical(approved['independentReview']))},journal.public_refs)
+                journal.begin.assert_not_called()
+                invoke.assert_called_once_with('inspect-accept',packet)
+                with self.assertRaises(FileExistsError):
+                    b.wait_for_handoff(parent.maker,review,journal,root/'actual-stock-review.json',
+                                       selection,packet,invoke,receipt['commit'])
+            other = root/'other'
+            other.mkdir(mode=0o700)
+            for name, data in {
+                'pre-accept-independent-review.json': approved['independentReview'] | {'decision':'denied'},
+                'pre-accept-approval.json': approved,
+            }.items():
+                file = other/name
+                file.write_bytes(b.canonical(data))
+                file.chmod(0o600)
+            with patch.object(b,'check_signature'), self.assertRaisesRegex(b.Refusal,'independent_review_changed'):
+                b.wait_for_handoff(parent.maker,review,journal,other/'actual-stock-review.json',
+                                   selection,packet,invoke,receipt['commit'])
+
+    def test_debian_inspect_is_read_only_and_execute_needs_independent_approval(self):
+        review, selection, packet, expected = self.handoff_fixture()
+        maker = parent.maker
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            commit = expected['commit']
+            remote = SimpleNamespace(ROOT=Path(parent.REMOTE_ROOT+commit), REMOTE_ROOT=parent.REMOTE_ROOT,
+                                     source_commit=lambda:commit, maker=maker, debian=SimpleNamespace(PROFILE=root/'peer'),
+                                     authenticate=Mock(), project_networks=Mock(), RELAY=parent.RELAY, baseline=Mock())
+            stock_dir = root/('smirk-btc-stock-'+self.case['case_id'])
+            local_review = review | {'case':review['case'] | {'directory':str(stock_dir)}}
+            local_journal = maker.Journal(local_review)
+            local_journal.begin('publish','/json/offers/new',maker.offer_body(local_review['case'],self.now),packet['reviewSha256'])
+            local_journal.finish('publish',{'offer_id':expected['offerId28']})
+            local_journal.close()
+            sender = maker.modern_reference().smsg_address('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+            calls = []
+            def exchange(_owner, _auth, _deadline, method, endpoint, body=None):
+                self.assertEqual(method,'GET')
+                self.assertIsNone(body)
+                calls.append(endpoint)
+                return {'addr_from':sender,'expired_at':expected['bidExpiresAt']}
+            with patch.object(b.sys,'platform','linux'), patch.object(b,'read_selection',return_value=selection), \
+                 patch.object(b,'checked_runtime',return_value=(Mock(),Mock())), patch.object(maker,'check_readiness'), \
+                 patch.object(maker,'exchange',side_effect=exchange), \
+                 patch.object(maker,'offer_check',return_value=expected['offerExpiresAt']), \
+                 patch.object(maker,'bid_check',return_value=expected['bidExpiresAt']):
+                receipt = b.remote_action(remote,packet,commit,'inspect-accept')
+                self.assertEqual(receipt['bidId28'],expected['bidId28'])
+                self.assertEqual(receipt['senderSha256'],b.digest(sender.encode()))
+                self.assertEqual(receipt['validUntil'],expected['bidExpiresAt'])
+                self.assertEqual(calls,[f"/json/offers/{expected['offerId28']}?with_extra_info=true",f"/json/bids/{expected['bidId28']}"])
+                self.assertFalse((stock_dir/'accept.intent.json').exists())
+                for stage, extra in (('prepare',{}), ('execute',{'signed':{}})):
+                    with self.subTest(stage=stage), self.assertRaisesRegex(b.Refusal,'worker_frame'):
+                        b.remote_action(remote,packet|extra,commit,stage)
+                with self.assertRaisesRegex(b.Refusal,'approval_shape'):
+                    b.remote_action(remote,packet|{'signed':{},'handoff':{}},commit,'execute')
+                self.assertFalse((stock_dir/'accept.intent.json').exists())
+                approval = {'receipt':receipt,'independentReview':self.handoff_review(receipt),
+                            'signature':'fixture-review-signature','publicKey':'fixture-review-key'}
+                grant = self.grant | {'operation':'accept','controllerSha256':receipt['controllerSha256'],
+                    'caseSha256':selection['caseSha256'],'endpoint':f"/json/bids/{expected['bidId28']}",
+                    'bodySha256':b.digest(b.canonical({'accept':True}))}
+                signed = {'grant':grant,'signature':'fixture-budget-signature','publicKey':'fixture-budget-key'}
+                selected = packet | {'handoff':approval,'signed':signed}
+                posts = []
+                def accepted_exchange(owner,auth,deadline,method,endpoint,body=None):
+                    if method == 'GET':
+                        return exchange(owner,auth,deadline,method,endpoint,body)
+                    self.assertEqual((method,endpoint,body),('POST',grant['endpoint'],{'accept':True}))
+                    intent = maker.decode(maker.read_bytes(stock_dir/'accept.intent.json',private=True))
+                    self.assertEqual(intent['review_sha256'],packet['reviewSha256'])
+                    self.assertEqual(deadline.valid_until,receipt['validUntil'])
+                    posts.append(body)
+                    return {'addr_from':sender}
+                with patch.object(b,'check_signature') as checked, patch.object(maker,'exchange',side_effect=accepted_exchange):
+                    result = b.remote_action(remote,selected,commit,'execute')
+                    self.assertEqual(result['bidId28'],receipt['bidId28'])
+                    self.assertTrue(checked.call_args_list[0].kwargs['handoff'])
+                    self.assertFalse(checked.call_args_list[1].kwargs.get('handoff',False))
+                    with self.assertRaisesRegex(maker.Refusal,'already_attempted'):
+                        b.remote_action(remote,selected,commit,'execute')
+                self.assertEqual(posts,[{'accept':True}])
+
     def test_runtime_receipt_binds_both_original_wallets(self):
         original={'enginePid':1234,'assets':{'BTC':{'addressSha256':'2'*64},'XMR':{'addressSha256':'3'*64}}}
         b.operation_review(self.review,original,self.selection)
