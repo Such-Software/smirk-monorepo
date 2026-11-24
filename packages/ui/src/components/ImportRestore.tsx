@@ -24,21 +24,22 @@ function policyLabel(rule: ImportRestorePolicy['assets'][number]): string {
     case 'create-only': return 'Custom historical scans are disabled. An existing account may reconnect.';
     case 'bounded': return rule.maxDepthDays === undefined
       ? 'Historical scans have a server-enforced lookback limit.'
-      : `Historical scans are limited to ${rule.maxDepthDays} days of chain history.`;
+      : `New historical scans can look back up to ${rule.maxDepthDays} days.`;
     case 'unlimited': return 'Historical scans may start at any permitted height, including block 0.';
   }
 }
 
 export function ImportRestoreSummary({ policy }: { policy: ImportRestorePolicy | undefined }) {
   if (!policy) return <p role="status" data-testid="import-restore-policy-pending">Check the selected server’s restore policy before continuing.</p>;
-  return <div data-testid="import-restore-policy-summary" style={{ fontSize: 12, lineHeight: 1.45 }}>
-    {policy.assets.map(rule => <p key={rule.asset} data-testid={`import-policy-${rule.asset}`}>
-      <strong>{names[rule.asset]}:</strong> {policyLabel(rule)}
-    </p>)}
-    {!policy.planningSupported && policy.assets.length > 0 && <p data-testid="import-restore-policy-legacy-warning">
-      This server does not advertise verified custom restore planning. Only an account already
-      registered here can be restored through this flow. Choose another server for a new historical scan.
-    </p>}
+  return <div data-testid="import-restore-policy-summary" style={{ fontSize: 12, lineHeight: 1.5 }}>
+    {!policy.planningSupported
+      ? <p data-testid="import-restore-policy-legacy-warning" style={{ margin: 0 }}>
+        This server can reconnect a wallet already registered here and resume eligible saved scans.
+        Starting a new historical scan requires a server that supports it.
+      </p>
+      : policy.assets.map(rule => <p key={rule.asset} data-testid={`import-policy-${rule.asset}`} style={{ margin: '0 0 4px' }}>
+        <strong>{names[rule.asset]}</strong> · {policyLabel(rule)}
+      </p>)}
   </div>;
 }
 
@@ -92,7 +93,7 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
       Skipped assets stay unavailable until you review their restore choices later.
     </p>
     {policy && !policy.planningSupported && <p data-testid="import-restore-legacy-warning" style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>
-      This server supports saved scans only. A new historical scan requires an updated server.
+      This server can resume eligible saved scans. Starting a new historical scan requires a server that supports it.
     </p>}
     {locked && <p data-testid="import-restore-locked" style={{ fontSize: 12 }}>
       Wallet setup is already pending. Retry the saved choices; changing them requires an explicit recovery review.
@@ -111,9 +112,9 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
           <option value="skip">Do not restore this asset</option>
           <option value="height" disabled={!custom}>Choose a historical block height</option>
         </select>
-        {rule.resumeSupported === false && modes[rule.asset] !== 'skip' && <div role="alert" data-testid={`restore-resume-unavailable-${rule.asset}`} style={restoreNoticeStyle}>
-          <strong style={{ color: 'var(--smirk-negative)' }}>{names[rule.asset]} restore unavailable</strong>
-          <p style={{ margin: '4px 0 0' }}>This server cannot verify your saved scan. Choose an updated server, or select “Do not restore this asset” to continue with the other assets. No funds are removed.</p>
+        {rule.resumeSupported === false && modes[rule.asset] === 'resume' && <div role="alert" data-testid={`restore-resume-unavailable-${rule.asset}`} style={restoreNoticeStyle}>
+          <strong style={{ color: 'var(--smirk-negative)' }}>Saved {names[rule.asset]} scan unavailable</strong>
+          <p style={{ margin: '4px 0 0' }}>This server cannot verify the saved scan. Select “Do not restore this asset” to continue with the other assets. You can review this choice later.</p>
         </div>}
         {modes[rule.asset] === 'skip' && <p style={{ fontSize: 13, margin: '8px 0 0', lineHeight: 1.5 }}>
           {names[rule.asset]} will show as not restored. Review restore choices later to enable it.
@@ -136,8 +137,10 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
       <summary>About scan history</summary>
       <ImportRestoreSummary policy={policy} />
       <p>Missing saved history stops that restore. It will not start a new scan from today.</p>
-      <p>For a historical scan, choose a height before your first receipt. A later height can leave older funds undiscovered.</p>
-      <p data-testid="restore-date-unavailable">Use a known block height. This server does not provide date-to-height resolution.</p>
+      {policy.planningSupported && <>
+        <p>For a historical scan, choose a height before your first receipt. A later height can leave older funds undiscovered.</p>
+        <p data-testid="restore-date-unavailable">Use a known block height. This server does not provide date-to-height resolution.</p>
+      </>}
     </details>}
     {error && <div role="alert" data-testid="import-restore-error" style={restoreNoticeStyle}>
       <strong style={{ color: 'var(--smirk-negative)' }}>Restore needs attention</strong>

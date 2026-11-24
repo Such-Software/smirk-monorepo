@@ -51,6 +51,11 @@ test('unresolved policy blocks continuation without selecting an origin', async 
 test('legacy server offers retained history only, with an explicit custom-height warning', async ({ page }) => {
   await page.goto(pathToFileURL(pageFile).href + '?legacy');
   await expect(page.getByTestId('import-restore-legacy-warning')).toBeVisible();
+  await page.getByText('About scan history', { exact: true }).click();
+  await expect(page.getByTestId('import-restore-policy-summary')).toBeVisible();
+  await expect(page.getByTestId('import-restore-policy-summary')).not.toContainText('365');
+  await expect(page.getByTestId('restore-date-unavailable')).toHaveCount(0);
+  await page.getByText('About scan history', { exact: true }).click();
   for (const asset of ['xmr', 'wow', 'grin']) {
     await expect(page.getByTestId(`restore-mode-${asset}`).locator('option[value="height"]')).toBeDisabled();
   }
