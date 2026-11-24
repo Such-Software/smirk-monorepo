@@ -38,6 +38,35 @@ class BudgetTest(unittest.TestCase):
                'intentSha256':'6'*64,'endpoint':'/json/offers/new','bodySha256':'7'*64,'operation':'publish',
                'createdAt':self.now,'validUntil':self.now+30}
 
+    def test_retained_old_offer_adjusts_only_expired_exact_owner_history(self):
+        case = 'a'*64
+        now = b._OBSOLETE_EXPIRES + 5
+        row = {'offer_id':b._OBSOLETE_OFFER,'is_expired':True,'is_revoked':False}
+        normalized = row | {'is_expired':False}
+        proof = {'kind':'exact-btc-xmr-retained-obsolete-offer','case32':b._OBSOLETE_CASE,
+                 'offerId28':b._OBSOLETE_OFFER,'relayRevokeProofSha256':b._OBSOLETE_RELAY_PROOF,
+                 'validUntil':b._OBSOLETE_EXPIRES,'observedAt':now,'localStockExpired':True,
+                 'localStockMarkedRevoked':False,'noBidsOrChainWork':True,'financialAuthority':False,
+                 'retainedInactiveOwnOfferCount':1}
+        raw=b.canonical(proof)+b'\n'
+        policy={'successorCase32':case,'expiryProofSha256':b.digest(raw)}
+        maker=SimpleNamespace(read_bytes=Mock(return_value=raw),decode=json.loads)
+        get=Mock(return_value=[row])
+        self.assertFalse(b.retained_obsolete_offer(maker,case,get,now))
+        maker.read_bytes.assert_not_called()
+        get.assert_not_called()
+        with patch.object(b,'RETAINED_OBSOLETE',policy), \
+             patch.object(b,'_OBSOLETE_DETAIL',b.digest(b.canonical([normalized]))):
+            self.assertTrue(b.retained_obsolete_offer(maker,case,get,now))
+            get.assert_called_once_with('GET','/json/offers/'+b._OBSOLETE_OFFER+'?with_extra_info=true')
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,b._OBSOLETE_CASE,get,now)
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,case,get,now-10)
+            get.return_value=[row|{'is_expired':False}]
+            with self.assertRaises(b.Refusal):
+                b.retained_obsolete_offer(maker,case,get,now)
+
     def test_exact_prejournal_publication_can_open_fresh_maker(self):
         case32, review_sha, retirement = b.PUBLICATION_RESUME
         with tempfile.TemporaryDirectory() as directory:

@@ -116,7 +116,7 @@ def confirmed_lock_capacity(wallet, principal, ceiling):
     return maximum
 
 
-def check_inventory(original, owner, request, credit_sha=None):
+def check_inventory(original, owner, request, credit_sha=None, *, retained_checked=False):
     # Match the previous independently observed wallet identities and exposure exactly.
     # In the existing maker, ltc/wow are field slots. pairId selects BTC (8) and XMR (12).
     case = {'pairId': 'btc-xmr', 'source_commit': debian.SOURCE, 'protocol': 8, 'direction': 'XmrForBtc',
@@ -156,7 +156,7 @@ def check_inventory(original, owner, request, credit_sha=None):
                                     principalAtoms=case['wow_atoms'], feeCeilingAtoms=case['wow_fee_reserve_atoms'],
                                     topupAckSha256=credit_sha, predecessorCase32=PREDECESSOR)
         return result
-    maker.check_readiness(case, 'publish', exact_request, project_networks, [RELAY])
+    maker.check_readiness(case, 'publish', exact_request, project_networks, [RELAY], retained_checked=retained_checked)
     owner.check()
     return capacity
 
@@ -168,14 +168,25 @@ def remote_check(raw, commit, successor=False):
     original = baseline(raw)
     owner = debian.DebianStockOwner(expected_pid=original['enginePid'], expected_start_ticks=original['engineStartTicks'])
     deadline = maker.Deadline(int(time.time()) + 60)
+    budget = module('stock_budget_readiness', 'scripts/lib/debian_stock_budget.py') if successor else None
+    retained_active = budget is not None and budget.RETAINED_OBSOLETE is not None
+    endpoints = {'/json', '/json/updatestatus', '/json/networks', '/json/wallets/BTC', '/json/wallets/XMR'}
+    if retained_active:
+        endpoints.add('/json/offers/'+budget._OBSOLETE_OFFER+'?with_extra_info=true')
     def request(method, path):
-        need(method == 'GET' and path in ('/json', '/json/updatestatus', '/json/networks',
-                                          '/json/wallets/BTC', '/json/wallets/XMR'), 'debian_stock_check_endpoint')
+        need(method == 'GET' and path in endpoints, 'debian_stock_check_endpoint')
         need(sha(debian.reference.checked_bytes(debian.PROFILE / 'basicswap.json', private=True, maximum=LIMIT))
              == original['configSha256'], 'debian_stock_bound_configuration_changed')
         return maker.exchange(owner, authenticate, deadline, method, path)
     credit_sha = checked_credit(original) if successor else None
-    capacity = check_inventory(original, owner, request, credit_sha)
+    retained_checked = False
+    if retained_active:
+        try:
+            selection = budget.read_selection(maker.read_bytes)
+            retained_checked = budget.retained_obsolete_offer(maker,selection['case32'],request,deadline.check())
+        except budget.Refusal as error:
+            need(False, error.args[0])
+    capacity = check_inventory(original, owner, request, credit_sha, retained_checked=retained_checked)
     return {'schema': 1, 'kind': 'debian-btc-xmr-stock-preflight', 'pairId': 'btc-xmr', 'sourceCommit': commit,
             'originalInventorySha256': BASELINE, 'enginePid': owner.pid, 'engineStartTicks': owner.started,
             'acceptedSocketVerified': True, 'makerPublishReadiness': True, 'observedAt': int(time.time()),
@@ -189,9 +200,10 @@ def checked_command(commit, mode='check'):
     git = ['/usr/bin/git', '-C', str(ROOT)]
     expected = {}
     files = [ENTRY, OWNER, REFERENCE, MAKER, 'scripts/basicswap-stock-reference.json']
+    if mode != 'check':
+        files += ['scripts/lib/debian_stock_budget.py', 'scripts/lib/debian_stock_budget_selection.json']
     if mode not in ('check','successor-check'):
-        files += ['scripts/control-basicswap-stock-taker.py', 'scripts/lib/debian_stock_budget.py',
-                  'scripts/lib/debian_stock_budget_selection.json']
+        files.append('scripts/control-basicswap-stock-taker.py')
     for name in files:
         raw = subprocess.check_output([*git, 'show', commit + ':' + name], stderr=subprocess.DEVNULL, timeout=5)
         need(raw == (ROOT / name).read_bytes(), 'debian_stock_parent_source_changed')
@@ -252,6 +264,8 @@ PUBLIC_CAUSES = frozenset(('debian_stock_source_checkout', 'debian_stock_origina
     'debian_stock_accepted_socket_not_owned', 'debian_stock_accepted_socket_ambiguous', 'debian_stock_listener_not_owned',
     'debian_stock_controller_auth_shape', 'debian_stock_inventory_changed', 'debian_stock_relay_selection', 'debian_stock_relay_liveness',
     'debian_stock_aggregate_pending_unlock',
+    'debian_stock_retained_obsolete_scope','debian_stock_retained_obsolete_proof',
+    'debian_stock_retained_obsolete_shape','debian_stock_retained_obsolete_exact_current_row',
     'exclusive_maker_case_unknown', 'other_stock_work_present', 'stock_version_unknown',
     'isolated_nostr_readiness_unknown', 'dedicated_wallet_address_changed', 'dedicated_wallet_locked_or_unknown',
     'public_wallet_exposure_exceeded_btc', 'public_wallet_exposure_exceeded_xmr',

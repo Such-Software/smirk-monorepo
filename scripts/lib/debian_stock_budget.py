@@ -23,6 +23,14 @@ CASE_SELECTION_SHA256 = '59428c7b165d7d10deb86dbf27bd89121f500fd6331d849b8166a7c
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
+# Enable only with a reviewed future successor and a positive, retained expiry receipt.
+RETAINED_OBSOLETE = None
+_OBSOLETE_CASE = 'be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f'
+_OBSOLETE_OFFER = '000000006b060d6fd5c745ea2a30d4dca472e5dbdb1aaf1f7987bbbb'
+_OBSOLETE_DETAIL = 'fda0313204577985db9a74e89e2413492201339945db848cedf4a3f6cc3cec6d'
+_OBSOLETE_RELAY_PROOF = 'e470cab7d20be7aca04c39ec8af2f1499f14157e6e8a1a360ae689c15e7007f2'
+_OBSOLETE_EXPIRES = 1795573165
+_OBSOLETE_PATH = Path('/home/jw/Build/smirk-p8-deb-20261121/btc-xmr-be7ead09-fee-drift-revoke/expiry-proof.json')
 # Only the exact clean, pre-journal publication retirement can reach a fresh maker.
 PUBLICATION_RESUME = (
     'be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f',
@@ -309,10 +317,42 @@ def checked_runtime(parent, original, review, selection):
     return owner, verify
 
 
+def retained_obsolete_offer(maker, case32, request, now):
+    """One marked-old row only; an absent receipt cannot adjust readiness."""
+    scope = RETAINED_OBSOLETE
+    if scope is None:
+        return False
+    require(type(scope) is dict and set(scope) == {'successorCase32','expiryProofSha256'}
+            and scope['successorCase32'] == case32 and case32 != _OBSOLETE_CASE
+            and hex_digest(case32) and hex_digest(scope['expiryProofSha256']),
+            'debian_stock_retained_obsolete_scope')
+    raw = maker.read_bytes(_OBSOLETE_PATH, private=True, maximum=4096)
+    proof = maker.decode(raw)
+    require(digest(raw) == scope['expiryProofSha256'] and canonical(proof) + b'\n' == raw
+            and proof['kind'] == 'exact-btc-xmr-retained-obsolete-offer'
+            and proof['case32'] == _OBSOLETE_CASE and proof['offerId28'] == _OBSOLETE_OFFER
+            and proof['relayRevokeProofSha256'] == _OBSOLETE_RELAY_PROOF
+            and proof['validUntil'] == _OBSOLETE_EXPIRES and _OBSOLETE_EXPIRES <= proof['observedAt'] <= now
+            and proof['localStockExpired'] is True and proof['noBidsOrChainWork'] is True
+            and proof['financialAuthority'] is False, 'debian_stock_retained_obsolete_proof')
+    detail = request('GET','/json/offers/'+_OBSOLETE_OFFER+'?with_extra_info=true')
+    require(type(detail) is list and len(detail) == 1 and type(detail[0]) is dict, 'debian_stock_retained_obsolete_shape')
+    row = detail[0]
+    historical = proof['retainedInactiveOwnOfferCount']
+    require(type(historical) is int and row['offer_id'] == _OBSOLETE_OFFER
+            and row['is_expired'] is True and type(row['is_revoked']) is bool
+            and row['is_revoked'] is proof['localStockMarkedRevoked']
+            and historical == (0 if row['is_revoked'] else 1)
+            and digest(canonical([row | {'is_expired':False,'is_revoked':False}])) == _OBSOLETE_DETAIL,
+            'debian_stock_retained_obsolete_exact_current_row')
+    return historical == 1
+
+
 def prepare_action(maker, parent, review, original, selection, request, deadline):
     operation_review(review, original, selection)
     case, action = review['case'], review['action']
-    maker.check_readiness(case, action['operation'], request, parent.project_networks, [parent.RELAY])
+    retained = retained_obsolete_offer(maker,case['case_id'],request,deadline.check())
+    maker.check_readiness(case, action['operation'], request, parent.project_networks, [parent.RELAY],retained_checked=retained)
     if action['operation'] == 'publish':
         return '/json/offers/new', maker.offer_body(case, deadline.check())
     offer_id, bid_id = action['offer_id'], action['bid_id']
@@ -386,7 +426,8 @@ def remote_action(parent, packet, commit, mode):
         require(retained == {'schema':1, 'case_sha256':maker.case_binding(local_review), 'operation':'publish',
                              'offer_id':review['action']['offer_id'], 'state':'unverified_stock_acknowledgement'}
                 and not os.path.lexists(directory / 'accept.intent.json'), 'debian_stock_prior_publication_required')
-        maker.check_readiness(local_case, 'accept', request, parent.project_networks, [parent.RELAY])
+        retained = retained_obsolete_offer(maker,local_case['case_id'],request,deadline.check())
+        maker.check_readiness(local_case, 'accept', request, parent.project_networks, [parent.RELAY],retained_checked=retained)
         stock = observe_handoff(maker, review, request, deadline)
         now = deadline.check()
         return {'schema':1, 'kind':'debian-stock-pre-accept-bid', 'commit':commit, 'case32':selection['case32'],
@@ -431,7 +472,8 @@ def remote_action(parent, packet, commit, mode):
     try:
         def ready(operation):
             require(operation == grant['operation'], 'debian_stock_worker_operation')
-            maker.check_readiness(local_case, operation, request, parent.project_networks, [parent.RELAY])
+            retained = retained_obsolete_offer(maker,local_case['case_id'],request,deadline.check())
+            maker.check_readiness(local_case, operation, request, parent.project_networks, [parent.RELAY],retained_checked=retained)
         def dispatch(method, endpoint, body=None):
             if method == 'GET':
                 return request(method, endpoint, body)
