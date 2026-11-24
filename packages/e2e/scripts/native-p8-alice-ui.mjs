@@ -10,6 +10,13 @@ import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
 const PROTOCOL_CONSENTS=['protocol-owner-confirm','protocol-messaging-confirm','protocol-leader-confirm','protocol-stage-confirm','settlement-approve'];
 const ACTIONS=new Set(['reverse-requester-prepare-connect','reverse-requester-publish-connect','reverse-requester-listen','reverse-requester-accept-ack','reverse-requester-prepare-intent','reverse-requester-publish-intent','reverse-requester-accept-reverse','reverse-requester-take-handoff','reverse-leader-open-catalog','reverse-leader-enroll-catalog','reverse-leader-materialize','reverse-leader-publish-accept','reverse-leader-listen','reverse-leader-prepare-recovery','reverse-leader-open-store','reverse-leader-enroll-store','reverse-leader-prepare-settlement','reverse-leader-take-settlement','native-settlement-watch','native-settlement-backup-prepare','native-settlement-backup-verify','native-settlement-fund','native-settlement-discover-wow','native-settlement-observe-wow','native-settlement-msg4','native-settlement-msg5','native-settlement-prepare-sweep','native-settlement-wow-sweep','native-settlement-refresh','native-recovery-refresh','native-p8-check-claim','native-p8-check-recipient','native-p8-close-continuation']);
 const MAX_SESSION_MS=4*60*60*1000;
+const BACKUP_REFUSALS=new Set(['owner','metadata','artifact','prior-cases','original-ready','changed','approval','password','authorization','archive','file','retirement']);
+export function privateP8BackupRefusalCode(observation,case32,before){
+ const revision=value=>typeof value==='string'&&/^(0|[1-9][0-9]{0,14})$/.test(value)?Number(value):NaN;
+ if(hex(case32)&&observation?.case32===case32&&revision(observation.revision)>revision(before)&&BACKUP_REFUSALS.has(observation.refusal))
+  return 'p8-recovery-backup-'+observation.refusal;
+ return 'p8-recovery-backup-cause-unknown';
+}
 export function validateActualAliceStockFacts(value,review){
  const scope=pairScope(review.pairId);
  need(value&&value.schema===1&&value.kind==='native-ordinary-stock-case'&&value.role==='reverse-requester-leader'&&value.direction===scope.direction&&value.phase==='awaiting-accept'&&value.financialAuthority===false&&value.stockReceiptVerified===false,'p8-real-requester-facts');
@@ -68,7 +75,26 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   }need(false,'p8-ui-confirmation-bound');
  });
  const idle=async(ms=60000)=>{const until=Math.min(end,Date.now()+ms);do{current();await confirm();const route=page.getByTestId('native-swap-route');if(await route.count()===1&&await route.getAttribute('data-native-swap-busy')==='false'&&await page.locator('[role="dialog"]').count()===0)return;await pause(200);}while(Date.now()<until);need(false,'p8-ui-step-unknown');};
- const tap=async(id,label)=>{need(ACTIONS.has(id),'p8-ui-action-outside-case');current();const control=await unique(page.getByTestId(id));need(await control.isEnabled(),'p8-ui-control-unavailable');if(footage)await footage.tap(label,control);else await control.click();await pause(100);await idle();need(await page.locator('[role="alert"]:visible').count()===0,'p8-product-operation-refused');};
+ const tap=async(id,label)=>{
+  need(ACTIONS.has(id),'p8-ui-action-outside-case');current();
+  const control=await unique(page.getByTestId(id));need(await control.isEnabled(),'p8-ui-control-unavailable');
+  const backupRoute=id==='native-settlement-backup-prepare'?await unique(page.getByTestId('native-swap-route')):null;
+  const before=backupRoute?await backupRoute.getAttribute('data-native-swap-revision'):null;
+  if(footage)await footage.tap(label,control);else await control.click();
+  await pause(100);await idle();
+  if(await page.locator('[role="alert"]:visible').count()===0)return;
+  if(backupRoute){
+   current();
+   const observation=await backupRoute.evaluate(route=>({
+    case32:route.getAttribute('data-native-private-backup-case'),
+    revision:route.getAttribute('data-native-swap-revision'),
+    refusal:route.getAttribute('data-native-private-backup-refusal'),
+   }));
+   current();
+   need(false,privateP8BackupRefusalCode(observation,review.offer.eventId32,before));
+  }
+  need(false,'p8-product-operation-refused');
+ };
  const waitControl=async(id,{rearmRequester=false}={})=>{
   const until=Math.min(end,Date.now()+900000);let rearmed=false;
   do{

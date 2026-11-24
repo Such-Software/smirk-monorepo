@@ -58,7 +58,7 @@ import { SettlementStore, validateSettlementPolicy, createSettlementActionCapabi
   readLeaderPriorBackupCases,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,closeNativeSettledSourceProof,
   type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativeSettledSourceProof,
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
-  closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, type NativeSettlementBackupBundle,
+  closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, NativeSettlementBackupRefusal, type NativeSettlementBackupBundle,
   type LeaderReadyBackupExport, type LeaderReadyBackupFile, type LeaderReadyBackupVerifiedData, type LeaderFundingContinuity,
   beginLeaderFundingWatch, finishLeaderFundingWatch, bindLeaderFundingLease, abandonLeaderFundingContinuity, projectInitialFundingReleaseRefusal, type InitialFundingReleaseRefusal,
   type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
@@ -79,7 +79,12 @@ const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;n
 type ProtocolEvidenceDiagnostic=WowEvidenceDiagnostic|'wow-evidence-source-confirmations';
 const evidenceFailures=new WeakMap<object,ProtocolEvidenceDiagnostic>();
 const fundedPreparationFailures=new WeakMap<object,SessionFailure>();
+// Only fixed refusal stages cross the private capture boundary.
+export type BackupPreparationRefusal = 'owner'|'metadata'|'artifact'|'prior-cases'|'original-ready'|'changed'
+  |'approval'|'password'|'authorization'|'archive'|'file'|'retirement';
+const backupPreparationFailures=new WeakMap<ProtocolOwnerRefusal,BackupPreparationRefusal>();
 export class ProtocolOwnerRefusal extends Error {
+  static backupPreparationDiagnostic(value:unknown):BackupPreparationRefusal|undefined{return value instanceof ProtocolOwnerRefusal?backupPreparationFailures.get(value):undefined;}
   static fundedPreparationDiagnostic(value:unknown):SessionFailure|undefined{return value!==null&&typeof value==='object'?fundedPreparationFailures.get(value):undefined;}
   static evidenceDiagnostic(value:unknown):ProtocolEvidenceDiagnostic|undefined{return value!==null&&typeof value==='object'?evidenceFailures.get(value):undefined;}
   static continuationDiagnostic(value:unknown):ContinuationDiagnostic|undefined{return value!==null&&typeof value==='object'?continuationFailures.get(value)?.snapshot:undefined;}
@@ -2244,14 +2249,16 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     return closing;
   }
 
-  const failBackupFile=async(primary:unknown):Promise<never>=>{
+  const failBackupFile=async(primary:unknown,diagnostic?:BackupPreparationRefusal):Promise<never>=>{
     backupFailed=true;verifiedBackup=undefined;const normalized=refusal(primary);
     if(primary instanceof AggregateError)retirementFailed=true;
     try{if(backupFile)await closeLeaderReadyBackupFile(backupFile);}
     catch{
       retirementFailed=true;const error=new ProtocolOwnerRefusal('retirement');
-      Object.defineProperty(error,'primaryCause',{value:normalized.cause,enumerable:true});throw error;
+      Object.defineProperty(error,'primaryCause',{value:normalized.cause,enumerable:true});
+      backupPreparationFailures.set(error,'retirement');throw error;
     }
+    if(diagnostic&&!backupPreparationFailures.has(normalized))backupPreparationFailures.set(normalized,diagnostic);
     throw normalized;
   };
   const fileAction=(work:()=>Promise<unknown>):Promise<void>=>ownImmediate(async()=>{
@@ -2264,10 +2271,13 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     let codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>|undefined;
     let staged=false,stageUntil:number|undefined,stageMono:number|undefined,primary:ProtocolOwnerRefusal|undefined,cleanupFailed=false;
     let finalCheck:(()=>void)|undefined;
+    let stage:BackupPreparationRefusal='owner';
     try{
       current();foreground();original.checkOwner();if(original.settlementHost!==host)return fail('capability');
       if(!(original.wallet.seed instanceof Uint8Array)||original.wallet.seed.length!==64)return fail('wallet');
+      stage='metadata';
       const text=native.metadata(),initial=readyBackupMetadata(text),scope=original.foregroundEpoch.capture();
+      stage='artifact';
       const source=await settlementBackupArtifact(original.pair);
       const check=()=>{
         current();scope.assertCurrent();foreground();original.checkOwner();source.assertCurrent();
@@ -2275,13 +2285,17 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         if(stageUntil!==undefined&&(clock()>=stageUntil*1000||stageMono===undefined||performance.now()-stageMono>=30000))return fail('clock');
         if(staged)original.assertStage(action,initial.capsuleDigest32);
       };
-      check();const prior=await readLeaderPriorBackupCases(host);check();
+      check();stage='prior-cases';
+      const prior=await readLeaderPriorBackupCases(host);check();
       if(action==='export-ready-backup'){
+        stage='approval';
         await settlementConfirmation(original,'Save swap recovery backup',
           'Create an encrypted recovery file for this swap. Keep it private and retain it until the swap finishes. Funding requires a separate approval.'+(prior.length?' We’ll check your saved swaps with your selected wallet server before preparing another swap.':''),
           [['Swap',initial.session32],['Funding transaction',initial.unsignedLockTxid],['Backend',api.getBaseUrl()]]);check();
       }
+      stage='password';
       await authorizeSwapSettlement(original.wallet,action==='export-ready-backup'?'Create the encrypted recovery backup for this swap.':('Verify the saved recovery file for this swap.'+(prior.length?' Check saved swaps with the selected wallet server.':'')),scope.signal);check();
+      stage='authorization';
       stageMono=performance.now();stageUntil=original.beginStage(action,initial.capsuleDigest32);staged=true;
       original.consumeStage(action,initial.capsuleDigest32);check();
       await original.releaseLedger();check();await original.drain();check();
@@ -2289,9 +2303,18 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       if(backupActions.has(original))return fail('busy');
       const digest=(value:unknown)=>bytesToHex(sha256(encoder.encode(canonicalJson(value))));
       backupActions.set(original,Object.freeze({host,action,capsule32:initial.capsuleDigest32,metadataDigest32:digest(initial),sourceDigest32:digest(source.value),assertCurrent:check}));
+      stage='archive';
       await work(codec,source.value,text,prior,check,scope.signal);check();codec.assertCurrent();finalCheck=check;
-    }catch(error){if(error instanceof AggregateError){retirementFailed=true;primary=new ProtocolOwnerRefusal('retirement');}
-      else primary=refusal(error);}
+    }catch(error){
+      if(error instanceof AggregateError){retirementFailed=true;primary=new ProtocolOwnerRefusal('retirement');stage='retirement';}
+      else {
+        primary=refusal(error);
+        if(error instanceof NativeSettlementBackupRefusal){
+          if(error.cause==='original_ready_required')stage='original-ready';
+          if(error.cause==='changed')stage='changed';
+        }
+      }
+    }
     finally{
       backupActions.delete(original);
       try{codec?.close();}catch{cleanupFailed=true;}
@@ -2301,9 +2324,10 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     }
     if(cleanupFailed){
       retirementFailed=true;const error=new ProtocolOwnerRefusal('retirement');
-      if(primary)Object.defineProperty(error,'primaryCause',{value:primary.cause,enumerable:true});throw error;
+      if(primary)Object.defineProperty(error,'primaryCause',{value:primary.cause,enumerable:true});
+      backupPreparationFailures.set(error,'retirement');throw error;
     }
-    if(primary)throw primary;
+    if(primary){backupPreparationFailures.set(primary,stage);throw primary;}
     return finalCheck??fail('storage');
   };
 
@@ -2421,7 +2445,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         if(multi){backupFile=await prepareLeaderReadyMultiBackupFile(host,multi);backupMode='multi';}
         else if(single){backupFile=await prepareLeaderReadyBackupFile(host,single);backupMode='single';}else return fail('storage');
         if(closed){await closeLeaderReadyBackupFile(backupFile);return fail('wallet');}original.checkOwner();
-      }catch(error){return await failBackupFile(error);}
+      }catch(error){return await failBackupFile(error,'file');}
       finally{if(single)discardLeaderReadyBackupExport(single);if(multi)discardLeaderReadyMultiBackupExport(multi);busy=false;}
     }),
     saveReadyBackupFile:()=>fileAction(()=>saveLeaderReadyBackupFile(backupFile!)),

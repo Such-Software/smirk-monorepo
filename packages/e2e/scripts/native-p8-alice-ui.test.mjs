@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validateActualAliceStockFacts,verifyAliceP8Completion,verifyP8FundingDialog,depositObservation,waitForPrivateP8Deposit} from './native-p8-alice-ui.mjs';
+import {privateP8BackupRefusalCode,validateActualAliceStockFacts,verifyAliceP8Completion,verifyP8FundingDialog,depositObservation,waitForPrivateP8Deposit} from './native-p8-alice-ui.mjs';
 import {AMOUNTS,FEE_CAPS,PAIR_SCOPES} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64);
 function fixture(){
@@ -38,4 +38,15 @@ test('source-hint waiting refreshes the genuine owner phase before retry; native
  const metadata={session32:h(1),graphDigest32:h(2),checkpointDigest32:h(3)},tx=h(4),events=[];let phase='observe-wow',attempts=0,view;
  const run=()=>waitForPrivateP8Deposit({current(){},readMetadata:async()=>{events.push('metadata');return metadata;},observe:async()=>{assert.equal(phase,'observe-wow');events.push('observe');attempts++;if(attempts===1){phase=undefined;view={state:'waiting',transaction32:tx,...metadata,minimumConfirmations:10,trust:'untrusted-selected-backend-hint',nativeVerificationRequired:true,verified:false,canFund:false,financialAuthority:false};throw Error('private source hint');}view={...view,state:'verified',trust:'native-deposit-admission',nativeVerificationRequired:false,verified:true};},projection:async()=>view,refresh:async()=>{events.push('refresh');assert.equal(phase,undefined);phase='observe-wow';},wait:async()=>events.push('wait'),deadline:Date.now()+5000,transaction32:tx});await run();assert.equal(attempts,2);assert.deepEqual(events,['metadata','observe','refresh','metadata','wait','metadata','observe','metadata']);
  for(const state of ['unknown','waiting']){let retried=false;await assert.rejects(waitForPrivateP8Deposit({current(){},readMetadata:async()=>metadata,observe:async()=>{throw Error('actual native stopped');},projection:async()=>({...view,state,trust:'unknown',verified:false,nativeVerificationRequired:true}),refresh:async()=>{retried=true;},wait:async()=>{retried=true;},deadline:Date.now()+5000,transaction32:tx}));assert.equal(retried,false);}
+});
+
+test('private backup refusal reports a new exact-case stage and discards foreign or arbitrary content',()=>{
+ const case32=h(1),observation={case32,revision:'7',refusal:'prior-cases'};
+ assert.equal(privateP8BackupRefusalCode(observation,case32,'6'),'p8-recovery-backup-prior-cases');
+ assert.equal(privateP8BackupRefusalCode({...observation,refusal:'original-ready'},case32,'6'),'p8-recovery-backup-original-ready');
+ for(const refusal of [null,'','raw wallet data','constructor','p8-ambiguous'])
+  assert.equal(privateP8BackupRefusalCode({...observation,refusal},case32,'6'),'p8-recovery-backup-cause-unknown');
+ assert.equal(privateP8BackupRefusalCode(observation,h(2),'6'),'p8-recovery-backup-cause-unknown');
+ for(const before of [null,'7','8','Infinity'])
+  assert.equal(privateP8BackupRefusalCode(observation,case32,before),'p8-recovery-backup-cause-unknown');
 });

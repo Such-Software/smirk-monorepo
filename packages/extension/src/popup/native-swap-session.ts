@@ -18,7 +18,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { type NativeMakerCoordinator, type NativeMakerView } from './native-maker-coordinator';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { historicalLeaderPresentation,refreshHistoricalLeaderPresentation,dispatchHistoricalLeaderSettlement,ordinaryLeaderPresentation,refreshOrdinaryLeaderPresentation,dispatchOrdinaryLeaderSettlement,createFirstDesktopLeaderMaker, readFirstDesktopLeaderTerms, createFirstNativeLeaderMaker, firstNativeLeaderMakerPresentation, readFirstNativeLeaderTerms, type FirstNativeLeaderMakerTerms, exportFirstNativeLeaderPublicCase, type FirstNativeLeaderPublicCase, exportOrdinaryMakerPublicOffer, createNativeMaker, listNativeSettlementSummaries, openNativeSettlement, openNativeFundedSettlement, openSyntheticFundedSettlementQualification, captureSyntheticSettlementHistoricalSession, observeOwnedHistoricalRecipient, type NativeFundedRecipientView,
-  inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ordinaryPublicNativeSource, openPrivateAliceP8FundedContinuation, observeOwnedHistoricalLeaderClaim, ProtocolOwnerRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
+  inspectNativeFollowerOffer, createInitialActiveOwnedFollower, ordinaryPublicNativeSource, openPrivateAliceP8FundedContinuation, observeOwnedHistoricalLeaderClaim, ProtocolOwnerRefusal, type BackupPreparationRefusal, type NativeFollowerOffer, type OwnedInitialActiveFollowerHandle, type OwnedJournalProposal, type OwnedSettlementHandle } from './protocol-owner';
 import { NATIVE_SWAP_DISCOVERY_RECIPIENT, readNativeSwapSourcePolicy, readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { makerSettlementRequest, makerSettlementViewContext, makerSettlementContext, assertMakerSettlementContext, NativeMakerSettlementPolicyRefusal, type MakerSettlementViewContext } from './native-maker-settlement-policy';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
@@ -87,6 +87,7 @@ export interface NativeSwapSessionView {
   readonly privateContinuation:Readonly<{id:string;claim:Awaited<ReturnType<typeof observeOwnedHistoricalLeaderClaim>>|null;recipient:NativeFundedRecipientView|null}>|null;
   readonly privateDepositObservation:Readonly<{state:'verified'|'waiting'|'unknown';transaction32:string;session32:string;graphDigest32:string;checkpointDigest32:string;minimumConfirmations:10;trust:'untrusted-selected-backend-hint'|'native-deposit-admission'|'unknown';nativeVerificationRequired:boolean;verified:boolean;canFund:false;financialAuthority:false}>|null;
   readonly backupFile: NativeSwapBackupFileView;
+  readonly backupPreparationRefusal?: BackupPreparationRefusal;
   readonly recoveries: Recovery;
   readonly relays: readonly string[];
   readonly proposal: OwnedJournalProposal | null;
@@ -177,6 +178,7 @@ export class NativeSwapSession {
   #relays: readonly string[] = Object.freeze([]);
   #proposal: OwnedJournalProposal | null = null;
   #notice: NativeSwapNotice | null = null;
+  #backupPreparationFailure: Readonly<{handle:OwnedSettlementHandle;case32:string;refusal:BackupPreparationRefusal}> | undefined;
   #closing: Promise<void> | undefined;
   readonly #revoked = () => { void this.close().catch(() => {}); };
   readonly #blur = () => { void this.suspendForeground().catch(() => { this.#notice = 'outcome-unknown'; this.#revoked(); }); };
@@ -318,6 +320,10 @@ export class NativeSwapSession {
     }
     if (maker?.phase === 'closed' && this.#backupFile.phase !== 'unavailable')
       this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
+    const captureCase32=this.#captureCase(),failure=this.#backupPreparationFailure;
+    const backupPreparationRefusal=failure&&this.#privateAliceAvailable()&&failure.handle===this.#settlement
+      &&failure.case32===captureCase32?failure.refusal:undefined;
+    if(failure&&!backupPreparationRefusal&&!this.#busy)this.#backupPreparationFailure=undefined;
     return Object.freeze({ scopeKey: this.#scopeKey, revision: this.#revision, closed: Boolean(this.#closing), busy: this.#busy||this.#foregroundJobs>0,
       backendLabel: this.#backend.url, backendIdentity32: settlementBackendIdentity(this.#backend.url, this.#style), availability: this.#availability(),
       settlementPreparation:settlementPolicy.settlementPreparation,settlementActions:settlementPolicy.settlementActions,
@@ -326,11 +332,12 @@ export class NativeSwapSession {
       reverseOffers:Object.freeze(this.#closing?[]:[...this.#reverseOffers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),
       reverseAvailability:Object.freeze({maker:this.#reverseMaker?(this.#taker?readNativeReverseSourcePolicy(this.pair).historicalMaker:this.#reverseCurrent('maker')):this.#reverseReady('maker'),
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy(this.pair).historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
-      captureCase32:this.#captureCase(),publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
+      captureCase32,publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
       maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
       privateDepositObservation:this.#closing||this.#busy||!this.#privateAliceAvailable()?null:this.#privateDepositObservation,backupFile: this.#backupFile, recoveries: this.#recoveries,
-      relays: this.#relays, proposal: this.#proposal, notice: this.#notice });
+      relays: this.#relays, proposal: this.#proposal, notice: this.#notice,
+      ...(backupPreparationRefusal?{backupPreparationRefusal}:{}) });
   }
   #emit(): number {
     this.#revision++;
@@ -347,7 +354,7 @@ export class NativeSwapSession {
   }
   #run(operation: (queuedRevision:number) => Promise<void>): Promise<void> {
     this.#check(); if (this.#busy) return Promise.reject(new NativeSwapSessionRefusal('busy'));
-    this.#busy = true; this.#notice = null;
+    this.#busy = true; this.#notice = null; this.#backupPreparationFailure=undefined;
     let queuedRevision:number|undefined;
     const pending = Promise.resolve().then(() => { this.#check();if(queuedRevision===undefined)return refuse('changed');return operation(queuedRevision); }).then(() => { this.#check(); })
       .catch(error => { this.#recordFailure(error); throw error; });
@@ -389,7 +396,7 @@ export class NativeSwapSession {
     if (this.#backupFile.phase !== (action === 'save' ? 'ready-to-save' : 'needs-reopen')) { this.#emit(); return Promise.reject(new NativeSwapSessionRefusal('phase')); }
     let resolve!: () => void, reject!: (error: unknown) => void;
     const started = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-    this.#busy = true; this.#notice = null;
+    this.#busy = true; this.#notice = null; this.#backupPreparationFailure=undefined;
     const completed = started.then(() => { this.#check(); this.#readBackupFile(handle); })
       .catch(error => { this.#backupFailureView(handle); this.#recordFailure(error); throw error; })
       .finally(() => { this.#busy = false; this.#emit(); }).then(() => { this.#check(); });
@@ -405,10 +412,17 @@ export class NativeSwapSession {
   prepareReadyBackupFile(): Promise<void> {
     const handle = this.#backupHandle();
     if (this.#backupFile.phase !== 'not-prepared') { this.#emit(); return Promise.reject(new NativeSwapSessionRefusal('phase')); }
+    const backupCase=this.#privateAliceAvailable()&&this.#reverseRequesterOwner?this.#captureCase():null;
     return this.#run(async revision => {
       if (this.#revision !== revision || this.#settlement !== handle) return refuse('changed');
       try { await handle.prepareReadyBackupFile(); this.#check(); this.#readBackupFile(handle); }
-      catch (error) { this.#backupFailureView(handle); throw error; }
+      catch (error) {
+        this.#backupFailureView(handle);
+        const diagnostic=ProtocolOwnerRefusal.backupPreparationDiagnostic(error);
+        if(backupCase&&diagnostic&&!this.#closing&&this.#settlement===handle)
+          this.#backupPreparationFailure=Object.freeze({handle,case32:backupCase,refusal:diagnostic});
+        throw error;
+      }
     });
   }
   saveReadyBackupFile(): Promise<void> { return this.#fileGesture('save'); }
@@ -1127,6 +1141,7 @@ export class NativeSwapSession {
   async suspendForeground(): Promise<void> {
     if (this.#closing) return this.#closing;
     if(this.#fundedRecovery||this.#fundedRecoveryView)return this.close();
+    this.#backupPreparationFailure=undefined;
     this.#foregroundJobs++;
     try{
       this.#emit();await this.#stopDiscovery();
@@ -1179,6 +1194,7 @@ export class NativeSwapSession {
     this.#fundedRecoveryView=null;
     this.#privateContinuation=null;
     this.#privateDepositObservation=null;
+    this.#backupPreparationFailure=undefined;
     this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
     this.#controller.abort();this.#scannerAbort?.abort();this.#removeTakerListener?.();this.#removeFollowerRecoveryListener?.();this.#removeReverseMakerListener?.();this.#removeReverseRequesterListener?.();this.#removeReverseLeaderListener?.(); this.#removeMakerListener?.(); this.#removeBackendListener();
     for(const row of this.#offers.values())row.wire.fill(0);this.#offers.clear();for(const row of this.#reverseOffers.values())row.wire.fill(0);this.#reverseOffers.clear();this.#offerScan='closed';
