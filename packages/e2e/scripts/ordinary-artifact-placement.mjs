@@ -88,7 +88,20 @@ const BOB_R5_LOCKED=Object.freeze({
 });
 const BOB_R5_OWNER='/home/jw/Build/smirk-p8-deb-20261121/bob-funded-owner/recovery-owner.lock';
 const ALICE_HISTORY_OPERATION='b0e2066face839b0daaad3560e0ce045';
-const ALICE_HISTORY=null;
+const ALICE_HISTORY=Object.freeze({
+ directory:'/home/jw/Build/smirk-p8-deb-20261121/alice-0fa4aaa0-history-candidate/staged',
+ client:'0fa4aaa08d76711fecdfd79a0ef886afb9defe6a',
+ graph:'9e6b3a059178964d394ac4e7644ce0506ca0a92d276da021fe52de799bdd3aba',
+ process:Object.freeze({path:'/home/jw/Build/smirk-p8-deb-20261121/alice-retained-history-ids-2/browser-owner.json',
+  sha256:'6b980b55e9e210ab6a06c45c06b4cb6a62166341f9bea1ae0ca8c33f24828e78'}),
+ retirement:Object.freeze({path:'/home/jw/Build/smirk-p8-deb-20261121/alice-retained-history-ids-2/browser-retirement.json',
+  sha256:'c4cb94d43ea6fb6613309003a5ebc6e8dfb499741cfe41f02e9e6f9863369143'}),
+ assemblyResultSha256:'54feb08a2d33bbec56a3ac503cfaa010fc2a28711d70490aa57e388d6ca7b58d',
+ assemblyTerminalSha256:'bd81ad0c7a82c8642ed2ff3a6b28f028ae2cdb1ddbf9bf12b1a6854b14edf356',
+ assemblyLogSha256:'00e99a6aae4b0418d19ac697c7adc6081b630ef8954cc7969616ba0843cd1bcd',
+ nativeAdmissionSha256:'5da0400e098d3b8ad7b43bbe7edc93673abc1e8568327144f2dfc0314ab6f7ad',
+ candidateEvidenceSha256:'5163b30b6276ebcca84fd232c9bea831b7568c126edd7a188dda2738833fbba6',
+});
 const ALICE_HISTORY_PREDECESSOR=Object.freeze({
  path:BASE+'/ordinary-placement/runs/'+ALICE_R5_RESTORE+'/completion.json',
  sha256:'d84c6f14a282d5a82cbc610e6ff83c6dfa3a3cabbf4a833ab268f7b92d2736f8',
@@ -269,7 +282,6 @@ function reviewShape(review,expected){
  if(restore){
   const cohort=retiredBobCohort(review),r5=r5Restoration(review);
   const history=historyPlacement(review)?ALICE_HISTORY:undefined;
-  need(history!==null,'placement_alice_history_closed');
   fields(review.retiredBob,['profileIdentity','process','retirement','placement',...(r5?['lockedObservation']:[])],'placement_alice_restore_bob_schema');
   need(review.candidateDirectory===(history?.directory??ALICE_BACKUP)&&review.candidateClientCommit===(history?.client??ORIGINAL_ALICE_CLIENT)
    &&review.oldArtifactSha256===(history?BOB.predecessorGraph:cohort.graph)&&review.newArtifactSha256===(history?.graph??BOB.predecessorGraph)
