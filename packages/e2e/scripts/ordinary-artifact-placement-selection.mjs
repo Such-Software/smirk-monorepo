@@ -1,10 +1,10 @@
-// One exact restoration of the original Alice graph with Bob r5 retained.
+// One exact placement of the verified private Alice history graph.
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4654f283f6141d6367354ed8bc69960e.json',
-  reviewSha256: '3cd132f351c4d07061edd21d66fda18ef8e2ce0a9bd7ea1a8b55ab936315da52',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/b0e2066face839b0daaad3560e0ce045.json',
+  reviewSha256: '31885326badb022acd9f7cd1e3ab0f837ced2e68d9bfef3971dbcb73897dc62e',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/4654f283f6141d6367354ed8bc69960e.independent.json',
-    sha256: '4d196d6eaa792ab904a254fbe84a0c0d1dcd27c4bfc39cc0c57c19ce91f16ade',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/b0e2066face839b0daaad3560e0ce045.independent.json',
+    sha256: '38405629679e8e587e3a43992381390918018cfde292d0de61abed33a2b57e8d',
   }),
 });
