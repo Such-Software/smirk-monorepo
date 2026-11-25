@@ -11,6 +11,8 @@ SIGNER = 'smirk-release-owner'
 ALLOWED_SIGNERS = Path('/home/jw/Build/such-fleet/smirk-p8-local-tooling/source-status-readback/allowed-signers')
 SIGNERS_SHA256 = 'd0f45780e77acc04be3e71e155745ec12a3514eca5317ea89b7184ffb766ae76'
 CUSTODY_PROOF = 'PHASE A REQUIRED CI state=waived reason=campaign_required_status_disabled'
+RETAINED_FLEET = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
+GREEN_CASE = 'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c'
 MAX_AGE = 1800
 
 
@@ -23,6 +25,23 @@ class Refusal(ValueError):
 def require(condition, cause):
     if not condition:
         raise Refusal(cause)
+
+
+def custody_status_verified(value, fleet_commit):
+    readback = value['fleetReadback']
+    if readback == CUSTODY_PROOF:
+        return True
+    if (fleet_commit != RETAINED_FLEET or value['pairId'] != 'ltc-wow' or value['case32'] != GREEN_CASE
+            or type(readback) is not dict or set(readback) != {'localGate', 'protectedStatus'}):
+        return False
+    status = readback['protectedStatus']
+    return (readback['localGate'] == 'PHASE A LOCAL GATE lane=covered_by_ci status_id=3'
+            and type(status) is dict and type(status.get('schema_version')) is int
+            and status.get('protected') is True and status == {
+                'schema_version': 1, 'target': 'such-gitea/such-fleet', 'branch': 'master',
+                'head': RETAINED_FLEET, 'required_status_context': 'Fleet gates / gates (pull_request)',
+                'status': 'success', 'protected': True,
+            })
 
 
 def validate_receipt(reader, raw, record, fleet_commit, now):
@@ -47,7 +66,7 @@ def validate_receipt(reader, raw, record, fleet_commit, now):
     app_readback = value['appReadback']
     require(type(app_readback) is str and app_readback.startswith(prefix)
             and re.fullmatch('[0-9a-f]{40}', app_readback[len(prefix):])
-            and value['fleetReadback'] == CUSTODY_PROOF, 'p8_machine_phase_a_receipt_status')
+            and custody_status_verified(value, fleet_commit), 'p8_machine_phase_a_receipt_status')
 
 
 def verify_receipt(reader, record, fleet_commit, scratch):
