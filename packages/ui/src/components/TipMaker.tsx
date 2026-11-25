@@ -83,7 +83,7 @@ export type TipSubmitOutcome =
        *  uncertain; the UI then offers the share link as a fallback. */
       deliveryWarning?: string;
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; recoveryTipId?: string };
 
 export interface TipMakerProps {
   /** Asset ids the user can tip with. */
@@ -164,6 +164,8 @@ export function TipMaker(props: TipMakerProps) {
   const [senderAnonymous, setSenderAnonymous] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
+  const [recovery, setRecovery] = useState<{ id?: string; message: string } | null>(null);
   const [result, setResult] = useState<null | {
     outcome: Extract<TipSubmitOutcome, { ok: true }>;
     recipient: TipRecipient | null;
@@ -226,26 +228,44 @@ export function TipMaker(props: TipMakerProps) {
     memo.length <= MEMO_MAX;
 
   const submit = async () => {
+    if (inFlight.current || recovery || result) return;
     setError(null);
     if (!parsedAmount || !assetId) return;
     const recipient = recipientState.kind === 'ok' ? recipientState.recipient : null;
     if (isPersonTip && !recipient) return;
+    inFlight.current = true;
     setSubmitting(true);
-    const outcome = await props.onSubmit({
-      username: '',
-      platform: 'smirk',
-      assetId,
-      amountAtomic: parsedAmount,
-      isPublic: true,
-      senderAnonymous,
-      ...(recipient ? { recipient } : {}),
-      ...(recipient && memo.trim() ? { memo: memo.trim() } : {}),
-      expiresAt: Math.floor(Date.now() / 1000) + expirySeconds,
-    });
-    setSubmitting(false);
-    if (outcome.ok) setResult({ outcome, recipient });
-    else setError(outcome.error);
+    try {
+      const outcome = await props.onSubmit({
+        username: '',
+        platform: 'smirk',
+        assetId,
+        amountAtomic: parsedAmount,
+        isPublic: true,
+        senderAnonymous,
+        ...(recipient ? { recipient } : {}),
+        ...(recipient && memo.trim() ? { memo: memo.trim() } : {}),
+        expiresAt: Math.floor(Date.now() / 1000) + expirySeconds,
+      });
+      if (outcome.ok) setResult({ outcome, recipient });
+      else if (outcome.recoveryTipId) setRecovery({ id: outcome.recoveryTipId, message: outcome.error });
+      else {
+        inFlight.current = false;
+        setError(outcome.error);
+      }
+    } catch {
+      setRecovery({ message: 'The tip result is unavailable. Check Sent Tips and wallet activity before making another payment.' });
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  if (recovery) return <section role="status">
+    <h2>Review tip funding</h2>
+    <p>{recovery.message}</p>
+    {recovery.id && <p>Tip ID: {recovery.id}</p>}
+    <button onClick={props.onExit} style={navBtn}>Done</button>
+  </section>;
 
   if (result) {
     return (
@@ -265,7 +285,7 @@ export function TipMaker(props: TipMakerProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-        <button onClick={props.onExit} style={navBtn}>
+        <button onClick={props.onExit} disabled={submitting} style={navBtn}>
           Cancel
         </button>
         <span style={{ opacity: 0.6 }}>Tip</span>

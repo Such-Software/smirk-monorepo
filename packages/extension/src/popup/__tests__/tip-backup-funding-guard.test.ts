@@ -154,7 +154,7 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
   });
   t.mock.method(api, 'attachSocialTipFunding', async () => {
     effects.funded += 1;
-    return { status: 200, data: { ok: true } };
+    return { status: 200, data: { tip_id: 'synthetic-tip', status: 'pending_confirmation', share_url: null } };
   });
   t.mock.method(api, 'cancelSocialTip', async () => {
     effects.canceled += 1;
@@ -169,9 +169,10 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
   t.mock.method(monero, 'signTransaction', (json: string) => {
     assert.equal(JSON.parse(json).max_fee, '1000000');
     effects.signatures += 1;
-    return JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'synthetic-txid', fee: 1_000_000 } });
+    return JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'a'.repeat(64), fee: 1_000_000 } });
   });
   const lws = chainProviders.lws('wow');
+  t.mock.method(lws, 'registerAccount', async () => ({data:{success:true,message:'registered'}}));
   t.mock.method(lws, 'listOutputs', async () => {
       effects.inputReads += 1;
       return { status: 200, data: { outputs: [{
@@ -191,11 +192,11 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
   wallet.addresses.wow = 'synthetic-sender-address';
   return {
     storage, effects, wallet, btcPrivateKey: wallet.keys.btc.privateKey, ciphertext: () => backendCiphertext,
-    dispatch: () => dispatchSocialTip({
+    dispatch: (notify?: () => void) => dispatchSocialTip({
       wallet, senderUserId: 'synthetic-sender',
       fields: { assetId: 'wow', amountAtomic: 300_000_000_000n, isPublic: true,
         platform: 'smirk', username: '', senderAnonymous: false },
-      onBroadcast: () => { effects.notifications += 1; },
+      onBroadcast: () => { effects.notifications += 1; notify?.(); },
     }),
   };
 }
@@ -231,12 +232,109 @@ test('WOW funding waits for matching readback, then retains decryptable recovery
   feeUi.beforeContinue(() => { approvals++; assert.equal(f.effects.signatures, 0); assert.equal(f.effects.broadcasts, 0); assert.ok(f.storage.records.has(`${PREFIX}synthetic-tip`)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
   release();
   const result = await dispatch;
+  assert.equal(result.ok, true, result.ok ? undefined : result.error);
   assert.equal(approvals, 1);
-  assert.equal(result.ok, true);
   assert.deepEqual(f.effects, { drafts: 1, signatures: 1, broadcasts: 1, funded: 1, canceled: 0, notifications: 1, inputReads: 1 });
   const record = f.storage.records.get(`${PREFIX}synthetic-tip`) as TipKeyBackup;
   const fragment = decryptTipKeyBackupFragment(record, f.btcPrivateKey);
   assert.ok(fragment);
   assert.deepEqual(decryptTipKeyBackup(record, f.btcPrivateKey), decryptPublicTipPayload(f.ciphertext(), decodeUrlFragmentKey(fragment)));
   assert.equal(record.urlFragmentEncoded, undefined);
+});
+
+test('funding requires positive scan registration for the same new tip address, without a historical scan', async (t) => {
+  for (const failure of [{data:{success:false}}, {error:'scan unavailable'}, {data:{}}]) {
+    await t.test('registration refusal leaves the tip backup and sends nothing', async sub => {
+      const f = await wowDispatcher(sub);
+      let calls = 0;
+      sub.mock.method(chainProviders.lws('wow'), 'registerAccount', async (...args: unknown[]) => {
+        calls++;
+        const backup = f.storage.records.get(PREFIX+'synthetic-tip') as TipKeyBackup;
+        assert.equal(args[0], 'synthetic-sender');
+        assert.equal(args[1], backup.tipAddress);
+        assert.match(String(args[2]), /^[0-9a-f]{64}$/);
+        assert.equal(args.length, 3);
+        return failure;
+      });
+      const outcome = await f.dispatch();
+      assert.equal(outcome.ok, false);
+      assert.equal(calls, 1);
+      assert.equal(f.effects.signatures, 0);
+      assert.equal(f.effects.broadcasts, 0);
+      assert.equal(f.storage.removals.length, 0);
+    });
+  }
+});
+
+test('a lost relay acknowledgment retains the signed funding candidate and never cancels the draft', async t => {
+  const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
+  const f=await wowDispatcher(t);
+  let submits=0;
+  t.mock.method(chainProviders.lws('wow'), 'broadcast', async () => {
+    submits++;
+    const saved=f.storage.records.get(PREFIX+'synthetic-tip') as TipKeyBackup;
+    assert.equal(saved.fundingTxid,'a'.repeat(64));
+    assert.equal(saved.fundingBackendUrl,api.getBaseUrl());
+    return { error:'synthetic lost relay acknowledgment' };
+  });
+  const outcome=await f.dispatch();
+  assert.ok(!outcome.ok && outcome.recoveryTipId==='synthetic-tip');
+  assert.equal(submits,1);
+  assert.equal(f.effects.canceled,0);
+  assert.equal(f.effects.funded,0);
+  assert.equal(f.storage.removals.length,0);
+});
+
+test('a changed funding candidate readback stops before any relay call', async t => {
+  const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
+  const f=await wowDispatcher(t,{change:row=>{if(row.fundingTxid)delete row.fundingTxid;}});
+  const outcome=await f.dispatch();
+  assert.ok(!outcome.ok && outcome.recoveryTipId==='synthetic-tip');
+  assert.equal(f.effects.broadcasts,0);
+  assert.equal(f.effects.canceled,0);
+});
+
+test('a failed pending display write still attaches the original transaction once', async t => {
+  const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
+  const f=await wowDispatcher(t);
+  const outcome=await f.dispatch(()=>{throw Error('synthetic display storage failure');});
+  assert.ok(outcome.ok);
+  assert.equal(f.effects.broadcasts,1);
+  assert.equal(f.effects.funded,1);
+  assert.equal(f.effects.notifications,1);
+  assert.equal(f.effects.canceled,0);
+});
+
+test('unacknowledged attachments retry the same pair, retain recovery and never fund a second tip', async t => {
+  const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
+  const f=await wowDispatcher(t);
+  const attaches: unknown[][]=[];
+  t.mock.method(api,'attachSocialTipFunding',async(id: string,txid: string)=>{
+    attaches.push([id,txid]);
+    return {data:{tip_id:'a different tip',status:'pending_confirmation'}};
+  });
+  const outcome=await f.dispatch();
+  assert.ok(!outcome.ok && outcome.recoveryTipId==='synthetic-tip');
+  assert.ok(attaches.length>1);
+  for(const [id,txid] of attaches)assert.deepEqual([id,txid],['synthetic-tip','a'.repeat(64)]);
+  assert.equal(f.effects.drafts,1);
+  assert.equal(f.effects.signatures,1);
+  assert.equal(f.effects.broadcasts,1);
+  assert.equal(f.effects.canceled,0);
+  assert.ok(f.storage.records.has(PREFIX+'synthetic-tip'));
+});
+
+test('changing backends during scan registration blocks all signing and funding', async t => {
+  const f = await wowDispatcher(t);
+  let generation = api.getBackendGeneration();
+  t.mock.method(api, 'getBackendGeneration', () => generation);
+  t.mock.method(chainProviders.lws('wow'), 'registerAccount', async () => {
+    generation++;
+    return {data:{success:true, message:'registered'}};
+  });
+  assert.equal((await f.dispatch()).ok, false);
+  assert.equal(f.effects.signatures, 0);
+  assert.equal(f.effects.broadcasts, 0);
+  assert.equal(f.effects.funded, 0);
+  assert.ok(f.storage.records.has(PREFIX+'synthetic-tip'));
 });

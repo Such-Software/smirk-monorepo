@@ -4105,7 +4105,7 @@ function HomeRouter({
           });
           // The composer holds its result only in memory; mark the route so a
           // relaunch opens Home instead of an empty composer, as if unsent.
-          if (outcome.ok) markResultShown(router, tipRoute);
+          if (outcome.ok || outcome.recoveryTipId) markResultShown(router, tipRoute);
           return outcome;
         }}
         onExit={() => void navigate('home')}

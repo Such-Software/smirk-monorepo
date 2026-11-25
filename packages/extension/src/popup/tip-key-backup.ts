@@ -12,7 +12,7 @@
  *
  * Key material and public-link fragments stay encrypted at rest. Legacy clear
  * fragments migrate only after authenticating the owning wallet. Funding must
- * await backup persistence. Successful claims and reclaims remove local records.
+ * await backup persistence. A signed funding candidate remains available for reconciliation.
  */
 
 import { sha256 } from '@noble/hashes/sha256';
@@ -30,6 +30,9 @@ export interface TipKeyBackup {
   /** Address where the funds live (or commitment hex for Grin). */
   tipAddress: string;
   amount: number;
+  /** Locally signed funding transaction. Its presence does not establish relay acceptance. */
+  fundingTxid?: string;
+  fundingBackendUrl?: string;
   createdAt: number;
   isPublic: boolean;
   /** Hex-encoded ciphertext of the per-asset key material. For
@@ -183,7 +186,7 @@ export async function storeTipKeyBackup(params: {
    *  popup close. Undefined for directed tips (which use the
    *  recipient's pubkey for encryption: no URL needed). */
   urlFragmentEncoded?: string;
-}): Promise<void> {
+}): Promise<Readonly<TipKeyBackup>> {
   let record: TipKeyBackup;
   try {
     const storageKey = deriveStorageKey(params.btcPrivateKey);
@@ -231,6 +234,23 @@ export async function storeTipKeyBackup(params: {
         && (saved as Record<string, unknown>)[field] === value)) {
     throw new Error('The saved tip recovery backup did not match. Funding stopped.');
   }
+  return Object.freeze(Object.fromEntries(expected) as TipKeyBackup);
+}
+
+/** Keep the exact signed candidate beside the verified recovery key before starting a relay request. */
+export async function recordTipFundingCandidate(backup: Readonly<TipKeyBackup>, txid: string, backendUrl: string): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(txid)) throw new Error('Invalid signed tip funding transaction ID.');
+  const key = STORAGE_PREFIX + backup.tipId;
+  const matches = (stored: unknown, expected: Readonly<TipKeyBackup>) =>
+    !!stored && typeof stored === 'object' && Object.keys(stored).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([name, value]) => (stored as Record<string, unknown>)[name] === value);
+  const current = (await chrome.storage.local.get(key))[key];
+  if (!matches(current, backup)) throw new Error('The tip recovery record changed before submission.');
+  const next = Object.freeze({ ...backup, fundingTxid: txid, fundingBackendUrl: backendUrl });
+  await chrome.storage.local.set({ [key]: { ...next } });
+  if (!matches((await chrome.storage.local.get(key))[key], next)) {
+    throw new Error('Could not verify the signed tip funding record. Submission stopped.');
+  }
 }
 
 /** Record display metadata (expiry, recipient) on an existing backup. Neither
@@ -257,8 +277,7 @@ export async function annotateTipKeyBackup(
   }
 }
 
-/** Remove a tip-key backup. Called after successful clawback /
- *  claim. */
+/** Erase the recovery material only after its owner has verified final settlement. */
 export async function removeTipKeyBackup(tipId: string): Promise<void> {
   try {
     await chrome.storage.local.remove(`${STORAGE_PREFIX}${tipId}`);

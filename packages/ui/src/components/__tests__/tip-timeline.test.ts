@@ -20,9 +20,18 @@ test('timeline: terminal states end in done or failed, never current', () => {
     const steps = at(status, 2, 2);
     assert.ok(steps.every((s) => s.state !== 'current'), `${status} has no current step`);
   }
-  assert.ok(at('clawed_back').some((s) => s.label === 'Reclaimed' && s.state === 'done'));
+  assert.ok(at('clawed_back').some((s) => /recovery submitted/i.test(s.label) && s.state === 'done'));
   assert.ok(at('cancelled').some((s) => s.state === 'failed'));
   assert.ok(at('funding_mismatch').some((s) => s.state === 'failed'));
+});
+
+test('a submitted recovery does not prove funding or recovery confirmation', () => {
+  for (const confs of [0, NaN]) {
+    const steps = at('clawed_back', confs, 2);
+    assert.ok(steps.some(step => step.label === 'Recovery submitted' && step.detail?.includes('check your wallet')));
+    assert.ok(steps.every(step => !/funded|confirmed|reclaimed/i.test(step.label)));
+  }
+  assert.equal(at('clawed_back', 2, 2).find(step => step.label === 'Funding confirmed')?.detail, '2/2');
 });
 
 test('timeline: actual confirmations are preserved above the requirement', () => {

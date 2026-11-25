@@ -55,6 +55,7 @@ import {
   getPublicKey,
   randomBytes,
   resolveFeeRateOrFallback,
+  smirkBackendBinding,
 } from '@smirk/core';
 import type { TipPlatform, TipSubmitFields, TipSubmitOutcome } from '@smirk/ui';
 import { grin as wasmGrin } from '@smirk/wasm';
@@ -68,10 +69,11 @@ import {
   tipHeader,
   type AssetType,
 } from '@smirk/core';
+import { captureSendFeeScope } from './send-fee-consent';
 import { send } from './send-handler';
 import type { RestoreContext } from '@smirk/core';
 import { recordGrinTx } from './grin-tx-journal';
-import { annotateTipKeyBackup, storeTipKeyBackup } from './tip-key-backup';
+import { annotateTipKeyBackup, recordTipFundingCandidate, storeTipKeyBackup } from './tip-key-backup';
 import { wasmAgeSealer } from './tip-age-sealer';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 
@@ -93,6 +95,7 @@ import { authorizeOperation, assertOperationSession } from './operation-auth';
 async function attachFundingWithRetry(
   tipId: string,
   txid: string,
+  binding?: { readonly signal: AbortSignal; current(): void },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const delays = [1_000, 3_000, 9_000];
   let lastErr: string | undefined;
@@ -101,8 +104,13 @@ async function attachFundingWithRetry(
       await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]!));
     }
     try {
-      const r = await api.attachSocialTipFunding(tipId, txid);
-      if (!r.error && r.data) return { ok: true };
+      binding?.current();
+      const r = binding
+        ? await api.attachSocialTipFunding(tipId, txid, { signal: binding.signal, assertCurrent: binding.current, timeoutMs: 10_000, maxResponseBytes: 16_384 })
+        : await api.attachSocialTipFunding(tipId, txid);
+      binding?.current();
+      if (!r.error && r.data && (!binding || (r.data.tip_id === tipId &&
+          (r.data.status === 'pending_confirmation' || r.data.status === 'pending')))) return { ok: true };
       lastErr = r.error ?? 'unknown';
       console.warn(
         `[tip] attach_funding attempt ${attempt + 1}/${delays.length} failed: ${lastErr}`,
@@ -527,6 +535,15 @@ async function createXmrWowTip(
 ): Promise<TipSubmitOutcome> {
   const asset = fields.assetId as 'xmr' | 'wow';
 
+  const signal = walletKeystore.captureSessionSignal(wallet);
+  const scope = captureSendFeeScope(wallet, asset, signal);
+  const provider = chainProviders.lws(asset);
+  const binding = smirkBackendBinding(provider);
+  const registerAccount = provider.registerAccount;
+  if (!senderUserId || binding?.client !== api || binding.asset !== asset) {
+    return { ok: false, error: 'Select the wallet backend for tip address scanning before sending.' };
+  }
+  const backendUrl = api.getBaseUrl();
   // 1. Resolve recipient BTC pubkey for targeted-tip ECIES.
   let recipientTipKeyHex: string | undefined;
   if (!fields.isPublic) {
@@ -549,9 +566,8 @@ async function createXmrWowTip(
   // 4. Phase 1: persist the encrypted key + tip_address + view_key on
   //    the backend BEFORE we broadcast. If the popup closes or the
   //    network fails between here and broadcast (step 6), no on-chain
-  //    action has happened; funds are intact. The tip address reaches
-  //    the backend's LWS only at attach-funding in step 7 (see step 5),
-  //    so a never-funded draft costs no LWS account.
+  //    action has happened. Persist the recovery key before registering the scanner.
+  scope.current();
   const draft = await api.createSocialTip({
     ...(fields.isPublic ? {} : { platform: fields.platform, username: fields.username }),
     asset,
@@ -574,7 +590,7 @@ async function createXmrWowTip(
 
   // 4a. Third-layer backup of the spend key (encrypted with
   //     wallet.keys.btc.privateKey). See tip-key-backup.ts header.
-  await storeTipKeyBackup({
+  const backup = await storeTipKeyBackup({
     tipId,
     asset,
     tipAddress: tipKeys.address,
@@ -585,60 +601,72 @@ async function createXmrWowTip(
     ...(urlFragmentEncoded ? { urlFragmentEncoded } : {}),
   });
 
-  // 5. No `api.registerLws` here. View-key registration is the
-  //    backend's job, which keeps it on the server side of the
-  //    architecture boundary: its attach-funding handler
-  //    (`attach_funding`, smirk-backend-core src/api/tips.rs) registers
-  //    the tip address and view key with its LWS. smirk-backend-core
-  //    0fa9a11e and earlier skipped that step, so an XMR/WOW tip funded
-  //    against them never left pending_confirmation: its funding check
-  //    got LWS account_not_found (HTTP 403). `senderUserId` is unused.
-  void senderUserId;
+  // This fresh address must be scanned from before its funding block. The provider
+  // normalizes namespaced {ok:true} and flat {success:true} to success:true.
+  scope.current();
+  if (provider.registerAccount !== registerAccount) throw new Error('The tip scan provider changed. Funding stopped.');
+  const registration = await registerAccount.call(provider, senderUserId, tipKeys.address, bytesToHex(tipKeys.viewKey));
+  scope.current();
+  if (registration.error || registration.data?.success !== true) {
+    return { ok: false, error: 'The wallet backend did not confirm scanning for the new tip address. No funding was submitted.' };
+  }
 
-  // 6. Broadcast funding tx. XMR/WOW path ignores feeRateSatPerVb
-  //    (the wasm tx-builder pulls per_byte_fee + fee_mask from LWS
-  //    at sign time).
-  const sendResult = await send(wallet, {
-    fromAssetId: asset,
-    amountAtomic: fields.amountAtomic,
-    toAddress: tipKeys.address,
-    feeRateSatPerVb: 0, // ignored for xmr/wow
-    sweep: false,
-  });
-  if (!sendResult.ok) {
-    await api.cancelSocialTip(tipId).catch(() => undefined);
+  let candidateTxid: string | undefined;
+  const uncertain = (): TipSubmitOutcome => ({ ok: false, recoveryTipId: tipId,
+    error: 'Funding could not be confirmed. Review this tip in Sent Tips before making another payment.' });
+  let sendResult: Awaited<ReturnType<typeof send>>;
+  try {
+    sendResult = await send(wallet, {
+      fromAssetId: asset,
+      amountAtomic: fields.amountAtomic,
+      toAddress: tipKeys.address,
+      feeRateSatPerVb: 0,
+      sweep: false,
+      beforePrivacyBroadcast: async txid => {
+        candidateTxid = txid;
+        scope.current();
+        await recordTipFundingCandidate(backup, txid, backendUrl);
+        scope.current();
+      },
+    });
+  } catch (error) {
+    if (candidateTxid) return uncertain();
+    throw error;
+  }
+  if (!sendResult.ok || !candidateTxid || sendResult.txid !== candidateTxid) {
+    if (candidateTxid || sendResult.ok) return uncertain();
     return { ok: false, error: sendResult.error };
   }
 
-  // 6a. Fire onBroadcast for instant balance feedback. Mirrors v0.2.4's
-  //     `addPendingTx` for XMR/WOW; the v0.3 port dropped this and
-  //     senders saw zero deduction until LWS reflected the spend
-  //     (~1-2 minutes). Fires BEFORE attach-funding so even an
-  //     attach-funding failure surfaces the correct sender balance.
+  // Start the idempotent attachment independently of the optional balance display.
+  const attachment = attachFundingWithRetry(tipId, sendResult.txid, { current: scope.current, signal });
   if (onBroadcast) {
-    await onBroadcast({
-      assetId: asset,
-      txid: sendResult.txid,
-      amountAtomic: fields.amountAtomic,
-      feeAtomic: sendResult.feeAtomic ?? 0n,
-      recipient: tipKeys.address,
-      tipId,
-      ...(sendResult.inputs ? { inputs: sendResult.inputs } : {}),
-      ...(sendResult.inputsTotalAtomic !== undefined
-        ? { inputsTotalAtomic: sendResult.inputsTotalAtomic }
-        : {}),
-    });
+    try {
+      scope.current();
+      await onBroadcast({
+        assetId: asset,
+        txid: sendResult.txid,
+        amountAtomic: fields.amountAtomic,
+        feeAtomic: sendResult.feeAtomic ?? 0n,
+        recipient: tipKeys.address,
+        tipId,
+        ...(sendResult.inputs ? { inputs: sendResult.inputs } : {}),
+        ...(sendResult.inputsTotalAtomic !== undefined
+          ? { inputsTotalAtomic: sendResult.inputsTotalAtomic }
+          : {}),
+      });
+    } catch {
+      // A display-cache failure cannot undo the broadcast or prevent attaching this txid.
+    }
   }
 
-  // 7. Phase 2: attach the broadcast txid. Client retries 3x with
-  //    exponential backoff; if all retries fail the
-  //    funds are on chain and the spend key is in the local backup,
-  //    so the asset-detail tip row → Clawback fully recovers.
-  const attach = await attachFundingWithRetry(tipId, sendResult.txid);
+  // 7. Retry only the attachment of the same tip and signed transaction.
+  const attach = await attachment;
   if (!attach.ok) {
     return {
       ok: false,
-      error: `Funded ${asset} at ${tipKeys.address} (tx ${sendResult.txid}) but couldn't attach funding to backend tip ${tipId} after 3 retries: ${attach.error}. Open this asset on Home → tap the tip to Clawback.`,
+      recoveryTipId: tipId,
+      error: 'Funding was submitted. The backend has not confirmed the tip record. Review this tip in Sent Tips before making another payment.',
     };
   }
 

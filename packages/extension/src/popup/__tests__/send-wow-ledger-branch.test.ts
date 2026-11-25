@@ -27,19 +27,24 @@ async function sendBranch(
     },
   };
   const admission = { asset:admittedAsset, mode, assertLegacySpend() { events.push('legacy-check'); }, excludedKeyImages() { return new Set(['held']); }, async close() { events.push('close'); } };
-  const gate = { async enter(wallet?: unknown) { enteredWallets.push(wallet); events.push('enter'); return admission; }, async reserveOrdinaryWalletSend() { events.push('reserve'); return { reference: {}, amountAtomic: '42' }; },
+  const gate = { async enter(wallet?: unknown) { enteredWallets.push(wallet); events.push('enter'); return admission; }, async reserveOrdinaryWalletSend(_admission: unknown, request: {authorizeFee: (plan: string) => Promise<void>}, controlled?: unknown) {
+    events.push('reserve');
+    if (!controlled) await request.authorizeFee(JSON.stringify({recipient:{address:'WW',amount:'42'},maxFee:'7',
+      inputs:[{keyImage32:'ab'.repeat(32),amount:'65'},{keyImage32:'bc'.repeat(32),amount:'11'}]}));
+    return { reference: {}, amountAtomic: '42' };
+  },
     async prepareAndSignExact() { events.push('sign'); return { phase: 'Signed', feeAtoms: '7', txid32: 'tx' }; },
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },
     async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
-  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', body)(
+  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', 'approveExactFee', body)(
     { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string) => {assert.equal(selected,asset);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
     () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }),
-    api, { captureSessionSignal: () => walletSession.signal });
+    api, { captureSessionSignal: () => walletSession.signal }, async () => ({consume() {}}));
   return {
     send: (...args: unknown[]) => send(...Array.from({ length: 8 }, (_, index) => args[index]), {
       current() { if (walletSession.signal.aborted) throw Error('Wallet locked.'); },
-    }),
+    }, args[8]),
     events, enteredWallets, walletSession,
   };
 }
@@ -170,4 +175,34 @@ test('raw UTXO send refuses missing or wrong custody before consulting its provi
  for(const asset of ['btc','ltc'] as const){let providerReads=0,guards=0;const wallet={};
  const send=new Function('assertUtxoSpendLease','chainProviders',body)((_lease:unknown,owner:unknown,selected:string)=>{guards++;assert.equal(owner,wallet);assert.equal(selected,asset);throw Error('Selected custody required.');},{utxo(){providerReads++;throw Error('No provider read allowed.');}});
  await assert.rejects(send(wallet,asset,1n,'synthetic',1,false,new Set(),undefined,undefined,undefined,{current(){}}),/Selected custody required/);assert.equal(guards,1);assert.equal(providerReads,0);}
+});
+
+test('enrolled tip funding persists its exact signed ID before one relay attempt and retires on storage failure', async () => {
+  for (const reject of [false, true]) {
+    const f = await sendBranch('ledger');
+    const run = f.send({}, 'wow', 42n, 'WW', new Set(), false, undefined, undefined, async (txid: string) => {
+      assert.equal(txid, 'tx');
+      assert.ok(f.events.includes('sign'));
+      assert.ok(!f.events.includes('broadcast'));
+      f.events.push('record-candidate');
+      if (reject) throw Error('recovery storage unavailable');
+    });
+    if (reject) await assert.rejects(run, /recovery storage/);
+    else assert.ok((await run).ok);
+    assert.ok(f.events.includes('record-candidate'));
+    assert.equal(f.events.filter(event => event === 'broadcast').length, reject ? 0 : 1);
+    assert.equal(f.events.at(-1), 'close');
+  }
+});
+
+test('ordinary ledger returns the approved inputs to reconcile a reflected pending debit', async () => {
+  const f = await sendBranch('ledger');
+  const sent = await f.send({}, 'wow', 42n, 'WW', new Set(), false);
+  const { reconcilePendingOutgoing, inFlightInputsTotal } = await import('@smirk/core');
+  const row = {asset:'wow', txHash:sent.txid, amount:sent.amountAtomic.toString(), fee:sent.feeAtomic.toString(),
+    recipient:'WW', submittedAt:Date.now(), inputs:sent.inputs, inputsTotal:sent.inputsTotalAtomic.toString()};
+  assert.deepEqual(row.inputs, ['ab'.repeat(32), 'bc'.repeat(32)]);
+  assert.equal(inFlightInputsTotal([row], 'wow'), 76n);
+  assert.equal(reconcilePendingOutgoing([row], 'wow', new Set([row.inputs[0]])).length, 1);
+  assert.equal(reconcilePendingOutgoing([row], 'wow', new Set(row.inputs)).length, 0);
 });

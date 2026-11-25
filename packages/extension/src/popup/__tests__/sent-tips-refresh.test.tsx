@@ -6,6 +6,7 @@ import { api, loadCapabilities, invalidateCapabilities, type UnlockedWallet } fr
 import { SentTipsRoute } from '../routes/sent-tips';
 import { walletKeystore } from '../singletons';
 import { advanceBackendGeneration } from '../backend-generation';
+import type { TipKeyBackup } from '../tip-key-backup';
 import type { WalletSession } from '../types';
 import { byTestId, click, installMiniDom, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 
@@ -21,6 +22,7 @@ let restore: () => void;
 let currentWallet: UnlockedWallet | null;
 let requests: Array<{ resolve: (value: unknown) => void }>;
 let metadataReads: number;
+let localBackups: Record<string, TipKeyBackup>;
 let restoreRequest: () => void;
 const hookOptions = options as { requestAnimationFrame?: (callback: () => void) => void };
 let previousRaf: typeof hookOptions.requestAnimationFrame;
@@ -39,9 +41,10 @@ beforeEach(async (t) => {
   previousRaf = hookOptions.requestAnimationFrame; hookOptions.requestAnimationFrame = (callback) => { setImmediate(callback); };
   previousFetch = fetch; globalThis.fetch = (() => { throw new Error('Unexpected network request in fundless test'); }) as typeof fetch;
   currentWallet = wallet; requests = []; metadataReads = 0;
+  localBackups = {};
   t.mock.method(walletKeystore, 'getUnlocked', () => { if (!currentWallet) throw new Error('Wallet locked'); return currentWallet; });
   t.mock.method(walletKeystore, 'getState', async () => ({ kind: 'unlocked', wallet: currentWallet }) as never);
-  t.mock.method(chrome.storage.local, 'get', (async () => { metadataReads++; return {}; }) as never);
+  t.mock.method(chrome.storage.local, 'get', (async () => { metadataReads++; return { ...localBackups }; }) as never);
   const requestMock = t.mock.method(api, 'request', (async (path: string, init?: RequestInit) => {
     assert.equal(path, '/tips/social/sent'); assert.equal(init?.method, 'GET');
     return new Promise((resolve) => requests.push({ resolve }));
@@ -60,6 +63,52 @@ afterEach(async () => {
 });
 const mount = (w = wallet, s: WalletSession | null = session) => render(h(SentTipsRoute, { wallet: w, session: s, onBack: () => {}, onRefresh: async () => {} }), root as never);
 const respond = async (index: number, confs: number, id?: string) => { requests[index]!.resolve({ data: { tips: [tip(confs, id)] } }); await settle(); };
+
+for (const acknowledged of [true, false]) {
+  test(`WOW draft cancellation preserves recovery custody when acknowledgment is ${acknowledged}`, async (t) => {
+    const draft = { ...tip(0), asset: 'wow', status: 'draft' };
+    const key = `smirk:tip-key-backup:${draft.id}`;
+    const backup: TipKeyBackup = {
+      tipId: draft.id, asset: 'wow', tipAddress: 'synthetic-tip-address', amount: draft.amount,
+      createdAt: Date.parse(draft.created_at), isPublic: true, keyCiphertextHex: '00',
+    };
+    localBackups[key] = backup;
+    const remove = t.mock.method(chrome.storage.local, 'remove', (async (id: string) => { delete localBackups[id]; }) as never);
+    const cancel = t.mock.method(api, 'cancelSocialTip', async (id: string) => {
+      assert.equal(id, draft.id);
+      return { data: { ok: acknowledged }, status: 200 };
+    });
+
+    mount(); await settle();
+    requests[0]!.resolve({ data: { tips: [draft] } }); await settle();
+    assert.ok(click(byTestId(root, 'sent-tip-toggle')!)); await settle();
+    assert.match(byTestId(root, 'tip-detail-timeline')!.textContent, /funding status unknown/i);
+    const cancelButton = byTestId(root, 'sent-tip-discard-btn')!;
+    assert.match(cancelButton.textContent, /cancel.*recovery/i);
+    assert.equal(byTestId(root, 'sent-tip-clawback-btn'), null, 'an unconfirmed draft cannot sweep');
+
+    assert.ok(click(cancelButton)); await settle();
+    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(remove.mock.callCount(), 0);
+    assert.equal(localBackups[key], backup);
+    assert.ok(byTestId(root, `sent-tip-card-${draft.id}`), 'the row remains visible during the status refresh');
+    const message = byTestId(root, 'sent-tip-row-message')!.textContent;
+    assert.match(message, acknowledged ? /draft canceled.*separate recovery/i : /did not confirm cancellation/i);
+    assert.doesNotMatch(message, /reclaimed|returned/i);
+
+    requests[1]!.resolve({ data: { tips: [{ ...draft, status: acknowledged ? 'cancelled' : 'draft' }] } });
+    await settle();
+    const recovery = byTestId(root, 'sent-tip-clawback-btn');
+    if (acknowledged) {
+      assert.match(recovery?.textContent ?? '', /recover tip funds/i);
+      assert.equal(byTestId(root, 'sent-tip-discard-btn'), null);
+    } else {
+      assert.equal(recovery, null);
+      assert.ok(byTestId(root, 'sent-tip-discard-btn'));
+    }
+    assert.equal(localBackups[key], backup);
+  });
+}
 
 test('visible polling updates the row and open detail without reloading metadata', async (t) => {
   mount(); await settle(); await respond(0, 5);

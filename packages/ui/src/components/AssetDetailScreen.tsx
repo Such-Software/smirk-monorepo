@@ -116,7 +116,8 @@ export type AssetDetailTxRow =
       platform?: string;
       timestamp: string;
       /** Server-side tip status. Drives the action affordance:
-       *   draft / cancelled → "Discard draft" (no funds moved)
+       *   draft → cancel server-side
+       *   cancelled with local backup → recover any funds
        *   pending / pending_confirmation / claiming → "↩ Clawback"
        *   claimed / clawed_back → info-only badge
        */
@@ -150,7 +151,7 @@ export type AssetDetailTxRow =
        *   pending + verified claimable   → primary "Claim" button
        *   claiming + known funding       → explicit retry action
        *   claimed                        → quiet info-only row
-       *   clawed_back                    → quiet "reclaimed by sender" row
+       *   clawed_back                    → quiet recovery submission row
        */
       status?: string;
       /** Funding confirmation progress, for the "X/Y confs" sub-line
@@ -241,12 +242,9 @@ export interface AssetDetailScreenProps {
    *  wallet. Surfaced as the primary "Claim" button on tip-received
    *  rows with verified claimability, or a funded claim already in progress. */
   onTipClaim?: (tipId: string) => Promise<{ ok: boolean; error?: string; confirming?: boolean }>;
-  /** Discard a draft sent tip: no funds moved, just cleans up the
-   *  server-side draft row. Surfaced as "Discard draft" on tip-sent
-   *  rows in draft status. */
+  /** Cancel the server-side draft and preserve its recovery key. */
   onTipDiscard?: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
-  /** Called after a successful clawback/discard so the shell can
-   *  refetch the history. */
+  /** Refresh history after cancellation or a successful claim or recovery. */
   onTipActionDone?: () => void;
   /** Send action: usually navigates to the send wizard pre-filled. */
   onSend?: () => void;
@@ -929,28 +927,14 @@ function TxRow({
   const retryingClaim = row.kind === 'tip-received' && row.status === 'claiming' && tipFunding?.thresholdReached === true;
   const tipReadyToClaim = row.kind === 'tip-received' && (tipFunding?.readyToClaim === true || retryingClaim);
 
-  // Inline action rows replace the chain-explorer click affordance:
-  // tip-sent rows get Clawback / Discard, tip-received rows get Claim.
-  // The row container becomes a non-clickable `<div>` whenever an
-  // inline action is showing (HTML forbids nested buttons).
-  // Clawback eligibility mirrors SentTipsScreen.tsx: kept in sync
-  // by audit comment, not by a shared helper, because the row shapes
-  // differ. `funding_mismatch` is eligible (sender
-  // funded LESS than declared; clawback recovers the underfunded
-  // amount), as is `cancelled` WHEN hasLocalBackup (tip-draft GC may
-  // flip a funded-but-not-attached draft to `cancelled` after the
-  // 7-day window; local backup still holds the spend key).
-  const showTipSentActions =
-    row.kind === 'tip-sent' &&
-    ((onTipClawback &&
-      (row.status === 'pending' ||
-        row.status === 'pending_confirmation' ||
-        row.status === 'claiming' ||
-        row.status === 'funding_mismatch' ||
-        (row.status === 'cancelled' && !!row.hasLocalBackup))) ||
-      (onTipDiscard && row.status === 'draft'));
+  // Inline actions use a non-button row container to avoid nested buttons.
+  const canRecoverCanceledTip = row.kind === 'tip-sent' && row.status === 'cancelled' && !!row.hasLocalBackup;
+  const showTipClawback = row.kind === 'tip-sent' && onTipClawback !== undefined &&
+    (row.status === 'pending' || row.status === 'pending_confirmation' ||
+      row.status === 'claiming' || row.status === 'funding_mismatch' || canRecoverCanceledTip);
+  const showTipDiscard = row.kind === 'tip-sent' && row.status === 'draft' && onTipDiscard !== undefined;
   const showTipReceivedActions = tipReadyToClaim && onTipClaim !== undefined;
-  const showTipActions = showTipSentActions || showTipReceivedActions;
+  const showTipActions = showTipClawback || showTipDiscard || showTipReceivedActions;
 
   const Container = !showTipActions && onClick ? 'button' : 'div';
 
@@ -960,17 +944,17 @@ function TxRow({
     setMsg('Clawing back…');
     const r = await onTipClawback(row.tipId);
     setBusy(false);
-    setMsg(r.ok ? '✓ Clawed back' : `Error: ${r.error ?? 'unknown'}`);
+    setMsg(r.ok ? 'Recovery submitted. Check your wallet for confirmation.' : `Error: ${r.error ?? 'unknown'}`);
     if (r.ok && onTipActionDone) onTipActionDone();
   };
   const handleDiscard = async () => {
     if (row.kind !== 'tip-sent' || !onTipDiscard) return;
     setBusy(true);
-    setMsg('Discarding…');
+    setMsg('Canceling draft…');
     const r = await onTipDiscard(row.tipId);
     setBusy(false);
-    setMsg(r.ok ? '✓ Discarded' : `Error: ${r.error ?? 'unknown'}`);
-    if (r.ok && onTipActionDone) onTipActionDone();
+    setMsg(r.ok ? 'Draft canceled. Any tip funds need a separate recovery.' : `Error: ${r.error ?? 'unknown'}`);
+    onTipActionDone?.();
   };
   const handleClaim = async () => {
     if (row.kind !== 'tip-received' || !onTipClaim) return;
@@ -1119,42 +1103,41 @@ function TxRow({
           </div>
         )}
       </Container>
-      {showTipActions && (
+      {(showTipActions || msg) && (
         <div
           style={{
             display: 'flex',
+            flexWrap: 'wrap',
             gap: 6,
             paddingLeft: 32,
             alignItems: 'center',
           }}
         >
-          {onClick && (
+          {showTipActions && onClick && (
             <button onClick={onClick} disabled={busy} style={tipActionBtn}>
               Details
             </button>
           )}
-          {row.kind === 'tip-sent' && row.status === 'draft' && onTipDiscard && (
+          {showTipDiscard && (
             <button
+              data-testid="asset-detail-tip-discard"
               onClick={handleDiscard}
               disabled={busy}
               style={tipActionBtn}
             >
-              Discard draft
+              {row.hasLocalBackup ? 'Cancel draft to open recovery' : 'Cancel draft'}
             </button>
           )}
-          {row.kind === 'tip-sent' &&
-            (row.status === 'pending' ||
-              row.status === 'pending_confirmation' ||
-              row.status === 'claiming') &&
-            onTipClawback && (
-              <button
-                onClick={handleClawback}
-                disabled={busy}
-                style={tipActionBtn}
-              >
-                ↩ Clawback
-              </button>
-            )}
+          {showTipClawback && (
+            <button
+              data-testid="asset-detail-tip-clawback"
+              onClick={handleClawback}
+              disabled={busy}
+              style={tipActionBtn}
+            >
+              {canRecoverCanceledTip ? 'Recover tip funds' : '↩ Clawback'}
+            </button>
+          )}
           {row.kind === 'tip-received' && tipReadyToClaim && onTipClaim && (
             <button
               onClick={handleClaim}
@@ -1175,6 +1158,7 @@ function TxRow({
           )}
           {msg && (
             <span
+              role="status"
               style={{
                 fontSize: 10,
                 color: msg.startsWith('Error')
@@ -1212,7 +1196,7 @@ function tipStatusLabel(status: string, funding?: ReturnType<typeof tipFundingPr
     case 'draft':
       return 'draft';
     case 'cancelled':
-      return 'cancelled';
+      return 'canceled';
     case 'pending_confirmation':
       return 'confirming';
     case 'pending':
@@ -1222,11 +1206,11 @@ function tipStatusLabel(status: string, funding?: ReturnType<typeof tipFundingPr
     case 'claimed':
       return 'claimed';
     case 'clawed_back':
-      return 'clawed back';
+      return 'recovery submitted';
     case 'funding_mismatch':
       // Distinct copy makes the recovery path obvious vs a generic
       // "pending" / "cancelled". Paired with the clawback affordance
-      // in showTipSentActions.
+      // above.
       return 'underfunded';
     default:
       return status;

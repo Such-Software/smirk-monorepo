@@ -151,9 +151,9 @@ describe('buildTxDetail: other rows', () => {
       hasLocalBackup: true,
     };
     const m = buildTxDetail(row, 'ltc');
-    assert.equal(value(m, 'Status'), 'Returned to sender');
+    assert.equal(value(m, 'Status'), 'Recovery submitted');
     assert.equal(value(m, 'To'), 'Anyone with the link');
-    assert.ok(value(m, 'Returned to you'));
+    assert.ok(value(m, 'Recovery submitted at'));
     assert.equal(value(m, 'Claimed'), undefined);
     assert.match(m.note ?? '', /no expiry date/);
   });
