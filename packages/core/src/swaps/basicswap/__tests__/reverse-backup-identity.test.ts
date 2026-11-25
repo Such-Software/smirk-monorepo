@@ -42,6 +42,31 @@ test('authenticated reverse backup derives its header direction and refuses rela
  }
 });
 
+test('recovery descriptors preserve the native direction tag for each nonlegacy owner', async () => {
+ for (const reverse of [true, false]) {
+  const f = await fixture(undefined, reverse);
+  try {
+   const original = JSON.parse(JSON.parse(f.bundle.selected.descriptorJson).recoveryDescriptorJson);
+   const directions = reverse
+    ? [['xmr-for-btc', 4], ['wow-for-btc', 6], ['xmr-for-ltc', 8]] as const
+    : [['btc-for-xmr', 3], ['btc-for-wow', 5], ['ltc-for-xmr', 7]] as const;
+   const owner = JSON.parse(original.ownerDescriptorJson);
+   const decode = (value: typeof original) => validateRecoveryDescriptor(JSON.stringify(value));
+   for (const [direction, tag] of directions) {
+    const tagged = { ...original, ownerDescriptorJson: JSON.stringify({ ...owner, direction }),
+     session: { ...original.session, direction: tag } };
+    assert.deepEqual(decode(tagged), tagged);
+    assert.equal(decode(tagged).ownerDescriptorJson, tagged.ownerDescriptorJson);
+    for (const wrong of [undefined, null, String(tag), tag === 4 ? 3 : 4, 1, 9]) {
+     assert.throws(() => decode({ ...tagged, session: { ...tagged.session, direction: wrong } }), NativeRecoveryRefusal);
+    }
+   }
+   assert.deepEqual(decode(original), original);
+   assert.throws(() => decode({ ...original, session: { ...original.session, direction: reverse ? 2 : 1 } }), NativeRecoveryRefusal);
+  } finally { f.close(); }
+ }
+});
+
 
 test('follower recovery locator selects one exact origin domain and preserves forward encoding',async()=>{
  const {nativeFollowerRecoveryLocator:parse,nativeFollowerOriginalNamespace:original}=await import('../follower-backup');

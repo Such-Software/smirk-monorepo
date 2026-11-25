@@ -1,4 +1,4 @@
-import { nativePairFromDirection, type NativeChainPair } from './chain-pair';
+import { nativePairDirectionTag, nativePairFromDirection, type NativeChainPair } from './chain-pair';
 /** Closed catalog data. Native descriptor JSON remains exact and is never an authoring grant. */
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -61,6 +61,7 @@ export interface NativeRecoverySession {
   readonly leaderMessaging33: string; readonly followerMessaging33: string;
   readonly leaderRoute32: string; readonly followerRoute32: string; readonly deadline: string;
   readonly reverseOrigin?: 'reverse-requester-leader-v1';
+  readonly direction?: number;
 }
 export interface NativeRecoveryDescriptor {
   readonly schema: 1 | 2; readonly ownerDescriptorJson: string; readonly session: NativeRecoverySession;
@@ -82,15 +83,22 @@ export function validateRecoveryDescriptor(text: unknown): NativeRecoveryDescrip
   const encoded = json(text, MAX_RECOVERY_DESCRIPTOR), v = recoveryObject(encoded.parsed, descriptorKeys);
   if (v.schema !== 1 && v.schema !== 2) return recoveryFail('schema');
   const reverse=v.schema===2;
-  const session = recoveryObject(v.session, reverse?[...sessionKeys,'reverseOrigin']:sessionKeys);
+  const owner = recoveryObject(json(v.ownerDescriptorJson, 1024).parsed, ['schema', 'kdfVersion', 'codec', 'network', 'role', 'direction',
+    'walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']);
+  let direction: ReturnType<typeof nativePairFromDirection>;
+  try { direction = nativePairFromDirection(owner.direction); } catch { return recoveryFail('identity'); }
+  if (direction.utxoFirst === reverse) return recoveryFail('identity');
+  const keys = reverse ? [...sessionKeys, 'reverseOrigin'] : [...sessionKeys];
+  // The native descriptor omits direction for both legacy LTC/WOW orientations.
+  const tagged = direction.pair.id !== 'ltc-wow';
+  if (tagged) keys.push('direction');
+  const session = recoveryObject(v.session, keys);
+  if (tagged && session.direction !== nativePairDirectionTag(direction.pair, direction.utxoFirst)) return recoveryFail('identity');
   if(reverse&&session.reverseOrigin!=='reverse-requester-leader-v1')return recoveryFail('identity');
   for (const key of ['walletScope32', 'scope32', 'leaderRoute32', 'followerRoute32']) recoveryHash(session[key]);
   hex(session.offerId28, 28); hex(session.leaderMessaging33, 33); hex(session.followerMessaging33, 33); recoveryU64(session.deadline);
-  const owner = recoveryObject(json(v.ownerDescriptorJson, 1024).parsed, ['schema', 'kdfVersion', 'codec', 'network', 'role', 'direction',
-    'walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']);
   if (owner.schema !== 1 || owner.kdfVersion !== 1 || owner.codec !== (reverse?'owned-reverse-request-v1':'owned-offer-v2') || owner.network !== 'mainnet'
     || owner.role !== 'leader' || owner.walletScope32 !== session.walletScope32) return recoveryFail('identity');
-  try { if(nativePairFromDirection(owner.direction).utxoFirst === reverse) return recoveryFail('identity'); } catch { return recoveryFail('identity'); }
   for (const key of ['walletScope32', 'approvalID32', 'approvalCommitment32', 'backendIdentity32', 'storeNamespace32']) recoveryHash(owner[key]);
   const context = json(v.publicContextJson, MAX_RECOVERY_DESCRIPTOR).parsed;
   if (!context || typeof context !== 'object' || Array.isArray(context)) return recoveryFail('schema');

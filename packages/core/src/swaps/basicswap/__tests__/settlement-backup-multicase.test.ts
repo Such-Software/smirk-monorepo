@@ -34,7 +34,7 @@ for(const mixed of [false,true])test(`two encrypted synthetic cases bind every i
   const first=f.bundle, original=JSON.parse(first.selected.descriptorJson), recovery=JSON.parse(original.recoveryDescriptorJson);
   const row=structuredClone(f.state.operations[0]!),session=h(101),graph=h(102),operation=h(103);
   const namespace=digest(concatBytes(enc.encode('Smirk/protocol-vault/async-namespace/v3\0'),hexToBytes(session)));
-  row.id=operation;row.plan.inputs[0]!.txid=h(104);if(mixed){Object.assign(row.plan,{asset:'btc'});const owner=JSON.parse(recovery.ownerDescriptorJson);owner.direction='btc-for-xmr';recovery.ownerDescriptorJson=JSON.stringify(owner);}row.plan=validateLtcSpendPlan(row.plan);row.planDigest=jd(row.plan);
+  row.id=operation;row.plan.inputs[0]!.txid=h(104);if(mixed){Object.assign(row.plan,{asset:'btc'});const owner=JSON.parse(recovery.ownerDescriptorJson);owner.direction='btc-for-xmr';recovery.session.direction=3;recovery.ownerDescriptorJson=JSON.stringify(owner);}row.plan=validateLtcSpendPlan(row.plan);row.planDigest=jd(row.plan);
   row.protocol.association.session=session;row.protocol.association.graph=graph;row.protocol.association.namespace=namespace;
   const history=jd({authority:row.authority,protocol:row.protocol});
   recovery.session32=session;recovery.graphDigest32=graph;recovery.protocolNamespace32=namespace;
