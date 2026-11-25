@@ -11,6 +11,7 @@ import { sha256 } from '@noble/hashes/sha256';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
 import { Address, OutScript, Script, Transaction, p2wpkh } from '@scure/btc-signer';
+import type { UtxoListing } from '../chain/types';
 import { WalletKeystore, type UnlockedWallet, type WalletLtcLedgerCodec } from '../keystore';
 import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type StoragePresence } from '../state/platform';
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
@@ -394,6 +395,9 @@ export const ltcHistoryEligible = (row: StoredOperation): boolean => !row.protoc
   (row.state === 'ReleasedBeforeIntent' || row.state === 'Submitted' && row.observation !== undefined);
 export const allLtcLedgerRows = (state: WalletLtcLedgerSnapshot): readonly StoredOperation[] =>
   [...state.operations, ...(state.history ?? []).flatMap(page => page.operations)];
+export const excludedUtxoInputs = (state: WalletLtcLedgerSnapshot): Set<string> =>
+  new Set(allLtcLedgerRows(state).filter(row => row.state !== 'ReleasedBeforeIntent')
+    .flatMap(row => row.plan.inputs.map(input => `${input.txid}:${input.vout}`)));
 export function archiveLtcLedgerRows(state: WalletLtcLedgerSnapshot, freshlyConfirmed: ReadonlySet<string> = new Set()): WalletLtcLedgerSnapshot {
   const selected = (row: StoredOperation) => ltcHistoryEligible(row) && (row.state === 'ReleasedBeforeIntent' || freshlyConfirmed.has(row.id));
   const rows = state.operations.filter(selected);
@@ -907,7 +911,7 @@ class Session {
     fundingRoute.signal.addEventListener('abort', this.stopFunding, { once: true });
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
-  excluded(): Set<string> { return new Set(allLtcLedgerRows(this.state).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`))); }
+  excluded(): Set<string> { return excludedUtxoInputs(this.state); }
   claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor,
     multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativePriorCaseProof[];created?:LeaderCreatedContinuityData}>): FundingLedgerCursor {
     this.current();const acquired=this.acquisition;
@@ -1011,7 +1015,7 @@ class Session {
     const committed = this.mutate(s => {
       identity.assertAction();
       if (s.operations.length >= MAX_OPS) return fail('ledger_capacity');
-      const held = new Set(allLtcLedgerRows(s).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
+      const held = excludedUtxoInputs(s);
       if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`))) return fail('input_reserved');
       s.operations.push({ authority: { ...authority, fence: s.fence, reservationRevision: s.revision },
         protocol: { association, adoptions: [] }, id, state: 'ReservedUnsigned', plan, planDigest,
@@ -1169,7 +1173,7 @@ class Session {
         if (next.operations.length >= MAX_OPS) return fail('ledger_capacity');
         Object.assign(s, next);
       }
-      const held = new Set(allLtcLedgerRows(s).filter(o => o.state !== 'ReleasedBeforeIntent').flatMap(o => o.plan.inputs.map(i => `${i.txid}:${i.vout}`)));
+      const held = excludedUtxoInputs(s);
       if (plan.inputs.some(i => held.has(`${i.txid}:${i.vout}`)))
         return fail('input_reserved');
       if (encode({...s,history:[]}).length + encode(plan).length + pendingWireBytes > MAX_BYTES) return fail('ledger_capacity');
@@ -1276,7 +1280,67 @@ export interface LtcBackupInventory {
   readonly latch: Readonly<{ present: true; value: Readonly<Latch> }>;
   readonly addressBook: Readonly<{ present: true; value: Readonly<UtxoAddressBookState> }>;
 }
-const backupInventories = new WeakMap<LtcBackupInventory, { state: WalletLtcLedgerSnapshot; current(): void }>();
+const backupInventories = new WeakMap<LtcBackupInventory, { state: WalletLtcLedgerSnapshot; wallet?: UnlockedWallet; current(): void }>();
+/**
+ * Existing authenticated BTC ledger plus a caller-bound, on-demand primary
+ * address chain read. The owning caller must bind the reviewed provider and
+ * exact retained outpoint packet before invoking this read-only projection.
+ */
+export function assessBtcUnreservedPrimary(inventory: LtcBackupInventory, wallet: UnlockedWallet, observation: {
+  listing: UtxoListing;
+  heightBefore: number;
+  heightAfter: number;
+  retainedInputs: readonly Readonly<{ txid: string; vout: number }>[];
+}) {
+  const owned = backupInventories.get(inventory);
+  if (!owned || owned.wallet !== wallet || inventory.fingerprint !== wallet.fingerprint || utxoRecordAsset(owned.state) !== 'btc')
+    return fail('btc_read_inventory');
+  owned.current();
+  const { listing, heightBefore, heightAfter, retainedInputs } = observation;
+  const address = wallet.addresses.btc;
+  if (!integer(heightBefore) || heightBefore === 0 || heightAfter !== heightBefore ||
+      !listing || listing.asset !== 'btc' || listing.address !== address || !Array.isArray(listing.utxos) ||
+      listing.utxos.length > 256 || !Array.isArray(retainedInputs) || retainedInputs.length < 1 || retainedInputs.length > 256)
+    return fail('btc_read_chain_scope');
+  let script: Uint8Array;
+  try { script = OutScript.encode(Address(utxoLedgerNetwork('btc')).decode(address)); }
+  catch { return fail('btc_read_primary_script'); }
+  if (script.length !== 22 || script[0] !== 0 || script[1] !== 20) return fail('btc_read_primary_script');
+
+  const outpoint = (txid: unknown, vout: unknown): string => {
+    if (typeof txid !== 'string' || !HEX32.test(txid) || /^0+$/.test(txid) || !integer(vout, 0xffffffff))
+      return fail('btc_read_outpoint');
+    return `${txid}:${vout}`;
+  };
+  const held = excludedUtxoInputs(owned.state);
+  const retained = new Set(retainedInputs.map(({ txid, vout }) => outpoint(txid, vout)));
+  if (retained.size !== retainedInputs.length) return fail('btc_read_retained_duplicate');
+  const retainedHeldCount = [...retained].filter(key => held.has(key)).length;
+  const listed = new Set<string>();
+  const maximum = 2100000000000000;
+  let confirmedPrimaryAtoms = 0, availableConfirmedPrimaryAtoms = 0, availableCount = 0;
+  let retainedListedCount = 0, heldListedCount = 0;
+  for (const row of listing.utxos) {
+    const key = outpoint(row.txid, row.vout);
+    if (listed.has(key) || !integer(row.value, maximum) || row.value === 0 || !integer(row.height, heightAfter) ||
+        (row.address !== undefined && row.address !== address) || row.masterPath !== undefined)
+      return fail('btc_read_listing');
+    listed.add(key);
+    if (retained.has(key)) retainedListedCount++;
+    if (held.has(key)) heldListedCount++;
+    if (row.height === 0) continue;
+    confirmedPrimaryAtoms += row.value;
+    if (confirmedPrimaryAtoms > maximum) return fail('btc_read_supply');
+    // The independent historical set stays off-limits even if the wallet
+    // cannot corroborate every member as part of an authenticated hold.
+    if (held.has(key) || retained.has(key)) continue;
+    availableConfirmedPrimaryAtoms += row.value;
+    availableCount++;
+  }
+  owned.current();
+  return Object.freeze({ confirmedPrimaryAtoms, availableConfirmedPrimaryAtoms, availableCount,
+    retainedCount: retained.size, retainedListedCount, retainedHeldCount, heldListedCount, financialAuthority: false as const });
+}
 /** Relative fixed collector check. Copied inventory labels cannot pass this authentication seam. */
 export function assertLtcBackupInventoryAssociation(inventory: LtcBackupInventory, descriptor: SettlementDescriptor): void {
   const value = backupInventories.get(inventory);
@@ -1481,7 +1545,7 @@ function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor
   }
 }
 
-async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint: string, codec: WalletLtcLedgerCodec, database: Database, current: () => void): Promise<LtcBackupInventory> {
+async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint: string, codec: WalletLtcLedgerCodec, database: Database, current: () => void, wallet?: UnlockedWallet): Promise<LtcBackupInventory> {
         current();
         const marker = await presence(storage, utxoLedgerLatchKey(fingerprint,codec.asset??'ltc')); current();
         if (!marker.present) return fail('backup_latch_missing');
@@ -1499,7 +1563,7 @@ async function readOwnedLtcBackupInventory(storage: PlatformStorage, fingerprint
         const inventory: LtcBackupInventory = Object.freeze({ fingerprint, namespace32: codec.namespace, ledger: encrypted,
           latch: Object.freeze({ present: true, value: Object.freeze({ schema: 1, fingerprint,
             namespace: codec.namespace, genesis: enrolled.genesis, state: 'Enrolled' }) }), addressBook: book });
-        backupInventories.set(inventory, { state, current }); return inventory;
+        backupInventories.set(inventory, { state, current, ...(wallet ? { wallet } : {}) }); return inventory;
 }
 /** Fixed held-lease lane, relative Core only. It never acquires another profile or owner lock. */
 export function claimLtcFundingLeaseContinuity(lease:LtcSpendLease,wallet:UnlockedWallet,predecessorDigest32:string,descriptor:SettlementDescriptor):LtcFundingLeaseContinuity {
@@ -1620,7 +1684,7 @@ export class WalletLtcSpendGate {
       const opened = Promise.resolve().then(() => Database.open(signal, true,false,this.asset)).then(value => { database = value; }); pending.add(opened);
       try { await opened; } finally { pending.delete(opened); }
       current();
-      const read = (): Promise<LtcBackupInventory> => readOwnedLtcBackupInventory(this.storage, fingerprint, codec, database!, current);
+      const read = (): Promise<LtcBackupInventory> => readOwnedLtcBackupInventory(this.storage, fingerprint, codec, database!, current, wallet);
       return Object.freeze({ assertCurrent: current,
         readAsset:(asset:NativeUtxoAsset)=>{current();const task=Promise.resolve().then(async()=>{current();if(asset===this.asset)return read();
           let row=siblings.get(asset);if(!row){row=await acquireSiblingInventory(this.owner,this.storage,wallet,asset,current,signal);siblings.set(asset,row);current();}return row.read();});

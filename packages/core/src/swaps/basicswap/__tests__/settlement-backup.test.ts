@@ -12,7 +12,7 @@ import { SettlementStore } from '../settlement-store';
 import { ProtocolDatabase, PROTOCOL_DB, ProtocolStoreError } from '../protocol-indexeddb';
 import { NATIVE_RECOVERY_DB } from '../protocol-recovery';
 import { SETTLEMENT_DB } from '../settlement-record';
-import { LTC_LEDGER_DB, WALLET_SPEND_PROFILE_LOCK, ltcLedgerLatchKey } from '../../../payments/utxo-spend-ledger';
+import { LTC_LEDGER_DB, WALLET_SPEND_PROFILE_LOCK, assessBtcUnreservedPrimary, ltcLedgerLatchKey, utxoLedgerDatabase, utxoLedgerLatchKey } from '../../../payments/utxo-spend-ledger';
 import { ChromeLocalStorage, type PlatformStorage, InMemoryStorage } from '../../../state/platform';
 import { canonicalJson } from '../../../state/session-state';
 import { validateLtcSpendPlan } from '../../../payments/utxo-spend-ledger';
@@ -420,4 +420,56 @@ test('complete native backup authenticates ordinary history pages alongside the 
   const omitted={...bundle,components:{...bundle.components,ltc:{...bundle.components.ltc,ledger:{...ledger,history:[]}}}};
   assert.throws(()=>f.codec.seal(omitted));
  }finally{f.close();}
+});
+
+test('authenticated BTC availability excludes prior and held inputs without writing the ledger', async t => {
+  profileWriteLocks(t);
+  const storage = persistentStorageModel(), f = await fixture(storage), model = readerModel(f);
+  const gate = WalletKeystore.utxoSpendGateFor(f.wallet, 'btc');
+  let snapshot: Awaited<ReturnType<typeof gate.openBackupSnapshot>> | undefined;
+  try {
+    const codec = await f.ks.captureUtxoLedgerCodec(f.wallet, 'btc');
+    const original = f.state.operations[0]!;
+    const plan = validateLtcSpendPlan({ ...original.plan, asset: 'btc' });
+    const state = { ...f.state, asset: 'btc' as const, namespace: codec.namespace,
+      operations: [{ ...original, plan, planDigest: jd(plan) }] };
+    const sealed = codec.seal(state);
+    model.databases.set(utxoLedgerDatabase('btc'), { wallets: [{ key: codec.namespace, value: sealed }] });
+    await storage.set(utxoLedgerLatchKey(f.wallet.fingerprint, 'btc'), {
+      ...f.bundle.components.ltc.latch.value, namespace: codec.namespace,
+    });
+    await storage.set(`smirk:utxo-addressbook:v1:${f.wallet.fingerprint}:btc`, f.bundle.components.ltc.addressBook.value);
+
+    snapshot = await gate.openBackupSnapshot(f.wallet);
+    const inventory = await snapshot.read();
+    const address = f.wallet.addresses.btc;
+    const held = { txid: plan.inputs[0]!.txid, vout: 0, value: 1100, height: 990 };
+    const retained = { txid: h(200), vout: 1, value: 120_000, height: 991 };
+    const available = { txid: h(201), vout: 0, value: 130_000, height: 992 };
+    const unconfirmed = { txid: h(202), vout: 0, value: 200_000, height: 0 };
+    const retainedInputs = [held, retained].map(({ txid, vout }) => ({ txid, vout }));
+    const listing = { asset: 'btc', address, utxos: [held, retained, available, unconfirmed] };
+    const observation = { listing, heightBefore: 1000, heightAfter: 1000, retainedInputs };
+    assert.deepEqual(assessBtcUnreservedPrimary(inventory, f.wallet, observation), {
+      confirmedPrimaryAtoms: 251_100, availableConfirmedPrimaryAtoms: 130_000, availableCount: 1,
+      retainedCount: 2, retainedListedCount: 2, retainedHeldCount: 1, heldListedCount: 1, financialAuthority: false,
+    });
+    for (const patch of [
+      { heightAfter: 1001 },
+      { listing: { ...listing, asset: 'ltc' } },
+      { listing: { ...listing, address: 'different' } },
+      { listing: { ...listing, utxos: [...listing.utxos, available] } },
+      { listing: { ...listing, utxos: [{ ...available, height: 1001 }] } },
+      { listing: { ...listing, utxos: [{ ...available, address: 'different' }] } },
+      { retainedInputs: [retained, retained] },
+      { retainedInputs: [] },
+    ]) assert.throws(() => assessBtcUnreservedPrimary(inventory, f.wallet, { ...observation, ...patch }), refused);
+    assert.throws(() => assessBtcUnreservedPrimary({ ...inventory }, f.wallet, observation), refused);
+    assert.throws(() => assessBtcUnreservedPrimary(inventory, { ...f.wallet }, observation), refused);
+    await snapshot.close();
+    assert.throws(() => assessBtcUnreservedPrimary(inventory, f.wallet, observation), refused);
+    assert.equal(model.writes(), 0);
+    assert.ok(model.modes.length && model.modes.every(mode => mode === 'readonly'));
+    assert.equal(model.held.size, 0);
+  } finally { await snapshot?.close(); model.restore(); f.close(); }
 });
