@@ -24,6 +24,24 @@ export const AMOUNTS=PAIR_SCOPES['ltc-wow'].amounts,FEE_CAPS=PAIR_SCOPES['ltc-wo
 export function pairScope(pairId){need(Object.hasOwn(PAIR_SCOPES,pairId),'p8-pair-outside-reviewed-variants');return PAIR_SCOPES[pairId];}
 export const STOCK=Object.freeze({source:'d9313b20fc131251b50a4cf1cbcabeefbb006656',version:'0.19.2',protocol:8,peer:'peer-a'});
 export class P8Refusal extends Error {constructor(cause){super(cause);this.name='P8Refusal';}}
+// Only known stock guard constants may cross the public UI pipe.
+const stockFailureCodes = new Map([
+ 'private_p8_history_current_bid', 'private_p8_history_inventory', 'private_p8_history_pending_work',
+ 'private_p8_history_database', 'private_p8_history_database_changed', 'private_p8_history_database_journal',
+ 'private_p8_history_summary_changed', 'private_p8_history_related_rows_changed', 'private_p8_history_rows_changed',
+ 'private_p8_terminal_snapshot_rows', 'private_p8_terminal_retained_unsigned_row',
+ 'stock_reference_runtime_evidence_changed', 'owned_public_relays_changed', 'other_stock_work_present',
+ 'exclusive_maker_case_unknown', 'dedicated_wallet_locked_or_unknown', 'isolated_nostr_readiness_unknown',
+ 'wow_principal_and_fee_reserve_unavailable', 'wow_wallet_sync_unknown', 'wow_locked_balance_present',
+ 'exact_retained_publication_required', 'operation_already_attempted_never_replay', 'bid_role_mismatch',
+ 'bid_not_exact_received_or_accepted_state', 'bid_peer_pair_or_offer_mismatch', 'bid_amount_mismatch',
+ 'offer_peer_pair_or_identity_mismatch', 'offer_amount_mismatch', 'offer_role_or_state_mismatch',
+ 'modern_authenticated_bid_sender_required', 'stock_version_unknown', 'stock_network_unknown',
+ 'invalid_public_integer', 'command_admission_expired', 'stock_reference_observation_expired',
+].map(code => [code, 'p8-stock-' + code.replaceAll('_', '-')]));
+const publicStockFailures = new Set(stockFailureCodes.values());
+export function privateP8StockFailure(code) { return stockFailureCodes.get(code) ?? 'p8-stock-owner-unknown'; }
+export function isPrivateP8StockFailure(code) { return publicStockFailures.has(code); }
 export const need=(ok,cause)=>{if(!ok)throw new P8Refusal(cause);};
 export const PRIVATE_P8_READINESS_MS=60_000;
 export async function privateP8UiStep(stage,operation){
