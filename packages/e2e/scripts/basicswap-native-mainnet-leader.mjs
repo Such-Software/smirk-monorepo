@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MainnetCampaignBudget, verifyCampaignBaseline } from '../fixtures/basicswap-mainnet-budget.mjs';
 import {decodePublicStockJson,publicStockCause,validatePublicStockPlan,reservePublicStockExposure,checkPublicStockExposure,verifyPublicStockIntent,verifyPublicStockCustodyProof,validatePublicStockInventory,verifyPublicStockInventoryResult,validatePublicStockCredit,verifyPublicStockCreditResult,compareForwardFollowerClaim,selectPublicStockCompletedHistory,verifyPublicStockCompletedBudget,verifyPublicStockCompletedCustodyProof,decodeReviewedStockEvidence,nativePrechargeRows,isPrivateP8Precharge,checkNativePrechargeCapacity,nativePrechargePresent,verifyNativePrecharge,publicStockPair,provePrivateP8RefundedStockCase,provePrivateP8UnfundedStockCase,verifyFailedDebianStockPredecessor} from './basicswap-public-stock-budget.mjs';
-import {provePrivateP8RetainedC09,inspectPrivateP8Ac2Checkpoint,readPrivateP8RetainedAc2,provePrivateP8RetainedAc2,publicStockCaseBinding,publicStockCanonical} from './basicswap-public-stock-budget.mjs';
+import {provePrivateP8RetainedC09,inspectPrivateP8Ac2Checkpoint,readPrivateP8RetainedAc2,provePrivateP8RetainedAc2,readPrivateP8RetainedC8,provePrivateP8RetainedC8,publicStockCaseBinding,publicStockCanonical} from './basicswap-public-stock-budget.mjs';
 import {btcSuccessorAccountingCause,btcSuccessorReferences,inspectBtcSuccessorBook,verifyBtcSuccessorAccounting} from './basicswap-btc-successor-accounting.mjs';
 
 // Only a separately reviewed source selection can replace this. No environment override.
@@ -278,7 +278,7 @@ function privateP8StockSelection() {
   need(row.schema===1,'private-p8-stock-selection-schema');
   for(const [pairId,entry] of Object.entries(row.pairs)){
     if(entry===null)continue;
-    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[]),...(Object.hasOwn(entry,'unfunded')?['unfunded']:[]),...(Object.hasOwn(entry,'unfundedSuccessor')?['unfundedSuccessor']:[]),...(Object.hasOwn(entry,'retainedC09')?['retainedC09']:[]),...(Object.hasOwn(entry,'retainedAc2')?['retainedAc2']:[]),...(Object.hasOwn(entry,'acceptSuccessor')?['acceptSuccessor']:[]),...(Object.hasOwn(entry,'btcAccountingSuccessor')?['btcAccountingSuccessor']:[])]);
+    exact(entry,['terms','publish','precharge','session',...(Object.hasOwn(entry,'publishRecovery')?['publishRecovery']:[]),...(Object.hasOwn(entry,'quietHistory')?['quietHistory']:[]),...(Object.hasOwn(entry,'refunded')?['refunded']:[]),...(Object.hasOwn(entry,'unfunded')?['unfunded']:[]),...(Object.hasOwn(entry,'unfundedSuccessor')?['unfundedSuccessor']:[]),...(Object.hasOwn(entry,'retainedC09')?['retainedC09']:[]),...(Object.hasOwn(entry,'retainedAc2')?['retainedAc2']:[]),...(Object.hasOwn(entry,'retainedC8')?['retainedC8']:[]),...(Object.hasOwn(entry,'acceptSuccessor')?['acceptSuccessor']:[]),...(Object.hasOwn(entry,'btcAccountingSuccessor')?['btcAccountingSuccessor']:[])]);
     if(Object.hasOwn(entry,'publishRecovery')){
       const later=Object.hasOwn(entry.publishRecovery,'001.retired.json');
       exact(entry.publishRecovery,['binding.json','000.intent.json','000.retired.json',...(later?['001.intent.json','001.retired.json']:[])]);
@@ -349,6 +349,15 @@ function privateP8StockSelection() {
           ||futureCase===LTC_C8_PUBLICATION.case32&&entry.session===true&&entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)
         &&entry.quietHistory?.case32===futureCase&&entry.retainedC09?.evidence?.createdAssessment?.sha256==='18f69f28fc21904b0b1411d555c78dcca1abe4f4431bc5f8e948905e81afa809',
         'private-p8-ac2-source-selection');
+    }
+    if(pairId==='ltc-wow'&&futureCase!==LTC_C8_PUBLICATION.case32
+      &&entry.terms?.precharge?.oldCampaignIntentIds?.includes('stock-'+LTC_C8_PUBLICATION.case32+'-LTC')){
+      need(Object.hasOwn(entry,'retainedC8'),'private-p8-c8-reconciliation-required');
+    }
+    if(Object.hasOwn(entry,'retainedC8')){
+      need(pairId==='ltc-wow'&&entry.retainedAc2?.case32===futureCase&&entry.retainedC8?.case32===futureCase
+        &&entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')&&!Object.hasOwn(entry,'publishRecovery'),
+        'private-p8-c8-publish-only-source-selection');
     }
     if(Object.hasOwn(entry,'acceptSuccessor'))validatePrivateP8AcceptSuccessor(pairId,entry);
     else need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
@@ -876,10 +885,20 @@ function reserveBtcAccountingPublication(owner,accounting,controller,attempt,rev
  return Object.freeze({case32:controller.case.case_id,rows:stockRows,snapshot,
   pendingCustody:Object.freeze([]),retiredOfferIds:Object.freeze([]),retainedDigest32:null});
 }
-function ac2HistoryInput(selection,case32,now,refs){
+function c8HistoryInput(selection,case32,now,refs){
+ const entry=selection?.retainedC8;
+ if(!entry)return null;
+ const evidence=Object.fromEntries(Object.entries(entry.evidence).map(([key,value])=>{
+  const raw=reference(value);
+  refs.push({value,privateFile:true,identity:identity(fs.lstatSync(value.path,{bigint:true}))});
+  return [key,raw];
+ }));
+ return readPrivateP8RetainedC8(entry,evidence,case32,selection.quietHistory,now);
+}
+function ac2HistoryInput(selection,case32,now,refs,c8=null){
  const entry=selection.retainedAc2,raw=reference(entry.expiry);
  refs.push({value:entry.expiry,privateFile:true,identity:identity(fs.lstatSync(entry.expiry.path,{bigint:true}))});
- return readPrivateP8RetainedAc2(entry,raw,case32,selection.quietHistory,now);
+ return readPrivateP8RetainedAc2(entry,raw,case32,c8?{...selection.quietHistory,terminalSnapshot:c8.previousSnapshot}:selection.quietHistory,now);
 }
 async function ordinaryMain(args, session=false, privateSelection=null, publishRecovery=null, quietHistory=null, refunded=null, unfunded=null, unfundedSuccessor=null, retainedC09=null, acceptSuccessor=null) {
   const selection=privateSelection?.owner??PUBLIC_ADMISSION,nativeProfile=privateSelection?.precharge??PUBLIC_NATIVE_PRECHARGE_ADMISSION;need(selection!==null&&ADMISSION===null,'ordinary-source-admission-unavailable');
@@ -935,7 +954,9 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     refs.push({value,privateFile:true});
     return [key,reference(value)];
   })) : null;
-  const ac2=privateSelection?.retainedAc2?ac2HistoryInput(privateSelection,controller.case.case_id,Math.floor(Date.now()/1000),refs):null;
+  const observedAt=Math.floor(Date.now()/1000);
+  const c8=c8HistoryInput(privateSelection,controller.case.case_id,observedAt,refs);
+  const ac2=privateSelection?.retainedAc2?ac2HistoryInput(privateSelection,controller.case.case_id,observedAt,refs,c8):null;
   const refundEvidence=retainedEvidence(refunded),unfundedEvidence=retainedEvidence(unfunded);
   const successorEvidence=retainedEvidence(unfundedSuccessor), heldEvidence=retainedEvidence(retainedC09);
   for(const ref of refs){
@@ -960,7 +981,8 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     const successorProof=unfundedSuccessor?provePrivateP8UnfundedStockCase(owner.snapshot(),selection,controller,unfundedSuccessor,successorEvidence,unfundedProof,secondSnapshot,now):unfundedProof;
     const c09History=ac2?{...quietHistory,...ac2.prior}:quietHistory;
     const c09Proof=retainedC09?provePrivateP8RetainedC09(owner.snapshot(),selection,controller,retainedC09,heldEvidence,successorProof,c09History,now):successorProof;
-    const retainedProof=ac2?provePrivateP8RetainedAc2(owner.snapshot(),controller.case.case_id,c09Proof,ac2):c09Proof;
+    const ac2Proof=ac2?provePrivateP8RetainedAc2(owner.snapshot(),controller.case.case_id,c09Proof,ac2,c8):c09Proof;
+    const retainedProof=c8?provePrivateP8RetainedC8(owner.snapshot(),selection,controller,ac2Proof,c8):ac2Proof;
     let btcExposure;
     if(btcAccounting&&session){
       need(attempt.index===0&&attempt.resume===null&&preIntentJournal(controller)!==null,
@@ -992,7 +1014,8 @@ async function nativePrechargeMain(args, privateSelection=null) {
     &&Number.isSafeInteger(review.valid_until)&&review.valid_until>0&&review.valid_until<=profile.notAfter,'native-precharge-review');
   const rows=nativePrechargeRows(profile,selected);
   const predecessorRefs=[];
-  const ac2=privateSelection?.retainedAc2?ac2HistoryInput(privateSelection,profile.cases[0].caseId,now,predecessorRefs):null;
+  const c8=c8HistoryInput(privateSelection,profile.cases[0].caseId,now,predecessorRefs);
+  const ac2=privateSelection?.retainedAc2?ac2HistoryInput(privateSelection,profile.cases[0].caseId,now,predecessorRefs,c8):null;
   const btcAccounting=privateSelection?.btcAccountingSuccessor
     ?btcAccountingInputs(privateSelection,profile.cases[0].caseId,now,predecessorRefs):null;
   if(!btcAccounting&&Object.hasOwn(selected,'failedDebianPredecessor')){
@@ -1007,7 +1030,7 @@ async function nativePrechargeMain(args, privateSelection=null) {
   try{owner=MainnetCampaignBudget.open(profile.campaignDirectory,profile.campaign);
     if(baseline)checkSelectedCampaignBaseline(owner,profile,baseline);
     const before=owner.snapshot(),alreadyCharged=nativePrechargePresent(before,rows);
-    if(ac2)inspectPrivateP8Ac2Checkpoint(before,ac2.case32);
+    if(ac2)inspectPrivateP8Ac2Checkpoint(before,ac2.case32,c8);
     if(btcAccounting)inspectBtcSuccessorBook(btcAccounting.proof,before);
     need(alreadyCharged||(review.valid_until>now&&review.valid_until<=now+86400),'native-precharge-expired');
     if(!alreadyCharged)checkNativePrechargeCapacity(before,rows,selected,profile);
@@ -1017,7 +1040,7 @@ async function nativePrechargeMain(args, privateSelection=null) {
     need(value.reservations.length===rows.length&&value.reservations.every(row=>row.reportedTransactionId===null),'native-precharge-reconciliation-required');
     if(baseline)checkSelectedCampaignBaseline(owner,profile,baseline);
     snapshot=owner.snapshot();need(nativePrechargePresent(snapshot,rows),'native-precharge-reconciliation-required');
-    if(ac2)inspectPrivateP8Ac2Checkpoint(snapshot,ac2.case32);
+    if(ac2)inspectPrivateP8Ac2Checkpoint(snapshot,ac2.case32,c8);
     if(btcAccounting)inspectBtcSuccessorBook(btcAccounting.proof,snapshot);
     for(const ref of refs){const binding={path:ref.path,sha256:ref.sha256};reference(binding,false);need(identity(fs.lstatSync(ref.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
     for(const ref of predecessorRefs){reference(ref.value);need(identity(fs.lstatSync(ref.value.path,{bigint:true}))===ref.identity,'retained-input-identity-changed');}
@@ -1058,7 +1081,7 @@ function selectPrivateP8Admission(pairId,caseId=null,pairs=privateP8StockSelecti
   &&Object.hasOwn(precharge,'campaignBaseline')&&Array.isArray(precharge.cases)&&precharge.cases.length===1
   &&typeof precharge.cases[0].caseId==='string'&&HASH.test(precharge.cases[0].caseId)
   &&(caseId===null||precharge.cases[0].caseId===caseId),'private-p8-selected-case');
- if(Object.hasOwn(entry,'retainedAc2'))return {...selected,retainedAc2:entry.retainedAc2,quietHistory:entry.quietHistory};
+ if(Object.hasOwn(entry,'retainedAc2'))return {...selected,retainedAc2:entry.retainedAc2,retainedC8:entry.retainedC8,quietHistory:entry.quietHistory};
  return Object.hasOwn(entry,'btcAccountingSuccessor')?{...selected,btcAccountingSuccessor:entry.btcAccountingSuccessor}:selected;
 }
 /** Verify the source-selected stock owner before launching the requester. */
