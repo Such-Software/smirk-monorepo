@@ -1,10 +1,10 @@
-// One exact placement of the Alice Saved Swaps diagnostic graph.
+// One exact placement of the Alice pre-Ready observation graph.
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/84537efb4f6d2629c6cd98835f014995.json',
-  reviewSha256: '375a6daa3b13c96b2690a19ac3e0b9dde81e06c76d3019b6486ecbc26be7c2a8',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/5db9c8dd216c67897ea29d33624d8842.json',
+  reviewSha256: 'f10c59bde0f9ec548e55ada361b904d958b0719e4543cff9aafe6b49cd8a92b7',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/84537efb4f6d2629c6cd98835f014995.independent.json',
-    sha256: '4603f250019312715ac069836ce3fdf245f4486f31854d876f82a67c14c3d313',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/5db9c8dd216c67897ea29d33624d8842.independent.json',
+    sha256: 'c3c32096b449624c947b5b997f953660d388f76d80829a3c583eb9d000128b80',
   }),
 });
