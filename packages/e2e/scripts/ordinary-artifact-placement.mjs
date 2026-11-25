@@ -180,6 +180,17 @@ const BOB_HISTORY_ALICE_ORIGINAL_BROKER=Object.freeze({
  sha256:'af3a878494ff9ec809e430eea6e394ba010bb4f396c163183bff1910155beca3',
 });
 const rebuiltBob=review=>review.operationId===BOB_HISTORY.operationId;
+const ALICE_AFTER_BOB_OPERATION='b1c98ee4c4b25bfe90d5d0b0655b9a1a';
+const ALICE_AFTER_BOB_ARCHIVE=ORIGINAL.extension+'.pre-ordinary-'+BOB_HISTORY.operationId;
+const ALICE_AFTER_BOB_CANDIDATE='/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6/actor-candidate/staged';
+const ALICE_AFTER_BOB_PREDECESSOR=Object.freeze({
+ path:BASE+'/ordinary-placement/runs/'+BOB_HISTORY.operationId+'/completion.json',
+ sha256:'8964c420a02fdad21bd6d89dfeccbed6a76bc138c145bc11b999db91c7584c9b',
+});
+const ALICE_AFTER_BOB_SOURCE='cfca34edba1c8d04c11818f235a70cc608c1478b';
+// Bind only an exact fresh artifact cohort and the Bob capture process and retirement references.
+const ALICE_AFTER_BOB_ADMISSION=Object.freeze({"bob":{"process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bx-f15b3eea-r6/capture/owned-browser.json","sha256":"57ee3803892dc2f44215d6d545a912cfe286e5d1070f50d8c55d1a64d0ddb0c1"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bx-f15b3eea-r6/capture/browser-retirement.json","sha256":"15f70f7ece8177b180184e09ec5d8df4038a0f5e4df51c2d88e8c5a8b7d75116"}},"candidate":{"assemblyLogSha256":"de9f3e62a2384fa74a4a7e24095c82aae581f651b90eddc2dd1321578cb9c2e4","assemblyResultSha256":"80aad48a091a2a0a388a378dcb37556af359a1e816fb1d2f46f57d2e7aeb880a","assemblyTerminalSha256":"0e5b130bf7f3ee64fc3980a0cdf90f6a46a0c2e457a613c814932ce1d01d155d","candidateEvidenceSha256":"0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0","client":"7b0c971dcc70dc3c77de3690373d464153919f00","graph":"94a0b694cfc551d3bab013a2a080295e8240eb4531b5077733aeb0e55ec7c23a","nativeAdmissionSha256":"d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d","nativeSource":"26969b54c61520c1a1e5c63393c3e1a2a196ab47"}});
+const aliceAfterBob=review=>review.operationId===ALICE_AFTER_BOB_OPERATION;
 const r5Restoration=review=>review.operationId===ALICE_R5_RESTORE||historyPlacement(review);
 const retiredBobCohort=review=>r5Restoration(review)?BOB_R5_RESTORE:Object.freeze({
  operationId:BOB_OPERATION,graph:BOB.candidateGraph,previousGraph:BOB.predecessorGraph,
@@ -327,6 +338,10 @@ async function protectedSource(head,h){
 function reviewShape(review,expected){
  const bob=bobPlacement(review),restore=aliceRestoration(review);
  if(historyPlacement(review))need(restore,'placement_alice_history_requires_original_profile');
+ if(aliceAfterBob(review)){
+  need(restore,'placement_alice_after_bob_requires_original_profile');
+  need(ALICE_AFTER_BOB_ADMISSION,'placement_alice_after_bob_closed');
+ }
  if(rebuiltBob(review)){
   need(bob,'placement_bob_history_requires_original_profile');
   need(BOB_HISTORY_ADMISSION,'placement_bob_history_closed');
@@ -361,7 +376,20 @@ function reviewShape(review,expected){
    &&equal({process:review.alice.process,retirement:review.alice.retirement},BOB_HISTORY_ADMISSION.alice),
    'placement_bob_history_current_retirement');
  }
- if(restore){
+ if(aliceAfterBob(review)){
+  fields(review.retiredBob,['profileIdentity','process','retirement','placement'],'placement_alice_restore_bob_schema');
+  const candidate=ALICE_AFTER_BOB_ADMISSION.candidate;
+  need(candidate&&review.candidateDirectory===ALICE_AFTER_BOB_CANDIDATE&&review.candidateClientCommit===candidate.client
+   &&review.oldArtifactSha256===BOB_HISTORY.candidateGraph&&review.newArtifactSha256===candidate.graph
+   &&candidate.graph!==ALICE_FINAL.graph&&candidate.nativeSource===ALICE_FINAL.nativeSource
+   &&candidate.nativeAdmissionSha256===ALICE_FINAL.nativeAdmissionSha256
+   &&candidate.candidateEvidenceSha256===ALICE_FINAL.candidateEvidenceSha256
+   &&profileDigest(review.profileIdentity)===BOB.aliceProfileSha256&&profileDigest(review.retiredBob.profileIdentity)===BOB.profileSha256,
+   'placement_alice_after_bob_exact_profiles_and_graphs');
+  need(equal({process:review.process,retirement:review.retirement},BOB_HISTORY_ADMISSION.alice)
+   &&equal({process:review.retiredBob.process,retirement:review.retiredBob.retirement},ALICE_AFTER_BOB_ADMISSION.bob)
+   &&equal(review.retiredBob.placement,ALICE_AFTER_BOB_PREDECESSOR),'placement_alice_after_bob_exact_retirement');
+ }else if(restore){
   const cohort=retiredBobCohort(review),r5=r5Restoration(review);
   const history=historyPlacement(review)?historyCohort(review):undefined;
   if(diagnosticPlacement(review))need(history,'placement_alice_diagnostic_source_closed');
@@ -416,7 +444,8 @@ async function retirement(review,h){
   }
  }
  if(aliceRestoration(review)){
-  await originalBobPlacement(review,h);
+  if(aliceAfterBob(review))await originalBobBeforeAliceReturn(review,h);
+  else await originalBobPlacement(review,h);
   const bob=await profileRetirement(review.retiredBob,BOB.profile,h,{debian:true});
   need(observed.processReceipt.processGroup!==bob.processReceipt.processGroup||observed.processReceipt.start!==bob.processReceipt.start,
    'placement_alice_restore_distinct_browser_observations');
@@ -567,6 +596,19 @@ async function checkedBobCompletion(reference,cohort,h){
   'placement_alice_restore_original_bob_placement');
  return proof;
 }
+async function originalBobBeforeAliceReturn(review,h){
+ const proof=await checkedBobCompletion(review.retiredBob.placement,{
+  operationId:BOB_HISTORY.operationId,previousGraph:ALICE_FINAL.graph,graph:BOB_HISTORY.candidateGraph,
+ },h);
+ need(proof.sourceCommit===ALICE_AFTER_BOB_SOURCE&&proof.mode===BOB_ASSEMBLY&&proof.recordingAuthorized===false
+  &&proof.priorAliceGraphRetained===true&&proof.olderAliceGraphRetained===true
+  &&proof.diagnosticAliceGraphRetained===true&&proof.prereadyAliceGraphRetained===true
+  &&proof.v5AliceGraphRetained===true&&proof.priorBobGraphRetained===true,
+  'placement_alice_after_bob_prior_completion');
+ need(proof.backup===ALICE_AFTER_BOB_ARCHIVE&&(await h.inventory(proof.backup)).sha256===ALICE_FINAL.graph,'placement_alice_after_bob_archive_changed');
+ await aliceBrokerRestored(h);
+ await bobAfterAliceHistory(h);
+}
 async function originalBobPlacement(review,h){
  const cohort=retiredBobCohort(review),r5=r5Restoration(review);
  const proof=await checkedBobCompletion(review.retiredBob.placement,cohort,h);
@@ -583,8 +625,8 @@ function nativeGraph(inventory,review,h){
  need(p.schema===1&&p.selector==='browser-funded-leader,browser-owned-follower-recovery,browser-owned-reverse'&&p.bindingsVersion==='0.2.121'
   &&p.clientSourceCommit40===review.candidateClientCommit&&hex(p.buildSourceCommit,40)&&p.financialActivation===false
   &&p.sourceManifestSha256===n.nativeInputsDigest32&&p.moduleSha256===n.productGlueDigest32&&p.wasmSha256===n.productWasmDigest32,'placement_native_provenance_changed');
- if(historyPlacement(review)){
-  const selected=historyCohort(review);
+ if(historyPlacement(review)||aliceAfterBob(review)){
+  const selected=aliceAfterBob(review)?ALICE_AFTER_BOB_ADMISSION?.candidate:historyCohort(review);
   need(selected&&p.buildSourceCommit===selected.nativeSource&&p.candidateEvidenceSha256===selected.candidateEvidenceSha256,
    'placement_alice_history_native_admission');
  }
@@ -634,8 +676,8 @@ async function debianAssemblyProof(review,reviewPath,reviewSha256,head,h,mode){
   &&row.candidateEvidenceSha256===cohort.candidateEvidenceSha256&&row.assemblyLogSha256===cohort.assemblyLogSha256
   &&row.assemblyResultSha256===cohort.assemblyResultSha256&&row.assemblyTerminalSha256===cohort.assemblyTerminalSha256,
   'placement_bob_proof_scope');
- if(historyPlacement(review)){
-  const admitted=historyCohort(review);
+ if(historyPlacement(review)||aliceAfterBob(review)){
+  const admitted=aliceAfterBob(review)?ALICE_AFTER_BOB_ADMISSION?.candidate:historyCohort(review);
   need(admitted&&row.assemblyResultSha256===admitted.assemblyResultSha256
    &&row.assemblyTerminalSha256===admitted.assemblyTerminalSha256&&row.assemblyLogSha256===admitted.assemblyLogSha256
    &&row.nativeAdmissionSha256===admitted.nativeAdmissionSha256&&row.candidateEvidenceSha256===admitted.candidateEvidenceSha256,
@@ -911,7 +953,9 @@ async function execute(token,assertCurrent){
     ...(historyPlacement(review)?{priorAliceGraphRetained:true}:{}),...(diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review)||finalAlicePlacement(review)?{olderAliceGraphRetained:true}:{}),
     ...(prereadyPlacement(review)||v5Placement(review)||finalAlicePlacement(review)?{diagnosticAliceGraphRetained:true}:{}),
     ...(v5Placement(review)||finalAlicePlacement(review)?{prereadyAliceGraphRetained:true}:{}),
-    ...(finalAlicePlacement(review)?{v5AliceGraphRetained:true}:{})}:{})};
+    ...(finalAlicePlacement(review)?{v5AliceGraphRetained:true}:{}),
+    ...(aliceAfterBob(review)?{priorAliceGraphRetained:true,olderAliceGraphRetained:true,diagnosticAliceGraphRetained:true,
+     prereadyAliceGraphRetained:true,v5AliceGraphRetained:true,captureAliceArchiveRetained:true,priorBobGraphRetained:true}:{})}:{})};
   const readback=Buffer.from(canonical(result)+'\n');
   if(p.mode==='--resume'&&await optionalFile(join(review.out,'placement-readback.json')))need(hash(await h.read(join(review.out,'placement-readback.json'),65536))===hash(readback),'placement_retained_readback_changed');
   else await newFile(join(review.out,'placement-readback.json'),readback);
