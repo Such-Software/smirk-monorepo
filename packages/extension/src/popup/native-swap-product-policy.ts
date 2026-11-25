@@ -56,6 +56,8 @@ export const nativeProductExports: Readonly<Record<string, WebAssembly.ImportExp
 });
 // Read-only history observation is admitted only as a complete pair on newer products.
 const refundHistoryExports = ['platformleadersettlement_refundHistoryRequest', 'platformleadersettlement_observeRefundHistory'] as const;
+// Only newer reverse products carry the read-only pre-Ready history observation.
+const reverseHistoryExport = 'platformhistoricalprepared_inspectCreated';
 // Read-only candidate inspection, explicitly admitted as optional across product revisions.
 const optional = new Set(['platformownedjournal_inspectConnect',
   'platformownedjournal_inspectFollowerCandidate', 'platformownedjournal_inspectFollowerMessage',
@@ -110,7 +112,9 @@ export function assertNativeProductExports(entries: readonly WebAssembly.ModuleE
   const required=selector===REVERSE_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports,...nativeReverseExports}:selector===FOLLOWER_RECOVERY_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports,...nativeFollowerRecoveryExports}:selector===FOLLOWER_PRODUCT_SELECTOR?{...fixed,...nativeFollowerExports}:fixed;
   const seen = new Set<string>();
   for (const entry of entries) {
-    if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !((optional.has(entry.name) || closureNames.has(entry.name)) && entry.kind === 'function')))
+    const optionalFunction = optional.has(entry.name) || closureNames.has(entry.name)
+      || (selector === REVERSE_PRODUCT_SELECTOR && entry.name === reverseHistoryExport);
+    if (seen.has(entry.name) || (required[entry.name] !== entry.kind && !(optionalFunction && entry.kind === 'function')))
       policyRefusal('unadmitted');
     seen.add(entry.name);
   }

@@ -473,6 +473,20 @@ test('reverse ABI is an exact new profile preserving forward recovery and exclud
  assert.throws(()=>assertNativeProductExports(entries,(REVERSE_PRODUCT_SELECTOR+',browser-funded-leader-fixtures') as typeof REVERSE_PRODUCT_SELECTOR));
 });
 
+test('pre-Ready history export is optional and limited to reverse products', () => {
+  const follower = [...full(), ...Object.entries(nativeFollowerExports).map(([name, kind]) => ({ name, kind }))];
+  const recovery = [...follower, ...Object.entries(nativeFollowerRecoveryExports).map(([name, kind]) => ({ name, kind }))];
+  const reverse = [...recovery, ...Object.entries(nativeReverseExports).map(([name, kind]) => ({ name, kind }))];
+  const observed = { name: 'platformhistoricalprepared_inspectCreated', kind: 'function' as const };
+  assertNativeProductExports(reverse, REVERSE_PRODUCT_SELECTOR);
+  assertNativeProductExports([...reverse, observed], REVERSE_PRODUCT_SELECTOR);
+  assert.throws(() => assertNativeProductExports([...full(), observed]), /unadmitted/);
+  assert.throws(() => assertNativeProductExports([...follower, observed], FOLLOWER_PRODUCT_SELECTOR), /unadmitted/);
+  assert.throws(() => assertNativeProductExports([...recovery, observed], FOLLOWER_RECOVERY_PRODUCT_SELECTOR), /unadmitted/);
+  assert.throws(() => assertNativeProductExports([...reverse, { ...observed, kind: 'memory' }], REVERSE_PRODUCT_SELECTOR), /unadmitted/);
+  assert.throws(() => assertNativeProductExports([...reverse, observed, observed], REVERSE_PRODUCT_SELECTOR), /unadmitted/);
+});
+
 test('combined product seals distinct reverse origins and all retained follower classes before import',async()=>{
  const classes={PlatformLeaderSettlement:['metadata','ltcEvidenceRequest','sweepInclusionRequest','observeSettledSources','originalChildIdentity','free','__destroy_into_raw'],PlatformSettledSources:['inspect','free','__destroy_into_raw'],PlatformFollowerFundingOrigin:['consumeWithActor','free','__destroy_into_raw'],PlatformOwnedFollower:['recoveryPreparation','recoveryLtcRequest','recoveryWatchRequest','issueRecovery'],PlatformFollowerRecoveryIssued:['locator','create','free','__destroy_into_raw'],PlatformFollowerRecovery:['metadata','archive','authenticateArchive','fundingCurrent','fundingMetadata','reserveOnce','signedDepositOnce','close','free','__destroy_into_raw'],
  PlatformReverseMaker:['observe','transportBinding','prepareOfferOnce','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close','free','__destroy_into_raw'],
