@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
-import { assessAdmittedBobBtcPrimary } from './native-p8-bob-btc-readonly';
+import { assessAdmittedBobBtcPrimary, bobBtcRetainedPacketMaxBytes } from './native-p8-bob-btc-readonly';
 
 const code = readFileSync(new URL('./native-p8-bob-btc-readonly.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('native-p8-bob-btc-readonly.ts', code, ts.ScriptTarget.Latest, true);
@@ -53,7 +54,7 @@ function fixture({ lastHeight = 100, missingTerminal = false, cancelOnClose = fa
 
 test('closed Bob read refuses before evaluating an owner, packet or browser', async () => {
   const forbidden = new Proxy({}, { get() { throw new Error('synthetic input was touched'); } });
-  await assert.rejects(assessAdmittedBobBtcPrimary(forbidden as never,
+  await assert.rejects(assessAdmittedBobBtcPrimary(forbidden as never, forbidden as never,
     forbidden as never, () => { throw new Error('owner was touched'); }), /bob-btc-read-closed/);
 });
 
@@ -92,4 +93,23 @@ test('an owner cancellation during snapshot close suppresses an otherwise valid 
   f.retired!();
   await assert.rejects(f.invoke());
   assert.equal(f.events.at(-1), 'close');
+});
+
+test('private packet requires the reviewed exact bytes and canonical previous-input shape', () => {
+  const parser = ast.statements.find(value => ts.isFunctionDeclaration(value) &&
+    value.name?.text === 'retainedInputsForSelection');
+  assert.ok(parser);
+  const source = ts.transpileModule(parser.getText(ast), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+  const parse = new Function('sha256', 'bytesToHex', 'bobBtcRetainedPacketMaxBytes',
+    source + '\nreturn retainedInputsForSelection;')(
+    (bytes: Uint8Array) => bytes, hash, bobBtcRetainedPacketMaxBytes);
+  const data = [{ txid: 'a'.repeat(64), vout: 3 }];
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  assert.deepEqual(parse(bytes, hash(bytes)), data);
+  const altered = new TextEncoder().encode(JSON.stringify(data) + '\n');
+  assert.throws(() => parse(altered, hash(bytes)));
+  assert.throws(() => parse(altered, hash(altered)));
+  const extra = new TextEncoder().encode(JSON.stringify([{ ...data[0], amount: 99 }]));
+  assert.throws(() => parse(extra, hash(extra)));
 });

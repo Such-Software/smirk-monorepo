@@ -13,7 +13,6 @@ type RetainedInput = Readonly<{ txid: string; vout: number }>;
 type Selection = Readonly<{
   evidenceSha256: string;
   retainedInputsSha256: string;
-  retainedInputs: readonly RetainedInput[];
   validUntilMs: number;
 }>;
 type ReadSnapshot = Awaited<ReturnType<ReturnType<typeof WalletKeystore.utxoSpendGateFor>['openBackupSnapshot']>>;
@@ -23,16 +22,22 @@ const backend = 'https://api.smirk.cash/api/v1';
 function currentSelection(): Selection | null { return reviewedBobBtcReadonlySelection; }
 export function bobBtcReadonlySelected(): boolean { return currentSelection() !== null; }
 
-function retainedInputsForSelection(rows: readonly RetainedInput[], expectedSha: string): readonly RetainedInput[] {
+export const bobBtcRetainedPacketMaxBytes = 32 * 1024;
+
+function retainedInputsForSelection(bytes: Uint8Array, expectedSha: string): readonly RetainedInput[] {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > bobBtcRetainedPacketMaxBytes ||
+      bytesToHex(sha256(bytes)) !== expectedSha) throw new Error('bob-btc-retained-binding');
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const rows: unknown = JSON.parse(text);
   if (!Array.isArray(rows) || rows.length === 0 || rows.length > 256) throw new Error('bob-btc-retained-scope');
   const retained = rows.map(row => {
-    if (!row || !/^[0-9a-f]{64}$/.test(row.txid) || /^0+$/.test(row.txid)
+    if (!row || typeof row.txid !== 'string' || !/^[0-9a-f]{64}$/.test(row.txid) || /^0+$/.test(row.txid)
         || !Number.isSafeInteger(row.vout) || row.vout < 0 || row.vout > 0xffffffff)
       throw new Error('bob-btc-retained-scope');
-    return Object.freeze({ txid: row.txid, vout: row.vout });
+    return Object.freeze({ txid: row.txid as string, vout: row.vout as number });
   });
-  if (bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(retained)))) !== expectedSha)
-    throw new Error('bob-btc-retained-binding');
+  if (JSON.stringify(retained) !== text || new Set(retained.map(row => `${row.txid}:${row.vout}`)).size !== retained.length)
+    throw new Error('bob-btc-retained-encoding');
   return Object.freeze(retained);
 }
 
@@ -89,14 +94,18 @@ async function runFixedPrimaryBtcRead(
  * A private browser caller must already own the exact installed origin and the
  * enrolled Bob profile. This module has no UI, build flag or automation hook.
  */
-export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, runSignal: AbortSignal, assertOwnerCurrent: () => void) {
+export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, submitted: Uint8Array,
+  runSignal: AbortSignal, assertOwnerCurrent: () => void) {
   const selection = currentSelection();
   if (!selection) throw new Error('bob-btc-read-closed');
   const pin = currentPrivateBrowserCandidatePin(selection.evidenceSha256);
   if (!pin || pin.initial.source.algorithmId !== 'BasicSwap/BTC-XMR/reverse-settlement/v1' ||
       !Number.isSafeInteger(selection.validUntilMs) || selection.validUntilMs <= Date.now())
     throw new Error('bob-btc-read-binding');
-  const retained = retainedInputsForSelection(selection.retainedInputs, selection.retainedInputsSha256);
+  const retained = (() => {
+    try { return retainedInputsForSelection(submitted, selection.retainedInputsSha256); }
+    finally { submitted.fill(0); }
+  })();
   const wallet = owner.getUnlocked();
   const sessionSignal = owner.captureSessionSignal(wallet);
   const walletGeneration = owner.captureSessionGeneration();

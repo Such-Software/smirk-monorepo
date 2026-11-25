@@ -21,11 +21,11 @@ export function bindPrivateBobPopup(code: string, frame: string, coordinator: st
 import { assessAdmittedBobBtcPrimary, bobBtcReadonlySelected } from ${JSON.stringify(coordinator)};
 ` + code.replace(popupAnchor, `${popupAnchor}
       {bobBtcReadonlySelected() && session?.bootstrap?.userId && !session.error ? (
-        <PrivateBobBtcRead run={signal => {
+        <PrivateBobBtcRead run={(packet, signal) => {
           const wallet = nativeCurrentWallet();
           const owner = nativeOwnerNow();
           const selected = backendScope(api);
-          return assessAdmittedBobBtcPrimary(walletKeystore, signal, () => {
+          return assessAdmittedBobBtcPrimary(walletKeystore, packet, signal, () => {
             if (!nativeAppAlive.current || document.visibilityState !== 'visible' || !document.hasFocus() ||
                 nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current())
               throw new Error('Private Bob BTC owner changed.');
