@@ -272,7 +272,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='2e609d094cf48532ab11bada07fefbe5d2fa76ad113205e70720145262ed31c6','private-p8-stock-selection-changed');
+  need(hash(bytes)==='08c258b975933303f70c6594cb466320bda8e8c12f5eb9c697763087bcce5af4','private-p8-stock-selection-changed');
   return decodePrivateP8StockSelection(bytes);
 }
 function decodePrivateP8StockSelection(bytes) {
@@ -368,7 +368,9 @@ function decodePrivateP8StockSelection(bytes) {
         'private-p8-c8-publish-only-source-selection');
     }
     if(Object.hasOwn(entry,'acceptSuccessor'))validatePrivateP8AcceptSuccessor(pairId,entry);
-    else need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
+    else if(entry.publish===null&&Object.hasOwn(entry.terms?.owner??{},'minimumQuoteSha256')){
+      need(HASH.test(entry.precharge),'private-p8-reviewed-precharge-required');
+    }else need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
   }
   return Object.freeze(row.pairs);
@@ -1109,7 +1111,7 @@ export function checkPrivateP8StockOwnerSource(pairId,case32){
 /** Source policy fixes the reservation rows; this only materializes their fresh data reference. */
 export async function prechargePrivateP8StockOwner({pairId,directory,validUntil,campaign,campaignDirectory,oldIntentIds}){
  const pairs=privateP8StockSelection(),selected=selectPrivateP8Admission(pairId,null,pairs),profile=selected.precharge;
- need(!Object.hasOwn(pairs[pairId],'acceptSuccessor'),'private-p8-reviewed-stock-operation');
+ need(!Object.hasOwn(pairs[pairId],'acceptSuccessor')&&pairs[pairId].publish!==null,'private-p8-reviewed-stock-operation');
  need(same(profile.campaign,campaign)&&same(selected.owner.campaign,campaign)&&profile.campaignDirectory===campaignDirectory&&selected.owner.campaignDirectory===campaignDirectory&&same(profile.oldCampaignIntentIds,oldIntentIds),'private-p8-original-campaign-binding');
  need(directory.startsWith(path.join(os.homedir(),'Build')+'/'),'private-p8-precharge-directory');privateDirectory(directory);
  need(Number.isSafeInteger(validUntil)&&validUntil>Math.floor(Date.now()/1000)&&validUntil<=profile.notAfter,'private-p8-precharge-window');
