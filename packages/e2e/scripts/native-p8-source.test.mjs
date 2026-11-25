@@ -73,6 +73,8 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
  const closed=f.commit('test: closed readiness split'),split=objects(closed);
  for(const name of [budget,fixtures])f.write(name,'synthetic reviewed readiness-only '+name+'\n');
  const ready=f.commit('test: exact read-only readiness selector'),next=objects(ready);
+ for(const name of [budget,fixtures])f.write(name,'synthetic publication preparation '+name+'\n');
+ const preflight=f.commit('test: exact publication preparation'),prepared=objects(preflight);
  const replacements=[
   ['21f6d442525d6a378bca1e837f2a98c85632a72c',client],
   ['c2da6c759a00310a0e7f43c467296c7feb5b2fa5',old[0]],
@@ -82,6 +84,8 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
   ['1fc4869aafaac67e957e2c4136c740ddb760c85d',split[2]],
   ['41d4f21fdfb014075aa2f984bdbe53f4a87d2a3d',next[1]],
   ['78ba04a440e9988726be8a4382138aef123306d5',next[2]],
+  ['e0a29ce61107908bb1f954ee3e18b9795f4554ac',prepared[1]],
+  ['3695275847c3d32b767745865891fe2a23181992',prepared[2]],
   ['./native-p8-live-policy.mjs',new URL('./native-p8-live-policy.mjs',import.meta.url).href],
  ];
  // Run the production join against the disposable SHA identities.
@@ -90,6 +94,11 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
  const {privateAliceSourceJoin:joins}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
  const policy={...f.policy,pairId:'btc-xmr',clientSourceCommit40:client};
  const refused=error=>error.message==='p8-client-input-blobs-changed';
+ assert.equal(joins(f.root,policy).controllerSourceCommit40,preflight);
+ f.git('checkout',ready,'--',fixtures);
+ f.commit('test: preparation with earlier readiness test inputs');
+ assert.throws(()=>joins(f.root,policy),refused);
+ f.git('checkout','-q','--detach',ready);
  assert.equal(joins(f.root,policy).controllerSourceCommit40,ready);
  assert.throws(()=>joins(f.root,{...policy,clientSourceCommit40:alternate}),refused);
  assert.throws(()=>joins(f.root,{...policy,pairId:'ltc-wow'}),refused);

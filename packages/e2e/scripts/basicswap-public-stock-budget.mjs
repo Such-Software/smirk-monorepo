@@ -366,6 +366,20 @@ function completedBudgetCases(proof,snapshot,selected,controller){
 }
 
 const retainedStockProofs = new WeakMap();
+// Only a genuine three-history C09 proof can precede the ac2 pre-accept stop.
+const createdC09History = new WeakMap();
+const observedAc2History = new WeakMap();
+const AC2_CASE = 'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c';
+const AC2_EVIDENCE = Object.freeze({
+ retirementSha256:'3bfeed72b15af417ad4a2fa3d186d562bad7041a66658321f1fee446a1c73b02',
+ stockState3Sha256:'065e3d84bac8655f1927e157d2f54ea1feff5606232a70308c40fbb9ea3d2af3',
+ guardReadbackSha256:'97173ea344070be6634b62702bdd4797f33da3204217624c890408964d095e65',
+ originalFactsSha256:'fb5b9600c3d05d4e846471a0a446884195792ee678e2811f279801afbced2816',
+ signedOfferSha256:'cb62def2204cf15ae4bc0f3df7cd19b9579a7d52e5fd30f9886d42da59de08a2',
+ retainedCheckpointSha256:'2c87b5192ac86399b3b6742a759508765fe62ad418cac9e777ebfc8b03d8a7dd',
+});
+const AC2_PRIOR_ROWS_DIGEST = '592f899429f34d640ebc0186ce68543bef132aaaeb3bc78092ae7a28d6b4aa48';
+
 const retainedUnfundedBindings = new WeakMap();
 function verifyRetainedStockEvidence(refs,evidence,keys,cause){
  exact(refs,keys);exact(evidence,keys);
@@ -583,6 +597,67 @@ export function provePrivateP8RetainedC09(snapshot,selected,controller,admission
   }))),'private-p8-c09-retained-reservations');
  const proof=Object.freeze({...parentProof,retainedC09Case32:prior.case_id});
  retainedStockProofs.set(proof,structuredClone([...priorRows,...rows]));
+ if(createdHistory)createdC09History.set(proof,structuredClone({terminalSnapshot,device:quietHistory.device,inode:quietHistory.inode}));
+
+ return proof;
+}
+
+/** Carry forward the original 36 rows independently of any new accounting entry. */
+export function inspectPrivateP8Ac2Checkpoint(snapshot,case32){
+ need(typeof case32==='string'&&H.test(case32)&&case32!==AC2_CASE&&Array.isArray(snapshot?.reservations),'private-p8-ac2-successor-case');
+ const retained=[],current=new Set();
+ for(const row of snapshot.reservations){
+  const {caseId,asset,intentId}=row.intent;
+  if(caseId!==case32&&caseId!=='native-'+case32){retained.push(row);continue;}
+  const prefix=caseId===case32?'stock-':'native-';
+  need(['LTC','WOW'].includes(asset)&&intentId===prefix+case32+'-'+asset&&!current.has(intentId)
+    &&row.reportedTransactionId===null,'private-p8-ac2-successor-row');
+  current.add(intentId);
+ }
+ // Checked on the real immutable pre-successor book, including all four charged ac2 envelopes.
+ need(retained.length===36&&hash(Buffer.from(publicStockCanonical({
+  version:snapshot.version,campaign:snapshot.campaign,reservations:retained,
+ })))===AC2_PRIOR_ROWS_DIGEST,'private-p8-ac2-original-book-changed');
+ return retained.filter(row=>row.intent.caseId===AC2_CASE);
+}
+
+/** Called only with the digest from a protected future source selection. */
+export function readPrivateP8RetainedAc2(admission,raw,case32,quietHistory,now){
+ exact(admission,['schema','kind','case32','expiry']);exact(admission.expiry,['path','sha256']);
+ need(admission.schema===1&&admission.kind==='ltc-wow-retained-ac2-incoming'&&typeof case32==='string'&&H.test(case32)
+  &&case32!==AC2_CASE&&admission.case32===case32&&quietHistory?.case32===case32&&typeof admission.expiry.path==='string'
+  &&path.isAbsolute(admission.expiry.path)&&Buffer.isBuffer(raw)&&hash(raw)===admission.expiry.sha256,'private-p8-ac2-source-binding');
+ const value=decodeReviewedStockEvidence(raw);
+ exact(value,['schema','kind','case32','observedAt','offerExpiredAt','bidExpiredAt','bidState','offerState','device','inode',
+  'terminalSnapshot','previousSnapshot',...Object.keys(AC2_EVIDENCE),'retainedReservations','acceptPostDispatched','stockTransactionsAdded','financialAuthority']);
+ const old=value.previousSnapshot, next=value.terminalSnapshot, previousDigest='86adcb94f73830c4d8cc7f5f1052659f224dae55d91851e2af91955e68581be5';
+ const carried=['refundedOfferId28','refundedBidId28','retainedUnsignedBidId28','retainedUnsignedLockRowSha256'];
+ for(const snapshot of [old,next])exact(snapshot,['offerCount','bidCount','transactionCount','sha256',...carried]);
+ need(value.schema===1&&value.kind==='ltc-wow-ac2-original-incoming-bid-and-offer-expired'&&value.case32===AC2_CASE
+  &&value.offerState===4&&value.bidState===31&&value.offerExpiredAt===1795579760
+  &&Number.isSafeInteger(value.bidExpiredAt)&&value.bidExpiredAt>0&&value.bidExpiredAt<=value.offerExpiredAt
+  &&Number.isSafeInteger(now)&&Number.isSafeInteger(value.observedAt)&&value.offerExpiredAt<=value.observedAt&&value.observedAt<=now
+  &&value.retainedReservations===36&&value.acceptPostDispatched===false&&value.stockTransactionsAdded===0
+  &&value.financialAuthority===false&&Object.entries(AC2_EVIDENCE).every(([key,digest])=>value[key]===digest)
+  &&value.device===quietHistory.device&&value.inode===quietHistory.inode
+  &&hash(Buffer.from(publicStockCanonical({device:value.device,inode:value.inode,terminalSnapshot:old})))
+    ==='8e626f9b5c5f0080d948c6c6cca60615f2d9224a983b8928dd46e462a9b84228'
+  &&old.offerCount===5&&old.bidCount===7&&old.transactionCount===2&&old.sha256===previousDigest
+  &&next.offerCount===6&&next.bidCount===8&&next.transactionCount===2&&typeof next.sha256==='string'&&H.test(next.sha256)&&next.sha256!==previousDigest
+  &&same(next,quietHistory.terminalSnapshot)&&carried.every(key=>old[key]===next[key]),'private-p8-ac2-terminal-evidence');
+ const prior=Object.freeze({device:value.device,inode:value.inode,terminalSnapshot:Object.freeze(structuredClone(old))});
+ const proof=Object.freeze({case32,prior});
+ observedAc2History.set(proof,prior);
+ return proof;
+}
+
+export function provePrivateP8RetainedAc2(snapshot,case32,parentProof,observed){
+ const priorHistory=observedAc2History.get(observed);
+ const c09=createdC09History.get(parentProof), previous=retainedStockProofs.get(parentProof);
+ need(c09&&previous&&priorHistory&&observed.case32===case32&&parentProof.case32===case32&&same(c09,priorHistory),'private-p8-ac2-created-predecessor');
+ const rows=inspectPrivateP8Ac2Checkpoint(snapshot,case32);
+ const proof=Object.freeze({...parentProof,retainedAc2Case32:AC2_CASE});
+ retainedStockProofs.set(proof,structuredClone([...previous,...rows]));
  return proof;
 }
 
@@ -604,7 +679,7 @@ export function reservePublicStockExposure(budget,selected,controller,pending=nu
   need(pair.pairId==='ltc-wow'&&pending===null&&completed===null&&refunded.case32===c.case_id
     &&retainedStockProofs.has(refunded),'private-p8-retained-reservation-proof');
   reconciledRows=retainedStockProofs.get(refunded);
-  for(const caseId of [refunded.retainedCase32,refunded.retainedUnfundedCase32,refunded.retainedSuccessorUnfundedCase32,refunded.retainedC09Case32].filter(Boolean)){
+  for(const caseId of [refunded.retainedCase32,refunded.retainedUnfundedCase32,refunded.retainedSuccessorUnfundedCase32,refunded.retainedC09Case32,refunded.retainedAc2Case32].filter(Boolean)){
    need(same(reconciledRows.filter(row=>row.intent.caseId===caseId),snapshot.reservations.filter(row=>row.intent.caseId===caseId)),
      'private-p8-retained-stock-reservations');
   }

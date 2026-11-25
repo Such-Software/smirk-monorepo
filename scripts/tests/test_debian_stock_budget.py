@@ -395,6 +395,25 @@ class BudgetTest(unittest.TestCase):
                     self.assertEqual(list(root.iterdir()),[])
                     self.assertEqual(posts,[])
                     remote.stock_publication_fee_basis.return_value = fee
+                    unsigned = {k:v for k,v in packet.items() if k != 'signed'}
+                    prepared = b.remote_action(remote,unsigned,commit,'prepare')
+                    self.assertEqual(b.checked_prepared_action(maker,review,unsigned['reviewSha256'],prepared,self.now),
+                                     ('/json/offers/new',maker.offer_body(case,self.now)))
+                    self.assertEqual(list(root.iterdir()),[])
+                    self.assertEqual(posts,[])
+                    for changed in (prepared | {'body': prepared['body'] | {'valid_for_seconds':599}},
+                                    prepared | {'body': prepared['body'] | {'fee_rate_to':'9'}}):
+                        with self.assertRaises(b.Refusal):
+                            b.checked_prepared_action(maker,review,unsigned['reviewSha256'],changed,self.now)
+                    with self.assertRaisesRegex(b.Refusal,'ttl_would_change'):
+                        b.checked_prepared_action(maker,review,unsigned['reviewSha256'],prepared,case['valid_until']-650)
+                    existing = root / ('smirk-btc-stock-' + case['case_id'])
+                    existing.mkdir()
+                    with self.assertRaisesRegex(b.Refusal,'publication_journal_present'):
+                        b.remote_action(remote,unsigned,commit,'prepare')
+                    self.assertEqual(list(existing.iterdir()),[])
+                    self.assertEqual(posts,[])
+                    existing.rmdir()
                     result = b.remote_action(remote,packet,commit,'execute')
                     self.assertEqual(result['offerId28'],'2'*56)
                     self.assertFalse(result['settlementVerified'])

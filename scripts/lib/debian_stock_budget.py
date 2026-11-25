@@ -473,6 +473,8 @@ def remote_action(parent, packet, commit, mode):
                     now + HANDOFF_MAX_SECONDS, stock['offerExpiresAt'], stock['bidExpiresAt'],
                     packet['nativeOfferValidUntil'], selection['validUntil'], local_case['valid_until'])}
     if mode == 'prepare':
+        if local_review['action']['operation'] == 'publish':
+            require(not os.path.lexists(local_case['directory']), 'debian_stock_publication_journal_present')
         endpoint, body = prepare_action(maker, parent, review, original, selection, request, deadline, fee_quote)
         return {'phase': 'prepared', 'case32': selection['case32'], 'endpoint': endpoint, 'body': body,
                 'reviewSha256': packet['reviewSha256'], 'financialAuthority': False}
@@ -566,6 +568,29 @@ def remote_action(parent, packet, commit, mode):
         journal.close()
 
 
+def checked_prepared_action(maker, review, review_sha, prepared, now):
+    operation, case = review['action']['operation'], review['case']
+    require(type(prepared) is dict and set(prepared) == {'phase','case32','endpoint','body','reviewSha256','financialAuthority'}
+            and prepared['phase'] == 'prepared' and prepared['case32'] == case['case_id']
+            and prepared['reviewSha256'] == review_sha and prepared['financialAuthority'] is False,
+            'debian_stock_prepare_reply')
+    endpoint, body = prepared['endpoint'], prepared['body']
+    if operation == 'accept':
+        require(endpoint == '/json/bids/' + review['action']['bid_id'] and body == {'accept': True},
+                'debian_stock_accept_endpoint')
+    else:
+        ttl = body.get('valid_for_seconds') if type(body) is dict else None
+        require(type(ttl) is int and 600 <= ttl <= min(case['offer_ttl_secs'], case['valid_until'] - now + 5)
+                and endpoint == '/json/offers/new', 'debian_stock_publish_endpoint')
+        # The stock engine recomputes the TTL immediately before POST. Require
+        # its independently generated body to stay identical for this grant.
+        require(ttl == case['offer_ttl_secs'] and case['valid_until'] - now >= ttl + 90,
+                'debian_stock_publication_ttl_would_change')
+        expected = maker.offer_body(case, now)
+        require(body == expected | {'valid_for_seconds': ttl}, 'debian_stock_publication_terms_changed')
+    return endpoint, body
+
+
 def mac_action(parent, review, review_sha, journal, channel, original_raw, invoke, *, review_path=None, facts_sha=None, native_offer_expiry=None):
     """Run inside the genuine budget-owned child. Keep every unknown attempt in its original journal."""
     maker = parent.maker
@@ -591,24 +616,7 @@ def mac_action(parent, review, review_sha, journal, channel, original_raw, invok
         packet['nativeOfferValidUntil'] = int(native_offer_expiry)
         packet['handoff'] = wait_for_handoff(maker, review, journal, review_path, selection, packet, invoke, parent.source_commit())
     prepared = invoke('prepare', packet)
-    require(type(prepared) is dict and set(prepared) == {'phase','case32','endpoint','body','reviewSha256','financialAuthority'}
-            and prepared['phase'] == 'prepared' and prepared['case32'] == case['case_id']
-            and prepared['reviewSha256'] == review_sha and prepared['financialAuthority'] is False,
-            'debian_stock_prepare_reply')
-    endpoint, body = prepared['endpoint'], prepared['body']
-    if operation == 'accept':
-        require(endpoint == '/json/bids/' + review['action']['bid_id'] and body == {'accept': True},
-                'debian_stock_accept_endpoint')
-    else:
-        ttl = body.get('valid_for_seconds') if type(body) is dict else None
-        require(type(ttl) is int and 600 <= ttl <= min(case['offer_ttl_secs'], case['valid_until'] - int(time.time()) + 5)
-                and endpoint == '/json/offers/new', 'debian_stock_publish_endpoint')
-        # The stock engine recomputes the TTL immediately before POST. Require
-        # its independently generated body to stay identical for this grant.
-        require(ttl == case['offer_ttl_secs'] and case['valid_until'] - int(time.time()) >= ttl + 90,
-                'debian_stock_publication_ttl_would_change')
-        expected = maker.offer_body(case, int(time.time()))
-        require(body == expected | {'valid_for_seconds': ttl}, 'debian_stock_publication_terms_changed')
+    endpoint, body = checked_prepared_action(maker, review, review_sha, prepared, int(time.time()))
     if handoff:
         verify_handoff(packet['handoff'], review, selection, packet, parent.source_commit(), int(time.time()))
     journal.begin(operation, endpoint, body, review_sha)
