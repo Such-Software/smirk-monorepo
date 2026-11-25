@@ -8,11 +8,11 @@ export interface PrivateBrowserCandidatePin {
 }
 export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCandidatePin>[]=Object.freeze([
   {
-    "evidenceSha256": "630a19c3485d24650adf669e55b17dfc13eba3021ed0d41efea42d180c5189de",
+    "evidenceSha256": "0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0",
     "walletFingerprint": "58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3",
     "initial": {
       "schema": 1,
-      "reviewSha256": "043be368d6537eda6043a699888533eea72ebe83d83fdb1d05dc5f9a051ede23",
+      "reviewSha256": "d6d5dee4f1db4e9c767df1b4d71f091a3e0ed3147b8b692ebdad12d36004e83b",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
@@ -33,7 +33,7 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
     },
     "historical": {
       "schema": 1,
-      "reviewSha256": "043be368d6537eda6043a699888533eea72ebe83d83fdb1d05dc5f9a051ede23",
+      "reviewSha256": "d6d5dee4f1db4e9c767df1b4d71f091a3e0ed3147b8b692ebdad12d36004e83b",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
