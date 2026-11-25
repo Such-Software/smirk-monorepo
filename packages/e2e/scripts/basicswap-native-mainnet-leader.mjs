@@ -144,7 +144,43 @@ function validateBtcF15AcceptSuccessor(pairId,entry){
  return row;
 }
 
+const LTC_C8_ACCEPT_KIND='ltc-wow-c8cf-published-accept';
+const LTC_C8_PUBLICATION=Object.freeze({
+ case32:"c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b",
+ caseBindingSha256:"70b15d565ee89d3febe5569b76102c539b5de82825a02b82dfe727fb1ebe3fb4",
+ publishReviewSha256:"11b3a7286a444c9d058a19ca8e51f138f837d36809eb017a00523f44a7a8494e",
+ publishIntentSha256:"76f340f47c175dcf1fc96639b275c6d2bcc59f6a4c16fe19bab1b1ee3cac560a",
+ publishReceiptSha256:"1e4daccfdcfcbee6c33836dd2d0b7c383950c0d5f9d2397e4bfc7e65f7292f58",
+ offerId28:"000000006b0660daa57436a5ebb936214ca5449cab31644ba480000e",
+ offerWireDigest32:"216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8",
+ offerExpiresAt:1795590715,
+ ownerDeadline:1795590713,
+ predecessorClientSourceCommit40:"8586977e907693d98e985050c04c3dd4f5bfe382",
+});
+function validateLtcC8AcceptSuccessor(pairId,entry){
+ const row=entry.acceptSuccessor,{owner,precharge}=entry.terms??{};
+ exact(row,['schema','kind','clientSourceCommit40','actorArtifactSha256','actorStageReadbackSha256',...Object.keys(LTC_C8_PUBLICATION)]);
+ need(pairId==='ltc-wow'&&row.schema===1&&row.kind===LTC_C8_ACCEPT_KIND
+  &&Object.entries(LTC_C8_PUBLICATION).every(([key,value])=>row[key]===value)
+  &&entry.session===true&&entry.publish===null&&entry.precharge===null&&!Object.hasOwn(entry,'publishRecovery')
+  &&row.clientSourceCommit40==='7b0c971dcc70dc3c77de3690373d464153919f00'
+  &&row.actorArtifactSha256==='94a0b694cfc551d3bab013a2a080295e8240eb4531b5077733aeb0e55ec7c23a'
+  &&typeof row.actorStageReadbackSha256==='string'&&HASH.test(row.actorStageReadbackSha256)
+  &&owner?.pairId===pairId&&precharge?.pairId===pairId
+  &&owner.clientSourceCommit40===row.clientSourceCommit40&&precharge.clientSourceCommit40===row.clientSourceCommit40,
+ 'private-p8-c8-accept-only-publication');
+ const previous=row.predecessorClientSourceCommit40;
+ const terms={owner:{...owner,clientSourceCommit40:previous},precharge:{...precharge,clientSourceCommit40:previous}};
+ const history=Object.fromEntries(Object.entries(entry)
+  .filter(([key])=>!['terms','publish','precharge','session','acceptSuccessor'].includes(key)));
+ need(hash(Buffer.from(stable(terms)))==='dc3e6a663d02eae6de7f60bd74f08ece563a19f611330795a73a66e1cf4b339e'
+  &&hash(Buffer.from(stable(history)))==='dad18e3a7baeb2e31208b84d69ce2a010f9c2edf2e60d0929a586e69817d9442',
+ 'private-p8-c8-original-terms-and-retained-history');
+ return row;
+}
+
 export function validatePrivateP8AcceptSuccessor(pairId,entry) {
+  if(entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)return validateLtcC8AcceptSuccessor(pairId,entry);
   if(entry.acceptSuccessor?.kind==='btc-xmr-f15b-published-accept')return validateBtcF15AcceptSuccessor(pairId,entry);
   const row=entry.acceptSuccessor;
   exact(row,['schema','kind','case32','predecessorClientSourceCommit40','clientSourceCommit40','caseBindingSha256',
@@ -174,9 +210,11 @@ export function validatePrivateP8AcceptSuccessor(pairId,entry) {
 
 export function verifyPrivateP8AcceptSuccessor(row,controller,facts,intentRaw,receiptRaw) {
   const binding=hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))));
-  const btc=row.kind==='btc-xmr-f15b-published-accept';
+  const btc=row.kind==='btc-xmr-f15b-published-accept',c8=row.kind===LTC_C8_ACCEPT_KIND;
   need(controller.schema===5&&controller.case.pairId===(btc?'btc-xmr':'ltc-wow')&&controller.case.case_id===row.case32
     &&(!btc||String(row.offerExpiresAt)===facts?.offer?.validUntil&&Math.floor(Date.now()/1000)<row.offerExpiresAt)
+    &&(!c8||String(row.offerExpiresAt)===facts?.offer?.validUntil&&controller.case.valid_until===row.ownerDeadline
+      &&Math.floor(Date.now()/1000)<row.ownerDeadline)
     &&controller.action.operation==='accept'&&controller.action.offer_id===row.offerId28
     &&facts?.clientSourceCommit40===row.clientSourceCommit40&&facts.offer?.offerId28===row.offerId28
     &&facts.offer.digest32===row.offerWireDigest32&&binding===row.caseBindingSha256
@@ -196,7 +234,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='12ea528ceeb27fd4741dd8b17133dd2b2f7238e4561cc1f03dc7d966b1b94ee3','private-p8-stock-selection-changed');
+  need(hash(bytes)==='19290a832d57974fdad6446d1b87f066bac22336d6fdc83e5f2b4f6870f95f77','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -265,7 +303,9 @@ function privateP8StockSelection() {
     }
     if(Object.hasOwn(entry,'retainedAc2')){
       need(pairId==='ltc-wow'&&HASH.test(futureCase)&&futureCase!==ac2Case&&entry.retainedAc2?.case32===futureCase
-        &&entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')&&!Object.hasOwn(entry,'publishRecovery')
+        &&!Object.hasOwn(entry,'publishRecovery')
+        &&(entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')
+          ||futureCase===LTC_C8_PUBLICATION.case32&&entry.session===true&&entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)
         &&entry.quietHistory?.case32===futureCase&&entry.retainedC09?.evidence?.createdAssessment?.sha256==='18f69f28fc21904b0b1411d555c78dcca1abe4f4431bc5f8e948905e81afa809',
         'private-p8-ac2-source-selection');
     }
