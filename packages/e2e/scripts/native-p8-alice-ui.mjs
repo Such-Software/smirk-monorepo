@@ -57,7 +57,7 @@ export async function waitForPrivateP8Deposit({current,readMetadata,observe,proj
  }while(Date.now()<deadline);need(false,'p8-deposit-readiness-unknown');
 }
 /** Context and page come only from this caller's retained browser owner. */
-export async function drivePrivateAliceP8Ui({context,page,origin,review,password,assertCurrent,stock,footageTypes,signal}){
+export async function drivePrivateAliceP8Ui({context,page,origin,review,coldRecovery,password,assertCurrent,stock,footageTypes,signal}){
  need(isBoundRuntimeReview(review),'p8-ui-review-not-admitted');
  const scope=pairScope(review.pairId);
  const end=Math.min(Date.now()+MAX_SESSION_MS,review.validUntil),journal=createEffectJournal(review.out,review.case32),clips=[];
@@ -165,7 +165,15 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,password
   const accept=journal.before('stock-accept',recovery());try{await stock.accept(facts);journal.outcome(accept,'observed');}catch(error){journal.outcome(accept,'unknown');throw error;}
   await waitControl('reverse-requester-accept-reverse',{rearmRequester:true});await startClip('02-settlement');await tap('reverse-requester-accept-reverse','Verify accepted swap response');await tap('reverse-requester-take-handoff','Continue as UTXO payer');
   await tap('reverse-leader-'+review.catalogMode+'-catalog','Open reviewed recovery catalog');await tap('reverse-leader-materialize','Prepare genuine native graph');await tap('reverse-leader-publish-accept','Send swap leader response');await tap('reverse-leader-listen','Listen for recovery message');await waitControl('reverse-leader-prepare-recovery');await tap('reverse-leader-prepare-recovery','Verify peer recovery message');await tap('reverse-leader-'+review.storeMode+'-store','Open reviewed settlement store');await page.getByTestId('reverse-leader-sweep-fee').fill((BigInt(review.feeCaps.privacySweepAtoms)/10n**BigInt(scope.privacyDecimals)).toString()+'.'+(BigInt(review.feeCaps.privacySweepAtoms)%10n**BigInt(scope.privacyDecimals)).toString().padStart(scope.privacyDecimals,'0'));await tap('reverse-leader-prepare-settlement','Prepare native settlement');await tap('reverse-leader-take-settlement','Review native settlement');await readMetadata();await tap('native-settlement-watch','Register native swap watch');await tap('native-settlement-backup-prepare','Prepare encrypted recovery backup');
-  await privateWork(async()=>{const downloaded=page.waitForEvent('download');await page.getByTestId('native-settlement-backup-save').click();const download=await downloaded,path=join(review.out,'original-product-recovery.smkr');await download.saveAs(path);chmodSync(path,0o600);backup={path,sha256:hash(publicFile(path,8*1024*1024))};const choosing=page.waitForEvent('filechooser');await page.getByTestId('native-settlement-backup-reopen').click();await (await choosing).setFiles(path);});await tap('native-settlement-backup-verify','Verify saved product recovery file');
+  await privateWork(async()=>{const downloaded=page.waitForEvent('download');await page.getByTestId('native-settlement-backup-save').click();const download=await downloaded,path=join(review.out,'original-product-recovery.smkr');await download.saveAs(path);chmodSync(path,0o600);backup={path,sha256:hash(publicFile(path,coldRecovery?32*1024*1024:8*1024*1024))};const choosing=page.waitForEvent('filechooser');await page.getByTestId('native-settlement-backup-reopen').click();await (await choosing).setFiles(path);});await tap('native-settlement-backup-verify','Verify saved product recovery file');
+  if(coldRecovery)await privateWork(async()=>{
+    const {verifyOriginallyDownloadedCreatedFile}=await import('./native-p8-created-cold-challenge.mjs');
+    await verifyOriginallyDownloadedCreatedFile({page,review,selected:coldRecovery,backup,password,current,readMetadata,signal});
+  });
+  if(coldRecovery){
+    await idle();current();const fund=await unique(page.getByTestId('native-settlement-fund'));
+    need(await fund.isEnabled()&&await page.locator('[role="alert"]:visible').count()===0,'p8-cold-original-funding-unavailable');
+  }
   fundingPending=true;await effect('fund-lock','native-settlement-fund','Fund exact native UTXO lock');await footage.result('UTXO funding dispatched and recovery retained');await stopClip();
   // Long chain waits run without a recorder. Each later clip has its own clock.
   await startClip('03-funding-message',{allowUnavailable:true});await effect('msg4','native-settlement-msg4','Send native funding message');await footage?.settled('Funding message dispatched');await stopClip();

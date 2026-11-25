@@ -7,9 +7,9 @@ const digest=()=>hash(randomBytes(16));
 const path=new URL('./native-p8-created-cold-challenge.mjs',import.meta.url);
 const built=await build({entryPoints:[path.pathname],platform:'node',format:'esm',bundle:true,write:false,plugins:[{
   name:'inert-chromium',setup(b){b.onResolve({filter:/native-settlement-recovery-browser\.mjs$/},()=>({path:'inert',namespace:'test'}));
-    b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const createCreatedColdRecoverySupervisor=(options)=>globalThis.__coldOwnerTest(options)'}));},
+    b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const createCreatedColdRecoverySupervisor=(options,tool)=>globalThis.__coldOwnerTest(options,tool),checkCreatedColdRecoveryPackage=(...args)=>globalThis.__checkColdPackage(...args)'}));},
 }]});
-const {runCreatedColdChallenge}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const {runCreatedColdChallenge,selectedCreatedColdPackage,checkSelectedCreatedColdPackage,verifyOriginallyDownloadedCreatedFile}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 
 test('the two retired browsers bind original downloads, preserve challenge scope, and read the enrolled carrier once',async()=>{
  for(const mode of ['normal','changed-request','wrong-source','changed-file','bad-import','wrong-tag-file','incomplete-retirement']){
@@ -18,12 +18,12 @@ test('the two retired browsers bind original downloads, preserve challenge scope
     productWasmDigest32:digest(),sourceCommit40:randomBytes(20).toString('hex'),walletWasmDigest32:digest()};
   const expected={source,caseId:digest(),descriptorDigest32:digest(),metadataDigest32:digest(),backendUrl:'https://api.smirk.cash/api/v1',apiStyle:'namespaced'};
   const requestBytes=Buffer.from(JSON.stringify({file32,nonce32,expected}));
-  const tag=digest(),approved={coldArtifactDigest32:digest(),sourceDigest32:hash(JSON.stringify(source)),savedArchiveDigest32:file32,originalRequestDigest32:hash(requestBytes)};
+  const tag=digest(),approved={coldArtifactDigest32:digest(),coldChromiumDigest32:digest(),sourceDigest32:hash(JSON.stringify(source)),savedArchiveDigest32:file32,originalRequestDigest32:hash(requestBytes)};
   if(mode==='changed-request')approved.originalRequestDigest32=digest();
   if(mode==='wrong-source')approved.sourceDigest32=digest();
   if(mode==='changed-file')archive.fill(0);
   const phases=[],observations=[];let passwords=0,closed=false,created=false;
-  globalThis.__coldOwnerTest=async options=>{created=true;assert.equal(options.artifactDigest32,approved.coldArtifactDigest32);return{
+  globalThis.__coldOwnerTest=async (options,tool)=>{assert.equal(tool,approved.coldChromiumDigest32);created=true;assert.equal(options.artifactDigest32,approved.coldArtifactDigest32);return{
     async runPhase(phase,work,observe){
       phases.push(phase);
       await work({page:{async evaluate(_fn,data){
@@ -48,5 +48,52 @@ test('the two retired browsers bind original downloads, preserve challenge scope
      else assert(closed);
    }
   }finally{delete globalThis.__coldOwnerTest;}
+ }
+});
+
+test('the exact original offer binds the cold package and browser through the reviewed capture scope',async()=>{
+ const review={mode:'run',case32:'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c',pairId:'ltc-wow',wallet:'alice',artifactSha256:digest(),
+   offer:{digest32:'9eebeab1e9a48dad3aa271f54e9f808b1997583e773b1df25d3e59f2da59b323'}};
+ const scope=Object.freeze({case32:review.case32,publishedOffer:review.offer,coldArtifactDirectory:'/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/cold-verifier/extension',
+   coldArtifactDigest32:'87b98f5239a8f3ae55b946b90bafd2bbab97244b9bcb1c9ab2976470a776a458',coldSourceDigest32:'4e89002704355187e4d71ab1c645f9f4ae03f0a6dec306a5e4688e36d97c2f05',coldChromiumDigest32:'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801'});
+ const selected=selectedCreatedColdPackage(review,scope);
+ globalThis.__checkColdPackage=(...args)=>assert.deepEqual(args,[scope.coldArtifactDirectory,scope.coldArtifactDigest32,scope.coldChromiumDigest32]);
+ try{await checkSelectedCreatedColdPackage(selected);}finally{delete globalThis.__checkColdPackage;}
+ for(const changes of [{wallet:'bob'},{pairId:'btc-xmr'},{mode:'assess'},{offer:{digest32:digest()}}])assert.throws(()=>selectedCreatedColdPackage({...review,...changes},scope));
+ assert.equal(selectedCreatedColdPackage({...review,case32:digest()},scope),null);
+ for(const changes of [{coldArtifactDirectory:'/tmp/other'},{coldArtifactDigest32:review.artifactSha256},{coldChromiumDigest32:digest()},{coldSourceDigest32:digest()}])
+   assert.throws(()=>selectedCreatedColdPackage(review,Object.freeze({...scope,...changes})));
+ assert.throws(()=>selectedCreatedColdPackage(review,null));
+});
+
+test('the original Ready UI verifies the returned file after both cold children retire and rejects a replaced case',async()=>{
+ const {mkdtemp,writeFile,readFile,realpath,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os');
+ for(const changeCase of [false,true]){
+   const out=await mkdtemp(join(await realpath(tmpdir()),'smirk-original-cold-unit-')),archive=randomBytes(64),file32=hash(archive),nonce32=digest();
+   const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',nativeInputsDigest32:digest(),productGlueDigest32:digest(),
+    productWasmDigest32:digest(),sourceCommit40:randomBytes(20).toString('hex'),walletWasmDigest32:digest()};
+   const expected={source,caseId:digest(),descriptorDigest32:digest(),metadataDigest32:digest(),backendUrl:'https://api.smirk.cash/api/v1',apiStyle:'namespaced'};
+   let metadata={session32:digest(),graphDigest32:digest(),unsignedLockTxid:digest(),checkpointDigest32:digest()},requested=false,restored=false,accepted=false,visible=false;
+   const tag=digest(),original={file32,nonce32,expected},artifactDigest32=digest(),backup={path:join(out,'archive'),sha256:file32};
+   const page={waitForEvent:async()=>({suggestedFilename:()=>'smirk-restore-verification-request.json',async saveAs(file){assert(requested);await writeFile(file,JSON.stringify(original),{mode:0o600});}}),
+     getByTestId(id){
+       if(id==='native-settlement-cold-request')return{waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{requested=true;}};
+       if(id==='native-settlement-cold-response')return{count:async()=>1,isEnabled:async()=>true,async setInputFiles(file){assert(restored);assert.equal(JSON.parse(await readFile(file)).tag,tag);accepted=true;}};
+       assert.equal(id,'native-settlement-backup-file');return{getByText:()=>({waitFor:async()=>{assert(accepted);visible=true;}})};
+     }};
+   globalThis.__coldOwnerTest=async()=>({async runPhase(phase,work,observe){
+     await work({page:{evaluate:async()=>phase==='verify'?{kind:'created-cold-archive-verification',phase,archiveDigest32:file32,tag,resourcesRetired:true}:
+       {kind:'created-archive-quarantine-import',phase,state:'imported-awaiting-historical-verification',archiveDigest32:file32,caseId:expected.caseId,metadataDigest32:expected.metadataDigest32,resourcesRetired:true}}});
+     const t={phase,ok:true,workCompleted:true,retirementUnknown:false,pendingTasks:0,deniedApplicationRequests:0,ownedPageTerminal:true,profile:{retained:true},
+       process:{directChildTerminal:true,groupAbsent:true,cdpDisconnected:true},artifactDigest32};
+     await observe(t);return t;
+   },async close(){restored=true;if(changeCase)metadata={...metadata,checkpointDigest32:digest()};}});
+   try{
+     await writeFile(backup.path,archive,{mode:0o600});
+     const task=verifyOriginallyDownloadedCreatedFile({page,review:{out},selected:{directory:'inert',digest32:artifactDigest32,sourceDigest32:hash(JSON.stringify(source)),chromiumDigest32:digest()},
+       backup,password:randomBytes(24).toString('hex'),current(){},readMetadata:async()=>metadata,signal:new AbortController().signal});
+     if(changeCase){await assert.rejects(task);assert(!accepted);}
+     else{await task;assert(accepted&&visible);const terminal=JSON.parse(await readFile(join(out,'cold','verify-terminal.json')));assert(terminal.ok);}
+   }finally{delete globalThis.__coldOwnerTest;await rm(out,{recursive:true,force:true});}
  }
 });
