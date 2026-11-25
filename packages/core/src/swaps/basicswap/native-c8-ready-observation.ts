@@ -41,6 +41,8 @@ function publicRow(bytes: Uint8Array, expected: string): Record<string, unknown>
   return value as Record<string, unknown>;
 }
 
+export function c8ReadyObservationAvailable(): boolean { return reviewedC8ReadyRead !== null; }
+
 /** Called only by a private one-use original-profile observer after its exclusive browser/custody check. */
 export async function observeOriginalC8Ready(owner: WalletKeystore, wallet: UnlockedWallet,
   input: Readonly<{ archive: Uint8Array; requestIdentity: Uint8Array; ownedInput: Uint8Array; signal: AbortSignal }>) {
