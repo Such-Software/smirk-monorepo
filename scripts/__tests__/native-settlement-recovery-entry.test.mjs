@@ -9,21 +9,22 @@ const {NativeSettlementBackupRefusal}=await tsImport(compiledAuthorityUrl,import
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const algorithm='BasicSwap/LTC-WOW/leader-settlement/v1';
 let identity=0;
-async function environment(t,{phase='import',version=1,occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
+async function environment(t,{phase='import',version=1,created=false,occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
  const calls=[],listeners=new Map(),archive=randomBytes(96),password=randomBytes(32).toString('hex');
  const source={sourceCommit40:'a'.repeat(40),nativeInputsDigest32:hash('inputs'),productWasmDigest32:hash('product'),productGlueDigest32:hash('glue'),walletWasmDigest32:hash('wallet'),algorithmId:algorithm};
  const expected={caseId:hash('case'),descriptorDigest32:hash('descriptor'),source,metadataDigest32:hash('metadata'),backendUrl:'https://source.invalid/api/v1',apiStyle:'namespaced'};
  const target={},admission={},wallet={},restart={},ref={};let registeredSignal,release,restoreEntered;
  const entered=new Promise(resolve=>{restoreEntered=resolve;});
  const control=new Promise(resolve=>{release=resolve;});
- const env={calls,source,backupRefusal:NativeSettlementBackupRefusal,api:{url:'',style:'flat',epoch:0,getBackendGeneration(){return this.epoch;},getBaseUrl(){return this.url;},getWalletApiStyle(){return this.style;},setBaseUrl(value){calls.push('api-url');this.url=value;this.epoch++;},setWalletApiStyle(value){calls.push('api-style');this.style=value;this.epoch++;}},
+ const env={calls,source,created,backupRefusal:NativeSettlementBackupRefusal,api:{url:'',style:'flat',epoch:0,getBackendGeneration(){return this.epoch;},getBaseUrl(){return this.url;},getWalletApiStyle(){return this.style;},setBaseUrl(value){calls.push('api-url');this.url=value;this.epoch++;},setWalletApiStyle(value){calls.push('api-style');this.style=value;this.epoch++;}},
  registry:{utxo:null,lws:null,setUtxo(_,value){this.utxo=value;},setLws(_,value){this.lws=value;}},
  async readBackend(){calls.push('read-backend');return{url:expected.backendUrl,apiStyle:expected.apiStyle,chosenAt:1};},
  keystore:{async getState(){calls.push('cold-state');return{kind:phase==='verify'?'locked':'empty'};},
  async stageNativeSettlementRestoreHeader(bytes,digest,signal){calls.push('stage');assert.ok(bytes!==archive);assert.equal(hash(bytes),digest);registeredSignal=signal;return target;},
  captureNativeUnlockAdmission(signal){calls.push('admission');if(phase==='import')assert.equal(signal,registeredSignal);else registeredSignal=signal;return admission;},
  async unlockForNative(value,permit){calls.push('unlock');assert.equal(value===password,true);assert.equal(permit,admission);return wallet;},assertUnlockedWallet(value){assert.equal(value,wallet);},
- async captureNativeSettlementBackupCodec(value){calls.push('codec');assert.equal(value,wallet);return{identifyVersion(bytes){calls.push('version');assert.equal(hash(bytes),hash(archive));return version;},close(){calls.push('close-codec');}};},
+ async captureNativeSettlementBackupCodec(value){calls.push('codec');assert.equal(value,wallet);return{identifyVersion(bytes){calls.push('version');assert.equal(hash(bytes),hash(archive));if(version===5)throw new NativeSettlementBackupRefusal('schema');return version;},
+   async openPreservedCreatedFile(bytes){assert.equal(hash(bytes),hash(archive));calls.push('created-authenticated');},close(){calls.push('close-codec');}};},
  async prepareNativeSettlementRestore(value,tgt,context){calls.push('prepare');assert.equal(value,wallet);assert.equal(tgt,target);assert.deepEqual(context,expected);return ref;},
  async captureNativeSettlementRestart(value,bytes,digest,context,signal){calls.push('restart');assert.equal(value,wallet);assert.equal(signal,registeredSignal);assert.deepEqual(context,expected);assert.equal(hash(bytes),digest);return restart;},
  async closeNativeSettlementRestoreTarget(value){calls.push('close-target');assert.equal(value,target);},async lock(){calls.push('lock');if(cleanupFailure)throw false;}},
@@ -32,6 +33,9 @@ async function environment(t,{phase='import',version=1,occupied=false,failRestor
  async closeRestart(value){calls.push('close-restart');assert.equal(value,restart);},async initializeWallet(){calls.push('wallet-init');},async initializeProduct(){calls.push('product-init');}};
  env.keystore.prepareNativeSettlementMultiRestore=async(...args)=>{calls.push('prepare-multi');assert.equal(version,2);return env.keystore.prepareNativeSettlementRestore(...args);};
  env.keystore.captureNativeSettlementMultiRestart=async(...args)=>{calls.push('restart-multi');assert.equal(version,2);return env.keystore.captureNativeSettlementRestart(...args);};
+ env.keystore.prepareCreatedArchiveRehearsal=async(...args)=>{calls.push('prepare-created');assert(phase==='import'&&version===5&&created);return env.keystore.prepareNativeSettlementRestore(...args);};
+ env.keystore.reopenCreatedArchiveRehearsal=async(value,bytes,digest,context,signal)=>{calls.push('reopen-created');assert.equal(value,wallet);assert.equal(signal,registeredSignal);
+  assert.deepEqual(context,expected);assert.equal(hash(bytes),digest);return{kind:'created-archive-quarantine-reopened',archiveDigest32:digest,readyCases:3,preservedChildren:1,financialAuthority:wrongResult};};
  env.probeMulti=async(...args)=>{calls.push('probe-multi');assert.equal(version,2);return env.probe(...args);};
  const originals=new Map();function install(name,value){originals.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
  install('__recoveryUnit',env);install('location',{href:`chrome-extension://testidentity/recovery.html?phase=${phase}`});install('chrome',{runtime:{id:'testidentity'},storage:{local:{async get(){calls.push('local-inventory');return occupied?{occupied:true}:{};}},session:{async get(){calls.push('session-inventory');return{};}}}});
@@ -40,7 +44,7 @@ async function environment(t,{phase='import',version=1,occupied=false,failRestor
  install('localStorage',{length:0});install('sessionStorage',{length:0});install('navigator',{locks:{async query(){return{held:[],pending:[]};}}});install('indexedDB',{async databases(){return[];}});
  const modules={
  '@smirk/core':`const e=globalThis.__recoveryUnit;export const api=e.api;export const chainProviders={setUtxo:(a,v)=>e.registry.setUtxo(a,v),setLws:(a,v)=>e.registry.setLws(a,v),utxo:()=>e.registry.utxo,lws:()=>e.registry.lws};export class SmirkUtxoProvider{};export class SmirkLwsProvider{};export const readBackendConfig=()=>e.readBackend();`,
- '@smirk/core/internal/wallet-authority':`const e=globalThis.__recoveryUnit;export const NativeSettlementBackupRefusal=e.backupRefusal;export const restoreNativeSettlement=(...a)=>e.restore(...a),closeNativeSettlementRestart=(...a)=>e.closeRestart(...a),canonicalJson=JSON.stringify,NATIVE_SETTLEMENT_BACKUP_ALGORITHM=${JSON.stringify(algorithm)},utxoProviderGeneration=()=>1,lwsProviderGeneration=()=>1;`,
+ '@smirk/core/internal/wallet-authority':`const e=globalThis.__recoveryUnit;export const requestsCreatedArchiveFile=()=>globalThis.__recoveryUnit.created;export const NativeSettlementBackupRefusal=e.backupRefusal;export const restoreNativeSettlement=(...a)=>e.restore(...a),closeNativeSettlementRestart=(...a)=>e.closeRestart(...a),canonicalJson=JSON.stringify,NATIVE_SETTLEMENT_BACKUP_ALGORITHM=${JSON.stringify(algorithm)},utxoProviderGeneration=()=>1,lwsProviderGeneration=()=>1;`,
  '@smirk/wasm':`export const walletWasmArtifactDigest=()=>({state:'ready',digest32:globalThis.__recoveryUnit.source.walletWasmDigest32});`,
  '../popup/singletons':`export const storage={},walletKeystore=globalThis.__recoveryUnit.keystore;`,
  '../popup/wasm-init':`export const ensureWasmInit=()=>globalThis.__recoveryUnit.initializeWallet();`,
@@ -173,4 +177,18 @@ test('authenticated version decoding failure retires the codec and refuses every
  await assert.rejects(e.run());assert.ok(e.calls.includes('close-codec'));assert.ok(e.calls.includes('close-target'));
  for(const call of ['prepare','prepare-multi','restart','restart-multi','restore','probe','probe-multi'])assert.equal(e.calls.includes(call),false);
  assert.ok(e.archive.every(value=>value===0));
+});
+
+for(const phase of ['import','verify'])test('the private V5 '+phase+' reads the exact file and retains a distinct quarantine result',async t=>{
+ const closed=await environment(t,{version:5,phase});await assert.rejects(closed.run());
+ assert(!closed.calls.includes('created-authenticated'));assert(!closed.calls.includes('reopen-created'));
+ const e=await environment(t,{version:5,created:true,phase});const result=await e.run();
+ assert(e.calls.includes('created-authenticated'));assert(e.calls.includes(phase==='import'?'prepare-created':'reopen-created'));
+ assert.equal(result.kind,phase==='import'?'created-archive-quarantine-import':'created-archive-quarantine-reopened');
+ if(phase==='verify')assert.equal(result.financialAuthority,false);
+ assert(!e.calls.includes('probe'));assert.equal(e.calls.at(-1),'lock');
+});
+test('the V5 rehearsal rejects a report with financial authority',async t=>{
+ const e=await environment(t,{version:5,created:true,phase:'verify',wrongResult:true});await assert.rejects(e.run());
+ assert(e.calls.includes('reopen-created'));assert.equal(e.calls.at(-1),'lock');
 });

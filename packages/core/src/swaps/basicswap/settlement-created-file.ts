@@ -9,8 +9,8 @@ import {withNativeCreatedArchiveSource} from './protocol-bridge-host';
 
 /** Save and reopen through the normal browser/desktop file owner. The readback attests preservation only. */
 export async function prepareCreatedArchiveFile(wallet:UnlockedWallet,codec:NativeSettlementBackupCodec,
- source:NativeSettlementCreatedArchive,signal:AbortSignal) {
-  const current=(owner=codec)=>{ WalletKeystore.assertNativeSettlementBackupCodec(owner,wallet);if(signal.aborted)return backupFail('changed'); };
+ source:NativeSettlementCreatedArchive,signal:AbortSignal,assertOwner:()=>void) {
+  const current=(owner=codec)=>{ assertOwner();WalletKeystore.assertNativeSettlementBackupCodec(owner,wallet);if(signal.aborted)return backupFail('changed'); };
   current();
   const file=await codec.preserveCreatedArchive(source);
   try{
@@ -22,8 +22,8 @@ export async function prepareCreatedArchiveFile(wallet:UnlockedWallet,codec:Nati
     let phase:'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'preserved'|'closed'='ready-to-save';
     return Object.freeze({
       view:()=>Object.freeze({phase:signal.aborted?'closed' as const:phase,platform}),
-      async save(){proof=await saveReadyBackupFile(flow);phase=proof?'pending-verification':'needs-reopen';},
-      async reopen(){proof=await reopenReadyBackupFile(flow);phase='pending-verification';},
+      async save(){assertOwner();proof=await saveReadyBackupFile(flow);assertOwner();phase=proof?'pending-verification':'needs-reopen';},
+      async reopen(){assertOwner();proof=await reopenReadyBackupFile(flow);assertOwner();phase='pending-verification';},
       async verify(reader:NativeSettlementBackupCodec,expected:NativeSettlementCreatedArchive) {
         if(!proof||phase!=='pending-verification')return backupFail('file_required');
         phase='verifying';

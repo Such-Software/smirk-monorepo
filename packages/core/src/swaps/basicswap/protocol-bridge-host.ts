@@ -2408,7 +2408,7 @@ type CreatedBackupFile=Awaited<ReturnType<typeof import('./settlement-created-fi
 
 async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,source:BackupSource,
  text:string,proofs:readonly NativePriorCaseProof[],action:'export-ready-backup'|'verify-ready-backup',
- use:(bundle:NativeSettlementCreatedArchive,state:SettlementHostState)=>Promise<T>):Promise<T> {
+ use:(bundle:NativeSettlementCreatedArchive,state:SettlementHostState,stamp:BackupStamp)=>Promise<T>):Promise<T> {
   let ref:NativeSettlementMultiBackupRef|undefined;
   try{
     assertCreatedArchiveSelection();
@@ -2420,7 +2420,7 @@ async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:Nativ
     const bundle=validateNativeSettlementCreatedArchive({schema:5,kind:'ready-maker-preserved-created-backup',fingerprint:state.wallet.fingerprint,
       source:stamp.source,nativeMetadata:stamp.metadata,...snap});
     backupAction(stamp,codec,action,started);
-    const result=await use(bundle,state);
+    const result=await use(bundle,state,stamp);
     backupAction(stamp,codec,action,started);
     return result;
   }finally{
@@ -2432,9 +2432,11 @@ async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:Nativ
 export async function prepareLeaderCreatedArchiveFile(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,
  source:BackupSource,text:string,proofs:readonly NativePriorCaseProof[]) {
   let file:CreatedBackupFile|undefined;
-  try{return await withLeaderCreatedArchive(host,codec,source,text,proofs,'export-ready-backup',async(bundle,state)=>{
+  try{return await withLeaderCreatedArchive(host,codec,source,text,proofs,'export-ready-backup',async(bundle,state,stamp)=>{
     const {prepareCreatedArchiveFile}=await import('./settlement-created-file');
-    file=await prepareCreatedArchiveFile(state.wallet,codec,bundle,state.runtime.signal);return file;
+    const signal=state.backupSignal;
+    if(!(signal instanceof AbortSignal)||signal.aborted)return backupFail('closed');
+    file=await prepareCreatedArchiveFile(state.wallet,codec,bundle,signal,()=>{readyBackupOwner(host,stamp);});return file;
   });}catch(error){await file?.close();throw error;}
 }
 

@@ -1,7 +1,7 @@
 /// <reference path="../popup/native-swap-product-config.d.ts" />
 /** Dedicated quarantine import or cold historical verification. No ordinary wallet bootstrap. */
 import { api, chainProviders, SmirkUtxoProvider, SmirkLwsProvider, readBackendConfig } from '@smirk/core';
-import { restoreNativeSettlement, closeNativeSettlementRestart, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM,
+import { requestsCreatedArchiveFile, restoreNativeSettlement, closeNativeSettlementRestart, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM,
   utxoProviderGeneration, lwsProviderGeneration, NativeSettlementBackupRefusal, type NativeSettlementRestoreExpected,
   type NativeSettlementRestartRef } from '@smirk/core/internal/wallet-authority';
 import { walletWasmArtifactDigest } from '@smirk/wasm';
@@ -147,16 +147,31 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
     if(phase==='import') {stage='header-stage';target=await run(()=>walletKeystore.stageNativeSettlementRestoreHeader(archive,digest,abort.signal));routeCurrent();}
     stage='unlock-admission';const admission=walletKeystore.captureNativeUnlockAdmission(abort.signal);routeCurrent();
     stage='unlock';const wallet=await run(()=>walletKeystore.unlockForNative(password,admission));password='';routeCurrent();walletKeystore.assertUnlockedWallet(wallet);
-    stage='archive-version';const codec=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));routeCurrent();let version:ReturnType<typeof codec.identifyVersion>;
-    try{version=codec.identifyVersion(archive);routeCurrent();}finally{codec.close();}
+    stage='archive-version';const codec=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));routeCurrent();let version:ReturnType<typeof codec.identifyVersion>|5;
+    try{
+      try{version=codec.identifyVersion(archive);}
+      catch(error){
+        if(!(error instanceof NativeSettlementBackupRefusal)||error.cause!=='schema'||!requestsCreatedArchiveFile())throw error;
+        // The private reader authenticates the original wallet-bound Created checkpoint before any store import.
+        await run(()=>codec.openPreservedCreatedFile(archive));version=5;
+      }
+      routeCurrent();
+    }finally{codec.close();}
     if(phase==='import') {
-      stage='prepare-restore';const ref=await run(()=>version>=2?walletKeystore.prepareNativeSettlementMultiRestore(wallet,target!,expected):walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();
+      stage='prepare-restore';const ref=await run(()=>version===5?walletKeystore.prepareCreatedArchiveRehearsal(wallet,target!,expected):version>=2?walletKeystore.prepareNativeSettlementMultiRestore(wallet,target!,expected):walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();
       stage='import';const imported=await run(()=>restoreNativeSettlement(walletKeystore,wallet,ref));routeCurrent();
       stage='import-result';const value=data(imported,['schema','state','caseId','archiveDigest32','backendIdentity32']);
       check(value.schema===1 && value.state==='imported-awaiting-historical-verification' && value.caseId===expected.caseId
         && value.archiveDigest32===digest && hash(value.backendIdentity32),'import-result');
       stage='import-backend';const saved=await run(()=>readBackendConfig(storage));routeCurrent();check(saved?.url===expected.backendUrl && saved.apiStyle===expected.apiStyle,'import-backend');
-      importCompleted=true;result=Object.freeze({...value,kind:'native-settlement-ready-archive-recovery',phase,metadataDigest32:expected.metadataDigest32,resourcesRetired:true});
+      importCompleted=true;result=Object.freeze({...value,kind:version===5?'created-archive-quarantine-import':'native-settlement-ready-archive-recovery',phase,metadataDigest32:expected.metadataDigest32,resourcesRetired:true});
+    } else if(version===5) {
+      stage='capture-restart';
+      const reopened=await run(()=>walletKeystore.reopenCreatedArchiveRehearsal(wallet,archive,digest,expected,abort.signal));routeCurrent();
+      stage='verify-result';const value=data(reopened,['kind','archiveDigest32','readyCases','preservedChildren','financialAuthority']);
+      check(value.kind==='created-archive-quarantine-reopened'&&value.archiveDigest32===digest&&Number.isSafeInteger(value.readyCases)
+        &&(value.readyCases as number)>=3&&value.preservedChildren===1&&value.financialAuthority===false,'verify-result');
+      result=Object.freeze({...value,phase,resourcesRetired:true});
     } else {
       stage='capture-restart';restart=await run(()=>version>=2?walletKeystore.captureNativeSettlementMultiRestart(wallet,archive,digest,expected,abort.signal):walletKeystore.captureNativeSettlementRestart(wallet,archive,digest,expected,abort.signal));routeCurrent();
       stage='verify';const verified=await run(()=>version>=2?probeNativeSettlementMultiRestart(restart!):probeNativeSettlementRestart(restart!));routeCurrent();
