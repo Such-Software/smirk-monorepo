@@ -814,7 +814,7 @@ test('refreshed Bob requires both reviewed retirements and exactly the selected 
   .replace('d07cdda2e3333043381adc451face05ec041e503504eba166ea4508e41d97a47',hash(canonical(f.review.profileIdentity)+'\n'))
   .replace('eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e',hash(canonical(f.review.profileIdentity)+'\n'));
  const local=async admission=>import('data:text/javascript;base64,'+Buffer.from(scoped.replace(
-  'const BOB_HISTORY_ADMISSION=null;','const BOB_HISTORY_ADMISSION='+JSON.stringify(admission)+';')).toString('base64'));
+  /^const BOB_HISTORY_ADMISSION=.*;$/m,'const BOB_HISTORY_ADMISSION='+JSON.stringify(admission)+';')).toString('base64'));
  const reviewSha=hash(canonical(draft));
  const closed=await local(null);
  assert.throws(()=>closed.reviewShape(draft,reviewSha),error=>error.cause==='placement_bob_history_closed');
