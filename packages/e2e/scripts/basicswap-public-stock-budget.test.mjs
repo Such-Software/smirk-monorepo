@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
-import {inspectPrivateP8Ac2Checkpoint,readPrivateP8RetainedAc2,provePrivateP8RetainedAc2} from './basicswap-public-stock-budget.mjs';
+import {inspectPrivateP8Ac2Checkpoint,readPrivateP8RetainedAc2,provePrivateP8RetainedAc2,readPrivateP8RetainedC8,inspectPrivateP8C8Checkpoint} from './basicswap-public-stock-budget.mjs';
 import {spawnSync} from 'node:child_process';
 import {STOCK_REFERENCE_SHA256,STOCK_REFERENCE} from './basicswap-stock-reference.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
@@ -755,4 +755,16 @@ retirementSha256:'3bfeed72b15af417ad4a2fa3d186d562bad7041a66658321f1fee446a1c73b
  const changed={...terminalSnapshot,retainedUnsignedLockRowSha256:h(3)};
  assert.throws(()=>read({...row,terminalSnapshot:changed},{...quiet,terminalSnapshot:changed}));
  assert.throws(()=>inspectPrivateP8Ac2Checkpoint({reservations:[]},case32));
+});
+
+test('C8 stock retention refuses incomplete evidence and caller-minted accounting proofs',()=>{
+ const case32=h(2),empty=Buffer.from('{}'),evidence=Object.fromEntries(
+  ['controller','facts','signedOffer','terminal','expiry'].map(key=>[key,empty]));
+ const admission={schema:1,kind:'ltc-wow-retained-c8-accepted-unfunded',case32,
+  evidence:Object.fromEntries(Object.keys(evidence).map(key=>[key,{path:'/fixture/'+key,sha256:hash(empty)}]))};
+ assert.throws(()=>readPrivateP8RetainedC8(admission,evidence,case32,{case32},1795590715),
+  error=>publicStockCause(error)==='private-p8-c8-exact-predecessor');
+ const snapshot={reservations:[]},forged={case32};
+ assert.throws(()=>inspectPrivateP8C8Checkpoint(snapshot,forged),error=>publicStockCause(error)==='private-p8-c8-stock-proof');
+ assert.throws(()=>inspectPrivateP8Ac2Checkpoint(snapshot,case32,forged),error=>publicStockCause(error)==='private-p8-c8-stock-proof');
 });

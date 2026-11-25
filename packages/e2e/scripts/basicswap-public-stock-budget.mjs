@@ -603,11 +603,16 @@ export function provePrivateP8RetainedC09(snapshot,selected,controller,admission
 }
 
 /** Carry forward the original 36 rows independently of any new accounting entry. */
-export function inspectPrivateP8Ac2Checkpoint(snapshot,case32){
+export function inspectPrivateP8Ac2Checkpoint(snapshot,case32,c8=null){
+ if(c8!==null){
+  need(c8.case32===case32,'private-p8-c8-successor-case');
+  inspectPrivateP8C8Checkpoint(snapshot,c8);
+ }
  need(typeof case32==='string'&&H.test(case32)&&case32!==AC2_CASE&&Array.isArray(snapshot?.reservations),'private-p8-ac2-successor-case');
  const retained=[],current=new Set();
  for(const row of snapshot.reservations){
   const {caseId,asset,intentId}=row.intent;
+  if(c8!==null&&(caseId===C8_CASE||caseId==='native-'+C8_CASE))continue;
   if(caseId!==case32&&caseId!=='native-'+case32){retained.push(row);continue;}
   const prefix=caseId===case32?'stock-':'native-';
   need(['LTC','WOW'].includes(asset)&&intentId===prefix+case32+'-'+asset&&!current.has(intentId)
@@ -651,12 +656,96 @@ export function readPrivateP8RetainedAc2(admission,raw,case32,quietHistory,now){
  return proof;
 }
 
-export function provePrivateP8RetainedAc2(snapshot,case32,parentProof,observed){
+export function provePrivateP8RetainedAc2(snapshot,case32,parentProof,observed,c8=null){
  const priorHistory=observedAc2History.get(observed);
  const c09=createdC09History.get(parentProof), previous=retainedStockProofs.get(parentProof);
  need(c09&&previous&&priorHistory&&observed.case32===case32&&parentProof.case32===case32&&same(c09,priorHistory),'private-p8-ac2-created-predecessor');
- const rows=inspectPrivateP8Ac2Checkpoint(snapshot,case32);
+ const rows=inspectPrivateP8Ac2Checkpoint(snapshot,case32,c8);
  const proof=Object.freeze({...parentProof,retainedAc2Case32:AC2_CASE});
+ retainedStockProofs.set(proof,structuredClone([...previous,...rows]));
+ return proof;
+}
+
+const C8_CASE = 'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b';
+const C8_CHECKPOINT = '27344e4a77965591614e2047283febb69d94292a96c2a184f63c7bc9745a0424';
+const C8_TERMINAL = '410696d78035015d4951e90aaff1fe54de85536aefdc98d1527a95e81e7119d3';
+const C8_CONTROLLER = 'b54f51a77693cc80a78b201d126cf20919bcaac3ef1cac8c36983cdbc786e8ce';
+const C8_FACTS = 'c75a7457b4e703e13c49d50c9fc5d8571ede8705677ec554c5a636ba9a593b68';
+const C8_SIGNED = 'e7491248ce633d62b388ac5392e28caa1d347f1cd06c765fe437afbfefba534b';
+const observedC8History = new WeakMap();
+
+function c8UnfundedObservation(value) {
+ return value.ok===true&&value.case32===C8_CASE&&value.bidState===21&&value.bidDatabaseState===21
+  &&value.bidActive===1&&value.bidInProgress===0&&value.activeSwaps===0&&value.watchedOutputs===0
+  &&value.stockTransactionRows===1&&value.stockTransactionIdsPresent===1&&value.lockTransactionIdsPresent===1
+  &&same(value.stockTransactionStates,[{type:7,state:1,confirmations:null,chainHeight:null,blockHeight:null}])
+  &&value.retainedReservations===40&&value.newReservationTransactionIdsPresent===0&&value.financialAuthority===false
+  &&value.ownedInputUnspentWithMempool===true&&H.test(value.originalInputSha256)&&H.test(value.unsignedLockWireSha256)
+  &&value.bidExpiresAt===1795586765&&value.offerExpiresAt===1795590714
+  &&Number.isSafeInteger(value.observedAt)&&Number.isSafeInteger(value.chainHeightObserved)&&value.chainHeightObserved>0
+  &&Number.isSafeInteger(value.inputConfirmations)&&value.inputConfirmations>=6;
+}
+
+/** The final exact owner read is required even when the accepted bid has already timed out. */
+export function readPrivateP8RetainedC8(admission,evidence,case32,quietHistory,now) {
+ exact(admission,['schema','kind','case32','evidence']);
+ verifyRetainedStockEvidence(admission.evidence,evidence,['controller','facts','signedOffer','terminal','expiry'],'private-p8-c8-evidence-changed');
+ need(admission.schema===1&&admission.kind==='ltc-wow-retained-c8-accepted-unfunded'
+  &&H.test(case32)&&case32!==AC2_CASE&&case32!==C8_CASE&&admission.case32===case32&&quietHistory?.case32===case32
+  &&admission.evidence.controller.sha256===C8_CONTROLLER&&admission.evidence.facts.sha256===C8_FACTS
+  &&admission.evidence.signedOffer.sha256===C8_SIGNED&&admission.evidence.terminal.sha256===C8_TERMINAL,
+  'private-p8-c8-exact-predecessor');
+ const {case:old,action,sources}=decodePublicStockJson(evidence.controller);
+ const facts=decodePublicStockJson(evidence.facts),wire=decodeReviewedStockEvidence(evidence.signedOffer);
+ const terminal=decodeReviewedStockEvidence(evidence.terminal),expiry=decodeReviewedStockEvidence(evidence.expiry);
+ need(old.case_id===C8_CASE&&old.pairId==='ltc-wow'&&old.direction==='WowForLtc'&&old.stock_side==='Maker'
+  &&action.operation==='accept'&&ID.test(action.offer_id)&&ID.test(action.bid_id)&&H.test(sources.stock_plan_sha256)
+  &&wire.case32===C8_CASE&&wire.offer.offerId28===action.offer_id&&wire.offer.validUntil===1795590715
+  &&wire.ownerDeadline===1795590713&&facts.offer.offerId28===action.offer_id&&facts.offer.digest32===wire.offer.digest32
+  &&facts.submittedBid.id28===action.bid_id,'private-p8-c8-authenticated-case');
+ need(c8UnfundedObservation(terminal)&&c8UnfundedObservation(expiry)&&expiry.offerState===4
+  &&Number.isSafeInteger(now)&&expiry.observedAt>=wire.offer.validUntil&&terminal.observedAt<expiry.observedAt&&expiry.observedAt<=now
+  &&expiry.chainHeightObserved>=terminal.chainHeightObserved
+  &&['originalInputSha256','unsignedLockWireSha256'].every(key=>expiry[key]===terminal[key])
+  &&H.test(expiry.newPreparedLockRowSha256),'private-p8-c8-expiry-or-chain');
+ const prior=expiry.previousSnapshot,next=expiry.terminalSnapshot;
+ const carried=['refundedOfferId28','refundedBidId28','retainedUnsignedBidId28','retainedUnsignedLockRowSha256'];
+ const counts=['offerCount','bidCount','transactionCount'], keys=[...counts,'sha256',...carried];
+ exact(prior,keys);exact(next,keys);
+ need(prior.offerCount===6&&prior.bidCount===8&&prior.transactionCount===2
+  &&counts.every(key=>next[key]===prior[key]+1)&&carried.every(key=>next[key]===prior[key])
+  &&H.test(prior.sha256)&&H.test(next.sha256)&&prior.sha256!==next.sha256&&same(next,quietHistory.terminalSnapshot),
+  'private-p8-c8-terminal-history');
+ const proof=Object.freeze({case32,previousSnapshot:Object.freeze(structuredClone(prior))});
+ observedC8History.set(proof,{old,sources});
+ return proof;
+}
+
+export function inspectPrivateP8C8Checkpoint(snapshot,observed) {
+ need(observedC8History.has(observed)&&Array.isArray(snapshot?.reservations),'private-p8-c8-stock-proof');
+ const retained=[],current=new Set(),case32=observed.case32;
+ for(const row of snapshot.reservations){
+  const {caseId,asset,intentId}=row.intent;
+  if(caseId!==case32&&caseId!=='native-'+case32){retained.push(row);continue;}
+  const prefix=caseId===case32?'stock-':'native-';
+  need(['LTC','WOW'].includes(asset)&&intentId===prefix+case32+'-'+asset&&!current.has(intentId)
+   &&row.reportedTransactionId===null,'private-p8-c8-successor-row');
+  current.add(intentId);
+ }
+ need(retained.length===40&&hash(Buffer.from(publicStockCanonical({
+  version:snapshot.version,campaign:snapshot.campaign,reservations:retained,
+ })))===C8_CHECKPOINT,'private-p8-c8-original-book-changed');
+}
+
+export function provePrivateP8RetainedC8(snapshot,selected,controller,parentProof,observed) {
+ const prior=observedC8History.get(observed),previous=retainedStockProofs.get(parentProof),c=controller.case;
+ need(prior&&previous&&observed.case32===c.case_id&&parentProof.case32===c.case_id&&parentProof.retainedAc2Case32===AC2_CASE
+  &&['pairId','direction','stock_side','source_commit','peer','ltc_address_sha256','wow_address_sha256'].every(key=>prior.old[key]===c[key])
+  &&prior.sources.stock_plan_sha256===selected.stockPlanSha256,'private-p8-c8-predecessor-join');
+ inspectPrivateP8C8Checkpoint(snapshot,observed);
+ const rows=snapshot.reservations.filter(row=>row.intent.caseId===C8_CASE);
+ need(rows.length===2&&rows.every(row=>row.reportedTransactionId===null),'private-p8-c8-stock-reservations');
+ const proof=Object.freeze({...parentProof,retainedC8Case32:C8_CASE});
  retainedStockProofs.set(proof,structuredClone([...previous,...rows]));
  return proof;
 }
@@ -679,7 +768,7 @@ export function reservePublicStockExposure(budget,selected,controller,pending=nu
   need(pair.pairId==='ltc-wow'&&pending===null&&completed===null&&refunded.case32===c.case_id
     &&retainedStockProofs.has(refunded),'private-p8-retained-reservation-proof');
   reconciledRows=retainedStockProofs.get(refunded);
-  for(const caseId of [refunded.retainedCase32,refunded.retainedUnfundedCase32,refunded.retainedSuccessorUnfundedCase32,refunded.retainedC09Case32,refunded.retainedAc2Case32].filter(Boolean)){
+  for(const caseId of [refunded.retainedCase32,refunded.retainedUnfundedCase32,refunded.retainedSuccessorUnfundedCase32,refunded.retainedC09Case32,refunded.retainedAc2Case32,refunded.retainedC8Case32].filter(Boolean)){
    need(same(reconciledRows.filter(row=>row.intent.caseId===caseId),snapshot.reservations.filter(row=>row.intent.caseId===caseId)),
      'private-p8-retained-stock-reservations');
   }
