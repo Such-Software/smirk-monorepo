@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync,chmodSync,unlinkSync,symlinkSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,realpathSync,readFileSync,chmodSync,unlinkSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -58,4 +58,55 @@ test('only named operational retirement and placement tests can evolve independe
   f.git('checkout','-q','--detach',controller);f.write(name,'synthetic unrelated or product input change\n');f.commit('test: product input must remain bound');
   assert.throws(()=>privateAliceSourceJoin(f.root,f.policy));
  }
+});
+
+
+test('Bob #255 admits each complete readiness transition and refuses mixed or foreign inputs',async t=>{
+ const f=fixture(t);
+ const [parent,budget,fixtures]=['scripts/check-btc-xmr-stock-parent.py','scripts/lib/debian_stock_budget.py','scripts/tests/test_debian_stock_budget.py'];
+ const names=[parent,budget,fixtures],objects=rev=>names.map(name=>f.git('rev-parse',rev+':'+name));
+ for(const name of names)f.write(name,'synthetic original '+name+'\n');
+ const client=f.commit('test: original Bob client inputs'),old=objects(client);
+ const alternate=f.git('commit-tree',f.git('rev-parse',client+'^{tree}'),'-p',client,'-m','test: different client with identical files');
+ f.git('checkout','-q','--detach',alternate);
+ for(const name of [parent,fixtures])f.write(name,'synthetic closed split '+name+'\n');
+ const closed=f.commit('test: closed readiness split'),split=objects(closed);
+ for(const name of [budget,fixtures])f.write(name,'synthetic reviewed readiness-only '+name+'\n');
+ const ready=f.commit('test: exact read-only readiness selector'),next=objects(ready);
+ const replacements=[
+  ['21f6d442525d6a378bca1e837f2a98c85632a72c',client],
+  ['c2da6c759a00310a0e7f43c467296c7feb5b2fa5',old[0]],
+  ['360941d06628de21b69c862935f0842fac360dfa',old[1]],
+  ['d01e02408882023d25653069d520a268c897c4bc',old[2]],
+  ['08efd8b3a77a75f70e06adf02915eced6907adb5',split[0]],
+  ['1fc4869aafaac67e957e2c4136c740ddb760c85d',split[2]],
+  ['41d4f21fdfb014075aa2f984bdbe53f4a87d2a3d',next[1]],
+  ['78ba04a440e9988726be8a4382138aef123306d5',next[2]],
+  ['./native-p8-live-policy.mjs',new URL('./native-p8-live-policy.mjs',import.meta.url).href],
+ ];
+ // Run the production join against the disposable SHA identities.
+ const source=replacements.reduce((value,[from,to])=>value.replaceAll(from,to),
+  readFileSync(new URL('./native-p8-source.mjs',import.meta.url),'utf8'));
+ const {privateAliceSourceJoin:joins}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const policy={...f.policy,pairId:'btc-xmr',clientSourceCommit40:client};
+ const refused=error=>error.message==='p8-client-input-blobs-changed';
+ assert.equal(joins(f.root,policy).controllerSourceCommit40,ready);
+ assert.throws(()=>joins(f.root,{...policy,clientSourceCommit40:alternate}),refused);
+ assert.throws(()=>joins(f.root,{...policy,pairId:'ltc-wow'}),refused);
+ f.write('packages/core/src/pin.ts','export const pin="unrelated product input";\n');
+ f.commit('test: readiness plus unrelated application edit');
+ assert.throws(()=>joins(f.root,policy),refused);
+ f.git('checkout','-q','--detach',closed);
+ assert.equal(joins(f.root,policy).controllerSourceCommit40,closed);
+ f.git('checkout',ready,'--',budget);
+ f.commit('test: readiness selector with intermediate fixture');
+ assert.throws(()=>joins(f.root,policy),refused);
+ f.git('checkout','-q','--detach',ready);
+ f.git('checkout',client,'--',parent);
+ f.commit('test: readiness selector without original readiness split');
+ assert.throws(()=>joins(f.root,policy),refused);
+ f.git('checkout','-q','--detach',ready);
+ chmodSync(join(f.root,budget),0o755);
+ f.commit('test: readiness selector mode changed');
+ assert.throws(()=>joins(f.root,policy),refused);
 });

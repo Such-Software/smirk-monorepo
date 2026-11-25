@@ -170,6 +170,22 @@ export function privateAliceSourceJoin(root,policy){
    if(before?.[2]===clientOid&&after?.[2]===controllerOid)after[2]=clientOid;
   }
  }
+ // The #255 Bob build predates the closed readiness split and its separately
+ // reviewed read-only selector. Admit either complete operational transition.
+ if(policy.pairId==='btc-xmr'&&client==='21f6d442525d6a378bca1e837f2a98c85632a72c'){
+  const stockChanges=[
+   ['scripts/check-btc-xmr-stock-parent.py','c2da6c759a00310a0e7f43c467296c7feb5b2fa5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5'],
+   ['scripts/lib/debian_stock_budget.py','360941d06628de21b69c862935f0842fac360dfa','360941d06628de21b69c862935f0842fac360dfa','41d4f21fdfb014075aa2f984bdbe53f4a87d2a3d'],
+   ['scripts/tests/test_debian_stock_budget.py','d01e02408882023d25653069d520a268c897c4bc','1fc4869aafaac67e957e2c4136c740ddb760c85d','78ba04a440e9988726be8a4382138aef123306d5'],
+  ].map(([name,original,closed,readiness])=>({
+   client:clientInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===original),
+   controller:controllerInputs.find(row=>row[0]===name&&row[1]==='100644'),
+   closed,readiness,
+  }));
+  const exact=stage=>stockChanges.every(change=>change.client&&change.controller?.[2]===change[stage]);
+  if(exact('closed')||exact('readiness'))
+   for(const change of stockChanges)change.controller[2]=change.client[2];
+ }
  // The exact diagnostic Alice artifact predates c09's retained stock comparator.
  // Both stock-only inputs must move together. Neither participates in Chrome assembly.
  if(policy.pairId==='ltc-wow'&&client==='eb1e703122937be34c646793ed559fd0c4961fe0'&&
