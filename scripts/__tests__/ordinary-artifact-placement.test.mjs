@@ -800,3 +800,95 @@ test('Alice final placement rejects unbound reviews and requires the original V5
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
  assert.equal(await present(f.lock),false);
 }));
+
+test('refreshed Bob requires both reviewed retirements and exactly the selected Alice predecessor',()=>using(async f=>{
+ const op='9f8a64180060aa55702e723fcf9da2c7';
+ const r9={process:{...f.review.process,sha256:hash('new Alice process')},retirement:{...f.review.retirement,sha256:hash('new Alice retirement')}};
+ const draft={...f.review,operationId:op,kind:'original-bob-ordinary-artifact-placement',out:join(f.base,'ordinary-placement/runs',op),
+  candidateClientCommit:'21f6d442525d6a378bca1e837f2a98c85632a72c',
+  oldArtifactSha256:'c172d525ef4eb6f7ede4a116b9ed6c1d177d7c8a3e41897a8f729212df9d8ed2',
+  newArtifactSha256:'aedd02d9abeaa0120f6fa98cafa850babefe1e24a6b55edc107c2aeddb6745c8',
+  evidence:{kind:'mac-verified-bob-private-chrome-assembly-v1'},alice:{profileIdentity:f.review.profileIdentity,...r9}};
+ const scoped=f.projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')
+  .replace('/home/jw/Build/smirk-p8-deb-20261121/bob-21f6d442-candidate/staged',f.review.candidateDirectory)
+  .replace('d07cdda2e3333043381adc451face05ec041e503504eba166ea4508e41d97a47',hash(canonical(f.review.profileIdentity)+'\n'))
+  .replace('eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e',hash(canonical(f.review.profileIdentity)+'\n'));
+ const local=async admission=>import('data:text/javascript;base64,'+Buffer.from(scoped.replace(
+  'const BOB_HISTORY_ADMISSION=null;','const BOB_HISTORY_ADMISSION='+JSON.stringify(admission)+';')).toString('base64'));
+ const reviewSha=hash(canonical(draft));
+ const closed=await local(null);
+ assert.throws(()=>closed.reviewShape(draft,reviewSha),error=>error.cause==='placement_bob_history_closed');
+ const exact={bob:{process:draft.process,retirement:draft.retirement},alice:r9};
+ const r9Model=await local(exact);
+ r9Model.reviewShape(draft,reviewSha);
+ const stale={...draft,alice:{...draft.alice,retirement:{...r9.retirement,sha256:hash('earlier Alice retirement')}}};
+ assert.throws(()=>r9Model.reviewShape(stale,reviewSha),error=>error.cause==='placement_bob_history_current_retirement');
+ const oldAlice={...draft,oldArtifactSha256:'e318b0ae25cde7081a31cbd313f6fa1efa480473a5d71084e7c4065ca8d273df'};
+ assert.throws(()=>r9Model.reviewShape(oldAlice,hash(canonical(oldAlice))),error=>error.cause==='placement_bob_exact_predecessor_candidate_profiles');
+ assert.equal(await present(f.lock),false);
+}));
+
+test('refreshed Bob verifies the chained Alice completions and exact retained backups',()=>using(async f=>{
+ const graph={
+  final:'c172d525ef4eb6f7ede4a116b9ed6c1d177d7c8a3e41897a8f729212df9d8ed2',
+  v5:'e318b0ae25cde7081a31cbd313f6fa1efa480473a5d71084e7c4065ca8d273df',
+  preready:'547276be2118392cc5e325512ec758568f4dbfdaf90eca3bf00d99b0c4496456',
+  diagnostic:'d9830817c2d64a74cbf7ec17dbdc8e9a4a81cec1b2854d1df37f53de82b0ed7b',
+  history:'9e6b3a059178964d394ac4e7644ce0506ca0a92d276da021fe52de799bdd3aba',
+  alice:'1261be386b059167e08141bafc628c3e692d19ebbd67336a9a11a72555dfcf44',
+  bob:'f753d35fef4e890eabf409ebd15d59992af76074c7faa5327f8f1c41555ee8ee',
+  priorBob:'747cf6ea0edf1dab32cd2c9a5256fe2a3923033d91510439a0ee19ebe8b37dfd',
+ };
+ const op={final:'91f5f3a490853e39020c229676396d6c',v5:'08568a14dd43b91e17f6abb8b38c9a7c',preready:'5db9c8dd216c67897ea29d33624d8842',diagnostic:'84537efb4f6d2629c6cd98835f014995',
+  history:'b0e2066face839b0daaad3560e0ce045',alice:'4654f283f6141d6367354ed8bc69960e',bob:'6d325d97aa584086baaf4e25aa54965b'};
+ const backup=key=>f.original.extension+'.pre-ordinary-'+key;
+ const common={schema:1,kind:'ordinary-public-artifact-placement-complete',expectedExtensionId:f.original.extensionId,
+  originalPathRetained:true,oldGraphRetained:true,bothProfilesQuiescent:true,cooperativeOwnerReleased:true,financialAuthority:false};
+ const aliceMode={walletRole:'alice',mode:'mac-verified-private-chrome-assembly-v1',bobGraphRetained:true};
+ const complete=async(id,source,before,after,extra)=>put(join(f.base,'ordinary-placement/runs',id,'completion.json'),{
+  ...common,operationId:id,sourceCommit:source,oldArtifactSha256:before,newArtifactSha256:after,backup:backup(id),...extra});
+ const three={...aliceMode,priorAliceGraphRetained:true,olderAliceGraphRetained:true,diagnosticAliceGraphRetained:true};
+ const r9=await complete(op.preready,'49513f1e2487a3649b4f927ac4c0025113102db3',graph.diagnostic,graph.preready,three);
+ const four={...three,prereadyAliceGraphRetained:true};
+ const v5=await complete(op.v5,'335a7f774f34b4da4ea06208bedfd4864ef6e28d',graph.preready,graph.v5,four);
+ const r8=await complete(op.diagnostic,'458996eeacb19d406a96f82b735782bb3e1c6935',graph.history,graph.diagnostic,
+  {...aliceMode,priorAliceGraphRetained:true,olderAliceGraphRetained:true});
+ const hist=await complete(op.history,'75cff0e4e2bb294f634e3105aed03bcc9698e21b',graph.alice,graph.history,{...aliceMode,priorAliceGraphRetained:true});
+ const alice=await complete(op.alice,'1ccc0c1e74a3f25f0184be5e90d72c0cd6711d58',graph.bob,graph.alice,aliceMode);
+ const bob=await complete(op.bob,'50f3e9263473dc37bf6535e9ef413cddc8b9387e',graph.priorBob,graph.bob,
+  {walletRole:'bob',mode:'mac-verified-bob-private-chrome-assembly-v1',aliceGraphRetained:true});
+ const final=await complete(op.final,'21f6d442525d6a378bca1e837f2a98c85632a72c',graph.v5,graph.final,
+  {...four,v5AliceGraphRetained:true,recordingAuthorized:false});
+ const owner=join(f.root,'bob-role-owner.lock');
+ const source=f.projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')
+  .replace('aa43b25541c83893d065880d8abf7da5a5aec1d33d11ee0aac63d3fb51ec60a6',r9.sha256)
+  .replace('e3e57ed90f28d34cb82b78b30c54b67b499991d9893a1f7e4c6caa939d77a900',v5.sha256)
+  .replace('e958df5fbb46db9ea1a0968540782044ddb51db8edc6c2327303587bf16788bf',final.sha256)
+  .replace('1f1219ccddeb17151643513627e406e9938564ad030cf1dc7d9bb49fc4c95d97',r8.sha256)
+  .replace('6806b288b5fb746060c91ad24baff9efddf3f92fb6ea5848db14eaa14964d375',hist.sha256)
+  .replace('d84c6f14a282d5a82cbc610e6ff83c6dfa3a3cabbf4a833ab268f7b92d2736f8',alice.sha256)
+  .replace('61daae6cf2e228b815c26eb9df5f1215ae0964cccf76881e3d0dec1477b633ab',bob.sha256)
+  .replace("'/home/jw/Build/smirk-p8-deb-20261121/bob-funded-owner/recovery-owner.lock'",JSON.stringify(owner))
+  .replace("'/home/jw/Build/smirk-p8-deb-20261121/carol-xmr-quote-owner/recovery-owner.lock'",JSON.stringify(join(f.root,'carol-role-owner.lock')))
+  +'\nexport {bobAfterAliceHistory};';
+ const mod=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const physical=new Map([[backup(op.preready),graph.diagnostic],[backup(op.diagnostic),graph.history],
+  [backup(op.history),graph.alice],[backup(op.alice),graph.bob],[backup(op.bob),graph.priorBob],[backup(op.v5),graph.preready],[backup(op.final),graph.v5]]);
+ const h={...f.h,inventory:async name=>({sha256:physical.get(name)})};
+ await mod.bobAfterAliceHistory(h);
+ physical.set(backup(op.final),graph.diagnostic);
+ await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_bob_history_retained_alice_graph_changed');
+ physical.set(backup(op.final),graph.v5);
+ physical.set(backup(op.v5),graph.history);
+ await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_bob_history_retained_alice_graph_changed');
+ physical.set(backup(op.v5),graph.preready);
+ physical.set(backup(op.preready),graph.history);
+ await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_bob_history_retained_alice_graph_changed');
+ physical.set(backup(op.preready),graph.diagnostic);
+ physical.set(backup(op.alice),graph.priorBob);
+ await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_alice_history_retained_bob_graph_changed');
+ physical.set(backup(op.alice),graph.bob);
+ await put(owner,'fictional Bob role owner');
+ await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_bob_history_role_owner_present');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+}));

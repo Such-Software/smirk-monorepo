@@ -63,7 +63,7 @@ const BOB_UPGRADE_COMPLETION=Object.freeze({
 const BOB_UPGRADE_BACKUP=ORIGINAL.extension+'.pre-ordinary-'+BOB_UPGRADE.operationId;
 const freshBob=review=>bobPlacement(review)&&review.operationId===BOB_FRESH.operationId;
 const upgradedBob=review=>bobPlacement(review)&&(freshBob(review)||review.candidateClientCommit===BOB_UPGRADE.candidateCommit);
-const bobCohort=review=>freshBob(review)?BOB_FRESH:upgradedBob(review)?BOB_UPGRADE:BOB;
+const bobCohort=review=>rebuiltBob(review)?BOB_HISTORY:freshBob(review)?BOB_FRESH:upgradedBob(review)?BOB_UPGRADE:BOB;
 const REINSTALLED_BOB_COMPLETION=Object.freeze({
  path:BASE+'/ordinary-placement/runs/7f108e133fff47879f19db5310cbc1cf/completion.json',
  sha256:'44d2fde58a373330b5efa9e2659eeb3d77071072d556b4c51312385f3c66f43c',
@@ -141,6 +141,36 @@ const diagnosticPlacement=review=>review.operationId===ALICE_DIAGNOSTIC_OPERATIO
 const prereadyPlacement=review=>review.operationId===ALICE_PREREADY_OPERATION;
 const historyPlacement=review=>review.operationId===ALICE_HISTORY_OPERATION||diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review)||finalAlicePlacement(review);
 const historyCohort=review=>finalAlicePlacement(review)?ALICE_FINAL:v5Placement(review)?ALICE_V5:prereadyPlacement(review)?ALICE_PREREADY:diagnosticPlacement(review)?ALICE_DIAGNOSTIC:ALICE_HISTORY;
+const ALICE_PREREADY_COMPLETION=Object.freeze({
+ operationId:ALICE_PREREADY_OPERATION,source:'49513f1e2487a3649b4f927ac4c0025113102db3',
+ graph:ALICE_PREREADY?.graph,sha256:ALICE_V5_PREDECESSOR.sha256,
+});
+const ALICE_V5_COMPLETION=Object.freeze({
+ operationId:ALICE_V5_OPERATION,source:'335a7f774f34b4da4ea06208bedfd4864ef6e28d',
+ graph:ALICE_V5?.graph,sha256:ALICE_FINAL_PREDECESSOR.sha256,
+});
+const ALICE_FINAL_COMPLETION=Object.freeze({
+ operationId:ALICE_FINAL_OPERATION,source:'21f6d442525d6a378bca1e837f2a98c85632a72c',
+ graph:ALICE_FINAL?.graph,sha256:'e958df5fbb46db9ea1a0968540782044ddb51db8edc6c2327303587bf16788bf',
+});
+const BOB_HISTORY=Object.freeze({
+ ...BOB_FRESH,
+ operationId:'9f8a64180060aa55702e723fcf9da2c7',
+ candidateDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-21f6d442-candidate/staged',
+ candidateCommit:'21f6d442525d6a378bca1e837f2a98c85632a72c',
+ candidateGraph:'aedd02d9abeaa0120f6fa98cafa850babefe1e24a6b55edc107c2aeddb6745c8',
+ predecessorGraph:ALICE_FINAL_COMPLETION.graph,
+ nativeSource:'26969b54c61520c1a1e5c63393c3e1a2a196ab47',
+ nativeAdmissionSha256:'d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d',
+ candidateEvidenceSha256:'30f632cc79885218905a19fbc4a1a5c7472b0ed8112853b5daf08e7924286656',
+ assemblyResultSha256:'72c5ec802b84d8838e48158b68ded482148252c28502fba480ff7d20e78563a4',
+ assemblyTerminalSha256:'d8d7d06c97f83f792d058e1ae63ed97b9554b59f0f3f77b98b5c4eef400eb0e6',
+ assemblyLogSha256:'84cbcf134d4aac532e0c9f052f0dc14441a9f7bc8f630c5609d7388947860a6c',
+});
+// A separately reviewed activation binds both current retirements after
+// the final Alice capture owner and its children have retired.
+const BOB_HISTORY_ADMISSION=null;
+const rebuiltBob=review=>review.operationId===BOB_HISTORY.operationId;
 const r5Restoration=review=>review.operationId===ALICE_R5_RESTORE||historyPlacement(review);
 const retiredBobCohort=review=>r5Restoration(review)?BOB_R5_RESTORE:Object.freeze({
  operationId:BOB_OPERATION,graph:BOB.candidateGraph,previousGraph:BOB.predecessorGraph,
@@ -288,6 +318,11 @@ async function protectedSource(head,h){
 function reviewShape(review,expected){
  const bob=bobPlacement(review),restore=aliceRestoration(review);
  if(historyPlacement(review))need(restore,'placement_alice_history_requires_original_profile');
+ if(rebuiltBob(review)){
+  need(bob,'placement_bob_history_requires_original_profile');
+  need(BOB_HISTORY_ADMISSION,'placement_bob_history_closed');
+  fields(BOB_HISTORY_ADMISSION,['alice','bob'],'placement_bob_history_admission_fields');
+ }
  fields(review,['schema','kind','operationId','reviewedAt','validUntil','codeBaseCommit','sourceInputs','runtime','out','profileIdentity',
   'oldArtifactSha256','newArtifactSha256','candidateDirectory','candidateClientCommit','native','evidence','process','retirement','financialAuthority',...(bob?['alice']:[]),...(restore?['retiredBob']:[])],'placement_review_schema');
  need(review.schema===1&&review.kind===(bob?'original-bob-ordinary-artifact-placement':'original-alice-ordinary-artifact-placement')&&review.financialAuthority===false
@@ -305,13 +340,17 @@ function reviewShape(review,expected){
   if(upgradedBob(review))need(review.operationId===cohort.operationId,'placement_bob_upgrade_operation');
   fields(review.alice,['profileIdentity','process','retirement'],'placement_bob_alice_retirement_schema');
   need(review.candidateDirectory===cohort.candidateDirectory&&review.candidateClientCommit===cohort.candidateCommit
-   &&review.oldArtifactSha256===cohort.predecessorGraph&&review.newArtifactSha256===cohort.candidateGraph
+   &&review.oldArtifactSha256===cohort.predecessorGraph
+   &&review.newArtifactSha256===cohort.candidateGraph
    &&profileDigest(review.profileIdentity)===BOB.profileSha256&&profileDigest(review.alice.profileIdentity)===BOB.aliceProfileSha256,
    'placement_bob_exact_predecessor_candidate_profiles');
   for(const receipt of [review.process,review.retirement,review.alice.process,review.alice.retirement])
    fields(receipt,['path','sha256'],'placement_reference_schema');
   need(review.process.sha256!==review.alice.process.sha256&&review.retirement.sha256!==review.alice.retirement.sha256,
    'placement_bob_distinct_retirement_receipts');
+  if(rebuiltBob(review))need(equal({process:review.process,retirement:review.retirement},BOB_HISTORY_ADMISSION.bob)
+   &&equal({process:review.alice.process,retirement:review.alice.retirement},BOB_HISTORY_ADMISSION.alice),
+   'placement_bob_history_current_retirement');
  }
  if(restore){
   const cohort=retiredBobCohort(review),r5=r5Restoration(review);
@@ -362,6 +401,7 @@ async function retirement(review,h){
    'placement_bob_distinct_browser_observations');
   if(upgradedBob(review))await bobUpgradePredecessor(h);
   if(freshBob(review))await bobFreshPredecessor(h);
+  if(rebuiltBob(review))await bobAfterAliceHistory(h);
  }
  if(aliceRestoration(review)){
   await originalBobPlacement(review,h);
@@ -467,9 +507,38 @@ async function bobFreshPredecessor(h){
  need((await h.inventory(BOB_UPGRADE_BACKUP)).sha256===BOB_UPGRADE.predecessorGraph,
   'placement_bob_fresh_old_bob_archive_changed');
 }
-async function originalBobPlacement(review,h){
- const cohort=retiredBobCohort(review),r5=r5Restoration(review);
- const proof=await jsonReference(review.retiredBob.placement,h,65536);
+async function retainAlicePlacement(cohort,predecessorGraph,h){
+ const prior=await jsonReference({
+  path:BASE+'/ordinary-placement/runs/'+cohort.operationId+'/completion.json',sha256:cohort.sha256,
+ },h,65536);
+ need(prior.schema===1&&prior.kind==='ordinary-public-artifact-placement-complete'
+  &&prior.operationId===cohort.operationId&&prior.sourceCommit===cohort.source
+  &&prior.mode===DEBIAN_ASSEMBLY&&prior.walletRole==='alice'
+  &&prior.backup===ORIGINAL.extension+'.pre-ordinary-'+cohort.operationId
+  &&prior.oldArtifactSha256===predecessorGraph&&prior.newArtifactSha256===cohort.graph
+  &&prior.expectedExtensionId===ORIGINAL.extensionId&&prior.originalPathRetained===true&&prior.oldGraphRetained===true
+  &&prior.bobGraphRetained===true&&prior.priorAliceGraphRetained===true&&prior.olderAliceGraphRetained===true
+  &&prior.diagnosticAliceGraphRetained===true&&prior.bothProfilesQuiescent===true&&prior.cooperativeOwnerReleased===true
+  &&(cohort.operationId===ALICE_PREREADY_OPERATION||prior.prereadyAliceGraphRetained===true)
+  &&(cohort.operationId!==ALICE_FINAL_OPERATION||prior.v5AliceGraphRetained===true&&prior.recordingAuthorized===false)
+  &&prior.financialAuthority===false,'placement_bob_history_alice_completion');
+ need((await h.inventory(prior.backup)).sha256===predecessorGraph,'placement_bob_history_retained_alice_graph_changed');
+}
+async function bobAfterAliceHistory(h){
+ await retainAlicePlacement(ALICE_PREREADY_COMPLETION,ALICE_DIAGNOSTIC.graph,h);
+ await retainAlicePlacement(ALICE_V5_COMPLETION,ALICE_PREREADY_COMPLETION.graph,h);
+ await retainAlicePlacement(ALICE_FINAL_COMPLETION,ALICE_V5_COMPLETION.graph,h);
+ await originalAliceBeforePreready(h);
+ await originalAliceBeforeDiagnostic(h);
+ await originalAliceBeforeHistory(h);
+ const r5=await checkedBobCompletion({path:BASE+'/ordinary-placement/runs/'+BOB_R5_RESTORE.operationId+'/completion.json',
+  sha256:BOB_R5_RESTORE.completionSha256},BOB_R5_RESTORE,h);
+ need(r5.sourceCommit===BOB_R5_RESTORE.source&&r5.mode===BOB_ASSEMBLY,'placement_bob_history_r5_source');
+ need((await h.inventory(r5.backup)).sha256===BOB_R5_RESTORE.previousGraph,'placement_bob_history_r5_backup');
+ await absent(BOB_R5_OWNER,'placement_bob_history_role_owner_present');
+}
+async function checkedBobCompletion(reference,cohort,h){
+ const proof=await jsonReference(reference,h,65536);
  need(proof.schema===1&&proof.kind==='ordinary-public-artifact-placement-complete'&&proof.operationId===cohort.operationId
   &&proof.walletRole==='bob'&&proof.backup===ORIGINAL.extension+'.pre-ordinary-'+cohort.operationId
   &&proof.oldArtifactSha256===cohort.previousGraph&&proof.newArtifactSha256===cohort.graph
@@ -477,6 +546,11 @@ async function originalBobPlacement(review,h){
   &&proof.originalPathRetained===true&&proof.expectedExtensionId===ORIGINAL.extensionId
   &&proof.cooperativeOwnerReleased===true&&proof.bothProfilesQuiescent===true&&proof.financialAuthority===false,
   'placement_alice_restore_original_bob_placement');
+ return proof;
+}
+async function originalBobPlacement(review,h){
+ const cohort=retiredBobCohort(review),r5=r5Restoration(review);
+ const proof=await checkedBobCompletion(review.retiredBob.placement,cohort,h);
  if(r5){
   need(proof.sourceCommit===cohort.source&&proof.mode===BOB_ASSEMBLY,'placement_alice_restore_r5_predecessor_source');
   const observed=await jsonReference(review.retiredBob.lockedObservation,h,4096);
@@ -495,6 +569,9 @@ function nativeGraph(inventory,review,h){
   need(selected&&p.buildSourceCommit===selected.nativeSource&&p.candidateEvidenceSha256===selected.candidateEvidenceSha256,
    'placement_alice_history_native_admission');
  }
+ if(rebuiltBob(review))need(p.buildSourceCommit===BOB_HISTORY.nativeSource
+  &&p.candidateEvidenceSha256===BOB_HISTORY.candidateEvidenceSha256&&p.admissionSha256===BOB_HISTORY.nativeAdmissionSha256,
+  'placement_bob_history_native_admission');
  const file=(name,digest)=>{const row=inventory.files.find(v=>v.path===name);need(row&&row.sha256===digest,'placement_native_payload_changed');};
  file('native-swap/swap_core_bg.wasm',n.productWasmDigest32);file('native-swap/swap_core.js',p.bundledModuleSha256);
  file('wasm/smirk_wasm.js',n.walletJavascriptDigest32);file('wasm/smirk_wasm_bg.wasm',n.walletWasmDigest32);
@@ -809,7 +886,8 @@ async function execute(token,assertCurrent){
    mode:review.evidence.kind,oldArtifactSha256:review.oldArtifactSha256,newArtifactSha256:review.newArtifactSha256,
    originalPathRetained:true,expectedExtensionId:ORIGINAL.extensionId,actualRuntimeIdentityVerified:false,profileContentsRead:false,profileWritesRequested:false,
    oldGraphRetained:true,backup:observed.backup,proof:p.proof,signaturesVerifiedByPlacement:false,recordingAuthorized:false,financialAuthority:false,
-   ...(bobPlacement(review)?{walletRole:'bob',aliceGraphRetained:true,bothProfilesQuiescent:true}:{}),
+   ...(bobPlacement(review)?{walletRole:'bob',aliceGraphRetained:true,bothProfilesQuiescent:true,
+    ...(rebuiltBob(review)?{priorAliceGraphRetained:true,olderAliceGraphRetained:true,diagnosticAliceGraphRetained:true,prereadyAliceGraphRetained:true,v5AliceGraphRetained:true,priorBobGraphRetained:true}:{})}:{}),
    ...(aliceRestoration(review)?{walletRole:'alice',bothProfilesQuiescent:true,bobGraphRetained:true,
     ...(historyPlacement(review)?{priorAliceGraphRetained:true}:{}),...(diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review)||finalAlicePlacement(review)?{olderAliceGraphRetained:true}:{}),
     ...(prereadyPlacement(review)||v5Placement(review)||finalAlicePlacement(review)?{diagnosticAliceGraphRetained:true}:{}),
