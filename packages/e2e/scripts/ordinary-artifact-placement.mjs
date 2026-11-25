@@ -169,7 +169,7 @@ const BOB_HISTORY=Object.freeze({
 });
 // A separately reviewed activation binds both current retirements after
 // the final Alice capture owner and its children have retired.
-const BOB_HISTORY_ADMISSION=null;
+const BOB_HISTORY_ADMISSION=Object.freeze({"alice":{"process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/capture/owned-browser.json","sha256":"ce6b22bdb9d74a502fe35ea9dda0d236883d34f6a55384b0642a8c98ee5ae348"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/capture/browser-retirement.json","sha256":"dc86f6c1b5e01cff3eab789680a95b52fa1b936c0c3bcd6a20e75077fe9f8b90"}},"bob":{"process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bob-readonly-assessment-btc-xmr-r2/browser-owner.json","sha256":"743fc651dc4146449a0498f5a6b4772ff016bc313ff81e3c1b2b2af326b470e1"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bob-readonly-assessment-btc-xmr-r2/browser-retirement.json","sha256":"992bec35e818500300de3a8dc4bfbdcd863757f820140abcfbdcfaebdb4066d1"}}});
 const BOB_HISTORY_ALICE_CAPTURE='/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5';
 const BOB_HISTORY_ALICE_BROKER_CLEANUP=Object.freeze({
  path:BASE+'/ordinary-placement/reviews/'+BOB_HISTORY.operationId+'.alice-broker-cleanup.json',
