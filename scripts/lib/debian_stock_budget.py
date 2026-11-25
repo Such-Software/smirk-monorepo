@@ -319,6 +319,8 @@ def checked_runtime(parent, original, review, selection):
 
 _BTC_FEE_SOURCES = frozenset(('override_feerate','min_relay_fee','electrum','electrum_default',
                              'estimatesmartfee','paytxfee','relayfee'))
+_F15_CASE = 'f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe'
+_F15_EXPIRY_PROOF = '8baffc7178edc0bad6f50a1a9919d59365d2e3084cf2abf94a9428de1b9af707'
 
 
 def btc_successor_scope(case32):
@@ -337,10 +339,19 @@ def verify_btc_publication_fee(case, quote):
     require(type(requested) is str and type(ceiling) is str
             and all(re.fullmatch('[1-9][0-9]{0,18}', value) for value in (requested,ceiling))
             and int(requested) <= int(ceiling), 'debian_stock_publication_fee_review')
+    sources = (scope['btcFeeSource'],)
+    if case['case_id'] == _F15_CASE:
+        # The two observed Electrum paths agree at target 2 for this exact offer only.
+        require(scope['expiryProofSha256'] == _F15_EXPIRY_PROOF and sources == ('electrum',)
+                and requested == ceiling == '1000'
+                and case.get('ltc_atoms') == '100001' and case.get('wow_atoms') == '1000000001'
+                and case.get('wow_fee_rate') == case.get('max_wow_fee_rate') == '20000000',
+                'debian_stock_f15_publication_terms_changed')
+        sources = ('electrum', 'electrum_default')
     actual = quote()
     require(type(actual) is dict and set(actual) == {'target','source','rateAtoms'}
             and type(actual['target']) is int and actual['target'] == 2
-            and actual['source'] == scope['btcFeeSource'], 'debian_stock_publication_fee_basis_changed')
+            and actual['source'] in sources, 'debian_stock_publication_fee_basis_changed')
     require(type(actual['rateAtoms']) is int and actual['rateAtoms'] == int(requested),
             'debian_stock_publication_fee_rate_changed')
 
