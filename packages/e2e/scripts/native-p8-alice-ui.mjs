@@ -7,6 +7,7 @@ import {nativeP2PCaptureRestriction} from '../fixtures/native-p2p-capture.mjs';
 import {awaitPublicCase,boundedTimeline,encodePublicObservation,NativeRecordRefusal} from './native-p2p-public-record.mjs';
 import {capturePrivateP8CompletedReceipt} from './native-p8-receipt-capture.mjs';
 import {savePrivateP8StockViews} from './native-p8-stock-view.mjs';
+import {minimumConsentOwner} from './native-p8-minimum-dialogs.mjs';
 const PROTOCOL_CONSENTS=['protocol-owner-confirm','protocol-messaging-confirm','protocol-leader-confirm','protocol-stage-confirm','settlement-approve'];
 const ACTIONS=new Set(['reverse-requester-prepare-connect','reverse-requester-publish-connect','reverse-requester-listen','reverse-requester-accept-ack','reverse-requester-prepare-intent','reverse-requester-publish-intent','reverse-requester-accept-reverse','reverse-requester-take-handoff','reverse-leader-open-catalog','reverse-leader-enroll-catalog','reverse-leader-materialize','reverse-leader-publish-accept','reverse-leader-listen','reverse-leader-prepare-recovery','reverse-leader-open-store','reverse-leader-enroll-store','reverse-leader-prepare-settlement','reverse-leader-take-settlement','native-settlement-watch','native-settlement-backup-prepare','native-settlement-backup-verify','native-settlement-fund','native-settlement-discover-wow','native-settlement-observe-wow','native-settlement-msg4','native-settlement-msg5','native-settlement-prepare-sweep','native-settlement-wow-sweep','native-settlement-refresh','native-recovery-refresh','native-p8-check-claim','native-p8-check-recipient','native-p8-close-continuation']);
 const MAX_SESSION_MS=4*60*60*1000;
@@ -64,24 +65,34 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,coldReco
  let clip=null,footage=null,facts=null,metadata=null,backup=null,fundingPending=false;
  const recovery=()=>({pairId:review.pairId,controllerSourceCommit40:review.controllerSourceCommit40,clientSourceCommit40:review.clientSourceCommit40,nativeBuildSourceCommit40:review.nativeBuildSourceCommit40,nativeCanonicalSourceCommit40:review.nativeCanonicalSourceCommit40,artifactSha256:review.artifactSha256,profile:review.profile,walletFingerprint:review.walletFingerprint,nativeCase32:null,session32:metadata?.session32??null,graphDigest32:metadata?.graphDigest32??null,fundingTxid32:metadata?.unsignedLockTxid??null,offerId28:review.offer.offerId28,bidId28:facts?.submittedBid?.id28??null,backup});
  const current=()=>{signal?.throwIfAborted();assertCurrent();need(Date.now()<end,'p8-owner-session-deadline');need(page.url()===origin+'/popup.html','p8-original-public-page-changed');};
+ const minimum=minimumConsentOwner(review,{current,verifyFunding:verifyP8FundingDialog,
+  readMetadata:()=>readMetadata(),
+  persist:checked=>writeFileSync(join(review.out,'actual-funding-confirmation.json'),canonicalBytes(checked),{mode:0o600,flag:'wx'})});
  const unique=async locator=>{need(await locator.count()===1,'p8-ui-control-not-unique');return locator;};
  const privateWork=async work=>{if(footage)return footage.secret('Private wallet confirmation',work);return work();};
- const confirm=async()=>privateWork(async()=>{
+ const confirm=async action=>privateWork(async()=>{
   for(let n=0;n<12;n++){current();let changed=false;
    const passwordBox=page.getByTestId('operation-password');if(await passwordBox.count()&&await passwordBox.isVisible()){
     await passwordBox.fill(password);await page.getByTestId('operation-password-confirm').click();changed=true;
-   }else for(const id of PROTOCOL_CONSENTS){const button=page.getByTestId(id);if(await button.count()&&await button.isVisible()){await unique(button);if(id==='settlement-approve'&&fundingPending){const details=page.getByTestId('settlement-details');const fields={title:await details.locator('h2').innerText()};for(const [key,label]of Object.entries({amount:scope.utxoTicker+' amount',fee:'Funding fee',transaction:'Funding transaction',backend:'Backend'})){const dt=details.locator('dt').filter({hasText:new RegExp('^'+label+'$')});await unique(dt);fields[key]=await dt.locator('xpath=following-sibling::dd').innerText();}const checked=verifyP8FundingDialog(fields,review,metadata);writeFileSync(join(review.out,'actual-funding-confirmation.json'),canonicalBytes(checked),{mode:0o600,flag:'wx'});fundingPending=false;}await button.click();changed=true;break;}}
+   }else for(const id of PROTOCOL_CONSENTS){const button=page.getByTestId(id);if(await button.count()&&await button.isVisible()){await unique(button);
+    if(minimum&&(id==='protocol-leader-confirm'||id==='settlement-approve')){
+     const handle=await button.elementHandle({timeout:5000});
+     need(handle,'p8-minimum-missing-control');
+     try{await minimum.approve(id,handle,action);}finally{await handle.dispose();}
+     changed=true;break;
+    }
+    if(id==='settlement-approve'&&fundingPending){const details=page.getByTestId('settlement-details');const fields={title:await details.locator('h2').innerText()};for(const [key,label]of Object.entries({amount:scope.utxoTicker+' amount',fee:'Funding fee',transaction:'Funding transaction',backend:'Backend'})){const dt=details.locator('dt').filter({hasText:new RegExp('^'+label+'$')});await unique(dt);fields[key]=await dt.locator('xpath=following-sibling::dd').innerText();}const checked=verifyP8FundingDialog(fields,review,metadata);writeFileSync(join(review.out,'actual-funding-confirmation.json'),canonicalBytes(checked),{mode:0o600,flag:'wx'});fundingPending=false;}await button.click();changed=true;break;}}
    if(!changed)return;await pause(100);
   }need(false,'p8-ui-confirmation-bound');
  });
- const idle=async(ms=60000)=>{const until=Math.min(end,Date.now()+ms);do{current();await confirm();const route=page.getByTestId('native-swap-route');if(await route.count()===1&&await route.getAttribute('data-native-swap-busy')==='false'&&await page.locator('[role="dialog"]').count()===0)return;await pause(200);}while(Date.now()<until);need(false,'p8-ui-step-unknown');};
+ const idle=async(ms=60000,action)=>{const until=Math.min(end,Date.now()+ms);do{current();await confirm(action);const route=page.getByTestId('native-swap-route');if(await route.count()===1&&await route.getAttribute('data-native-swap-busy')==='false'&&await page.locator('[role="dialog"]').count()===0)return;await pause(200);}while(Date.now()<until);need(false,'p8-ui-step-unknown');};
  const tap=async(id,label)=>{
   need(ACTIONS.has(id),'p8-ui-action-outside-case');current();
   const control=await unique(page.getByTestId(id));need(await control.isEnabled(),'p8-ui-control-unavailable');
   const backupRoute=id==='native-settlement-backup-prepare'?await unique(page.getByTestId('native-swap-route')):null;
   const before=backupRoute?await backupRoute.getAttribute('data-native-swap-revision'):null;
   if(footage)await footage.tap(label,control);else await control.click();
-  await pause(100);await idle();
+  await pause(100);await idle(undefined,id);
   if(await page.locator('[role="alert"]:visible').count()===0)return;
   if(backupRoute){
    current();
@@ -132,7 +143,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,coldReco
   clip={out,timeline,bound,recorder};footage=new WalletFootage(timeline,canary,()=>({page,recorder}));
  };
  const stopClip=async()=>{if(!clip)return;const old=clip;clip=null;footage=null;old.recorder.pause();await old.recorder.stop();old.timeline.close();need(!old.bound.status().exhausted,'p8-recording-bound-exhausted');clips.push(old);};
- const effect=async(action,id,label)=>{const ticket=journal.before(action,recovery());try{await tap(id,label);if(['msg4','msg5','wow-sweep'].includes(action)){const row=await unique(page.getByTestId('native-settlement-effect-'+action));need(['submitted','confirmed'].includes(await row.getAttribute('data-native-state'))&&await row.getAttribute('data-native-attempts')==='1'&&hex(await row.getAttribute('data-native-digest')),'p8-native-effect-outcome-unknown');}journal.outcome(ticket,'observed');}catch(error){journal.outcome(ticket,'unknown');throw error;}};
+ const effect=async(action,id,label)=>{const ticket=journal.before(action,recovery());try{await tap(id,label);if(action==='fund-lock')minimum?.requireFunding();if(['msg4','msg5','wow-sweep'].includes(action)){const row=await unique(page.getByTestId('native-settlement-effect-'+action));need(['submitted','confirmed'].includes(await row.getAttribute('data-native-state'))&&await row.getAttribute('data-native-attempts')==='1'&&hex(await row.getAttribute('data-native-digest')),'p8-native-effect-outcome-unknown');}journal.outcome(ticket,'observed');}catch(error){journal.outcome(ticket,'unknown');throw error;}};
  const readMetadata=async()=>{const section=await unique(page.getByTestId('native-swap-settlement')),keys={session32:'data-native-session',graphDigest32:'data-native-graph',checkpointDigest32:'data-native-checkpoint',unsignedLockTxid:'data-native-lock-txid'},row={};for(const [key,attr]of Object.entries(keys)){row[key]=await section.getAttribute(attr);need(hex(row[key]),'p8-current-native-metadata-unavailable');}if(metadata)need(row.session32===metadata.session32&&row.graphDigest32===metadata.graphDigest32&&row.unsignedLockTxid===metadata.unsignedLockTxid,'p8-native-settlement-identity-changed');metadata=row;return row;};
  try{
   const timeout=PRIVATE_P8_READINESS_MS;
@@ -163,7 +174,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,coldReco
   },review,factsSha256);
   writeFileSync(review.associationApproval,canonicalBytes(association),{mode:0o600,flag:'wx'});
   const accept=journal.before('stock-accept',recovery());try{await stock.accept(facts);journal.outcome(accept,'observed');}catch(error){journal.outcome(accept,'unknown');throw error;}
-  await waitControl('reverse-requester-accept-reverse',{rearmRequester:true});await startClip('02-settlement');await tap('reverse-requester-accept-reverse','Verify accepted swap response');await tap('reverse-requester-take-handoff','Continue as UTXO payer');
+  await waitControl('reverse-requester-accept-reverse',{rearmRequester:true});await startClip('02-settlement');minimum?.beginGraph();await tap('reverse-requester-accept-reverse','Verify accepted swap response');minimum?.requireGraph();await tap('reverse-requester-take-handoff','Continue as UTXO payer');
   await tap('reverse-leader-'+review.catalogMode+'-catalog','Open reviewed recovery catalog');await tap('reverse-leader-materialize','Prepare genuine native graph');await tap('reverse-leader-publish-accept','Send swap leader response');await tap('reverse-leader-listen','Listen for recovery message');await waitControl('reverse-leader-prepare-recovery');await tap('reverse-leader-prepare-recovery','Verify peer recovery message');await tap('reverse-leader-'+review.storeMode+'-store','Open reviewed settlement store');await page.getByTestId('reverse-leader-sweep-fee').fill((BigInt(review.feeCaps.privacySweepAtoms)/10n**BigInt(scope.privacyDecimals)).toString()+'.'+(BigInt(review.feeCaps.privacySweepAtoms)%10n**BigInt(scope.privacyDecimals)).toString().padStart(scope.privacyDecimals,'0'));await tap('reverse-leader-prepare-settlement','Prepare native settlement');await tap('reverse-leader-take-settlement','Review native settlement');await readMetadata();await tap('native-settlement-watch','Register native swap watch');await tap('native-settlement-backup-prepare','Prepare encrypted recovery backup');
   await privateWork(async()=>{const downloaded=page.waitForEvent('download');await page.getByTestId('native-settlement-backup-save').click();const download=await downloaded,path=join(review.out,'original-product-recovery.smkr');await download.saveAs(path);chmodSync(path,0o600);backup={path,sha256:hash(publicFile(path,coldRecovery?32*1024*1024:8*1024*1024))};const choosing=page.waitForEvent('filechooser');await page.getByTestId('native-settlement-backup-reopen').click();await (await choosing).setFiles(path);});await tap('native-settlement-backup-verify','Verify saved product recovery file');
   if(coldRecovery)await privateWork(async()=>{
@@ -174,7 +185,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,coldReco
     await idle();current();const fund=await unique(page.getByTestId('native-settlement-fund'));
     need(await fund.isEnabled()&&await page.locator('[role="alert"]:visible').count()===0,'p8-cold-original-funding-unavailable');
   }
-  fundingPending=true;await effect('fund-lock','native-settlement-fund','Fund exact native UTXO lock');await footage.result('UTXO funding dispatched and recovery retained');await stopClip();
+  minimum?.beginFunding();fundingPending=!minimum;await effect('fund-lock','native-settlement-fund','Fund exact native UTXO lock');await footage.result('UTXO funding dispatched and recovery retained');await stopClip();
   // Long chain waits run without a recorder. Each later clip has its own clock.
   await startClip('03-funding-message',{allowUnavailable:true});await effect('msg4','native-settlement-msg4','Send native funding message');await footage?.settled('Funding message dispatched');await stopClip();
   const stockPrivacyLock=await stock.waitPrivacyLock(signal);
@@ -183,7 +194,7 @@ export async function drivePrivateAliceP8Ui({context,page,origin,review,coldReco
   // Retire the original actor, preserving its genuine Ready row and backup.
   // Saved views remain uncaptured under the existing recorder restrictions.
   const privateStartedAt=Date.now();await page.getByRole('button',{name:'Saved swaps',exact:true}).click();await page.getByTestId('native-close-reverse').click();await confirm();await idle();await tap('native-recovery-refresh','Load authenticated saved recovery');
-  const records=page.locator('[data-testid^="native-recovery-"]').filter({hasText:metadata.unsignedLockTxid});need(await records.count()===1,'p8-saved-funding-case-not-unique');const resume=records.locator('[data-testid^="native-recovery-p8-"]');await unique(resume);await resume.click();await confirm();await idle();await readMetadata();
+  const records=page.locator('[data-testid^="native-recovery-"]').filter({hasText:metadata.unsignedLockTxid});need(await records.count()===1,'p8-saved-funding-case-not-unique');const resume=records.locator('[data-testid^="native-recovery-p8-"]');await unique(resume);await resume.click();await confirm('native-recovery-p8-resume');await idle(undefined,'native-recovery-p8-resume');await readMetadata();
   const funding=page.getByTestId('native-settlement-fund');need(await funding.count()===0||!await funding.isEnabled(),'p8-funded-continuation-must-not-fund');
   let claim;do{current();await tap('native-p8-check-claim','Read actual native claim readiness');const row=page.getByTestId('native-p8-claim-public-json');if(await row.count()===1){claim=JSON.parse(await row.inputValue());need(claim.session32===metadata.session32&&claim.fundingTxid32===metadata.unsignedLockTxid&&claim.canFund===false&&claim.financialAuthority===false,'p8-same-owned-claim-required');if(claim.status==='ready'&&Number.isSafeInteger(claim.confirmations)&&claim.confirmations>=6)break;}await pause(15000);}while(Date.now()<end);
   need(claim?.status==='ready'&&claim.confirmations>=6,'p8-native-claim-readiness-unknown');

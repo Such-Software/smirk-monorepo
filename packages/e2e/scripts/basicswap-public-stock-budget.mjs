@@ -128,8 +128,29 @@ export function verifyFailedDebianStockPredecessor(selected,bytes,case32,now,hom
   &&Number.isSafeInteger(refusal.observedAt)&&refusal.observedAt>0&&refusal.observedAt<=now,'public-stock-btc-predecessor-refusal');
  return refusal.observedAt;
 }
+// This privately selected quote fixes one successor. No caller-supplied amount changes the pair table.
+const minimumLtcCase='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf';
+const minimumQuoteSha='04b1ef27f3aeadc27d9ff3e19d023fbb9cedfbcdd9f40bc05e1e030a02d03bcd';
+function minimumLtcStockProfile(selected) {
+ if(!Object.hasOwn(selected,'minimumQuoteSha256'))return false;
+ need(selected.schema===2&&selected.pairId==='ltc-wow'&&selected.kind==='ordinary-stock-owner-profile'
+  &&selected.reference?.id==='modern-0192'&&selected.minimumQuoteSha256===minimumQuoteSha
+  &&same(selected.maxExposure,{LTC:'102501',WOW:'100000000000'}),'public-stock-minimum-quote');
+ return true;
+}
 function pairScope(selected,controller=null){
  const pair=publicStockPair(selected.pairId);exact(selected.campaign.caps,pair.assets);
+ const minimum=minimumLtcStockProfile(selected);
+ if(controller&&(minimum||controller.case?.case_id===minimumLtcCase)){
+  const c=controller.case;
+  need(minimum&&c.case_id===minimumLtcCase&&c.review_id===minimumLtcCase&&c.pairId==='ltc-wow'
+   &&controller.schema===5&&c.stock_side==='Maker'&&c.native_role==='Leader'&&c.stock_role==='Follower'
+   &&c.direction==='WowForLtc'&&c.ltc_atoms==='100001'&&c.wow_atoms==='10000100000'
+   &&c.ltc_fee_reserve_atoms==='2500'&&c.wow_fee_reserve_atoms==='2000000000'
+   &&c.max_ltc_exposure_atoms===selected.maxExposure.LTC&&c.max_wow_exposure_atoms===selected.maxExposure.WOW
+   &&c.ltc_fee_rate==='1000'&&c.max_ltc_fee_rate==='10000'&&c.wow_fee_rate==='250000000'
+   &&c.max_wow_fee_rate==='2000000000'&&c.offer_ttl_secs===14400&&c.lock_secs===21600,'public-stock-minimum-case');
+ }
  if(controller)need((controller.case.pairId??'ltc-wow')===pair.pairId,'public-stock-pair-binding');
  const successor=failedDebianScope(selected);
  if(successor&&controller){
@@ -208,7 +229,7 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home,
  need(schema&&Object.hasOwn(schema,'value'),'public-stock-profile');const modern=schema.value===2;
  const debianOptionals=selected.pairId==='btc-xmr'&&modern
   ?['debianPreflightSha256','failedDebianPredecessor'].filter(key=>Object.hasOwn(selected,key)):[];
- exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...debianOptionals,...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
+ exact(selected,['schema','kind','nodeSha256','python','pythonSha256','childSha256','makerSha256','observerSha256','helperSha256','stockPlanSha256','budgetModuleSha256','comparisonModuleSha256','campaignDirectory','campaign','maxExposure','clientSourceCommit40','source',...pairFields(selected),...(selected.pairId==='btc-xmr'?['feeCaps']:[]),...debianOptionals,...(Object.hasOwn(selected,'minimumQuoteSha256')?['minimumQuoteSha256']:[]),...(modern?['reference']:[]),...(Object.hasOwn(selected,'retirementSha256')?['retirementSha256']:[])]);
  need((selected.schema===1||modern)&&selected.kind==='ordinary-stock-owner-profile','public-stock-profile');
  let stockReference=null;
  if(modern){exact(selected.reference,['id','contractSha256','moduleSha256']);digest(selected.reference.moduleSha256);need(selected.reference.id==='modern-0192'&&selected.reference.contractSha256===STOCK_REFERENCE_SHA256,'public-stock-reference');try{stockReference=requireStockReference(selected.reference.id);}catch{need(false,'public-stock-reference-evidence');}}
@@ -970,7 +991,17 @@ export function nativePrechargeRows(profile, selected) {
    &&Array.isArray(profile.oldCampaignIntentIds)&&profile.oldCampaignIntentIds.length===0
    &&c.ltcFeeCap==='10000'&&c.wowFeeCap==='100000000','native-precharge-btc-successor-case');
   const nativeLtc=['forward-maker-leader','reverse-requester-leader'].includes(c.role);
-  if(privateP8)need(c.role==='reverse-requester-leader'&&c.ltcAtoms===pair.principals[0]&&c.wowAtoms===pair.principals[1]
+  const minimum=minimumLtcStockProfile(selected);
+  if(minimum||c.caseId===minimumLtcCase){
+   need(minimum&&c.caseId===minimumLtcCase&&privateP8&&profile.pairId==='ltc-wow'
+    &&c.ltcFeeCap==='2500'&&c.wowFeeCap==='2000000000'
+    &&profile.campaignBaseline?.sha256==='f2399695a6bbd1a71be0c6c1d20405a89f0c386a95ddfa3e4a7fefc1ff8e8a3d'
+    &&Array.isArray(profile.oldCampaignIntentIds)&&profile.oldCampaignIntentIds.length===40
+    &&hash(Buffer.from(publicStockCanonical([...profile.oldCampaignIntentIds].sort())))==='88e237ab639c141d658ade08fcad750d1b33ef41d2c4625f1eaaeaa24a7d218c',
+    'native-precharge-minimum-case');
+  }
+  const principals=minimum?['100001','10000100000']:pair.principals;
+  if(privateP8)need(c.role==='reverse-requester-leader'&&c.ltcAtoms===principals[0]&&c.wowAtoms===principals[1]
    &&ltcFee<=BigInt(pair.fees[0])&&wowFee<=BigInt(pair.fees[2])&&(pair.pairId==='ltc-wow'||ltcFee<=atoms(selected.feeCaps.utxoFundingAtoms)&&wowFee<=atoms(selected.feeCaps.privacySweepAtoms))&&atoms(c.ltcExposure,true)===ltc+ltcFee
    &&atoms(c.wowExposure,true)===wowFee,'native-precharge-private-case-scope');
   need(atoms(c.ltcExposure,true)>=(nativeLtc?ltc:0n)+ltcFee
