@@ -678,7 +678,10 @@ test('Alice pre-Ready placement remains closed without an exact new graph',()=>u
  const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
   evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
    retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
- assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_preready_source_closed');
+ const closed=f.projected.replace(/^const ALICE_PREREADY=.*;$/m,'const ALICE_PREREADY=null;')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const controller=await import('data:text/javascript;base64,'+Buffer.from(closed).toString('base64'));
+ assert.throws(()=>controller.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_preready_source_closed');
  assert.throws(()=>f.mod.reviewShape({...draft,evidence:f.review.evidence},hash(canonical(draft))),
   error=>error.cause==='placement_alice_history_requires_original_profile');
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
@@ -708,4 +711,56 @@ test('Alice pre-Ready predecessor checks durable completion and retains the prev
   'placement_reference_changed');
  await expectCause(()=>originalAliceBeforePreready({...h,inventory:async()=>({sha256:newGraph})}),
   'placement_alice_preready_previous_alice_graph_changed');
+}));
+
+
+test('Alice V5 cannot place a graph before exact artifact binding',()=>using(async f=>{
+ const operationId='08568a14dd43b91e17f6abb8b38c9a7c';
+ const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
+   retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_v5_source_closed');
+ assert.throws(()=>f.mod.reviewShape({...draft,evidence:f.review.evidence},hash(canonical(draft))),
+  error=>error.cause==='placement_alice_history_requires_original_profile');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.lock),false);
+}));
+
+test('Alice V5 requires the original pre-Ready backup graph and R9 relock proof',()=>using(async f=>{
+ const op='5db9c8dd216c67897ea29d33624d8842';
+ const receiptPath=join(f.base,'ordinary-placement/runs',op,'completion.json');
+ const backup=f.original.extension+'.pre-ordinary-'+op;
+ const oldGraph='d9830817c2d64a74cbf7ec17dbdc8e9a4a81cec1b2854d1df37f53de82b0ed7b';
+ const installed='547276be2118392cc5e325512ec758568f4dbfdaf90eca3bf00d99b0c4496456';
+ const completion={schema:1,kind:'ordinary-public-artifact-placement-complete',operationId:op,
+  sourceCommit:'49513f1e2487a3649b4f927ac4c0025113102db3',walletRole:'alice',backup,
+  oldArtifactSha256:oldGraph,newArtifactSha256:installed,originalPathRetained:true,oldGraphRetained:true,
+  priorAliceGraphRetained:true,olderAliceGraphRetained:true,diagnosticAliceGraphRetained:true,
+  bobGraphRetained:true,bothProfilesQuiescent:true,cooperativeOwnerReleased:true,recordingAuthorized:false,financialAuthority:false};
+ const runner={schema:1,kind:'alice-private-preready-runner-retired',
+  sourceCommit:'473896615981535702196a824fdb649a288c95f4',artifactSha256:installed,
+  profileIdentitySha256:'eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e',
+  ownerReleased:true,relockQualified:true,financialAuthority:false};
+ const bytes=value=>Buffer.from(canonical(value)+'\n');
+ const body=bytes(completion),rel=bytes(runner),runnerPath=join(f.root,'runner.json');
+ await put(receiptPath,body);
+ const project=async record=>{
+  const source=f.projected
+   .replace('aa43b25541c83893d065880d8abf7da5a5aec1d33d11ee0aac63d3fb51ec60a6',hash(body))
+   .replace('e6e50d2d7efafa93f365745b6347448080e466072359d0cdf52cf2824f216668',hash(record))
+   .replace('/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/runner-retirement.json',runnerPath)
+   .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')+'\nexport {originalAliceBeforeV5};';
+  return (await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))).originalAliceBeforeV5;
+ };
+ const handler=record=>({...f.h,read:async path=>{
+  if(path===receiptPath)return body;
+  assert.equal(path,runnerPath);return record;
+ },inventory:async path=>{assert.equal(path,backup);return {sha256:oldGraph};}});
+ const check=await project(rel);
+ await check(handler(rel));
+ await expectCause(()=>check({...handler(rel),inventory:async()=>({sha256:installed})}),
+  'placement_alice_v5_previous_alice_graph_changed');
+ const notRelocked=bytes({...runner,relockQualified:false});
+ await expectCause(async()=>{const refuse=await project(notRelocked);await refuse(handler(notRelocked));},
+  'placement_alice_v5_r9_relock');
 }));
