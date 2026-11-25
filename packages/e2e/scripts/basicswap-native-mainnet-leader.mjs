@@ -273,6 +273,9 @@ function privateP8StockSelection() {
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
   need(hash(bytes)==='2e609d094cf48532ab11bada07fefbe5d2fa76ad113205e70720145262ed31c6','private-p8-stock-selection-changed');
+  return decodePrivateP8StockSelection(bytes);
+}
+function decodePrivateP8StockSelection(bytes) {
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
@@ -339,6 +342,11 @@ function privateP8StockSelection() {
     }
     const ac2Case='ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c';
     const futureCase=entry.terms?.precharge?.cases?.[0]?.caseId;
+    if(entry.terms?.owner&&Object.hasOwn(entry.terms.owner,'minimumQuoteSha256')){
+      need(pairId==='ltc-wow'&&futureCase==='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf'
+        &&entry.retainedC8?.case32===futureCase&&entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')
+        &&!Object.hasOwn(entry,'publishRecovery'),'private-p8-minimum-publish-only-scope');
+    }
     if(pairId==='ltc-wow'&&futureCase!==ac2Case&&entry.terms?.precharge?.oldCampaignIntentIds?.includes('stock-'+ac2Case+'-LTC')){
       need(Object.hasOwn(entry,'retainedAc2'),'private-p8-ac2-reconciliation-required');
     }

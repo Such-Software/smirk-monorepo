@@ -21,6 +21,7 @@ export const PAIR_SCOPES=Object.freeze({
 });
 // Compatibility names refer only to the original fixed LTC/WOW variant.
 export const AMOUNTS=PAIR_SCOPES['ltc-wow'].amounts,FEE_CAPS=PAIR_SCOPES['ltc-wow'].feeCaps;
+export const MINIMUM_LTC_CASE='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf';
 export function pairScope(pairId){need(Object.hasOwn(PAIR_SCOPES,pairId),'p8-pair-outside-reviewed-variants');return PAIR_SCOPES[pairId];}
 export const STOCK=Object.freeze({source:'d9313b20fc131251b50a4cf1cbcabeefbb006656',version:'0.19.2',protocol:8,peer:'peer-a'});
 export class P8Refusal extends Error {constructor(cause){super(cause);this.name='P8Refusal';}}
@@ -89,7 +90,11 @@ export function validatePolicy(value){
  need(value.custody.walletRole===scope.walletRole,'p8-policy-wallet-role');
  for(const key of ['profile','ownerDirectory'])need(typeof value.custody[key]==='string'&&value.custody[key].startsWith('/home/jw/Build/')&&value.custody[key].length<=4096&&!/[\x00-\x1f\x7f]/.test(value.custody[key])&&resolve(value.custody[key])===value.custody[key],'p8-policy-custody-path');
  need(!overlap(value.custody.profile,value.custody.ownerDirectory),'p8-policy-custody-overlap');
- need(canonicalValue(value.amounts)===canonicalValue(scope.amounts),'p8-policy-principals');
+ const minimum=value.case32===MINIMUM_LTC_CASE;
+ if(minimum)need(value.pairId==='ltc-wow'&&value.feeCaps?.utxoFundingAtoms==='2500'
+  &&value.feeCaps.privacyDepositAtoms==='2000000000'&&value.feeCaps.privacySweepAtoms==='2000000000','p8-minimum-policy');
+ const amounts=minimum?{utxoAtoms:'100001',privacyAtoms:'10000100000'}:scope.amounts;
+ need(canonicalValue(value.amounts)===canonicalValue(amounts),'p8-policy-principals');
  exact(value.feeCaps,Object.keys(scope.feeCaps),'p8-policy-fee-caps');
  for(const key of Object.keys(scope.feeCaps))need(typeof value.feeCaps[key]==='string'&&/^[1-9][0-9]{0,19}$/.test(value.feeCaps[key])&&BigInt(value.feeCaps[key])<=BigInt(scope.feeCaps[key]),'p8-policy-fee-ceiling');
  need(value.schema===1&&value.purpose===PURPOSE&&/^[a-p]{32}$/.test(value.extensionId),'p8-policy-scope');

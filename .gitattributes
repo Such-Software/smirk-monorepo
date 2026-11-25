@@ -53,6 +53,9 @@ packages/e2e/scripts/controlled-funding-joined-proof.mjs export-ignore
 packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
 packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
 packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
+packages/e2e/scripts/native-p8-minimum-dialogs.mjs export-ignore
+packages/e2e/scripts/native-p8-minimum-dialogs.test.mjs export-ignore
+packages/e2e/scripts/native-p8-minimum-terms.test.mjs export-ignore
 packages/e2e/scripts/native-p8-assess.mjs export-ignore
 packages/e2e/scripts/native-p8-bob-btc-private-frame.ts export-ignore
 packages/e2e/scripts/native-p8-bob-btc-private-plugin.ts export-ignore
