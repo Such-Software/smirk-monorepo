@@ -13,7 +13,7 @@ async function environment(t,{phase='import',version=1,created=false,withChallen
  const calls=[],listeners=new Map(),archive=randomBytes(96),password=randomBytes(32).toString('hex');
  const source={sourceCommit40:'a'.repeat(40),nativeInputsDigest32:hash('inputs'),productWasmDigest32:hash('product'),productGlueDigest32:hash('glue'),walletWasmDigest32:hash('wallet'),algorithmId:algorithm};
  const expected={caseId:hash('case'),descriptorDigest32:hash('descriptor'),source,metadataDigest32:hash('metadata'),backendUrl:'https://source.invalid/api/v1',apiStyle:'namespaced'};
- const target={},admission={},wallet={},restart={},ref={};let registeredSignal,release,restoreEntered;
+ const target={},admission={},wallet={mnemonic:randomBytes(16).toString('hex'),fingerprint:hash('wallet-id')},restart={},ref={};let registeredSignal,release,restoreEntered;
  const entered=new Promise(resolve=>{restoreEntered=resolve;});
  const control=new Promise(resolve=>{release=resolve;});
  const env={calls,source,created,backupRefusal:NativeSettlementBackupRefusal,api:{url:'',style:'flat',epoch:0,getBackendGeneration(){return this.epoch;},getBaseUrl(){return this.url;},getWalletApiStyle(){return this.style;},setBaseUrl(value){calls.push('api-url');this.url=value;this.epoch++;},setWalletApiStyle(value){calls.push('api-style');this.style=value;this.epoch++;}},
@@ -32,6 +32,10 @@ async function environment(t,{phase='import',version=1,created=false,withChallen
  async restore(owner,value,reference){calls.push('restore');assert.equal(owner,env.keystore);assert.equal(value,wallet);assert.equal(reference,ref);restoreEntered();if(holdRestore)await control;if(failRestore)throw undefined;calls.push('restore-terminal');return{schema:1,state:wrongResult?'other':'imported-awaiting-historical-verification',caseId:expected.caseId,archiveDigest32:hash(archive),backendIdentity32:hash('backend')};},
  async probe(reference){calls.push('probe');assert.equal(reference,restart);return{schema:1,state:'historical-readonly-verified',caseId:expected.caseId,archiveDigest32:hash(archive),metadataDigest32:expected.metadataDigest32,initialFundingBindingRefused:!wrongResult,fundingWindowRefused:true,resourcesRetired:true};},
  async closeRestart(value){calls.push('close-restart');assert.equal(value,restart);},async initializeWallet(){calls.push('wallet-init');},async initializeProduct(){calls.push('product-init');}};
+ env.keystore.getUnlocked=()=>wallet;
+ env.api.getAccessToken=()=>env.testAccess;
+ env.api.setAccessToken=value=>{env.testAccess=value;calls.push(value?'login-session':'retire-session');};
+ env.api.nostrLogin=async(_identity,bound)=>{calls.push('existing-sign-in');bound.assertCurrent();return{data:{accessToken:randomBytes(32).toString('hex')}};};
  env.keystore.prepareNativeSettlementMultiRestore=async(...args)=>{calls.push('prepare-multi');assert.equal(version,2);return env.keystore.prepareNativeSettlementRestore(...args);};
  env.keystore.captureNativeSettlementMultiRestart=async(...args)=>{calls.push('restart-multi');assert.equal(version,2);return env.keystore.captureNativeSettlementRestart(...args);};
  env.keystore.prepareCreatedArchiveRehearsal=async(...args)=>{calls.push('prepare-created');assert(phase==='import'&&version===5&&created);return env.keystore.prepareNativeSettlementRestore(...args);};
@@ -48,7 +52,7 @@ async function environment(t,{phase='import',version=1,created=false,withChallen
  install('document',{visibilityState:'visible',hasFocus:()=>true,addEventListener(name,fn){listeners.set(name,fn);},removeEventListener(name){listeners.delete(name);}});
  install('localStorage',{length:0});install('sessionStorage',{length:0});install('navigator',{locks:{async query(){return{held:[],pending:[]};}}});install('indexedDB',{async databases(){return[];}});
  const modules={
- '@smirk/core':`const e=globalThis.__recoveryUnit;export const api=e.api;export const chainProviders={setUtxo:(a,v)=>e.registry.setUtxo(a,v),setLws:(a,v)=>e.registry.setLws(a,v),utxo:()=>e.registry.utxo,lws:()=>e.registry.lws};export class SmirkUtxoProvider{};export class SmirkLwsProvider{};export const readBackendConfig=()=>e.readBackend();`,
+ '@smirk/core':`const e=globalThis.__recoveryUnit;export const api=e.api;export const pinBackend=()=>({installToken:v=>e.api.setAccessToken(v)}),deriveNostrIdentity=()=>({privateKey:new Uint8Array(32)}),requireNostrKeySource=w=>w.mnemonic;export const chainProviders={setUtxo:(a,v)=>e.registry.setUtxo(a,v),setLws:(a,v)=>e.registry.setLws(a,v),utxo:()=>e.registry.utxo,lws:()=>e.registry.lws};export class SmirkUtxoProvider{};export class SmirkLwsProvider{};export const readBackendConfig=()=>e.readBackend();`,
  '@smirk/core/internal/wallet-authority':`const e=globalThis.__recoveryUnit;export const requestsCreatedArchiveFile=()=>globalThis.__recoveryUnit.created;export const NativeSettlementBackupRefusal=e.backupRefusal;export const restoreNativeSettlement=(...a)=>e.restore(...a),closeNativeSettlementRestart=(...a)=>e.closeRestart(...a),canonicalJson=JSON.stringify,NATIVE_SETTLEMENT_BACKUP_ALGORITHM=${JSON.stringify(algorithm)},utxoProviderGeneration=()=>1,lwsProviderGeneration=()=>1;`,
  '@smirk/wasm':`export const walletWasmArtifactDigest=()=>({state:'ready',digest32:globalThis.__recoveryUnit.source.walletWasmDigest32});`,
  '../popup/singletons':`export const storage={},walletKeystore=globalThis.__recoveryUnit.keystore;`,
@@ -56,7 +60,7 @@ async function environment(t,{phase='import',version=1,created=false,withChallen
  '../popup/native-swap-product-loader':`export default ()=>globalThis.__recoveryUnit.initializeProduct();`,
  '@smirk/internal/native-swap-product-config':`export const configuration={enabled:true,metadata:{}};`,
  '../popup/native-settlement-backup-export':`export const nativeBackupArtifactSource=()=>globalThis.__recoveryUnit.source;`,
- '../popup/protocol-owner':`export const probeNativeSettlementRestart=(...a)=>globalThis.__recoveryUnit.probe(...a),probeNativeSettlementMultiRestart=(...a)=>globalThis.__recoveryUnit.probeMulti(...a);`,
+ '../popup/protocol-owner':`export const coldCreatedWalletCurrent=()=>globalThis.__recoveryUnit.calls.push('cold-wallet-current'),probeNativeSettlementRestart=(...a)=>globalThis.__recoveryUnit.probe(...a),probeNativeSettlementMultiRestart=(...a)=>globalThis.__recoveryUnit.probeMulti(...a);`,
  };
  const output=await build({entryPoints:[resolve('packages/extension/src/recovery/native-settlement-restore.ts')],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',plugins:[{name:'inert-recovery-model',setup(plugin){plugin.onResolve({filter:/.*/},args=>Object.hasOwn(modules,args.path)?{path:args.path,namespace:'model'}:null);plugin.onLoad({filter:/.*/,namespace:'model'},args=>({contents:modules[args.path],loader:'js'}));}}]});
  const module=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64')+'#'+identity++);
@@ -212,4 +216,20 @@ test('a failed native Ready probe emits no continuity response and does not use 
 test('a challenge cannot trigger an import into a cold target',async t=>{
  const e=await environment(t,{phase:'import',version:5,created:true,withChallenge:true});
  await assert.rejects(e.run());assert(!e.calls.includes('stage'));assert(!e.calls.includes('unlock'));
+});
+
+test('challenged cold verify admits existing sign-in after authenticated local restart and retires the session on every outcome',async t=>{
+ const e=await environment(t,{phase:'verify',version:5,created:true,withChallenge:true});
+ await e.run();
+ for(const [before,after] of [['cold-continuity-restart','existing-sign-in'],['existing-sign-in','login-session'],
+   ['login-session','probe-multi'],['cold-attest','retire-session'],['retire-session','lock']]){
+   assert(e.calls.includes(before)&&e.calls.indexOf(before)<e.calls.indexOf(after));
+ }
+ assert.equal(e.env.api.getAccessToken(),null);
+});
+test('an unregistered cold identity cannot open a historical evidence request',async t=>{
+ const e=await environment(t,{phase:'verify',version:5,created:true,withChallenge:true});
+ let attempts=0;e.env.api.nostrLogin=async()=>{attempts++;return{error:'unregistered',status:401};};
+ await assert.rejects(e.run());assert.equal(attempts,1);assert(!e.calls.includes('probe-multi'));assert(!e.calls.includes('login-session'));
+ assert(e.calls.includes('close-restart'));assert.equal(e.calls.at(-1),'lock');
 });

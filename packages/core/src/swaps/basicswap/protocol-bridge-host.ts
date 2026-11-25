@@ -2414,6 +2414,17 @@ export interface LeaderCreatedContinuityData {readonly type:'leader-created-cold
 const createdArchiveFiles=new WeakMap<CreatedBackupFile,NativeSettlementHost>();
 const createdArchiveOrigins=new WeakMap<CreatedBackupFile,{host:NativeSettlementHost;stamp:BackupStamp;bundle:NativeSettlementCreatedArchive}>();
 const createdArchiveClaims=new WeakMap<LeaderCreatedContinuityData,{host:NativeSettlementHost;stamp:BackupStamp;bundle:NativeSettlementCreatedArchive;file:CreatedClaimFile;claimed:boolean}>();
+/** Private file request from the original authenticated source. The cold target verifies every field against the file. */
+export function leaderCreatedRecoveryRequest(host:NativeSettlementHost,file:CreatedBackupFile) {
+ const origin=createdArchiveOrigins.get(file);
+ if(!origin||origin.host!==host)throw refused();
+ const state=readyBackupOwner(host,origin.stamp),backendUrl=api.getBaseUrl(),apiStyle=api.getWalletApiStyle();
+ if(backendUrl!=='https://api.smirk.cash/api/v1'||apiStyle!=='namespaced'||
+   settlementBackendIdentity(backendUrl,apiStyle)!==state.descriptor.backendIdentity32)throw refused();
+ const expected=Object.freeze({caseId:origin.bundle.selected.caseId,descriptorDigest32:origin.bundle.selected.descriptorDigest32,
+   metadataDigest32:origin.stamp.metadataDigest,source:Object.freeze({...origin.stamp.source}),backendUrl,apiStyle});
+ return Object.freeze({...file.challenge(),expected});
+}
 export function claimLeaderCreatedContinuity(host:NativeSettlementHost,file:CreatedBackupFile,codec:NativeSettlementBackupCodec,tag:string):LeaderCreatedContinuityData {
  const origin=createdArchiveOrigins.get(file);
  if(!origin||origin.host!==host||file.view().phase!=='preserved')throw refused();

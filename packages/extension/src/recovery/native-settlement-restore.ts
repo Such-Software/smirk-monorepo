@@ -1,6 +1,6 @@
 /// <reference path="../popup/native-swap-product-config.d.ts" />
 /** Dedicated quarantine import or cold historical verification. No ordinary wallet bootstrap. */
-import { api, chainProviders, SmirkUtxoProvider, SmirkLwsProvider, readBackendConfig } from '@smirk/core';
+import { api, deriveNostrIdentity, requireNostrKeySource, pinBackend, chainProviders, SmirkUtxoProvider, SmirkLwsProvider, readBackendConfig } from '@smirk/core';
 import { requestsCreatedArchiveFile, restoreNativeSettlement, closeNativeSettlementRestart, canonicalJson, NATIVE_SETTLEMENT_BACKUP_ALGORITHM,
   utxoProviderGeneration, lwsProviderGeneration, NativeSettlementBackupRefusal, type NativeSettlementRestoreExpected,
   type NativeSettlementRestartRef } from '@smirk/core/internal/wallet-authority';
@@ -12,14 +12,14 @@ import { ensureWasmInit } from '../popup/wasm-init';
 import initializeProduct from '../popup/native-swap-product-loader';
 import { configuration } from '@smirk/internal/native-swap-product-config';
 import { nativeBackupArtifactSource } from '../popup/native-settlement-backup-export';
-import { probeNativeSettlementRestart,probeNativeSettlementMultiRestart } from '../popup/protocol-owner';
+import { coldCreatedWalletCurrent, probeNativeSettlementRestart,probeNativeSettlementMultiRestart } from '../popup/protocol-owner';
 
 const MAX_ARCHIVE = 32 * 1024 * 1024;
 let attempted = false;
 type RecoveryPhase = 'import' | 'verify' | 'unavailable';
 type RecoveryStage = 'input' | 'environment' | 'platform' | 'target-inventory' | 'wallet-initialize' | 'product-initialize'
   | 'artifact-association' | 'backend-context' | 'saved-backend' | 'header-stage' | 'unlock-admission' | 'unlock'
-  | 'archive-version' | 'prepare-restore' | 'import' | 'import-result' | 'import-backend' | 'capture-restart' | 'verify' | 'verify-result'
+  | 'archive-version' | 'cold-sign-in' | 'prepare-restore' | 'import' | 'import-result' | 'import-backend' | 'capture-restart' | 'verify' | 'verify-result'
   | 'cleanup-abort' | 'cleanup-restart' | 'cleanup-target' | 'cleanup-wallet' | 'cleanup-pending' | 'cleanup-bytes'
   | 'cleanup-observers' | 'final-exposure' | 'result';
 interface RecoveryDiagnostic {
@@ -91,6 +91,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
   let password=fields.password as string;fields.password=undefined;
   const abort=new AbortController(), pending=new Set<Promise<unknown>>(), cleanup:unknown[]=[];
   let finalExposure:(()=>void)|undefined;
+  let clearColdSession:(()=>void)|undefined;
   let target:Awaited<ReturnType<typeof walletKeystore.stageNativeSettlementRestoreHeader>>|undefined;
   let restart:NativeSettlementRestartRef|undefined, importCompleted=false, restartCompleted=false, primary:unknown, caught=false, result:Readonly<Record<string,unknown>>|undefined;
   const start=Date.now(), monoStart=performance.now();let last=start,lastMono=monoStart,externalRevoked=false;
@@ -174,6 +175,23 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
       check(challenge.file32===digest&&hash(challenge.nonce32),'archive-digest');
       restart=await run(()=>walletKeystore.captureCreatedArchiveContinuityRestart(wallet,archive,digest,expected,abort.signal,
         {file32:digest,nonce32:challenge.nonce32 as string}));routeCurrent();
+      stage='cold-sign-in';
+      const authCurrent=()=>{
+        routeCurrent();walletKeystore.assertUnlockedWallet(wallet);coldCreatedWalletCurrent(wallet.fingerprint);
+        check(!abort.signal.aborted&&walletKeystore.getUnlocked()===wallet,'revoked');
+      };
+      authCurrent();
+      check(!api.getAccessToken(),'cold-session');
+      const pin=pinBackend(api),identity=deriveNostrIdentity(requireNostrKeySource(wallet),0);
+      try {
+        const response=await run(()=>api.nostrLogin(identity,{signal:abort.signal,timeoutMs:10_000,maxResponseBytes:16_384,assertCurrent:authCurrent,
+          trackTerminal:terminal=>{pending.add(terminal);void terminal.then(()=>pending.delete(terminal),()=>pending.delete(terminal));}}));
+        authCurrent();
+        check(!response.error&&typeof response.data?.accessToken==='string'&&response.data.accessToken.length>0&&
+          response.data.accessToken.length<=8192&&!api.getAccessToken(),'cold-sign-in');
+        pin.installToken(response.data!.accessToken);
+        clearColdSession=()=>api.setAccessToken(null);
+      } finally {identity.privateKey.fill(0);}
       stage='verify';const verified=await run(()=>probeNativeSettlementMultiRestart(restart!));routeCurrent();restartCompleted=true;
       stage='verify-result';
       check(verified.caseId===expected.caseId&&verified.archiveDigest32===digest&&verified.metadataDigest32===expected.metadataDigest32
@@ -202,7 +220,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
     // Deliberate local cancellation does not erase an earlier external revocation.
     const closers: readonly [RecoveryStage,()=>unknown][] = [
       ['cleanup-abort',()=>abort.abort()],['cleanup-restart',()=>restart&&!restartCompleted?closeNativeSettlementRestart(restart):undefined],
-      ['cleanup-target',()=>target&&!importCompleted?walletKeystore.closeNativeSettlementRestoreTarget(target):undefined],['cleanup-wallet',()=>walletKeystore.lock()],
+      ['cleanup-wallet',()=>clearColdSession?.()],['cleanup-target',()=>target&&!importCompleted?walletKeystore.closeNativeSettlementRestoreTarget(target):undefined],['cleanup-wallet',()=>walletKeystore.lock()],
       ['cleanup-pending',async()=>{await Promise.allSettled([...pending]);}],['cleanup-bytes',()=>{archive.fill(0);supplied.fill(0);password='';}]];
     for(const [at,close] of closers)try{await close();}catch(error){captureCleanup(error,at);}
     // Keep revocation observers and the immutable timer live through every owned terminal.

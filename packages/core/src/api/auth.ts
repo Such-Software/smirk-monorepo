@@ -2,7 +2,7 @@
  * Authentication API methods.
  */
 
-import { ApiClient, ApiResponse } from './client';
+import { ApiClient, ApiResponse, type BoundedReadOptions } from './client';
 import { snakeToCamel } from './parse';
 import type { AltchaPayload } from '../pow';
 import {
@@ -151,7 +151,7 @@ export interface AuthMethods {
    * linked (see `linkNostr`); 401 otherwise. Shell-agnostic (extension / desktop
    * / mobile): the logic lives here in core.
    */
-  nostrLogin(identity: NostrIdentity): Promise<
+  nostrLogin(identity: NostrIdentity, boundedRead?:BoundedReadOptions): Promise<
     ApiResponse<{
       accessToken: string;
       refreshToken: string;
@@ -368,7 +368,7 @@ export function createAuthMethods(client: ApiClient): AuthMethods {
       return transformResponse(result, snakeToCamel<CheckRestoreResponseCamel>);
     },
 
-    async nostrLogin(identity) {
+    async nostrLogin(identity,boundedRead) {
       // NIP-98: the signed event rides in the Authorization header; the `u` tag
       // must match the absolute URL (baseUrl + path) the backend validates.
       // Trim a trailing slash so the `u` tag matches the server's expected URL,
@@ -379,6 +379,7 @@ export function createAuthMethods(client: ApiClient): AuthMethods {
       const result = await client.request<Record<string, unknown>>('/auth/nostr', {
         method: 'POST',
         headers: { Authorization: token },
+        ...(boundedRead?{redirect:'error' as const,credentials:'omit' as const,cache:'no-store' as const,boundedRead}:{}),
       });
       return transformResponse(result, snakeToCamel<AuthResponseCamel>);
     },

@@ -17,6 +17,14 @@ export const NATIVE_SETTLEMENT_RECOVERY_MANIFEST = freeze({
   background: { service_worker: NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH, type: 'module' },
   content_security_policy: { extension_pages: "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'" },
 });
+const coldApi='https://api.smirk.cash/api/v1';
+const coldVerificationUrls=Object.freeze([coldApi+'/auth/nostr',coldApi+'/wallet/utxo/ltc_evidence']);
+export const NATIVE_CREATED_COLD_VERIFICATION_MANIFEST=freeze({
+  ...NATIVE_SETTLEMENT_RECOVERY_MANIFEST,name:'Smirk isolated Alice restore verification',
+  host_permissions:['https://api.smirk.cash/*'],
+  content_security_policy:{extension_pages:NATIVE_SETTLEMENT_RECOVERY_MANIFEST.content_security_policy.extension_pages
+    .replace("connect-src 'self';","connect-src 'self' "+coldVerificationUrls.join(' ')+";")},
+});
 const hash = value => createHash('sha256').update(value).digest('hex');
 const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
@@ -76,7 +84,7 @@ async function boundedArtifactFile(path, initial) {
   if (primary) throw primary;
   return value;
 }
-async function extensionInventory(path) {
+async function extensionInventory(path,manifestExpected=NATIVE_SETTLEMENT_RECOVERY_MANIFEST) {
   const root = await directory(path), files = [], retained = new Map(); let total = 0, nodes = 0;
   async function walk(base, relative = '') {
     const before = await lstat(base, { bigint: true });
@@ -101,7 +109,7 @@ async function extensionInventory(path) {
   const manifestBytes = retained.get('manifest.json');
   if (!manifestBytes || manifestBytes.length > 64 * 1024) throw failure('artifact-manifest');
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
-  if (canonical(manifest) !== canonical(NATIVE_SETTLEMENT_RECOVERY_MANIFEST)
+  if (canonical(manifest) !== canonical(manifestExpected)
     || retained.get(NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH)?.toString('utf8') !== NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE
     || !files.some(file => file.path === NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH)) throw failure('artifact-manifest');
   return { root, files, digest32: hash(JSON.stringify({ schema: 1, files })) };
@@ -166,7 +174,7 @@ async function bounded(phase, promise, ms, stage) {
 }
 function current(state, phase) { if (state.closed || state.failed || phase.controller.signal.aborted) throw phase.violationCause ?? failure('closed'); }
 async function verifyPins(state) {
-  const parent = await state.ops.directory(state.caseDirectory, true), profile = await state.ops.directory(state.profile, true), extension = await state.ops.inventory(state.extensionDirectory);
+  const parent = await state.ops.directory(state.caseDirectory, true), profile = await state.ops.directory(state.profile, true), extension = await state.ops.inventory(state.extensionDirectory,state.manifest);
   if (!sameOwnedChromiumProfile(state.caseIdentity, parent) || !sameOwnedChromiumProfile(state.profileIdentity, profile) || !sameOwnedChromiumProfile(state.extensionIdentity, extension.root)
     || extension.digest32 !== state.artifactDigest32 || await state.ops.toolDigest(state.tool.executable) !== state.tool.digest32) throw failure('identity-changed');
 }
@@ -303,6 +311,14 @@ function admittedAsset(state, phase, url, navigation) {
     return navigation ? url === phase.pageUrl : !parsed.search && url === `${phase.origin}/${relative}`;
   } catch { return false; }
 }
+function allowColdEvidence(state,phase,request) {
+  if(state.manifest!==NATIVE_CREATED_COLD_VERIFICATION_MANIFEST||phase.name!=='verify'||!phase.coldReadsOpen||
+    phase.closing||state.failed||state.closed||phase.violation||phase.controller.signal.aborted||!phase.page||
+    phase.page.url()!==phase.pageUrl||request.url()!==coldVerificationUrls[phase.coldRequests]||
+    request.method()!=='POST'||request.resourceType()!=='fetch'||request.isNavigationRequest()||request.redirectedFrom())return false;
+  try{if(request.frame()!==phase.page.mainFrame())return false;}catch{return false;}
+  phase.coldRequests++;return true;
+}
 async function preparePage(state, phase) {
   const context = phase.browser.contexts(); if (context.length !== 1) throw failure('context');
   const owned = context[0]; phase.context = owned; owned.setDefaultTimeout(START_MS); phase.progressStage = 'application-denial';
@@ -310,6 +326,7 @@ async function preparePage(state, phase) {
   await tracked(phase, () => owned.route('**/*', route => {
     const request = route.request();
     if (admittedAsset(state, phase, request.url(), request.isNavigationRequest())) return route.continue();
+    if(allowColdEvidence(state,phase,request))return route.continue();
     phase.denied++; return route.abort();
   })); current(state, phase);
   await tracked(phase, () => owned.routeWebSocket('**/*', route => { phase.denied++; route.close(); })); current(state, phase);
@@ -348,7 +365,7 @@ async function preparePage(state, phase) {
   if (workers.length > 1) throw failure('identity-worker');
   const match = /^chrome-extension:\/\/([a-p]{32})\/recovery-identity\.js$/.exec(worker.url()); if (!match) throw failure('identity-worker');
   const observed = await tracked(phase, () => worker.evaluate(() => ({ id: chrome.runtime.id, manifest: chrome.runtime.getManifest() }))); current(state, phase);
-  if (observed.id !== match[1] || canonical(observed.manifest) !== canonical(NATIVE_SETTLEMENT_RECOVERY_MANIFEST)
+  if (observed.id !== match[1] || canonical(observed.manifest) !== canonical(state.manifest)
     || state.extensionId && state.extensionId !== observed.id) throw failure('extension-identity');
   state.extensionId = observed.id; phase.origin = `chrome-extension://${observed.id}`;
   phase.pageUrl = `${phase.origin}/${NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH}?phase=${phase.name}`;
@@ -379,7 +396,7 @@ async function runPhase(state, name, work, observeTerminal) {
     if (state.active) void settlePhase(state, state.active);
     throw failure('phase');
   }
-  state.next++; const phase = { name, setup: deferred(), canceled: deferred(), controller: new AbortController(), pending: new Set(), denied: 0,
+  state.next++; const phase = { name, setup: deferred(), canceled: deferred(), controller: new AbortController(), pending: new Set(), denied: 0, coldRequests:0,coldReadsOpen:false,
     directTerminal: false, exitCode: null, exitSignal: 'unavailable', attemptedSignals: [], naturalExit: false, progressStage: 'starting', browser: undefined, child: undefined, connecting: undefined, closing: undefined, violation: false, pageUrl: undefined };
   state.active = phase; state.ownedPhases.add(phase); let primary, primaryCaught = false, workCompleted = false;
   try {
@@ -404,12 +421,15 @@ async function runPhase(state, name, work, observeTerminal) {
     await bounded(phase, phase.connecting, START_MS, 'connect-timeout'); current(state, phase);
     const page = await bounded(phase, preparePage(state, phase), START_MS, 'page-timeout'); current(state, phase);
     phase.progressStage = 'work';
+    phase.coldReadsOpen = state.manifest === NATIVE_CREATED_COLD_VERIFICATION_MANIFEST && name === 'verify';
     await bounded(phase, tracked(phase, () => work(Object.freeze({ page }))), PHASE_MS, 'work-timeout'); current(state, phase);
+    phase.coldReadsOpen = false;
     if (phase.violation) throw failure('navigation');
+    if (state.manifest===NATIVE_CREATED_COLD_VERIFICATION_MANIFEST&&phase.coldRequests!==(name==='verify'?2:0))throw failure('cold-network-observation');
     if (phase.denied) throw failure('application-traffic');
     await verifyPins(state); current(state, phase); workCompleted = true; phase.progressStage = 'work-complete';
   } catch (error) { primary = error; primaryCaught = true; state.failed = true; }
-  finally { phase.setup.resolve(); }
+  finally { phase.coldReadsOpen = false; phase.setup.resolve(); }
   const retired = await settlePhase(state, phase);
   if (!retired.unknown) try { await verifyPins(state); } catch (error) { if (!primaryCaught) { primary = error; primaryCaught = true; } state.failed = true; }
   if (!retired.terminal || !retired.retained || retired.errors.length || primaryCaught || !workCompleted) state.failed = true;
@@ -426,18 +446,18 @@ async function runPhase(state, name, work, observeTerminal) {
   if (state.failed) throw failure('phase-retired', primaryCaught ? [primary, ...retired.errors] : retired.errors);
   return receipt;
 }
-async function createWithSystem(options, ops) {
+async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY_MANIFEST) {
   const fields = dataOptions(options), build = resolve(ops.buildRoot());
   if (!fields.caseDirectory.startsWith(build + sep) || fields.caseDirectory === fields.extensionDirectory
     || fields.caseDirectory.startsWith(fields.extensionDirectory + sep)) throw failure('case-path');
   const profile = join(fields.caseDirectory, 'recovery-profile');
   if (fields.extensionDirectory === profile || fields.extensionDirectory.startsWith(profile + sep)) throw failure('profile-path');
   const caseIdentity = await ops.directory(fields.caseDirectory, true); await ops.profileAbsent(profile);
-  const extension = await ops.inventory(fields.extensionDirectory);
+  const extension = await ops.inventory(fields.extensionDirectory,manifest);
   if (extension.digest32 !== fields.artifactDigest32) throw failure('artifact-digest');
   await ops.createProfile(profile);
   const profileIdentity = await ops.directory(profile, true), tool = await ops.tool();
-  const state = { ...fields, ops, caseIdentity, extensionIdentity: extension.root, profileIdentity, profile, tool, next: 0, active: undefined, closed: false, failed: false, closing: undefined, extensionId: undefined, assetPaths: new Set(extension.files.map(file => file.path)), ownedPhases: new Set(), retirementFailures: [], detachInterrupt: undefined };
+  const state = { ...fields, ops, manifest,caseIdentity, extensionIdentity: extension.root, profileIdentity, profile, tool, next: 0, active: undefined, closed: false, failed: false, closing: undefined, extensionId: undefined, assetPaths: new Set(extension.files.map(file => file.path)), ownedPhases: new Set(), retirementFailures: [], detachInterrupt: undefined };
   const owner = Object.freeze({
     runPhase(name, work, observeTerminal) { const original = owners.get(this); if (!original) return Promise.reject(failure('owner')); return runPhase(original, name, work, observeTerminal); },
     close() {
@@ -470,9 +490,11 @@ async function createWithSystem(options, ops) {
   return owner;
 }
 /** Internal trusted operator callbacks only. Never expose this module through wallet/UI bridges. */
-export async function createNativeSettlementRecoverySupervisor(options) {
+export function createNativeSettlementRecoverySupervisor(options) {return platformOwner(options,NATIVE_SETTLEMENT_RECOVERY_MANIFEST);}
+export function createCreatedColdRecoverySupervisor(options) {return platformOwner(options,NATIVE_CREATED_COLD_VERIFICATION_MANIFEST);}
+async function platformOwner(options,manifest) {
   if (!['darwin', 'linux'].includes(process.platform) || typeof process.getuid !== 'function' || process.getuid() === 0) throw failure('platform');
   for (const name of ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH']) if (process.env[name]) throw failure('environment');
-  try { return await createWithSystem(options, system); }
+  try { return await createWithSystem(options, system,manifest); }
   catch (error) { if (refusalRecords.has(error)) throw error; throw failure('create', [error]); }
 }

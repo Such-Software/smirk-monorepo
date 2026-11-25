@@ -433,7 +433,7 @@ export class NativeSwapSession {
       }
     });
   }
-  createdRecoveryChallenge(): Readonly<{file32:string;nonce32:string}> {
+  createdRecoveryChallenge(): ReturnType<NonNullable<OwnedSettlementHandle['createdColdChallenge']>> {
     const handle=this.#backupHandle();
     if(this.#busy||this.#backupFile.phase!=='preserved'||!handle.createdColdChallenge)return refuse('phase');
     return handle.createdColdChallenge();

@@ -103,3 +103,15 @@ test('nostr_link descriptor payload matches the backend cross-impl KAT', () => {
   const payload = descriptorSha256(requestDescriptor('POST', '/api/v1/auth/nostr/link', '', ''));
   assert.equal(payload, '8d6aaf2ed65252d1be6090415915736c40d775b9f12ade15c3af71bc02cdcc49');
 });
+
+test('the bounded existing-account login submits the same NIP-98 request once with redirect and credential isolation',async()=>{
+ const {client,calls}=fakeClient(),id=deriveNostrIdentity(MNEMONIC,0);
+ const boundedRead={timeoutMs:10000,maxResponseBytes:16384,signal:new AbortController().signal};
+ await createAuthMethods(client).nostrLogin(id,boundedRead);
+ assert.deepEqual(calls.map(c=>c.endpoint),['/auth/nostr']);
+ const options=calls[0]!.options as RequestInit & {boundedRead:unknown};
+ assert.equal(options.redirect,'error');assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');
+ assert.equal(options.boundedRead,boundedRead);assert.equal(options.body,undefined);
+ const ev=decodeNostrToken(calls[0]!.options.headers!.Authorization);assert.equal(ev.pubkey,id.pubkeyHex);
+ assert.deepEqual(ev.tags,[['u',BASE+'/auth/nostr'],['method','POST']]);
+});

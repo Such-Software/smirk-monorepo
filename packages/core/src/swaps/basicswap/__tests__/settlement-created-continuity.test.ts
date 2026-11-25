@@ -82,3 +82,19 @@ test('verification only consumes a file produced by the same native host and nev
  assert.equal(createdArchiveOrigins.get(file).host,host);
  await assert.rejects(run(host,file));
 });
+
+test('the original Ready owner supplies the descriptor and metadata on the saved file challenge',async()=>{
+ const createdArchiveOrigins=new WeakMap(),host={},file={challenge:()=>({file32:'original',nonce32:'fresh'})};
+ const stamp={metadataDigest:'metadata',source:{algorithmId:'leader'}},api={getBaseUrl:()=>'https://api.smirk.cash/api/v1',getWalletApiStyle:()=>'namespaced'};
+ let backend='bound';
+ const {leaderCreatedRecoveryRequest:request}=await body('../protocol-bridge-host.ts',['leaderCreatedRecoveryRequest'],{
+   createdArchiveOrigins,api,refused:()=>Error('refused'),settlementBackendIdentity:()=>backend,
+   readyBackupOwner:(h:unknown,s:unknown)=>{assert.equal(h,host);assert.equal(s,stamp);return{descriptor:{backendIdentity32:'bound'}};},
+ });
+ assert.throws(()=>request(host,file));
+ createdArchiveOrigins.set(file,{host,stamp,bundle:{selected:{caseId:'ready',descriptorDigest32:'descriptor'}}});
+ assert.throws(()=>request({},file));
+ assert.deepEqual(request(host,file),{...file.challenge(),expected:{caseId:'ready',descriptorDigest32:'descriptor',metadataDigest32:'metadata',source:stamp.source,
+   backendUrl:api.getBaseUrl(),apiStyle:api.getWalletApiStyle()}});
+ backend='changed';assert.throws(()=>request(host,file));
+});
