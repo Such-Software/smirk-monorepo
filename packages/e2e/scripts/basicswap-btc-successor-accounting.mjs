@@ -174,14 +174,14 @@ export function verifyBtcSuccessorAccounting({admission=null,selected,profile,ev
 }
 
 /** Compare the actual writer snapshot at each existing owner checkpoint. */
-export function inspectBtcSuccessorBook(proof,snapshot,controller=null){
+export function inspectBtcSuccessorBook(proof,snapshot,controller=null,operation='publish'){
  const binding=verified.get(proof);
  need(binding,'proof');
  const {baseline,native,stock,enginePid}=binding;
  verifyCampaignBaseline(snapshot,baseline,[]);
  if(controller!==null){
   const c=controller.case;
-  need(controller.schema===5&&controller.action?.operation==='publish'&&c?.pairId==='btc-xmr'
+  need((operation==='publish'||operation==='accept')&&controller.schema===5&&controller.action?.operation===operation&&c?.pairId==='btc-xmr'
    &&c.case_id===proof.case32&&c.engine_pid===enginePid&&c.stock_side==='Maker'
    &&c.stock_role==='Follower'&&c.direction==='XmrForBtc'
    &&stock.every((row,index)=>{const slot=index===0?'ltc':'wow';return row.amount===c['max_'+slot+'_exposure_atoms']
@@ -191,7 +191,10 @@ export function inspectBtcSuccessorBook(proof,snapshot,controller=null){
  const expected=rows.length===0?[]:rows.length===native.length?native:[...native,...stock];
  need(rows.length===expected.length&&expected.every(intent=>rows.some(row=>row.reportedTransactionId===null&&same(row.intent,intent))),'third-book-rows');
  const state=rows.length===0?'empty':rows.length===native.length?'native-precharged':'stock-reserved';
- if(controller!==null)need(state==='native-precharged','publication-book-not-fresh');
+ if(controller!==null){
+  if(operation==='accept')need(state==='stock-reserved','accept-original-stock-rows');
+  else need(state==='native-precharged','publication-book-not-fresh');
+ }
  return Object.freeze({state,
   stockRows:Object.freeze(stock.map(row=>Object.freeze({...row}))),financialAuthority:false,sendPermission:false});
 }

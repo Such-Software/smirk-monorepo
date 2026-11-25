@@ -118,6 +118,19 @@ test('both historical books and readiness bind one separately capped third book 
  assert.throws(()=>inspectBtcSuccessorBook(proof,withRows(f.baseline,native),
   {...f.controller,case:{...f.controller.case,ltc_address_sha256:h(42)}}),/stock-owner-drift/);
 });
+
+test('acceptance only reuses the exact publication rows in the original third book',()=>{
+ const f=fixture(),proof=verifyBtcSuccessorAccounting(f.prepare());
+ const native=nativePrechargeRows(f.profile,f.selected),precharged=withRows(f.baseline,native);
+ const stocked=inspectBtcSuccessorBook(proof,precharged,f.controller).stockRows;
+ const controller={...f.controller,action:{operation:'accept'}};
+ const after=withRows(f.baseline,[...native,...stocked]);
+ assert.equal(inspectBtcSuccessorBook(proof,after,controller,'accept').state,'stock-reserved');
+ assert.throws(()=>inspectBtcSuccessorBook(proof,precharged,controller,'accept'),/accept-original-stock-rows/);
+ assert.throws(()=>inspectBtcSuccessorBook(proof,after,f.controller,'accept'),/stock-owner-drift/);
+ assert.throws(()=>inspectBtcSuccessorBook(proof,after,{...controller,case:{...controller.case,engine_pid:2}},'accept'),/stock-owner-drift/);
+});
+
 test('the unselected mode, mixed pair, swapped files and aliased old checkpoint refuse',()=>{
  const f=fixture(),input=f.prepare();
  assert.throws(()=>verifyBtcSuccessorAccounting({...input,admission:null}),/closed/);

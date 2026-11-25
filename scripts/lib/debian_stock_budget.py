@@ -68,9 +68,13 @@ def read_selection(read):
     fields = {'schema', 'operation', 'controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
               'originalInventorySha256', 'preflightSha256', 'validUntil'}
     handoff = {'acceptTemplateSha256'}
+    f15_accept = (set(row) == fields | handoff | {'publishedOfferId28'} and row.get('schema') == 2
+                  and row.get('operation') == 'accept' and row.get('case32') == _F15_CASE
+                  and hex_digest(row.get('acceptTemplateSha256'))
+                  and hex_digest(row.get('publishedOfferId28'), 56)) if type(row) is dict else False
     require(type(row) is dict and type(row.get('schema')) is int and ((set(row) == fields and row['schema'] == 1)
             or (set(row) == fields | handoff and row['schema'] == 2 and row['operation'] == 'publish'
-                and all(hex_digest(row[key]) for key in handoff)))
+                and all(hex_digest(row[key]) for key in handoff)) or f15_accept)
             and all(hex_digest(row[k]) for k in ('controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256', 'preflightSha256'))
             and row['operation'] in OPERATIONS
             and row['originalInventorySha256'] == ORIGINAL_INVENTORY, 'debian_stock_financial_selection_scope')
@@ -189,7 +193,10 @@ def check_signature(grant, signature, selection, public, *, handoff=False):
 def handoff_selection(review, selection):
     """Bind the exact template before the stock assigns an offer or a bid exists."""
     action = review['action']
-    require(selection.get('schema') == 2 and selection['operation'] == 'publish'
+    f15_accept = (selection['operation'] == 'accept' and selection.get('case32') == _F15_CASE
+                  and review.get('case', {}).get('case_id') == _F15_CASE
+                  and selection.get('publishedOfferId28') == action.get('offer_id'))
+    require(selection.get('schema') == 2 and (selection['operation'] == 'publish' or f15_accept)
             and set(action) == {'operation', 'offer_id', 'bid_id'} and action['operation'] == 'accept'
             and hex_digest(action['offer_id'], 56) and hex_digest(action['bid_id'], 56)
             and digest(canonical(review | {'action': action | {'offer_id': None, 'bid_id': None}})) == selection['acceptTemplateSha256'],

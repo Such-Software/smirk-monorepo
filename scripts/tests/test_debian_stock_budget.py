@@ -483,6 +483,31 @@ class BudgetTest(unittest.TestCase):
         return {'schema':1, 'kind':'independent-stock-pre-accept-review', 'decision':'approved',
                 'reviewSha256':b.digest(b.canonical(receipt)), 'financialAuthority':False}
 
+    def test_f15_accept_only_binds_exact_published_offer_and_cannot_reopen_publish(self):
+        review, selection, _, _ = self.handoff_fixture()
+        case = review['case'] | {'case_id': b._F15_CASE}
+        review = review | {'case': case}
+        template = review | {'action': {'operation': 'accept', 'offer_id': None, 'bid_id': None}}
+        publication = review | {'action': {'operation': 'publish'}}
+        grant = selection | {'operation': 'accept', 'case32': b._F15_CASE, 'preflightSha256': 'e' * 64,
+                             'caseSha256': b.digest(b.canonical(case)),
+                             'controllerSha256': b.digest(b.canonical(publication)),
+                             'acceptTemplateSha256': b.digest(b.canonical(template)),
+                             'publishedOfferId28': review['action']['offer_id']}
+        raw = b.canonical(grant)
+        with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(raw)):
+            self.assertEqual(b.read_selection(lambda *_a, **_kw: raw), grant)
+        chosen = b.handoff_selection(review, grant)
+        self.assertEqual(chosen['controllerSha256'], b.digest(b.canonical(review)))
+        for changed in (publication, review | {'action': review['action'] | {'offer_id': 'a' * 56}},
+                        review | {'case': case | {'case_id': 'b' * 64}}):
+            with self.assertRaisesRegex(b.Refusal, 'handoff_template_changed'):
+                b.handoff_selection(changed, grant)
+        changed_grant = b.canonical(grant | {'case32':'b' * 64})
+        with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(changed_grant)):
+            with self.assertRaisesRegex(b.Refusal, 'financial_selection_scope'):
+                b.read_selection(lambda *_a, **_kw: changed_grant)
+
     def test_owner_attestation_binds_exact_technical_review_case_and_expiry(self):
         review, source_policy, packet, receipt = self.handoff_fixture()
         self.assertEqual(source_policy['operation'],'publish')
