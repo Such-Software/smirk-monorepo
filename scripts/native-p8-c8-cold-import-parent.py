@@ -15,7 +15,7 @@ import time
 sys.dont_write_bytecode = True
 ROOT=Path(__file__).resolve().parents[1]
 BASE=Path('/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6')
-STAGE=BASE/'i1'
+STAGE=BASE/'i2'
 PARENT=STAGE/'parent'
 REVIEW=STAGE/'review.json'
 SELECTOR='packages/e2e/scripts/native-p8-c8-cold-import-selection.json'
@@ -57,7 +57,7 @@ def main(args,c,reader,h):
         selected=reader.decode(selected_raw)
         need(selected is not None,'cold-import-selection-closed')
         need(set(selected)=={'schema','kind','case32','runnerSha256','financialAuthority','envelopeSha256'}
-             and selected['schema']==1 and selected['kind']=='c8-cold-import-only' and selected['case32']==CASE
+             and selected['schema']==1 and selected['kind']=='c8-cold-saved-case-verification' and selected['case32']==CASE
              and selected['financialAuthority'] is False and selected['envelopeSha256']==ENVELOPE
              and re.fullmatch('[a-f0-9]{64}',selected['runnerSha256'])
              and selected_raw==reader.canonical(selected)+b'\n','cold-import-selection')
@@ -103,7 +103,7 @@ def main(args,c,reader,h):
     try:
         r,w=os.pipe()
         os.fchmod(r,0o600); os.fchmod(w,0o600)
-        node_argv=[str(h.NODE),str(ENTRY),'--import-owned',str(REVIEW),args.expect_review]
+        node_argv=[str(h.NODE),str(ENTRY),'--verify-owned',str(REVIEW),args.expect_review]
         node=h.Child(['/usr/bin/python3','-I','-B','-c',FD_EXEC,str(r),*node_argv],h.clean_environment(),pass_fds=(r,))
         os.close(r); r=None
         end=min(time.monotonic()+120,time.monotonic()+(row['expiresAt']-int(time.time()*1000))/1000)
@@ -122,7 +122,7 @@ def main(args,c,reader,h):
                      str(REVIEW),'--expect-review',args.expect_review]
         parent_identity=h.process_identity(os.getpid(),parent_argv,Path('/usr/bin/python3'))
         listener=c.listen_for_machine(PARENT)
-        h.write_record(PARENT/'parent-launch.json',{'schema':1,'purpose':'c8-cold-import-only','parent':parent_identity,
+        h.write_record(PARENT/'parent-launch.json',{'schema':1,'purpose':'c8-cold-saved-case-verification','parent':parent_identity,
             'node':node_identity,'phaseAComplete':True,'case32':CASE,'pairId':PAIR,'reviewPath':str(REVIEW),'reviewSha256':args.expect_review})
         h.public_write(sys.stdout.fileno(),{'schema':1,'phase':'ready','pairId':PAIR,'case32':CASE},end)
         def readable(stream):
@@ -163,11 +163,11 @@ def main(args,c,reader,h):
              'cold-import-delivery-binding')
         c.deliver_frame(frame,w,waiting)
         os.close(w);w=None
-        code=node.wait(180)
+        code=node.wait(330)
         result=h.decode(bytes(node.buffers['out']))
-        need(not node.buffers['err'] and set(result)=={'schema','kind','imported','ok','cause','financialAuthority'}
-             and type(result['schema']) is int and result['schema']==1 and result['kind']=='created-cold-import-diagnostic'
-             and result['financialAuthority'] is False and type(result['ok']) is bool and result['imported'] is result['ok']
+        need(not node.buffers['err'] and set(result)=={'schema','kind','verified','ok','cause','financialAuthority'}
+             and type(result['schema']) is int and result['schema']==1 and result['kind']=='created-cold-saved-case-verification'
+             and result['financialAuthority'] is False and type(result['ok']) is bool and result['verified'] is result['ok']
              and re.fullmatch('[a-z][a-z0-9-]{1,80}',result['cause']) and (result['cause']=='none') is result['ok']
              and code==(0 if result['ok'] else 1),'cold-import-terminal')
         terminal=node.retire();node=None
