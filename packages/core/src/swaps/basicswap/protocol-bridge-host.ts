@@ -1,9 +1,9 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
-import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
+import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,type PrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
-import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal} from '../../internal/native-historical-product';
+import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal,sameNativeHistoricalTuple} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 import {walletWasmArtifactDigest} from '@smirk/wasm';
 import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,reverseLeaderOriginalOfferDigest,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
@@ -22,6 +22,7 @@ import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
 import { type OriginalLtcInputIdentity, leaderSettlementFundingPhase, historicalSettlementFunding, assertLtcBackupInventoryUnfunded, assertLtcMultiBackupInventoryUnfunded, assertUtxoSettledBackupInventory,readUtxoFundingLeaseAssetInventory, claimLtcFundingLeaseContinuity, claimLtcMultiFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
+import {claimCreatedColdRestartCase,type NativeSettlementRestartRef} from './settlement-restore';
 import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, validateNativeSettlementBackupBundleV2, validateNativeSettlementBackupBundleV3, validateNativeSettlementBackupBundleV4, validateNativeSettlementCreatedArchive,type NativeSettlementCreatedArchive,type NativeRetainedHistory, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementBackupBundleV3, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
 import { sha256 } from '@noble/hashes/sha256';
@@ -1616,6 +1617,38 @@ export function assertNativeRestartHistory(proof: NativeRetainedHistoryProof, wa
 }
 
 // Private one-use opener. A copied object or caller policy cannot enter it.
+const createdColdHistoricalOpeners=new WeakMap<object,Readonly<{
+ wallet:UnlockedWallet;store:SettlementStore;id:string;current:()=>void;
+}>>();
+
+/** Only the challenged V5 restart may open this quarantined historical actor. */
+export async function openCreatedColdHistoricalLeaderSettlement(owner:WalletKeystore,ref:NativeSettlementRestartRef,
+ wallet:UnlockedWallet,store:SettlementStore,id:string):ReturnType<typeof openHistoricalLeaderSettlement> {
+ const selected=()=>{
+  const value=(import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{
+   createdRecoveryOnly?:boolean;createdColdNetwork?:boolean;evidenceSha256:string;
+  }}).__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__;
+  const pin=value&&currentPrivateBrowserCandidatePin(value.evidenceSha256);
+  if(!value||value.createdRecoveryOnly!==true||value.createdColdNetwork!==true||!pin||
+   activePrivateBrowserCandidate()!==null||pin.walletFingerprint!==wallet.fingerprint||
+   pin.initial.source.algorithmId!==nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'reverse-settlement')||nativeProductSurface()!=='browser'||
+   api.getBaseUrl()!=='https://api.smirk.cash/api/v1'||api.getWalletApiStyle()!=='namespaced')throw refused();
+  selectedCreatedArchivePacket();
+  return pin;
+ };
+ const pin=selected(),leaseCurrent=claimCreatedColdRestartCase(ref,owner,wallet,id);
+ const current=()=>{
+  leaseCurrent();
+  if(selected()!==pin)throw refused();
+  assertCreatedColdHistoricalTuple(pin,followerProductSource(LEGACY_NATIVE_CHAIN_PAIR));
+ };
+ current();
+ const token=Object.freeze({});
+ createdColdHistoricalOpeners.set(token,{wallet,store,id,current});
+ try{return await openHistoricalLeaderSettlement(wallet,store,id,Object.freeze([]),undefined,token);}
+ finally{createdColdHistoricalOpeners.delete(token);}
+}
+
 const syntheticHistoricalOpeners=new WeakMap<object,Readonly<{wallet:UnlockedWallet;store:SettlementStore;id:string;relays:readonly string[];current:()=>void}>>();
 /** Closed synthetic controller only, bound to its original case and actual loaded tuple. */
 export async function openSyntheticHistoricalLeaderSettlement(wallet:UnlockedWallet,store:SettlementStore,id:string,relayUrls:readonly string[]):ReturnType<typeof openHistoricalLeaderSettlement>{
@@ -1643,11 +1676,16 @@ export async function readHistoricalSettlementPair(wallet:UnlockedWallet,store:S
 }
 /** Opens authenticated Ready storage only. It cannot recreate a protocol author or mint funding authority. */
 export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, store: SettlementStore, id: string,
-  relayUrls: readonly string[], syntheticToken?:object): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
+  relayUrls: readonly string[], syntheticToken?:object,createdColdToken?:object): Promise<Readonly<{host: NativeSettlementHost; descriptor: string; wallet32: string}>> {
   const synthetic=syntheticToken===undefined?undefined:syntheticHistoricalOpeners.get(syntheticToken);
   if(syntheticToken!==undefined){
     if(!synthetic||synthetic.wallet!==wallet||synthetic.store!==store||synthetic.id!==id||synthetic.relays!==relayUrls)throw refused();
     syntheticHistoricalOpeners.delete(syntheticToken);synthetic.current();
+  }
+  const createdCold=createdColdToken===undefined?undefined:createdColdHistoricalOpeners.get(createdColdToken);
+  if(createdColdToken!==undefined){
+    if(synthetic||!createdCold||createdCold.wallet!==wallet||createdCold.store!==store||createdCold.id!==id||relayUrls.length!==0)throw refused();
+    createdColdHistoricalOpeners.delete(createdColdToken);createdCold.current();
   }
   store.assertCurrent(); settlementHash(id);
   const record = await store.readCase(id); store.assertCurrent();
@@ -1655,8 +1693,11 @@ export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, sto
   const descriptor = validateSettlementDescriptor(record.descriptor), recovery = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
   const pair=nativePairFromDirection(JSON.parse(recovery.ownerDescriptorJson).direction).pair;
   const loaded=followerProductSource(pair);
-  if(!synthetic&&!currentNativeHistoricalProduct(recovery.schema===2?'reverse-requester':'leader',nativeProductSurface(),loaded,pair))throw new NativeHistoricalProductRefusal();
+  const createdColdReverse=createdCold!==undefined&&recovery.schema===2&&pair===LEGACY_NATIVE_CHAIN_PAIR;
+  if(!synthetic&&!createdColdReverse&&!currentNativeHistoricalProduct(recovery.schema===2?'reverse-requester':'leader',nativeProductSurface(),loaded,pair))throw new NativeHistoricalProductRefusal();
   const historicalCurrent=()=>{
+    createdCold?.current();
+    if(createdColdReverse)return;
     if(synthetic){
       synthetic.current();if(recovery.schema!==1||pair!==LEGACY_NATIVE_CHAIN_PAIR)throw refused();
       assertSyntheticHistoricalSettlementBinding(id,followerProductSource(),descriptor);
@@ -1886,6 +1927,13 @@ export function claimHistoricalCreated(capability:object) {
   return input;
 }
 
+function assertCreatedColdHistoricalTuple(pin:Readonly<PrivateBrowserCandidatePin>,loaded:unknown):void {
+  const support=pin.historical;
+  if(support.surface!=='browser'||support.purpose!=='historical-reverse-requester'||
+    support.source.algorithmId!==nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'reverse-settlement')||
+    !sameNativeHistoricalTuple(support.source,loaded))throw new NativeHistoricalProductRefusal();
+}
+
 async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<ProtocolReservationAssociation>,
  ciphertext:Uint8Array,packet:string,current:()=>void,archivedFile=false):Promise<void> {
   const active=activePrivateBrowserCandidate();
@@ -1900,7 +1948,10 @@ async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<Protoco
       ||pin.initial.source.algorithmId!=='BasicSwap/LTC-WOW/reverse-settlement/v1'
       ||!selection||selection.createdPacket!==packet||selection.evidenceSha256!==pin.evidenceSha256)
       return backupFail('additional_settlement_case');
-    assertNativeHistoricalProduct('reverse-requester','browser',pin.historical.source,followerProductSource(LEGACY_NATIVE_CHAIN_PAIR),LEGACY_NATIVE_CHAIN_PAIR);
+    const loaded=followerProductSource(LEGACY_NATIVE_CHAIN_PAIR);
+    // The dedicated cold build has no live candidate. Use only its exact private historical tuple.
+    if(cold)assertCreatedColdHistoricalTuple(pin,loaded);
+    else assertNativeHistoricalProduct('reverse-requester','browser',pin.historical.source,loaded,LEGACY_NATIVE_CHAIN_PAIR);
   };
   check();
   if(typeof packet!=='string'||packet.length>4096||bytesToHex(sha256(new TextEncoder().encode(packet)))!==

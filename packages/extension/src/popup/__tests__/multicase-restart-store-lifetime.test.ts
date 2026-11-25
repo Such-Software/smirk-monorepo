@@ -5,19 +5,19 @@ import ts from 'typescript';
 import {nativePairFromAssets,LEGACY_NATIVE_CHAIN_PAIR} from '../../../../core/src/swaps/basicswap/chain-pair';
 
 /** Actual V2 popup loop with actual Core store and host-close implementations; all custody is synthetic. */
-async function fixture(order:string[],fault?:'close'|'falsy'|'once'|'open-falsy'|'after-capture'|'constructor'|'session-close'|'session-drain'|'old-provider-drift'|'wrong-asset', mixed=false){
+async function fixture(order:string[],fault?:'close'|'falsy'|'once'|'open-falsy'|'after-capture'|'constructor'|'session-close'|'session-drain'|'old-provider-drift'|'wrong-asset', mixed=false,cold=false){
  const root=new URL('../../../../',import.meta.url);
  const declaration=async(path:string,name:string)=>{const text=await readFile(new URL(path,root),'utf8'),tree=ts.createSourceFile(path,text,ts.ScriptTarget.Latest,true,path.endsWith('.tsx')?ts.ScriptKind.TSX:ts.ScriptKind.TS);const node=tree.statements.find(n=>(ts.isFunctionDeclaration(n)||ts.isClassDeclaration(n))&&n.name?.text===name);assert(node);return ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;};
  const CoreStore=new Function('WalletKeystore','settlementNamespace','settlementFail',(await declaration('core/src/swaps/basicswap/settlement-store.ts','SettlementStore'))+';return SettlementStore;')({assertSettlementCodec(){}},()=> 'synthetic',(cause:string)=>{throw Object.assign(new Error('synthetic'),{cause});});
  const closeState=new Function((await declaration('core/src/swaps/basicswap/protocol-bridge-host.ts','closeSettlementState'))+';return closeSettlementState;')();
  const source=await declaration('extension/src/popup/protocol-owner.tsx','probeNativeSettlementMultiRestart');
- const events:string[]=[],stores:any[]=[],created:string[]=[],signal=new AbortController().signal,wallet={seed:new Uint8Array(64),fingerprint:'a',sessionExpiresAtMs:Date.now()+60000};
+ const coldRef={},events:string[]=[],stores:any[]=[],created:string[]=[],signal=new AbortController().signal,wallet={seed:new Uint8Array(64),fingerprint:'a',sessionExpiresAtMs:Date.now()+60000};
  const api={getBaseUrl:()=>'/synthetic',getWalletApiStyle:()=> 'namespaced',getBackendGeneration:()=>1};const providers=Object.fromEntries(['ltc','wow','btc','xmr'].map(asset=>[asset,{asset}])),bindings=Object.fromEntries(Object.keys(providers).map(asset=>[asset,{client:api,asset}]));
  const requested:string[]=[],sessions:any[]=[],captures:string[]=[];let drift=false;
  const getProvider=(asset:string)=>{requested.push(asset);return providers[asset];};
  const chainProviders={utxo:getProvider,lws:getProvider};
  const pairFor=(id:string)=>mixed&&id==='b'?nativePairFromAssets('btc','xmr'):LEGACY_NATIVE_CHAIN_PAIR;
- let afterCapture=false;const rows=order.map((caseId,i)=>({caseId,selected:i===0,source:{fixed:true},metadata:{},archiveDigest32:'archive',metadataDigest32:'metadata'}));let index=0,registered=false,closed=false,confirmed=0;
+ let afterCapture=false;const rows=order.map((caseId,i)=>({caseId,selected:i===0,source:{fixed:true},metadata:{},archiveDigest32:'archive',metadataDigest32:'metadata',...(cold?{createdColdVerification:true}:{})}));let index=0,registered=false,closed=false,confirmed=0;
  const dependencies:any={walletKeystore:{getUnlocked:()=>wallet,assertUnlockedWallet(){if(fault==='after-capture'&&afterCapture)throw Error('synthetic current');},captureSessionSignal:()=>signal,captureSessionGeneration:()=>1,async captureSettlementCodec(){events.push('codec');afterCapture=true;return {fingerprint:'synthetic',namespace:'synthetic',signal,assertCurrent(){if(fault==='constructor')throw Error('synthetic codec');}};}},
  consumeNativeSettlementMultiRestartProbe:()=>{if(index>0){assert(stores[index-1]);assert.throws(()=>stores[index-1].assertCurrent(),(e:any)=>e.cause==='closed');events.push('prior-store-closed');}return rows[index++];},
  trackNativeSettlementRestartProbe:()=>{registered=true;},completeNativeSettlementRestart:async()=>{events.push('complete');},closeNativeSettlementRestart:async()=>{closed=true;events.push('abort');},
@@ -32,8 +32,12 @@ async function fixture(order:string[],fault?:'close'|'falsy'|'once'|'open-falsy'
  readyBackupMetadata:()=>({}),assertBackupMetadataUnchanged(){events.push('metadata');},requireHistoricalFundingRefusal:(_n:any,kind:string)=>events.push('refuse-'+kind),
  captureNativeOriginalChildProof:async()=>({}),confirmNativeSettlementMultiRestartCase(){confirmed++;events.push('confirm');if(fault==='old-provider-drift'&&confirmed===2)drift=true;},closeNativeOriginalChildProof(){events.push('proof-close');},
  verifyNativeSettlementRestartRows:async()=>{assert(stores.every(s=>{try{s.assertCurrent();return false;}catch{return true;}}));events.push('final-row-check');}};
+ dependencies.openCreatedColdHistoricalLeaderSettlement=async(owner:any,ref:any,w:any,store:any,id:string)=>{
+  assert.equal(owner,dependencies.walletKeystore);assert.equal(ref,coldRef);events.push('cold-open-'+id);
+  return dependencies.openHistoricalLeaderSettlement(w,store,id);
+ };
  const fn=new Function(...Object.keys(dependencies),source+';return probeNativeSettlementMultiRestart;')(...Object.values(dependencies));
- return {run:()=>fn({}),events,stores,created,requested,sessions,captures,get confirmed(){return confirmed;},get registered(){return registered;},get closed(){return closed;}};
+ return {run:()=>fn(coldRef),events,stores,created,requested,sessions,captures,get confirmed(){return confirmed;},get registered(){return registered;},get closed(){return closed;}};
 }
 
 test('V2 actual loop reopens independent Core stores and joins each retirement in both case orders',async()=>{
@@ -55,4 +59,15 @@ test('mixed restart binds only authenticated encountered assets and retires each
 
 test('mixed restart refuses stale earlier provider, wrong selected asset and unretired Session',async()=>{
  for(const fault of ['old-provider-drift','wrong-asset','session-close','session-drain'] as const){const x=await fixture(['a','b'],fault,true);await assert.rejects(x.run());assert(x.closed);assert(!x.events.includes('final-row-check'));assert(!x.events.includes('complete'));if(fault==='wrong-asset')assert.deepEqual(x.created,['a']);if(fault==='session-close'||fault==='session-drain'){assert.deepEqual(x.created,[]);assert.deepEqual(x.captures,['provider-free']);}}
+});
+
+test('only the challenged cold projection invokes the dedicated opener using its exact restart ref',async()=>{
+ const ordinary=await fixture(['a','b']);
+ await ordinary.run();
+ assert.equal(ordinary.events.some(event=>event.startsWith('cold-open-')),false);
+ const cold=await fixture(['a','b'],undefined,false,true);
+ await cold.run();
+ assert.deepEqual(cold.events.filter(event=>event.startsWith('cold-open-')),['cold-open-a','cold-open-b']);
+ assert.equal(cold.events.filter(event=>event==='refuse-binding').length,2);
+ assert.equal(cold.events.filter(event=>event==='refuse-window').length,2);
 });

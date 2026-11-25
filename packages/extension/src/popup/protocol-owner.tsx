@@ -52,7 +52,7 @@ import { LEGACY_NATIVE_CHAIN_PAIR, nativePairAlgorithm, nativePairCompletionBudg
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
-import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
+import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, openCreatedColdHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction, observeLeaderSettlement,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
   readLeaderPriorBackupCases,requestsCreatedArchiveFile,leaderCreatedRecoveryRequest,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
@@ -4534,7 +4534,10 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
           const pair=await readHistoricalSettlementPair(wallet,store,row.caseId);current();session?.checkOwner();
           if(session){await session.dispose();await session.drain();session=undefined;}current();
           bindPair(pair);current();session=await capture(undefined,true,pair);deadline=Math.min(deadline,session.deadline*1000);current();session.checkOwner();
-          const opening=await openHistoricalLeaderSettlement(wallet,store,row.caseId,Object.freeze([]));host=opening.host;current();session.checkOwner();
+          const opening=row.createdColdVerification===true
+            ?await openCreatedColdHistoricalLeaderSettlement(walletKeystore,ref,wallet,store,row.caseId)
+            :await openHistoricalLeaderSettlement(wallet,store,row.caseId,Object.freeze([]));
+          host=opening.host;current();session.checkOwner();
           const seed=wallet.seed;if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)return fail('wallet');
           const scope=h32(opening.wallet32),root=hkdf(sha256,seed,scope,concatBytes(d('Smirk/native-wallet-root/v1'),scope),32);
           try{
