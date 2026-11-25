@@ -1351,6 +1351,47 @@ export function assertUtxoSettledBackupInventory(inventory:LtcBackupInventory,wa
  const value=backupInventories.get(inventory);if(!value||inventory.fingerprint!==wallet.fingerprint)return fail('backup_inventory_required');
  value.current();assertLtcMultiSnapshotUnfunded(value.state,undefined,wallet,proofs);value.current();
 }
+/** Inspect one extra unsigned hold after independently matching both historical proofs.
+ * This reads the held inventory. It cannot admit a backup, release an input, or attach funding. */
+export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:UnlockedWallet,
+ proofs:readonly NativePriorCaseProof[]):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
+  const value=backupInventories.get(inventory);
+  if(!value||inventory.fingerprint!==wallet.fingerprint||utxoRecordAsset(value.state)!=='ltc'
+    ||proofs.length!==2||proofs[0]===proofs[1])return fail('backup_inventory_required');
+  value.current();
+  const holds=value.state.operations.filter(row=>row.protocol&&row.state!=='ReleasedBeforeIntent');
+  if(holds.length!==3)return fail('backup_additional_protocol_hold');
+  const matched=new Set<StoredOperation>();
+  for(const proof of proofs){
+    if(proof.type!=='native-retained-history-proof')return fail('backup_additional_protocol_hold');
+    const rows=holds.filter(row=>{
+      const a=row.protocol!.association;
+      try{
+        const saved=assertNativeRetainedHistoryProof(proof,wallet,{operation32:row.id,planDigest32:row.planDigest,
+          session32:a.session,graphDigest32:a.graph,protocolNamespace32:a.namespace});
+        assertNativeBackupAssociationForInspection(value.state,saved.descriptor,false,saved.history);
+        return true;
+      }catch{return false;}
+    });
+    if(rows.length!==1||matched.has(rows[0]!))return fail('backup_additional_protocol_hold');
+    matched.add(rows[0]!);
+  }
+  const remaining=holds.filter(row=>!matched.has(row));
+  if(remaining.length!==1)return fail('backup_additional_protocol_hold');
+  const row=remaining[0]!;
+  assertNativeBackupUnsignedOperation(row);
+  if(row.authority.url!==api.getBaseUrl()||row.authority.dialect!==api.getWalletApiStyle())
+    return fail('backup_protocol_association');
+  const a=row.protocol!.association;
+  if(holds.some(other=>other!==row&&(other.protocol!.association.namespace===a.namespace||
+    other.protocol!.association.session===a.session)))return fail('backup_protocol_association');
+  const tx = new Transaction({ version: row.plan.version, lockTime: row.plan.lockTime, allowUnknownOutputs: true });
+  for (const input of row.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
+  for (const output of row.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
+  value.current();
+  return Object.freeze({...a,unsignedLockSha256:bytesToHex(sha256(tx.unsignedTx))});
+}
+
 /** Internal fixed predecessor check, usable without reacquiring the profile lock. */
 function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor:SettlementDescriptor|undefined,
  wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[]):void {

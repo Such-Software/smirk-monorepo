@@ -152,6 +152,7 @@ declare module '@smirk/internal/protocol-owner-wasm' {
   }
   export class PlatformHistoricalPrepared {
     static open(capability:object):Promise<PlatformHistoricalPrepared>;
+    static inspectCreated(capability:object):boolean;
     metadata():string;
     close():Promise<unknown>;
     free():void;

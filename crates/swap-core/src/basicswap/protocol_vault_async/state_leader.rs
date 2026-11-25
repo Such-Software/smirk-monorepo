@@ -14,6 +14,11 @@ use k256::{
     ProjectivePoint, Scalar,
 };
 use leader_admission::{AdmittedLeaderBid, LeaderPublicContext, ResolvedGraph};
+
+// Read-only checkpoint comparison for the fixed private browser history capability.
+#[cfg(any(all(test, feature = "basicswap-owned-reverse"), feature = "browser-owned-reverse"))]
+#[path = "historical_created.rs"]
+pub(super) mod historical_created;
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Stage {
     Created,

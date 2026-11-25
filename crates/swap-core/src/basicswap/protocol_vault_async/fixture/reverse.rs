@@ -53,6 +53,17 @@ fn reverse_graph(active:bool) {
 }
 #[cfg(feature="basicswap-native-refund")]
 fn reverse_graph_version(active:bool,version:u64) {
+    exercise_reverse_graph(active, version, false)
+}
+
+#[cfg(feature="basicswap-native-refund")]
+#[test]
+fn historical_created_reads_original_ciphertext_and_binds_archived_bid() {
+    exercise_reverse_graph(true, 7, true)
+}
+
+#[cfg(feature="basicswap-native-refund")]
+fn exercise_reverse_graph(active:bool,version:u64,history_only:bool) {
     use super::super::leader_admission::*;
     use super::super::refund_admission::*;
     use crate::basicswap::{self as b,outbox::owned_offer::{OwnerContext,OwnerObservation}};
@@ -105,6 +116,59 @@ fn reverse_graph_version(active:bool,version:u64) {
     run(&leader_backend,leader.begin(Request::CreateV3).unwrap()).unwrap();
     let created={let e=leader.0.engine.borrow();let e=e.as_ref().unwrap();let StateEngine::LeaderV3(v)=&e.flavor else {panic!("leader")};
         (e.revision.unwrap(),v.state.as_ref().unwrap().revision)};
+    if history_only {
+        use super::super::state_leader::historical_created::{inspect, Expected};
+        let raw = leader_backend.borrow().record.clone().unwrap();
+        let writes = leader_backend.borrow().writes.len();
+        let row = {
+            let engine = leader.0.engine.borrow();
+            let StateEngine::LeaderV3(v) = &engine.as_ref().unwrap().flavor else { panic!("leader") };
+            let state = v.state.as_ref().unwrap();
+            Expected {
+                session: session.digest(), owner_scope: owner_descriptor.namespace(),
+                namespace: state_leader::namespace(&session).0, maker: public.maker.commitment(),
+                template: public.template.commitment(), graph: state.graph.digest,
+                checkpoint: Sha256::digest(&raw).into(), revision: state.revision,
+                unsigned_lock_sha256: Sha256::digest(&state.graph.lock).into(),
+                bid_id_sha256: Sha256::digest(original_bid).into(),
+                offer_event_sha256: Sha256::digest(public.offer_event).into(),
+            }
+        };
+        let verify = |e: &Expected| inspect(&raw, &[40; 32], [7; 32], [20; 32], e);
+        verify(&row).unwrap();
+        for change in [
+            |e: &mut Expected| e.bid_id_sha256[0] ^= 1, |e| e.offer_event_sha256[0] ^= 1,
+            |e| e.owner_scope[0] ^= 1, |e| e.session[0] ^= 1, |e| e.template[0] ^= 1,
+            |e| e.maker[0] ^= 1, |e| e.graph[0] ^= 1, |e| e.checkpoint[0] ^= 1,
+            |e| e.namespace[0] ^= 1, |e| e.revision += 1, |e| e.unsigned_lock_sha256[0] ^= 1,
+        ] as [fn(&mut Expected); 11] {
+            let mut other = row.clone();
+            change(&mut other);
+            assert!(verify(&other).is_err());
+        }
+        for (root, wallet, backend) in [(41,7,20), (40,8,20), (40,7,21)] {
+            assert!(inspect(&raw, &[root;32], [wallet;32], [backend;32], &row).is_err());
+        }
+        // Even with a matching ciphertext hash and authentic fixture encryption,
+        // a snapshot with later-stage data cannot represent a Created orphan.
+        let key = owner_descriptor.protocol_protector(&[40;32], &session).unwrap();
+        let mut aad = b"Smirk/BasicSwap/v7/mainnet/reverse-requester-leader/checkpoint/v1\0".to_vec();
+        aad.extend_from_slice(&session.digest());
+        for change in [
+            |s: &mut state_leader::State| s.stage = state_leader::Stage::ProofStarted,
+            |s| s.signature.push(1), |s| s.proof.push(1), |s| s.refund_intent = Some([1;32]),
+        ] as [fn(&mut state_leader::State); 4] {
+            let mut state: state_leader::State = checkpoint::decode(&raw, &key, &aad).unwrap();
+            change(&mut state);
+            let encoded = checkpoint::encode(&state, &key, &aad, &mut Rng::new(Rc::new(Cell::new(0)))).unwrap();
+            let mut other = row.clone();
+            other.checkpoint = Sha256::digest(&encoded).into();
+            assert!(inspect(&encoded, &[40;32], [7;32], [20;32], &other).is_err());
+        }
+        assert_eq!(leader_backend.borrow().record.as_ref().unwrap(), &raw);
+        assert_eq!(leader_backend.borrow().writes.len(), writes);
+        return;
+    }
     let PublicResult::LeaderCommitted(accept)=run(&leader_backend,leader.begin(Request::MaterializeLeader).unwrap()).unwrap()
         else {panic!("reverse requester MSG2")};
     assert_eq!(session.leader_messaging,follower_session.leader_messaging);assert_eq!(session.follower_messaging,follower_session.follower_messaging);

@@ -2731,7 +2731,7 @@ export async function inspectPrivateOriginalLtcInput(relays:readonly string[],si
     Object.freeze({unsignedLockTxid:observed.unsignedLockTxid,unsignedLockWireSha256:observed.unsignedLockWireSha256,
       originalInputSha256:observed.originalInputSha256,assertCurrent:current}));
 }
-type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string}>;
+type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string;createdPacket?:string}>;
 declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?: RetainedHistorySelection | null}}
 
 const retainedHistorySelection=import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__ ?? null;
@@ -2740,7 +2740,10 @@ const admittedRetainedHistory=(()=>{
   const {evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt}=retainedHistorySelection;
   if(typeof originalInputReceipt!=='string'||originalInputReceipt.length>4096||
     bytesToHex(sha256(new TextEncoder().encode(originalInputReceipt)))!=='94a3737bf991b511d70b8e8d9ce3b92535ec99b22b24a26cc04b24d5ac0a6e5c')return null;
-  return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt});
+  const createdPacket=retainedHistorySelection.createdPacket;
+  if(createdPacket!==undefined&&(typeof createdPacket!=='string'||createdPacket.length>4096||
+    bytesToHex(sha256(new TextEncoder().encode(createdPacket)))!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'))return null;
+  return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt,...(createdPacket===undefined?{}:{createdPacket})});
 })();
 function selectedRetainedHistory(): RetainedHistorySelection | null { return admittedRetainedHistory; }
 function retainedHistoryForCase(id:string) {
@@ -2905,7 +2908,8 @@ async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>r
 
 export interface PrivateRetainedHistoryResult {
   readonly schema:1;
-  readonly kind:'private-ltc-retained-history-preflight';
+  readonly kind:'private-ltc-retained-history-preflight'|'private-ltc-created-history-observation';
+  readonly createdCheckpointObserved?:true;
   readonly rows:readonly Readonly<NativeRetainedHistoryRow>[];
   readonly resourcesRetired:true;
   readonly financialAuthority:false;
@@ -2943,7 +2947,7 @@ export async function inspectPrivateRetainedHistory(relays:readonly string[],sig
   let result:readonly Readonly<NativeRetainedHistoryRow>[]|undefined,primary:unknown,failed=false;
   try {
     current();
-    result=await inspectNativeRetainedHistoryHolds(wallet,holder.proofs,{signal,assertCurrent:current});current();
+    result=await inspectNativeRetainedHistoryHolds(wallet,holder.proofs,{signal,assertCurrent:current,...(selection.createdPacket===undefined?{}:{createdPacket:selection.createdPacket})});current();
   } catch(error) {failed=true;primary=error;}
   try {await holder.close();}
   catch(error){throw new AggregateError([...(failed?[primary]:[]),error],'Private history preflight retirement refused');}
@@ -2951,6 +2955,8 @@ export async function inspectPrivateRetainedHistory(relays:readonly string[],sig
   current();
   if(!result||result.length!==ids.length||result[0]?.caseId!==ids[0]||result[0]?.disposition!=='confirmed-refund'
     ||result[1]?.caseId!==ids[1]||result[1]?.disposition!=='retained-unsigned')return fail('storage');
+  if(selection.createdPacket!==undefined)return Object.freeze({schema:1,kind:'private-ltc-created-history-observation',createdCheckpointObserved:true,
+    rows:result,resourcesRetired:true,financialAuthority:false});
   return Object.freeze({schema:1,kind:'private-ltc-retained-history-preflight',rows:result,resourcesRetired:true,financialAuthority:false});
 }
 

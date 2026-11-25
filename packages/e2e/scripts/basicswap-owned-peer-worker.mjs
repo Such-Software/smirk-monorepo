@@ -7,7 +7,7 @@ export const PUBLIC_PEER_LIMITS = Object.freeze({ frameBytes: 72 * 1024, frames:
 export const PUBLIC_PEER_HOST_IMPORTS = Object.freeze({
   '@smirk/internal/protocol-reverse-owner': Object.freeze(['claimReverseMakerOwner','claimReverseStage','observeReverseStage','claimReverseFollowerSibling',
     'claimReverseRequesterOwner','claimReverseTradeStage','claimReverseLeaderPreparation','claimReverseLeaderSibling']),
-  '@smirk/internal/protocol-bridge-host': Object.freeze(['acquireSuccessor','beginSuccessor','claimFollowerRecoveryAction','claimOriginalFollowerRecoveryHost','claimRestoredFollowerRecovery',
+  '@smirk/internal/protocol-bridge-host': Object.freeze(['claimHistoricalCreated','acquireSuccessor','beginSuccessor','claimFollowerRecoveryAction','claimOriginalFollowerRecoveryHost','claimRestoredFollowerRecovery',
     'dispatchFollowerRecoveryEffect','observeFollowerEconomicLtc','observeFollowerRecoveryAction','readFollowerRecoveryWowEvidence','registerFollowerRecoveryWatch','acquireCreate','checkLive','claimHost','compareReplace','completeLeaderCreated','completeLeaderInitialAdmission',
     'registerLeaderRecovery','completeLeaderRecovery','leaderSnapshot','liveSnapshot','loadUnderGrant','openObservation','quiesceAndRelease','readbackUnderGrant','revoke',
     'discoverSettlementWowDeposits','closeLeaderSettlement','compareReplaceLeaderSettlement','completeLeaderSettlement','dispatchSettlementEffect','loadLeaderSettlement','observeLeaderSettlement','observeSettlementLtc','openLeaderSettlement','readSettlementWowEvidence','readbackLeaderSettlement','registerSettlementWowWatch','revokeLeaderSettlement']),
