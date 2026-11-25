@@ -1,4 +1,4 @@
-/** Verify the two retained BTC/XMR books before accounting in a distinct third one. */
+/** Verify retained BTC/XMR books before accounting in a distinct successor. */
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {verifyCampaignBaseline} from '../fixtures/basicswap-mainnet-budget.mjs';
@@ -13,6 +13,11 @@ const offer='000000006b060d6fd5c745ea2a30d4dca472e5dbdb1aaf1f7987bbbb';
 const remoteIntent='3ef079a2c28bb4dc64b7d3b991f633c6e4d10743449b8769e1153bc19509a6d9';
 const expirySource='e176db46ec7dd5962802290fbbe20435fcf1d099';
 const expiryTime=1795573165;
+const receivedCase='f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe';
+const receivedSource='d8369ee9ef949ff6d8123b941b87beede252d64e';
+const receivedOffer='000000006b06567d3006476a1e48f8caed06a38cc97b60005e5f4234';
+const receivedBid='000000006b0667297ad3c635b0faefab97830afe01891fd16ec31a17';
+const receivedProposal='88f406f26f07898774d1539c857499b98ab82114b1aec346f5cebff63eb9edc2';
 const evidenceKeys=['checkpoint','macIntent','stockDetail','revokePlan','relayRevoke','expiry'];
 const verified=new WeakMap(),refusals=new WeakMap();
 const hash=data=>createHash('sha256').update(data).digest('hex');
@@ -35,12 +40,13 @@ function decoded(raw,ref){need(Buffer.isBuffer(raw)&&hash(raw)===ref.sha256,'ret
 /** The owning adapter must supply an exact selection row. No row is selected here. */
 export function btcSuccessorReferences(admission,selected,profile,home){
  need(admission!==null&&admission!==undefined,'closed');
- exact(admission,['schema','kind','case32','evidence','readiness'],'selection');
- need(admission.schema===1&&admission.kind==='btc-xmr-retained-two-predecessors'
+ const hasReceived=admission.kind==='btc-xmr-retained-three-predecessors';
+ exact(admission,['schema','kind','case32','evidence','readiness',...(hasReceived?['received']:[])],'selection');
+ need(admission.schema===1&&(hasReceived||admission.kind==='btc-xmr-retained-two-predecessors')
   &&selected.pairId==='btc-xmr'&&profile.pairId==='btc-xmr'&&digest(admission.case32)
   &&selected.failedDebianPredecessor?.case32===admission.case32&&profile.cases?.length===1
   &&profile.cases[0].caseId===admission.case32&&absolute(home)
-  &&![failedCase,expiredCase].some(id=>id.slice(0,12)===admission.case32.slice(0,12)),'selection');
+  &&![failedCase,expiredCase,...(hasReceived?[receivedCase]:[])].some(id=>id.slice(0,12)===admission.case32.slice(0,12)),'selection');
  exact(admission.evidence,evidenceKeys,'evidence-fields');
  exact(selected.failedDebianPredecessor.evidence,['checkpoint','macIntent','debianIntent','refusal'],'first-evidence-fields');
  const expired=Object.fromEntries(evidenceKeys.map(key=>[key,reference(admission.evidence[key])]));
@@ -52,7 +58,13 @@ export function btcSuccessorReferences(admission,selected,profile,home){
   &&selected.campaignDirectory===path.join(support,'Smirk-controlled-funding','btc-xmr-'+admission.case32.slice(0,12))
   &&baseline.path.startsWith(path.join(home,'Build')+path.sep)
   &&new Set([...Object.values(expired),...Object.values(failed),baseline,readiness].map(ref=>ref.path)).size===12,'owner-paths');
- return {failed,expired,baseline,readiness};
+ if(!hasReceived)return {failed,expired,baseline,readiness};
+ exact(admission.received,['checkpoint','terminal'],'received-evidence-fields');
+ const received={checkpoint:reference(admission.received.checkpoint),terminal:reference(admission.received.terminal)};
+ need(received.checkpoint.path===path.join(support,'Smirk-controlled-funding','btc-xmr-'+receivedCase.slice(0,12),'checkpoint.json')
+  &&received.terminal.path.startsWith(path.join(home,'Build')+path.sep)
+  &&new Set([...Object.values(expired),...Object.values(failed),baseline,readiness,...Object.values(received)].map(ref=>ref.path)).size===14,'received-owner-paths');
+ return {failed,expired,baseline,readiness,received};
 }
 
 function expiredHistory(rows,refs,now){
@@ -127,10 +139,44 @@ function heldRows(checkpoint,case32,stockXmr,inventory){
  return owners;
 }
 
+function receivedBidHistory(evidence,refs,owner,inventory,now){
+ exact(evidence,['checkpoint','terminal'],'received-evidence');
+ const checkpoint=decoded(evidence.checkpoint,refs.received.checkpoint);
+ need(same(heldRows(checkpoint,receivedCase,'1250000001',inventory),owner),'received-owner-drift');
+ const result=decoded(evidence.terminal,refs.received.terminal);
+ need(evidence.terminal.equals(Buffer.from(publicStockCanonical(result)+'\n')),'received-canonical');
+ exact(result,['schema','kind','stock','history','financialAuthority','settlementVerified'],'received-observation');
+ need(result.schema===1&&result.kind==='f15-original-offer-and-retained-books'
+  &&result.financialAuthority===false&&result.settlementVerified===false,'received-disposition');
+ const {stock,history}=result;
+ exact(history,['retirementSha256','signedOfferSha256','checkpointSha256','proposalSha256','priorCheckpoints',
+  'priorBe7ExpirySha256','reservedRowCount','totalReservedAtoms','reservationReleases'],'received-accounting');
+ need(history.proposalSha256===receivedProposal
+  &&history.retirementSha256==='4312bae6706f336ee588155bd203b451aca66f5740d1e7e766e6749aa736c767'
+  &&history.signedOfferSha256==='1a58ba6f84b514fab569b7b599ad5d82e4d15e62e65a5bf31a4286ac565a5157'
+  &&history.checkpointSha256===refs.received.checkpoint.sha256&&history.priorBe7ExpirySha256===refs.expired.expiry.sha256
+  &&same(history.priorCheckpoints,{d92Checkpoint:refs.failed.checkpoint.sha256,be7Checkpoint:refs.expired.checkpoint.sha256})
+  &&history.reservedRowCount===12&&history.reservationReleases===0
+  &&same(history.totalReservedAtoms,{BTC:'660006',XMR:'3900000003'}),'received-book-history');
+ exact(stock,['schema','kind','case32','protectedSource','observedAt','offerId28','bidId28','proposalSha256',
+  'bidExpiry','stockOfferExpiry','nativeOfferExpiry','offerDetailSha256','bidDetailSha256','journalFileHashes',
+  'offerState','bidState','bidHistorySha256','sqlOfferCount','sqlBidCount','sqlTransactionCount','financialAuthority'],'received-stock');
+ exact(stock.journalFileHashes,['binding.json','publish.intent.json','publish.receipt.json'],'received-journal');
+ need(stock.schema===1&&stock.kind==='btc-xmr-f15-pre-go-offer-expiry-observed'&&stock.case32===receivedCase
+  &&stock.protectedSource===receivedSource&&stock.proposalSha256===receivedProposal
+  &&stock.offerId28===receivedOffer&&stock.bidId28===receivedBid
+  &&stock.bidExpiry===1795585260&&stock.stockOfferExpiry===1795591868&&stock.nativeOfferExpiry===1795591869
+  &&Number.isSafeInteger(stock.observedAt)&&stock.nativeOfferExpiry<=stock.observedAt&&stock.observedAt<=now
+  &&stock.offerState===4&&stock.bidState===31&&stock.sqlOfferCount===2&&stock.sqlBidCount===1&&stock.sqlTransactionCount===0
+  &&[stock.offerDetailSha256,stock.bidDetailSha256,stock.bidHistorySha256,...Object.values(stock.journalFileHashes)].every(digest)
+  &&stock.financialAuthority===false,'received-stock-history');
+ return stock.observedAt;
+}
+
 /** Pure preflight over the exact prior records and the new book's retained empty baseline. */
 export function verifyBtcSuccessorAccounting({admission=null,selected,profile,evidence,now,home}){
  const refs=btcSuccessorReferences(admission,selected,profile,home);
- exact(evidence,['failed','expired','baseline','readiness'],'evidence');
+ exact(evidence,Object.keys(refs),'evidence');
  exact(evidence.failed,Object.keys(refs.failed),'first-evidence');
  exact(evidence.expired,evidenceKeys,'expired-evidence');
  const case32=admission.case32;
@@ -139,6 +185,11 @@ export function verifyBtcSuccessorAccounting({admission=null,selected,profile,ev
  need(evidence.expired.expiry.equals(Buffer.from(publicStockCanonical(expired.expiry)+'\n')),'expiry-canonical');
  const expiredAt=expiredHistory(expired,refs.expired,now);
  need(expiredAt>=refusedAt,'history-order');
+ const first=heldRows(decoded(evidence.failed.checkpoint,refs.failed.checkpoint),failedCase,'1100000001',selected.stockPlanSha256);
+ const second=heldRows(expired.checkpoint,expiredCase,'1250000001',selected.stockPlanSha256);
+ need(same(first,second),'historical-owner-drift');
+ const latest=refs.received?receivedBidHistory(evidence.received,refs,first,selected.stockPlanSha256,now):expiredAt;
+ need(latest>=expiredAt,'history-order');
  const readiness=decoded(evidence.readiness,refs.readiness);
  const {lockCapacity:capacity}=readiness;
  exact(readiness,['schema','kind','pairId','sourceCommit','originalInventorySha256','enginePid','engineStartTicks',
@@ -148,16 +199,13 @@ export function verifyBtcSuccessorAccounting({admission=null,selected,profile,ev
   &&/^[a-f0-9]{40}$/.test(readiness.sourceCommit)&&readiness.originalInventorySha256===selected.stockPlanSha256
   &&Number.isSafeInteger(readiness.enginePid)&&readiness.enginePid>1
   &&Number.isSafeInteger(readiness.engineStartTicks)&&readiness.engineStartTicks>0
-  &&Number.isSafeInteger(readiness.observedAt)&&expiredAt<=readiness.observedAt&&readiness.observedAt<=now
+  &&Number.isSafeInteger(readiness.observedAt)&&latest<=readiness.observedAt&&readiness.observedAt<=now
   &&profile.notAfter<=readiness.observedAt+86400&&hash(publicStockCanonical(readiness))===selected.debianPreflightSha256
   &&readiness.acceptedSocketVerified===true&&readiness.makerPublishReadiness===true&&readiness.financialAuthority===false
   &&capacity.balanceAtoms==='1250000001'&&capacity.principalAtoms==='1000000001'&&capacity.feeCeilingAtoms==='250000000'
   &&typeof capacity.maxLockAmountAtoms==='string'&&/^[1-9][0-9]{9}$/.test(capacity.maxLockAmountAtoms)
   &&BigInt(capacity.maxLockAmountAtoms)>=1000000001n&&BigInt(capacity.maxLockAmountAtoms)<=1250000001n
   &&capacity.predecessorCase32===failedCase&&digest(capacity.topupAckSha256),'readiness-binding');
- const first=heldRows(decoded(evidence.failed.checkpoint,refs.failed.checkpoint),failedCase,'1100000001',selected.stockPlanSha256);
- const second=heldRows(expired.checkpoint,expiredCase,'1250000001',selected.stockPlanSha256);
- need(same(first,second),'historical-owner-drift');
  const native=nativePrechargeRows(profile,selected);
  need(native.every(row=>same(first['native:'+row.asset],{sourceWalletScope:row.sourceWalletScope,backend:row.backend})),'successor-native-owner-drift');
  const stock=['BTC','XMR'].map(asset=>({
@@ -168,7 +216,7 @@ export function verifyBtcSuccessorAccounting({admission=null,selected,profile,ev
  verifyCampaignBaseline(baseline,baseline,profile.oldCampaignIntentIds);
  need(same(baseline.campaign,selected.campaign)&&baseline.reservations.length===0
   &&same(baseline.cumulativeReserved,{BTC:'0',XMR:'0'})&&profile.oldCampaignIntentIds.length===0,'third-book-baseline');
- const proof=Object.freeze({case32,retainedReservations:8,observedAt:expiredAt,financialAuthority:false,sendPermission:false});
+ const proof=Object.freeze({case32,retainedReservations:refs.received?12:8,observedAt:latest,financialAuthority:false,sendPermission:false});
  verified.set(proof,{baseline,native,stock,enginePid:readiness.enginePid});
  return proof;
 }

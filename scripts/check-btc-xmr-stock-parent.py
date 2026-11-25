@@ -231,6 +231,8 @@ def remote_check(raw, commit, successor=False):
     endpoints = {'/json', '/json/updatestatus', '/json/networks', '/json/wallets/BTC', '/json/wallets/XMR'}
     if retained_active:
         endpoints.add('/json/offers/'+budget._OBSOLETE_OFFER+'?with_extra_info=true')
+        if budget.RETAINED_F15 is not None:
+            endpoints.update((budget._F15_OFFER_PATH, budget._F15_BID_PATH))
     def request(method, path):
         need(method == 'GET' and path in endpoints, 'debian_stock_check_endpoint')
         need(sha(debian.reference.checked_bytes(debian.PROFILE / 'basicswap.json', private=True, maximum=LIMIT))
@@ -245,6 +247,7 @@ def remote_check(raw, commit, successor=False):
             need(type(scope) is dict, 'debian_stock_retained_obsolete_scope')
             retained_checked = budget.retained_obsolete_offer(maker, scope.get('successorCase32'),
                                                              request, deadline.check())
+            request = budget.f15_readiness_request(maker, scope.get('successorCase32'), request, deadline.check)
         except budget.Refusal as error:
             need(False, error.args[0])
     capacity = check_inventory(original, owner, request, credit_sha, retained_checked=retained_checked)

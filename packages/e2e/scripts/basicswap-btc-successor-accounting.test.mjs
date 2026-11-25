@@ -161,3 +161,51 @@ test('changed holds, relay-only disposition, bid ambiguity, stale readiness and 
   assert.throws(()=>verifyBtcSuccessorAccounting(f.prepare()));
  }
 });
+
+test('one naturally expired received bid keeps all twelve historical reservations in a distinct fourth case',()=>{
+ const f=fixture(),observed=1795591870,source='d8369ee9ef949ff6d8123b941b87beede252d64e';
+ const receivedCase='f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe';
+ const proposal='88f406f26f07898774d1539c857499b98ab82114b1aec346f5cebff63eb9edc2';
+ f.readiness.observedAt=observed+1;
+ f.profile.notAfter=observed+7200;
+ const older=f.prepare();
+ const raw=encode(checkpoint(receivedCase,'1250000001'));
+ const history={retirementSha256:'4312bae6706f336ee588155bd203b451aca66f5740d1e7e766e6749aa736c767',
+  signedOfferSha256:'1a58ba6f84b514fab569b7b599ad5d82e4d15e62e65a5bf31a4286ac565a5157',
+  checkpointSha256:hash(raw),proposalSha256:proposal,priorBe7ExpirySha256:older.admission.evidence.expiry.sha256,
+  priorCheckpoints:{d92Checkpoint:older.selected.failedDebianPredecessor.evidence.checkpoint.sha256,
+   be7Checkpoint:older.admission.evidence.checkpoint.sha256},reservedRowCount:12,
+  totalReservedAtoms:{BTC:'660006',XMR:'3900000003'},reservationReleases:0};
+ const stock={schema:1,kind:'btc-xmr-f15-pre-go-offer-expiry-observed',case32:receivedCase,protectedSource:source,
+  observedAt:observed,offerId28:'000000006b06567d3006476a1e48f8caed06a38cc97b60005e5f4234',
+  bidId28:'000000006b0667297ad3c635b0faefab97830afe01891fd16ec31a17',proposalSha256:proposal,
+  bidExpiry:1795585260,stockOfferExpiry:1795591868,nativeOfferExpiry:1795591869,offerDetailSha256:h(58),bidDetailSha256:h(59),
+  journalFileHashes:{'binding.json':h(60),'publish.intent.json':h(61),'publish.receipt.json':h(62)},
+  offerState:4,bidState:31,bidHistorySha256:h(63),sqlOfferCount:2,sqlBidCount:1,sqlTransactionCount:0,financialAuthority:false};
+ const result={schema:1,kind:'f15-original-offer-and-retained-books',stock,history,financialAuthority:false,settlementVerified:false};
+ function inputs(value,checkpointBytes=raw){
+  const terminal=Buffer.from(publicStockCanonical(value)+'\n'),admission={...older.admission,kind:'btc-xmr-retained-three-predecessors',
+   received:{terminal:{path:path.join(home,'Build','f15-offer-expiry.json'),sha256:hash(terminal)},
+    checkpoint:{path:path.join(support,'Smirk-controlled-funding','btc-xmr-'+receivedCase.slice(0,12),'checkpoint.json'),
+     sha256:hash(checkpointBytes)}}};
+  return {...older,now:observed+2,admission,evidence:{...older.evidence,received:{terminal,checkpoint:checkpointBytes}}};
+ }
+ const proof=verifyBtcSuccessorAccounting(inputs(result));
+ assert.equal(proof.retainedReservations,12);
+ assert.equal(proof.observedAt,observed);
+ assert.equal(proof.financialAuthority,false);
+ assert.equal(inspectBtcSuccessorBook(proof,f.baseline).state,'empty');
+ for(const patch of [{bidState:3},{sqlBidCount:0},{sqlTransactionCount:1},{offerState:2},
+  {observedAt:observed-2},{kind:'btc-xmr-f15-pre-go-bid-expiry-observed'},{bidId28:'f'.repeat(56)}]){
+  assert.throws(()=>verifyBtcSuccessorAccounting(inputs({...result,stock:{...stock,...patch}})),/received-stock-history/);
+ }
+ for(const patch of [{retirementSha256:h(113)},{reservedRowCount:8},{reservationReleases:1}]){
+  assert.throws(()=>verifyBtcSuccessorAccounting(inputs({...result,history:{...history,...patch}})),/received-book-history/);
+ }
+ const wrong=checkpoint(receivedCase,'1250000001');
+ wrong.reservations[0].intent.sourceWalletScope='BTC:'+h(1234);
+ const changed=encode(wrong);
+ assert.throws(()=>verifyBtcSuccessorAccounting(inputs({...result,history:{...history,checkpointSha256:hash(changed)}},changed)),/received-owner-drift/);
+ const old=inputs(result);old.admission.kind='btc-xmr-retained-two-predecessors';
+ assert.throws(()=>verifyBtcSuccessorAccounting(old),/selection/);
+});
