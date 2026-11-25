@@ -272,7 +272,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='08c258b975933303f70c6594cb466320bda8e8c12f5eb9c697763087bcce5af4','private-p8-stock-selection-changed');
+  need(hash(bytes)==='084dbe05777c5aa3fdbcb3e468d8b48ad138ebc2e390683626b71cee8a28bde0','private-p8-stock-selection-changed');
   return decodePrivateP8StockSelection(bytes);
 }
 function decodePrivateP8StockSelection(bytes) {
@@ -368,7 +368,9 @@ function decodePrivateP8StockSelection(bytes) {
         'private-p8-c8-publish-only-source-selection');
     }
     if(Object.hasOwn(entry,'acceptSuccessor'))validatePrivateP8AcceptSuccessor(pairId,entry);
-    else if(entry.publish===null&&Object.hasOwn(entry.terms?.owner??{},'minimumQuoteSha256')){
+    else if(entry.precharge===null&&Object.hasOwn(entry.terms?.owner??{},'minimumQuoteSha256')){
+      need(typeof entry.publish==='string'&&HASH.test(entry.publish),'private-p8-reviewed-publication-required');
+    }else if(entry.publish===null&&Object.hasOwn(entry.terms?.owner??{},'minimumQuoteSha256')){
       need(HASH.test(entry.precharge),'private-p8-reviewed-precharge-required');
     }else need(HASH.test(entry.publish)&&HASH.test(entry.precharge)&&typeof entry.session==='boolean','private-p8-reviewed-stock-selection');
     Object.freeze(entry);
@@ -629,7 +631,11 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
             && typeof message.intentDigest32 === 'string' && HASH.test(message.intentDigest32) && !dispatched, 'child-pre-post');
           if(binding.ordinary){
             const raw=readOwned(path.join(binding.controller.case.directory,binding.operation+'.intent.json'));
-            need(hash(raw)===message.intentDigest32,'durable-intent-digest');verifyPublicStockIntent(raw,binding.controller,binding.reviewDigest);
+            need(hash(raw)===message.intentDigest32,'durable-intent-digest');
+            const intent=verifyPublicStockIntent(raw,binding.controller,binding.reviewDigest);
+            if(binding.operation==='publish'&&caseValue.case32==='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf'){
+              need(intent.body_sha256==='5bff1794f7633f1a3bb25440741ab1cc8f0b2a5a4bc3949390ef589fddfeaa31','minimum-publication-body-changed');
+            }
             if(binding.completed){const proof=readOwned(path.join(binding.controller.case.directory,binding.operation+'.custody.json')),runtime=readOwned(path.join(binding.controller.case.directory,'runtime-owner.json'));need(hash(proof)===message.custodyDigest32,'custody-proof-digest');verifyPublicStockCompletedCustodyProof(proof,runtime,binding.completed,binding.controller);}
             else if(binding.exposure.pendingCustody.length){const proof=readOwned(path.join(binding.controller.case.directory,binding.operation+'.custody.json')),runtime=readOwned(path.join(binding.controller.case.directory,'runtime-owner.json'));need(hash(proof)===message.custodyDigest32,'custody-proof-digest');verifyPublicStockCustodyProof(proof,runtime,binding.exposure,binding.controller);}
             ownBoundary(review,caseValue,binding,owner);dispatched=true;channelPhase='result';
@@ -935,6 +941,8 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     ??(Object.hasOwn(selection,'failedDebianPredecessor')?failedDebianStockEvidence(selection,predecessorRefs):null);
   const cell=validatePublicStockPlan(selection,review,controller,facts,planTime,os.homedir(),modernEvidence,predecessorEvidence);
   if(privateSelection)validatePrivateP8StockOperation(nativeProfile,controller,cell,session?'accept':'publish');
+  const minimumPublish=cell.operation==='publish'&&Object.hasOwn(selection,'minimumQuoteSha256');
+  if(minimumPublish)need(planTime+controller.case.offer_ttl_secs+90<controller.case.valid_until,'minimum-publication-full-ttl-required');
   const successorRefs=[];
   if(acceptSuccessor){
     need(session&&privateSelection,'private-p8-accept-successor-scope');
@@ -982,6 +990,10 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     if(baseline)checkSelectedCampaignBaseline(owner,nativeProfile,baseline);
     verifyNativePrecharge(owner,nativeProfile,selection,controller,facts,cell);
     const attempt=inspectPreIntentAttempt(selection,review,controller,input,owner,publishRecovery);
+    if(minimumPublish){
+      need(attempt.index===0&&attempt.resume===null&&preIntentJournal(controller)===null,'minimum-publication-already-attempted');
+      need(hash(Buffer.from(stable(owner.snapshot())))==='20771ffbb89fcd0a47b6f7fd12d73f58466ac7e0fdf1d1e4a2a22eff7f9da1fc','minimum-publication-precharge-changed');
+    }
     for(const ref of attempt.refs){reference(ref.value,ref.privateFile);ref.identity=identity(fs.lstatSync(ref.value.path,{bigint:true}));refs.push(ref);}
     const refundProof=refunded?provePrivateP8RefundedStockCase(owner.snapshot(),selection,controller,refunded,refundEvidence):null;
     const now=Math.floor(Date.now()/1000),terminalSnapshot=quietHistory?.terminalSnapshot;
@@ -1111,7 +1123,7 @@ export function checkPrivateP8StockOwnerSource(pairId,case32){
 /** Source policy fixes the reservation rows; this only materializes their fresh data reference. */
 export async function prechargePrivateP8StockOwner({pairId,directory,validUntil,campaign,campaignDirectory,oldIntentIds}){
  const pairs=privateP8StockSelection(),selected=selectPrivateP8Admission(pairId,null,pairs),profile=selected.precharge;
- need(!Object.hasOwn(pairs[pairId],'acceptSuccessor')&&pairs[pairId].publish!==null,'private-p8-reviewed-stock-operation');
+ need(!Object.hasOwn(pairs[pairId],'acceptSuccessor')&&pairs[pairId].publish!==null&&pairs[pairId].precharge!==null,'private-p8-reviewed-stock-operation');
  need(same(profile.campaign,campaign)&&same(selected.owner.campaign,campaign)&&profile.campaignDirectory===campaignDirectory&&selected.owner.campaignDirectory===campaignDirectory&&same(profile.oldCampaignIntentIds,oldIntentIds),'private-p8-original-campaign-binding');
  need(directory.startsWith(path.join(os.homedir(),'Build')+'/'),'private-p8-precharge-directory');privateDirectory(directory);
  need(Number.isSafeInteger(validUntil)&&validUntil>Math.floor(Date.now()/1000)&&validUntil<=profile.notAfter,'private-p8-precharge-window');
