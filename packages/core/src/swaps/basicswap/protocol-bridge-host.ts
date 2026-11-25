@@ -30,7 +30,7 @@ import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
-import { readPreservedCreatedAssociation,readLtcPreReadyAssociation,assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
+import { readLtcCreatedArchiveRow,readPreservedCreatedAssociation,readLtcPreReadyAssociation,assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
 import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type NativeFollowerBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
@@ -1839,6 +1839,7 @@ interface NativeMultiBackupPass {
   readonly components:NativeSettlementBackupComponents;
   readonly ledgers?:NativeSettlementBackupBundleV3['ledgers'];
   readonly history?: readonly NativeRetainedHistory[];
+  readonly preserved?:NativeSettlementCreatedArchive['preserved'];
   readonly children:readonly Readonly<{child:NativeSettlementBackupComponents['child'];originalChildDigest32:string}>[];
 }
 function sameMultiBackupHistory(snapshot:NativeMultiBackupPass,bundle:NativeSettlementMultiBackupBundle):boolean {
@@ -2037,7 +2038,7 @@ export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,pr
 
 /** Source-only V2 collector. It does not alter existing backup, signing, or funding admission. */
 async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:SettlementHostState,checkpoint:string,originalV6:Uint8Array,
-  snapshot:LtcBackupSnapshotSession|Readonly<{funding:LtcFundingLeaseContinuity}>,proofs:readonly NativePriorCaseProof[]):Promise<NativeMultiBackupPass> {
+  snapshot:LtcBackupSnapshotSession|Readonly<{funding:LtcFundingLeaseContinuity}>,proofs:readonly NativePriorCaseProof[],preserveCreated=false):Promise<NativeMultiBackupPass> {
   const original=state.original,terms=original?.leader?.trade;
   if(!original||!terms?.recoveryCatalog)return backupFail('original_ready_required');
   const descriptor=validateSettlementDescriptor(state.descriptorJson),catalog=recoveryStore(terms.recoveryCatalog,state.wallet);
@@ -2050,7 +2051,19 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
     for(const proof of proofStates)proof.current();
   };
   current();const ltc=await ('funding' in snapshot?readLtcFundingLeaseInventory(snapshot.funding):snapshot.read());current();
-  assertLtcMultiBackupInventoryUnfunded(ltc,descriptor,state.wallet,proofsForAsset(proofs,state.wallet,settlementPair(state).utxoAsset));
+  let preserved:NativeSettlementCreatedArchive['preserved']|undefined;
+  if(preserveCreated){
+    const packet=selectedCreatedArchivePacket();
+    if('funding' in snapshot||settlementPair(state)!==LEGACY_NATIVE_CHAIN_PAIR)return backupFail('created_archive_closed');
+    const row=readLtcCreatedArchiveRow(ltc,state.wallet,proofs,descriptor),association=row.association;
+    const child=await readRetainedBackupChild(association.namespace,association.checkpoint,current,state.runtime.signal);
+    try{
+      await inspectReleasedCreated(state.wallet,association,child.record.ciphertext,packet,current);current();
+      preserved=Object.freeze({packetSha256:bytesToHex(sha256(new TextEncoder().encode(packet))),operation32:row.operation32,
+        planDigest32:row.planDigest32,session32:association.session,graphDigest32:association.graph,
+        child:{namespace32:child.namespace32,fence:child.fence,record:{present:true as const,digest32:association.checkpoint,ciphertextHex:bytesToHex(child.record.ciphertext)}}});
+    }finally{child.record.ciphertext.fill(0);}
+  }else assertLtcMultiBackupInventoryUnfunded(ltc,descriptor,state.wallet,proofsForAsset(proofs,state.wallet,settlementPair(state).utxoAsset));
   const catalogRows=await catalog.snapshotCiphertextsForMultiBackup();current();
   const settlementRows=await state.store.snapshotCiphertextsForMultiBackup();current();
   if(catalogRows.locators.length!==settlementRows.cases.length||settlementRows.cases.length!==proofStates.length+1)return backupFail('additional_settlement_case');
@@ -2094,7 +2107,7 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
       assertUtxoSettledBackupInventory(inventory,state.wallet,proofsForAsset(proofs,state.wallet,asset));extraInventories.push(inventory);
     }
   }
-  const totalBytes=bytes+extraInventories.reduce((sum,row)=>sum+spendLedgerEnvelopeBytes(row.ledger),0);
+  const totalBytes=bytes+(preserved?preserved.child.record.ciphertextHex.length/2:0)+extraInventories.reduce((sum,row)=>sum+spendLedgerEnvelopeBytes(row.ledger),0);
   if(!Number.isSafeInteger(totalBytes)||totalBytes*2>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
   const components=backupComponents({ltc:{namespace32:ltc.namespace32,ledger:encodeSpendLedgerBackup(ltc.ledger),
       latch:{...ltc.latch,digest32:digestObject(ltc.latch.value)},addressBook:{...ltc.addressBook,digest32:digestObject(ltc.addressBook.value)}},
@@ -2103,14 +2116,14 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
   children.sort((a,b)=>a.child.namespace32<b.child.namespace32?-1:a.child.namespace32>b.child.namespace32?1:0);current();
   const ledgers=mixed||history.length?[{asset:settlementPair(state).utxoAsset,inventory:components.ltc},...extraInventories.map(row=>({asset:row.ledger.asset??'ltc' as NativeUtxoAsset,
     inventory:backupComponents({...components,ltc:{namespace32:row.namespace32,ledger:encodeSpendLedgerBackup(row.ledger),latch:{...row.latch,digest32:digestObject(row.latch.value)},addressBook:{...row.addressBook,digest32:digestObject(row.addressBook.value)}}},state.wallet.fingerprint,nativePairFromAssets(row.ledger.asset??'ltc','wow')).ltc}))].sort((a,b)=>a.asset.localeCompare(b.asset)):undefined;
-  return Object.freeze({components,children:Object.freeze(children),...(ledgers?{ledgers:Object.freeze(ledgers)}:{}),...(history.length?{history:Object.freeze(history)}:{})});
+  return Object.freeze({components,children:Object.freeze(children),...(preserved?{preserved}:{}),...(ledgers?{ledgers:Object.freeze(ledgers)}:{}),...(history.length?{history:Object.freeze(history)}:{})});
 }
 
 /** Opaque V2 ciphertext snapshot; it is not funding or restore authority. */
 export interface NativeSettlementMultiBackupRef { readonly type:'native-settlement-multicase-components' }
 const multiBackupRefs=new WeakMap<NativeSettlementMultiBackupRef,{host:NativeSettlementHost;checkpoint:string;originalV6:Uint8Array;pass:NativeMultiBackupPass;proofs:readonly NativePriorCaseProof[]}>();
 async function collectLeaderSettlementMultiBackupComponents(host:NativeSettlementHost,
-  proofs:readonly NativePriorCaseProof[]):Promise<NativeSettlementMultiBackupRef> {
+  proofs:readonly NativePriorCaseProof[],preserveCreated=false):Promise<NativeSettlementMultiBackupRef> {
   if(!Array.isArray(proofs)||proofs.length>256)return backupFail('arguments');
   const descriptors=Object.getOwnPropertyDescriptors(proofs);
   if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!, 'value')))return backupFail('arguments');
@@ -2126,8 +2139,8 @@ async function collectLeaderSettlementMultiBackupComponents(host:NativeSettlemen
       ||descriptor.readyPreparedDigest32!==original.recoveryReady.preparedDigest32||descriptor.reservationOperation32!==original.reservation.operationId
       ||descriptor.planDigest32!==original.reservation.planDigest||descriptor.authorityHistory32!==original.reservation.authorityHistory)return backupFail('original_association');
     inventory=await WalletKeystore.utxoSpendGateFor(state.wallet,settlementPair(state).utxoAsset).openBackupSnapshot(state.wallet);
-    const first=await collectLeaderMultiBackupPass(host,state,checkpoint,originalV6,inventory,owned);
-    const second=await collectLeaderMultiBackupPass(host,state,checkpoint,originalV6,inventory,owned);
+    const first=await collectLeaderMultiBackupPass(host,state,checkpoint,originalV6,inventory,owned,preserveCreated);
+    const second=await collectLeaderMultiBackupPass(host,state,checkpoint,originalV6,inventory,owned,preserveCreated);
     if(canonicalJson(first)!==canonicalJson(second))return backupFail('changed_between_passes');
     const ref:NativeSettlementMultiBackupRef=Object.freeze({type:'native-settlement-multicase-components'});
     multiBackupRefs.set(ref,{host,checkpoint,originalV6,pass:first,proofs:owned});result=ref;
@@ -2385,6 +2398,51 @@ export async function readLeaderPriorBackupCases(host:NativeSettlementHost):Prom
  }
  if(selected!==1)return backupFail('additional_settlement_case');prior.sort();current();return Object.freeze(prior);
 }
+/** Explicit private preservation selection. Malformed supplied evidence fails inside the owning action. */
+export function requestsCreatedArchiveFile():boolean {
+  return (import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{createdArchivePacketSha256?:string}})
+    .__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?.createdArchivePacketSha256!==undefined;
+}
+
+type CreatedBackupFile=Awaited<ReturnType<typeof import('./settlement-created-file').prepareCreatedArchiveFile>>;
+
+async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,source:BackupSource,
+ text:string,proofs:readonly NativePriorCaseProof[],action:'export-ready-backup'|'verify-ready-backup',
+ use:(bundle:NativeSettlementCreatedArchive,state:SettlementHostState)=>Promise<T>):Promise<T> {
+  let ref:NativeSettlementMultiBackupRef|undefined;
+  try{
+    assertCreatedArchiveSelection();
+    const state=readyBackupOwner(host),stamp=backupStamp(host,state,source,text);
+    const started=backupAction(stamp,codec,action);
+    ref=await collectLeaderSettlementMultiBackupComponents(host,proofs,true);
+    const snap=leaderSettlementMultiBackupSnapshot(ref);
+    if(!snap.preserved||!snap.ledgers||!snap.history)return backupFail('created_ledger');
+    const bundle=validateNativeSettlementCreatedArchive({schema:5,kind:'ready-maker-preserved-created-backup',fingerprint:state.wallet.fingerprint,
+      source:stamp.source,nativeMetadata:stamp.metadata,...snap});
+    backupAction(stamp,codec,action,started);
+    const result=await use(bundle,state);
+    backupAction(stamp,codec,action,started);
+    return result;
+  }finally{
+    if(ref)closeLeaderSettlementMultiBackupRef(ref);
+    else for(const proof of new Set(proofs))if(settledSourceProofs.has(proof))closeNativeSettledSourceProof(proof);
+  }
+}
+
+export async function prepareLeaderCreatedArchiveFile(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,
+ source:BackupSource,text:string,proofs:readonly NativePriorCaseProof[]) {
+  let file:CreatedBackupFile|undefined;
+  try{return await withLeaderCreatedArchive(host,codec,source,text,proofs,'export-ready-backup',async(bundle,state)=>{
+    const {prepareCreatedArchiveFile}=await import('./settlement-created-file');
+    file=await prepareCreatedArchiveFile(state.wallet,codec,bundle,state.runtime.signal);return file;
+  });}catch(error){await file?.close();throw error;}
+}
+
+export async function verifyLeaderCreatedArchiveFile(host:NativeSettlementHost,file:CreatedBackupFile,codec:NativeSettlementBackupCodec,
+ source:BackupSource,text:string,proofs:readonly NativePriorCaseProof[]) {
+  return withLeaderCreatedArchive(host,codec,source,text,proofs,'verify-ready-backup',bundle=>file.verify(codec,bundle));
+}
+
 /** Separate V2 export: ciphertext only, never a verified backup or funding admission. */
 export interface LeaderReadyMultiBackupExport { readonly type:'leader-ready-multicase-backup-export' }
 const leaderMultiBackupExports=new WeakMap<LeaderReadyMultiBackupExport,{stamp:BackupStamp;bundle:NativeSettlementMultiBackupBundle;archive:Uint8Array;close():Promise<void>}>();

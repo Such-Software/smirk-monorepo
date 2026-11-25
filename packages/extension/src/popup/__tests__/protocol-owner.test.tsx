@@ -314,7 +314,7 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
   ${priorBody}
   const scope=session.foregroundEpoch.capture(),binding='11'.repeat(32),check=()=>{scope.assertCurrent();session.assertStage('maker-read-test',binding);};
   return {run:()=>capturePriorSettledProofs(['first','second'],()=>['wss://relay.example.invalid'],check,scope.signal),stats:()=>({opened,closed,retired})};}`;
- const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false,verifiedBackup;const backupFile=file,closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed})};}`;
+ const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false,verifiedBackup;const createdFile=undefined,backupFile=file,closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed})};}`;
  const exportFixture=`export function fixtureArchiveBoundary(invalidate){let busy=false,closed=false,canFund=true,invalid=false,consumed=false,discarded=false;const host={},archive=new Uint8Array([1]),ref={};const own=work=>work();const backupStage=async(action,work)=>{await work({}, {}, '{}', [], ()=>{}, new AbortController().signal);if(invalidate)queueMicrotask(()=>{invalid=true;});return()=>{if(invalid)throw new ProtocolOwnerRefusal('clock');};};const captureLeaderReadyBackupExport=async()=>ref,consumeLeaderReadyBackupArchive=actual=>{if(actual!==ref)throw Error('Wrong private export');consumed=true;return archive;},discardLeaderReadyBackupExport=actual=>{if(actual!==ref)throw Error('Wrong private export');discarded=true;if(!consumed)archive.fill(0);};const run=${exportBody};return{run,state:()=>({busy,consumed,discarded,archiveByte:archive[0]})};}`;
 
 
@@ -631,11 +631,21 @@ async function privateFundingControllerMethods() {
  const owned=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ownedSettlement');assert(owned);
  const actions=new Map<string,ts.Node>();const visit=(node:ts.Node)=>{if(ts.isPropertyAssignment(node)&&['fundLock','verifyReadyBackupFile'].includes(node.name.getText(ast))&&ts.isArrowFunction(node.initializer)&&ts.isCallExpression(node.initializer.body)){const work=node.initializer.body.arguments[0];assert(work&&ts.isArrowFunction(work));actions.set(node.name.getText(ast),work);}ts.forEachChild(node,visit);};visit(owned);
  const compile=async(name:string)=>{const work=actions.get(name);assert(work);return(await import('esbuild')).transform('const operation='+work.getText(ast)+';', {loader:'ts',format:'esm',target:'node22'});};
- return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap(),ordinarySettlementOwners=new WeakMap(),reverseLeaderOwners={settlements:new WeakMap()},handle={};'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup,backupMode="single";'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
+ return{async funding(){return new Function('original','assertMakerInitialFundingAdmission','const firstMakerCases=new WeakMap(),ordinarySettlementOwners=new WeakMap(),reverseLeaderOwners={settlements:new WeakMap()},handle={};'+(await compile('fundLock')).code+';return operation;');},async verification(){return new Function('backupStage','verifyLeaderReadyBackupFile','failBackupFile','fail','host','createdFile','withPriorProofs','verifyLeaderCreatedArchiveFile','let busy=false,closed=false,canFund=true,backupFile={},verifiedBackup,backupMode="single";'+(await compile('verifyReadyBackupFile')).code+';return {run:operation,read:()=>verifiedBackup,busy:()=>busy};');}};
 }
 test('funding continuity fixed initial maker path refuses before source prompts or signing',async()=>{
  const helper=await privateFundingControllerMethods(),factory=await helper.funding();const {assertMakerInitialFundingAdmission,NativeMakerSettlementPolicyRefusal}=await import('../native-maker-settlement-policy');
  const work=factory({makerPolicy:{}},assertMakerInitialFundingAdmission);await assert.rejects(work(),(error:unknown)=>error instanceof NativeMakerSettlementPolicyRefusal&&error.cause==='funding');
+});
+test('preservation verification leaves the funding handle unset',async()=>{
+ const methods=await privateFundingControllerMethods(),create=await methods.verification();
+ const file={},host={},codec={},proofs=Object.freeze([{},{}]);let reads=0;
+ const operation=create(async(_action:unknown,run:Function)=>{await run(codec,{},'source',['first','second'],()=>{},new AbortController().signal);return ()=>{};},
+   ()=>assert.fail('ordinary verification'),(e:unknown)=>{throw e;},()=>assert.fail('unexpected refusal'),host,file,
+   async(_ids:unknown,_check:unknown,_signal:unknown,run:Function)=>run({transfer:()=>proofs}),
+   async(h:object,owned:object,reader:object,_source:unknown,_text:string,p:unknown)=>{assert.equal(h,host);assert.equal(owned,file);
+     assert.equal(reader,codec);assert.equal(p,proofs);reads++;return {financialAuthority:false};});
+ await operation.run();assert.equal(reads,1);assert.equal(operation.read(),undefined);assert.equal(operation.busy(),false);
 });
 test('funding continuity controller retains only the returned data reference after its final await check',async()=>{
  const factory=await(await privateFundingControllerMethods()).verification(),reference={type:'inert-verified-data'};

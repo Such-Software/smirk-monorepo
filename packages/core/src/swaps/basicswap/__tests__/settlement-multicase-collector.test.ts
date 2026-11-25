@@ -190,7 +190,7 @@ test('pre-Ready observation requires exactly two proven rows and one original un
  const {Transaction}=await import('@scure/btc-signer');
  const source=await readFile(new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
- const names=['readLtcPreReadyAssociation','assertNativeBackupUnsignedOperation','originalUnsignedBinding'];
+ const names=['readLtcPreReadyAssociation','readLtcCreatedArchiveRow','assertNativeBackupUnsignedOperation','originalUnsignedBinding'];
  const code=ts.transpileModule(names.map(name=>{
    const n=tree.statements.find(e=>ts.isFunctionDeclaration(e)&&e.name?.text===name);assert(n);
    return n.getText(tree).replace(/^export /,'');
@@ -225,6 +225,18 @@ test('pre-Ready observation requires exactly two proven rows and one original un
   if(fault==='none'){
     const result=call();assert.equal(result.namespace,orphan.protocol.association.namespace);
     assert.match(result.unsignedLockSha256,/^[0-9a-f]{64}$/);assert(Object.isFrozen(result));
+    const selected={reservationOperation32:h(4)};
+    rows.push({...orphan,id:h(4),protocol:{association:{...orphan.protocol.association,session:h(201),namespace:h(202)}}});
+    const combined={...args,authenticateNativeBackupAssociation(state:unknown,descriptor:typeof selected) {
+      assert.equal(descriptor.reservationOperation32,h(4));assert.deepEqual(state,{operations:rows});
+    }};
+    const archiveRow=new Function(...Object.keys(combined),code+';return readLtcCreatedArchiveRow')(...Object.values(combined));
+    const bound=archiveRow(inventory,wallet,proofs,selected);
+    assert.equal(bound.operation32,orphan.id);assert.equal(bound.planDigest32,orphan.planDigest);
+    assert.equal(bound.association.namespace,orphan.protocol.association.namespace);
+    assert.throws(call);
+    assert.throws(()=>archiveRow(inventory,wallet,proofs,{reservationOperation32:orphan.id}));
+    rows.pop();
   }else assert.throws(call);
   assert.equal(canonicalJson(rows),original);
  }

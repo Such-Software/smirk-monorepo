@@ -1356,13 +1356,26 @@ export function assertUtxoSettledBackupInventory(inventory:LtcBackupInventory,wa
  * This reads the held inventory. It cannot admit a backup, release an input, or attach funding. */
 export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:UnlockedWallet,
  proofs:readonly NativePriorCaseProof[]):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
+  return readLtcCreatedArchiveRow(inventory,wallet,proofs).association;
+}
+
+/** Bind the optional new Ready operation separately from the two historical proofs and the original Created row. */
+export function readLtcCreatedArchiveRow(inventory:LtcBackupInventory,wallet:UnlockedWallet,
+ proofs:readonly NativePriorCaseProof[],selected?:SettlementDescriptor) {
   const value=backupInventories.get(inventory);
   if(!value||inventory.fingerprint!==wallet.fingerprint||utxoRecordAsset(value.state)!=='ltc'
     ||proofs.length!==2||proofs[0]===proofs[1])return fail('backup_inventory_required');
   value.current();
   const holds=value.state.operations.filter(row=>row.protocol&&row.state!=='ReleasedBeforeIntent');
-  if(holds.length!==3)return fail('backup_additional_protocol_hold');
+  if(holds.length!==(selected?4:3))return fail('backup_additional_protocol_hold');
   const matched=new Set<StoredOperation>();
+  if(selected){
+    authenticateNativeBackupAssociation(value.state,selected);
+    const active=holds.find(row=>row.id===selected.reservationOperation32);
+    if(!active)return fail('backup_protocol_reservation');
+    assertNativeBackupUnsignedOperation(active);
+    matched.add(active);
+  }
   for(const proof of proofs){
     if(proof.type!=='native-retained-history-proof')return fail('backup_additional_protocol_hold');
     const rows=holds.filter(row=>{
@@ -1386,7 +1399,7 @@ export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:U
   const a=row.protocol!.association;
   if(holds.some(other=>other!==row&&(other.protocol!.association.namespace===a.namespace||
     other.protocol!.association.session===a.session)))return fail('backup_protocol_association');
-  const binding=originalUnsignedBinding(row);value.current();return binding;
+  const association=originalUnsignedBinding(row);value.current();return Object.freeze({operation32:row.id,planDigest32:row.planDigest,association});
 }
 
 function originalUnsignedBinding(row:StoredOperation):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
