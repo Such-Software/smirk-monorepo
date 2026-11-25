@@ -19,7 +19,7 @@ const PUBLIC_ADMISSION = null;
 // Explicitly reviewed accounting only; it never grants a native signing action.
 const PUBLIC_NATIVE_PRECHARGE_ADMISSION = null;
 // Case identity for the independent BTC-only accounting selection. No caller override.
-const BTC_ACCOUNTING_SUCCESSOR_CASE = null;
+const BTC_ACCOUNTING_SUCCESSOR_CASE = 'f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe';
 const BTC_RETAINED_PUBLICATION_CASE = 'be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f';
 // Separate, read-only stock credit evidence; never an operation admission.
 const PUBLIC_CREDIT_ADMISSION = null;
@@ -168,7 +168,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='18ee49797663648cfbe7daf9d304429e74515086bf6856346ee47d208bb2493f','private-p8-stock-selection-changed');
+  need(hash(bytes)==='a33b1f4e046b81beb39d302577856a7c9a39590acb5ecf497a21af1c39e4009c','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');
