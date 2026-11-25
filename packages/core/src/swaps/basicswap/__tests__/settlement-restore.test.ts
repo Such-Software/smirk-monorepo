@@ -406,7 +406,8 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
   }
 });
 
-for(const version of [2,3,4])test(`v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
+for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Created child in the encrypted wallet file and keeps the ordinary restore closed':
+ `v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
  const original=await fixture();let bundle:any=multiBundle(original, true);
  if(version>=3){
    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
@@ -417,7 +418,7 @@ for(const version of [2,3,4])test(`v${version} restores exact ciphertext and dis
  }
  const ledger = decodeSpendLedgerBackup(bundle.components.ltc.ledger);
  const sourceLedger = original.lc.open(ledger);
- if (version === 4) {
+ if (version >= 4) {
   const history: NativeRetainedHistory[] = [];
   for (const {ciphertextHex,...header} of bundle.components.settlement.cases) {
    const record = original.sc.open({...header,ciphertext:hexToBytes(ciphertextHex)});
@@ -448,6 +449,56 @@ for(const version of [2,3,4])test(`v${version} restores exact ciphertext and dis
   assert.throws(()=>original.codec.sealMulti({...bundle,history:[{...refunded,caseId:bundle.selected.caseId}]}),/history_binding/);
  }
 
+ if(version===5){
+  try{
+   const {validateNativeSettlementCreatedArchive,inspectNativeSettlementCreatedArchive,encodeNativeSettlementCreatedArchive,
+    decodeNativeSettlementCreatedArchive,backupAad,backupHeader}=await import('../settlement-backup');
+   const {encryptWithAad,decryptWithAad}=await import('../../../crypto'),{deriveAppEncryptionKey}=await import('../../../nostr/app-enc');
+   const {requireNostrKeySource}=await import('../../../nostr/session-roots'),{hkdf}=await import('@noble/hashes/hkdf');
+   const prior=decodeNativeBackup(original.codec.sealMulti(bundle)),fingerprint=original.wallet.fingerprint;
+   const app=deriveAppEncryptionKey(requireNostrKeySource(original.wallet),'\0Smirk/internal/native-settlement-backup/v1','BasicSwap/LTC-WOW/mainnet/leader');
+   const key=hkdf(sha256,app.privateKey,hexToBytes(fingerprint),enc.encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/settlement-backup-key/v1\0'),32);
+   try{
+    const v4body=decryptWithAad(prior.ciphertext,key,backupAad(prior.header));assert.equal(JSON.parse(new TextDecoder().decode(v4body)).schema,4);v4body.fill(0);
+    const operation=structuredClone(sourceLedger.operations.find(row=>row.state==='ReservedUnsigned')!);
+    operation.id=h(725);operation.plan.inputs[0]!.txid=h(726);operation.planDigest=jd(operation.plan);
+    const session=h(727),namespace=digest(concatBytes(enc.encode('Smirk/reverse-requester-leader/protocol-namespace/v1\0'),hexToBytes(session)));
+    const ciphertext=new Uint8Array(75).fill(37),checksum=digest(ciphertext);
+    Object.assign(operation.protocol!.association,{session,namespace,checkpoint:checksum,checkpointRevision:'1',graph:h(728)});
+    const ledger=original.lc.seal({...sourceLedger,operations:[...sourceLedger.operations,operation]});
+    bundle.components.ltc.ledger=encodeSpendLedgerBackup(ledger);
+    assert.throws(()=>original.codec.sealMulti(bundle),/missing_protocol_hold/);
+    const child={namespace32:namespace,fence:{present:true,value:{version:1,state:'released',token32:h(729)}},
+      record:{present:true,ciphertextHex:bytesToHex(ciphertext),digest32:checksum}};
+    const input={...bundle,schema:5,kind:'ready-maker-preserved-created-backup',preserved:{
+      packetSha256:'b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',
+      operation32:operation.id,session32:session,graphDigest32:h(728),planDigest32:operation.planDigest,child}};
+    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
+    const inspect=(candidate:any)=>inspectNativeSettlementCreatedArchive(candidate,{ltc:original.lc,btc},original.cc,original.sc);
+    const ready=inspect(input);
+    assert.equal(ready.length,bundle.components.settlement.cases.length);assert(!ready.some(row=>row.namespace32===namespace));
+    const body=encodeNativeSettlementCreatedArchive(input),header=backupHeader(fingerprint,prior.header.encryptedKeystoreJson,body.length+40,prior.header.direction);
+    const file=encodeNativeBackup(header,encryptWithAad(body,key,backupAad(header)));body.fill(0);
+    const envelope=decodeNativeBackup(file),opened=decryptWithAad(envelope.ciphertext,key,backupAad(envelope.header));
+    const restored=decodeNativeSettlementCreatedArchive(opened);opened.fill(0);
+    assert.deepEqual(inspect(restored),ready);assert.deepEqual(restored.preserved.child,child);
+    assert.deepEqual(restored.components.ltc.ledger,bundle.components.ltc.ledger);
+    assert.deepEqual(restored.children,bundle.children);assert.deepEqual(restored.history,bundle.history);
+    for(const field of ['operation32','planDigest32','graphDigest32','packetSha256'])assert.throws(()=>inspect({...input,preserved:{...input.preserved,[field]:h(999)}}));
+    const otherBytes=Uint8Array.from(ciphertext);otherBytes[0]!^=1;
+    const replaced={...child,record:{present:true,ciphertextHex:bytesToHex(otherBytes),digest32:digest(otherBytes)}};
+    assert.throws(()=>inspect({...input,preserved:{...input.preserved,child:replaced}}),/created_ledger/);
+    assert.throws(()=>inspect({...input,preserved:{...input.preserved,operation32:sourceLedger.operations[0]!.id}}));
+    assert.throws(()=>validateNativeSettlementCreatedArchive({...input,preserved:{...input.preserved,child:bundle.children[0].child}}));
+    assert.throws(()=>validateNativeSettlementCreatedArchive({...input,preserved:{...input.preserved,child:{...child,
+      fence:{present:true,value:{...child.fence.value,state:'held'}}}}}));
+    assert.throws(()=>original.codec.openMulti(file));assert.throws(()=>original.codec.identifyVersion(file));
+    const altered=Uint8Array.from(file);altered[altered.length-1]!^=1;
+    const bad=decodeNativeBackup(altered);assert.throws(()=>decryptWithAad(bad.ciphertext,key,backupAad(bad.header)));
+   }finally{app.privateKey.fill(0);key.fill(0);}
+  }finally{original.close();}
+  return;
+ }
  const incomplete = multiBundle(original);
  incomplete.components.ltc.ledger = bundle.components.ltc.ledger;
  assert.throws(() => original.codec.sealMulti(incomplete), /missing_protocol_hold/);
