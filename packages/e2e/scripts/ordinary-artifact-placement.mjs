@@ -114,7 +114,7 @@ const ALICE_DIAGNOSTIC_PREDECESSOR=Object.freeze({
  sha256:'6806b288b5fb746060c91ad24baff9efddf3f92fb6ea5848db14eaa14964d375',
 });
 const ALICE_PREREADY_OPERATION='5db9c8dd216c67897ea29d33624d8842';
-const ALICE_PREREADY=null;
+const ALICE_PREREADY=Object.freeze({"assemblyLogSha256":"b95891f10c6bda7f2462be823dfc12a9bbc40ecd684ac534a1a349b395b11f6a","assemblyResultSha256":"afc1e04498f4cfaf8fe7bc8ef7ac7cc5ee2e0ecb18c776bb6e273277ddf09e15","assemblyTerminalSha256":"ebc8a98b236cf960ee34fead47498a4bbd8884dab112df93eb519e364ac98f00","candidateEvidenceSha256":"630a19c3485d24650adf669e55b17dfc13eba3021ed0d41efea42d180c5189de","client":"0771425ed274437de5e08077921dc5f82f423d96","directory":"/home/jw/Build/smirk-p8-deb-20261121/alice-preready-candidate/staged","graph":"547276be2118392cc5e325512ec758568f4dbfdaf90eca3bf00d99b0c4496456","nativeAdmissionSha256":"d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d","nativeSource":"26969b54c61520c1a1e5c63393c3e1a2a196ab47","process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-retained-history-8/browser-owner.json","sha256":"1c8da7830ac1966d087c4367dc885fab27748c4f98aa8424666548808d1c3cbb"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-retained-history-8/browser-retirement.json","sha256":"9596090a9b35b78329dd0536b66a589b0dd43c8aefb9dc72eab2588417dc6ae6"}});
 const ALICE_PREREADY_PREDECESSOR=Object.freeze({
  path:BASE+'/ordinary-placement/runs/'+ALICE_DIAGNOSTIC_OPERATION+'/completion.json',
  sha256:'1f1219ccddeb17151643513627e406e9938564ad030cf1dc7d9bb49fc4c95d97',
