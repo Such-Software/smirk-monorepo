@@ -601,7 +601,7 @@ test('modern inventory persists only after child and budget retirement succeed',
 });
 test('actual ordinary parent checks native accounting before every stock operation',async()=>{
  const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
- const start=source.indexOf('async function ordinaryMain('),end=source.indexOf('async function nativePrechargeMain(',start);
+ const start=source.indexOf('function c8HistoryInput('),end=source.indexOf('async function nativePrechargeMain(',start);
  assert.ok(start>=0&&end>start);const body=source.slice(start,end);
  for(const operation of ['publish','accept','take']){
   const sentinel=new Error('native accounting refused');let opened=0,verified=0,reserved=0,spawned=0,closed=0,decodes=0;
@@ -623,9 +623,9 @@ test('actual ordinary parent checks native accounting before every stock operati
 
 test('actual expired precharge only observes a complete exact batch and never creates missing rows',async()=>{
  const vm=await import('node:vm');const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
- const start=source.indexOf('function assertNativePrechargeEntry('),end=source.indexOf('export async function main(',start);assert.ok(start>=0&&end>start);
+ const start=source.indexOf('function c8HistoryInput('),end=source.indexOf('export async function main(',start);assert.ok(start>=0&&end>start);
  for(const mode of ['existing','missing','source-drift']){
-  const present=mode!=='missing';let writes=0,sourceChecks=0;const profile={campaignDirectory:'/campaign',campaign:{},notAfter:1000};const rows=Array.from({length:8},()=>({}));
+  const present=mode!=='missing';let writes=0,sourceChecks=0;const profile={campaignDirectory:'/campaign',campaign:{},notAfter:1000,cases:[{caseId}]};const rows=Array.from({length:8},()=>({}));
   const review={schema:1,kind:'ordinary-native-exposure-precharge',selectionSha256:'x',valid_until:800};
   const context=vm.createContext({PUBLIC_ADMISSION:{budgetModuleSha256:'1',comparisonModuleSha256:'2'},PUBLIC_NATIVE_PRECHARGE_ADMISSION:profile,ADMISSION:null,ROOT:'/root',fs:{lstatSync:()=>({})},reference(){if(++sourceChecks===3&&mode==='source-drift')throw Error('source-drift');},identity:()=>'',
    process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,fileURLToPath:()=>'/owner',
@@ -641,7 +641,7 @@ test('actual expired precharge only observes a complete exact batch and never cr
 
 test('actual precharge parent persists the full reviewed batch in the real temporary campaign',async()=>{
  const vm=await import('node:vm'),helpers=await import('./basicswap-public-stock-budget.mjs'),value=syntheticCase();value.owner.close();
- const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=source.indexOf('function assertNativePrechargeEntry('),end=source.indexOf('export async function main(',start);
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8'),start=source.indexOf('function c8HistoryInput('),end=source.indexOf('export async function main(',start);
  const now=Math.floor(Date.now()/1000),artifact={algorithmId:'public-test'},selected={nodeSha256:'1'.repeat(64),python:'/python',pythonSha256:'2'.repeat(64),campaignDirectory:value.location,campaign:value.campaign,clientSourceCommit40:'a'.repeat(40),source:artifact,maxExposure:{LTC:'500',WOW:'5000'},budgetModuleSha256:'3'.repeat(64),comparisonModuleSha256:'4'.repeat(64)};
  const roles=['forward-requester-follower','forward-maker-leader','reverse-requester-leader','reverse-maker-follower'];
  const profile={schema:1,kind:'ordinary-native-exposure-profile',...Object.fromEntries(['nodeSha256','python','pythonSha256','campaignDirectory','campaign','clientSourceCommit40','source'].map(key=>[key,selected[key]])),notAfter:now+3600,cases:roles.map((role,index)=>({caseId:String(index+1).repeat(64),role,walletFingerprint:'5'.repeat(64),backendIdentity32:'6'.repeat(64),ltcAddressSha256:'7'.repeat(64),wowAddressSha256:'8'.repeat(64),ltcAtoms:'100',wowAtoms:'1000',ltcFeeCap:'10',wowFeeCap:'100',ltcExposure:'110',wowExposure:'1100'}))};
@@ -837,7 +837,7 @@ test('actual BTC owner publication path reserves one batch before the existing o
 
 test('actual BTC precharge checks retained inputs and exact book rows before any native batch',async()=>{
  const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
- const code=source.slice(source.indexOf('function assertNativePrechargeEntry('),source.indexOf('export async function main('));
+ const code=source.slice(source.indexOf('function c8HistoryInput('),source.indexOf('export async function main('));
  const profile={campaignDirectory:'/book',campaign:{},notAfter:1000,cases:[{caseId}]},selected={pairId:'btc-xmr',campaignDirectory:'/book',campaign:{}};
  const nativeRows=[{intentId:'BTC'},{intentId:'XMR'}];
  for(const scenario of ['valid','history-refused','foreign-book-rows','reference-changed']){
