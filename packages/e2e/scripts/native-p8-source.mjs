@@ -21,6 +21,7 @@ const OPERATIONAL=['packages/e2e','packages/smoke-tests','scripts/native-p8-alic
  'scripts/__tests__/controlled-browser-funding-retirement.test.mjs','scripts/__tests__/ordinary-artifact-placement.test.mjs',
  'scripts/tests/test_native_p8_alice_controller.py','scripts/tests/test_basicswap_stock_taker.py'];
 export const PRIVATE_P8_OPERATIONAL_INPUTS=Object.freeze([
+ 'packages/e2e/scripts/native-p8-minimum-bid-review.mjs',
  'packages/e2e/scripts/native-p8-live.mjs','packages/e2e/scripts/native-p8-live-policy.mjs','packages/e2e/scripts/native-p8-live-selection.mjs','packages/e2e/scripts/native-p8-source.mjs','packages/e2e/scripts/native-p8-public-channel.mjs','packages/e2e/scripts/native-p8-owner.mjs','packages/e2e/scripts/native-p8-machine-selection.json','packages/e2e/scripts/native-p8-stock-bridge.mjs','packages/e2e/scripts/native-p8-alice-ui.mjs','packages/e2e/scripts/native-p8-assess.mjs','packages/e2e/scripts/native-p8-receipt-capture.mjs','packages/e2e/scripts/native-p8-stock-view.mjs',
  'packages/e2e/scripts/native-ltc-recovery-password.py','packages/e2e/scripts/native-p8-machine-runner.mjs','packages/e2e/scripts/native-p8-machine-phase-a.py','packages/e2e/scripts/controlled-browser-funding-browser.mjs','packages/e2e/scripts/basicswap-native-mainnet-leader.mjs','packages/e2e/scripts/basicswap-public-stock-budget.mjs','packages/e2e/fixtures/basicswap-mainnet-budget.mjs',
  'scripts/native-p8-alice-controller.py','scripts/native-p8-alice-password-selection.json','scripts/controlled-browser-stock-funding-remote-controller.py','scripts/controlled-browser-stock-funding-remote-owner.mjs','scripts/control-basicswap-stock-maker.py','scripts/control-basicswap-stock-taker.py','scripts/lib/basicswap_ltc_accept_readback.py','scripts/stock-hidden-tty-reader.py',
@@ -62,6 +63,11 @@ export function privateAliceSourceJoin(root,policy){
  // Preserve the artifact lineage across the reviewed archive-only exclusions.
  const isArchivePolicy=row=>row[0]==='.gitattributes'&&row[1]==='100644';
  const clientArchive=clientInputs.find(isArchivePolicy),controllerArchive=controllerInputs.find(isArchivePolicy);
+ // The a2f6 actor predates the private Mac reviewer's single archive exclusion.
+ if(policy.case32==='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf'&&
+    policy.pairId==='ltc-wow'&&client==='e5620c4592376ebef0bf98956bf813a8bdcdcff2'&&
+    clientArchive?.[2]==='82e84d07feea7849bf934b6dda4735d3edf88f0d'&&
+    controllerArchive?.[2]==='85c66421e692477df729f83dd5f4e59368dbb434')controllerArchive[2]=clientArchive[2];
  if(clientArchive?.[2]==='ce4492e96c2065381552147b1c4b81973591f8bb'&&controllerArchive?.[2]==='ad9b1c3cb5b3280cea35e936e22299bd12571c58')controllerArchive[2]=clientArchive[2];
  if(clientArchive?.[2]==='ce24e64b0a8b98781360acb5e62d2cab40d04db6'&&
     ['cbceb3de46ab93cc01b13efa3b93a90f809ea7d5','ce4492e96c2065381552147b1c4b81973591f8bb','0c6f9b27dc04f7c5db04701889df72754162927b'].includes(controllerArchive?.[2]))controllerArchive[2]=clientArchive[2];

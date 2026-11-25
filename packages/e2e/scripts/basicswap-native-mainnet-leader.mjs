@@ -635,6 +635,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
         if(message?.phase==='auth-required'){
           exact(message,['schema','phase','case32','reviewSha256']);
           need(selection.schema===2&&channelPhase==='pre-post'&&!authStarted&&message.schema===1&&message.case32===caseValue.case32&&message.reviewSha256===binding.reviewDigest,'stock-hidden-auth-scope');
+          binding.verifyBidDecision?.();
           authStarted=true;ownBoundary(review,caseValue,binding,owner);
           if(binding.inventory){pauseInventoryForAuth(binding.inventoryClock,review);clearTimeout(timer);timer=setTimeout(()=>{try{refuse('child-command-deadline');}catch(error){fail(error);}},Math.max(1,binding.inventoryClock.deadline-Date.now()));}
           tty=openStockTty();need(tty,'stock-hidden-tty-unavailable');
@@ -669,6 +670,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
           ownBoundary(review,caseValue,binding,owner);channelPhase='completed';return;
         }
         if (channelPhase === 'pre-post') {
+          binding.verifyBidDecision?.();
           exact(message, ['schema','phase','case32','reviewSha256','intentDigest32',...(binding.ordinary&&(binding.exposure.pendingCustody.length||binding.completed)?['custodyDigest32']:[])]);
           need(message.schema === 1 && message.phase === 'pre-post' && message.case32 === caseValue.case32 && message.reviewSha256 === binding.reviewDigest
             && typeof message.intentDigest32 === 'string' && HASH.test(message.intentDigest32) && !dispatched, 'child-pre-post');
@@ -681,7 +683,7 @@ async function runOwnedStockChild(selection, review, caseValue, binding, owner) 
             }
             if(binding.completed){const proof=readOwned(path.join(binding.controller.case.directory,binding.operation+'.custody.json')),runtime=readOwned(path.join(binding.controller.case.directory,'runtime-owner.json'));need(hash(proof)===message.custodyDigest32,'custody-proof-digest');verifyPublicStockCompletedCustodyProof(proof,runtime,binding.completed,binding.controller);}
             else if(binding.exposure.pendingCustody.length){const proof=readOwned(path.join(binding.controller.case.directory,binding.operation+'.custody.json')),runtime=readOwned(path.join(binding.controller.case.directory,'runtime-owner.json'));need(hash(proof)===message.custodyDigest32,'custody-proof-digest');verifyPublicStockCustodyProof(proof,runtime,binding.exposure,binding.controller);}
-            ownBoundary(review,caseValue,binding,owner);dispatched=true;channelPhase='result';
+            ownBoundary(review,caseValue,binding,owner);binding.verifyBidDecision?.();dispatched=true;channelPhase='result';
             await track(new Promise((resolve,reject)=>child.stdio[4].write(JSON.stringify({schema:1,phase:'go',case32:caseValue.case32,reviewSha256:binding.reviewDigest,intentDigest32:message.intentDigest32})+'\n',error=>error?reject(error):resolve())));return;
           }
           const intentPath = path.join(os.homedir(), 'Library/Application Support', 'Smirk-stock-taker-' + caseValue.case32, 'take.intent.json');
@@ -968,6 +970,16 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
   const input=parse(args),raw=readOwned(input.file);need(hash(raw)===input.digest,'review-digest');const review=decodePublicStockJson(raw);
   exact(review,['schema','kind','controller','nativeFacts','valid_until',...(Object.hasOwn(review,'retired')?['retired']:[]),...(Object.hasOwn(review,'completed')?['completed']:[])]);
   const controller=decodePublicStockJson(reference(review.controller)),facts=review.nativeFacts===null?null:decodePublicStockJson(reference(review.nativeFacts));
+  let verifyBidDecision;
+  if(controller.case?.case_id===LTC_MINIMUM_PUBLICATION.case32&&controller.action?.operation==='accept'){
+    need(session&&acceptSuccessor?.kind===LTC_MINIMUM_ACCEPT_KIND&&facts!==null,'private-p8-minimum-bid-session');
+    const {verifyMinimumBidApproval}=await import('./native-p8-minimum-bid-review.mjs');
+    const commit=execFileSync('/usr/bin/git',['-C',ROOT,'rev-parse','HEAD'],{
+      encoding:'utf8',timeout:5000,env:{PATH:'/usr/bin:/bin',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',GIT_NO_REPLACE_OBJECTS:'1'},
+    }).trim();
+    verifyBidDecision=()=>verifyMinimumBidApproval(input.digest,commit);
+    verifyBidDecision();
+  }
   let modernEvidence=null;
   if(selection.schema===2){exact(controller.referenceEvidence,['path','sha256']);need(HASH.test(controller.case?.case_id)&&controller.referenceEvidence.path===path.join(os.homedir(),'Build','smirk-stock-reference-evidence',controller.case.case_id+'.json'),'fixed-stock-reference-evidence');modernEvidence=reference(controller.referenceEvidence);}
   const predecessorRefs=[],planTime=Math.floor(Date.now()/1000);
@@ -1058,7 +1070,7 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
     }else if(btcAccounting)btcExposure=reserveBtcAccountingPublication(owner,btcAccounting,controller,attempt,review,refs,publishRecovery);
     const exposure=btcExposure??reservePublicStockExposure(owner,selection,controller,review.retired?{retired:review.retired,prior,offerIds,...(selection.schema===2?{observations:priorObservations}:{})}:null,attempt.resume?owner.snapshot():null,completed,os.homedir(),retainedProof);
     beginPreIntentAttempt(attempt,controller,exposure);
-    const binding={ordinary:true,...(btcAccounting?{btcAccounting:true}:{}),...(session?{session:true,onSession:value=>fs.writeSync(3,JSON.stringify(value)+'\n')} : {}),operation:cell.operation,controller,exposure,completed,refs,attempt,quietHistory,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
+    const binding={ordinary:true,verifyBidDecision,...(btcAccounting?{btcAccounting:true}:{}),...(session?{session:true,onSession:value=>fs.writeSync(3,JSON.stringify(value)+'\n')} : {}),operation:cell.operation,controller,exposure,completed,refs,attempt,quietHistory,reviewPath:input.file,reviewDigest:input.digest,childSha256:selection.childSha256};
     value=await runOwnedStockChild(selection,review,{case32:controller.case.case_id},binding,owner);
   }catch(error){caught=true;primary=error;}
   const unknown=retireStockBudget(owner,caught,primary,cleanup);if(caught||cleanup.length)throw retired(caught,primary,cleanup,unknown);return value;

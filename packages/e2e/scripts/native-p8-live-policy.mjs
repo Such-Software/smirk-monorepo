@@ -38,6 +38,7 @@ const stockFailureCodes = new Map([
  'bid_not_exact_received_or_accepted_state', 'bid_peer_pair_or_offer_mismatch', 'bid_amount_mismatch',
  'offer_peer_pair_or_identity_mismatch', 'offer_amount_mismatch', 'offer_role_or_state_mismatch',
  'modern_authenticated_bid_sender_required', 'stock_version_unknown', 'stock_network_unknown',
+ 'bid_review_declined', 'bid_review_expired', 'bid_review_evidence_refused',
  'invalid_public_integer', 'command_admission_expired', 'stock_reference_observation_expired',
 ].map(code => [code, 'p8-stock-' + code.replaceAll('_', '-')]));
 const publicStockFailures = new Set(stockFailureCodes.values());
