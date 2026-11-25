@@ -672,3 +672,40 @@ test('Alice diagnostic placement refuses until the exact successor source and ar
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
  assert.equal(await present(f.lock),false);
 }));
+
+test('Alice pre-Ready placement remains closed without an exact new graph',()=>using(async f=>{
+ const operationId='5db9c8dd216c67897ea29d33624d8842';
+ const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
+   retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_preready_source_closed');
+ assert.throws(()=>f.mod.reviewShape({...draft,evidence:f.review.evidence},hash(canonical(draft))),
+  error=>error.cause==='placement_alice_history_requires_original_profile');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.lock),false);
+}));
+
+test('Alice pre-Ready predecessor checks durable completion and retains the previous graph',()=>using(async f=>{
+ const oldOp='84537efb4f6d2629c6cd98835f014995';
+ const receiptPath=join(f.base,'ordinary-placement/runs',oldOp,'completion.json');
+ const backup=f.original.extension+'.pre-ordinary-'+oldOp;
+ const oldGraph='9e6b3a059178964d394ac4e7644ce0506ca0a92d276da021fe52de799bdd3aba';
+ const newGraph='d9830817c2d64a74cbf7ec17dbdc8e9a4a81cec1b2854d1df37f53de82b0ed7b';
+ const completion={schema:1,kind:'ordinary-public-artifact-placement-complete',operationId:oldOp,
+  sourceCommit:'458996eeacb19d406a96f82b735782bb3e1c6935',walletRole:'alice',backup,
+  oldArtifactSha256:oldGraph,newArtifactSha256:newGraph,originalPathRetained:true,oldGraphRetained:true,
+  priorAliceGraphRetained:true,olderAliceGraphRetained:true,bobGraphRetained:true,bothProfilesQuiescent:true,
+  cooperativeOwnerReleased:true,financialAuthority:false};
+ const bytes=Buffer.from(canonical(completion)+'\n');
+ await put(receiptPath,bytes);
+ const projected=f.projected.replace('1f1219ccddeb17151643513627e406e9938564ad030cf1dc7d9bb49fc4c95d97',hash(bytes))
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')+'\nexport {originalAliceBeforePreready};';
+ const {originalAliceBeforePreready}=await import('data:text/javascript;base64,'+Buffer.from(projected).toString('base64'));
+ const h={...f.h,read:async path=>{assert.equal(path,receiptPath);return bytes;},
+  inventory:async path=>{assert.equal(path,backup);return {sha256:oldGraph};}};
+ await originalAliceBeforePreready(h);
+ await expectCause(()=>originalAliceBeforePreready({...h,read:async()=>Buffer.from(canonical({...completion,bobGraphRetained:false})+'\n')}),
+  'placement_reference_changed');
+ await expectCause(()=>originalAliceBeforePreready({...h,inventory:async()=>({sha256:newGraph})}),
+  'placement_alice_preready_previous_alice_graph_changed');
+}));
