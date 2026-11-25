@@ -5,7 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {rollup} from 'rollup';
 import {test} from 'node:test';
-import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
+import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse,requireAliceBtcReadResult,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
+import {createAuthMethods} from '../../core/src/api/auth';
+import {ApiClient} from '../../core/src/api/client';
+import {generateMnemonicPhrase} from '../../core/src/hd';
+import {deriveNostrIdentity} from '../../core/src/nostr/identity';
 import {privateAliceBtcPlugin, diagnosticManifest, loginOnlyRules} from './native-p8-alice-btc-private-plugin';
 import {estimateP2wpkhVsize} from '../../core/src/payments/utxo-size';
 
@@ -14,6 +18,44 @@ test('unselected Alice/BTC refuses before touching custody, evidence, or UI',asy
   const forbidden=new Proxy({}, {get(){throw Error('unexpected owner or evidence read');}});
   await assert.rejects(readAliceBtcFirstUse(forbidden as never,forbidden as never,forbidden as never,
     ()=>{throw Error('unexpected owner check');}),/alice-btc-first-use-closed/);
+});
+
+test('private BTC read accepts the real bounded login adapter response and requires HTTP 200 on raw reads',async t=>{
+  const identity=deriveNostrIdentity(generateMnemonicPhrase());
+  t.after(()=>identity.privateKey.fill(0));
+  let status=200;
+  t.mock.method(globalThis,'fetch',async (url:string, options:RequestInit)=>{
+    assert.equal(url,'https://wallet.fixture.invalid/auth/nostr');
+    assert.equal(options.method,'POST');
+    assert.equal(options.body,undefined);
+    return status===200
+      ?Response.json({is_new:false,user:{nostr_pubkey:identity.pubkeyHex}})
+      :Response.json({error:'fixture refused'},{status});
+  });
+  const auth=createAuthMethods(new ApiClient('https://wallet.fixture.invalid'));
+  const login=async()=>{
+    const terminals:Promise<void>[]=[];
+    const response=await auth.nostrLogin(identity,{
+      signal:new AbortController().signal,timeoutMs:1_000,maxResponseBytes:16_384,
+      trackTerminal(terminal){terminals.push(terminal);},
+    });
+    assert.equal(terminals.length,1);
+    await terminals[0];
+    return response;
+  };
+  const success=await login();
+  assert.equal(success.status,undefined);
+  const session=requireAliceBtcReadResult(success,'nostr-login');
+  assert.ok('isNew' in session);
+  assert.equal(session.isNew,false);
+  assert.throws(()=>requireAliceBtcReadResult(success,'raw'),/read-refused/);
+  assert.deepEqual(requireAliceBtcReadResult({status:200,data:{btc:123}},'raw'),{btc:123});
+  for(const refusal of [401,403]){
+    status=refusal;
+    const response=await login();
+    assert.equal(response.status,refusal);
+    assert.throws(()=>requireAliceBtcReadResult(response,'nostr-login'),/read-refused/);
+  }
 });
 
 test('BTC first-use fee uses the actual input count and normal dust behavior',()=>{

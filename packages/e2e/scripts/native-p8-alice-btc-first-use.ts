@@ -20,6 +20,14 @@ const digest=(raw:Uint8Array)=>bytesToHex(sha256(raw));
 const sha=(value:unknown):value is string=>typeof value==='string'&&/^(?!0{64}$)[0-9a-f]{64}$/.test(value);
 function requireValue(ok:unknown,cause:string):asserts ok { if(!ok)throw Error(cause); }
 
+export function requireAliceBtcReadResult<T>(response:ApiResponse<T>, kind:'raw'|'nostr-login'):T {
+  // The Nostr login adapter retains HTTP status on errors and returns only
+  // transformed data on success. The raw wallet requests retain HTTP status.
+  const statusOk=response.status===200||(kind==='nostr-login'&&response.status===undefined);
+  requireValue(!response.error&&statusOk&&response.data,'alice-btc-read-refused');
+  return response.data;
+}
+
 interface Selection {
   readonly case32:string;
   readonly previousLtcRetirementSha256:string;
@@ -186,7 +194,8 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
     requireValue(lock,'alice-btc-ledger-observation-busy');
     const pending:Promise<void>[]=[];
     const assertCurrent=current;
-    const read=async <T>(invoke:(scope:BoundedReadOptions)=>Promise<ApiResponse<T>>,maxResponseBytes:number):Promise<T>=>{
+    const read=async <T>(invoke:(scope:BoundedReadOptions)=>Promise<ApiResponse<T>>,maxResponseBytes:number,
+      kind:'raw'|'nostr-login'='raw'):Promise<T>=>{
       assertCurrent();
       const index=pending.length;
       const response=await invoke({signal,maxResponseBytes,timeoutMs:8000,assertCurrent,
@@ -194,8 +203,7 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
       requireValue(pending.length===index+1,'alice-btc-read-terminal-unbound');
       await pending[index];
       assertCurrent();
-      requireValue(!response.error&&response.status===200&&response.data,'alice-btc-read-refused');
-      return response.data;
+      return requireAliceBtcReadResult(response,kind);
     };
     let result;
     try{
@@ -204,7 +212,7 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
       const identity=deriveNostrIdentity(requireNostrKeySource(wallet),0);
       const headers=await (async()=>{
         try{
-          const session=await read(scope=>api.nostrLogin(identity,scope),16384);
+          const session=await read(scope=>api.nostrLogin(identity,scope),16384,'nostr-login');
           requireValue('isNew' in session&&session.isNew===false&&session.user&&'nostrPubkey' in session.user&&
             session.user.nostrPubkey===identity.pubkeyHex&&typeof session.user.id==='string'&&
             /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session.user.id)&&
