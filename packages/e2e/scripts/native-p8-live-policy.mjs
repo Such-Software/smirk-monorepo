@@ -177,6 +177,10 @@ export function requirePrivateP8ExactCase(review,policy,scope){
   scope.fundingPrincipalAtoms===review.amounts.utxoAtoms&&scope.privacyPrincipalAtoms===review.amounts.privacyAtoms&&
   scope.utxoFeeCeilingAtoms===review.feeCaps.utxoFundingAtoms&&scope.privacyFeeCeilingAtoms===review.feeCaps.privacySweepAtoms,
   'p8-exact-funded-case-changed');
+ if(review.pairId==='btc-xmr'){
+  need(hex(scope.storageModeReceiptSha256)&&scope.catalogMode===review.catalogMode&&scope.storeMode===review.storeMode,
+   'p8-exact-bob-storage-mode-changed');
+ }
  if(Object.hasOwn(scope,'runtimeCeilingMs')){
   const ceiling=scope.runtimeCeilingMs;
   // The signed offer keeps its observed expiry. The earlier stock approval remains the clock authority.
