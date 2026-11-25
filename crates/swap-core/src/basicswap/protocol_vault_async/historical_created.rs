@@ -13,6 +13,7 @@ pub(in crate::basicswap::protocol_vault_async) struct Expected {
     pub template: [u8; 32],
     pub graph: [u8; 32],
     pub checkpoint: [u8; 32],
+    pub unsigned_lock_sha256: [u8; 32],
     pub revision: u64,
     pub bid_id_sha256: [u8; 32],
     pub offer_event_sha256: [u8; 32],
@@ -66,6 +67,7 @@ pub(in crate::basicswap::protocol_vault_async) fn inspect(
         || c.maker.commitment() != row.maker
         || c.template.commitment() != row.template
         || state.graph.digest != row.graph
+        || <[u8; 32]>::from(Sha256::digest(&state.graph.lock)) != row.unsigned_lock_sha256
         || <[u8; 32]>::from(Sha256::digest(c.bid_id)) != row.bid_id_sha256
         || <[u8; 32]>::from(Sha256::digest(c.offer_event)) != row.offer_event_sha256
         || !state.proof.is_empty()

@@ -1,4 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import {activePrivateBrowserCandidate} from '../../internal/native-private-browser-candidate';
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
@@ -29,13 +30,13 @@ import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
-import { assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
+import { readLtcPreReadyAssociation,assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
 import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type NativeFollowerBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
 import { ProtocolStorageSupervisor, type ProtocolAdmission, type ProtocolGrant } from './protocol-storage-supervisor';
 import { SettlementStore } from './settlement-store';
-import { SettlementRuntime } from './settlement-runtime';
+import { SettlementRuntime, settlementBackendIdentity } from './settlement-runtime';
 import { readSettlementLtcEvidence as transportLtc, registerSettlementWowWatch as transportWatch,
   discoverSettlementWowDeposits as transportDiscoverWow, readSettlementWowEvidence as transportWow, readSettlementWowSweepEvidence as transportWowSweep, sampleSettlementWowRingIndices, settlementWowEvidenceFailure, dispatchSettlementWire, broadcastSettlementLtc, broadcastSettlementWow,
   type SettlementTransportScope, type LtcEvidenceRequest, type SettlementDispatchKind,
@@ -1869,9 +1870,62 @@ export interface NativeRetainedHistoryRow {
   readonly disposition:NativeRetainedHistory['disposition'];
 }
 
+const createdHistoryClaims=new WeakMap<object,Readonly<{
+  root:Uint8Array; walletScope32:string; backendIdentity32:string; association:Readonly<ProtocolReservationAssociation>;
+  ciphertext:Uint8Array; bidIdSha256:string; offerEventSha256:string; current():void;
+}>>();
+
+/** One-use native import. Only the fixed history reader can mint its capability. */
+export function claimHistoricalCreated(capability:object) {
+  const input=createdHistoryClaims.get(capability);
+  if(!input)return backupFail('original_child_digest');
+  createdHistoryClaims.delete(capability);
+  input.current();
+  return input;
+}
+
+async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<ProtocolReservationAssociation>,
+ ciphertext:Uint8Array,packet:string,current:()=>void):Promise<void> {
+  const pin=activePrivateBrowserCandidate();
+  const selection=(import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{
+    createdPacket?:string;evidenceSha256:string;
+  }}).__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__;
+  const check=()=>{
+    current();
+    if(!pin||activePrivateBrowserCandidate()!==pin||pin.walletFingerprint!==wallet.fingerprint||nativeProductSurface()!=='browser'
+      ||pin.initial.source.algorithmId!=='BasicSwap/LTC-WOW/reverse-settlement/v1'
+      ||!selection||selection.createdPacket!==packet||selection.evidenceSha256!==pin.evidenceSha256)
+      return backupFail('additional_settlement_case');
+    assertNativeHistoricalProduct('reverse-requester','browser',pin.historical.source,followerProductSource(LEGACY_NATIVE_CHAIN_PAIR),LEGACY_NATIVE_CHAIN_PAIR);
+  };
+  check();
+  if(typeof packet!=='string'||packet.length>4096||bytesToHex(sha256(new TextEncoder().encode(packet)))!==
+    'b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81')return backupFail('additional_settlement_case');
+  const evidence=JSON.parse(packet) as {bidIdSha256:string;offerEventSha256:string};
+  const product=await import('@smirk/internal/protocol-owner-wasm');
+  await product.default();check();
+  if(typeof product.PlatformHistoricalPrepared?.inspectCreated!=='function')return backupFail('original_child_digest');
+  const seed=wallet.seed;
+  if(!(seed instanceof Uint8Array)||seed.length!==64||bytesToHex(sha256(sha256(seed)))!==wallet.fingerprint)
+    return backupFail('additional_settlement_case');
+  const enc=new TextEncoder();
+  const scope=sha256(concatBytes(enc.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(wallet.fingerprint),Uint8Array.of(1)));
+  const root=hkdf(sha256,seed,scope,concatBytes(enc.encode('Smirk/native-wallet-root/v1\0'),scope),32);
+  const capability=Object.freeze({});
+  try {
+    createdHistoryClaims.set(capability,{root,walletScope32:bytesToHex(scope),
+      backendIdentity32:settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle()),association:row,ciphertext,
+      bidIdSha256:evidence.bidIdSha256,offerEventSha256:evidence.offerEventSha256,current:check});
+    if(product.PlatformHistoricalPrepared.inspectCreated(capability)!==true||createdHistoryClaims.has(capability))
+      return backupFail('original_child_digest');
+    check();
+  }finally{createdHistoryClaims.delete(capability);root.fill(0);}
+}
+
 /** Read and retire the exact held inventory. Native proof handles stay with their owner. */
 export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[],
-  continuity:Readonly<{signal:AbortSignal;assertCurrent():void}>):Promise<readonly Readonly<NativeRetainedHistoryRow>[]> {
+  continuity:Readonly<{signal:AbortSignal;assertCurrent():void;
+    createdPacket?:string}>):Promise<readonly Readonly<NativeRetainedHistoryRow>[]> {
   if(!Array.isArray(proofs)||proofs.length!==2||!continuity||!(continuity.signal instanceof AbortSignal)||typeof continuity.assertCurrent!=='function')
     return backupFail('arguments');
   const descriptors=Object.getOwnPropertyDescriptors(proofs);
@@ -1898,7 +1952,14 @@ export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,pr
     current();
     snapshot=await WalletKeystore.utxoSpendGateFor(wallet,'ltc').openBackupSnapshot(wallet);current();
     const before=await snapshot.read();current();
-    assertUtxoSettledBackupInventory(before,wallet,owned);current();
+    const checkHolds=async(inventory:typeof before)=>{
+      if(continuity.createdPacket===undefined){assertUtxoSettledBackupInventory(inventory,wallet,owned);current();return;}
+      const row=readLtcPreReadyAssociation(inventory,wallet,owned);current();
+      const child=await readRetainedBackupChild(row.namespace,row.checkpoint,current,continuity.signal);
+      try{current();await inspectReleasedCreated(wallet,row,child.record.ciphertext,continuity.createdPacket,current);current();}
+      finally{child.record.ciphertext.fill(0);}
+    };
+    await checkHolds(before);current();
     for(const {saved} of matching){
       const {protocolNamespace32,originalChildDigest32}=saved.facts;
       if(typeof protocolNamespace32!=='string'||typeof originalChildDigest32!=='string')return backupFail('original_child_digest');
@@ -1910,7 +1971,7 @@ export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,pr
         return backupFail('settlement_association');
     }
     const after=await snapshot.read();current();
-    assertUtxoSettledBackupInventory(after,wallet,owned);current();
+    await checkHolds(after);current();
     if(backupLtcEnvelopeDigest(encodeSpendLedgerBackup(before.ledger))!==backupLtcEnvelopeDigest(encodeSpendLedgerBackup(after.ledger)))
       return backupFail('changed_between_passes');
   } catch(error) {primary=error;failed=true;}

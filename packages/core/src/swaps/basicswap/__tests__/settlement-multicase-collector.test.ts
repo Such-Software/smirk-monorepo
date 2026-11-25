@@ -139,7 +139,7 @@ test('standalone history inspection requires both opaque holds and a stable rele
  const name='inspectNativeRetainedHistoryHolds';
  const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(entry);
  const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- for(const fault of ['none','ledger-drift','child-drift','case-drift','retirement','foreign-proof','revoked'] as const){
+ for(const fault of ['none','created','created-refused','ledger-drift','child-drift','case-drift','retirement','foreign-proof','revoked'] as const){
   const wallet={},first={},second={},proofs=[first,second],signal=new AbortController().signal;
   const admissions=new WeakMap(proofs.map((proof,index)=>[proof,{
    state:{wallet,id:String(index),descriptorJson:'sealed descriptor',revision:2,store:{async readCase(id:string){
@@ -148,6 +148,8 @@ test('standalone history inspection requires both opaque holds and a stable rele
    facts:{protocolNamespace32:'ns'+index,originalChildDigest32:'child'+index,checkpointDigest32:'checkpoint'+index},
    current(){if(fault==='revoked'&&reads===1)throw Error('proof-revoked');},
   }]));
+  const withThird=fault==='created'||fault==='created-refused';
+  const archived:Uint8Array[]=[];
   const ciphertexts=[Uint8Array.of(1),Uint8Array.of(2)];
   let opens=0,closes=0,reads=0,ledgerChecks=0,childReads=0;
   const gate={async openBackupSnapshot(owner:object){
@@ -157,14 +159,20 @@ test('standalone history inspection requires both opaque holds and a stable rele
   const bindings={WalletKeystore:{utxoSpendGateFor(owner:object,asset:string){assert.equal(owner,wallet);assert.equal(asset,'ltc');return gate;}},
    settledSourceProofs:admissions,settlementPair:()=>LEGACY_NATIVE_CHAIN_PAIR,LEGACY_NATIVE_CHAIN_PAIR,backupFail:(why:string)=>{throw Error(why);},
    assertUtxoSettledBackupInventory(_row:object,w:object,seen:object[]){assert.equal(w,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;},
+   readLtcPreReadyAssociation(_inventory:unknown,owner:object,seen:object[]){assert.equal(owner,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;return {namespace:'orphan',checkpoint:'ciphertext-hash'};},
+   async inspectReleasedCreated(owner:object,row:{namespace:string},cipher:Uint8Array,packet:string,check:()=>void){
+    check();assert.equal(owner,wallet);assert.equal(row.namespace,'orphan');assert.equal(packet,'reviewed');
+    assert(archived.includes(cipher));if(fault==='created-refused')throw Error('native refusal');
+   },
    async readRetainedBackupChild(namespace:string,checksum:string,check:()=>void,currentSignal:AbortSignal){
+    if(namespace==='orphan'){assert.equal(checksum,'ciphertext-hash');const bytes=Uint8Array.of(42);archived.push(bytes);return {record:{ciphertext:bytes}};}
     const n=childReads++;assert.equal(namespace,'ns'+n);assert.equal(checksum,'child'+n);assert.equal(currentSignal,signal);check();
     if(fault==='child-drift')throw Error('original_child_digest');
     return {record:{ciphertext:ciphertexts[n]!}};
    },backupLtcEnvelopeDigest:canonicalJson,encodeSpendLedgerBackup:(row:object)=>row};
   const inspect=new Function(...Object.keys(bindings),code+';return '+name+';')(...Object.values(bindings));
-  const work=inspect(wallet,fault==='foreign-proof'?[{...first},second]:proofs,{signal,assertCurrent(){}});
-  if(fault==='none'){
+  const work=inspect(wallet,fault==='foreign-proof'?[{...first},second]:proofs,{signal,assertCurrent(){},...(withThird?{createdPacket:'reviewed'}:{})});
+  if(fault==='none'||fault==='created'){
    const result=await work;
    assert.deepEqual(result,[{caseId:'0',disposition:'confirmed-refund'},{caseId:'1',disposition:'retained-unsigned'}]);
    assert.equal(ledgerChecks,2);assert.equal(reads,2);assert.equal(childReads,2);
@@ -173,6 +181,90 @@ test('standalone history inspection requires both opaque holds and a stable rele
    await assert.rejects(work);
    if(fault==='foreign-proof')assert.equal(opens,0);
   }
-  assert.equal(closes,opens);
+  assert.equal(archived.length,withThird?(fault==='created-refused'?1:2):0);
+  assert(archived.every(bytes=>bytes.every(x=>x===0)));assert.equal(closes,opens);
+ }
+});
+
+test('pre-Ready observation requires exactly two proven rows and one original unsigned LTC hold',async()=>{
+ const {Transaction}=await import('@scure/btc-signer');
+ const source=await readFile(new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
+ const names=['readLtcPreReadyAssociation','assertNativeBackupUnsignedOperation'];
+ const code=ts.transpileModule(names.map(name=>{
+   const n=tree.statements.find(e=>ts.isFunctionDeclaration(e)&&e.name?.text===name);assert(n);
+   return n.getText(tree).replace(/^export /,'');
+ }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ for(const fault of ['none','missing','extra','duplicate-proof','foreign-proof','second-match','attempted','wire','funding','wrong-backend','same-child','other-wallet','other-asset']){
+  const wallet={fingerprint:'original'},inventory={fingerprint:wallet.fingerprint},h=(n:number)=>n.toString(16).padStart(64,'0');
+  const proofs=[1,2].map(i=>({type:'native-retained-history-proof',i}));
+  const rows=[1,2,3].map(i=>({id:h(i),state:i===1?'Unknown':'ReservedUnsigned',attempted:false,wire:null as null|string,txid:null,wireDigest:null,
+    planDigest:h(i+30),plan:{version:2,lockTime:0,inputs:[{txid:h(30),vout:1,sequence:0xfffffffd}],
+      outputs:[{script:'0014'+'01'.repeat(20),valueAtoms:'110000'}]},
+    authority:{url:'source',dialect:'namespaced'},protocol:{association:{ownerScope:h(i+4),makerApproval:h(i+10),
+      session:h(i+20),graph:h(i+25),template:h(i+45),namespace:h(i+50),checkpoint:h(i+60),checkpointRevision:'1'}}}));
+  const orphan=rows[2]!;
+  if(fault==='missing')rows.pop();
+  if(fault==='extra')rows.push({...orphan});
+  if(fault==='duplicate-proof')proofs[1]=proofs[0]!;
+  if(fault==='attempted')orphan.attempted=true;
+  if(fault==='wire')orphan.wire='existing';
+  if(fault==='funding')Object.assign(orphan,{funding:{}});
+  if(fault==='wrong-backend')orphan.authority.url='other';
+  if(fault==='same-child')orphan.protocol.association.namespace=rows[0]!.protocol.association.namespace;
+  const original=canonicalJson(rows);
+  const fail=(s:string):never=>{throw new Error(s);};
+  const args={backupInventories:new WeakMap([[inventory,{state:{operations:rows},current(){}}]]),utxoRecordAsset:()=>fault==='other-asset'?'btc':'ltc',fail,
+    assertNativeRetainedHistoryProof(p:typeof proofs[number],_:unknown,expected:{operation32:string}){
+      if(!proofs.includes(p)||fault==='foreign-proof'||(expected.operation32!==h(p.i)&&!(fault==='second-match'&&p.i===1&&expected.operation32===orphan.id)))fail('foreign');
+      return {descriptor:{},history:{}};
+    },assertNativeBackupAssociationForInspection(){},api:{getBaseUrl:()=> 'source',getWalletApiStyle:()=> 'namespaced'},
+    Transaction,hexToBytes,bytesToHex,sha256};
+  const read=new Function(...Object.keys(args),code+';return readLtcPreReadyAssociation')(...Object.values(args));
+  const call=()=>read(inventory,fault==='other-wallet'?{fingerprint:'other'}:wallet,proofs);
+  if(fault==='none'){
+    const result=call();assert.equal(result.namespace,orphan.protocol.association.namespace);
+    assert.match(result.unsignedLockSha256,/^[0-9a-f]{64}$/);assert(Object.isFrozen(result));
+  }else assert.throws(call);
+  assert.equal(canonicalJson(rows),original);
+ }
+});
+
+test('Created observer requires the pinned native import to take one current capability and retires its scoped root',async()=>{
+ const text=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tsfile=ts.createSourceFile('bridge.ts',text,ts.ScriptTarget.Latest,true);
+ const funcs=['claimHistoricalCreated','inspectReleasedCreated'].map(name=>{
+   const node=tsfile.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert(node);
+   return node.getText(tsfile).replace(/^export /,'');
+ });
+ const js=ts.transpileModule(funcs.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+   .replace('import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__','compiledSelection')
+   .replace("await import('@smirk/internal/protocol-owner-wasm')","await loadProduct()").replace(/export \{\};?/g,'');
+ const seed=new Uint8Array(64).fill(9),wallet={seed,fingerprint:bytesToHex(sha256(sha256(seed)))};
+ const evidence=JSON.stringify({bidIdSha256:'b'.repeat(64),offerEventSha256:'a'.repeat(64)});
+ for(const fault of ['none','no-selection','wrong-wallet','wrong-source','wrong-packet','unclaimed','double-claim','native-refusal','stale']){
+   let root:Uint8Array|undefined,claims=0,closed=false;
+   const registry=new WeakMap(),pin={walletFingerprint:wallet.fingerprint,evidenceSha256:'source',initial:{source:{algorithmId:'BasicSwap/LTC-WOW/reverse-settlement/v1'}},historical:{source:{}}};
+   if(fault==='wrong-wallet')pin.walletFingerprint='other';
+   const row=Object.freeze({namespace:'n'}),ciphertext=Uint8Array.of(42);
+   const fail=(cause:string):never=>{throw new Error(cause);};
+   let claim:(x:object)=>{root:Uint8Array;association:object;ciphertext:Uint8Array};
+   const bindings={compiledSelection:fault==='no-selection'?null:{createdPacket:evidence,evidenceSha256:'source'},createdHistoryClaims:registry,activePrivateBrowserCandidate:()=>pin,
+     nativeProductSurface:()=> 'browser',LEGACY_NATIVE_CHAIN_PAIR,assertNativeHistoricalProduct(){if(fault==='wrong-source')fail('source');},followerProductSource:()=>({}),
+     bytesToHex,hexToBytes,sha256:(input:Uint8Array)=>new TextDecoder().decode(input)===evidence?hexToBytes('b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'):sha256(input),
+     concatBytes:(...arrays:Uint8Array[])=>Uint8Array.from(arrays.flatMap(a=>Array.from(a))),hkdf:()=>{root=new Uint8Array(32).fill(8);return root;},
+     settlementBackendIdentity:()=> 'backend',api:{getBaseUrl:()=> 'source',getWalletApiStyle:()=> 'namespaced'},backupFail:fail,
+     loadProduct:async()=>({default:async()=>{},PlatformHistoricalPrepared:{inspectCreated(cap:object){
+       if(fault==='unclaimed')return true;
+       const v=claim(cap);claims++;assert.equal(v.association,row);assert.equal(v.ciphertext,ciphertext);assert.equal(v.root,root);
+       if(fault==='double-claim')claim(cap);if(fault==='stale')closed=true;
+       return fault!=='native-refusal';
+     }}})};
+   const impl=new Function(...Object.keys(bindings),js+';return {claimHistoricalCreated,inspectReleasedCreated}')(...Object.values(bindings));
+   claim=impl.claimHistoricalCreated;
+   await assert.rejects(async()=>claim({}));
+   const run=()=>impl.inspectReleasedCreated(wallet,row,ciphertext,fault==='wrong-packet'?'changed':evidence,()=>{if(closed)fail('revoked');});
+   if(fault==='none'){await run();assert.equal(claims,1);}else await assert.rejects(run);
+   if(root)assert(root.every(x=>x===0));
  }
 });

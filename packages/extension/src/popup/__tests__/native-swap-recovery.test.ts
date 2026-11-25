@@ -132,12 +132,12 @@ test('standalone retained history exposes only exact proof dispositions after re
   const name='inspectPrivateRetainedHistory';
   const entry=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);assert(entry);
   const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  for(const fault of ['none','closed','missing-row','binding','cleanup','revoked'] as const) {
+  for(const fault of ['none','created','closed','missing-row','binding','cleanup','revoked'] as const) {
     const wallet={},refundCaseId='f'.repeat(64),unsignedCaseId='e'.repeat(64),backend='same-backend';
     const signal=new AbortController().signal,relays=Object.freeze(['wss://relay.example']);
     const expected=[{caseId:refundCaseId,disposition:'confirmed-refund'},{caseId:unsignedCaseId,disposition:'retained-unsigned'}];
     const bindings={
-      selectedRetainedHistory:()=>fault==='closed'?null:{refundCaseId,unsignedCaseId},
+      selectedRetainedHistory:()=>fault==='closed'?null:{refundCaseId,unsignedCaseId,...(fault==='created'?{createdPacket:'selected'}:{})},
       retainedHistoryForCase:(id:string)=>({selection:{disposition:id===refundCaseId?'confirmed-refund':'retained-unsigned'},assertCurrent(){}}),
       walletKeystore:{getUnlocked:()=>wallet},api:{getBaseUrl:()=>backend,getWalletApiStyle:()=> 'namespaced',getBackendGeneration:()=>version},
       settlementBackendIdentity:()=>backend,
@@ -161,6 +161,8 @@ test('standalone retained history exposes only exact proof dispositions after re
     const inspect=new Function(...Object.keys(bindings),code+';return '+name+';')(...Object.values(bindings));
     if(fault==='none')assert.deepEqual(await inspect(relays,signal),{schema:1,kind:'private-ltc-retained-history-preflight',
       rows:expected,resourcesRetired:true,financialAuthority:false});
+    else if(fault==='created')assert.deepEqual(await inspect(relays,signal),{schema:1,kind:'private-ltc-created-history-observation',
+      createdCheckpointObserved:true,rows:expected,resourcesRetired:true,financialAuthority:false});
     else await assert.rejects(inspect(relays,signal));
     assert.equal(reads,fault==='closed'?0:1);
     assert.equal(opens,fault==='closed'||fault==='missing-row'?0:1);

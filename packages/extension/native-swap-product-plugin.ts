@@ -260,7 +260,8 @@ function privateBrowserDefines(pin:Readonly<PrivateBrowserCandidatePin>|null,byt
 function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<PrivateBrowserCandidatePin>):string {
   if(!Object.hasOwn(evidence,'retainedLtcHistory'))return 'null';
   const history=evidence.retainedLtcHistory;
-  exact(history,['schema','refundCaseId','unsignedCaseId','historyIdsReceiptSha256','externalHistoryReceiptSha256','originalInputReceipt']);
+  exact(history,['schema','refundCaseId','unsignedCaseId','historyIdsReceiptSha256','externalHistoryReceiptSha256','originalInputReceipt',
+    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdPacket')?['createdPacket']:[])]);
   need(evidence.wallet==='alice'&&pin.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'&&history.schema===1
     &&hex(history.refundCaseId)&&hex(history.unsignedCaseId)&&history.refundCaseId!==history.unsignedCaseId
     &&history.historyIdsReceiptSha256==='d2f87024b3a6d33a04cb7f4288bc513573c76dd4adeef21932e6e94da46c5b32'
@@ -268,8 +269,12 @@ function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<Pr
     &&typeof history.originalInputReceipt==='string'&&history.originalInputReceipt.length<=4096
     &&digest(Buffer.from(history.originalInputReceipt))==='94a3737bf991b511d70b8e8d9ce3b92535ec99b22b24a26cc04b24d5ac0a6e5c',
     'Private LTC history lacks exact Alice and observation evidence.');
+  if(Object.hasOwn(history,'createdPacket'))need(typeof history.createdPacket==='string'&&history.createdPacket.length<=4096
+    &&digest(Buffer.from(history.createdPacket))==='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',
+    'Private LTC pre-Ready archival packet differs.');
   return JSON.stringify({evidenceSha256:pin.evidenceSha256,refundCaseId:history.refundCaseId,
-    unsignedCaseId:history.unsignedCaseId,originalInputReceipt:history.originalInputReceipt});
+    unsignedCaseId:history.unsignedCaseId,originalInputReceipt:history.originalInputReceipt,
+    ...(typeof history.createdPacket==='string'?{createdPacket:history.createdPacket}:{})});
 }
 
 export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'desktop'='browser') {

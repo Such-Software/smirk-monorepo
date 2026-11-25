@@ -46,6 +46,10 @@ extern "C" {
 #[cfg(feature = "browser-owned-leader-preparation")]
 #[wasm_bindgen(raw_module = "@smirk/internal/protocol-bridge-host")]
 extern "C" {
+    #[cfg(feature = "browser-owned-reverse")]
+    #[wasm_bindgen(catch, js_name = claimHistoricalCreated)]
+    fn claim_historical_created(capability: &JsValue) -> std::result::Result<JsValue, JsValue>;
+
     #[cfg(feature = "browser-owned-leader-recovery")]
     #[wasm_bindgen(catch,js_name=registerLeaderRecovery)]
     fn register_leader_recovery(host: &JsValue, descriptor: &str) -> std::result::Result<Promise, JsValue>;
@@ -1235,6 +1239,38 @@ pub struct PlatformHistoricalPrepared {
 #[cfg(feature = "browser-owned-leader-recovery")]
 #[wasm_bindgen]
 impl PlatformHistoricalPrepared {
+    /// Verify one already released, pre-Ready ciphertext. The one-use import supplies all inputs.
+    #[cfg(feature = "browser-owned-reverse")]
+    #[wasm_bindgen(js_name = inspectCreated)]
+    pub fn inspect_created(capability: &JsValue) -> std::result::Result<bool, JsValue> {
+        use super::state_leader::historical_created::{inspect, Expected};
+        let input = claim_historical_created(capability)?;
+        let root = scoped_root(field(&input, "root")?)?;
+        let association = field(&input, "association")?;
+        let invalid = || refused("historical created binding", None);
+        let hex_field = |object: &JsValue, name: &str| {
+            super::owner_keys::hex32(&field(object, name)?.as_string().ok_or_else(invalid)?)
+                .map_err(|_| invalid())
+        };
+        let ciphertext = field(&input, "ciphertext")?.dyn_into::<Uint8Array>().map_err(|_| invalid())?;
+        if !(40..=crate::basicswap::checkpoint::MAX_CHECKPOINT_BYTES).contains(&(ciphertext.length() as usize))
+            || field(&association, "checkpointRevision")?.as_string().as_deref() != Some("1") {
+            return Err(invalid());
+        }
+        let expected = Expected {
+            session: hex_field(&association, "session")?, owner_scope: hex_field(&association, "ownerScope")?,
+            namespace: hex_field(&association, "namespace")?, maker: hex_field(&association, "makerApproval")?,
+            template: hex_field(&association, "template")?, graph: hex_field(&association, "graph")?,
+            checkpoint: hex_field(&association, "checkpoint")?, revision: 1,
+            unsigned_lock_sha256: hex_field(&association,"unsignedLockSha256")?,
+            bid_id_sha256: hex_field(&input, "bidIdSha256")?,
+            offer_event_sha256: hex_field(&input, "offerEventSha256")?,
+        };
+        inspect(&ciphertext.to_vec(), &root, hex_field(&input,"walletScope32")?,
+            hex_field(&input,"backendIdentity32")?, &expected).map_err(leader_failure)?;
+        Ok(true)
+    }
+
     /// Only the fixed fresh-custody observation registry can supply this import.
     #[wasm_bindgen(js_name = open)]
     pub fn open(capability: &JsValue) -> Promise {

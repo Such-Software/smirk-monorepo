@@ -129,6 +129,7 @@ fn exercise_reverse_graph(active:bool,version:u64,history_only:bool) {
                 namespace: state_leader::namespace(&session).0, maker: public.maker.commitment(),
                 template: public.template.commitment(), graph: state.graph.digest,
                 checkpoint: Sha256::digest(&raw).into(), revision: state.revision,
+                unsigned_lock_sha256: Sha256::digest(&state.graph.lock).into(),
                 bid_id_sha256: Sha256::digest(original_bid).into(),
                 offer_event_sha256: Sha256::digest(public.offer_event).into(),
             }
@@ -139,8 +140,8 @@ fn exercise_reverse_graph(active:bool,version:u64,history_only:bool) {
             |e: &mut Expected| e.bid_id_sha256[0] ^= 1, |e| e.offer_event_sha256[0] ^= 1,
             |e| e.owner_scope[0] ^= 1, |e| e.session[0] ^= 1, |e| e.template[0] ^= 1,
             |e| e.maker[0] ^= 1, |e| e.graph[0] ^= 1, |e| e.checkpoint[0] ^= 1,
-            |e| e.namespace[0] ^= 1, |e| e.revision += 1,
-        ] as [fn(&mut Expected); 10] {
+            |e| e.namespace[0] ^= 1, |e| e.revision += 1, |e| e.unsigned_lock_sha256[0] ^= 1,
+        ] as [fn(&mut Expected); 11] {
             let mut other = row.clone();
             change(&mut other);
             assert!(verify(&other).is_err());
