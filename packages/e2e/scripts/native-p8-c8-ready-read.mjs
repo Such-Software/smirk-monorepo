@@ -1,5 +1,5 @@
 /** Closed original C8 Ready read through the existing Alice custody parent. No stock channel. */
-import {createReadStream,fstatSync,lstatSync,mkdirSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
+import {createReadStream,fstatSync,lstatSync,mkdirSync,readFileSync,realpathSync,renameSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {canonicalBytes,decodePublic,exact,hash,hex,need,publicFile} from './native-p8-live-policy.mjs';
@@ -75,7 +75,7 @@ async function observe(input,expected,transport){
  };
  const timer=setInterval(()=>{if(process.ppid!==parent||Date.now()>=transport.row.expiresAt)cancel();},250);
  process.on('SIGTERM',cancel);process.on('SIGINT',cancel);
- let read=false;
+ let read=false,ownerLease;
  try{
   const {acquireFundingInspectionOwner}=await import('./controlled-browser-funding-inspect.mjs');
   const {readRemoteFundingPassword}=await import('../../../scripts/controlled-browser-stock-funding-remote-owner.mjs');
@@ -85,7 +85,7 @@ async function observe(input,expected,transport){
    acquireOwner:async()=>{
     processStillOwns();
     const release=await acquireFundingInspectionOwner(ownerDirectory);
-    try{mkdirSync(out,{mode:0o700});return release;}catch(error){await release(true);throw error;}
+    try{mkdirSync(out,{mode:0o700});ownerLease=release;return release;}catch(error){await release(true);throw error;}
    },
    browserOptions:{chromium,profile,extension:reviewed.extension,expectedProfile:ownedProfile,expectedExtensionId:reviewed.extensionId,
     expectedExecutableSha256:reviewed.chromiumSha256,signal:controller.signal,workTimeoutMs:120000,
@@ -94,6 +94,12 @@ async function observe(input,expected,transport){
    readInput:async()=>{
     processStillOwns();need(!read,'c8-ready-carrier-repeat');read=true;
     const evidence=captureEvidence();
+    const marker=await ownerLease.markerMetadata();
+    processStillOwns();need(marker.pid===process.pid&&fstatSync(3).isFIFO(),'c8-ready-fd3-owner');
+    const ready=join(out,'fd3-ready.json');
+    need(absent(ready),'c8-ready-fd3-already-present');
+    receipt('fd3-ready.pending',{schema:1,kind:'c8-ready-fd3',case32,reviewSha256:expected,marker,financialAuthority:false});
+    renameSync(join(out,'fd3-ready.pending'),ready);
     const password=await readRemoteFundingPassword(createReadStream(null,{fd:3,autoClose:true}),controller.signal);
     processStillOwns();return {...evidence,password};
    },

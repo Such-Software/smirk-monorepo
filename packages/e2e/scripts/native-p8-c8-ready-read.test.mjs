@@ -42,3 +42,58 @@ assert check(dict(schema=1,kind='private-c8-ready-owner-refused',cause='c8-ready
  const output=spawnSync('python3',['-I','-B','-c',testSource,parent],{encoding:'utf8'});
  assert.equal(output.status,0,output.stderr);
 });
+
+test('password delivery requires the exact child-held owner, receipt, and fd3',()=>{
+ const fixture=`
+import hashlib,json,os,runpy,sys,tempfile
+from pathlib import Path
+from types import SimpleNamespace
+api=runpy.run_path(sys.argv[1]); check=api['ready_delivery_receipt']
+canonical=lambda row:json.dumps(row,sort_keys=True,separators=(',',':')).encode()
+reader=SimpleNamespace(canonical=canonical,decode=json.loads,read_owned=lambda path,*args,**kwargs:path.read_bytes())
+h=lambda raw:hashlib.sha256(raw).hexdigest()
+def need(ok,cause):
+    if not ok:raise ValueError(cause)
+def refusal(call):
+    try:call()
+    except (ValueError,OSError):pass
+    else:raise AssertionError('invalid child delivery admitted')
+with tempfile.TemporaryDirectory() as d:
+    root=Path(d); owner=root/'lock'; ready=root/'ready'; pipe=root/'pipe'
+    check.__globals__['OWNER']=owner
+    pid=453; node={'pid':pid,'startTicks':17}; review='a'*64
+    fdroot=root/str(pid)/'fd'; fdroot.mkdir(parents=True)
+    os.mkfifo(pipe,0o600);writer=os.open(pipe,os.O_RDWR|os.O_NONBLOCK)
+    (fdroot/'3').symlink_to(pipe)
+    marker_raw=canonical(dict(schema=1,kind='locked-stock-funding-inspection-owner',pid=pid,
+                              startedAt=123,unknownRetirementRequiresReview=True))+b'\\n'
+    def record():
+        st=owner.lstat()
+        return dict(schema=1,kind='c8-ready-fd3',case32=api['CASE'],reviewSha256=review,financialAuthority=False,
+                    marker=dict(device=str(st.st_dev),inode=str(st.st_ino),uid=st.st_uid,mode=st.st_mode,nlink=str(st.st_nlink),
+                                bytes=st.st_size,rawSha256=h(marker_raw),pid=pid,startedAt=123))
+    def verify(current=lambda:None):
+        return check(ready,review,node,writer,reader,need,current,proc=root)
+    try:
+        owner.write_bytes(marker_raw);owner.chmod(0o600)
+        refusal(verify)
+        row=record(); ready.write_bytes(canonical(row)+b'\\n')
+        refusal(verify)
+        (fdroot/'12').symlink_to(owner)
+        assert verify()==h(ready.read_bytes())
+        refusal(lambda:verify(lambda:need(False,'child-retired')))
+        ready.write_bytes(canonical(dict(row,reviewSha256='b'*64))+b'\\n')
+        refusal(verify)
+        ready.write_bytes(canonical(dict(row,marker=dict(row['marker'],pid=456)))+b'\\n')
+        refusal(verify)
+        ready.write_bytes(canonical(row)+b'\\n')
+        (fdroot/'3').unlink();(fdroot/'3').symlink_to(owner)
+        refusal(verify)
+        (fdroot/'3').unlink();(fdroot/'3').symlink_to(pipe)
+        owner.rename(root/'before');owner.write_bytes(marker_raw);owner.chmod(0o600)
+        refusal(verify)
+    finally:os.close(writer)
+`;
+ const result=spawnSync('python3',['-I','-B','-c',fixture,parent],{encoding:'utf8'});
+ assert.equal(result.status,0,result.stderr);
+});

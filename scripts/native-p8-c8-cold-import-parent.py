@@ -8,6 +8,7 @@ import re
 import resource
 import select
 import socket
+import stat
 import struct
 import sys
 import time
@@ -74,13 +75,57 @@ def check_ready_result(result, code):
                     for field in ('caseId','descriptorDigest32','metadataDigest32','identitySha256'))
             and type(result['observedAt']) is int and result['observedAt']>0)
 
+def ready_delivery_receipt(path, review_sha, node_identity, writer, reader, need, current, proc=Path('/proc')):
+    """Verify our exact child is waiting at the page with both its lock and fd3 held."""
+    pid=node_identity['pid']
+    raw=reader.read_owned(path,4096,private=True)
+    ready=reader.decode(raw)
+    need(type(ready) is dict and set(ready)=={'schema','kind','case32','reviewSha256','marker','financialAuthority'}
+         and type(ready['schema']) is int and ready['schema']==1 and ready['kind']=='c8-ready-fd3'
+         and ready['case32']==CASE and ready['reviewSha256']==review_sha and ready['financialAuthority'] is False
+         and reader.canonical(ready)+b'\n'==raw,'c8-ready-fd3-receipt')
+    marker=ready['marker']
+    need(type(marker) is dict and set(marker)=={'device','inode','uid','mode','nlink','bytes','rawSha256','pid','startedAt'}
+         and type(marker['pid']) is int and marker['pid']==pid
+         and type(marker['startedAt']) is int and marker['startedAt']>0,'c8-ready-fd3-owner')
+    before=OWNER.lstat()
+    contents=reader.read_owned(OWNER,4096,private=True)
+    expected={'schema':1,'kind':'locked-stock-funding-inspection-owner','pid':pid,
+              'startedAt':marker['startedAt'],'unknownRetirementRequiresReview':True}
+    need(contents==reader.canonical(expected)+b'\n' and marker=={
+         'device':str(before.st_dev),'inode':str(before.st_ino),'uid':os.getuid(),'mode':stat.S_IFREG|0o600,
+         'nlink':'1','bytes':before.st_size,'rawSha256':digest(contents),'pid':pid,'startedAt':marker['startedAt']}
+         and (before.st_uid,before.st_mode,before.st_nlink)==(os.getuid(),stat.S_IFREG|0o600,1),
+         'c8-ready-fd3-owner-changed')
+    current()
+    def identity(info):
+        return info.st_dev,info.st_ino,info.st_mode
+    pipes=proc/str(pid)/'fd'
+    pipe=os.fstat(writer)
+    need(stat.S_ISFIFO(pipe.st_mode) and identity((pipes/'3').stat())==identity(pipe),'c8-ready-fd3-pipe-changed')
+    held=False
+    with os.scandir(pipes) as descriptors:
+        for index,descriptor in enumerate(descriptors):
+            need(index<1024,'c8-ready-fd3-descriptor-bound')
+            try: candidate=descriptor.stat()
+            except FileNotFoundError: continue
+            if identity(candidate)==identity(before):
+                held=True
+                break
+    def version(info):
+        return (*identity(info),info.st_uid,info.st_nlink,info.st_size,info.st_mtime_ns,info.st_ctime_ns)
+    need(held and version(before)==version(OWNER.lstat()),
+         'c8-ready-fd3-lock-not-held')
+    current()
+    return digest(raw)
+
 def main(args,c,reader,h):
     need=c.need
     stage,selector,entry,purpose=role_for(args.review)
     parent=stage/'parent'
     review=stage/'review.json'
     ready=purpose==READY_PURPOSE
-    def bound():
+    def bound(*, delivering_ready=False):
         need(os.getuid()==os.geteuid()==1000 and socket.gethostname().split('.')[0]=='deb'
              and resource.getrlimit(resource.RLIMIT_CORE)[0]==0 and not sys.stdin.isatty(),'cold-import-host')
         need(args.review==review and re.fullmatch('[a-f0-9]{64}',args.expect_review),'cold-import-review-path')
@@ -111,7 +156,8 @@ def main(args,c,reader,h):
         for path,ref in [(Path(__file__).resolve(),'scripts/native-p8-c8-cold-import-parent.py'),
                          (entry,str(entry.relative_to(ROOT)))]:
             need(reader.git(ROOT,'show',pin+':'+ref)==reader.read_owned(path,65536),'cold-import-operational-bytes')
-        need(absent(OWNER),'cold-import-cooperative-owner-busy')
+        if not (ready and delivering_ready):
+            need(absent(OWNER),'cold-import-cooperative-owner-busy')
         return row, selected
 
     row,selected=bound()
@@ -157,6 +203,17 @@ def main(args,c,reader,h):
         listener=c.listen_for_machine(parent)
         h.write_record(parent/'parent-launch.json',{'schema':1,'purpose':purpose,'parent':parent_identity,
             'node':node_identity,'phaseAComplete':True,'case32':CASE,'pairId':PAIR,'reviewPath':str(review),'reviewSha256':args.expect_review})
+        def ready_current():
+            waiting()
+            need(h.process_identity(node.process.pid,node_argv,h.NODE)==node_identity,'c8-ready-fd3-child-changed')
+        def read_ready_delivery():
+            return ready_delivery_receipt(stage/'out/fd3-ready.json',args.expect_review,node_identity,w,reader,need,ready_current)
+        readiness=None
+        if ready:
+            while absent(stage/'out/fd3-ready.json'):
+                ready_current()
+                time.sleep(.01)
+            readiness=read_ready_delivery()
         h.public_write(sys.stdout.fileno(),{'schema':1,'phase':'ready','pairId':PAIR,'case32':CASE},end)
         def readable(stream):
             while True:
@@ -192,9 +249,14 @@ def main(args,c,reader,h):
         response=h.Lines(sys.stdin.fileno())
         need(response.read(end,waiting,4096)=={'schema':1,'phase':'machine-broker-retired','case32':CASE,
              'reviewSha256':args.expect_review} and not response.buffer,'cold-import-broker-retirement')
-        need(bound()==(row,selected) and digest(reader.read_owned(runner,65536,private=True))==selected['runnerSha256'],
+        need(bound(delivering_ready=ready)==(row,selected) and digest(reader.read_owned(runner,65536,private=True))==selected['runnerSha256'],
              'cold-import-delivery-binding')
-        c.deliver_frame(frame,w,waiting)
+        def delivery_current():
+            if ready:
+                need(read_ready_delivery()==readiness,'c8-ready-fd3-receipt-changed')
+            else:
+                waiting()
+        c.deliver_frame(frame,w,delivery_current if ready else waiting)
         os.close(w);w=None
         code=node.wait(330)
         result=h.decode(bytes(node.buffers['out']))
