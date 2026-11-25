@@ -2730,7 +2730,15 @@ interface FundingContinuityState {
 }
 const fundingContinuities=new WeakMap<LeaderFundingContinuity,FundingContinuityState>();
 // Every future row requires explicit source, artifact and actual storage-platform release evidence.
-const initialFundingReleases:readonly Readonly<({schema:1|2|4}|{schema:5;offerWireDigest32:string})&{algorithm:string;sourceDigest32:string;surface:'browser'|'desktop'}>[]=[];
+const initialFundingReleases:readonly Readonly<({schema:1|2|4}|{schema:5;offerWireDigest32:string})&{algorithm:string;sourceDigest32:string;surface:'browser'|'desktop'}>[] = [
+  {
+    schema: 5,
+    algorithm: 'BasicSwap/LTC-WOW/leader-settlement/v1',
+    sourceDigest32: '4e89002704355187e4d71ab1c645f9f4ae03f0a6dec306a5e4688e36d97c2f05',
+    surface: 'browser',
+    offerWireDigest32: '9eebeab1e9a48dad3aa271f54e9f808b1997583e773b1df25d3e59f2da59b323',
+  },
+];
 export interface InitialFundingReleaseRefusal {
   readonly kind:'fundless-continuity-boundary';readonly stage:'release-table';readonly continuityValidated:true;readonly bindingConsumed:true;readonly releaseGranted:false;
 }
