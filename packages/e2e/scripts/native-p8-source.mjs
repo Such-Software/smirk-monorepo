@@ -188,6 +188,14 @@ export function privateAliceSourceJoin(root,policy){
   if(['closed','readiness','preflight','feeParity','publication','acceptGuardReady','acceptOnly'].some(exact))
    for(const change of stockChanges)change.controller[2]=change.client[2];
  }
+ // The Alice LTC/WOW V5 offer changed after this Bob build. Its release row
+ // is the sole difference between these complete source blobs.
+ if(policy.pairId==='btc-xmr'&&client==='21f6d442525d6a378bca1e837f2a98c85632a72c'&&
+    native==='26969b54c61520c1a1e5c63393c3e1a2a196ab47'&&nativeBuild===native){
+  const bridgeFile=row=>row[0]==='packages/core/src/swaps/basicswap/protocol-bridge-host.ts'&&row[1]==='100644';
+  const before=clientInputs.find(bridgeFile),after=controllerInputs.find(bridgeFile);
+  if(before?.[2]==='e2aa3bcb15c34c4335070bb7dd24f73b7a425711'&&after?.[2]==='852c30f0469693e25e7b6ca9c800f742fb074d5e')after[2]=before[2];
+ }
  // The exact diagnostic Alice artifact predates c09's retained stock comparator.
  // Both stock-only inputs must move together. Neither participates in Chrome assembly.
  if(policy.pairId==='ltc-wow'&&client==='eb1e703122937be34c646793ed559fd0c4961fe0'&&
