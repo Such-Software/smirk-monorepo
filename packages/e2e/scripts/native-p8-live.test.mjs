@@ -241,3 +241,87 @@ test('Bob owns both leases before proceeding and releases them in reverse order 
  await assert.rejects(acquirePrivateP8BobOwners('shared','bob',async()=>{throw Error('busy profile');},acquire));
  assert.deepEqual(events.slice(-2),['release bob','release shared']);
 });
+
+test('minimum stock bid approval expires after 180 seconds and reserves time to relock before offer expiry',async()=>{
+ const {minimumApprovalPayload}=await import('./native-p8-minimum-bid-review.mjs');
+ const check=(observedAt,validUntil)=>{
+  const receipt={observedAt,validUntil,bidId28:'7'.repeat(56)};
+  const decision={schema:1,kind:'independent-stock-pre-accept-review',decision:'approved',reviewSha256:hash(canonicalBytes(receipt)),financialAuthority:false};
+  assert.ok(minimumApprovalPayload(receipt,decision,validUntil-1));
+  assert.throws(()=>minimumApprovalPayload(receipt,decision,validUntil));
+  assert.throws(()=>minimumApprovalPayload({...receipt,bidId28:'8'.repeat(56)},decision,observedAt));
+  assert.throws(()=>minimumApprovalPayload(receipt,{...decision,decision:'pending'},observedAt));
+ };
+ const lastDecision=1795651023-(4*PRIVATE_P8_READINESS_MS+15000)/1000-1;
+ check(1795640000,1795640180);check(lastDecision-10,lastDecision);
+});
+
+test('minimum pre-accept refusal waits for the checked remote terminal and normal SSH exit',async()=>{
+ const {runInNewContext}=await import('node:vm'),{EventEmitter}=await import('node:events'),{PassThrough}=await import('node:stream');
+ const {runPrivateP8Owner}=await import('./native-p8-owner.mjs'),{servePrivateP8Stock}=await import('./native-p8-stock-bridge.mjs');
+ const {MINIMUM_LTC_CASE,exact,need,PRIVATE_P8_READINESS_MS}=await import('./native-p8-live-policy.mjs');
+ for(const mismatch of [false,true]){
+  const timeline=[],case32=MINIMUM_LTC_CASE,pairId='ltc-wow',review={case32,pairId,mode:'run',validUntil:Date.now()+30000,controllerSourceCommit40:'c'.repeat(40)};
+  const child=new EventEmitter(),broker=new EventEmitter();
+  Object.assign(child,{stdin:new PassThrough(),stdout:new PassThrough(),stderr:new PassThrough(),kill:()=>timeline.push('ssh-stop')});
+  broker.kill=()=>timeline.push('broker-stop');
+  const serve=runInNewContext('('+servePrivateP8Stock.toString()+')',{Buffer,join,homedir:()=>'/unused',canonicalBytes,exact,need,P8Refusal,MINIMUM_LTC_CASE,
+   validateActualAliceStockFacts(){},materializePrivateP8StockData(){return {reviewSha256:'a'.repeat(64)};},
+   async waitMinimumBidApproval(){throw new P8Refusal('p8-bid-review-declined');},
+  });
+  const source=runPrivateP8Owner.toString().replace("await import('./basicswap-native-mainnet-leader.mjs')","stockModule");
+  const run=runInNewContext('('+source+')',{Buffer,join,hash,need,canonicalBytes,exact,PassThrough,MINIMUM_LTC_CASE,PRIVATE_P8_READINESS_MS,setTimeout,clearTimeout,
+   process:{platform:'darwin',env:{},on(){},off(){}},publicFile:()=>Buffer.from('owner'),assertPrivateP8StockInputs(){},
+   stockModule:{checkPrivateP8StockOwnerSource(){},openPrivateP8StockOwner(){assert.fail('review refusal reached stock');}},
+   privateP8MachineSelection:()=>({}),privateP8RemoteCommand:()=>'',servePrivateP8Stock:serve,
+   spawn(){queueMicrotask(()=>child.stdout.write(canonicalBytes({schema:1,phase:'ready',case32,pairId})));return child;},
+   startMachineBroker(){queueMicrotask(()=>broker.emit('close',0,null));return broker;},
+  });
+  child.stdin.on('data',raw=>{
+   const row=JSON.parse(raw);
+   if(row.phase==='machine-broker-retired'){
+    child.stdout.write(canonicalBytes({schema:1,sequence:1,method:'accept',case32,pairId,facts:{}}));return;
+   }
+   assert.equal(row.ok,false);assert.equal(row.cause,'p8-stock-bid-review-declined');
+   timeline.push('decline');
+   setTimeout(()=>{
+    timeline.push('remote-relock-and-retire');child.stdout.write(canonicalBytes({schema:1,kind:'private-p8-live-result',case32,pairId,ok:false,
+     cause:mismatch?'p8-retirement-unknown':row.cause,financialAuthority:false}));
+    child.emit('exit',0,null);child.emit('close',0,null);
+   },10);
+  });
+  const expected=mismatch?'p8-pre-accept-retirement-unknown':'p8-stock-bid-review-declined';
+  await assert.rejects(run({root:'/unused',input:{sha256:'a'.repeat(64)},review,policy:{stockOwnerSha256:hash(Buffer.from('owner'))}}),e=>e.message===expected);
+  assert.deepEqual(timeline,['decline','remote-relock-and-retire']);
+ }
+});
+
+test('minimum approval verifies the open files and refuses a signing-file substitution',async t=>{
+ const fs=await import('node:fs'),crypto=await import('node:crypto'),{runInNewContext}=await import('node:vm');
+ const dir=mkdtempSync(join(tmpdir(),'smirk-signature-fixture-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const text=fs.readFileSync(new URL('./native-p8-minimum-bid-review.mjs',import.meta.url),'utf8');
+ const start=text.indexOf('function verifyMinimumSignature('),end=text.indexOf('export function verifyMinimumBidApproval',start);
+ assert.ok(start>=0&&end>start);
+ const ns='synthetic-approval',payload=Buffer.from('synthetic decision'),principal='smirk-mac-stock-budget';
+ const word32=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b;};
+ const field=v=>{const b=Buffer.from(v);return Buffer.concat([word32(b.length),b]);};
+ const {privateKey,publicKey}=crypto.generateKeyPairSync('ed25519');
+ const key=Buffer.concat([field('ssh-ed25519'),field(publicKey.export({format:'der',type:'spki'}).subarray(-32))]);
+ const allowed=Buffer.from(principal+' ssh-ed25519 '+key.toString('base64')+'\n');
+ const fields=Buffer.concat([field(ns),field(''),field('sha512')]);
+ const raw=Buffer.concat([Buffer.from('SSHSIG'),fields,field(crypto.createHash('sha512').update(payload).digest())]);
+ const sig=Buffer.concat([field('ssh-ed25519'),field(crypto.sign(null,raw,privateKey))]);
+ const wire=Buffer.concat([Buffer.from('SSHSIG'),word32(1),field(key),fields,field(sig)]);
+ const signature=Buffer.from('-----BEGIN SSH SIGNATURE-----\n'+wire.toString('base64').match(/.{1,70}/g).join('\n')+'\n-----END SSH SIGNATURE-----\n');
+ const path=join(dir,'pre-accept-allowed-signers');
+ fs.writeFileSync(path,allowed,{mode:0o600});fs.writeFileSync(join(dir,'pre-accept-approval.sig'),signature,{mode:0o600});
+ const run=(substitute,bytes)=>runInNewContext('('+text.slice(start,end)+')',{...fs,join,hash,process,Buffer,minimumBidDirectory:dir,minimumReviewNamespace:ns,
+  need:(ok,cause)=>{if(!ok)throw Error(cause);},ALLOWED:hash(allowed),spawnSync:(command,args,options)=>{
+   assert.equal(args[args.indexOf('-f')+1],'/dev/fd/3');assert.equal(args[args.indexOf('-s')+1],'/dev/fd/4');
+   if(substitute){fs.renameSync(path,path+'.old');fs.writeFileSync(path,allowed,{mode:0o600});}
+   return spawnSync(command,args,options);
+  }})(bytes);
+ run(false,payload);assert.throws(()=>run(false,Buffer.from('different')),/signature/);
+ assert.throws(()=>run(true,payload),/custody-changed/);
+});

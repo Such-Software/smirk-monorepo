@@ -607,7 +607,7 @@ test('actual ordinary parent checks native accounting before every stock operati
   const sentinel=new Error('native accounting refused');let opened=0,verified=0,reserved=0,spawned=0,closed=0,decodes=0;
   const controller={case:{case_id:'a'.repeat(64)},sources:{observer_path:'/observer',observer_sha256:'1'.repeat(64),helper_path:'/helper',helper_sha256:'2'.repeat(64),stock_plan_path:'/plan',stock_plan_sha256:'3'.repeat(64)},action:{operation}};
   const review={controller:{},nativeFacts:null},selection={campaignDirectory:'/campaign',campaign:{},budgetModuleSha256:'4'.repeat(64),comparisonModuleSha256:'5'.repeat(64),childSha256:'6'.repeat(64),makerSha256:'7'.repeat(64)};
-  const context=vm.createContext({PUBLIC_ADMISSION:selection,PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,
+  const context=vm.createContext({LTC_MINIMUM_PUBLICATION:{case32:'0'.repeat(64)},PUBLIC_ADMISSION:selection,PUBLIC_NATIVE_PRECHARGE_ADMISSION:{},ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,
    process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},path,os:{homedir:()=>'/home'},fileURLToPath:()=>'/owner',ROOT:'/root',CHILD:'/child',
    need(ok){if(!ok)throw new Error('unexpected admission');},assertSelectedRuntime(){},stockReferenceSources:()=>[],parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('x'),hash:()=> 'x',
    decodePublicStockJson:()=>++decodes===1?review:controller,exact(){},reference(){},identity:()=>'',fs:{lstatSync:()=>({})},
@@ -787,7 +787,7 @@ test('actual BTC owner publication path reserves one batch before the existing o
    assert.deepEqual(rows,stockRows);seen.push('atomic stock batch');snapshot={reservations:[...nativeRows,...stockRows]};return {status:'reserved'};
   }};
   const context=vm.createContext({
-   ADMISSION:null,PUBLIC_ADMISSION:null,PUBLIC_NATIVE_PRECHARGE_ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,ROOT:'/root',CHILD:'/child',HASH:/^[a-f0-9]{64}$/,
+   LTC_MINIMUM_PUBLICATION:{case32:'0'.repeat(64)},ADMISSION:null,PUBLIC_ADMISSION:null,PUBLIC_NATIVE_PRECHARGE_ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,ROOT:'/root',CHILD:'/child',HASH:/^[a-f0-9]{64}$/,
    path,os:{homedir:()=>fixtureHome},process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},fileURLToPath:()=>'/owner',
    exact(){},need(ok,cause){if(!ok)throw Error(cause);},identity:node=>node.id,fs:{lstatSync(){return {id:'kept'};}},
    Date:{now:()=>scenario==='expired'?1000000:999000},assertSelectedRuntime(){},stockReferenceSources:()=>[],

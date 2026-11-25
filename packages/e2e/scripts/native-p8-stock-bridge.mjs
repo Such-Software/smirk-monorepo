@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
 import {MINIMUM_LTC_CASE,minimumLtcCaptureCeiling,need,P8Refusal,privateP8StockFailure,exact,canonicalBytes,canonicalValue,hash,publicFile,decodePublic} from './native-p8-live-policy.mjs';
+import {waitMinimumBidApproval} from './native-p8-minimum-bid-review.mjs';
 import {validateActualAliceStockFacts} from './native-p8-alice-ui.mjs';
 export function assertPrivateP8StockInputs(review){
  const evidence=review.stockReference,reference=review.stockInspectReview;
@@ -62,8 +63,19 @@ export async function servePrivateP8Stock(input,output,review,openOwner){
   for await(const chunk of input){need(!terminal&&!interrupted&&Buffer.isBuffer(chunk)&&chunk.every(b=>b===10||b>=32&&b<=126),'p8-stock-public-channel');bytes+=chunk.length;need(bytes<=8*1024*1024&&buffer.length+chunk.length<=131072,'p8-stock-public-bound');buffer+=chunk.toString('ascii');let at;
    while((at=buffer.indexOf('\n'))>=0){need(!busy&&!interrupted&&at>0&&at<=65536,'p8-stock-public-frame-bound');const frame=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);exact(frame,frame.method==='accept'?['schema','sequence','method','pairId','case32','facts']:['schema','sequence','method','pairId','case32'],'p8-stock-public-frame-fields');
     need(frame.schema===1&&frame.sequence===++sequence&&sequence<=4&&frame.pairId===review.pairId&&frame.case32===review.case32&&frame.method===['accept','waitPrivacyLock','waitCompleted','close'][sequence-1],'p8-stock-public-case-binding');busy=true;
-    let value;try{if(frame.method==='accept'){need(!accepted,'p8-stock-accept-once');accepted=true;validateActualAliceStockFacts(frame.facts,review);const data=materializePrivateP8StockData(review,frame.facts,join(homedir(),'Build','smirk-private-p8-'+review.case32));owner=openOwner({pairId:review.pairId,reviewPath:data.reviewPath,reviewSha256:data.reviewSha256});value=await owner.accept(frame.facts);}else if(frame.method==='close'){await retire();terminal=true;value={closed:true};}else{need(owner&&accepted,'p8-stock-owner-not-accepted');value=await owner[frame.method]();}need(!interrupted,'p8-stock-public-owner-interrupted');await write({schema:1,sequence,ok:true,value});}catch(error){
+    let value,refusedBeforeOwner=false;try{if(frame.method==='accept'){need(!accepted,'p8-stock-accept-once');accepted=true;validateActualAliceStockFacts(frame.facts,review);const data=materializePrivateP8StockData(review,frame.facts,join(homedir(),'Build','smirk-private-p8-'+review.case32));if(review.case32===MINIMUM_LTC_CASE){
+      try{await waitMinimumBidApproval(data.reviewSha256,review.controllerSourceCommit40,()=>interrupted);}
+      catch(error){refusedBeforeOwner=true;throw error;}
+      need(!interrupted,'p8-stock-public-owner-interrupted');
+     }
+     owner=openOwner({pairId:review.pairId,reviewPath:data.reviewPath,reviewSha256:data.reviewSha256});value=await owner.accept(frame.facts);}else if(frame.method==='close'){await retire();terminal=true;value={closed:true};}else{need(owner&&accepted,'p8-stock-owner-not-accepted');value=await owner[frame.method]();}need(!interrupted,'p8-stock-public-owner-interrupted');await write({schema:1,sequence,ok:true,value});}catch(error){
      if(interrupted)throw Error('p8-stock-owner-unknown');
+     if(refusedBeforeOwner&&!owner){
+      const cause=error instanceof P8Refusal&&error.message==='p8-bid-review-declined'?'p8-stock-bid-review-declined'
+       :error instanceof P8Refusal&&error.message==='p8-bid-review-interrupted-or-expired'?'p8-stock-bid-review-expired':'p8-stock-bid-review-evidence-refused';
+      await write({schema:1,sequence,ok:false,cause});
+      terminal=true;return {refusedBeforeOwner:cause};
+     }
      let cause='p8-stock-owner-unknown';
      if(owner&&frame.method==='accept'){
       cause=await ownedStockFailure(error);
