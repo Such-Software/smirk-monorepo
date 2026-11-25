@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {privateP8BackupRefusalCode,validateActualAliceStockFacts,verifyAliceP8Completion,verifyP8FundingDialog,depositObservation,waitForPrivateP8Deposit} from './native-p8-alice-ui.mjs';
+import {privateP8BackupRefusalCode,validateActualAliceStockFacts,verifyAliceP8Completion,verifyP8FundingDialog,waitForPrivateP8RecoveryReply,depositObservation,waitForPrivateP8Deposit} from './native-p8-alice-ui.mjs';
 import {AMOUNTS,FEE_CAPS,PAIR_SCOPES} from './native-p8-live-policy.mjs';
 const h=n=>String(n).repeat(64);
 function fixture(){
@@ -49,4 +49,32 @@ test('private backup refusal reports a new exact-case stage and discards foreign
  assert.equal(privateP8BackupRefusalCode(observation,h(2),'6'),'p8-recovery-backup-cause-unknown');
  for(const before of [null,'7','8','Infinity'])
   assert.equal(privateP8BackupRefusalCode(observation,case32,before),'p8-recovery-backup-cause-unknown');
+});
+
+
+function peerReplyFixture({readyAt=Infinity,retiredAt=30000,ambiguous=false,interrupt=false,deadline=90000}={}){
+ let time=0,until=retiredAt;
+ const clicks=[];
+ const controls={
+  'reverse-leader-prepare-recovery':{count:async()=>ambiguous?2:Number(time>=readyAt&&time<until),isVisible:async()=>true,isEnabled:async()=>true},
+  'reverse-leader-listen':{count:async()=>1,isVisible:async()=>true,isEnabled:async()=>time>=until,click:async()=>{
+   assert.ok(time>=until,'prior listener must retire');clicks.push(time);until=time+30000;
+  }},
+ };
+ const panel={count:async()=>1,isVisible:async()=>true,getByTestId:id=>{assert.ok(Object.hasOwn(controls,id));return controls[id];}};
+ const page={getByTestId:id=>{assert.equal(id,'native-reverse-leader-panel');return panel;},
+  locator:selector=>{assert.match(selector,/dialog/);assert.match(selector,/alert/);return {count:async()=>Number(interrupt)};}};
+ return {clicks,run:()=>waitForPrivateP8RecoveryReply({page,current(){},deadline,now:()=>time,wait:async ms=>{time+=ms;}})};
+}
+test('a late msg3 becomes available after multiple bounded receive windows',async()=>{
+ const late=peerReplyFixture({readyAt:68000,retiredAt:35000});await late.run();
+ assert.deepEqual(late.clicks,[35000,65000]);
+ const early=peerReplyFixture({readyAt:12000});await early.run();assert.deepEqual(early.clicks,[]);
+});
+test('listener refresh cannot pass the owner deadline, select ambiguous replies, or acknowledge a modal',async()=>{
+ const timeout=peerReplyFixture({deadline:60000});
+ await assert.rejects(timeout.run(),/p8-peer-message-unknown/);assert.deepEqual(timeout.clicks,[30000]);
+ for(const issue of [{ambiguous:true},{interrupt:true}]){
+  const f=peerReplyFixture(issue);await assert.rejects(f.run(),/p8-ambiguous-peer-response|p8-recovery-listen-interrupted/);assert.deepEqual(f.clicks,[]);
+ }
 });
