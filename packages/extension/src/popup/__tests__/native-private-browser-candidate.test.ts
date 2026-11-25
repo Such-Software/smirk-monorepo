@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import test from 'node:test';
-import {validatePrivateBrowserCandidate,nativeSwapProductPlugin,publicNativeReleaseRoles} from '../../../native-swap-product-plugin';
+import {isPrivateAliceCreatedRecoveryMode,validatePrivateBrowserCandidate,nativeSwapProductPlugin,publicNativeReleaseRoles} from '../../../native-swap-product-plugin';
 import {currentPrivateBrowserCandidatePin,currentPrivateBrowserCandidatePins,activePrivateBrowserCandidate} from '../../../../core/src/internal/native-private-browser-candidate';
 import {currentOrdinaryReverseRequesterAdmission,currentOrdinaryReverseMakerAdmission} from '../../../../core/src/internal/native-ordinary-reverse-admission';
 const h=(s:string)=>s.repeat(64);
@@ -92,7 +92,7 @@ test('actual build hooks retain the selected pin when two reviewed pairs are pre
  const historyKey='import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
  const make=new Function('process','PRIVATE_DESKTOP_DEFINE','PRIVATE_CHROME_DEFINE','PRIVATE_LTC_HISTORY_DEFINE','CLIENT_SOURCE_DEFINE','ORDINARY_PRODUCT_DEFINE','need',
   'currentPrivateBrowserCandidatePin','readNativeProductAdmission','read','resolve','ROOT','digest','privateBrowserDefines',
-  'captureNativeClientSource','ordinaryProductIdentity','CONFIG','PRODUCT',code);
+  'captureNativeClientSource','ordinaryProductIdentity','isPrivateAliceCreatedRecoveryMode','CONFIG','PRODUCT',code);
  const plugin:any=make({env:{SMIRK_PRIVATE_CHROME_CANDIDATE:'/candidate',SMIRK_NATIVE_SWAP_ADMISSION:'/native',SMIRK_NATIVE_SWAP_ADMISSION_SHA256:h('a')}},
   'desktop',chromeKey,historyKey,'client','product',(ok:unknown,message:string)=>{if(!ok)throw Error(message);},
   (hash?:string)=>{calls.push(hash);return hash===other.evidenceSha256?selected:null;},
@@ -100,7 +100,7 @@ test('actual build hooks retain the selected pin when two reviewed pairs are pre
   (path:string)=>path==='/candidate'?bytes:wallet,(...parts:string[])=>parts.join('/'),'/root',
   (value:Uint8Array)=>value===wallet?h('4'):createHash('sha256').update(value).digest('hex'),
   (...args:Parameters<typeof validatePrivateBrowserCandidate>)=>({candidate:validatePrivateBrowserCandidate(...args),history:'null'}),
-  ()=>({sourceCommit40:'b'.repeat(40),check(){}}),(value:unknown)=>JSON.stringify(value),'config','product')('browser');
+  ()=>({sourceCommit40:'b'.repeat(40),check(){}}),(value:unknown)=>JSON.stringify(value),isPrivateAliceCreatedRecoveryMode,'config','product')('browser');
  const configuration=plugin.config({},{command:'build',mode:'private-chrome-p8'});
  assert.equal(configuration.define[historyKey],'null');
  plugin.configResolved({command:'build',root:'/root/packages/extension',configFile:'/root/packages/extension/vite.config.ts',define:{...configuration.define}});

@@ -10,7 +10,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { build, loadConfigFromFile, type Plugin } from 'vite';
 import { transform } from 'esbuild';
 import ts from 'typescript';
-import { nativeSwapProductPlugin, freezeFollowerOriginModule, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
+import { isPrivateAliceCreatedRecoveryMode, nativeSwapProductPlugin, freezeFollowerOriginModule, readNativeProductAdmission, nativeVerificationInputs, assertNativeVerificationInputs, captureNativeClientSource } from '../../../native-swap-product-plugin';
 import { assertNativeProductExports, nativeProductExports, nativeFollowerExports, nativeFollowerRecoveryExports, nativeReverseExports, REVERSE_PRODUCT_SELECTOR, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, nativeProductModuleNames, nativeProductExportRefusalCause } from '../native-swap-product-policy';
 
 const full = () => Object.entries(nativeProductExports).map(([name, kind]) => ({ name, kind }));
@@ -337,9 +337,9 @@ test('fixed config hook alone binds identical Core and readonly client identitie
     // Function body transpilation retains the same source-owned methods without importing a native product.
     const body = ts.transpileModule('function fixed(){'+ 'return ({'+methods.map(p=>p.getText(tree)).join(',')+'});}', {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
     const key = 'import.meta.__SMIRK_FIRST_NATIVE_LEADER_CLIENT_SOURCE_COMMIT40__';
-    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity',
-      'let runtimeWalletSha256,admitted,clientSource,command,resolvedConfiguration,candidateDefine="null",chromeDefine="null",privateHistoryDefine="null";const publicRelease=undefined,candidatePath=undefined,chromePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__",PRIVATE_CHROME_DEFINE="import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__",PRIVATE_LTC_HISTORY_DEFINE="import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
-    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify);
+    const create = new Function('ROOT','captureNativeClientSource','readNativeProductAdmission','need','CLIENT_SOURCE_DEFINE','CONFIG','PRODUCT','ORDINARY_PRODUCT_DEFINE','ordinaryProductIdentity','isPrivateAliceCreatedRecoveryMode',
+      'let runtimeWalletSha256,admitted,clientSource,command,resolvedConfiguration,candidateDefine="null",chromeDefine="null",privateHistoryDefine="null";const publicRelease=undefined,candidatePath=undefined,chromePath=undefined,privateAliceCold=undefined,privateAliceArchivePath=undefined,surface="browser",PRIVATE_DESKTOP_DEFINE="import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__",PRIVATE_CHROME_DEFINE="import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__",PRIVATE_LTC_HISTORY_DEFINE="import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__";function checkCandidate(){if(resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE]!==candidateDefine)throw Error("candidate override");}const admissionPath="inert-metadata-only",admissionSha="inert-metadata-only",wasmAsset="inert-only";'+body+';return fixed();');
+    const actual = create(directory,captureNativeClientSource,()=>({metadata:{buildSourceCommit:'b'.repeat(40)}}),(v:unknown)=>assert(v),key,'config','product','import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__',JSON.stringify,isPrivateAliceCreatedRecoveryMode);
     assert.throws(()=>actual.config({define:{[key]:JSON.stringify('c'.repeat(40))}},{command:'build'}));
     const selected = actual.config({}, {command:'build'}), expected = git('rev-parse','HEAD');
     assert.equal(selected.define[key],JSON.stringify(expected));
