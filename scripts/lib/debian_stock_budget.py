@@ -19,12 +19,12 @@ ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
 # inventory. A matching external review or signed message alone opens no capability.
-CASE_SELECTION_SHA256 = '25ad3ed1301331ee804f4af145bca9b92e0f9b9f86c9e57f0b9a559d5241b618'
+CASE_SELECTION_SHA256 = None
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
 # Enable only with a reviewed future successor and a positive, retained expiry receipt.
-RETAINED_OBSOLETE = {'successorCase32': 'f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe', 'expiryProofSha256': '8baffc7178edc0bad6f50a1a9919d59365d2e3084cf2abf94a9428de1b9af707', 'btcFeeSource': 'electrum'}
+RETAINED_OBSOLETE = {'successorCase32': '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4', 'expiryProofSha256': '8baffc7178edc0bad6f50a1a9919d59365d2e3084cf2abf94a9428de1b9af707', 'btcFeeSource': 'electrum'}
 _OBSOLETE_CASE = 'be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f'
 _OBSOLETE_OFFER = '000000006b060d6fd5c745ea2a30d4dca472e5dbdb1aaf1f7987bbbb'
 _OBSOLETE_DETAIL = 'fda0313204577985db9a74e89e2413492201339945db848cedf4a3f6cc3cec6d'
@@ -40,7 +40,7 @@ PUBLICATION_RESUME = (
 
 
 # A distinct successor and independently observed final receipt must be selected together.
-RETAINED_F15 = None
+RETAINED_F15 = {'successorCase32': '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4', 'terminalSha256': '83d114992ae5c7e5cfd012ba9f66e5a56748421b368fb19fd20c6da86529c301'}
 _F15_TERMINAL_PATH = Path('/home/jw/Build/smirk-p8-deb-20261121/btc-xmr-f15-pre-go-expiry/offer-observation.json')
 _F15_SOURCE = 'd8369ee9ef949ff6d8123b941b87beede252d64e'
 _F15_OFFER = '000000006b06567d3006476a1e48f8caed06a38cc97b60005e5f4234'
