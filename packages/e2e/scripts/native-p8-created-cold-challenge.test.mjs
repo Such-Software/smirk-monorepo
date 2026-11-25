@@ -131,6 +131,40 @@ test('the exact original offer binds the cold package and browser through the re
  assert.throws(()=>selectedCreatedColdPackage({...incoming,offer:review.offer},incomingScope));
 });
 
+test('the minimum case cannot skip cold verification and only its selected original offer and new graph qualify',async()=>{
+ const case32='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf';
+ const review={mode:'run',case32,pairId:'ltc-wow',wallet:'alice',artifactSha256:digest(),offer:{digest32:digest()}};
+ const scope=Object.freeze({case32,artifactSha256:review.artifactSha256,publishedOffer:review.offer,
+   coldArtifactDirectory:'/home/jw/Build/smirk-p8-deb-20261121/lw-a2f6af9e/cold-verifier/extension',
+   coldSourceDigest32:'4e89002704355187e4d71ab1c645f9f4ae03f0a6dec306a5e4688e36d97c2f05',
+   coldChromiumDigest32:'2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801',
+   coldArtifactDigest32:digest(),c8InputReceiptSha256:'dc3aad0b279ae25fb6a74698c717d06fc998a89506214199680b3d1f36c75c2b'});
+ assert.throws(()=>selectedCreatedColdPackage(review,scope));
+ const {canonicalBytes}=await import('./native-p8-live-policy.mjs');
+ const fake=await build({entryPoints:[path.pathname],platform:'node',format:'esm',bundle:true,write:false,plugins:[{
+   name:'quarantined-case',setup(b){
+     b.onResolve({filter:/native-settlement-recovery-browser\.mjs$/},()=>({path:'browser',namespace:'fixture'}));
+     b.onResolve({filter:/native-p8-live-selection\.mjs$/},()=>({path:'source-scope',namespace:'fixture'}));
+     b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:a.path==='browser'
+       ?'export const checkCreatedColdRecoveryPackage=()=>{throw Error("inert")},createCreatedColdRecoverySupervisor=checkCreatedColdRecoveryPackage'
+       :'export const privateP8CaptureScopes=globalThis.__minimumScope,privateAliceP8Policy=()=>globalThis.__minimumPolicy'}));
+   },
+ }]});
+ globalThis.__minimumScope={'ltc-wow':scope};
+ globalThis.__minimumPolicy={case32,artifactSha256:scope.artifactSha256,activationReviewSha256:hash(canonicalBytes(scope))};
+ try{
+   const {selectedCreatedColdPackage:select}=await import('data:text/javascript;base64,'+Buffer.from(fake.outputFiles[0].contents).toString('base64'));
+   assert.equal(select(review,scope).digest32,scope.coldArtifactDigest32);
+   assert.throws(()=>select(review,{...scope}));
+   assert.throws(()=>select({...review,offer:{digest32:digest()}},scope));
+   for(const drift of [{coldArtifactDigest32:scope.artifactSha256},{coldSourceDigest32:digest()},{c8InputReceiptSha256:digest()},
+     {coldChromiumDigest32:digest()},{coldArtifactDirectory:'/elsewhere'}]){
+     const changed=Object.freeze({...scope,...drift});globalThis.__minimumScope['ltc-wow']=changed;
+     globalThis.__minimumPolicy.activationReviewSha256=hash(canonicalBytes(changed));assert.throws(()=>select(review,changed));
+   }
+ }finally{delete globalThis.__minimumScope;delete globalThis.__minimumPolicy;}
+});
+
 test('the original Ready UI verifies the returned file after both cold children retire and rejects a replaced case',async()=>{
  const {mkdtemp,writeFile,readFile,realpath,rm}=await import('node:fs/promises'),{join}=await import('node:path'),{tmpdir}=await import('node:os');
  for(const changeCase of [false,true]){
