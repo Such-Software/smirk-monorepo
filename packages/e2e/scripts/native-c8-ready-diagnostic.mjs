@@ -12,45 +12,6 @@ export const C8_READY_MANIFEST=freeze({
  content_security_policy:{extension_pages:"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'"},
 });
 
-// Only a separately reviewed original-origin graph and owner may launch this page.
-const reviewedC8Diagnostic=null;
-export function requireC8DiagnosticReview(reviewSha256){
- if(reviewedC8Diagnostic===null)throw new Error('c8-diagnostic-launch-closed');
- if(reviewedC8Diagnostic.reviewSha256!==reviewSha256)throw new Error('c8-diagnostic-exact-review');
- return reviewedC8Diagnostic;
-}
-
-// The reviewed owner supplies the already isolated original-profile binding and native carrier.
-export async function launchC8ReadyDiagnostic(reviewSha256,{acquireOwner,browserOptions,readInput,observeRetirement}){
- const review=requireC8DiagnosticReview(reviewSha256);
- if(browserOptions.profile!==review.profile||browserOptions.extension!==review.extension||
-    browserOptions.expectedExtensionId!==review.extensionId||browserOptions.expectedExecutableSha256!==review.chromiumSha256||
-    !Number.isSafeInteger(browserOptions.workTimeoutMs)||Date.now()+browserOptions.workTimeoutMs>=review.expiresAt)
-  throw new Error('c8-diagnostic-browser-binding');
- const {withRetainedFundingBrowser}=await import('./controlled-browser-funding-browser.mjs');
- const {checkC8DiagnosticPackage}=await import('../../../scripts/lib/native-settlement-recovery-browser.mjs');
- await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
- const release=await acquireOwner();
- let browserStarted=false,browserRetired=false,inputRequested=false,pageVerified=false;
- try{
-  await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
-  browserStarted=true;
-  const result=await withRetainedFundingBrowser(browserOptions,async ({context,origin,assertCurrent})=>{
-   const current=()=>{assertCurrent();if(Date.now()>=review.expiresAt)throw new Error('c8-diagnostic-review-expired');};
-   return driveC8DiagnosticPage({context,origin,assertCurrent:current,readInput:()=>{
-    inputRequested=true;
-    return readInput();
-   }});
-  },async terminal=>{
-   await observeRetirement(terminal);
-   browserRetired=terminal.terminal===true&&terminal.normalExit===true&&terminal.groupAbsent===true&&terminal.retirementErrors===0;
-  });
-  if(!browserRetired)throw new Error('c8-diagnostic-browser-retirement');
-  pageVerified=result.value?.kind==='private-c8-native-ready-unfunded'&&result.value.resourcesRetired===true;
-  return result;
- }finally{await release(c8OwnerMayRelease({browserStarted,browserRetired,inputRequested,pageVerified}));}
-}
-
 export function c8OwnerMayRelease({browserStarted,browserRetired,inputRequested,pageVerified}){
  return !browserStarted||browserRetired&&(!inputRequested||pageVerified);
 }

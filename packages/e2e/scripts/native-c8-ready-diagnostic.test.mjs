@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,launchC8ReadyDiagnostic,c8OwnerMayRelease } from './native-c8-ready-diagnostic.mjs';
+import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,c8OwnerMayRelease } from './native-c8-ready-diagnostic.mjs';
+import { launchC8ReadyDiagnostic } from './native-p8-c8-ready-read.mjs';
 
 test('the standalone graph authorizes no host and has an inert-page network policy',()=>{
  assert(!Object.hasOwn(C8_READY_MANIFEST,'host_permissions'));
