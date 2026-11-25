@@ -31,6 +31,10 @@ class P8BoundaryTest(unittest.TestCase):
         self.assertTrue(proof.custody_status_verified(receipt, fleet))
         bob = {**receipt, 'pairId': 'btc-xmr', 'case32': proof.BOB_GREEN_CASE}
         self.assertTrue(proof.custody_status_verified(bob, fleet))
+        current_bob = {**bob, 'case32': '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4'}
+        self.assertTrue(proof.custody_status_verified(current_bob, fleet))
+        self.assertFalse(proof.custody_status_verified({**current_bob, 'pairId': 'ltc-wow'}, fleet))
+        self.assertFalse(proof.custody_status_verified({**current_bob, 'case32': current_bob['case32'][:-1] + '5'}, fleet))
         c8 = {**receipt, 'case32': proof.C8_GREEN_CASE}
         self.assertTrue(proof.custody_status_verified(c8, fleet))
         self.assertFalse(proof.custody_status_verified({**c8, 'pairId': 'btc-xmr'}, fleet))
