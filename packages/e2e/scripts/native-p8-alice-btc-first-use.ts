@@ -105,6 +105,27 @@ function outpointDigest(txid:string,vout:number):string {
   return digest(bytes);
 }
 
+/** A new block can arrive after the owned witness. The full live listing must
+ * still have exactly those previously confirmed outputs at one stable height. */
+export function verifyFirstUseLiveBtcListing(chain:ReturnType<typeof matchFirstUseChainInventory>,
+  listing:UtxoListing, address:string, heightBefore:number, heightAfter:number):number {
+  requireValue(Number.isSafeInteger(heightBefore)&&heightBefore>=chain.tipHeight&&heightAfter===heightBefore&&
+    listing.asset==='btc'&&listing.address===address&&Array.isArray(listing.utxos)&&
+    listing.utxos.length===chain.eligibleUnspentCount,'alice-btc-listing-scope');
+  const confirmed=listing.utxos.map(row=>{
+    requireValue(Number.isSafeInteger(row.height)&&row.height>0&&row.height<=heightAfter&&
+      Number.isSafeInteger(row.value)&&row.value>0&&(row.address===undefined||row.address===listing.address),
+      'alice-btc-listing-output');
+    return {id:outpointDigest(row.txid,row.vout),value:row.value};
+  });
+  const corroborated=new Set(chain.currentOutpointDigests);
+  requireValue(new Set(confirmed.map(row=>row.id)).size===confirmed.length&&
+    confirmed.every(row=>corroborated.has(row.id))&&
+    confirmed.reduce((total,row)=>total+BigInt(row.value),0n)===BigInt(chain.eligibleAggregateSats),
+    'alice-btc-first-party-outpoints-changed');
+  return confirmed.length;
+}
+
 export { WalletKeystore as AliceBtcFirstUseKeystore };
 export function privateAliceBtcLockedFingerprint():string {
   const selected=selectedCase();
@@ -195,26 +216,14 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
       const transport={headers,redirect:'error',credentials:'omit',cache:'no-store'} as const;
       const height=()=>read(scope=>api.request<{btc:number}>('/wallet/heights',{...transport,method:'GET',boundedRead:scope}),16384);
       const before=(await height()).btc;
-      requireValue(before===chain.tipHeight,'alice-btc-first-party-tip-changed');
+      requireValue(Number.isSafeInteger(before)&&before>=chain.tipHeight,'alice-btc-live-height-before-witness');
       const listing=await read(scope=>api.request<UtxoListing>('/wallet/utxo/utxos',{...transport,method:'POST',
         body:JSON.stringify({asset:'btc',address:wallet.addresses.btc}),boundedRead:scope}),256*1024);
       const after=(await height()).btc;
-      requireValue(after===before&&listing.asset==='btc'&&listing.address===wallet.addresses.btc&&
-        Array.isArray(listing.utxos)&&listing.utxos.length===chain.eligibleUnspentCount,'alice-btc-listing-scope');
-      const confirmed=listing.utxos.map(row=>{
-        requireValue(Number.isSafeInteger(row.height)&&row.height>0&&row.height<=after&&
-          Number.isSafeInteger(row.value)&&row.value>0&&(row.address===undefined||row.address===listing.address),
-          'alice-btc-listing-output');
-        return {id:outpointDigest(row.txid,row.vout),value:row.value};
-      });
-      const corroborated=new Set(chain.currentOutpointDigests);
-      requireValue(new Set(confirmed.map(row=>row.id)).size===confirmed.length&&
-        confirmed.every(row=>corroborated.has(row.id))&&
-        confirmed.reduce((total,row)=>total+BigInt(row.value),0n)===BigInt(chain.eligibleAggregateSats),
-        'alice-btc-first-party-outpoints-changed');
+      const confirmedCount=verifyFirstUseLiveBtcListing(chain,listing,wallet.addresses.btc,before,after);
       await assertAbsent();
       result=Object.freeze({schema:1,pairId,walletRole,case32:selected.case32,
-        availableAtoms:String(chain.eligibleAggregateSats),confirmedUnheldInputCount:confirmed.length,
+        availableAtoms:String(chain.eligibleAggregateSats),confirmedUnheldInputCount:confirmedCount,
         ledger:'absent' as const,financialAuthority:false as const});
     }finally{
       const terminals=await Promise.allSettled(pending);
