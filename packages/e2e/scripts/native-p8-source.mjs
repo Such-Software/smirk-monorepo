@@ -89,6 +89,13 @@ export function privateAliceSourceJoin(root,policy){
    if(before?.[2]===aliceBlob&&after?.[2]===bobBlob)after[2]=aliceBlob;
   }
  }
+ // The protected Alice build retains its exact row across this reviewed Bob-only native refresh.
+ if(policy.pairId==='ltc-wow'&&client==='0771425ed274437de5e08077921dc5f82f423d96'){
+  const path='packages/core/src/internal/native-private-browser-candidate.ts';
+  const before=clientInputs.find(row=>row[0]===path&&row[1]==='100644');
+  const after=controllerInputs.find(row=>row[0]===path&&row[1]==='100644');
+  if(before?.[2]==='8d1dd8ba36bdef8a6a459787be997e8541966d3d'&&after?.[2]==='b20ca718b2bd66f47f1cf667cefa8f85f4c3cb23')after[2]=before[2];
+ }
  // These private stock and test files are outside the installed extension.
  // All other client source inputs still have to match its original build.
  const aliceClient=policy.pairId==='ltc-wow'&&client==="c46c775f52c873560883347e7340cf4066f455d0";
