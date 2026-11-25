@@ -64,9 +64,11 @@ test('a one-second signed offer offset cannot extend the source-bound stock runt
  ])assert.throws(()=>check(bad));
  assert.throws(()=>check(review,scopeFor(review,{runtimeCeilingMs:ceiling+1000})));
 });
-test('source selection admits only the reviewed minimum Alice case and runtime cannot activate another scope',()=>{
+test('source selection binds each admitted wallet and runtime cannot activate another scope',()=>{
  const selected=privateAliceP8Policy('ltc-wow');validatePolicy(selected);
- assert.equal(selected.custody.walletRole,'alice');assert.equal(privateAliceP8Policy('btc-xmr'),null);assert.throws(()=>validatePolicy(null));
+ assert.equal(selected.custody.walletRole,'alice');const bob=privateAliceP8Policy('btc-xmr');
+ if(bob){validatePolicy(bob);assert.equal(bob.custody.walletRole,'bob');assert.notEqual(bob.walletFingerprint,selected.walletFingerprint);assert.equal(bob.case32,privateP8CaptureScopes['btc-xmr'].case32);}
+ assert.throws(()=>validatePolicy(null));
  for(const [pair,scope] of Object.entries(privateP8CaptureScopes))assert.equal(privateP8ReceiptCapture[pair],scope!==null);
  for(const [ticker,principal]of [['LTC',selected.amounts.utxoAtoms],['WOW',selected.amounts.privacyAtoms]])assert.ok(BigInt(selected.campaign.caps[ticker])>=BigInt(principal));
  assert.ok(selected.oldIntentIds.length>0);
