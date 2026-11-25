@@ -67,6 +67,50 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaises(b.Refusal):
                 b.retained_obsolete_offer(maker,case,get,now)
 
+    def test_successor_readiness_uses_retained_scope_with_financial_selection_closed(self):
+        case = self.case['case_id']
+        now = b._OBSOLETE_EXPIRES + 5
+        original = {'enginePid': 1234, 'engineStartTicks': 42, 'configSha256': b.digest(b'fixture')}
+        owner = Mock(pid=1234, started=42)
+        detail = {'offer_id': b._OBSOLETE_OFFER, 'is_expired': True, 'is_revoked': False}
+        proof = {'kind': 'exact-btc-xmr-retained-obsolete-offer', 'case32': b._OBSOLETE_CASE,
+                 'offerId28': b._OBSOLETE_OFFER, 'relayRevokeProofSha256': b._OBSOLETE_RELAY_PROOF,
+                 'validUntil': b._OBSOLETE_EXPIRES, 'observedAt': now, 'localStockExpired': True,
+                 'localStockMarkedRevoked': False, 'noBidsOrChainWork': True, 'financialAuthority': False,
+                 'retainedInactiveOwnOfferCount': 1}
+        expiry = b.canonical(proof)+b'\n'
+        scope = {'successorCase32': case, 'expiryProofSha256': b.digest(expiry), 'btcFeeSource': 'electrum'}
+        retained_before = b.digest(b.canonical([detail | {'is_expired': False}]))
+        commit = 'c' * 40
+        with patch.object(parent.sys, 'platform', 'linux'), patch.object(parent, 'source_commit', return_value=commit), \
+             patch.object(parent, 'ROOT', parent.REMOTE_ROOT + commit), patch.object(parent, 'no_core_dumps'), \
+             patch.object(parent, 'baseline', return_value=original), \
+             patch.object(parent.debian, 'DebianStockOwner', return_value=owner), \
+             patch.object(parent.debian.reference, 'checked_bytes', return_value=b'fixture'), \
+             patch.object(parent, 'module', return_value=b), patch.object(parent, 'checked_credit', return_value='1'*64), \
+             patch.object(parent.maker, 'Deadline', return_value=Mock(check=lambda: now)), \
+             patch.object(parent.maker, 'read_bytes', return_value=expiry), \
+             patch.object(parent.maker, 'exchange', return_value=[detail]) as exchange, \
+             patch.object(parent, 'check_inventory', return_value={'fixture': True}) as inventory, \
+             patch.object(b, 'CASE_SELECTION_SHA256', None), patch.object(b, 'read_selection') as financial, \
+             patch.object(b, '_OBSOLETE_DETAIL', retained_before):
+            with patch.object(b, 'RETAINED_OBSOLETE', scope):
+                result = parent.remote_check(b'baseline', commit, successor=True)
+            self.assertTrue(result['makerPublishReadiness'])
+            self.assertFalse(result['financialAuthority'])
+            self.assertIs(inventory.call_args.kwargs['retained_checked'], True)
+            self.assertEqual(exchange.call_args.args[3:], ('GET', '/json/offers/'+b._OBSOLETE_OFFER+'?with_extra_info=true'))
+            financial.assert_not_called()
+            exchange.reset_mock()
+            inventory.reset_mock()
+            for invalid in ([], scope | {'successorCase32': b._OBSOLETE_CASE}, scope | {'expiryProofSha256': 'f'*64}):
+                with self.subTest(invalid=invalid), patch.object(b, 'RETAINED_OBSOLETE', invalid):
+                    with self.assertRaises(parent.debian.reference.Refusal):
+                        parent.remote_check(b'baseline', commit, successor=True)
+            financial.assert_not_called()
+            exchange.assert_not_called()
+            inventory.assert_not_called()
+
     def test_publication_fee_requires_the_exact_admitted_case_target_source_and_rate(self):
         case = self.case | {'ltc_fee_rate':'2000','max_ltc_fee_rate':'2500'}
         quote = Mock(return_value={'target':2,'source':'electrum','rateAtoms':2000})

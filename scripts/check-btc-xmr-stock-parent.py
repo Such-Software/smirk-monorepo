@@ -240,8 +240,11 @@ def remote_check(raw, commit, successor=False):
     retained_checked = False
     if retained_active:
         try:
-            selection = budget.read_selection(maker.read_bytes)
-            retained_checked = budget.retained_obsolete_offer(maker,selection['case32'],request,deadline.check())
+            # The financial selector binds the receipt produced by this read-only check.
+            scope = budget.RETAINED_OBSOLETE
+            need(type(scope) is dict, 'debian_stock_retained_obsolete_scope')
+            retained_checked = budget.retained_obsolete_offer(maker, scope.get('successorCase32'),
+                                                             request, deadline.check())
         except budget.Refusal as error:
             need(False, error.args[0])
     capacity = check_inventory(original, owner, request, credit_sha, retained_checked=retained_checked)
