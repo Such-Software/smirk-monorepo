@@ -37,6 +37,7 @@ export interface NativeSwapSettlementProps {
  readonly onAction?:(request:NativeSwapSettlementRequest)=>void|Promise<void>;
  readonly backupFile?:NativeSwapBackupFileView;readonly backupPreparationAvailable?:boolean;
  readonly onPrepareBackupFile?:Callback;readonly onSaveBackupFile?:Callback;readonly onReopenBackupFile?:Callback;readonly onVerifyBackupFile?:Callback;
+ readonly onDownloadColdRequest?:Callback;readonly onSelectColdResponse?:(file:File)=>void|Promise<void>;
  readonly onRefresh?:Callback;readonly onCloseView?:Callback;readonly onResumeForeground?:Callback;readonly notice?:NativeSwapSettlementReason;
 }
 const kinds:readonly string[]=['msg4','msg5','refund','refund-spend','wow-sweep'];
@@ -147,7 +148,18 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
      {props.backupFile.platform==='browser'?'Download recovery file':'Save recovery file'}</Button></div>}
    {props.backupFile?.phase==='needs-reopen'&&<div><p>A download was requested. Reopen the saved recovery file to check it.</p>
     <Button testid="native-settlement-backup-reopen" variant="secondary" disabled={!context||busy||!filePermitted('needs-reopen')} onClick={()=>fileGesture('needs-reopen')}>Reopen saved recovery file</Button></div>}
-   {props.backupFile?.phase==='preserved'&&<p role="status">Recovery file reopened and checked.</p>}
+   {props.backupFile?.phase==='preserved'&&<div><p role="status">Recovery file reopened and checked.</p>
+    {props.onDownloadColdRequest&&props.onSelectColdResponse&&<>
+     <Button testid="native-settlement-cold-request" variant="secondary" disabled={!context||busy||!metadata||props.foregroundSuspended}
+      onClick={()=>run(props.onDownloadColdRequest,Boolean(metadata&&!props.foregroundSuspended),false,
+       ()=>latest.current.backupFile?.phase==='preserved'&&!latest.current.busy&&!latest.current.foregroundSuspended)}>Save restore verification request</Button>
+     <label>Open the verification receipt from the restored wallet<input type="file" accept=".json,application/json" data-testid="native-settlement-cold-response"
+      disabled={!context||busy||!metadata||props.foregroundSuspended} onChange={event=>{
+       const file=event.currentTarget.files?.[0];event.currentTarget.value='';
+       if(file)run(()=>props.onSelectColdResponse!(file),Boolean(metadata&&!props.foregroundSuspended),false,
+        ()=>latest.current.backupFile?.phase==='preserved'&&!latest.current.busy&&!latest.current.foregroundSuspended);
+      }}/></label></>}
+   </div>}
    {props.backupFile?.phase==='pending-verification'&&<div><p>Verify the saved recovery file for this swap.</p>
     <Button testid="native-settlement-backup-verify" variant="secondary" disabled={!context||busy||!metadata||!props.onVerifyBackupFile}
      onClick={()=>run(props.onVerifyBackupFile,Boolean(metadata),false,()=>latest.current.backupFile?.phase==='pending-verification'&&latest.current.metadata.state==='ready'&&valid(latest.current.metadata.value)&&!latest.current.busy)}>

@@ -1,5 +1,6 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import {createdColdTag,verifyCreatedColdTag,readCreatedColdChallenge,type CreatedColdChallenge} from './swaps/basicswap/settlement-created-continuity';
 import {decodeSpendLedgerBackup} from './payments/spend-ledger-backup';
 import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
 import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
@@ -84,13 +85,13 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, openNativeCreatedArchiveFile, roundTripNativeCreatedArchiveFile, type NativeSettlementCreatedArchive,type NativeSettlementMultiBackupBundle,
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, inspectNativeSettlementCreatedArchive, openNativeCreatedArchiveFile, roundTripNativeCreatedArchiveFile, type NativeSettlementCreatedArchive,type NativeSettlementMultiBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
   authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
 import { captureNativeSettlementRestore, captureNativeSettlementMultiRestore, nativeRestoreCompletion, assertNativeRestoreImported,
-  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, authenticateCreatedArchiveRestart, finishCreatedArchiveRehearsal, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
+  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, authenticateCreatedArchiveRestart, finishCreatedArchiveRehearsal, consumeCompletedCreatedChallenge, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage, capturedChromeLocalStorageMatches } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
@@ -237,6 +238,9 @@ export interface NativeSettlementBackupCodec {
   identifyVersion(archive:Uint8Array):1|2|3|4;
   /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
   sealMulti(bundle:NativeSettlementMultiBackupBundle):Uint8Array;
+  inspectCreatedReadyRows(bundle:NativeSettlementCreatedArchive):ReturnType<typeof inspectNativeSettlementCreatedArchive>;
+  attestCompletedCreatedRestart(ref:NativeSettlementRestartRef):string;
+  verifyCompletedCreatedRestart(challenge:CreatedColdChallenge,tag:string):void;
   openPreservedCreatedFile(archive:Uint8Array):Promise<NativeSettlementCreatedArchive>;
   preserveCreatedArchive(bundle:NativeSettlementCreatedArchive):Promise<Uint8Array>;
   openMulti(archive:Uint8Array):NativeSettlementMultiBackupBundle;
@@ -1618,8 +1622,14 @@ export class WalletKeystore {
     const ref=await this.captureNativeSettlementRestartVersion(wallet,archive,diskDigest32,expected,signal,'created-rehearsal');
     return finishCreatedArchiveRehearsal(ref,this,wallet);
   }
+  captureCreatedArchiveContinuityRestart(wallet:UnlockedWallet,archive:Uint8Array,diskDigest32:string,
+    expected:NativeSettlementRestoreExpected,signal:AbortSignal,challenge:CreatedColdChallenge):Promise<NativeSettlementRestartRef> {
+    const request=readCreatedColdChallenge(challenge);
+    if(request.file32!==diskDigest32)return backupFail('created_challenge');
+    return this.captureNativeSettlementRestartVersion(wallet,archive,diskDigest32,expected,signal,'created-rehearsal',request);
+  }
   private async captureNativeSettlementRestartVersion(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
-    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean|'created-rehearsal'): Promise<NativeSettlementRestartRef> {
+    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean|'created-rehearsal',challenge?:CreatedColdChallenge): Promise<NativeSettlementRestartRef> {
     this.assertUnlockedWallet(wallet);
     if (this.nativeRestartActive || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
       || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== wallet.fingerprint
@@ -1739,7 +1749,8 @@ export class WalletKeystore {
       void lockTerminal.catch(refuse); await run(() => granted);
       await run(state.readLocal);
       const nonce = Object.freeze({}); state.nonce = nonce;
-      const ref = await run(() => (multi==='created-rehearsal'?authenticateCreatedArchiveRestart:multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this, wallet, lease, archive, expected, nonce));
+      const ref = await run(() => multi==='created-rehearsal'?authenticateCreatedArchiveRestart(this,wallet,lease,archive,expected,nonce,challenge):
+        (multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this,wallet,lease,archive,expected,nonce));
       state.current(); return ref;
     } catch (error) {
       pending.delete(setup); finishSetup();
@@ -1885,6 +1896,16 @@ export class WalletKeystore {
           });
         },
         inspectMulti: (bundle:NativeSettlementMultiBackupBundle) => {check();const result=inspectMulti(bundle);check();return result;},
+        inspectCreatedReadyRows:(bundle:NativeSettlementCreatedArchive)=>{
+          check();const rows=inspectNativeSettlementCreatedArchive(bundle,{ltc,btc},catalog,settlement);check();return rows;
+        },
+        attestCompletedCreatedRestart:(ref:NativeSettlementRestartRef)=>{
+          check();const challenge=consumeCompletedCreatedChallenge(ref,wallet);
+          return use(key=>{const tag=createdColdTag(key,challenge);try{return bytesToHex(tag);}finally{tag.fill(0);}});
+        },
+        verifyCompletedCreatedRestart:(challenge:CreatedColdChallenge,tag:string)=>{
+          check();use(key=>verifyCreatedColdTag(key,challenge,tag));
+        },
         openPreservedCreatedFile:async(archive:Uint8Array)=>{
           check();
           const {assertCreatedArchiveSelection,verifyArchivedCreatedChild}=await import('./swaps/basicswap/protocol-bridge-host');

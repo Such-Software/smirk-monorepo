@@ -78,12 +78,13 @@ function expectedCopy(input: unknown): NativeSettlementRestoreExpected {
 const empty = (value: unknown): boolean => !!value && typeof value === 'object'
   && [Object.prototype,null].includes(Object.getPrototypeOf(value)) && Reflect.ownKeys(value).length === 0;
 export interface NativeSettlementRecoveryInput {
-  readonly archive: Uint8Array; readonly archiveDigest32: string; readonly password: string; readonly expected: NativeSettlementRestoreExpected;
+  readonly archive: Uint8Array; readonly archiveDigest32: string; readonly password: string; readonly expected: NativeSettlementRestoreExpected; readonly coldChallenge?:Readonly<{file32:string;nonce32:string}>;
 }
 /** One attempt, phase fixed by the original extension URL, no runtime selector or authority injection. */
 export async function runNativeSettlementRecovery(input: NativeSettlementRecoveryInput): Promise<Readonly<Record<string,unknown>>> {
   check(!attempted,'one-attempt'); attempted=true;
-  const fields=data(input,['archive','archiveDigest32','password','expected']);
+  const hasChallenge=requestsCreatedArchiveFile()&&typeof input==='object'&&input!==null&&Object.hasOwn(input,'coldChallenge');
+  const fields=data(input,['archive','archiveDigest32','password','expected',...(hasChallenge?['coldChallenge']:[])]);
   check(fields.archive instanceof Uint8Array && fields.archive.buffer instanceof ArrayBuffer && fields.archive.length>0
     && fields.archive.length<=MAX_ARCHIVE && hash(fields.archiveDigest32) && typeof fields.password==='string' && fields.password.length>0 && fields.password.length<=1024,'input');
   const supplied=fields.archive as Uint8Array, archive=new Uint8Array(supplied), digest=fields.archiveDigest32 as string;
@@ -113,6 +114,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
   try {
     check(url.protocol==='chrome-extension:' && url.host===chrome.runtime.id && url.pathname==='/recovery.html'
       && !url.hash && !url.username && !url.password && url.searchParams.size===1 && (phase==='import'||phase==='verify'),'origin');
+    if(hasChallenge)check(phase==='verify','origin');
     current();window.addEventListener('pagehide',revoke);window.addEventListener('blur',revoke);document.addEventListener('visibilitychange',hidden);
     stage='platform';check(configuration.enabled && !!chrome.storage?.local && !!chrome.storage.session && typeof indexedDB.databases==='function'
       && typeof navigator.locks?.query==='function','platform');
@@ -157,6 +159,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
       }
       routeCurrent();
     }finally{codec.close();}
+    if(hasChallenge)check(version===5&&phase==='verify','archive-digest');
     if(phase==='import') {
       stage='prepare-restore';const ref=await run(()=>version===5?walletKeystore.prepareCreatedArchiveRehearsal(wallet,target!,expected):version>=2?walletKeystore.prepareNativeSettlementMultiRestore(wallet,target!,expected):walletKeystore.prepareNativeSettlementRestore(wallet,target!,expected));routeCurrent();
       stage='import';const imported=await run(()=>restoreNativeSettlement(walletKeystore,wallet,ref));routeCurrent();
@@ -165,6 +168,20 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
         && value.archiveDigest32===digest && hash(value.backendIdentity32),'import-result');
       stage='import-backend';const saved=await run(()=>readBackendConfig(storage));routeCurrent();check(saved?.url===expected.backendUrl && saved.apiStyle===expected.apiStyle,'import-backend');
       importCompleted=true;result=Object.freeze({...value,kind:version===5?'created-archive-quarantine-import':'native-settlement-ready-archive-recovery',phase,metadataDigest32:expected.metadataDigest32,resourcesRetired:true});
+    } else if(version===5&&hasChallenge) {
+      stage='capture-restart';
+      const challenge=data(fields.coldChallenge,['file32','nonce32']);
+      check(challenge.file32===digest&&hash(challenge.nonce32),'archive-digest');
+      restart=await run(()=>walletKeystore.captureCreatedArchiveContinuityRestart(wallet,archive,digest,expected,abort.signal,
+        {file32:digest,nonce32:challenge.nonce32 as string}));routeCurrent();
+      stage='verify';const verified=await run(()=>probeNativeSettlementMultiRestart(restart!));routeCurrent();restartCompleted=true;
+      stage='verify-result';
+      check(verified.caseId===expected.caseId&&verified.archiveDigest32===digest&&verified.metadataDigest32===expected.metadataDigest32
+        &&verified.initialFundingBindingRefused&&verified.fundingWindowRefused&&verified.resourcesRetired,'verify-result');
+      const signer=await run(()=>walletKeystore.captureNativeSettlementBackupCodec(wallet));
+      try{const tag=signer.attestCompletedCreatedRestart(restart);routeCurrent();
+        result=Object.freeze({kind:'created-cold-archive-verification',archiveDigest32:digest,tag,phase,resourcesRetired:true});}
+      finally{signer.close();}
     } else if(version===5) {
       stage='capture-restart';
       const reopened=await run(()=>walletKeystore.reopenCreatedArchiveRehearsal(wallet,archive,digest,expected,abort.signal));routeCurrent();

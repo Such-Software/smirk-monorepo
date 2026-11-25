@@ -433,6 +433,32 @@ export class NativeSwapSession {
       }
     });
   }
+  createdRecoveryChallenge(): Readonly<{file32:string;nonce32:string}> {
+    const handle=this.#backupHandle();
+    if(this.#busy||this.#backupFile.phase!=='preserved'||!handle.createdColdChallenge)return refuse('phase');
+    return handle.createdColdChallenge();
+  }
+  acceptCreatedRecoveryFile(file:File):Promise<void> {
+    const handle=this.#backupHandle();
+    if(this.#backupFile.phase!=='preserved'||!(file instanceof File)||file.size<1||file.size>1024)return refuse('record');
+    const request=this.createdRecoveryChallenge();
+    return this.#run(async revision=>{
+      const current=()=>{
+        this.#check();
+        if(this.#revision!==revision||this.#backupHandle()!==handle||this.#backupFile.phase!=='preserved')return refuse('changed');
+      };
+      current();
+      const receipt:unknown=JSON.parse(await file.text());
+      current();
+      if(!receipt||typeof receipt!=='object'||Array.isArray(receipt)||Object.keys(receipt).length!==5)return refuse('record');
+      const value=receipt as Record<string,unknown>;
+      if(value.kind!=='created-cold-archive-verification'||value.phase!=='verify'||value.resourcesRetired!==true
+        ||value.archiveDigest32!==request.file32||typeof value.tag!=='string'||!/^[0-9a-f]{64}$/.test(value.tag)
+        ||!handle.acceptCreatedColdReadback)return refuse('record');
+      await handle.acceptCreatedColdReadback(value.tag);
+      this.#check();this.#readBackupFile(handle);
+    });
+  }
   saveReadyBackupFile(): Promise<void> { return this.#fileGesture('save'); }
   reopenReadyBackupFile(): Promise<void> { return this.#fileGesture('reopen'); }
   #retire(handle: { close(): Promise<void> }): Promise<void> {

@@ -146,20 +146,21 @@ test('shipping funding backup counts and fingerprints retained ledger history',a
 });
 
 test('multicase held-lease continuity preserves all children and refuses stale proof or changed history',async()=>{
- for(const fault of ['none','child','stale'] as const){
+ for(const schema of [2,5])for(const fault of ['none','child','stale',...(schema===5?['created-fence']:[])] as const){
   const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
   const code=ts.transpileModule(['bindLeaderFundingLease','sameMultiBackupHistory'].map(name=>{
    const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');
   }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const proof={},lease={},reference={},prior=[{child:'old'},{child:'selected'}],successor={case:'next'};
   const baseline={ltc:{ledger:'before',latch:'same'},settlement:{case:'before'},catalog:'same',child:'same'};
+  const created={},preserved={child:{fence:'original',ciphertext:'original'}};
   const state:any={wallet:{},descriptor:{},readback:'checkpoint'},saved:any={state,host:{},phase:'finished',successor,priorProofs:[proof],
-   facts:{schema:2,ltcEnvelopeDigest32:'before',stamp:{originalV6:'00'.repeat(32)},components:baseline,multiBundle:{children:prior}}};
+   facts:{schema,...(schema===5?{createdProof:created}:{}),ltcEnvelopeDigest32:'before',stamp:{originalV6:'00'.repeat(32)},components:baseline,multiBundle:{schema,children:prior,...(schema===5?{preserved,history:[]}:{})}}};
   let reads=0,checks=0;
   const owner=()=>{checks++;if(fault==='stale'&&checks>3)throw Error('stale');};
   const run=new Function('fundingContinuity','backupJob','fundingContinuityOwner','refused','claimLtcMultiFundingLeaseContinuity','claimLtcFundingLeaseContinuity','hexToBytes','collectLeaderMultiBackupPass','backupComponentFacts','canonicalJson','collectLeaderBackupPass','assertLtcFundingLeaseContinuity','settlementPair','proofsForAsset',code+';return bindLeaderFundingLease;')(
-   ()=>saved,(_state:unknown,fn:()=>Promise<unknown>)=>fn(),owner,()=>Error('refused'),(_lease:unknown,_wallet:unknown,_digest:unknown,_descriptor:unknown,proofs:unknown[])=>{assert.equal(proofs[0],proof);return {};},
-   ()=>{throw Error('wrong v1 path');},hexToBytes,async()=>{reads++;return {components:{...baseline,ltc:{ledger:'after',latch:'same'},settlement:successor},children:fault==='child'?[{child:'changed'},prior[1]]:prior};},
+   ()=>saved,(_state:unknown,fn:()=>Promise<unknown>)=>fn(),owner,()=>Error('refused'),(_lease:unknown,_wallet:unknown,_digest:unknown,_descriptor:unknown,proofs:unknown[],actualCreated:unknown)=>{assert.equal(proofs[0],proof);assert.equal(actualCreated,schema===5?created:undefined);return {};},
+   ()=>{throw Error('wrong v1 path');},hexToBytes,async(...args:unknown[])=>{reads++;assert.equal(args.at(-1),schema===5);return {...(schema===5?{preserved:fault==='created-fence'?{child:{...preserved.child,fence:'changed'}}:preserved}:{}),components:{...baseline,ltc:{ledger:'after',latch:'same'},settlement:successor},children:fault==='child'?[{child:'changed'},prior[1]]:prior};},
    (v:unknown)=>v,canonicalJson,()=>{throw Error('wrong v1 path');},()=>{},()=>LEGACY_NATIVE_CHAIN_PAIR,(values:unknown[],wallet:unknown,asset:string)=>{assert.equal(asset,'ltc');assert.equal(wallet,state.wallet);assert.deepEqual(values,[proof]);return values;});
   if(fault==='none'){await run(reference,lease);assert.equal(saved.phase,'ready');assert.equal(reads,2);}
   else {await assert.rejects(run(reference,lease));assert.equal(saved.failed,true);}
@@ -167,20 +168,21 @@ test('multicase held-lease continuity preserves all children and refuses stale p
 });
 
 test('multicase funding owns fresh proofs until abandonment and retires them on drift',async()=>{
- for(const drift of [false,true]){
+ for(const schema of [2,5])for(const drift of [false,true]){
   const source=readFileSync(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
-  const names=['beginLeaderMultiFundingWatch','retireMultiFundingProofs','abandonLeaderFundingContinuity','sameMultiBackupHistory'];
+  const names=['beginLeaderMultiFundingWatch','beginLeaderCreatedFundingWatch','beginMultiFundingWatch','retireMultiFundingProofs','abandonLeaderFundingContinuity','sameMultiBackupHistory'];
   const code=ts.transpileModule(names.map(name=>{const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree).replace(/^export /,'');}).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-  const host={},proof={},verified={},capability={},binding={},wallet={},file:any={closed:false,phase:'verified'},bundle:any={schema:2,selected:{},components:{ltc:{ledger:'ledger'}},children:[{id:'child'}]};
+  const host={},proof={},verified={},capability={},binding={},wallet={},file:any={closed:false,...(schema===5?{}:{phase:'verified'})},bundle:any={schema,...(schema===5?{history:[],preserved:{child:{ciphertext:'original'}}}:{}),selected:{},components:{ltc:{ledger:'ledger'}},children:[{id:'child'}]};
   const state:any={wallet,fundingBinding:binding,readback:'checkpoint',descriptor:{},backupResources:new Set()};
   const stamp:any={state,originalV6:'00'.repeat(32)},multi=new WeakMap([[verified,{host,file,stamp,bundle,claimed:false}]]),consents=new WeakMap([[capability,{state,action:'register-wow-watch'}]]),bindings=new WeakMap([[binding,{acknowledgement:{}}]]),stored=new WeakMap(),continuities=new WeakMap(),proofs=new WeakMap([[proof,{}]]);let closed=0,reads=0,proofClosed=0;
-  const api=new Function('NativeSettlementBackupRefusal','leaderMultiBackupVerified','settledSourceProofs','closeNativeSettledSourceProof','readyBackupOwner','actionConsents','refused','fundingBindings','backupComponentFacts','backupLtcEnvelopeDigest','leaderBackupVerified','fundingContinuities','backupJob','fundingContinuityOwner','WalletKeystore','hexToBytes','collectLeaderMultiBackupPass','canonicalJson','settlementPair',code+';return {beginLeaderMultiFundingWatch,abandonLeaderFundingContinuity};')(
-   Error,multi,proofs,(p:object)=>{proofClosed++;proofs.delete(p);},()=>state,consents,()=>Error('refused'),bindings,(v:unknown)=>v,()=> 'digest',stored,continuities,
+  const api=new Function('createdArchiveClaims','assertCreatedFundingRelease','NativeSettlementBackupRefusal','leaderMultiBackupVerified','settledSourceProofs','closeNativeSettledSourceProof','readyBackupOwner','actionConsents','refused','fundingBindings','backupComponentFacts','backupLtcEnvelopeDigest','leaderBackupVerified','fundingContinuities','backupJob','fundingContinuityOwner','WalletKeystore','hexToBytes','collectLeaderMultiBackupPass','canonicalJson','settlementPair',code+';return {beginLeaderMultiFundingWatch,beginLeaderCreatedFundingWatch,abandonLeaderFundingContinuity};')(
+   schema===5?multi:new WeakMap(),()=>{assert.equal(schema,5);},Error,schema===5?new WeakMap():multi,proofs,(p:object)=>{proofClosed++;proofs.delete(p);},()=>state,consents,()=>Error('refused'),bindings,(v:unknown)=>v,()=> 'digest',stored,continuities,
    (_state:unknown,fn:()=>Promise<unknown>)=>fn(),()=>{if(!proofs.has(proof))throw Error('stale');},
    {utxoSpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'ltc');return {openBackupSnapshot:async()=>({async close(){closed++;}})};}},hexToBytes,
-   async()=>({components:bundle.components,children:++reads===2&&drift?[]:bundle.children}),canonicalJson,()=>LEGACY_NATIVE_CHAIN_PAIR);
-  if(drift)await assert.rejects(api.beginLeaderMultiFundingWatch(host,verified,capability,[proof]));
-  else {const ref=await api.beginLeaderMultiFundingWatch(host,verified,capability,[proof]);assert(proofs.has(proof));api.abandonLeaderFundingContinuity(ref);}
+   async(...args:unknown[])=>{assert.equal(args.at(-1),schema===5);reads++;return {components:bundle.components,children:schema===2&&reads===2&&drift?[]:bundle.children,...(schema===5?{preserved:drift?{child:{ciphertext:'changed'}}:bundle.preserved}:{})};},canonicalJson,()=>LEGACY_NATIVE_CHAIN_PAIR);
+  const begin=schema===5?api.beginLeaderCreatedFundingWatch:api.beginLeaderMultiFundingWatch;
+  if(drift)await assert.rejects(begin(host,verified,capability,[proof]));
+  else {const ref=await begin(host,verified,capability,[proof]);assert(proofs.has(proof));api.abandonLeaderFundingContinuity(ref);}
   assert.equal(closed,1);assert.equal(proofClosed,1);assert(!proofs.has(proof));assert.equal(state.backupResources.size,0);
  }
 });

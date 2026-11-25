@@ -107,7 +107,10 @@ test('preservation reads the saved file, rechecks the source and refuses replace
   const {tmpdir}=await import('node:os'),{join}=await import('node:path');
   const directory=await mkdtemp(join(tmpdir(),'smirk-preservation-test-'));
   t.after(()=>rm(directory,{recursive:true,force:true}));
+  const {createdColdTag,verifyCreatedColdTag}=await import('../settlement-created-continuity');
+  const walletKey=crypto.getRandomValues(new Uint8Array(32));
   const key='__inertCreatedFile'+identity++,wallet={},bundle={fixture:'preserved'},codec={
+    verifyCompletedCreatedRestart:(challenge:Parameters<typeof verifyCreatedColdTag>[1],tag:string)=>verifyCreatedColdTag(walletKey,challenge,tag),
     preserveCreatedArchive:async()=>bytes(),
     openPreservedCreatedFile:async(input:Uint8Array)=>{assert.deepEqual(input,bytes());return bundle;},
   };
@@ -129,18 +132,24 @@ test('preservation reads the saved file, rechecks the source and refuses replace
       b.onLoad({filter:/.*/,namespace:'inert'},args=>({contents:'const m=globalThis['+JSON.stringify(key)+'];'+sources[args.path]}));
     }}]});
   const {prepareCreatedArchiveFile}=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0]!.contents).toString('base64'));
-  for(const mode of ['original','replaced','changed-source']){
+  for(const mode of ['original','wrong-answer','replaced','changed-source']){
     file=join(directory,mode+'.smkr');
     const owner=await prepareCreatedArchiveFile(wallet,codec,bundle,new AbortController().signal,()=>{});
     try{
+      assert.throws(()=>owner.challenge());
       await owner.save();assert.equal(owner.view().phase,'needs-reopen');
       if(mode==='replaced'){await writeFile(file,new Uint8Array(bytes().length));await assert.rejects(owner.reopen());continue;}
       await owner.reopen();
       if(mode==='changed-source'){await assert.rejects(owner.verify(codec,{fixture:'changed'}));continue;}
       const receipt=await owner.verify(codec,bundle);
       assert.equal(receipt.financialAuthority,false);assert.equal(owner.view().phase,'preserved');
+      const request=owner.challenge();
+      const response=Buffer.from(createdColdTag(walletKey,request)).toString('hex');
+      if(mode==='wrong-answer')assert.throws(()=>owner.claimColdReadback(codec,'00'.repeat(32)));
+      else {const claimed=owner.claimColdReadback(codec,response);assert.equal(claimed.closed,false);}
+      assert.throws(()=>owner.claimColdReadback(codec,response));assert.throws(()=>owner.challenge());
       await assert.rejects(owner.verify(codec,bundle));
     }finally{await owner.close();}
   }
-  assert.equal(opened,1);
+  assert.equal(opened,2);
 });

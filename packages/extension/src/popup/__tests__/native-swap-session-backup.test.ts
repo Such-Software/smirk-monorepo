@@ -185,3 +185,18 @@ test('cold manager presentation remains separate from disabled original authorin
  const view=manager.view();assert.equal(view.settlementPreparation,'available');
  assert.deepEqual(view.settlementActions,[]);assert.equal(m.metadataReads,0);assert.deepEqual(m.calls,[]);
 });
+
+test('a cold verification receipt applies only to the same preserved file and active settlement',async t=>{
+  const {m,manager,handle}=await model(t,'preserved');
+  const request={file32:'12'.repeat(32),nonce32:'13'.repeat(32)};
+  Object.assign(handle,{createdColdChallenge:()=>request,async acceptCreatedColdReadback(tag:string){m.calls.push('cold-accepted');assert.equal(tag,'14'.repeat(32));m.phase='verified';}});
+  const response={kind:'created-cold-archive-verification',phase:'verify',archiveDigest32:request.file32,resourcesRetired:true,tag:'14'.repeat(32)};
+  const file=(value:unknown)=>new File([JSON.stringify(value)],'receipt.json');
+  assert.deepEqual(manager.createdRecoveryChallenge(),request);
+  for(const change of [{archiveDigest32:'15'.repeat(32)},{resourcesRetired:false},{phase:'import'},{extra:true},{tag:'invalid'}]){
+    await assert.rejects(manager.acceptCreatedRecoveryFile(file({...response,...change})));
+  }
+  assert(!m.calls.includes('cold-accepted'));
+  await manager.acceptCreatedRecoveryFile(file(response));assert.equal(manager.view().backupFile.phase,'verified');
+  assert.throws(()=>manager.createdRecoveryChallenge());assert(m.calls.includes('cold-accepted'));
+});

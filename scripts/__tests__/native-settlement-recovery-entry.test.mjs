@@ -9,7 +9,7 @@ const {NativeSettlementBackupRefusal}=await tsImport(compiledAuthorityUrl,import
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const algorithm='BasicSwap/LTC-WOW/leader-settlement/v1';
 let identity=0;
-async function environment(t,{phase='import',version=1,created=false,occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
+async function environment(t,{phase='import',version=1,created=false,withChallenge=false,occupied=false,failRestore=false,wrongResult=false,holdRestore=false,cleanupFailure=false}={}){
  const calls=[],listeners=new Map(),archive=randomBytes(96),password=randomBytes(32).toString('hex');
  const source={sourceCommit40:'a'.repeat(40),nativeInputsDigest32:hash('inputs'),productWasmDigest32:hash('product'),productGlueDigest32:hash('glue'),walletWasmDigest32:hash('wallet'),algorithmId:algorithm};
  const expected={caseId:hash('case'),descriptorDigest32:hash('descriptor'),source,metadataDigest32:hash('metadata'),backendUrl:'https://source.invalid/api/v1',apiStyle:'namespaced'};
@@ -24,6 +24,7 @@ async function environment(t,{phase='import',version=1,created=false,occupied=fa
  captureNativeUnlockAdmission(signal){calls.push('admission');if(phase==='import')assert.equal(signal,registeredSignal);else registeredSignal=signal;return admission;},
  async unlockForNative(value,permit){calls.push('unlock');assert.equal(value===password,true);assert.equal(permit,admission);return wallet;},assertUnlockedWallet(value){assert.equal(value,wallet);},
  async captureNativeSettlementBackupCodec(value){calls.push('codec');assert.equal(value,wallet);return{identifyVersion(bytes){calls.push('version');assert.equal(hash(bytes),hash(archive));if(version===5)throw new NativeSettlementBackupRefusal('schema');return version;},
+   attestCompletedCreatedRestart(value){assert.equal(value,restart);assert(calls.includes('probe-multi'));calls.push('cold-attest');return hash('fixture-tag');},
    async openPreservedCreatedFile(bytes){assert.equal(hash(bytes),hash(archive));calls.push('created-authenticated');},close(){calls.push('close-codec');}};},
  async prepareNativeSettlementRestore(value,tgt,context){calls.push('prepare');assert.equal(value,wallet);assert.equal(tgt,target);assert.deepEqual(context,expected);return ref;},
  async captureNativeSettlementRestart(value,bytes,digest,context,signal){calls.push('restart');assert.equal(value,wallet);assert.equal(signal,registeredSignal);assert.deepEqual(context,expected);assert.equal(hash(bytes),digest);return restart;},
@@ -36,7 +37,11 @@ async function environment(t,{phase='import',version=1,created=false,occupied=fa
  env.keystore.prepareCreatedArchiveRehearsal=async(...args)=>{calls.push('prepare-created');assert(phase==='import'&&version===5&&created);return env.keystore.prepareNativeSettlementRestore(...args);};
  env.keystore.reopenCreatedArchiveRehearsal=async(value,bytes,digest,context,signal)=>{calls.push('reopen-created');assert.equal(value,wallet);assert.equal(signal,registeredSignal);
   assert.deepEqual(context,expected);assert.equal(hash(bytes),digest);return{kind:'created-archive-quarantine-reopened',archiveDigest32:digest,readyCases:3,preservedChildren:1,financialAuthority:wrongResult};};
- env.probeMulti=async(...args)=>{calls.push('probe-multi');assert.equal(version,2);return env.probe(...args);};
+ env.keystore.captureCreatedArchiveContinuityRestart=async(value,bytes,digest,context,signal,challenge)=>{
+   calls.push('cold-continuity-restart');assert(withChallenge&&version===5&&created);assert.equal(challenge.file32,digest);
+   assert.equal(challenge.nonce32,hash('fixture nonce'));return env.keystore.captureNativeSettlementRestart(value,bytes,digest,context,signal);
+ };
+ env.probeMulti=async(...args)=>{calls.push('probe-multi');assert([2,5].includes(version));return env.probe(...args);};
  const originals=new Map();function install(name,value){originals.set(name,Object.getOwnPropertyDescriptor(globalThis,name));Object.defineProperty(globalThis,name,{configurable:true,value});}
  install('__recoveryUnit',env);install('location',{href:`chrome-extension://testidentity/recovery.html?phase=${phase}`});install('chrome',{runtime:{id:'testidentity'},storage:{local:{async get(){calls.push('local-inventory');return occupied?{occupied:true}:{};}},session:{async get(){calls.push('session-inventory');return{};}}}});
  install('window',{addEventListener(name,fn){listeners.set(name,fn);},removeEventListener(name){listeners.delete(name);}});
@@ -56,7 +61,7 @@ async function environment(t,{phase='import',version=1,created=false,occupied=fa
  const output=await build({entryPoints:[resolve('packages/extension/src/recovery/native-settlement-restore.ts')],bundle:true,write:false,format:'esm',platform:'node',logLevel:'silent',plugins:[{name:'inert-recovery-model',setup(plugin){plugin.onResolve({filter:/.*/},args=>Object.hasOwn(modules,args.path)?{path:args.path,namespace:'model'}:null);plugin.onLoad({filter:/.*/,namespace:'model'},args=>({contents:modules[args.path],loader:'js'}));}}]});
  const module=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0].contents).toString('base64')+'#'+identity++);
  t.after(()=>{release();archive.fill(0);for(const[name,value]of originals){if(value)Object.defineProperty(globalThis,name,value);else Reflect.deleteProperty(globalThis,name);}});
- return{env,calls,archive,expected,entered,release,listeners,project:module.nativeSettlementRecoveryFailure,run:()=>module.runNativeSettlementRecovery({archive,archiveDigest32:hash(archive),password,expected})};
+ return{env,calls,archive,expected,entered,release,listeners,project:module.nativeSettlementRecoveryFailure,run:()=>module.runNativeSettlementRecovery({archive,archiveDigest32:hash(archive),password,expected,...(withChallenge?{coldChallenge:{nonce32:hash('fixture nonce'),file32:hash(archive)}}:{})})};
 }
 test('import uses original singleton, target and unlock admission in order, returns only after cleanup',async t=>{
  const e=await environment(t),result=await e.run();assert.equal(result.state,'imported-awaiting-historical-verification');assert.equal(result.resourcesRetired,true);
@@ -191,4 +196,20 @@ for(const phase of ['import','verify'])test('the private V5 '+phase+' reads the 
 test('the V5 rehearsal rejects a report with financial authority',async t=>{
  const e=await environment(t,{version:5,created:true,phase:'verify',wrongResult:true});await assert.rejects(e.run());
  assert(e.calls.includes('reopen-created'));assert.equal(e.calls.at(-1),'lock');
+});
+
+test('a V5 continuity response requires the genuine native multi-case probe before attestation',async t=>{
+ const e=await environment(t,{phase:'verify',version:5,created:true,withChallenge:true});
+ const result=await e.run();assert.equal(result.kind,'created-cold-archive-verification');assert.equal(result.tag,hash('fixture-tag'));
+ assert(e.calls.indexOf('probe-multi')<e.calls.indexOf('cold-attest'));assert.equal(e.calls.at(-1),'lock');
+});
+test('a failed native Ready probe emits no continuity response and does not use the storage-only receipt',async t=>{
+ const e=await environment(t,{phase:'verify',version:5,created:true,withChallenge:true});
+ e.env.probeMulti=async()=>{throw new Error('synthetic native child refusal');};
+ await assert.rejects(e.run());assert(!e.calls.includes('cold-attest'));assert(!e.calls.includes('reopen-created'));
+ assert(e.calls.includes('close-restart'));assert.equal(e.calls.at(-1),'lock');
+});
+test('a challenge cannot trigger an import into a cold target',async t=>{
+ const e=await environment(t,{phase:'import',version:5,created:true,withChallenge:true});
+ await assert.rejects(e.run());assert(!e.calls.includes('stage'));assert(!e.calls.includes('unlock'));
 });
