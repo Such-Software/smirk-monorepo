@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {access,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {rollup} from 'rollup';
 import {test} from 'node:test';
 import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
+import {privateAliceBtcPlugin, diagnosticManifest, loginOnlyRules} from './native-p8-alice-btc-private-plugin';
 import {estimateP2wpkhVsize} from '../../core/src/payments/utxo-size';
 
 const candidate=(prefix:string, value:number)=>({id:prefix.repeat(64),value});
@@ -71,4 +76,33 @@ test('a later stable BTC height requires the identical confirmed inputs and aggr
   assert.throws(()=>verify(44,44,[first,{...added,vout:2}]),/outpoints-changed/);
   assert.throws(()=>verify(44,44,[first,{...added,value:100001}]),/outpoints-changed/);
   assert.throws(()=>verify(44,44,[first,{...added,height:0}]),/listing-output/);
+});
+
+
+test('private policy files are written after successful ordinary output and preserve a failed graph error',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'smirk-private-btc-rollup-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const output=join(root,'packages','extension','dist');
+  const input='private-policy-test-entry';
+  const fixture=(code:string)=>({
+    name:'private-policy-test-input',
+    resolveId(id:string){return id===input?'\0'+input:null;},
+    load(id:string){return id==='\0'+input?code:null;},
+  });
+  await assert.rejects(()=>rollup({input,plugins:[privateAliceBtcPlugin(root),
+    fixture('import "./fixture-explicit-missing.js";')]}),/Could not resolve.*fixture-explicit-missing/);
+  await assert.rejects(access(output),/ENOENT/);
+  const bundle=await rollup({input,plugins:[privateAliceBtcPlugin(root),fixture('export const fixture = true;'),{
+    name:'ordinary-policy-output-fixture',
+    async writeBundle(){
+      await writeFile(join(output,'manifest.json'),'ordinary manifest');
+      await writeFile(join(output,'background.js'),'ordinary background');
+    },
+  }]});
+  try {
+    await bundle.write({dir:output,format:'es'});
+    assert.deepEqual(JSON.parse(await readFile(join(output,'manifest.json'),'utf8')),diagnosticManifest);
+    assert.deepEqual(JSON.parse(await readFile(join(output,'alice-primary-rules.json'),'utf8')),loginOnlyRules);
+    assert.equal(await readFile(join(output,'background.js'),'utf8'),'chrome.runtime.onInstalled.addListener(() => {});\n');
+  }finally{await bundle.close();}
 });

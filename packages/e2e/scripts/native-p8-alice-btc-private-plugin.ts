@@ -3,7 +3,7 @@ import { realpathSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
-const popupSha256 = '65902b77bfc7bfffbcf93772e43de4b0196d1a2c3a15a7e9c29f390abd02da62';
+const popupSha256 = '9e6e28de411884ae6976611def5608df185fa98347f03c33e8dc24949ebf09aa';
 
 export const privateAliceBtcMode = 'private-alice-btc-first-use';
 export function assertPrivateAliceBtcBuild(command: string, mode: string, env: NodeJS.ProcessEnv): void {
@@ -26,6 +26,7 @@ const coreImports = new Map([
   ['state/platform', 'state/platform.js'],
   ['keystore', 'keystore.js'],
   ['payments/utxo-spend-ledger', 'payments/utxo-spend-ledger.js'],
+  ['payments/utxo-size', 'payments/utxo-size.js'],
 ]);
 
 /** Active only in the private config. Neither popup source nor Core exports change. */
@@ -41,11 +42,17 @@ export function privateAliceBtcPlugin(root: string): Plugin {
     enforce: 'pre',
     config(_config, { command, mode }) { assertPrivateAliceBtcBuild(command, mode, process.env); },
     transform(code, id) { return id === popup ? { code: bindPrivateAliceBtcPopup(code, frame), map: null } : null; },
-    closeBundle() {
-      const output = resolve(root, 'packages/extension/dist');
-      writeFileSync(resolve(output, 'alice-primary-rules.json'), JSON.stringify(loginOnlyRules));
-      writeFileSync(resolve(output, 'manifest.json'), JSON.stringify(diagnosticManifest)+'\n');
-      writeFileSync(resolve(output, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});\n');
+    writeBundle: {
+      order: 'post',
+      sequential: true,
+      handler(options) {
+        const output = resolve(root, 'packages/extension/dist');
+        if (!options.dir || resolve(options.dir) !== output)
+          throw new Error('Private Alice BTC output directory differs.');
+        writeFileSync(resolve(output, 'alice-primary-rules.json'), JSON.stringify(loginOnlyRules));
+        writeFileSync(resolve(output, 'manifest.json'), JSON.stringify(diagnosticManifest)+'\n');
+        writeFileSync(resolve(output, 'background.js'), 'chrome.runtime.onInstalled.addListener(() => {});\n');
+      },
     },
     async resolveId(id, importer) {
       if (importer !== coordinator || !id.startsWith(corePrefix)) return null;
