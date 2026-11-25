@@ -406,7 +406,8 @@ test('actual restore rejects extra own Chrome fields including prototype-named p
   }
 });
 
-for(const version of [2,3,4])test(`v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
+for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Created child in the encrypted wallet file and keeps the ordinary restore closed':
+ `v${version} restores exact ciphertext and distinct unsigned and signed holds without granting funding`,async()=>{
  const original=await fixture();let bundle:any=multiBundle(original, true);
  if(version>=3){
    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
@@ -417,7 +418,7 @@ for(const version of [2,3,4])test(`v${version} restores exact ciphertext and dis
  }
  const ledger = decodeSpendLedgerBackup(bundle.components.ltc.ledger);
  const sourceLedger = original.lc.open(ledger);
- if (version === 4) {
+ if (version >= 4) {
   const history: NativeRetainedHistory[] = [];
   for (const {ciphertextHex,...header} of bundle.components.settlement.cases) {
    const record = original.sc.open({...header,ciphertext:hexToBytes(ciphertextHex)});
@@ -448,6 +449,118 @@ for(const version of [2,3,4])test(`v${version} restores exact ciphertext and dis
   assert.throws(()=>original.codec.sealMulti({...bundle,history:[{...refunded,caseId:bundle.selected.caseId}]}),/history_binding/);
  }
 
+ if(version===5){
+  try{
+   const {validateNativeSettlementCreatedArchive,inspectNativeSettlementCreatedArchive,encodeNativeSettlementCreatedArchive,
+    decodeNativeSettlementCreatedArchive,roundTripNativeCreatedArchiveFile,openNativeCreatedArchiveFile,backupAad}=await import('../settlement-backup');
+   const {decryptWithAad}=await import('../../../crypto'),{deriveAppEncryptionKey}=await import('../../../nostr/app-enc');
+   const {requireNostrKeySource}=await import('../../../nostr/session-roots'),{hkdf}=await import('@noble/hashes/hkdf');
+   const prior=decodeNativeBackup(original.codec.sealMulti(bundle)),fingerprint=original.wallet.fingerprint;
+   const app=deriveAppEncryptionKey(requireNostrKeySource(original.wallet),'\0Smirk/internal/native-settlement-backup/v1','BasicSwap/LTC-WOW/mainnet/leader');
+   const key=hkdf(sha256,app.privateKey,hexToBytes(fingerprint),enc.encode('Smirk/wallet/BasicSwap/LTC-WOW/mainnet/settlement-backup-key/v1\0'),32);
+   try{
+    const v4body=decryptWithAad(prior.ciphertext,key,backupAad(prior.header));assert.equal(JSON.parse(new TextDecoder().decode(v4body)).schema,4);v4body.fill(0);
+    const operation=structuredClone(sourceLedger.operations.find(row=>row.state==='ReservedUnsigned')!);
+    operation.id=h(725);operation.plan.inputs[0]!.txid=h(726);operation.planDigest=jd(operation.plan);
+    const session=h(727),namespace=digest(concatBytes(enc.encode('Smirk/reverse-requester-leader/protocol-namespace/v1\0'),hexToBytes(session)));
+    const ciphertext=new Uint8Array(75).fill(37),checksum=digest(ciphertext);
+    Object.assign(operation.protocol!.association,{session,namespace,checkpoint:checksum,checkpointRevision:'1',graph:h(728)});
+    const ledger=original.lc.seal({...sourceLedger,operations:[...sourceLedger.operations,operation]});
+    bundle.components.ltc.ledger=encodeSpendLedgerBackup(ledger);
+    assert.throws(()=>original.codec.sealMulti(bundle),/missing_protocol_hold/);
+    const child={namespace32:namespace,fence:{present:true,value:{version:1,state:'released',token32:h(729)}},
+      record:{present:true,ciphertextHex:bytesToHex(ciphertext),digest32:checksum}};
+    const input={...bundle,schema:5,kind:'ready-maker-preserved-created-backup',preserved:{
+      packetSha256:'b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',
+      operation32:operation.id,session32:session,graphDigest32:h(728),planDigest32:operation.planDigest,child}};
+    const btc=await original.ks.captureUtxoLedgerCodec(original.wallet,'btc');
+    const inspect=(candidate:any)=>inspectNativeSettlementCreatedArchive(candidate,{ltc:original.lc,btc},original.cc,original.sc);
+    const ready=inspect(input);
+    assert.equal(ready.length,bundle.components.settlement.cases.length);assert(!ready.some(row=>row.namespace32===namespace));
+    assert.deepEqual(decodeNativeSettlementCreatedArchive(encodeNativeSettlementCreatedArchive(input)),input);
+    await assert.rejects(original.codec.preserveCreatedArchive(input),/created_archive_closed/);
+    const file=roundTripNativeCreatedArchiveFile(input,fingerprint,prior.header.encryptedKeystoreJson,key,{ltc:original.lc,btc},original.cc,original.sc);
+    const readFile=(bytes:Uint8Array)=>openNativeCreatedArchiveFile(bytes,fingerprint,key,{ltc:original.lc,btc},original.cc,original.sc);
+    assert.deepEqual(readFile(file),input);
+    await assert.rejects(original.codec.openPreservedCreatedFile(file),/created_archive_closed/);
+    // Exercise the real cold import and restart stores with a synthetic child. The production
+    // native opener stays closed in this test build, so only that read is supplied by the fixture.
+    const model=targetModel(),cold=new WalletKeystore(model.storage),signal=new AbortController().signal;
+    const capture=cold.captureNativeSettlementBackupCodec.bind(cold);
+    cold.captureNativeSettlementBackupCodec=async(wallet)=>{
+      const codec=await capture(wallet);
+      return {...codec,openPreservedCreatedFile:async(bytes)=>{
+        const result=readFile(bytes);
+        assert.deepEqual(result.preserved.child,child);
+        return result;
+      }};
+    };
+    const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:input.selected.descriptorDigest32,
+      source:input.source,metadataDigest32:cd(input.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
+    let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
+    try{
+      target=await cold.stageNativeSettlementRestoreHeader(file,digest(file),signal);
+      const wallet=await cold.unlockForNative(original.password,cold.captureNativeUnlockAdmission(signal));
+      const ref=await cold.prepareCreatedArchiveRehearsal(wallet,target,expected);
+      const imported=await restoreNativeSettlement(cold,wallet,ref);
+      assert.equal(imported.state,'imported-awaiting-historical-verification');
+      const records=model.databases.get(PROTOCOL_DB)!.records!,fences=model.databases.get(PROTOCOL_DB)!.fences!;
+      assert.equal(records.length,input.children.length+1);
+      assert.deepEqual(records.find(row=>row.key===namespace)?.value,ciphertext);
+      assert.equal(fences.find(row=>row.key===namespace)?.value.state,'released');
+      assert.deepEqual(model.databases.get(LTC_LEDGER_DB)!.wallets![0]!.value,ledger);
+      await cold.closeNativeSettlementRestoreTarget(target);target=undefined;
+      api.setBaseUrl(expected.backendUrl);api.setWalletApiStyle(expected.apiStyle);
+      const receipt=await cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal);
+      assert.equal(receipt.readyCases,input.children.length);assert.equal(receipt.preservedChildren,1);
+      assert.equal(receipt.financialAuthority,false);
+      assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,imported.state);
+      const revoked=new AbortController(),complete=cold.completeNativeSettlementRestartLease.bind(cold);
+      cold.completeNativeSettlementRestartLease=async(lease,ref)=>{
+        model.onNextDetach(()=>revoked.abort());
+        return complete(lease,ref);
+      };
+      await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,revoked.signal));
+      cold.completeNativeSettlementRestartLease=complete;
+      assert(revoked.signal.aborted);assert.equal(model.held.size,0);
+      const canceled=new AbortController(),verifyLocal=cold.verifyNativeSettlementRestartLocal.bind(cold);
+      let calls=0,readEntered!:()=>void,releaseRead!:()=>void,finished=false;
+      const entered=new Promise<void>(resolve=>{readEntered=resolve;});
+      const blocked=new Promise<void>(resolve=>{releaseRead=resolve;});
+      cold.verifyNativeSettlementRestartLocal=async lease=>{
+        if(++calls===3){readEntered();await blocked;}
+        return verifyLocal(lease);
+      };
+      const secondPass=cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,canceled.signal);
+      const rejected=assert.rejects(secondPass).then(()=>{finished=true;});
+      try{
+        await entered;canceled.abort();await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(finished,false);assert(model.held.size>0);
+      }finally{releaseRead();await rejected;cold.verifyNativeSettlementRestartLocal=verifyLocal;}
+      assert.equal(model.held.size,0);
+      records.splice(records.findIndex(row=>row.key===namespace),1);
+      await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal));
+    }finally{if(target)await cold.closeNativeSettlementRestoreTarget(target);await cold.lock();model.restore();}
+    const envelope=decodeNativeBackup(file),opened=decryptWithAad(envelope.ciphertext,key,backupAad(envelope.header));
+    const restored=decodeNativeSettlementCreatedArchive(opened);opened.fill(0);
+    assert.deepEqual(inspect(restored),ready);assert.deepEqual(restored.preserved.child,child);
+    assert.deepEqual(restored.components.ltc.ledger,bundle.components.ltc.ledger);
+    assert.deepEqual(restored.children,bundle.children);assert.deepEqual(restored.history,bundle.history);
+    for(const field of ['operation32','planDigest32','graphDigest32','packetSha256'])assert.throws(()=>inspect({...input,preserved:{...input.preserved,[field]:h(999)}}));
+    const otherBytes=Uint8Array.from(ciphertext);otherBytes[0]!^=1;
+    const replaced={...child,record:{present:true,ciphertextHex:bytesToHex(otherBytes),digest32:digest(otherBytes)}};
+    assert.throws(()=>inspect({...input,preserved:{...input.preserved,child:replaced}}),/created_ledger/);
+    assert.throws(()=>inspect({...input,preserved:{...input.preserved,operation32:sourceLedger.operations[0]!.id}}));
+    assert.throws(()=>validateNativeSettlementCreatedArchive({...input,preserved:{...input.preserved,child:bundle.children[0].child}}));
+    assert.throws(()=>validateNativeSettlementCreatedArchive({...input,preserved:{...input.preserved,child:{...child,
+      fence:{present:true,value:{...child.fence.value,state:'held'}}}}}));
+    assert.throws(()=>original.codec.openMulti(file));assert.throws(()=>original.codec.identifyVersion(file));
+    const altered=Uint8Array.from(file);altered[altered.length-1]!^=1;
+    const bad=decodeNativeBackup(altered);assert.throws(()=>decryptWithAad(bad.ciphertext,key,backupAad(bad.header)));
+   }finally{app.privateKey.fill(0);key.fill(0);}
+  }finally{original.close();}
+  return;
+ }
  const incomplete = multiBundle(original);
  incomplete.components.ltc.ledger = bundle.components.ltc.ledger;
  assert.throws(() => original.codec.sealMulti(incomplete), /missing_protocol_hold/);

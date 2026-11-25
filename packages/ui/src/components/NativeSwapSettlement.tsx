@@ -23,7 +23,7 @@ export type NativeSwapSettlementRequest=
  |Readonly<{action:'publish-recovery';kind:'refund'|'refund-spend'|'wow-sweep';retry:boolean}>;
 export type NativeSwapSettlementActionName=Exclude<NativeSwapSettlementRequest['action'],'publish-recovery'>|`publish-recovery:${'refund'|'refund-spend'|'wow-sweep'}`;
 export interface NativeSwapBackupFileView {
- readonly phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'verified'|'failed'|'closed';
+ readonly phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'preserved'|'verified'|'failed'|'closed';
  readonly platform:'browser'|'desktop'|null;
 }
 type Callback=()=>void|Promise<void>;
@@ -147,6 +147,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
      {props.backupFile.platform==='browser'?'Download recovery file':'Save recovery file'}</Button></div>}
    {props.backupFile?.phase==='needs-reopen'&&<div><p>A download was requested. Reopen the saved recovery file to check it.</p>
     <Button testid="native-settlement-backup-reopen" variant="secondary" disabled={!context||busy||!filePermitted('needs-reopen')} onClick={()=>fileGesture('needs-reopen')}>Reopen saved recovery file</Button></div>}
+   {props.backupFile?.phase==='preserved'&&<p role="status">Recovery file reopened and checked.</p>}
    {props.backupFile?.phase==='pending-verification'&&<div><p>Verify the saved recovery file for this swap.</p>
     <Button testid="native-settlement-backup-verify" variant="secondary" disabled={!context||busy||!metadata||!props.onVerifyBackupFile}
      onClick={()=>run(props.onVerifyBackupFile,Boolean(metadata),false,()=>latest.current.backupFile?.phase==='pending-verification'&&latest.current.metadata.state==='ready'&&valid(latest.current.metadata.value)&&!latest.current.busy)}>

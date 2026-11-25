@@ -101,3 +101,46 @@ test('even a direct unexpected browser save result cannot substitute for owned r
   const saving = api.saveReadyBackupFile(flow), raw = bytes(); m.save.resolve(raw); await assert.rejects(saving);
   assert(raw.every(byte => byte === 0)); await api.closeReadyBackupFileFlow(flow);
 });
+
+test('preservation reads the saved file, rechecks the source and refuses replaced bytes',async t=>{
+  const {mkdtemp,readFile,writeFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os'),{join}=await import('node:path');
+  const directory=await mkdtemp(join(tmpdir(),'smirk-preservation-test-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const key='__inertCreatedFile'+identity++,wallet={},bundle={fixture:'preserved'},codec={
+    preserveCreatedArchive:async()=>bytes(),
+    openPreservedCreatedFile:async(input:Uint8Array)=>{assert.deepEqual(input,bytes());return bundle;},
+  };
+  let file:string,opened=0;
+  const bound={assert(owner:unknown,actual:unknown){assert.equal(owner,codec);assert.equal(actual,wallet);},
+    async write(input:Uint8Array){await writeFile(file,input,{flag:'wx',mode:0o600});},
+    async read(){return Uint8Array.from(await readFile(file));},
+    source(actual:unknown){assert.deepEqual(actual,bundle);opened++;}};
+  Object.defineProperty(globalThis,key,{value:bound,configurable:true});t.after(()=>{Reflect.deleteProperty(globalThis,key);});
+  const sources:Record<string,string>={
+    '../../keystore':'export const WalletKeystore={assertNativeSettlementBackupCodec:(...a)=>m.assert(...a)}',
+    './settlement-backup':"export const backupFail=c=>{throw Error(c)}",
+    './protocol-bridge-host':'export async function withNativeCreatedArchiveSource(w,s,signal,check,use){check();m.source(s);return use(s)}',
+    '@smirk/internal/ready-backup-file-platform':"export const READY_BACKUP_FILE_PLATFORM='browser';export const beginReadyBackupPlatformFile=b=>({content:b.slice()});export const saveReadyBackupPlatformFile=h=>m.write(h.content);export const reopenReadyBackupPlatformFile=()=>m.read();export const closeReadyBackupPlatformFile=h=>h.content.fill(0)",
+  };
+  const output=await build({entryPoints:[fileURLToPath(new URL('../settlement-created-file.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',
+    plugins:[{name:'synthetic-created-wallet-and-platform',setup(b){
+      b.onResolve({filter:/./},args=>Object.hasOwn(sources,args.path)?{path:args.path,namespace:'inert'}:undefined);
+      b.onLoad({filter:/.*/,namespace:'inert'},args=>({contents:'const m=globalThis['+JSON.stringify(key)+'];'+sources[args.path]}));
+    }}]});
+  const {prepareCreatedArchiveFile}=await import('data:text/javascript;base64,'+Buffer.from(output.outputFiles[0]!.contents).toString('base64'));
+  for(const mode of ['original','replaced','changed-source']){
+    file=join(directory,mode+'.smkr');
+    const owner=await prepareCreatedArchiveFile(wallet,codec,bundle,new AbortController().signal,()=>{});
+    try{
+      await owner.save();assert.equal(owner.view().phase,'needs-reopen');
+      if(mode==='replaced'){await writeFile(file,new Uint8Array(bytes().length));await assert.rejects(owner.reopen());continue;}
+      await owner.reopen();
+      if(mode==='changed-source'){await assert.rejects(owner.verify(codec,{fixture:'changed'}));continue;}
+      const receipt=await owner.verify(codec,bundle);
+      assert.equal(receipt.financialAuthority,false);assert.equal(owner.view().phase,'preserved');
+      await assert.rejects(owner.verify(codec,bundle));
+    }finally{await owner.close();}
+  }
+  assert.equal(opened,1);
+});

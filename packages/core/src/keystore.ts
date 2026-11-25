@@ -1,5 +1,6 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import {decodeSpendLedgerBackup} from './payments/spend-ledger-backup';
 import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
 import type { DesktopRuntimeIdentity } from './internal/native-ordinary-platform-types';
 import { currentFirstDesktopLeaderAdmission, firstDesktopLeaderRequiresLedger, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
@@ -83,13 +84,13 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, type NativeSettlementMultiBackupBundle,
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, openNativeCreatedArchiveFile, roundTripNativeCreatedArchiveFile, type NativeSettlementCreatedArchive,type NativeSettlementMultiBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
   authenticateNativeFollowerBackupBundle, type NativeFollowerBackupBundle } from './swaps/basicswap/follower-backup';
 import { captureNativeSettlementRestore, captureNativeSettlementMultiRestore, nativeRestoreCompletion, assertNativeRestoreImported,
-  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
+  authenticateNativeSettlementRestart, authenticateNativeSettlementMultiRestart, authenticateCreatedArchiveRestart, finishCreatedArchiveRehearsal, nativeSettlementRestartExpected, assertNativeSettlementRestartCompleted,
   type NativeSettlementRestartRef, type NativeSettlementRestoreExpected, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import { ChromeLocalStorage, capturedChromeLocalStorageMatches } from './state/platform';
 import { WALLET_SPEND_PROFILE_LOCK } from './payments/utxo-spend-ledger';
@@ -112,7 +113,7 @@ import { NativeRecoveryRefusal, nativeRecoveryNamespace, nativeRecoveryAad, vali
   type NativeRecoveryCatalogCodec, type NativeRecoveryRecord, type NativeRecoveryEnvelope } from './swaps/basicswap/protocol-recovery';
 const nativeRecoveryCodecs = new WeakMap<NativeRecoveryCatalogCodec, UnlockedWallet>();
 import { SettlementRefusal, settlementNamespace, settlementAad, validateSettlementRecord, validateSettlementEnvelope,
-  type SettlementCodec, type SettlementRecord, type SettlementEnvelope } from './swaps/basicswap/settlement-record';
+  validateSettlementDescriptor, type SettlementCodec, type SettlementRecord, type SettlementEnvelope } from './swaps/basicswap/settlement-record';
 const settlementCodecs = new WeakMap<SettlementCodec, UnlockedWallet>();
 import { readBackendConfig, BACKEND_CONFIG_KEY } from './api/backend-config';
 import { api } from './api';
@@ -236,6 +237,8 @@ export interface NativeSettlementBackupCodec {
   identifyVersion(archive:Uint8Array):1|2|3|4;
   /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
   sealMulti(bundle:NativeSettlementMultiBackupBundle):Uint8Array;
+  openPreservedCreatedFile(archive:Uint8Array):Promise<NativeSettlementCreatedArchive>;
+  preserveCreatedArchive(bundle:NativeSettlementCreatedArchive):Promise<Uint8Array>;
   openMulti(archive:Uint8Array):NativeSettlementMultiBackupBundle;
   inspectMulti(bundle:NativeSettlementMultiBackupBundle):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
   close(): void;
@@ -1560,12 +1563,19 @@ export class WalletKeystore {
   }
   /** V2 import remains quarantined pending historical verification of every case. */
   async prepareNativeSettlementMultiRestore(wallet:UnlockedWallet,target:NativeSettlementRestoreTarget,expected:NativeSettlementRestoreExpected):Promise<NativeSettlementRestoreRef> {
+    return this.prepareMultiRestoreVersion(wallet,target,expected,false);
+  }
+  async prepareCreatedArchiveRehearsal(wallet:UnlockedWallet,target:NativeSettlementRestoreTarget,expected:NativeSettlementRestoreExpected) {
+    return this.prepareMultiRestoreVersion(wallet,target,expected,true);
+  }
+  private async prepareMultiRestoreVersion(wallet:UnlockedWallet,target:NativeSettlementRestoreTarget,
+    expected:NativeSettlementRestoreExpected,createdRehearsal:boolean):Promise<NativeSettlementRestoreRef> {
     const state=nativeRestoreTargets.get(target);
     if(!state||state.owner!==this)return backupFail('restore_target_identity');
     WalletKeystore.assertNativeSettlementRestoreTarget(this,wallet,target,state.archiveDigest);
     if(state.prepareUsed)return backupFail('restore_prepare_repeated');
     state.prepareUsed=true;const token=Object.freeze({});state.captureToken=token;
-    const job=Promise.resolve().then(()=>captureNativeSettlementMultiRestore(this,wallet,target,state.archive,expected,token));
+    const job=Promise.resolve().then(()=>captureNativeSettlementMultiRestore(this,wallet,target,state.archive,expected,token,createdRehearsal));
     state.pending.add(job);
     try{return await job;}catch(error){state.pending.delete(job);
       try{await state.close();}catch(cleanup){throw new AggregateError([error,cleanup],'Native restore authentication or retirement failed.');}
@@ -1603,8 +1613,13 @@ export class WalletKeystore {
     expectedInput:NativeSettlementRestoreExpected,signal:AbortSignal):Promise<NativeSettlementRestartRef> {
     return this.captureNativeSettlementRestartVersion(wallet,input,diskDigest32,expectedInput,signal,true);
   }
+  async reopenCreatedArchiveRehearsal(wallet:UnlockedWallet,archive:Uint8Array,diskDigest32:string,
+    expected:NativeSettlementRestoreExpected,signal:AbortSignal) {
+    const ref=await this.captureNativeSettlementRestartVersion(wallet,archive,diskDigest32,expected,signal,'created-rehearsal');
+    return finishCreatedArchiveRehearsal(ref,this,wallet);
+  }
   private async captureNativeSettlementRestartVersion(wallet: UnlockedWallet, input: Uint8Array, diskDigest32: string,
-    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean): Promise<NativeSettlementRestartRef> {
+    expectedInput: NativeSettlementRestoreExpected, signal: AbortSignal,multi:boolean|'created-rehearsal'): Promise<NativeSettlementRestartRef> {
     this.assertUnlockedWallet(wallet);
     if (this.nativeRestartActive || Object.getPrototypeOf(this.storage) !== ChromeLocalStorage.prototype
       || !(wallet.seed instanceof Uint8Array) || wallet.seed.length !== 64 || bytesToHex(sha256(sha256(wallet.seed))) !== wallet.fingerprint
@@ -1724,7 +1739,7 @@ export class WalletKeystore {
       void lockTerminal.catch(refuse); await run(() => granted);
       await run(state.readLocal);
       const nonce = Object.freeze({}); state.nonce = nonce;
-      const ref = await run(() => (multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this, wallet, lease, archive, expected, nonce));
+      const ref = await run(() => (multi==='created-rehearsal'?authenticateCreatedArchiveRestart:multi?authenticateNativeSettlementMultiRestart:authenticateNativeSettlementRestart)(this, wallet, lease, archive, expected, nonce));
       state.current(); return ref;
     } catch (error) {
       pending.delete(setup); finishSetup();
@@ -1870,6 +1885,28 @@ export class WalletKeystore {
           });
         },
         inspectMulti: (bundle:NativeSettlementMultiBackupBundle) => {check();const result=inspectMulti(bundle);check();return result;},
+        openPreservedCreatedFile:async(archive:Uint8Array)=>{
+          check();
+          const {assertCreatedArchiveSelection,verifyArchivedCreatedChild}=await import('./swaps/basicswap/protocol-bridge-host');
+          assertCreatedArchiveSelection();check();
+          const {readCreatedArchiveOperation,validateLtcLedgerEnvelope}=await import('./payments/utxo-spend-ledger');
+          check();
+          const bundle=use(key=>openNativeCreatedArchiveFile(archive,fingerprint,key,{ltc,btc},catalog,settlement));
+          const entry=bundle.ledgers.find(row=>row.asset==='ltc');
+          if(!entry||entry.inventory.namespace32!==ltc.namespace)return backupFail('ledger_asset');
+          const ledger=ltc.open(validateLtcLedgerEnvelope(decodeSpendLedgerBackup(entry.inventory.ledger),ltc.namespace));
+          const saved=bundle.preserved;
+          const association=readCreatedArchiveOperation(ledger,saved.operation32,saved.planDigest32,validateSettlementDescriptor(bundle.selected.descriptorJson).backendIdentity32);
+          const ciphertext=hexToBytes(saved.child.record.ciphertextHex);
+          try{await verifyArchivedCreatedChild(wallet,association,ciphertext,check);check();return bundle;}
+          finally{ciphertext.fill(0);}
+        },
+        preserveCreatedArchive:async(input:NativeSettlementCreatedArchive)=>{
+          check();
+          const {withNativeCreatedArchiveSource}=await import('./swaps/basicswap/protocol-bridge-host');check();
+          return withNativeCreatedArchiveSource(wallet,input,signal,check,
+            bundle=>use(key=>roundTripNativeCreatedArchiveFile(bundle,fingerprint,encryptedKeystoreJson,key,{ltc,btc},catalog,settlement)));
+        },
         sealMulti: (input:NativeSettlementMultiBackupBundle) => {
           check();const body=input.schema===4?encodeBackupBodyV4(input):input.schema===3?encodeBackupBodyV3(input):encodeBackupBodyV2(input);
           try {

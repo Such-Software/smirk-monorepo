@@ -87,7 +87,7 @@ test('inert wallet/backend revocation prevents late file result and never reads 
  });
 });
 test('inert historical, default-closed and wrong-phase requests never invoke a fixed file operation',async t=>{
- for(const phase of ['unavailable','not-prepared','verified'])await t.test(phase,async t=>{
+ for(const phase of ['unavailable','not-prepared','preserved','verified'])await t.test(phase,async t=>{
   const{m,manager}=await model(t,phase);if(phase==='not-prepared')m.available=false;
   for(const action of ['prepareReadyBackupFile','saveReadyBackupFile','reopenReadyBackupFile']){let refused=false;try{await manager[action]();}catch{refused=true;}assert(refused);}
   assert.deepEqual(m.calls,[]);

@@ -1,3 +1,4 @@
+import {settlementBackendIdentity} from '../swaps/basicswap/settlement-runtime';
 import type { NativeRetainedHistory } from '../swaps/basicswap/settlement-backup';
 import {nativePairFromDirection} from '../swaps/basicswap/chain-pair';
 import type { NativeUtxoAsset } from '../swaps/basicswap/chain-pair';
@@ -1355,13 +1356,26 @@ export function assertUtxoSettledBackupInventory(inventory:LtcBackupInventory,wa
  * This reads the held inventory. It cannot admit a backup, release an input, or attach funding. */
 export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:UnlockedWallet,
  proofs:readonly NativePriorCaseProof[]):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
+  return readLtcCreatedArchiveRow(inventory,wallet,proofs).association;
+}
+
+/** Bind the optional new Ready operation separately from the two historical proofs and the original Created row. */
+export function readLtcCreatedArchiveRow(inventory:LtcBackupInventory,wallet:UnlockedWallet,
+ proofs:readonly NativePriorCaseProof[],selected?:SettlementDescriptor) {
   const value=backupInventories.get(inventory);
   if(!value||inventory.fingerprint!==wallet.fingerprint||utxoRecordAsset(value.state)!=='ltc'
     ||proofs.length!==2||proofs[0]===proofs[1])return fail('backup_inventory_required');
   value.current();
   const holds=value.state.operations.filter(row=>row.protocol&&row.state!=='ReleasedBeforeIntent');
-  if(holds.length!==3)return fail('backup_additional_protocol_hold');
+  if(holds.length!==(selected?4:3))return fail('backup_additional_protocol_hold');
   const matched=new Set<StoredOperation>();
+  if(selected){
+    authenticateNativeBackupAssociation(value.state,selected);
+    const active=holds.find(row=>row.id===selected.reservationOperation32);
+    if(!active)return fail('backup_protocol_reservation');
+    assertNativeBackupUnsignedOperation(active);
+    matched.add(active);
+  }
   for(const proof of proofs){
     if(proof.type!=='native-retained-history-proof')return fail('backup_additional_protocol_hold');
     const rows=holds.filter(row=>{
@@ -1385,11 +1399,35 @@ export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:U
   const a=row.protocol!.association;
   if(holds.some(other=>other!==row&&(other.protocol!.association.namespace===a.namespace||
     other.protocol!.association.session===a.session)))return fail('backup_protocol_association');
+  const association=originalUnsignedBinding(row);value.current();return Object.freeze({operation32:row.id,planDigest32:row.planDigest,association});
+}
+
+function originalUnsignedBinding(row:StoredOperation):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
   const tx = new Transaction({ version: row.plan.version, lockTime: row.plan.lockTime, allowUnknownOutputs: true });
   for (const input of row.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of row.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
+  return Object.freeze({...row.protocol!.association,unsignedLockSha256:bytesToHex(sha256(tx.unsignedTx))});
+}
+
+/** Scoped to a current encrypted ledger read and the exact archived operation. */
+export function readPreservedCreatedAssociation(inventory:LtcBackupInventory,wallet:UnlockedWallet,operation32:string,planDigest32:string) {
+  const value=backupInventories.get(inventory);
+  if(!value||wallet.fingerprint!==inventory.fingerprint||utxoRecordAsset(value.state)!=='ltc')return fail('backup_inventory_required');
   value.current();
-  return Object.freeze({...a,unsignedLockSha256:bytesToHex(sha256(tx.unsignedTx))});
+  const result=readCreatedArchiveOperation(value.state,operation32,planDigest32,settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle()));
+  value.current();return result;
+}
+
+/** Data comparison only. The caller authenticates the encrypted ledger before using this projection. */
+export function readCreatedArchiveOperation(state:WalletLtcLedgerSnapshot,operation32:string,planDigest32:string,backendIdentity32:string) {
+  if(utxoRecordAsset(state)!=='ltc')return fail('backup_protocol_association');
+  const rows=state.operations.filter(row=>row.id===operation32);
+  if(rows.length!==1)return fail('backup_protocol_association');
+  const row=rows[0]!;
+  if(!row.protocol||settlementBackendIdentity(row.authority.url,row.authority.dialect)!==backendIdentity32
+    ||row.planDigest!==planDigest32)return fail('backup_protocol_association');
+  assertNativeBackupUnsignedOperation(row);
+  return originalUnsignedBinding(row);
 }
 
 /** Internal fixed predecessor check, usable without reacquiring the profile lock. */

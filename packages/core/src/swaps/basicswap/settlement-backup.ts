@@ -3,6 +3,7 @@ import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from '
 import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
 import { sha256 } from '@noble/hashes/sha256';
+import {encryptWithAad,decryptWithAad} from '../../crypto';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
@@ -11,7 +12,7 @@ import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryName
   type NativeRecoveryCatalogCodec } from './protocol-recovery';
 import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
   settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
-import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
+import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertNativeBackupUnsignedOperation, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type OriginalLtcInputIdentity, type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
 
@@ -249,6 +250,83 @@ export interface NativeSettlementBackupBundleV4 extends Omit<NativeSettlementBac
   readonly history: readonly NativeRetainedHistory[];
 }
 
+/** A preserved pre-Ready checkpoint has neither a Ready catalog entry nor a settlement capsule. */
+export interface NativeSettlementCreatedArchive extends Omit<NativeSettlementBackupBundleV4,'schema'|'kind'> {
+  readonly schema:5; readonly kind:'ready-maker-preserved-created-backup';
+  readonly preserved:Readonly<{packetSha256:string;operation32:string;planDigest32:string;session32:string;
+    graphDigest32:string;child:NativeSettlementBackupComponents['child']}>;
+}
+
+/** Structural codec only. Old reader entry points continue to reject this new format. */
+export function validateNativeSettlementCreatedArchive(input:unknown):NativeSettlementCreatedArchive {
+  prewalk(input);
+  const row=object(input,['schema','kind','fingerprint','selected','source','nativeMetadata','components','children','ledgers','history','preserved']);
+  if(row.schema!==5||row.kind!=='ready-maker-preserved-created-backup')return backupFail('schema');
+  const {preserved,...base}=row;
+  const ready=validateNativeSettlementBackupBundleV4({...base,schema:4,kind:'ready-maker-retained-history-backup'});
+  if(ready.source.algorithmId!==NATIVE_SETTLEMENT_BACKUP_ALGORITHM||ready.history.length!==2||
+    new Set(ready.history.map(h=>h.disposition)).size!==2)return backupFail('history_binding');
+  const detail=object(preserved,['packetSha256','operation32','planDigest32','session32','graphDigest32','child']);
+  if(detail.packetSha256!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81')return backupFail('created_packet');
+  const session32=digest(detail.session32);
+  const child=backupComponents({...ready.components,child:detail.child},ready.fingerprint,LEGACY_NATIVE_CHAIN_PAIR).child;
+  if(child.namespace32!==hash(concatBytes(encoder.encode('Smirk/reverse-requester-leader/protocol-namespace/v1\0'),hexToBytes(session32)))||
+    ready.children.some(x=>x.child.namespace32===child.namespace32))return backupFail('child_association');
+  return Object.freeze({...ready,schema:5,kind:'ready-maker-preserved-created-backup',
+    preserved:Object.freeze({packetSha256:detail.packetSha256,operation32:digest(detail.operation32),planDigest32:digest(detail.planDigest32),
+      session32,graphDigest32:digest(detail.graphDigest32),child})});
+}
+
+export function encodeNativeSettlementCreatedArchive(input:unknown):Uint8Array {
+  const body=encoder.encode(canonicalJson(validateNativeSettlementCreatedArchive(input)));
+  if(body.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+  return body;
+}
+
+export function decodeNativeSettlementCreatedArchive(bytes:Uint8Array):NativeSettlementCreatedArchive {
+  if(!(bytes instanceof Uint8Array)||bytes.length>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+  let text:string,input:unknown;
+  try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);input=JSON.parse(text);}catch{return backupFail('encoding');}
+  const value=validateNativeSettlementCreatedArchive(input);
+  if(canonicalJson(value)!==text)return backupFail('encoding');
+  return value;
+}
+
+/** Authenticate exactly the file supplied by the reader, including its wallet and direction. */
+export function openNativeCreatedArchiveFile(file:Uint8Array,fingerprint:string,key:Uint8Array,
+ codecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalog:NativeRecoveryCatalogCodec,settlement:SettlementCodec):NativeSettlementCreatedArchive {
+  const {header,ciphertext}=decodeNativeBackup(file);
+  if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+  let body:Uint8Array;
+  try{body=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+  try{
+    const reopened=decodeNativeSettlementCreatedArchive(body);
+    if(reopened.fingerprint!==fingerprint)return backupFail('wallet_identity');
+    if(nativeSettlementBackupDirection(reopened)!==header.direction)return backupFail('direction');
+    inspectNativeSettlementCreatedArchive(reopened,codecs,catalog,settlement);
+    return reopened;
+  }finally{body.fill(0);}
+}
+
+/** Seal then read the same bytes using the existing wallet file header, AAD and scoped key.
+ * This copies data only. The caller owns key lifetime and native source authentication. */
+export function roundTripNativeCreatedArchiveFile(input:NativeSettlementCreatedArchive,fingerprint:string,encryptedKeystoreJson:string,
+ key:Uint8Array,codecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalog:NativeRecoveryCatalogCodec,settlement:SettlementCodec):Uint8Array {
+  const verified=validateNativeSettlementCreatedArchive(input);
+  if(verified.fingerprint!==fingerprint)return backupFail('wallet_identity');
+  inspectNativeSettlementCreatedArchive(verified,codecs,catalog,settlement);
+  const body=encodeNativeSettlementCreatedArchive(verified);
+  try{
+    const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(verified));
+    const aad=backupAad(header);
+    if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+    const file=encodeNativeBackup(header,encryptWithAad(body,key,aad));
+    const reopened=openNativeCreatedArchiveFile(file,fingerprint,key,codecs,catalog,settlement);
+    if(canonicalJson(reopened)!==canonicalJson(verified))return backupFail('changed_between_passes');
+    return file;
+  }finally{body.fill(0);}
+}
+
 export type NativeSettlementMultiBackupBundle = NativeSettlementBackupBundleV2 | NativeSettlementBackupBundleV3 | NativeSettlementBackupBundleV4;
 
 export function validateNativeSettlementBackupBundleV4(input: unknown): NativeSettlementBackupBundleV4 {
@@ -299,7 +377,7 @@ export function validateNativeSettlementBackupBundleV3(input:unknown):NativeSett
   if(!own||canonicalJson(own.inventory)!==canonicalJson(selected.components.ltc))return backupFail('ledger_association');
   return Object.freeze({...selected,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:Object.freeze(ledgers)});
 }
-export function nativeBackupLedgerSet(bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle):readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[] {
+export function nativeBackupLedgerSet(bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive):readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[] {
   return 'ledgers' in bundle?bundle.ledgers:Object.freeze([Object.freeze({asset:nativePairFromAlgorithm(bundle.source.algorithmId,'leader-settlement').utxoAsset,inventory:bundle.components.ltc})]);
 }
 export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSettlementBackupBundleV2 {
@@ -383,7 +461,7 @@ export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBac
 
 function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV2,ledgerCodec:WalletLtcLedgerCodec,
   catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec,mixed?:ReadonlyMap<NativeUtxoAsset,ReturnType<WalletLtcLedgerCodec['open']>>,
-  history?: ReadonlyMap<string, NativeRetainedHistory>):readonly Readonly<{
+  history?: ReadonlyMap<string, NativeRetainedHistory>,preserved?:NativeSettlementCreatedArchive['preserved']):readonly Readonly<{
     caseId:string;locatorId:string;namespace32:string;checkpointDigest32:string;originalChildDigest32:string;history?:NativeRetainedHistory;
   }>[] {
   const checked=validateNativeSettlementBackupBundleV2(bundle),c=checked.components;
@@ -442,6 +520,16 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
       checkpointDigest32:value.capsule.digest32,originalChildDigest32:children[0]!.originalChildDigest32,...(retained?{history:retained}:{})}));
   }
   if(usedLocators.size!==locators.size||usedChildren.size!==checked.children.length)return backupFail('association');
+  if(preserved){
+    const state=ledgerStates.get('ltc'),left=unmatchedHolds.get('ltc');
+    const operation=state&&allLtcLedgerRows(state).find(r=>r.id===preserved.operation32);
+    const a=operation?.protocol?.association;
+    if(!operation||!a||!left?.has(operation.id)||operation.planDigest!==preserved.planDigest32||
+      a.session!==preserved.session32||a.graph!==preserved.graphDigest32||a.namespace!==preserved.child.namespace32||
+      a.checkpoint!==preserved.child.record.digest32||a.checkpointRevision!=='1')return backupFail('created_ledger');
+    assertNativeBackupUnsignedOperation(operation);
+    left.delete(operation.id);
+  }
   if ([...unmatchedHolds.values()].some(holds => holds.size > 0)) return backupFail('missing_protocol_hold');
   return Object.freeze(rows);
 }
@@ -456,9 +544,17 @@ export function inspectNativeSettlementBackupBundleV4(bundle: NativeSettlementBa
   return inspectNativeSettlementBackupMixed({...base,schema:3,kind:'ready-maker-mixed-pair-backup'}, ledgerCodecs, catalogCodec, settlementCodec,
     new Map(history.map(row => [row.caseId,row])));
 }
+/** The result describes Ready rows only. The extra ciphertext retains its original unsigned hold. */
+export function inspectNativeSettlementCreatedArchive(input:NativeSettlementCreatedArchive,
+  codecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalog:NativeRecoveryCatalogCodec,settlement:SettlementCodec) {
+  const {history,preserved,...ready}=validateNativeSettlementCreatedArchive(input);
+  return inspectNativeSettlementBackupMixed({...ready,schema:3,kind:'ready-maker-mixed-pair-backup'},codecs,catalog,settlement,
+    new Map(history.map(row=>[row.caseId,row])),preserved);
+}
+
 function inspectNativeSettlementBackupMixed(checked:NativeSettlementBackupBundleV3,
   ledgerCodecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec,
-  history?:ReadonlyMap<string,NativeRetainedHistory>) {
+  history?:ReadonlyMap<string,NativeRetainedHistory>,preserved?:NativeSettlementCreatedArchive['preserved']) {
   const states=new Map<NativeUtxoAsset,ReturnType<WalletLtcLedgerCodec['open']>>();
   for(const row of checked.ledgers){
     const codec=ledgerCodecs[row.asset];
@@ -467,7 +563,7 @@ function inspectNativeSettlementBackupMixed(checked:NativeSettlementBackupBundle
   }
   const {ledgers:_ledgers,...common}=checked;
   const selected=nativePairFromAlgorithm(checked.source.algorithmId,'leader-settlement').utxoAsset;
-  return inspectNativeSettlementBackupCases({...common,schema:2,kind:'ready-maker-multicase-backup'},ledgerCodecs[selected],catalogCodec,settlementCodec,states,history);
+  return inspectNativeSettlementBackupCases({...common,schema:2,kind:'ready-maker-multicase-backup'},ledgerCodecs[selected],catalogCodec,settlementCodec,states,history,preserved);
 }
 
 export type NativeSettlementDirection = NativePairDirection;

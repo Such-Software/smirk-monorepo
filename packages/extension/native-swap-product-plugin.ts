@@ -261,7 +261,8 @@ function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<Pr
   if(!Object.hasOwn(evidence,'retainedLtcHistory'))return 'null';
   const history=evidence.retainedLtcHistory;
   exact(history,['schema','refundCaseId','unsignedCaseId','historyIdsReceiptSha256','externalHistoryReceiptSha256','originalInputReceipt',
-    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdPacket')?['createdPacket']:[])]);
+    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdPacket')?['createdPacket']:[]),
+    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdArchivePacketSha256')?['createdArchivePacketSha256']:[])]);
   need(evidence.wallet==='alice'&&pin.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'&&history.schema===1
     &&hex(history.refundCaseId)&&hex(history.unsignedCaseId)&&history.refundCaseId!==history.unsignedCaseId
     &&history.historyIdsReceiptSha256==='d2f87024b3a6d33a04cb7f4288bc513573c76dd4adeef21932e6e94da46c5b32'
@@ -272,9 +273,13 @@ function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<Pr
   if(Object.hasOwn(history,'createdPacket'))need(typeof history.createdPacket==='string'&&history.createdPacket.length<=4096
     &&digest(Buffer.from(history.createdPacket))==='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',
     'Private LTC pre-Ready archival packet differs.');
+  if(Object.hasOwn(history,'createdArchivePacketSha256'))need(typeof history.createdPacket==='string'
+    &&history.createdArchivePacketSha256===digest(Buffer.from(history.createdPacket)),
+    'Private archive copy lacks matching source-bound archival evidence.');
   return JSON.stringify({evidenceSha256:pin.evidenceSha256,refundCaseId:history.refundCaseId,
     unsignedCaseId:history.unsignedCaseId,originalInputReceipt:history.originalInputReceipt,
-    ...(typeof history.createdPacket==='string'?{createdPacket:history.createdPacket}:{})});
+    ...(typeof history.createdPacket==='string'?{createdPacket:history.createdPacket}:{}),
+    ...(typeof history.createdArchivePacketSha256==='string'?{createdArchivePacketSha256:history.createdArchivePacketSha256}:{})});
 }
 
 export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'desktop'='browser') {
