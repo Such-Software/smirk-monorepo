@@ -295,6 +295,16 @@ async function importWallet(
   await page.getByTestId('onboarding-import-warning-continue').click();
   for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
   await page.getByTestId('onboarding-import-continue').click();
+  const restore = page.getByTestId('import-restore-step');
+  for (const asset of ['xmr', 'wow', 'grin']) {
+    const mode = restore.getByTestId(`restore-mode-${asset}`);
+    await mode.waitFor({ state: 'visible', timeout: 60_000 });
+    const resume = mode.locator('option[value="resume"]');
+    if (await mode.inputValue() !== 'resume' || !(await resume.isEnabled())) {
+      throw new Error(`the wallet did not reach Home: ${asset.toUpperCase()} saved scan cannot be resumed`);
+    }
+  }
+  await restore.getByTestId('import-restore-continue').click();
   // The wizard fails closed until the backend's sign-up requirements resolve;
   // its retry rebuilds the step with empty fields, so re-enter before each
   // press. Retry only that race: any other refusal counts against the
