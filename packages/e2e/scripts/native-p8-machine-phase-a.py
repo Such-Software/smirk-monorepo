@@ -13,6 +13,7 @@ SIGNERS_SHA256 = 'd0f45780e77acc04be3e71e155745ec12a3514eca5317ea89b7184ffb766ae
 CUSTODY_PROOF = 'PHASE A REQUIRED CI state=waived reason=campaign_required_status_disabled'
 RETAINED_FLEET = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
 GREEN_CASE = 'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c'
+C8_GREEN_CASE = 'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b'
 BOB_GREEN_CASE = 'f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe'
 MAX_AGE = 1800
 
@@ -33,7 +34,7 @@ def custody_status_verified(value, fleet_commit):
     if readback == CUSTODY_PROOF:
         return True
     if (fleet_commit != RETAINED_FLEET
-            or (value['pairId'], value['case32']) not in (('ltc-wow', GREEN_CASE), ('btc-xmr', BOB_GREEN_CASE))
+            or (value['pairId'], value['case32']) not in (('ltc-wow', GREEN_CASE), ('btc-xmr', BOB_GREEN_CASE), ('ltc-wow', C8_GREEN_CASE))
             or type(readback) is not dict or set(readback) != {'localGate', 'protectedStatus'}):
         return False
     status = readback['protectedStatus']
