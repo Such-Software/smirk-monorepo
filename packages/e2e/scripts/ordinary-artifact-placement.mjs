@@ -170,6 +170,15 @@ const BOB_HISTORY=Object.freeze({
 // A separately reviewed activation binds both current retirements after
 // the final Alice capture owner and its children have retired.
 const BOB_HISTORY_ADMISSION=null;
+const BOB_HISTORY_ALICE_CAPTURE='/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5';
+const BOB_HISTORY_ALICE_BROKER_CLEANUP=Object.freeze({
+ path:BASE+'/ordinary-placement/reviews/'+BOB_HISTORY.operationId+'.alice-broker-cleanup.json',
+ sha256:'e839ea5013ac4fe07be2c1d9dc4b62f355749d011d789a02e4fc1fd66c64821a',
+});
+const BOB_HISTORY_ALICE_ORIGINAL_BROKER=Object.freeze({
+ path:'/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs',
+ sha256:'af3a878494ff9ec809e430eea6e394ba010bb4f396c163183bff1910155beca3',
+});
 const rebuiltBob=review=>review.operationId===BOB_HISTORY.operationId;
 const r5Restoration=review=>review.operationId===ALICE_R5_RESTORE||historyPlacement(review);
 const retiredBobCohort=review=>r5Restoration(review)?BOB_R5_RESTORE:Object.freeze({
@@ -401,7 +410,10 @@ async function retirement(review,h){
    'placement_bob_distinct_browser_observations');
   if(upgradedBob(review))await bobUpgradePredecessor(h);
   if(freshBob(review))await bobFreshPredecessor(h);
-  if(rebuiltBob(review))await bobAfterAliceHistory(h);
+  if(rebuiltBob(review)){
+   await aliceBrokerRestored(h);
+   await bobAfterAliceHistory(h);
+  }
  }
  if(aliceRestoration(review)){
   await originalBobPlacement(review,h);
@@ -523,6 +535,13 @@ async function retainAlicePlacement(cohort,predecessorGraph,h){
   &&(cohort.operationId!==ALICE_FINAL_OPERATION||prior.v5AliceGraphRetained===true&&prior.recordingAuthorized===false)
   &&prior.financialAuthority===false,'placement_bob_history_alice_completion');
  need((await h.inventory(prior.backup)).sha256===predecessorGraph,'placement_bob_history_retained_alice_graph_changed');
+}
+async function aliceBrokerRestored(h){
+ const cleanup=await jsonReference(BOB_HISTORY_ALICE_BROKER_CLEANUP,h,4096);
+ need(equal(cleanup,{kind:'alice-original-broker-restored',originalRunnerRestored:true,captureRetained:true,
+  fundingIntentPresent:false,credentialValuesIncluded:false}),'placement_bob_history_alice_broker_cleanup');
+ await reference(BOB_HISTORY_ALICE_ORIGINAL_BROKER,h,1024*1024);
+ await absent(BOB_HISTORY_ALICE_CAPTURE+'/previous-alice-machine-runner.mjs','placement_bob_history_prior_alice_broker_present');
 }
 async function bobAfterAliceHistory(h){
  await retainAlicePlacement(ALICE_PREREADY_COMPLETION,ALICE_DIAGNOSTIC.graph,h);

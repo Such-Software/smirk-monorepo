@@ -892,3 +892,35 @@ test('refreshed Bob verifies the chained Alice completions and exact retained ba
  await expectCause(()=>mod.bobAfterAliceHistory(h),'placement_bob_history_role_owner_present');
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
 }));
+
+test('refreshed Bob requires durable Alice broker cleanup and the exact restored broker',()=>using(async f=>{
+ const capture=join(f.root,'alice-capture');
+ const restored=await put(join(f.root,'alice-machine-runner.mjs'),'synthetic original broker');
+ const receipt=await put(join(f.base,'ordinary-placement/reviews','9f8a64180060aa55702e723fcf9da2c7.alice-broker-cleanup.json'),{
+  kind:'alice-original-broker-restored',originalRunnerRestored:true,captureRetained:true,
+  fundingIntentPresent:false,credentialValuesIncluded:false,
+ });
+ const model=async digest=>{
+  const source=f.projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')
+   .replace("'/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5'",JSON.stringify(capture))
+   .replace('/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs',restored.path)
+   .replace('e839ea5013ac4fe07be2c1d9dc4b62f355749d011d789a02e4fc1fd66c64821a',digest)
+   .replace('af3a878494ff9ec809e430eea6e394ba010bb4f396c163183bff1910155beca3',restored.sha256)
+   +'\nexport {aliceBrokerRestored};';
+  return import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ };
+ const mod=await model(receipt.sha256);
+ await mod.aliceBrokerRestored(f.h);
+ const prior=join(capture,'previous-alice-machine-runner.mjs');
+ await put(prior,'interrupted restore fixture');
+ await expectCause(()=>mod.aliceBrokerRestored(f.h),'placement_bob_history_prior_alice_broker_present');
+ await rm(prior);
+ await rm(restored.path);
+ await put(restored.path,'different active broker');
+ await expectCause(()=>mod.aliceBrokerRestored(f.h),'placement_reference_changed');
+ await rm(receipt.path);
+ const changed=await put(receipt.path,{kind:'alice-original-broker-restored',originalRunnerRestored:false});
+ const different=await model(changed.sha256);
+ await expectCause(()=>different.aliceBrokerRestored(f.h),'placement_bob_history_alice_broker_cleanup');
+ assert.equal(await present(f.lock),false);
+}));
