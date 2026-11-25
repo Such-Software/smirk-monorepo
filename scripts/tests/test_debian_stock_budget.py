@@ -129,6 +129,7 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(b.Refusal, 'terminal_changed'):
                 enquire('GET', '/json')
 
+    @patch.object(b, 'RETAINED_F15', None)
     def test_successor_readiness_uses_retained_scope_with_financial_selection_closed(self):
         case = self.case['case_id']
         now = b._OBSOLETE_EXPIRES + 5
@@ -431,6 +432,7 @@ class BudgetTest(unittest.TestCase):
                     with self.assertRaisesRegex(maker.Refusal,'prior_submission_unknown'):
                         maker.Journal(review)
 
+    @patch.object(b, 'RETAINED_F15', None)
     def test_worker_checks_signature_and_remote_durable_intent_before_single_post(self):
         maker = parent.maker
         commit = self.grant['sourceCommit']
@@ -649,6 +651,7 @@ class BudgetTest(unittest.TestCase):
                 b.wait_for_handoff(parent.maker,review,journal,other/'actual-stock-review.json',
                                    selection,packet,invoke,receipt['commit'])
 
+    @patch.object(b, 'RETAINED_F15', None)
     def test_debian_inspect_is_read_only_and_execute_needs_independent_approval(self):
         review, selection, packet, expected = self.handoff_fixture()
         maker = parent.maker
