@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,launchC8ReadyDiagnostic,c8OwnerMayRelease } from './native-c8-ready-diagnostic.mjs';
+import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,c8OwnerMayRelease } from './native-c8-ready-diagnostic.mjs';
+import { launchC8ReadyDiagnostic } from './native-p8-c8-ready-read.mjs';
 
 test('the standalone graph authorizes no host and has an inert-page network policy',()=>{
  assert(!Object.hasOwn(C8_READY_MANIFEST,'host_permissions'));
@@ -10,10 +11,10 @@ test('the standalone graph authorizes no host and has an inert-page network poli
  assert.equal(C8_READY_MANIFEST.background.service_worker,'background.js');
 });
 
-test('the checked-in launcher refuses before acquiring owner or requesting any carrier',async()=>{
+test('an unreviewed digest refuses before acquiring the owner or requesting a carrier',async()=>{
  const never=()=>assert.fail('closed launcher accessed runtime');
- await assert.rejects(launchC8ReadyDiagnostic(null,{acquireOwner:never,readInput:never}),/closed/);
- await assert.rejects(launchC8ReadyDiagnostic(Object.freeze({}),{acquireOwner:never,readInput:never}),/closed/);
+ await assert.rejects(launchC8ReadyDiagnostic(null,{acquireOwner:never,readInput:never}),/c8-diagnostic-(?:launch-closed|exact-review)/);
+ await assert.rejects(launchC8ReadyDiagnostic(Object.freeze({}),{acquireOwner:never,readInput:never}),/c8-diagnostic-(?:launch-closed|exact-review)/);
 });
 
 test('the synthetic page driver denies every socket and all non-origin requests before its one carrier read',async()=>{

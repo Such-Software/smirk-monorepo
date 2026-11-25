@@ -3,7 +3,7 @@ import {createReadStream,fstatSync,lstatSync,mkdirSync,readFileSync,realpathSync
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {canonicalBytes,decodePublic,exact,hash,hex,need,publicFile} from './native-p8-live-policy.mjs';
-import {launchC8ReadyDiagnostic,requireC8DiagnosticReview} from './native-c8-ready-diagnostic.mjs';
+import {c8OwnerMayRelease,driveC8DiagnosticPage} from './native-c8-ready-diagnostic.mjs';
 
 const root=resolve(fileURLToPath(new URL('../../../',import.meta.url)));
 const base='/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6';
@@ -21,6 +21,45 @@ const bindings=Object.freeze({
  ownedInput:[join(stage,'owned-input.json'),4096,'29af0c30eb92111a9438789316b1fd5c7d3d2da1071c048ff800003e04a640f9'],
 });
 const absent=path=>!lstatSync(path,{throwIfNoEntry:false});
+
+// Only a separately reviewed original-origin graph and owner may launch this page.
+const reviewedC8Diagnostic=Object.freeze({"artifactDigest32":"14a5d490068cb4a72bfa304710f3eb77c1cf81387b2d473093ecd29713114950","chromiumSha256":"2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801","expiresAt":1795628580000,"extension":"/home/jw/Build/smirk-first-native-r6-case-20261027/prepared/extension","extensionId":"bleihakflfjkkellikdlfjkgbcbmcmil","profile":"/home/jw/Build/smirk-first-native-r6-case-20261027/alice-vault-profile-r1","profileIdentitySha256":"eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e","reviewSha256":"5f43b20d35bfd9b49953c3a9c7cd69d975ad3960bcde751793c22bb725a64dc0"});
+export function requireC8DiagnosticReview(reviewSha256){
+ if(reviewedC8Diagnostic===null)throw new Error('c8-diagnostic-launch-closed');
+ if(reviewedC8Diagnostic.reviewSha256!==reviewSha256)throw new Error('c8-diagnostic-exact-review');
+ return reviewedC8Diagnostic;
+}
+
+// The reviewed owner supplies the already isolated original-profile binding and native carrier.
+export async function launchC8ReadyDiagnostic(reviewSha256,{acquireOwner,browserOptions,readInput,observeRetirement}){
+ const review=requireC8DiagnosticReview(reviewSha256);
+ if(browserOptions.profile!==review.profile||browserOptions.extension!==review.extension||
+    browserOptions.expectedExtensionId!==review.extensionId||browserOptions.expectedExecutableSha256!==review.chromiumSha256||
+    !Number.isSafeInteger(browserOptions.workTimeoutMs)||Date.now()+browserOptions.workTimeoutMs>=review.expiresAt)
+  throw new Error('c8-diagnostic-browser-binding');
+ const {withRetainedFundingBrowser}=await import('./controlled-browser-funding-browser.mjs');
+ const {checkC8DiagnosticPackage}=await import('../../../scripts/lib/native-settlement-recovery-browser.mjs');
+ await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
+ const release=await acquireOwner();
+ let browserStarted=false,browserRetired=false,inputRequested=false,pageVerified=false;
+ try{
+  await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
+  browserStarted=true;
+  const result=await withRetainedFundingBrowser(browserOptions,async ({context,origin,assertCurrent})=>{
+   const current=()=>{assertCurrent();if(Date.now()>=review.expiresAt)throw new Error('c8-diagnostic-review-expired');};
+   return driveC8DiagnosticPage({context,origin,assertCurrent:current,readInput:()=>{
+    inputRequested=true;
+    return readInput();
+   }});
+  },async terminal=>{
+   await observeRetirement(terminal);
+   browserRetired=terminal.terminal===true&&terminal.normalExit===true&&terminal.groupAbsent===true&&terminal.retirementErrors===0;
+  });
+  if(!browserRetired)throw new Error('c8-diagnostic-browser-retirement');
+  pageVerified=result.value?.kind==='private-c8-native-ready-unfunded'&&result.value.resourcesRetired===true;
+  return result;
+ }finally{await release(c8OwnerMayRelease({browserStarted,browserRetired,inputRequested,pageVerified}));}
+}
 
 function captureEvidence(){
  return Object.fromEntries(Object.entries(bindings).map(([key,[path,limit,digest]])=>{
