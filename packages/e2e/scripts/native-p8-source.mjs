@@ -174,18 +174,18 @@ export function privateAliceSourceJoin(root,policy){
  // reviewed read-only selector. Admit only complete operational transitions.
  if(policy.pairId==='btc-xmr'&&client==='21f6d442525d6a378bca1e837f2a98c85632a72c'){
   const stockChanges=[
-   ['scripts/check-btc-xmr-stock-parent.py','c2da6c759a00310a0e7f43c467296c7feb5b2fa5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5'],
-   ['scripts/lib/debian_stock_budget.py','360941d06628de21b69c862935f0842fac360dfa','360941d06628de21b69c862935f0842fac360dfa','41d4f21fdfb014075aa2f984bdbe53f4a87d2a3d','e0a29ce61107908bb1f954ee3e18b9795f4554ac','10ed26f2d23f9a44ccf837350ae3cc23631760da','bf7fa85785359d0f8107df5434ad7ade070d82ef','c19762375b1c93b50d3d98cca2ad041623d25818'],
-   ['scripts/tests/test_debian_stock_budget.py','d01e02408882023d25653069d520a268c897c4bc','1fc4869aafaac67e957e2c4136c740ddb760c85d','78ba04a440e9988726be8a4382138aef123306d5','3695275847c3d32b767745865891fe2a23181992','248fdd7502fe068cf3e9ebb886283e92fd83af6e','248fdd7502fe068cf3e9ebb886283e92fd83af6e','ce7b17f670494bbf3cb8809d6a4ec768215a6c4b'],
-   ['scripts/lib/debian_stock_budget_selection.json','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','24ad9171bf7b302d33ccddfabe367e5b4802c8d1','24ad9171bf7b302d33ccddfabe367e5b4802c8d1'],
-   ['scripts/control-basicswap-stock-taker.py','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','9f32bba97d629a16b9a9de790f88783a7e324f80','1d510f79a64076e488e32e3fc1a13069e557a805'],
-  ].map(([name,original,closed,readiness,preflight,feeParity,publication,acceptGuardReady])=>({
+   ['scripts/check-btc-xmr-stock-parent.py','c2da6c759a00310a0e7f43c467296c7feb5b2fa5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5','08efd8b3a77a75f70e06adf02915eced6907adb5'],
+   ['scripts/lib/debian_stock_budget.py','360941d06628de21b69c862935f0842fac360dfa','360941d06628de21b69c862935f0842fac360dfa','41d4f21fdfb014075aa2f984bdbe53f4a87d2a3d','e0a29ce61107908bb1f954ee3e18b9795f4554ac','10ed26f2d23f9a44ccf837350ae3cc23631760da','bf7fa85785359d0f8107df5434ad7ade070d82ef','c19762375b1c93b50d3d98cca2ad041623d25818','d224634c2108d9736aa6441a109a15cc4f9ab804'],
+   ['scripts/tests/test_debian_stock_budget.py','d01e02408882023d25653069d520a268c897c4bc','1fc4869aafaac67e957e2c4136c740ddb760c85d','78ba04a440e9988726be8a4382138aef123306d5','3695275847c3d32b767745865891fe2a23181992','248fdd7502fe068cf3e9ebb886283e92fd83af6e','248fdd7502fe068cf3e9ebb886283e92fd83af6e','ce7b17f670494bbf3cb8809d6a4ec768215a6c4b','ce7b17f670494bbf3cb8809d6a4ec768215a6c4b'],
+   ['scripts/lib/debian_stock_budget_selection.json','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','394e2c0d26803dec3b18f2ffd73783acef8f2e00','24ad9171bf7b302d33ccddfabe367e5b4802c8d1','24ad9171bf7b302d33ccddfabe367e5b4802c8d1','406d7c6316426997d9b9a06c3b236347d163319e'],
+   ['scripts/control-basicswap-stock-taker.py','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','5c45a338064c1dcac0dfbb6723bca1d5e057e0d8','9f32bba97d629a16b9a9de790f88783a7e324f80','1d510f79a64076e488e32e3fc1a13069e557a805','3ab4a70dc034340ded6287be83abf2cf0db6badd'],
+  ].map(([name,original,closed,readiness,preflight,feeParity,publication,acceptGuardReady,acceptOnly])=>({
    client:clientInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===original),
    controller:controllerInputs.find(row=>row[0]===name&&row[1]==='100644'),
-   closed,readiness,preflight,feeParity,publication,acceptGuardReady,
+   closed,readiness,preflight,feeParity,publication,acceptGuardReady,acceptOnly,
   }));
   const exact=stage=>stockChanges.every(change=>change.client&&change.controller?.[2]===change[stage]);
-  if(['closed','readiness','preflight','feeParity','publication','acceptGuardReady'].some(exact))
+  if(['closed','readiness','preflight','feeParity','publication','acceptGuardReady','acceptOnly'].some(exact))
    for(const change of stockChanges)change.controller[2]=change.client[2];
  }
  // The exact diagnostic Alice artifact predates c09's retained stock comparator.
