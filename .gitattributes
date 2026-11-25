@@ -54,6 +54,8 @@ packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
 packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
 packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
 packages/e2e/scripts/native-p8-assess.mjs export-ignore
+packages/e2e/scripts/native-p8-bob-btc-readonly.ts export-ignore
+packages/e2e/scripts/native-p8-bob-btc-readonly.test.ts export-ignore
 packages/e2e/scripts/native-p8-c8-cold-import-selection.json export-ignore
 packages/e2e/scripts/native-p8-c8-cold-import.mjs export-ignore
 packages/e2e/scripts/native-p8-capture-integration.test.mjs export-ignore
