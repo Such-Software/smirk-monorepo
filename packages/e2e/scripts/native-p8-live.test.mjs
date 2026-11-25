@@ -9,7 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {waitForPrivateP8LockedWallet,configurePrivateP8AutoLock,parsePrivateP8Args,admitPrivateP8Request,privateP8FailureCause,assertPrivateP8Custody,BOB_FUNDED_CUSTODY,checkPrivateP8BobQuiescence,acquirePrivateP8BobOwners} from './native-p8-live.mjs';
 import {privateP8PublicChannel} from './native-p8-public-channel.mjs';
-import {P8Refusal,canonicalBytes,hash,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
+import {P8Refusal,canonicalBytes,hash,privateP8MachineSelection,privateP8UiStep,PRIVATE_P8_READINESS_MS} from './native-p8-live-policy.mjs';
 import {privateAliceBalanceProjection,assessPrivateAliceUi,readPrivateAssessmentPublicState,privateAlicePrechargeIdentity,preparePrivateAssessment,openNativeSwap} from './native-p8-assess.mjs';
 import {privateP8RemoteCommand} from './native-p8-owner.mjs';
 import {decodePublicStockJson} from './basicswap-public-stock-budget.mjs';
@@ -42,15 +42,29 @@ test('both custody selections pin the actual locked-browser consumer',()=>{
 test('actual private stock selections use canonical bytes and pin the stock child',()=>{
  const child=readFileSync(new URL('../../../scripts/control-basicswap-stock-taker.py',import.meta.url));
  const digest=createHash('sha256').update(child).digest('hex');
- const inventory=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-inventory-selection.json',import.meta.url)));
+ const inventoryBytes=readFileSync(new URL('./native-p8-stock-inventory-selection.json',import.meta.url));
+ const inventory=decodePublicStockJson(inventoryBytes);
  const publication=decodePublicStockJson(readFileSync(new URL('./native-p8-stock-publication-selection.json',import.meta.url)));
  const owner=readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url));
- assert.equal(inventory.childSha256,digest);
- for(const [pair,selected] of Object.entries(publication.pairs)){
+ // Inventory still runs from its retained source and pins that source's child.
+ assert.equal(hash(inventoryBytes),'ea4e7cee5bb318cc1aa1988ce4001ab961f451afc2d27e0299e540d22238e1c3');
+ assert.equal(inventory.childSha256,'231e4778b10ce2b3efc913d8da97bdad2df68cad2e1957aa61debcadb040a11d');
+ const root=fileURLToPath(new URL('../../..',import.meta.url));
+ for(const selected of Object.values(publication.pairs)){
   if(selected!==null)assert.equal(selected.terms.owner.childSha256,digest);
-  if(privateP8CaptureScopes[pair]!==null){
-   assert.equal(selected?.session,true);
-   assert.equal(privateAliceP8Policy(pair).stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+ }
+ // The funded entry checks the selected machine before it can open the stock owner.
+ // Historical peer policies keep their original owner digests.
+ const machine=JSON.parse(readFileSync(new URL('./native-p8-machine-selection.json',import.meta.url)));
+ if(machine!==null){
+  const scope=privateP8CaptureScopes[machine.pairId];
+  assert.ok(scope);
+  assert.equal(scope.case32,machine.case32);
+  assert.equal(privateP8MachineSelection(root,{pairId:machine.pairId,case32:scope.case32}).runnerSha256,scope.runnerSha256);
+  assert.equal(publication.pairs[machine.pairId]?.session,true);
+  assert.equal(privateAliceP8Policy(machine.pairId).stockOwnerSha256,createHash('sha256').update(owner).digest('hex'));
+  for(const [pair,peer] of Object.entries(privateP8CaptureScopes)){
+   if(pair!==machine.pairId&&peer!==null)assert.equal(privateP8MachineSelection(root,{pairId:pair,case32:peer.case32}),null);
   }
  }
 });

@@ -229,7 +229,7 @@ const LTC_MINIMUM_PUBLICATION=Object.freeze({
  "predecessorClientSourceCommit40":"8586977e907693d98e985050c04c3dd4f5bfe382"
 });
 // Source selection requires the completed Alice artifact and actual owner staging receipt.
-const LTC_MINIMUM_ACTOR=null;
+const LTC_MINIMUM_ACTOR=Object.freeze({"actorArtifactSha256":"89e39b9a421b6f8383e9a5e342e837f24e1db0dbf377c73b3a29d2395b852d40","actorStageReadbackSha256":"48f1d95440743e7a1c132f5c4065426c3426c080663fbd6fd1ff656bf299599a","clientSourceCommit40":"e5620c4592376ebef0bf98956bf813a8bdcdcff2"});
 function validateLtcMinimumAcceptSuccessor(pairId,entry){
  const row=entry.acceptSuccessor,{owner,precharge}=entry.terms??{};
  need(LTC_MINIMUM_ACTOR!==null,'private-p8-minimum-actor-not-admitted');
@@ -313,7 +313,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='084dbe05777c5aa3fdbcb3e468d8b48ad138ebc2e390683626b71cee8a28bde0','private-p8-stock-selection-changed');
+  need(hash(bytes)==='089cad2ed2fb2515ae41dc17c87adc14cbf35a93813ad1e7c6227a7b0246b977','private-p8-stock-selection-changed');
   return decodePrivateP8StockSelection(bytes);
 }
 function decodePrivateP8StockSelection(bytes) {
