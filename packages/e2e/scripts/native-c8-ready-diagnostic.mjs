@@ -31,20 +31,28 @@ export async function launchC8ReadyDiagnostic(reviewSha256,{acquireOwner,browser
  const {checkC8DiagnosticPackage}=await import('../../../scripts/lib/native-settlement-recovery-browser.mjs');
  await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
  const release=await acquireOwner();
- let browserStarted=false,browserRetired=false;
+ let browserStarted=false,browserRetired=false,inputRequested=false,pageVerified=false;
  try{
   await checkC8DiagnosticPackage(review.extension,review.artifactDigest32);
   browserStarted=true;
   const result=await withRetainedFundingBrowser(browserOptions,async ({context,origin,assertCurrent})=>{
    const current=()=>{assertCurrent();if(Date.now()>=review.expiresAt)throw new Error('c8-diagnostic-review-expired');};
-   return driveC8DiagnosticPage({context,origin,assertCurrent:current,readInput});
+   return driveC8DiagnosticPage({context,origin,assertCurrent:current,readInput:()=>{
+    inputRequested=true;
+    return readInput();
+   }});
   },async terminal=>{
    await observeRetirement(terminal);
-   browserRetired=terminal.terminal===true&&terminal.normalExit===true&&terminal.retirementErrors===0;
+   browserRetired=terminal.terminal===true&&terminal.normalExit===true&&terminal.groupAbsent===true&&terminal.retirementErrors===0;
   });
   if(!browserRetired)throw new Error('c8-diagnostic-browser-retirement');
+  pageVerified=result.value?.kind==='private-c8-native-ready-unfunded'&&result.value.resourcesRetired===true;
   return result;
- }finally{await release(!browserStarted||browserRetired);}
+ }finally{await release(c8OwnerMayRelease({browserStarted,browserRetired,inputRequested,pageVerified}));}
+}
+
+export function c8OwnerMayRelease({browserStarted,browserRetired,inputRequested,pageVerified}){
+ return !browserStarted||browserRetired&&(!inputRequested||pageVerified);
 }
 
 export async function driveC8DiagnosticPage({context,origin,assertCurrent,readInput}){
@@ -53,18 +61,46 @@ export async function driveC8DiagnosticPage({context,origin,assertCurrent,readIn
  await context.route('**/*',route=>route.request().url().startsWith(origin+'/') ? route.continue() : route.abort());
  await context.routeWebSocket(()=>true,route=>route.close());
  const page=await context.newPage();
- try{
-  await page.goto(origin+'/'+C8_READY_PAGE,{waitUntil:'load',timeout:10000});
-  await page.bringToFront();
+ const href=origin+'/'+C8_READY_PAGE;
+ let carrier;
+ const currentPage=()=>{
   assertCurrent();
+  if(page.url()!==href)throw new Error('c8-diagnostic-page-changed');
+ };
+ try{
+  await page.goto(href,{waitUntil:'load',timeout:10000});
+  await page.bringToFront();
+  currentPage();
+  carrier=await page.evaluateHandle(expected=>{
+   const originalDocument=document;
+   const originalEntry=Object.getOwnPropertyDescriptor(window,'runC8ReadyObservation');
+   if(!originalEntry||typeof originalEntry.value!=='function'||originalEntry.writable||originalEntry.configurable)
+    throw new Error('c8-diagnostic-page-entry');
+   return (deliver,value)=>{
+    const currentEntry=Object.getOwnPropertyDescriptor(window,'runC8ReadyObservation');
+    if(location.href!==expected||document!==originalDocument||document.visibilityState!=='visible'||
+       !document.hasFocus()||currentEntry?.value!==originalEntry.value)
+     throw new Error('c8-diagnostic-page-changed');
+    return deliver?originalEntry.value(value):true;
+   };
+  },href);
+  if(await carrier.evaluate(invoke=>invoke(false))!==true)throw new Error('c8-diagnostic-page-entry');
+  currentPage();
   let input=await readInput();
   let result;
-  try{assertCurrent();result=await page.evaluate(value=>window.runC8ReadyObservation(value),input);}
-  finally{input=undefined;}
-  assertCurrent();
+  try{
+   currentPage();
+   if(await carrier.evaluate(invoke=>invoke(false))!==true)throw new Error('c8-diagnostic-page-entry');
+   currentPage();
+   // JSHandle evaluation stays tied to the verified document's execution context.
+   result=await carrier.evaluate((invoke,value)=>invoke(true,value),input);
+  }finally{input=undefined;}
+  currentPage();
   if(result?.schema!==1||result.financialAuthority!==false||
     !['private-c8-native-ready-unfunded','private-c8-ready-observation-refused'].includes(result.kind))
    throw new Error('c8-diagnostic-terminal');
   return result;
- }finally{await page.close();}
+ }finally{
+  try{await carrier?.dispose();}finally{await page.close();}
+ }
 }

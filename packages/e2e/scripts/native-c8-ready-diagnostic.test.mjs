@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,launchC8ReadyDiagnostic } from './native-c8-ready-diagnostic.mjs';
+import { C8_READY_MANIFEST,C8_READY_PAGE,driveC8DiagnosticPage,launchC8ReadyDiagnostic,c8OwnerMayRelease } from './native-c8-ready-diagnostic.mjs';
 
 test('the standalone graph authorizes no host and has an inert-page network policy',()=>{
  assert(!Object.hasOwn(C8_READY_MANIFEST,'host_permissions'));
@@ -30,13 +30,59 @@ test('the synthetic page driver denies every socket and all non-origin requests 
   async newPage(){return {
    async goto(url){assert.equal(url,origin+'/'+C8_READY_PAGE);steps.push('ready-page');},
    async bringToFront(){steps.push('foreground');},
-   async evaluate(_,input){assert.deepEqual(input,{fixture:true});steps.push('result');return terminal;},
+   url:()=>origin+'/'+C8_READY_PAGE,
+   async evaluateHandle(_,href){
+    assert.equal(href,origin+'/'+C8_READY_PAGE);
+    return {
+     evaluate(run,input){
+      return run((deliver,value)=>{
+       if(!deliver){assert.equal(value,undefined);steps.push('verified-page');return true;}
+       assert.deepEqual(value,{fixture:true});steps.push('result');return terminal;
+      },input);
+     },
+     async dispose(){steps.push('released-handle');},
+    };
+   },
    async close(){steps.push('page-retired');},
   };},
  };
  const assertCurrent=()=>{};
  assert.equal(await driveC8DiagnosticPage({context,origin,assertCurrent,readInput:async()=>{steps.push('carrier');return {fixture:true};}}),terminal);
- assert.deepEqual(steps,['blocked-remote','allowed-self','closed-socket','ready-page','foreground','carrier','result','page-retired']);
+ assert.deepEqual(steps,['blocked-remote','allowed-self','closed-socket','ready-page','foreground','verified-page','carrier','verified-page','result','released-handle','page-retired']);
  await assert.rejects(driveC8DiagnosticPage({context,origin:'https://public.invalid',assertCurrent,
   readInput:()=>assert.fail('wrong origin accessed carrier')}));
+});
+
+
+test('wrong page before or after the read never receives the private arguments',async()=>{
+ const origin='chrome-extension://'+'a'.repeat(32),href=origin+'/'+C8_READY_PAGE;
+ for(const fault of ['before-read','after-read','destroyed-context']){
+  let url=href,reads=0,releases=0,retirements=0,probes=0;
+  const context={route:async()=>{}, routeWebSocket:async()=>{},newPage:async()=>({
+   url:()=>url,goto:async()=>{},bringToFront:async()=>{if(fault==='before-read')url=href+'#foreign';},
+   evaluateHandle:async()=>({
+    evaluate:async(run,data)=>run((deliver,value)=>{
+     if(!deliver){assert.equal(value,undefined);probes++;return true;}
+     assert.equal(fault,'destroyed-context');throw Error('execution context destroyed');
+    },data),
+    dispose:async()=>{releases++;},
+   }),
+   close:async()=>{retirements++;},
+  })};
+  await assert.rejects(driveC8DiagnosticPage({context,origin,assertCurrent:()=>{},readInput:async()=>{
+   reads++;if(fault==='after-read')url=href+'#foreign';return {synthetic:'fixture'};
+  }}));
+  assert.equal(reads,Number(fault!=='before-read'));
+  assert.equal(releases,Number(fault!=='before-read'));
+  assert.equal(probes,fault==='before-read'?0:fault==='after-read'?1:2);
+  assert.equal(retirements,1);
+ }
+});
+
+test('unknown post-input completion keeps the owner even after clean browser retirement',()=>{
+ const retired={browserStarted:true,browserRetired:true,inputRequested:true,pageVerified:false};
+ assert.equal(c8OwnerMayRelease(retired),false);
+ assert.equal(c8OwnerMayRelease({...retired,browserRetired:false,pageVerified:true}),false);
+ assert.equal(c8OwnerMayRelease({...retired,pageVerified:true}),true);
+ assert.equal(c8OwnerMayRelease({...retired,inputRequested:false}),true);
 });
