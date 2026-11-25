@@ -673,8 +673,20 @@ test('private stock status binds same P8 case and remains a hint with unknown co
  for(const mutate of [v=>v.pairId='ltc-wow',v=>v.sourceCommit='e'.repeat(40),v=>v.protocol=7,v=>v.bidId28='4'.repeat(56),v=>v.offerId28='5'.repeat(56),v=>v.confirmationDepth=10,v=>v.completed=true,v=>v.financialAuthority=true,v=>v.observedAt=950,v=>v.bidState=19]){const bad=structuredClone(value);mutate(bad);assert.throws(()=>verifyPrivateP8StockStatus(bad,controller,1001));}
  const done={...value,bidState:8,completed:true};assert.equal(verifyPrivateP8StockStatus(done,controller,1001).settlementVerified,false);
 });
-test('private stock owner stays closed before files or runtime interpretation',()=>{
- assert.throws(()=>openPrivateP8StockOwner({pairId:'btc-xmr',reviewPath:'/nonexistent',reviewSha256:'1'.repeat(64)}),error=>stockOperatorCause(error)==='private-p8-stock-session-closed');
+test('an unselected private stock owner refuses before files or runtime interpretation',async()=>{
+ const vm=await import('node:vm');
+ const refusal=new Error('session closed');
+ const context=vm.createContext({
+  privateP8StockSelection:()=>({'btc-xmr':null}),
+  publicStockPair:pairId=>({pairId}),
+  need(condition){if(!condition)throw refusal;},
+  selectPrivateP8Admission(){assert.fail('closed source was interpreted');},
+  readOwned(){assert.fail('review file was opened');},
+ });
+ const module=new vm.SourceTextModule(`export ${openPrivateP8StockOwner.toString()}`,{context});
+ await module.link(()=>{});await module.evaluate();
+ assert.throws(()=>module.namespace.openPrivateP8StockOwner({pairId:'btc-xmr',reviewPath:'/nonexistent',reviewSha256:'1'.repeat(64)}),
+  error=>error===refusal);
 });
 
 for(const foreign of [false,true])test(`real parent retains one accepted stock owner through normal status stream, foreign=${foreign}`,async()=>{
