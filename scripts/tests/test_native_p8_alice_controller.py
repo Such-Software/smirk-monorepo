@@ -21,6 +21,26 @@ r=module(ROOT/'packages/e2e/scripts/native-ltc-recovery-password.py','p8_reader_
 proof=module(ROOT/'packages/e2e/scripts/native-p8-machine-phase-a.py','p8_machine_phase_a_test')
 
 class P8BoundaryTest(unittest.TestCase):
+    def test_same_retained_fleet_green_receipt_requires_original_case_and_actual_named_status(self):
+        fleet = proof.RETAINED_FLEET
+        status = {'schema_version':1, 'target':'such-gitea/such-fleet', 'branch':'master', 'head':fleet,
+                  'required_status_context':'Fleet gates / gates (pull_request)', 'status':'success', 'protected':True}
+        line = 'PHASE A LOCAL GATE lane=covered_by_ci status_id=3'
+        readback = {'localGate':line, 'protectedStatus':status}
+        receipt = {'pairId':'ltc-wow', 'case32':proof.GREEN_CASE, 'fleetReadback':readback}
+        self.assertTrue(proof.custody_status_verified(receipt, fleet))
+        self.assertFalse(proof.custody_status_verified(receipt, '1'*40))
+        for changes in ({'pairId':'btc-xmr'}, {'case32':'2'*64},
+                        {'fleetReadback':{**readback,'localGate':line.replace('covered_by_ci','waived')}},
+                        {'fleetReadback':{**readback,'localGate':line.replace('3','4')}}):
+            with self.subTest(changes=changes):
+                self.assertFalse(proof.custody_status_verified({**receipt,**changes}, fleet))
+        for change in ({'schema_version':True},{'head':'1'*40},{'target':'Builds/smirk-monorepo'},
+                       {'branch':'main'},{'protected':1},{'required_status_context':'other'},{'status':'pending'},{'extra':1}):
+            altered = {**readback,'protectedStatus':{**status,**change}}
+            with self.subTest(change=change):
+                self.assertFalse(proof.custody_status_verified({**receipt,'fleetReadback':altered},fleet))
+
     def test_machine_source_receipt_binds_fresh_status_to_one_exact_review(self):
         record={'pins':{'sourceCommit40':'1'*40},'reviewSha256':'2'*64,
                 'selection':{'pairId':'ltc-wow','case32':'3'*64}}
