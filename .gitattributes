@@ -54,6 +54,8 @@ packages/e2e/scripts/native-ltc-recovery-password.py export-ignore
 packages/e2e/scripts/native-p8-alice-ui.mjs export-ignore
 packages/e2e/scripts/native-p8-alice-ui.test.mjs export-ignore
 packages/e2e/scripts/native-p8-assess.mjs export-ignore
+packages/e2e/scripts/native-p8-c8-cold-import-selection.json export-ignore
+packages/e2e/scripts/native-p8-c8-cold-import.mjs export-ignore
 packages/e2e/scripts/native-p8-capture-integration.test.mjs export-ignore
 packages/e2e/scripts/native-p8-created-cold-challenge.mjs export-ignore
 packages/e2e/scripts/native-p8-created-cold-challenge.test.mjs export-ignore
@@ -105,6 +107,7 @@ scripts/lib/debian_stock_budget_selection.json export-ignore
 scripts/mac-alice-outbox-custody.py export-ignore
 scripts/native-p8-alice-controller.py export-ignore
 scripts/native-p8-alice-password-selection.json export-ignore
+scripts/native-p8-c8-cold-import-parent.py export-ignore
 scripts/prepare-btc-xmr-stock-sender.py export-ignore
 scripts/reconcile-funding-inspection.py export-ignore
 scripts/test_controlled_browser_stock_funding_controller.py export-ignore
