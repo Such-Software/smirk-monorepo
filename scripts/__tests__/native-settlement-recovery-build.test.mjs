@@ -256,14 +256,16 @@ test('the Send qualification loader binds the fixed bridge only in its dedicated
 test('private Created archive build has a distinct purpose and rejects unbound evidence before output',t=>{
   const f=fixture(t),wrong=join(f.root,'wrong.json');
   fs.writeFileSync(wrong,JSON.stringify({wallet:'bob',retainedLtcHistory:{}}));
-  const mode='private-alice-created-archive';
-  assert.equal(nativeRecoveryBuildPurpose(mode).entry,nativeRecoveryBuildPurpose('ready-archive').entry);
-  assert.notEqual(nativeRecoveryBuildPurpose(mode).kind,nativeRecoveryBuildPurpose('ready-archive').kind);
-  for(const args of [
-    [...f.args,'--purpose',mode],
-    [...f.args,'--purpose','ready-archive','--alice-evidence',wrong],
-    [...f.args,'--purpose',mode,'--alice-evidence',wrong],
-  ])assert.throws(()=>admitNativeRecoveryBuild(args,{}));
+  const modes=['private-alice-created-archive','private-alice-created-cold-verification'];
+  const archive=nativeRecoveryBuildPurpose('ready-archive');
+  for(const mode of modes){
+    assert.equal(nativeRecoveryBuildPurpose(mode).entry,archive.entry);
+    assert.notEqual(nativeRecoveryBuildPurpose(mode).kind,archive.kind);
+    assert.throws(()=>admitNativeRecoveryBuild([...f.args,'--purpose',mode],{}));
+    assert.throws(()=>admitNativeRecoveryBuild([...f.args,'--purpose',mode,'--alice-evidence',wrong],{}));
+  }
+  assert.notEqual(nativeRecoveryBuildPurpose(modes[0]).kind,nativeRecoveryBuildPurpose(modes[1]).kind);
+  assert.throws(()=>admitNativeRecoveryBuild([...f.args,'--purpose','ready-archive','--alice-evidence',wrong],{}));
   assert.equal(admitNativeRecoveryBuild(f.args,{}).privateAliceEvidence,undefined);
   assert.equal(fs.existsSync(f.out),false);
 });

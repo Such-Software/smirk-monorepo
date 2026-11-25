@@ -18,6 +18,10 @@ const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-prod
 const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
 const PRIVATE_CHROME_DEFINE = 'import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
 export const PRIVATE_ALICE_CREATED_ARCHIVE_MODE='private-alice-created-archive';
+export const PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE='private-alice-created-cold-verification';
+export function isPrivateAliceCreatedRecoveryMode(mode:string):mode is typeof PRIVATE_ALICE_CREATED_ARCHIVE_MODE|typeof PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE {
+  return mode===PRIVATE_ALICE_CREATED_ARCHIVE_MODE||mode===PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE;
+}
 const ALICE_CREATED_EVIDENCE_SHA256='0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0';
 const PRIVATE_LTC_HISTORY_DEFINE = 'import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
@@ -304,7 +308,8 @@ export function readPrivateAliceColdEvidence(path:string):Buffer {
   need(digest(bytes)===ALICE_CREATED_EVIDENCE_SHA256,'Private Alice cold archive evidence digest differs.');
   return bytes;
 }
-type PrivateAliceColdInput=Readonly<{evidencePath:string;walletWasmPath:string}>;
+type PrivateAliceColdInput=Readonly<{evidencePath:string;walletWasmPath:string;
+  mode:typeof PRIVATE_ALICE_CREATED_ARCHIVE_MODE|typeof PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE}>;
 export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',privateAliceCold?:PrivateAliceColdInput): Plugin {
   const privateAliceArchivePath=privateAliceCold?.evidencePath;
   const publicRelease = process.env.SMIRK_PUBLIC_RELEASE;
@@ -353,8 +358,9 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
       need(![CLIENT_SOURCE_DEFINE,ORDINARY_PRODUCT_DEFINE,PRIVATE_DESKTOP_DEFINE,PRIVATE_CHROME_DEFINE,PRIVATE_LTC_HISTORY_DEFINE]
         .some(key=>Object.hasOwn(config.define??{},key)), 'Client source define is owned by the fixed producer.');
       need(!chromePath||(surface==='browser'&&environment.mode==='private-chrome-p8'&&environment.command==='build'&&admissionPath),'Private Chrome requires its fixed normal Chrome build.');
-      need((environment.mode===PRIVATE_ALICE_CREATED_ARCHIVE_MODE)===(privateAliceArchivePath!==undefined)
-        &&(privateAliceArchivePath===undefined||surface==='browser'&&environment.command==='build'&&admissionPath),
+      need(isPrivateAliceCreatedRecoveryMode(environment.mode)===(privateAliceCold!==undefined)
+        &&(privateAliceCold===undefined||privateAliceCold.mode===environment.mode
+          &&surface==='browser'&&environment.command==='build'&&admissionPath),
         'Private Alice cold recovery requires the dedicated recovery build and bound evidence.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       need(!candidatePath || surface==='desktop', 'Private candidate is restricted to the desktop build.');
@@ -371,7 +377,8 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
         const selected=parse(Buffer.from(value.history));
         need(selected&&typeof selected==='object'&&Object.hasOwn(selected,'createdArchivePacketSha256'),
           'Private Alice cold recovery archival packet is absent.');
-        privateHistoryDefine=JSON.stringify({...selected,createdRecoveryOnly:true});
+        privateHistoryDefine=JSON.stringify({...selected,createdRecoveryOnly:true,
+          ...(privateAliceCold?.mode===PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE?{createdColdNetwork:true}:{})});
       }
       if(chromePath){const bytes=read(chromePath,128*1024),pin=currentPrivateBrowserCandidatePin(digest(bytes));need(pin,'Private Chrome source selection is closed.');
         const defines=privateBrowserDefines(pin,bytes,admitted.metadata,runtimeWalletSha256!);
