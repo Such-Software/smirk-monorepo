@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
 const popupSha256 = '65902b77bfc7bfffbcf93772e43de4b0196d1a2c3a15a7e9c29f390abd02da62';
-const popupAnchor = '<StateProvider store={store} router={router}>';
 
 export const privateBobBtcMode = 'private-bob-btc-readonly';
 export function assertPrivateBobBtcBuild(command: string, mode: string, env: NodeJS.ProcessEnv): void {
@@ -13,29 +12,17 @@ export function assertPrivateBobBtcBuild(command: string, mode: string, env: Nod
     throw new Error('Private Bob BTC build mode required.');
 }
 
-export function bindPrivateBobPopup(code: string, frame: string, coordinator: string): string {
-  if (createHash('sha256').update(code).digest('hex') !== popupSha256 ||
-      code.indexOf(popupAnchor) < 0 || code.indexOf(popupAnchor) !== code.lastIndexOf(popupAnchor))
+export function bindPrivateBobPopup(code: string, frame: string): string {
+  if (createHash('sha256').update(code).digest('hex') !== popupSha256)
     throw new Error('Private Bob BTC popup source differs.');
-  return `import { PrivateBobBtcRead } from ${JSON.stringify(frame)};
-import { assessAdmittedBobBtcPrimary, bobBtcReadonlySelected } from ${JSON.stringify(coordinator)};
-` + code.replace(popupAnchor, `${popupAnchor}
-      {bobBtcReadonlySelected() && session?.bootstrap?.userId && !session.error ? (
-        <PrivateBobBtcRead run={(packet, signal) => {
-          const wallet = nativeCurrentWallet();
-          const owner = nativeOwnerNow();
-          const selected = backendScope(api);
-          return assessAdmittedBobBtcPrimary(walletKeystore, packet, signal, () => {
-            if (!nativeAppAlive.current || document.visibilityState !== 'visible' || !document.hasFocus() ||
-                nativeCurrentWallet() !== wallet || !sameNativeContextOwner(owner, nativeOwnerNow()) || !selected.current())
-              throw new Error('Private Bob BTC owner changed.');
-          });
-        }} />
-      ) : null}`);
+  // The ordinary popup mounts onboarding, cache restoration and polling. This product has its own entry.
+  return `import { mountPrivateBobBtcRead } from ${JSON.stringify(frame)};\nmountPrivateBobBtcRead();\n`;
 }
 
 const coreImports = new Map([
   ['api', 'api/index.js'],
+  ['nostr/identity', 'nostr/identity.js'],
+  ['nostr/session-roots', 'nostr/session-roots.js'],
   ['chain/registry', 'chain/registry.js'],
   ['chain/smirk-backend', 'chain/smirk-backend.js'],
   ['internal/native-private-browser-candidate', 'internal/native-private-browser-candidate.js'],
@@ -55,7 +42,7 @@ export function privateBobBtcPlugin(root: string): Plugin {
     name: 'private-bob-btc-readonly-popup',
     enforce: 'pre',
     config(_config, { command, mode }) { assertPrivateBobBtcBuild(command, mode, process.env); },
-    transform(code, id) { return id === popup ? { code: bindPrivateBobPopup(code, frame, coordinator), map: null } : null; },
+    transform(code, id) { return id === popup ? { code: bindPrivateBobPopup(code, frame), map: null } : null; },
     async resolveId(id, importer) {
       if (importer !== coordinator || !id.startsWith(corePrefix)) return null;
       const path = coreImports.get(id.slice(corePrefix.length));

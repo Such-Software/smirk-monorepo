@@ -1,6 +1,8 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { api } from '../../core/src/api';
+import { deriveNostrIdentity } from '../../core/src/nostr/identity';
+import { requireNostrKeySource } from '../../core/src/nostr/session-roots';
 import type { ApiResponse, BoundedReadOptions } from '../../core/src/api/client';
 import { chainProviders, utxoProviderGeneration } from '../../core/src/chain/registry';
 import { smirkBackendBinding } from '../../core/src/chain/smirk-backend';
@@ -90,6 +92,53 @@ async function runFixedPrimaryBtcRead(
   return result;
 }
 
+export { WalletKeystore as PrivateBobKeystore };
+
+/** Validate the exact closed-by-default selector and popup before any unlock. */
+export function privateBobLockedFingerprint(): string {
+  const selection = currentSelection();
+  if (!selection) throw new Error('bob-btc-read-closed');
+  const pin = currentPrivateBrowserCandidatePin(selection.evidenceSha256);
+  if (!pin || pin.initial.source.algorithmId !== 'BasicSwap/BTC-XMR/reverse-settlement/v1' ||
+      !Number.isSafeInteger(selection.validUntilMs) || Date.now() >= selection.validUntilMs ||
+      activePrivateBrowserCandidate() !== null || window.top !== window ||
+      location.href !== `chrome-extension://${pin.initial.extensionId}/popup.html`)
+    throw new Error('bob-btc-read-binding');
+  return pin.walletFingerprint;
+}
+
+export function verifyPrivateBobPacket(bytes: Uint8Array): void {
+  privateBobLockedFingerprint();
+  retainedInputsForSelection(bytes, currentSelection()!.retainedInputsSha256);
+}
+
+async function withBobExistingLogin<T>(wallet: UnlockedWallet, signal: AbortSignal,
+  assertCurrent: () => void, read: (header: Readonly<{Authorization: string}>) => Promise<T>): Promise<T> {
+  assertCurrent();
+  if (api.getAccessToken() !== null) throw new Error('bob-btc-cold-session');
+  const identity = deriveNostrIdentity(requireNostrKeySource(wallet), 0);
+  const transports: Promise<void>[] = [];
+  try {
+    const result = await api.nostrLogin(identity, { signal, timeoutMs: 8000, maxResponseBytes: 16384,
+      assertCurrent, trackTerminal(terminal) { transports.push(terminal); void terminal.catch(() => {}); } });
+    if (transports.length !== 1) throw new Error('bob-btc-login-transport');
+    await transports[0];
+    assertCurrent();
+    const session = result.data;
+    if (result.error || !session || !('isNew' in session) || session.isNew !== false ||
+        !session.user || !('nostrPubkey' in session.user) || session.user.nostrPubkey !== identity.pubkeyHex ||
+        typeof session.user.id !== 'string' || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session.user.id) ||
+        typeof session.accessToken !== 'string' || !session.accessToken.length || session.accessToken.length > 8192 ||
+        api.getAccessToken() !== null) throw new Error('bob-btc-existing-login');
+    identity.privateKey.fill(0);
+    return await read({Authorization: `Bearer ${session.accessToken}`});
+  } finally {
+    identity.privateKey.fill(0);
+    if ((await Promise.allSettled(transports)).some(row => row.status === 'rejected'))
+      throw new Error('bob-btc-login-retirement');
+  }
+}
+
 /**
  * A private browser caller must already own the exact installed origin and the
  * enrolled Bob profile. This module has no UI, build flag or automation hook.
@@ -119,7 +168,7 @@ export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, submitt
     signal.throwIfAborted();
     assertOwnerCurrent();
     owner.assertUnlockedWallet(wallet);
-    if (Date.now() >= selection.validUntilMs || activePrivateBrowserCandidate() !== null ||
+    if (api.getAccessToken() !== null || Date.now() >= selection.validUntilMs || activePrivateBrowserCandidate() !== null ||
         window.top !== window || location.protocol !== 'chrome-extension:' || location.hostname !== pin.initial.extensionId ||
         location.pathname !== '/popup.html' || location.search !== '' || location.hash !== '' ||
         wallet.fingerprint !== pin.walletFingerprint || owner.getUnlocked() !== wallet ||
@@ -132,9 +181,18 @@ export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, submitt
   };
 
   assertCurrent();
-  const snapshot = await WalletKeystore.utxoSpendGateFor(wallet, 'btc').openBackupSnapshot(wallet);
-  return runFixedPrimaryBtcRead(snapshot, wallet, retained, signal, assertCurrent, options => provider.getHeight(options),
-    (address, boundedRead) => api.request<UtxoListing>('/wallet/utxo/utxos', {
-      method: 'POST', body: JSON.stringify({ asset: 'btc', address }), redirect: 'error', cache: 'no-store', boundedRead,
-    }));
+  return withBobExistingLogin(wallet, signal, assertCurrent, async headers => {
+    assertCurrent();
+    const snapshot = await WalletKeystore.utxoSpendGateFor(wallet, 'btc').openBackupSnapshot(wallet);
+    return runFixedPrimaryBtcRead(snapshot, wallet, retained, signal, assertCurrent, async boundedRead => {
+      const heights = await api.request<{btc: number | null}>('/wallet/heights', {
+        method: 'GET', headers, redirect: 'error', credentials: 'omit', cache: 'no-store', boundedRead,
+      });
+      return heights.data === undefined ? {error: 'bob-btc-height-unavailable'} :
+        {...heights, data: {height: heights.data.btc}};
+    },
+      (address, boundedRead) => api.request<UtxoListing>('/wallet/utxo/utxos', {
+        method: 'POST', headers, body: JSON.stringify({ asset: 'btc', address }), redirect: 'error', credentials: 'omit', cache: 'no-store', boundedRead,
+      }));
+  });
 }
