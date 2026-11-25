@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { api, capHasTips, peekCapabilities, createNostrChannelIO, readNpubTips, type NpubTip, type UnlockedWallet } from '@smirk/core';
 import { SentTipsScreen, tipFundingPresentation, type SentTipRow } from '@smirk/ui';
-import { listTipKeyBackups, removeTipKeyBackup, type TipKeyBackup } from '../tip-key-backup';
+import { listTipKeyBackups, type TipKeyBackup } from '../tip-key-backup';
 import { clawbackSocialTip } from '../tip-claim-handler';
 import { getActiveNostrIdentityFromWallet } from '../nostr-vault';
 import { shortNpubFromHex } from '../tip-recipient';
@@ -183,11 +183,6 @@ export function SentTipsRoute({
   const loading = status.owner === owner ? status.loading : enabled;
   const error = status.owner === owner ? status.error : undefined;
   const load = () => refresher.current?.refresh() ?? Promise.resolve();
-  const removeRow = (tipId: string) => {
-    if (!current()) return;
-    setData((previous) => previous.owner === owner ? { owner, tips: previous.tips.filter((tip) => tip.id !== tipId) } : previous);
-    setMetadata((previous) => previous.owner === owner ? { ...previous, backups: previous.backups.filter((tip) => tip.tipId !== tipId) } : previous);
-  };
 
   return (
     <SentTipsScreen
@@ -206,22 +201,20 @@ export function SentTipsRoute({
         const outcome = await clawbackSocialTip(wallet, userId, tipId);
         if (!outcome.ok) return { ok: false, error: outcome.error };
         if (!current()) return { ok: false, error: 'Wallet session changed; refresh to reconcile' };
-        await removeTipKeyBackup(tipId);
-        // Drop the row from local state; refresh will reflect new
-        // backend state on next load.
-        removeRow(tipId);
+        // Submission can precede confirmation. Keep the recovery key and
+        // let the next status read update the row.
         void onRefresh();
         return { ok: true };
       }}
       onDiscardDraft={async (tipId) => {
         if (!current()) return { ok: false, error: 'Wallet session changed' };
         const r = await api.cancelSocialTip(tipId);
-        if (r.error || !r.data) {
-          return { ok: false, error: r.error ?? 'Discard failed' };
+        if (r.error || r.data?.ok !== true) {
+          return { ok: false, error: r.error ?? 'The server did not confirm cancellation' };
         }
         if (!current()) return { ok: false, error: 'Wallet session changed; refresh to reconcile' };
-        await removeTipKeyBackup(tipId);
-        removeRow(tipId);
+        // The server cancels the draft row without checking for an on-chain
+        // payment. Keep the row and its recovery key through the next refresh.
         return { ok: true };
       }}
       resolveIcon={resolveIcon}

@@ -658,9 +658,12 @@ async function sendBtcLtc(
  * every Smirk XMR/WOW tx; the regression test
  * `test_outgoing_view_key_is_fresh_per_call` guards it now.
  */
+type BeforePrivacyBroadcast = (txid: string) => Promise<void>;
+
 async function sendXmrWow(
   wallet: UnlockedWallet, asset: 'xmr' | 'wow', amountAtomic: bigint, toAddress: string,
   excludeInputs: Set<string>, sweep: boolean, memo?: string, controlled?: AdmittedSend, feeScope?: SendFeeScope,
+  beforePrivacyBroadcast?: BeforePrivacyBroadcast,
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
@@ -686,10 +689,23 @@ async function sendXmrWow(
     if (admission.mode === 'ledger') {
       if (memo !== undefined) return { ok: false, error: `${asset.toUpperCase()} payments with a swap memo are unavailable.` };
       const gate = WalletKeystore.privacySpendGateFor(wallet,asset);
+      let pendingInputs: { inputs: string[]; inputsTotalAtomic: bigint } | undefined;
       const reserved = await gate.reserveOrdinaryWalletSend(admission, { recipient: toAddress, amountAtomic: amountAtomic.toString(), sweep,
         excludedKeyImages: new Set(excludeInputs), authorizeFee:async(planJson:string)=>{
-          const plan=JSON.parse(planJson);const approval=await approveExactFee(feeScope,{asset,destination:plan.recipient.address,amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee},planJson);
+          const plan = JSON.parse(planJson) as {
+            recipient: { address: string; amount: string }; maxFee: string;
+            inputs: { keyImage32: string; amount: string }[];
+          };
+          const approval = await approveExactFee(feeScope, {
+            asset, destination: plan.recipient.address, amountAtomic: plan.recipient.amount, maxFeeAtomic: plan.maxFee,
+          }, planJson);
           approval.consume(planJson);
+          // Core verifies this same plan before reserving. The local balance overlay
+          // can retire the debit once LWS reflects these exact inputs.
+          pendingInputs = {
+            inputs: plan.inputs.map(input => input.keyImage32),
+            inputsTotalAtomic: plan.inputs.reduce((total, input) => total + BigInt(input.amount), 0n),
+          };
         } }, controlled);
       feeScope.current();
       const signed = await gate.prepareAndSignExact(admission, reserved.reference);
@@ -701,6 +717,11 @@ async function sendXmrWow(
         if (!submitted.outcome.ok) return submitted.outcome;
         txid = submitted.broadcast.txid32;
       } else {
+        if (beforePrivacyBroadcast) {
+          await beforePrivacyBroadcast(signed.txid32);
+          feeScope.current();
+          assertPrivacySpendAdmission(admission, wallet, asset);
+        }
         const broadcast = await gate.broadcastSignedOnce(admission, reserved.reference);
         if (broadcast.state !== 'submitted') {
           await gate.reconcileSignedAttempt(admission, reserved.reference);
@@ -710,11 +731,11 @@ async function sendXmrWow(
       }
       recordSendFor(wallet, { txid, asset, destination: toAddress,
         amountAtomic: reserved.amountAtomic, feeAtomic: signed.feeAtoms, createdAt: Date.now() });
-      return { ok: true, txid, amountAtomic: BigInt(reserved.amountAtomic), feeAtomic: BigInt(signed.feeAtoms) };
+      return { ok: true, txid, amountAtomic: BigInt(reserved.amountAtomic), feeAtomic: BigInt(signed.feeAtoms), ...pendingInputs };
     }
     admission.assertLegacySpend();
     const excluded = new Set([...excludeInputs, ...admission.excludedKeyImages()]);
-    return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission, feeScope);
+    return await sendXmrWowLegacy(wallet, asset, amountAtomic, toAddress, excluded, sweep, memo, controlled, admission, feeScope, beforePrivacyBroadcast);
   } catch (error) {
     if (controlled) return controlledFailure(error);
     throw error;
@@ -752,6 +773,7 @@ async function sendXmrWowLegacy(
   controlled?: AdmittedSend,
   wowAdmission?: WowSpendAdmission,
   feeScope?: SendFeeScope,
+  beforePrivacyBroadcast?: BeforePrivacyBroadcast,
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
@@ -1049,8 +1071,13 @@ async function sendXmrWowLegacy(
   //    "you have incoming funds" hint returns, deliver it over the E2EE channel.
   assertOperationSession(wallet);
   wowAdmission?.assertLegacySpend();
+  if (beforePrivacyBroadcast) {
+    await beforePrivacyBroadcast(signed.tx_hash);
+    feeApproval.assertCurrent(quoted.parametersJson);
+    wowAdmission.assertLegacySpend();
+  }
   const submit = await chainProviders.lws(asset).broadcast(signed.tx_hex);
-  if (submit.error || !submit.data) {
+  if (submit.error || !submit.data || (beforePrivacyBroadcast && submit.data.success !== true)) {
     console.error('[smirk send xmr/wow] submit failed', {
       asset,
       recipient: toAddress,
@@ -1140,6 +1167,7 @@ export async function send(
      * refuse it: no provider reads a memo there.
      */
     memo?: string;
+    beforePrivacyBroadcast?: BeforePrivacyBroadcast;
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
@@ -1189,6 +1217,7 @@ async function sendAuthorized(
      * refuse it: no provider reads a memo there.
      */
     memo?: string;
+    beforePrivacyBroadcast?: BeforePrivacyBroadcast;
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
@@ -1274,6 +1303,7 @@ async function sendAuthorized(
       fields.memo,
       controlled,
       feeScope,
+      fields.beforePrivacyBroadcast,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }

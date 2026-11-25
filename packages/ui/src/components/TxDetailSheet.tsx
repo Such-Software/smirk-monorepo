@@ -53,7 +53,7 @@ function tipStatus(status: string | undefined): string {
     case 'claimed':
       return 'Claimed';
     case 'clawed_back':
-      return 'Returned to sender';
+      return 'Recovery submitted';
     case 'funding_mismatch':
       return 'Underfunded';
     case 'draft':
@@ -180,7 +180,7 @@ export function buildTxDetail(
         push('Funding', `${row.fundingConfirmations} of ${row.confirmationsRequired} confirmations`);
       }
       push('Claimed', fmtTime(row.claimedAt));
-      push('Returned to you', fmtTime(row.clawedBackAt));
+      push('Recovery submitted at', fmtTime(row.clawedBackAt));
       push('Local recovery copy', row.hasLocalBackup ? 'Yes, on this device' : null);
       push('Tip ID', row.tipId, true);
       return {
@@ -206,7 +206,7 @@ export function buildTxDetail(
         push('Funding', `${row.fundingConfirmations} of ${row.confirmationsRequired} confirmations`);
       }
       push('Claimed', fmtTime(row.claimedAt));
-      push('Taken back by sender', fmtTime(row.clawedBackAt));
+      push('Recovery submitted at', fmtTime(row.clawedBackAt));
       push('Tip ID', row.tipId, true);
       return { title: `Tip received, ${ticker}`, fields, actions };
     }

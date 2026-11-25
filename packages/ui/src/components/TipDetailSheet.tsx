@@ -64,7 +64,7 @@ export function tipTimeline(t: Pick<TipDetail, 'status' | 'fundingConfirmations'
     case 'draft':
       return [
         { label: 'Created', state: 'done' },
-        { label: 'Funded', state: 'current', detail: 'not funded yet' },
+        { label: 'Funding status unknown', state: 'current' },
         { label: 'Confirmed', state: 'todo' },
         { label: 'Claimed', state: 'todo' },
       ];
@@ -76,14 +76,14 @@ export function tipTimeline(t: Pick<TipDetail, 'status' | 'fundingConfirmations'
       ];
     case 'clawed_back':
       return [
-        { label: 'Funded', state: 'done' },
-        { label: 'Confirmed', state: 'done' },
-        { label: 'Reclaimed', state: 'done', detail: 'returned to the sender' },
+        { label: 'Created', state: 'done' },
+        ...(funding.confirmed ? [{ label: 'Funding confirmed', state: 'done' as const, detail: funding.countText }] : []),
+        { label: 'Recovery submitted', state: 'done', detail: 'check your wallet for confirmation' },
       ];
     case 'cancelled':
       return [
         { label: 'Created', state: 'done' },
-        { label: 'Cancelled', state: 'failed' },
+        { label: 'Canceled', state: 'failed' },
       ];
     case 'funding_mismatch':
       return [

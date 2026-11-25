@@ -236,7 +236,7 @@ export function PasteTipLinkScreen({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
           <span style={{ width: 60 }} />
-          <span style={{ opacity: 0.5 }}>{result.confirming ? 'Claim sent' : 'Tip claimed'}</span>
+          <span style={{ opacity: 0.5 }}>Claim sent</span>
           <span style={{ width: 60 }} />
         </header>
         <div
@@ -254,8 +254,8 @@ export function PasteTipLinkScreen({
             {result.confirming
               ? 'Claim sent, confirming'
               : result.assetId && result.amountAtomic !== undefined
-                ? `Received ${formatAmountWithTicker(result.amountAtomic, result.assetId)}`
-                : 'Tip claimed'}
+                ? `Claim sent for ${formatAmountWithTicker(result.amountAtomic, result.assetId)}`
+                : 'Claim sent'}
           </div>
           <div
             style={{
@@ -266,7 +266,7 @@ export function PasteTipLinkScreen({
           >
             {result.confirming
               ? 'You claimed this tip earlier and the funds already reached your wallet. Smirk has now proved that claim; the tip settles once the network confirms the transfer.'
-              : "Funds are settling on-chain. They'll appear on Home shortly."}
+              : 'Check your wallet for the funds after the network confirms the transfer.'}
           </div>
         </div>
         <button

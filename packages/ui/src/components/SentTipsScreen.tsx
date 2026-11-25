@@ -5,11 +5,11 @@
  * amount, recipient, and (for clawback-eligible tips) a Clawback
  * button. Two states matter for recovery:
  *
- *   - `draft`: sender abandoned (popup closed mid-flow). No on-chain
- *     funds. "Discard" cancels the draft server-side.
+ *   - `draft`: funding has not been attached. Canceling changes the
+ *     server status and preserves the local key for recovery.
  *   - `pending` / `pending_confirmation` (not claimed yet): sender
  *     can clawback to recover funds.
- *   - `claimed` / `clawed_back` / `cancelled`: terminal, info-only.
+ *   - `cancelled` with a local key: recover any funding sent before attachment.
  *
  * Component is presentational + state-light: shell provides the data,
  * delegates network calls (refresh, clawback, discard) back.
@@ -68,8 +68,7 @@ export interface SentTipsScreenProps {
    *  shell wraps `api.clawbackSocialTip(tipId)` and a per-asset
    *  sweep if needed; returns the success/error. */
   onClawback: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
-  /** Cancel a draft tip: discards server-side state. No funds moved
-   *  for drafts so this is just cleanup. */
+  /** Cancel the server-side draft and preserve its recovery key. */
   onDiscardDraft: (tipId: string) => Promise<{ ok: boolean; error?: string }>;
   resolveIcon?: (key: string) => string | undefined;
 }
@@ -96,17 +95,17 @@ export function SentTipsScreen({
     setMsg(id, 'Reclaiming…');
     const r = await onClawback(id);
     setBusyId(null);
-    setMsg(id, r.ok ? '✓ Reclaimed to your wallet' : `Error: ${r.error ?? 'unknown'}`);
+    setMsg(id, r.ok ? 'Recovery submitted. Check your wallet for confirmation.' : `Error: ${r.error ?? 'unknown'}`);
     if (r.ok) await onRefresh();
   };
 
   const handleDiscard = async (id: string) => {
     setBusyId(id);
-    setMsg(id, 'Discarding…');
+    setMsg(id, 'Canceling draft…');
     const r = await onDiscardDraft(id);
     setBusyId(null);
-    setMsg(id, r.ok ? '✓ Discarded' : `Error: ${r.error ?? 'unknown'}`);
-    if (r.ok) await onRefresh();
+    setMsg(id, r.ok ? 'Draft canceled. Any tip funds need a separate recovery.' : `Error: ${r.error ?? 'unknown'}`);
+    await onRefresh();
   };
 
   return (
@@ -255,7 +254,7 @@ function TipCard({
   const { label, color } = statusBadge(row);
 
   // Clawback-eligible: any state where funds may be on-chain but not
-  // claimed. Drafts have no on-chain funds → discard instead.
+  // claimed. Drafts must be canceled first so the server can record recovery.
   //
   //   - `funding_mismatch`: sender funded LESS than declared. The
   //     backend allows clawback (recovers the underfunded amount);
@@ -268,12 +267,13 @@ function TipCard({
   //     Without hasLocalBackup we have no way to derive the spend
   //     key client-side, so the button stays hidden.
   const isDraft = row.status === 'draft';
+  const canRecoverCanceledTip = row.status === 'cancelled' && !!row.hasLocalBackup;
   const isClawbackable =
     row.status === 'pending' ||
     row.status === 'pending_confirmation' ||
     row.status === 'claiming' ||
     row.status === 'funding_mismatch' ||
-    (row.status === 'cancelled' && !!row.hasLocalBackup);
+    canRecoverCanceledTip;
 
   const actions =
     isDraft || isClawbackable || row.shareUrl ? (
@@ -283,12 +283,12 @@ function TipCard({
         {row.shareUrl && <ShareUrlPanel shareUrl={row.shareUrl} />}
         {isDraft && (
           <Button testid="sent-tip-discard-btn" onClick={onDiscard} {...(busy ? { disabled: true } : {})}>
-            Discard draft
+            {row.hasLocalBackup ? 'Cancel draft to open recovery' : 'Cancel draft'}
           </Button>
         )}
         {isClawbackable && (
           <Button testid="sent-tip-clawback-btn" onClick={onClawback} {...(busy ? { disabled: true } : {})}>
-            {pastExpiry ? '↩ Reclaim' : '↩ Cancel and reclaim'}
+            {canRecoverCanceledTip ? 'Recover tip funds' : pastExpiry ? '↩ Reclaim' : '↩ Cancel and reclaim'}
           </Button>
         )}
       </>
@@ -401,13 +401,10 @@ function TipCard({
           {...(resolveIcon ? { resolveIcon } : {})}
         />
       ) : (
-        // Closed, keep the one action that needs attention reachable without
-        // opening: reclaiming an expired, unclaimed tip.
-        pastExpiry &&
-        isClawbackable && (
+        (canRecoverCanceledTip || (pastExpiry && isClawbackable)) && (
           <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
             <Button testid="sent-tip-clawback-btn" onClick={onClawback} {...(busy ? { disabled: true } : {})}>
-              ↩ Reclaim
+              {canRecoverCanceledTip ? 'Recover tip funds' : '↩ Reclaim'}
             </Button>
           </div>
         )
@@ -416,6 +413,7 @@ function TipCard({
       {message && (
         <div
           data-testid="sent-tip-row-message"
+          role="status"
           style={{
             fontSize: 10,
             color: message.startsWith('Error')
@@ -482,8 +480,8 @@ function statusBadge(row: SentTipRow): { label: string; color: string } {
       // clawback. Without the hint the GC'd-funded-draft case looks
       // identical to a benign abandoned draft.
       return row.hasLocalBackup
-        ? { label: 'Cancelled (recoverable)', color: 'var(--smirk-negative, #ff6b6b)' }
-        : { label: 'Cancelled', color: 'var(--smirk-fg-muted)' };
+        ? { label: 'Canceled · Recovery available', color: 'var(--smirk-negative, #ff6b6b)' }
+        : { label: 'Canceled', color: 'var(--smirk-fg-muted)' };
     case 'pending_confirmation':
     case 'pending': {
       const funding = tipFundingPresentation(row);
@@ -495,7 +493,7 @@ function statusBadge(row: SentTipRow): { label: string; color: string } {
     case 'claimed':
       return { label: 'Claimed', color: 'var(--smirk-positive)' };
     case 'clawed_back':
-      return { label: 'Clawed back', color: 'var(--smirk-positive)' };
+      return { label: 'Recovery submitted', color: 'var(--smirk-fg-muted)' };
     case 'funding_mismatch':
       // Sender funded LESS than declared. Recoverable via clawback;
       // the corresponding `isClawbackable` branch surfaces the

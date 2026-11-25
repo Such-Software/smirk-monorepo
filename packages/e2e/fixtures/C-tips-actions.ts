@@ -719,7 +719,7 @@ export async function expectSentDetail(
 ): Promise<void> {
   const detail = await openSentDetail(lane, w, tip);
   const timeline = detail.getByTestId('tip-detail-timeline');
-  if (phase !== 'unknown') await expect(timeline).toContainText('Funded');
+  if (phase !== 'unknown' && phase !== 'reclaimed') await expect(timeline).toContainText('Funded');
   const current = timeline.locator('[aria-current="step"]');
   if (phase === 'confirming') {
     await expect(current).toContainText('Confirming');
@@ -731,7 +731,7 @@ export async function expectSentDetail(
   }
   if (phase === 'unknown') await expect(current).toContainText(/Tip status unavailable|Confirmation status unknown/);
   if (phase === 'claimed') await expect(timeline).toContainText('Claimed');
-  if (phase === 'reclaimed') await expect(timeline).toContainText(/Reclaimed\s*returned to the sender/);
+  if (phase === 'reclaimed') await expect(timeline).toContainText(/Recovery submitted\s*check your wallet for confirmation/i);
   await expect(detail).toContainText(TICKER[tip.asset]);
   await expect(detail).toContainText(tip.recipientDisplay ? recipientPattern(tip) : /to link/);
   // The message travels in the sender's own gift-wrap copy, which is published
@@ -740,8 +740,8 @@ export async function expectSentDetail(
   await expect(detail).toContainText('Created');
   await expect(detail).toContainText('Tip id');
   await expect(detail).toContainText(tip.tipId);
-  // A link tip's reclaim date lives in the local key backup, which a reclaim
-  // deletes; a person tip's lives in the sender's own gift-wrap copy.
+  // A link tip's reclaim date lives in the local key backup. Older versions
+  // removed that backup on submission. A person tip's date is in its gift wrap.
   if (phase !== 'reclaimed' || tip.recipientDisplay) {
     await expect(detail).toContainText('Reclaimable');
     await expect(detail).toContainText(await reclaimDate(w.page, tip));
@@ -753,9 +753,9 @@ export async function expectSentDetail(
 const BADGE: Record<string, RegExp> = {
   claiming: /Claiming/i,
   claimed: /Claimed/i,
-  clawed_back: /Clawed back/i,
+  clawed_back: /Recovery submitted/i,
   funding_mismatch: /Underfunded/i,
-  cancelled: /Cancelled/i,
+  cancelled: /Canceled/i,
 };
 
 /** Pending rows need the full record; a status alone cannot prove readiness. */
@@ -915,15 +915,15 @@ export async function claimLink(lane: TipLane, w: LiveWallet, tip: CreatedTip): 
     await w.page.waitForTimeout(2 * MINUTE);
   }
   const title = ((await w.page.getByTestId('paste-tip-success-title').textContent()) ?? '').trim();
-  if (/^Received/.test(title)) {
-    // "Received <amount> <ticker>": the full tip amount, in this coin.
+  if (/^Claim sent for/.test(title)) {
+    // The submitted claim retains its coin and amount before confirmation.
     expect(title.endsWith(` ${TICKER[tip.asset]}`)).toBe(true);
     expect(toAtomic(tip.asset, title.replace(/[^\d.]/g, ''))).toBe(tip.amountAtomic);
   } else {
     expect(title).toMatch(/Claim sent, confirming/);
   }
   expectSweepReport(tip, await report);
-  await lane.footage.result(w.page, 'Tip claimed');
+  await lane.footage.result(w.page, 'Tip claim submitted');
   await lane.footage.tap(w.page.getByTestId('paste-tip-done-btn'), 'Back to the Inbox');
 }
 
@@ -1036,7 +1036,7 @@ export async function expectDebited(
   );
 }
 
-/** Settled on the backend: claimed (the sweep is borne out on chain) or clawed back. */
+/** Wait for the backend claim or recovery status. Only claim status confirms a sweep. */
 export async function waitForSettled(tip: CreatedTip, status: 'claimed' | 'clawed_back', timeoutMs: number): Promise<void> {
   await waitForPublicTip(tip.tipId, (s) => s.status === status, timeoutMs, status);
 }
@@ -1066,13 +1066,13 @@ export async function reclaim(lane: TipLane, tip: CreatedTip, expectStatus: stri
   if (state!.status === 'pending' && expectStatus) await expectSentDetail(lane, w, tip, pendingPhase(state!));
   const detail = await openSentDetail(lane, w, tip);
   const message = sentCard(w, tip).getByTestId('sent-tip-row-message');
-  await lane.footage.tap(detail.getByTestId('sent-tip-clawback-btn'), 'Cancel and reclaim', { settle: false });
+  await lane.footage.tap(detail.getByTestId('sent-tip-clawback-btn'), 'Recover tip funds', { settle: false });
   // "Reclaiming…" shows before any password prompt: wait for the outcome itself.
-  const settledMessage = async () => /Reclaimed|Error/.test((await message.textContent().catch(() => null)) ?? '');
+  const settledMessage = async () => /Recovery submitted|Error/.test((await message.textContent().catch(() => null)) ?? '');
   await confirmIfAsked(lane, w, settledMessage, 15 * MINUTE);
-  await expect(message).toContainText(/Reclaimed|Error/, { timeout: 15 * MINUTE });
+  await expect(message).toContainText(/Recovery submitted|Error/, { timeout: 15 * MINUTE });
   await expect(message, 'the reclaim sweep failed').not.toContainText('Error');
-  await lane.footage.result(w.page, 'Tip reclaimed');
+  await lane.footage.result(w.page, 'Tip recovery submitted');
   await waitForSettled(tip, 'clawed_back', 30 * MINUTE);
   await refreshSentTips(lane, w);
   await expectSentRow(lane, w, tip, 'clawed_back');

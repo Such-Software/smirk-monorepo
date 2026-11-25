@@ -16,8 +16,10 @@ import {
 } from '@smirk/core';
 import { monero } from '@smirk/wasm';
 import { walletKeystore } from '../singletons';
+import { recordTipFundingCandidate, storeTipKeyBackup } from '../tip-key-backup';
 import {
   claimPublicTip,
+  clawbackSocialTip,
   MAX_REPORTED_KEY_IMAGES,
   proveTipKeyImages,
   sweepCryptonoteKeys,
@@ -134,12 +136,17 @@ function tipOutput(index: number, amount = '300000000000'): LwsUnspentOutput {
 
 interface LwsRecord {
   broadcasts: string[];
+  deactivations: number;
   historyReads: string[];
   decoyFetches: number;
 }
 
-function stubLws(outputs: LwsUnspentOutput[], ownHistory: LwsHistoryEntry[]): LwsRecord {
-  const rec: LwsRecord = { broadcasts: [], historyReads: [], decoyFetches: 0 };
+function stubLws(
+  outputs: LwsUnspentOutput[],
+  ownHistory: LwsHistoryEntry[],
+  submitData: unknown = { success: true, status: 'ok' },
+): LwsRecord {
+  const rec: LwsRecord = { broadcasts: [], deactivations: 0, historyReads: [], decoyFetches: 0 };
   const provider = {
     asset: 'wow',
     async listOutputs(address: string) {
@@ -164,9 +171,10 @@ function stubLws(outputs: LwsUnspentOutput[], ownHistory: LwsHistoryEntry[]): Lw
     },
     async broadcast(txHex: string) {
       rec.broadcasts.push(txHex);
-      return { data: { success: true, status: 'ok' }, status: 200 };
+      return { data: submitData, status: 200 };
     },
     async deactivateAccount() {
+      rec.deactivations++;
       return { data: { success: true, message: 'ok' }, status: 200 };
     },
   } as unknown as LwsChainProvider;
@@ -242,6 +250,56 @@ test('every XMR/WOW claim sweep comes back with the proofs for its report', asyn
   assert.equal(signed, 1);
   assert.equal(lws.broadcasts.length, 1);
 });
+
+test('recovery of a saved funding attempt stays on the original server', async (t) => {
+  const wallet = makeWallet();
+  const tipId = 'synthetic-wow-backend-scope';
+  const backup = await storeTipKeyBackup({
+    tipId, asset: 'wow', tipAddress: TIP_ADDRESS, amount: 300_000_000_000, isPublic: false,
+    keyMaterial: new Uint8Array(32).fill(4), btcPrivateKey: wallet.keys.btc.privateKey,
+  });
+  await recordTipFundingCandidate(backup, 'ab'.repeat(32), 'https://original-backend.invalid');
+  t.after(() => chrome.storage.local.remove(`smirk:tip-key-backup:${tipId}`));
+  const lws = stubLws([tipOutput(0)], []);
+  const mark = t.mock.method(api, 'clawbackSocialTip', async () => ({ data: { success: true }, status: 200 }));
+
+  const outcome = await clawbackSocialTip(wallet, 'fixture-user', tipId);
+  assert.equal(outcome.ok, false);
+  if (!outcome.ok) assert.match(outcome.error, /server that created this tip/);
+  assert.equal(lws.decoyFetches, 0);
+  assert.equal(lws.broadcasts.length, 0);
+  assert.equal(mark.mock.callCount(), 0);
+});
+
+for (const [description, submitData, acknowledged] of [
+  ['negative acknowledgment', { success: false, status: 'rejected' }, false],
+  ['status without acknowledgment', { status: 'ok' }, false],
+  ['missing response body', null, false],
+  ['positive acknowledgment', { success: true, status: 'ok' }, true],
+] as const) {
+  test(`WOW clawback with ${description} preserves the source scan and reports only acknowledged submission`, async (t) => {
+    const wallet = makeWallet();
+    const tipId = 'synthetic-wow-recovery';
+    const backupKey = `smirk:tip-key-backup:${tipId}`;
+    await storeTipKeyBackup({
+      tipId, asset: 'wow', tipAddress: TIP_ADDRESS, amount: 300_000_000_000, isPublic: false,
+      keyMaterial: new Uint8Array(32).fill(4), btcPrivateKey: wallet.keys.btc.privateKey,
+    });
+    t.after(() => chrome.storage.local.remove(backupKey));
+    const lws = stubLws([tipOutput(0)], [], submitData);
+    const mark = t.mock.method(api, 'clawbackSocialTip', async (id: string) => {
+      assert.equal(id, tipId);
+      return { data: { success: true }, status: 200 };
+    });
+
+    const outcome = await clawbackSocialTip(wallet, 'fixture-user', tipId);
+    assert.equal(outcome.ok, acknowledged, outcome.ok ? undefined : outcome.error);
+    assert.equal(mark.mock.callCount(), acknowledged ? 1 : 0);
+    assert.equal(lws.broadcasts.length, 1);
+    assert.equal(lws.deactivations, 0);
+    assert.ok((await chrome.storage.local.get(backupKey))[backupKey]);
+  });
+}
 
 test('a claim this wallet already sent is proven and resent, never swept twice', async () => {
   // v0.3.0 swept the tip into this wallet and reported the txid alone. The

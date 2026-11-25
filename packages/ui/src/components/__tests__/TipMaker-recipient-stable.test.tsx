@@ -16,7 +16,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { h, options, render } from 'preact';
 import { TipMaker, type ResolveTipRecipient, type TipMakerProps } from '../TipMaker';
-import { byTestId, installMiniDom, isDisabled, miniDocument, type MiniElement } from './mini-dom';
+import { byTestId, click, installMiniDom, isDisabled, miniDocument, type MiniElement } from './mini-dom';
 
 const NPUB = 'npub1' + 'q'.repeat(58);
 const RESOLVE_DEBOUNCE_MS = 400;
@@ -143,4 +143,28 @@ test('editing the recipient still resolves the new text', async () => {
 
   assert.deepEqual(seen, ['alice', 'bob']);
   assert.match(byTestId(root, 'tip-recipient-hint')?.textContent ?? '', /bob/);
+});
+
+test('a retained funding result removes submit and repeated clicks cannot create another tip', async () => {
+  root = miniDocument.createElement('div');
+  let submissions=0;
+  let complete!: () => void;
+  const pending = new Promise<void>(resolve => { complete=resolve; });
+  const p = props(async () => ({ ok:false, error:'unused' }));
+  render(h(TipMaker, { ...p, onSubmit:async () => {
+    submissions++;
+    await pending;
+    return {ok:false, error:'Review this payment in Sent Tips.', recoveryTipId:'retained-tip-id'};
+  } }), root as unknown as Element);
+  await settle();
+  type(byTestId(root,'tip-amount-input')!, '0.00005');
+  await settle();
+  const send=byTestId(root,'tip-submit-btn')!;
+  click(send);
+  click(send);
+  complete();
+  await settle();
+  assert.equal(submissions,1);
+  assert.equal(byTestId(root,'tip-submit-btn'),null);
+  assert.match(root.textContent,/retained-tip-id/);
 });

@@ -398,6 +398,12 @@ export async function clawbackSocialTip(
   tipId: string,
   restoreContext?: RestoreContext,
 ): Promise<ClaimOutcome> {
+  const { url, generation, style } = {
+    url: api.getBaseUrl(), generation: api.getBackendGeneration(), style: api.getWalletApiStyle(),
+  };
+  const backendCurrent = () => api.getBaseUrl() === url && api.getBackendGeneration() === generation &&
+    api.getWalletApiStyle() === style;
+
   try {
     await authorizeOperation('send', wallet, 'Recover this tip into your wallet');
   } catch (failure) {
@@ -428,6 +434,11 @@ export async function clawbackSocialTip(
       recovery: 'missing-local-backup',
       error: 'This device has no recovery backup for this tip. Use the sending device. For a public tip, paste the original full tip link in Inbox. Reimporting the wallet seed will not restore a missing tip key.',
     };
+  }
+
+  if (!backendCurrent()) return { ok: false, error: 'The wallet server changed. Review the recovery again.' };
+  if (backup.fundingBackendUrl !== undefined && backup.fundingBackendUrl !== url) {
+    return { ok: false, error: 'Select the server that created this tip before trying to recover it.' };
   }
 
   const restoreRefusal = restoreClaimRefusal(wallet, restoreContext, backup.asset);
@@ -484,13 +495,11 @@ export async function clawbackSocialTip(
 
   if (!sweep.ok) return sweep;
 
-  // 4. Best-effort: mark the backend as clawed_back. If this fails
-  //    the funds are already on-chain back in the wallet: the
-  //    failure mode is the row staying as 'pending' server-side;
-  //    a subsequent retry of the same clawback would attempt a
-  //    re-sweep, see "No UTXOs at tip address", and the user can
-  //    confirm via on-chain proof.
+  // 4. Best-effort: record the submitted recovery on the original backend.
+  //    Submission alone cannot establish wallet receipt or confirmation.
   try {
+    assertOperationSession(wallet);
+    if (!backendCurrent()) return sweep;
     const r = await api.clawbackSocialTip(tipId);
     if (r.error) {
       console.warn('[clawback] backend mark failed:', r.error);
@@ -969,7 +978,8 @@ async function sweepXmrWow(
   // the LWS-registered tip address is the same one we now scan.
   const tipViewKey = deriveViewKeyFromSpendKey(tipSpendKey);
   return sweepCryptonoteKeys(asset, tipSpendKey, tipViewKey, tipAddress, wallet, {
-    deactivateSource: true,
+    // Keep the sender's tip address scanning after recovery submission.
+    deactivateSource: tipId !== undefined,
     ...(documentScope?{documentScope}:{}),
     ...(tipId ? { proveForTipId: tipId } : {}),
     ...(tipId && earlierSweepTxid ? { earlierSweepTxid } : {}),
@@ -1226,10 +1236,10 @@ export async function sweepCryptonoteKeys(
   approval.assertCurrent(quoted.parametersJson);
   if(!Number.isSafeInteger(signed.fee)||signed.fee<0||BigInt(signed.fee)>BigInt(quoted.feeAtomic))throw Error('The signed sweep fee differs from the approved plan.');
   const submit = await chainProviders.lws(asset).broadcast(signed.tx_hex);
-  if (submit.error || !submit.data) {
+  if (submit.error || submit.data?.success !== true) {
     return {
       ok: false,
-      error: `Broadcast failed: ${submit.error ?? 'unknown'}`,
+      error: submit.error ?? 'The server did not acknowledge the sweep. Check your wallet before trying again.',
     };
   }
 

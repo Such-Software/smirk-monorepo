@@ -81,3 +81,37 @@ test('Try again reads the history again', () => {
   assert.equal(retries, 1);
   mount(null, root as never);
 });
+
+test('a backed draft opens recovery after cancellation and reports only sweep submission', async () => {
+  const root = miniDocument.createElement('div');
+  const draft: Extract<AssetDetailTxRow, { kind: 'tip-sent' }> = {
+    kind: 'tip-sent', tipId: 'tip-1', amountAtomic: 4_000n, ticker: 'WOW',
+    counterparty: 'public link', timestamp: '2026-10-14T18:00:00Z',
+    status: 'draft', hasLocalBackup: true,
+  };
+  let cancels = 0;
+  let recoveries = 0;
+  const props = {
+    assetId: 'wow',
+    onTipDiscard: async (id: string) => { assert.equal(id, draft.tipId); cancels++; return { ok: true }; },
+    onTipClawback: async (id: string) => { assert.equal(id, draft.tipId); recoveries++; return { ok: true }; },
+  };
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  mount(screen({ ...props, history: [draft] }), root as never);
+  assert.equal(byTestId(root, 'asset-detail-tip-clawback'), null);
+  assert.ok(click(byTestId(root, 'asset-detail-tip-discard')!));
+  await settle();
+  assert.equal(cancels, 1);
+  assert.equal(recoveries, 0);
+  assert.match(root.textContent, /draft canceled.*separate recovery/i);
+
+  mount(screen({ ...props, history: [{ ...draft, status: 'cancelled' }] }), root as never);
+  assert.equal(byTestId(root, 'asset-detail-tip-discard'), null);
+  assert.doesNotMatch(root.textContent, /reclaimed|returned|recovery submitted/i);
+  assert.ok(click(byTestId(root, 'asset-detail-tip-clawback')!));
+  await settle();
+  assert.equal(recoveries, 1);
+  assert.match(root.textContent, /recovery submitted.*confirmation/i);
+  assert.doesNotMatch(root.textContent, /reclaimed|returned/i);
+  mount(null, root as never);
+});

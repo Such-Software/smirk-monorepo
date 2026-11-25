@@ -24,7 +24,7 @@ import {
 } from '@smirk/ui';
 import { rowTimestamp, isPendingRow, explorerUrlForRow, explorerUrlForPendingOutgoing } from '../explorer';
 import { clawbackSocialTip } from '../tip-claim-handler';
-import { listTipKeyBackups, removeTipKeyBackup } from '../tip-key-backup';
+import { listTipKeyBackups } from '../tip-key-backup';
 import { isTipStale } from '../tip-inbox';
 import { bytesToHex } from '../format';
 import { verifyKeyImage } from '../key-image';
@@ -303,6 +303,7 @@ export function AssetDetailRoute({
         return hit?.txKeyHex ?? null;
       }}
       onTipClawback={async (tipId) => {
+        if (!owner.current()) return { ok: false, error: 'Wallet session changed' };
         // Full on-chain clawback: decrypt local backup → sweep tip
         // address back into the sender's wallet → mark backend.
         // Pre-2026-06-04 this was a backend-only status flip; the
@@ -312,17 +313,19 @@ export function AssetDetailRoute({
         if (!userId) return { ok: false, error: 'Wallet not bootstrapped' };
         const outcome = await clawbackSocialTip(wallet, userId, tipId);
         if (!outcome.ok) return { ok: false, error: outcome.error };
-        await removeTipKeyBackup(tipId);
-        // Refresh balances so the user sees the swept funds.
+        if (!owner.current()) return { ok: false, error: 'Wallet session changed; refresh to reconcile' };
+        // Keep the key while the submitted recovery awaits confirmation.
         void onRefresh();
         return { ok: true };
       }}
       onTipDiscard={async (tipId) => {
+        if (!owner.current()) return { ok: false, error: 'Wallet session changed' };
         const r = await api.cancelSocialTip(tipId);
-        if (r.error || !r.data) {
-          return { ok: false, error: r.error ?? 'Discard failed' };
+        if (r.error || r.data?.ok !== true) {
+          return { ok: false, error: r.error ?? 'The server did not confirm cancellation' };
         }
-        await removeTipKeyBackup(tipId);
+        if (!owner.current()) return { ok: false, error: 'Wallet session changed; refresh to reconcile' };
+        // Cancellation only changes server status. Preserve the recovery key.
         return { ok: true };
       }}
       {...(onTipClaim
