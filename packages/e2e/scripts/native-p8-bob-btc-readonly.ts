@@ -10,12 +10,18 @@ import { WalletKeystore, type UnlockedWallet } from '../../core/src/keystore';
 import { assessBtcUnreservedPrimary } from '../../core/src/payments/utxo-spend-ledger';
 
 type RetainedInput = Readonly<{ txid: string; vout: number }>;
-type Selection = Readonly<{ evidenceSha256: string; retainedInputsSha256: string; validUntilMs: number }>;
+type Selection = Readonly<{
+  evidenceSha256: string;
+  retainedInputsSha256: string;
+  retainedInputs: readonly RetainedInput[];
+  validUntilMs: number;
+}>;
 type ReadSnapshot = Awaited<ReturnType<ReturnType<typeof WalletKeystore.utxoSpendGateFor>['openBackupSnapshot']>>;
 const reviewedBobBtcReadonlySelection: Selection | null = null;
 const backend = 'https://api.smirk.cash/api/v1';
 
 function currentSelection(): Selection | null { return reviewedBobBtcReadonlySelection; }
+export function bobBtcReadonlySelected(): boolean { return currentSelection() !== null; }
 
 function retainedInputsForSelection(rows: readonly RetainedInput[], expectedSha: string): readonly RetainedInput[] {
   if (!Array.isArray(rows) || rows.length === 0 || rows.length > 256) throw new Error('bob-btc-retained-scope');
@@ -83,15 +89,14 @@ async function runFixedPrimaryBtcRead(
  * A private browser caller must already own the exact installed origin and the
  * enrolled Bob profile. This module has no UI, build flag or automation hook.
  */
-export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, retainedRows: readonly RetainedInput[],
-  runSignal: AbortSignal, assertOwnerCurrent: () => void) {
+export async function assessAdmittedBobBtcPrimary(owner: WalletKeystore, runSignal: AbortSignal, assertOwnerCurrent: () => void) {
   const selection = currentSelection();
   if (!selection) throw new Error('bob-btc-read-closed');
   const pin = currentPrivateBrowserCandidatePin(selection.evidenceSha256);
   if (!pin || pin.initial.source.algorithmId !== 'BasicSwap/BTC-XMR/reverse-settlement/v1' ||
       !Number.isSafeInteger(selection.validUntilMs) || selection.validUntilMs <= Date.now())
     throw new Error('bob-btc-read-binding');
-  const retained = retainedInputsForSelection(retainedRows, selection.retainedInputsSha256);
+  const retained = retainedInputsForSelection(selection.retainedInputs, selection.retainedInputsSha256);
   const wallet = owner.getUnlocked();
   const sessionSignal = owner.captureSessionSignal(wallet);
   const walletGeneration = owner.captureSessionGeneration();

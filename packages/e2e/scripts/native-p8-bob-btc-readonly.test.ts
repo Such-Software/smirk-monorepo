@@ -53,7 +53,7 @@ function fixture({ lastHeight = 100, missingTerminal = false, cancelOnClose = fa
 
 test('closed Bob read refuses before evaluating an owner, packet or browser', async () => {
   const forbidden = new Proxy({}, { get() { throw new Error('synthetic input was touched'); } });
-  await assert.rejects(assessAdmittedBobBtcPrimary(forbidden as never, forbidden as never,
+  await assert.rejects(assessAdmittedBobBtcPrimary(forbidden as never,
     forbidden as never, () => { throw new Error('owner was touched'); }), /bob-btc-read-closed/);
 });
 
