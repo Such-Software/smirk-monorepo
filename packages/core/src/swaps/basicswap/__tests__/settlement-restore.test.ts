@@ -515,6 +515,14 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
       assert.equal(receipt.readyCases,input.children.length);assert.equal(receipt.preservedChildren,1);
       assert.equal(receipt.financialAuthority,false);
       assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,imported.state);
+      const revoked=new AbortController(),complete=cold.completeNativeSettlementRestartLease.bind(cold);
+      cold.completeNativeSettlementRestartLease=async(lease,ref)=>{
+        model.onNextDetach(()=>revoked.abort());
+        return complete(lease,ref);
+      };
+      await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,revoked.signal));
+      cold.completeNativeSettlementRestartLease=complete;
+      assert(revoked.signal.aborted);assert.equal(model.held.size,0);
       records.splice(records.findIndex(row=>row.key===namespace),1);
       await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal));
     }finally{if(target)await cold.closeNativeSettlementRestoreTarget(target);await cold.lock();model.restore();}

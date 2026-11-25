@@ -413,10 +413,17 @@ export async function finishCreatedArchiveRehearsal(ref:NativeSettlementRestartR
  if(value.owner!==owner||value.wallet!==wallet||value.bundle.schema!==5)return backupFail('restart_version');
  const bundle=value.bundle;
  try{
-   await compareNativeRestartRows(ref);value.current();
+   let start!:()=>void;
+   const read=new Promise<void>((resolve,reject)=>{start=()=>{void compareNativeRestartRows(ref).then(resolve,reject);};});
+   WalletKeystore.trackNativeSettlementRestartLease(owner,value.lease,read);start();
+   await read;value.current();value.phase='verified';
+   await completeNativeSettlementRestart(ref);
    return Object.freeze({kind:'created-archive-quarantine-reopened' as const,archiveDigest32:value.archiveDigest,
      readyCases:bundle.children.length,preservedChildren:1 as const,financialAuthority:false as const});
- }finally{await closeNativeSettlementRestart(ref);}
+ }catch(error){
+   try{await closeNativeSettlementRestart(ref);}catch(cleanup){throw new AggregateError([error,cleanup],'Preservation rehearsal retirement failed.');}
+   throw error;
+ }
 }
 
 /** One fixed probe, actual original owner identity, no caller-selected case or metadata. */
