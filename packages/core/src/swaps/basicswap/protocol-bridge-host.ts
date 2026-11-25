@@ -2736,7 +2736,7 @@ const initialFundingReleases:readonly Readonly<({schema:1|2|4}|{schema:5;offerWi
     algorithm: 'BasicSwap/LTC-WOW/leader-settlement/v1',
     sourceDigest32: '4e89002704355187e4d71ab1c645f9f4ae03f0a6dec306a5e4688e36d97c2f05',
     surface: 'browser',
-    offerWireDigest32: '9eebeab1e9a48dad3aa271f54e9f808b1997583e773b1df25d3e59f2da59b323',
+    offerWireDigest32: '216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8',
   },
 ];
 export interface InitialFundingReleaseRefusal {

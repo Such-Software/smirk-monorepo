@@ -64,6 +64,12 @@ test('the exact original offer binds the cold package and browser through the re
  for(const changes of [{coldArtifactDirectory:'/tmp/other'},{coldArtifactDigest32:review.artifactSha256},{coldChromiumDigest32:digest()},{coldSourceDigest32:digest()}])
    assert.throws(()=>selectedCreatedColdPackage(review,Object.freeze({...scope,...changes})));
  assert.throws(()=>selectedCreatedColdPackage(review,null));
+ const incoming={...review,case32:'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b',
+  offer:{digest32:'216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8'}};
+ const incomingScope=Object.freeze({...scope,case32:incoming.case32,publishedOffer:incoming.offer});
+ assert.deepEqual(selectedCreatedColdPackage(incoming,incomingScope),selected);
+ assert.throws(()=>selectedCreatedColdPackage(incoming,scope));
+ assert.throws(()=>selectedCreatedColdPackage({...incoming,offer:review.offer},incomingScope));
 });
 
 test('the original Ready UI verifies the returned file after both cold children retire and rejects a replaced case',async()=>{
