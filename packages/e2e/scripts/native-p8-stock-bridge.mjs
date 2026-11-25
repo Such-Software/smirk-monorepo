@@ -3,7 +3,7 @@
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {homedir} from 'node:os';
-import {need,P8Refusal,privateP8StockFailure,exact,canonicalBytes,canonicalValue,hash,publicFile,decodePublic} from './native-p8-live-policy.mjs';
+import {MINIMUM_LTC_CASE,minimumLtcCaptureCeiling,need,P8Refusal,privateP8StockFailure,exact,canonicalBytes,canonicalValue,hash,publicFile,decodePublic} from './native-p8-live-policy.mjs';
 import {validateActualAliceStockFacts} from './native-p8-alice-ui.mjs';
 export function assertPrivateP8StockInputs(review){
  const evidence=review.stockReference,reference=review.stockInspectReview;
@@ -22,7 +22,14 @@ export function assertPrivateP8StockInputs(review){
  need(controller.schema===5&&controller.case?.case_id===review.case32&&(controller.case.pairId??'ltc-wow')===review.pairId&&controller.case.protocol===8&&controller.action?.operation==='accept'&&controller.action.offer_id===review.offer.offerId28&&controller.action.bid_id===null,'p8-stock-delegated-case-template');
  exact(controller.referenceEvidence,['path','sha256'],'p8-stock-template-observation');
  need(controller.referenceEvidence.path===reference.path&&controller.referenceEvidence.sha256===reference.sha256,'p8-stock-template-observation-changed');
- need(template.valid_until===controller.case.valid_until&&template.valid_until>Math.floor(Date.now()/1000)&&template.valid_until<=Math.floor(review.validUntil/1000),'p8-stock-template-lifetime');
+ need(template.valid_until===controller.case.valid_until&&template.valid_until>Math.floor(Date.now()/1000),'p8-stock-template-lifetime');
+ if(review.case32===MINIMUM_LTC_CASE){
+  minimumLtcCaptureCeiling(review);
+  const publicationCase={case:controller.case,sources:controller.sources,referenceEvidence:controller.referenceEvidence};
+  need(template.valid_until===review.stockReference.validUntil&&Date.now()<review.validUntil
+   &&hash(Buffer.from(canonicalValue(publicationCase)))==='c1ba8acfc57856a354671d79871c5b4fb664bdfba3550abe36e910f347fa3db3',
+   'p8-stock-minimum-published-controller');
+ }else need(template.valid_until<=Math.floor(review.validUntil/1000),'p8-stock-template-lifetime');
  return {template,controller};
 }
 export function materializePrivateP8StockData(review,facts,directory){

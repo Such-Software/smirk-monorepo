@@ -215,8 +215,44 @@ function validateLtcC8AcceptSuccessor(pairId,entry){
  return row;
 }
 
+const LTC_MINIMUM_ACCEPT_KIND='ltc-wow-minimum-published-accept';
+const LTC_MINIMUM_PUBLICATION=Object.freeze({
+ "case32":"a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf",
+ "caseBindingSha256":"c1ba8acfc57856a354671d79871c5b4fb664bdfba3550abe36e910f347fa3db3",
+ "publishReviewSha256":"fa795a11183c10625bcdede1607cc32d5ddd60aa4ba32ad054a1fb7212b6bd64",
+ "publishIntentSha256":"9b808c6b7fbd09203f06c4943824a9d00fcc92cd1b776e26258eb570cd7d94d3",
+ "publishReceiptSha256":"28592df678732bbb93820e739b855f037af5ba8a34b25ece293b0441b1371645",
+ "offerId28":"000000006b073d8fa6080d3dcfbd5a43da55e8c26171e3ac53b9df66",
+ "offerWireDigest32":"75190d73430507a3d56b299cc78c888b92a2918330420f9c42f6a1599bb33e33",
+ "offerExpiresAt":1795651023,
+ "ownerDeadline":1795654325,
+ "predecessorClientSourceCommit40":"8586977e907693d98e985050c04c3dd4f5bfe382"
+});
+// Source selection requires the completed Alice artifact and actual owner staging receipt.
+const LTC_MINIMUM_ACTOR=null;
+function validateLtcMinimumAcceptSuccessor(pairId,entry){
+ const row=entry.acceptSuccessor,{owner,precharge}=entry.terms??{};
+ need(LTC_MINIMUM_ACTOR!==null,'private-p8-minimum-actor-not-admitted');
+ exact(row,['schema','kind','clientSourceCommit40','actorArtifactSha256','actorStageReadbackSha256',...Object.keys(LTC_MINIMUM_PUBLICATION)]);
+ need(pairId==='ltc-wow'&&row.schema===1&&row.kind===LTC_MINIMUM_ACCEPT_KIND
+  &&Object.entries(LTC_MINIMUM_PUBLICATION).every(([key,value])=>row[key]===value)
+  &&entry.session===true&&entry.publish===null&&entry.precharge===null&&!Object.hasOwn(entry,'publishRecovery')
+  &&['clientSourceCommit40','actorArtifactSha256','actorStageReadbackSha256'].every(key=>row[key]===LTC_MINIMUM_ACTOR[key])
+  &&/^[0-9a-f]{40}$/.test(row.clientSourceCommit40)&&HASH.test(row.actorArtifactSha256)&&HASH.test(row.actorStageReadbackSha256)
+  &&row.clientSourceCommit40!==row.predecessorClientSourceCommit40
+  &&owner?.clientSourceCommit40===row.clientSourceCommit40&&precharge?.clientSourceCommit40===row.clientSourceCommit40,
+ 'private-p8-minimum-accept-only-publication');
+ const previous=row.predecessorClientSourceCommit40;
+ const original={owner:{...owner,clientSourceCommit40:previous},precharge:{...precharge,clientSourceCommit40:previous}};
+ const history=Object.fromEntries(Object.entries(entry).filter(([key])=>!['terms','publish','precharge','session','acceptSuccessor'].includes(key)));
+ need(hash(Buffer.from(stable(original)))==='0b0c70c9dd1742bf72f0ed6803c9d61496c5b6a82c4dc33980bf538d4182f82f'
+  &&hash(Buffer.from(stable(history)))==='61057d7678ec56ae9b631aae98a5123b5ec9f9d0519c72d93f5d6bc774347377','private-p8-minimum-original-terms-and-history');
+ return row;
+}
+
 export function validatePrivateP8AcceptSuccessor(pairId,entry) {
   if(entry.acceptSuccessor?.kind===BTC_FOURTH_KIND)return compareFourthBtcPublishedAccept(pairId,entry,BTC_FOURTH_PUBLICATION);
+  if(entry.acceptSuccessor?.kind===LTC_MINIMUM_ACCEPT_KIND)return validateLtcMinimumAcceptSuccessor(pairId,entry);
   if(entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)return validateLtcC8AcceptSuccessor(pairId,entry);
   if(btcPublishedAccept(entry.acceptSuccessor))return validateBtcF15AcceptSuccessor(pairId,entry);
   const row=entry.acceptSuccessor;
@@ -248,6 +284,11 @@ export function validatePrivateP8AcceptSuccessor(pairId,entry) {
 export function verifyPrivateP8AcceptSuccessor(row,controller,facts,intentRaw,receiptRaw) {
   const binding=hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))));
   const btc=btcPublishedAccept(row),c8=row.kind===LTC_C8_ACCEPT_KIND;
+  const minimum=row.kind===LTC_MINIMUM_ACCEPT_KIND;
+  if(minimum)need(LTC_MINIMUM_ACTOR!==null&&LTC_MINIMUM_ACTOR.clientSourceCommit40===row.clientSourceCommit40
+    &&Object.entries(LTC_MINIMUM_PUBLICATION).every(([key,value])=>row[key]===value)
+    &&String(row.offerExpiresAt)===facts?.offer?.validUntil&&controller.case.valid_until===row.ownerDeadline
+    &&Math.floor(Date.now()/1000)<row.offerExpiresAt,'private-p8-minimum-original-offer-expired-or-changed');
   if(row.kind===BTC_FOURTH_KIND)need(btc,'private-p8-fourth-publication-closed');
   need(controller.schema===5&&controller.case.pairId===(btc?'btc-xmr':'ltc-wow')&&controller.case.case_id===row.case32
     &&(!btc||String(row.offerExpiresAt)===facts?.offer?.validUntil&&Math.floor(Date.now()/1000)<row.offerExpiresAt)
@@ -342,9 +383,11 @@ function decodePrivateP8StockSelection(bytes) {
     }
     const ac2Case='ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c';
     const futureCase=entry.terms?.precharge?.cases?.[0]?.caseId;
+    const minimumAccept=pairId==='ltc-wow'&&futureCase===LTC_MINIMUM_PUBLICATION.case32
+      &&entry.session===true&&entry.acceptSuccessor?.kind===LTC_MINIMUM_ACCEPT_KIND;
     if(entry.terms?.owner&&Object.hasOwn(entry.terms.owner,'minimumQuoteSha256')){
       need(pairId==='ltc-wow'&&futureCase==='a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf'
-        &&entry.retainedC8?.case32===futureCase&&entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')
+        &&entry.retainedC8?.case32===futureCase&&(minimumAccept||entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor'))
         &&!Object.hasOwn(entry,'publishRecovery'),'private-p8-minimum-publish-only-scope');
     }
     if(pairId==='ltc-wow'&&futureCase!==ac2Case&&entry.terms?.precharge?.oldCampaignIntentIds?.includes('stock-'+ac2Case+'-LTC')){
@@ -353,7 +396,7 @@ function decodePrivateP8StockSelection(bytes) {
     if(Object.hasOwn(entry,'retainedAc2')){
       need(pairId==='ltc-wow'&&HASH.test(futureCase)&&futureCase!==ac2Case&&entry.retainedAc2?.case32===futureCase
         &&!Object.hasOwn(entry,'publishRecovery')
-        &&(entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')
+        &&(entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')||minimumAccept
           ||futureCase===LTC_C8_PUBLICATION.case32&&entry.session===true&&entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)
         &&entry.quietHistory?.case32===futureCase&&entry.retainedC09?.evidence?.createdAssessment?.sha256==='18f69f28fc21904b0b1411d555c78dcca1abe4f4431bc5f8e948905e81afa809',
         'private-p8-ac2-source-selection');
@@ -364,7 +407,7 @@ function decodePrivateP8StockSelection(bytes) {
     }
     if(Object.hasOwn(entry,'retainedC8')){
       need(pairId==='ltc-wow'&&entry.retainedAc2?.case32===futureCase&&entry.retainedC8?.case32===futureCase
-        &&entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor')&&!Object.hasOwn(entry,'publishRecovery'),
+        &&(minimumAccept||entry.session===false&&!Object.hasOwn(entry,'acceptSuccessor'))&&!Object.hasOwn(entry,'publishRecovery'),
         'private-p8-c8-publish-only-source-selection');
     }
     if(Object.hasOwn(entry,'acceptSuccessor'))validatePrivateP8AcceptSuccessor(pairId,entry);

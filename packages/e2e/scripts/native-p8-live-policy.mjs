@@ -169,6 +169,16 @@ export function validateAssociation(value,review,factsSha256,now=Date.now()){
  need(Number.isSafeInteger(value.createdAt)&&value.createdAt<=now&&Number.isSafeInteger(value.validUntil)&&now<value.validUntil&&value.validUntil<=review.validUntil,'p8-association-expired');
  return value;
 }
+// The signed offer expires before the immutable stock controller for this case.
+export function minimumLtcCaptureCeiling(review){
+ const ceiling=1795651023000;
+ need(review.pairId==='ltc-wow'&&review.case32===MINIMUM_LTC_CASE&&review.stockReference.validUntil===1795654325
+  &&review.stockReference.receiptSha256==='32a4f3fce7b749b5f539361f22413c84c2a0212e30077029b0175dadddd9a892'
+  &&review.offer.validUntil===ceiling/1000&&review.offer.digest32==='75190d73430507a3d56b299cc78c888b92a2918330420f9c42f6a1599bb33e33'
+  &&review.offer.eventId32==='b99cdc1887eb340a38b4593e61f3886e9254ec3bf730be15b38b96b9abdd34ea'
+  &&Number.isSafeInteger(review.validUntil)&&review.validUntil>0&&review.validUntil<=ceiling,'p8-exact-minimum-offer-lifetime');
+ return ceiling;
+}
 /** The capture selector binds the independently reviewed signed offer and stock inputs. */
 export function requirePrivateP8ExactCase(review,policy,scope){
  const {walletRole}=pairScope(review.pairId);
@@ -191,6 +201,8 @@ export function requirePrivateP8ExactCase(review,policy,scope){
   need(review.pairId==='ltc-wow'&&scope.runtimeCeilingMs===1795590713000&&review.offer.validUntil===1795590715
    &&review.offer.digest32==='216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8'
    &&Number.isSafeInteger(review.validUntil)&&review.validUntil<=scope.runtimeCeilingMs,'p8-exact-funded-runtime-ceiling');
+ }else if(review.case32===MINIMUM_LTC_CASE){
+  need(scope.runtimeCeilingMs===minimumLtcCaptureCeiling(review),'p8-exact-funded-runtime-ceiling');
  }else if(Object.hasOwn(scope,'runtimeCeilingMs')){
   const ceiling=scope.runtimeCeilingMs;
   // The signed offer keeps its observed expiry. The earlier stock approval remains the clock authority.

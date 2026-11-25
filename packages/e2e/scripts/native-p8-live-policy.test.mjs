@@ -63,6 +63,18 @@ test('a one-second signed offer offset cannot extend the source-bound stock runt
   {...review,offer:{...review.offer,validUntil:review.offer.validUntil-1}},
  ])assert.throws(()=>check(bad));
  assert.throws(()=>check(review,scopeFor(review,{runtimeCeilingMs:ceiling+1000})));
+ const minimum={...review,case32:'a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf',validUntil:1795651023000,
+  stockReference:{...review.stockReference,validUntil:1795654325,receiptSha256:'32a4f3fce7b749b5f539361f22413c84c2a0212e30077029b0175dadddd9a892'},
+  stockInspectReview:{...review.stockInspectReview,sha256:'32a4f3fce7b749b5f539361f22413c84c2a0212e30077029b0175dadddd9a892'},
+  offer:{...review.offer,validUntil:1795651023,digest32:'75190d73430507a3d56b299cc78c888b92a2918330420f9c42f6a1599bb33e33',
+   eventId32:'b99cdc1887eb340a38b4593e61f3886e9254ec3bf730be15b38b96b9abdd34ea'}};
+ const minimumScope=candidate=>scopeFor(candidate,{runtimeCeilingMs:1795651023000});
+ check(minimum,minimumScope(minimum));
+ for(const change of [{validUntil:minimum.validUntil+1},{stockReference:{...minimum.stockReference,validUntil:1795654324}},
+  {offer:{...minimum.offer,validUntil:1795651024}},{offer:{...minimum.offer,eventId32:h(5)}},{offer:{...minimum.offer,digest32:h(3)}}]){
+  const altered={...minimum,...change};assert.throws(()=>check(altered,minimumScope(altered)));
+ }
+ assert.throws(()=>check(minimum,scopeFor(minimum,{runtimeCeilingMs:minimum.stockReference.validUntil*1000})));
  const c8={...review,case32:'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b',validUntil:1795590713000,
   stockReference:{...review.stockReference,validUntil:1795608559},
   offer:{...review.offer,digest32:'216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8',validUntil:1795590715}};
