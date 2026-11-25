@@ -75,8 +75,16 @@ export async function openNativeSwap(page){
  need(await page.locator('[role="dialog"]:visible, [data-testid="lockscreen-password-input"]:visible').count()===0,
   'p8-swap-entry-blocked');
  need(await provider.count()===1&&await provider.isVisible()&&await provider.isEnabled(),'p8-swap-provider-unavailable');
- // Normal keyboard activation avoids waiting for the row's pointer position to settle.
- await privateP8UiStep('swap-provider-keyboard',()=>provider.press('Enter',{timeout}));
+ // Activate this navigation button without Playwright's keyboard/navigation wait.
+ const activated=await privateP8UiStep('swap-provider-activate',()=>provider.evaluate(button=>{
+  const visible=node=>node.getClientRects().length>0&&getComputedStyle(node).visibility==='visible';
+  if([...document.querySelectorAll('[data-testid="native-swap-route"]')].some(visible))return true;
+  if([...document.querySelectorAll('[role="dialog"], [data-testid="lockscreen-password-input"]')].some(visible)
+      ||!(button instanceof HTMLButtonElement)||!button.isConnected||button.matches(':disabled')||!visible(button))return false;
+  button.click();
+  return true;
+ },undefined,{timeout}));
+ need(activated,'p8-swap-entry-changed');
  await privateP8UiStep('swap-route',()=>route.waitFor({state:'visible',timeout}));
  return route;
 }

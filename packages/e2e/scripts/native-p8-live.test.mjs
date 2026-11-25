@@ -88,16 +88,16 @@ test('auto-lock setup returns to the Settings root if navigation restores a subp
   assert.ok(selected);
  }
 });
-test('swap entry uses one normal keyboard action only for an available provider',async()=>{
- for(const scenario of ['provider','restored-route','open-dialog','provider-disabled']){
+test('swap entry activates only an available provider and waits for the native route',async()=>{
+ for(const scenario of ['provider','restored-route','open-dialog','provider-disabled','state-changed']){
   let opened=scenario==='restored-route',activated=0;
   const route={isVisible:async()=>opened,waitFor:async()=>assert.ok(opened)};
   const provider={count:async()=>1,isVisible:async()=>true,isEnabled:async()=>scenario!=='provider-disabled',
-   press:async key=>{assert.equal(key,'Enter');activated++;opened=true;}};
+   evaluate:async()=>{if(scenario==='state-changed')return false;activated++;opened=true;return true;}};
   const page={getByTestId:id=>id==='nav-tab-swap'?{click:async()=>{}}:id==='native-swap-route'?route:provider,
    locator:query=>query.includes('[role="dialog"]')?{count:async()=>Number(scenario==='open-dialog')}:
     {first:()=>({waitFor:async()=>{}})}};
-  if(scenario==='open-dialog'||scenario==='provider-disabled'){
+  if(scenario==='open-dialog'||scenario==='provider-disabled'||scenario==='state-changed'){
    await assert.rejects(openNativeSwap(page),P8Refusal);
    assert.equal(activated,0);
   }else{
