@@ -63,7 +63,7 @@ const BOB_UPGRADE_COMPLETION=Object.freeze({
 const BOB_UPGRADE_BACKUP=ORIGINAL.extension+'.pre-ordinary-'+BOB_UPGRADE.operationId;
 const freshBob=review=>bobPlacement(review)&&review.operationId===BOB_FRESH.operationId;
 const upgradedBob=review=>bobPlacement(review)&&(freshBob(review)||review.candidateClientCommit===BOB_UPGRADE.candidateCommit);
-const bobCohort=review=>rebuiltBob(review)?BOB_HISTORY:freshBob(review)?BOB_FRESH:upgradedBob(review)?BOB_UPGRADE:BOB;
+const bobCohort=review=>fourthBob(review)?BOB_FOURTH:rebuiltBob(review)?BOB_HISTORY:freshBob(review)?BOB_FRESH:upgradedBob(review)?BOB_UPGRADE:BOB;
 const REINSTALLED_BOB_COMPLETION=Object.freeze({
  path:BASE+'/ordinary-placement/runs/7f108e133fff47879f19db5310cbc1cf/completion.json',
  sha256:'44d2fde58a373330b5efa9e2659eeb3d77071072d556b4c51312385f3c66f43c',
@@ -179,7 +179,21 @@ const BOB_HISTORY_ALICE_ORIGINAL_BROKER=Object.freeze({
  path:'/home/jw/Build/smirk-p8-deb-20261121/alice-machine-runner.mjs',
  sha256:'af3a878494ff9ec809e430eea6e394ba010bb4f396c163183bff1910155beca3',
 });
-const rebuiltBob=review=>review.operationId===BOB_HISTORY.operationId;
+const BOB_FOURTH=Object.freeze({
+ ...BOB_HISTORY,
+ operationId:'ac8456d6041e41f1a31cfb44a4aec8fe',
+ candidateDirectory:'/home/jw/Build/smirk-p8-deb-20261121/bob-9a570eff-candidate/staged',
+ candidateCommit:'9a570eff5e8064d45b2d95dcbc8c963cc73b3197',
+ candidateGraph:'652da1e5ab5eda80f86c9ffde9200b0c7b61f696b229ce81beef8cdcc3f7808f',
+ predecessorGraph:'94a0b694cfc551d3bab013a2a080295e8240eb4531b5077733aeb0e55ec7c23a',
+ assemblyResultSha256:'b976a3676887ea8054fd9e99545c0d95b90129ca5b0f0315c89d95922f5a930b',
+ assemblyTerminalSha256:'49151faaede6a18d065f89ea5686f8ea9c13b966c07f66f57d3975dc994093c3',
+ assemblyLogSha256:'a68c3606bdf9af59f4e9835e22c4c418be29adf6e8766b46dd37730bab33f1bc',
+});
+const BOB_FOURTH_ADMISSION=Object.freeze({"alice":{"process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6/capture/owned-browser.json","sha256":"a442f4cd3c16afffb4ea779092da5bb9a741340ad1253974887134fa9c565591"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6/capture/browser-retirement.json","sha256":"dd75789e49922b8b69f2e816973c71cb22e1cde2335cc4870caf9d40f5b8d7cf"}},"bob":{"process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bx-f15b3eea-r6/capture/owned-browser.json","sha256":"57ee3803892dc2f44215d6d545a912cfe286e5d1070f50d8c55d1a64d0ddb0c1"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/bx-f15b3eea-r6/capture/browser-retirement.json","sha256":"15f70f7ece8177b180184e09ec5d8df4038a0f5e4df51c2d88e8c5a8b7d75116"}}});
+const fourthBob=review=>review.operationId===BOB_FOURTH.operationId;
+const rebuiltBob=review=>review.operationId===BOB_HISTORY.operationId||fourthBob(review);
+const bobRetirementBindings=review=>fourthBob(review)?BOB_FOURTH_ADMISSION:BOB_HISTORY_ADMISSION;
 const ALICE_AFTER_BOB_OPERATION='b1c98ee4c4b25bfe90d5d0b0655b9a1a';
 const ALICE_AFTER_BOB_ARCHIVE=ORIGINAL.extension+'.pre-ordinary-'+BOB_HISTORY.operationId;
 const ALICE_AFTER_BOB_CANDIDATE='/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6/actor-candidate/staged';
@@ -344,8 +358,8 @@ function reviewShape(review,expected){
  }
  if(rebuiltBob(review)){
   need(bob,'placement_bob_history_requires_original_profile');
-  need(BOB_HISTORY_ADMISSION,'placement_bob_history_closed');
-  fields(BOB_HISTORY_ADMISSION,['alice','bob'],'placement_bob_history_admission_fields');
+  need(bobRetirementBindings(review),'placement_bob_history_closed');
+  fields(bobRetirementBindings(review),['alice','bob'],'placement_bob_history_admission_fields');
  }
  fields(review,['schema','kind','operationId','reviewedAt','validUntil','codeBaseCommit','sourceInputs','runtime','out','profileIdentity',
   'oldArtifactSha256','newArtifactSha256','candidateDirectory','candidateClientCommit','native','evidence','process','retirement','financialAuthority',...(bob?['alice']:[]),...(restore?['retiredBob']:[])],'placement_review_schema');
@@ -372,8 +386,8 @@ function reviewShape(review,expected){
    fields(receipt,['path','sha256'],'placement_reference_schema');
   need(review.process.sha256!==review.alice.process.sha256&&review.retirement.sha256!==review.alice.retirement.sha256,
    'placement_bob_distinct_retirement_receipts');
-  if(rebuiltBob(review))need(equal({process:review.process,retirement:review.retirement},BOB_HISTORY_ADMISSION.bob)
-   &&equal({process:review.alice.process,retirement:review.alice.retirement},BOB_HISTORY_ADMISSION.alice),
+  if(rebuiltBob(review))need(equal({process:review.process,retirement:review.retirement},bobRetirementBindings(review).bob)
+   &&equal({process:review.alice.process,retirement:review.alice.retirement},bobRetirementBindings(review).alice),
    'placement_bob_history_current_retirement');
  }
  if(aliceAfterBob(review)){
@@ -438,13 +452,14 @@ async function retirement(review,h){
    'placement_bob_distinct_browser_observations');
   if(upgradedBob(review))await bobUpgradePredecessor(h);
   if(freshBob(review))await bobFreshPredecessor(h);
-  if(rebuiltBob(review)){
+  if(fourthBob(review))await bobAfterC8(h);
+  else if(rebuiltBob(review)){
    await aliceBrokerRestored(h);
    await bobAfterAliceHistory(h);
   }
  }
  if(aliceRestoration(review)){
-  if(aliceAfterBob(review))await originalBobBeforeAliceReturn(review,h);
+  if(aliceAfterBob(review))await originalBobBeforeAliceReturn(review.retiredBob.placement,h);
   else await originalBobPlacement(review,h);
   const bob=await profileRetirement(review.retiredBob,BOB.profile,h,{debian:true});
   need(observed.processReceipt.processGroup!==bob.processReceipt.processGroup||observed.processReceipt.start!==bob.processReceipt.start,
@@ -596,8 +611,8 @@ async function checkedBobCompletion(reference,cohort,h){
   'placement_alice_restore_original_bob_placement');
  return proof;
 }
-async function originalBobBeforeAliceReturn(review,h){
- const proof=await checkedBobCompletion(review.retiredBob.placement,{
+async function originalBobBeforeAliceReturn(reference,h){
+ const proof=await checkedBobCompletion(reference,{
   operationId:BOB_HISTORY.operationId,previousGraph:ALICE_FINAL.graph,graph:BOB_HISTORY.candidateGraph,
  },h);
  need(proof.sourceCommit===ALICE_AFTER_BOB_SOURCE&&proof.mode===BOB_ASSEMBLY&&proof.recordingAuthorized===false
@@ -608,6 +623,16 @@ async function originalBobBeforeAliceReturn(review,h){
  need(proof.backup===ALICE_AFTER_BOB_ARCHIVE&&(await h.inventory(proof.backup)).sha256===ALICE_FINAL.graph,'placement_alice_after_bob_archive_changed');
  await aliceBrokerRestored(h);
  await bobAfterAliceHistory(h);
+}
+async function bobAfterC8(h){
+ await retainAlicePlacement({operationId:ALICE_AFTER_BOB_OPERATION,source:'f0d1cccb2a4823b4d133e6b05e44033845b3cb17',
+  graph:BOB_FOURTH.predecessorGraph,sha256:'acdcd429073914ac2e838ed77774f589905c312faf7c23ba2caaa22e6ef59674'},BOB_HISTORY.candidateGraph,h);
+ await originalBobBeforeAliceReturn(ALICE_AFTER_BOB_PREDECESSOR,h);
+ const retired=await jsonReference({path:'/home/jw/Build/smirk-p8-deb-20261121/carol-ltc-wow-observation-r2/browser-retirement.json',
+  sha256:'86c2c55f26efbfd71d47a01edbafe197b006f993cce2d33abc627ff29876ad76'},h,65536);
+ need(retired.kind==='retained-funding-browser-retirement'&&retired.terminal===true&&retired.normalExit===true
+  &&retired.groupAbsent===true&&retired.originalProfileRetained===true&&retired.retirementErrors===0,'placement_fourth_bob_carol_retirement');
+ groupAbsent(retired.processGroup);
 }
 async function originalBobPlacement(review,h){
  const cohort=retiredBobCohort(review),r5=r5Restoration(review);
