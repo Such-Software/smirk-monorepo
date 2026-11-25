@@ -446,7 +446,7 @@ async function runPhase(state, name, work, observeTerminal) {
   if (state.failed) throw failure('phase-retired', primaryCaught ? [primary, ...retired.errors] : retired.errors);
   return receipt;
 }
-async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY_MANIFEST) {
+async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY_MANIFEST,approvedToolDigest) {
   const fields = dataOptions(options), build = resolve(ops.buildRoot());
   if (!fields.caseDirectory.startsWith(build + sep) || fields.caseDirectory === fields.extensionDirectory
     || fields.caseDirectory.startsWith(fields.extensionDirectory + sep)) throw failure('case-path');
@@ -455,8 +455,10 @@ async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY
   const caseIdentity = await ops.directory(fields.caseDirectory, true); await ops.profileAbsent(profile);
   const extension = await ops.inventory(fields.extensionDirectory,manifest);
   if (extension.digest32 !== fields.artifactDigest32) throw failure('artifact-digest');
+  const admittedTool=approvedToolDigest===undefined?null:await ops.tool();
+  if(admittedTool&&admittedTool.digest32!==approvedToolDigest)throw failure('chromium-digest');
   await ops.createProfile(profile);
-  const profileIdentity = await ops.directory(profile, true), tool = await ops.tool();
+  const profileIdentity = await ops.directory(profile, true), tool = admittedTool??await ops.tool();
   const state = { ...fields, ops, manifest,caseIdentity, extensionIdentity: extension.root, profileIdentity, profile, tool, next: 0, active: undefined, closed: false, failed: false, closing: undefined, extensionId: undefined, assetPaths: new Set(extension.files.map(file => file.path)), ownedPhases: new Set(), retirementFailures: [], detachInterrupt: undefined };
   const owner = Object.freeze({
     runPhase(name, work, observeTerminal) { const original = owners.get(this); if (!original) return Promise.reject(failure('owner')); return runPhase(original, name, work, observeTerminal); },
@@ -491,10 +493,18 @@ async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY
 }
 /** Internal trusted operator callbacks only. Never expose this module through wallet/UI bridges. */
 export function createNativeSettlementRecoverySupervisor(options) {return platformOwner(options,NATIVE_SETTLEMENT_RECOVERY_MANIFEST);}
-export function createCreatedColdRecoverySupervisor(options) {return platformOwner(options,NATIVE_CREATED_COLD_VERIFICATION_MANIFEST);}
-async function platformOwner(options,manifest) {
+export async function checkCreatedColdRecoveryPackage(directory,digest32,chromiumDigest32) {
+  const inventory=await extensionInventory(directory,NATIVE_CREATED_COLD_VERIFICATION_MANIFEST);
+  if(inventory.digest32!==digest32)throw failure('artifact-digest');
+  if((await system.tool()).digest32!==chromiumDigest32)throw failure('chromium-digest');
+}
+export function createCreatedColdRecoverySupervisor(options,approvedToolDigest) {
+  if(typeof approvedToolDigest!=='string'||!/^[a-f0-9]{64}$/.test(approvedToolDigest))throw failure('chromium-digest');
+  return platformOwner(options,NATIVE_CREATED_COLD_VERIFICATION_MANIFEST,approvedToolDigest);
+}
+async function platformOwner(options,manifest,approvedToolDigest) {
   if (!['darwin', 'linux'].includes(process.platform) || typeof process.getuid !== 'function' || process.getuid() === 0) throw failure('platform');
   for (const name of ['NODE_OPTIONS', 'DEBUG', 'PWDEBUG', 'PLAYWRIGHT_BROWSERS_PATH', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH', 'CHROME_PATH', 'CHROMIUM_PATH']) if (process.env[name]) throw failure('environment');
-  try { return await createWithSystem(options, system,manifest); }
+  try { return await createWithSystem(options, system,manifest,approvedToolDigest); }
   catch (error) { if (refusalRecords.has(error)) throw error; throw failure('create', [error]); }
 }

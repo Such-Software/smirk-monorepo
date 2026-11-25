@@ -1,11 +1,14 @@
 // Called only by the private capture owner, after it verifies the reviewed package and original downloads.
 import {createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
-import {createCreatedColdRecoverySupervisor} from '../../../scripts/lib/native-settlement-recovery-browser.mjs';
+import {mkdirSync,writeFileSync,chmodSync} from 'node:fs';
+import {join} from 'node:path';
+import {publicFile,canonicalBytes,P8Refusal} from './native-p8-live-policy.mjs';
+import {checkCreatedColdRecoveryPackage,createCreatedColdRecoverySupervisor} from '../../../scripts/lib/native-settlement-recovery-browser.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
-const need=(condition,cause)=>{if(!condition)throw new Error('Alice cold recovery refused ('+cause+').');};
+const need=(condition,cause)=>{if(!condition)throw new P8Refusal('p8-cold-'+cause);};
 const exact=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&
   Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 
@@ -47,17 +50,21 @@ function validTerminal(value,phase,graph){
 }
 
 // The owning, reviewed outer adapter binds its two original downloads and separate cold artifact before supplying custody.
-export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,approved,archive,requestBytes,readExistingAlicePassword,observeTerminal}){
-  need(exact(approved,['coldArtifactDigest32','sourceDigest32','originalRequestDigest32','savedArchiveDigest32'])&&
+export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,approved,archive,requestBytes,readExistingAlicePassword,observeTerminal,signal}){
+  need(exact(approved,['coldArtifactDigest32','coldChromiumDigest32','sourceDigest32','originalRequestDigest32','savedArchiveDigest32'])&&
     Object.values(approved).every(digest)&&archive instanceof Uint8Array&&requestBytes instanceof Uint8Array&&
     typeof readExistingAlicePassword==='function'&&typeof observeTerminal==='function','owner-input');
   const original=originalRequest(requestBytes,archive,approved.sourceDigest32);
   need(hash(requestBytes)===approved.originalRequestDigest32&&original.file32===approved.savedArchiveDigest32,'download-receipts');
   const artifactDigest32=approved.coldArtifactDigest32;
-  const owner=await createCreatedColdRecoverySupervisor({caseDirectory,extensionDirectory,artifactDigest32});
+  signal?.throwIfAborted();
+  const owner=await createCreatedColdRecoverySupervisor({caseDirectory,extensionDirectory,artifactDigest32},approved.coldChromiumDigest32);
+  const abort=()=>{void owner.close().catch(()=>{});};
+  signal?.addEventListener('abort',abort,{once:true});
   let challengeReceipt,password;
   try{
     for(const phase of ['import','verify']){
+      signal?.throwIfAborted();
       const terminal=await owner.runPhase(phase,async({page})=>{
         if(phase==='import')password=await readExistingAlicePassword();
         need(typeof password==='string'&&password.length>0&&password.length<=1024,'password-carrier');
@@ -75,7 +82,60 @@ export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,
       },observeTerminal);
       need(validTerminal(terminal,phase,artifactDigest32),'phase-retirement');
     }
-  } finally{password=undefined;await owner.close();}
+  } finally{password=undefined;try{await owner.close();}finally{signal?.removeEventListener('abort',abort);}}
+  signal?.throwIfAborted();
   need(challengeReceipt,'verified-response');
   return challengeReceipt;
+}
+
+const aliceCase='ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c';
+const aliceOffer='9eebeab1e9a48dad3aa271f54e9f808b1997583e773b1df25d3e59f2da59b323';
+const aliceSource='4e89002704355187e4d71ab1c645f9f4ae03f0a6dec306a5e4688e36d97c2f05';
+const aliceColdArtifact='87b98f5239a8f3ae55b946b90bafd2bbab97244b9bcb1c9ab2976470a776a458';
+const aliceChromium='2d18db9d8608b052b6a552ee00ec1e830f93692e928b65ecc67d693bd33fe801';
+const aliceDirectory='/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/cold-verifier/extension';
+
+// The caller validates this protected scope with requirePrivateP8ExactCase before reading the cold fields.
+export function selectedCreatedColdPackage(review,scope){
+  if(review.case32!==aliceCase)return null;
+  const check=condition=>{if(!condition)throw new P8Refusal('p8-cold-package-scope-changed');};
+  check(review.mode==='run'&&review.pairId==='ltc-wow'&&review.wallet==='alice'&&review.offer.digest32===aliceOffer);
+  check(scope&&Object.isFrozen(scope)&&scope.case32===aliceCase&&scope.publishedOffer.digest32===aliceOffer&&
+    scope.coldArtifactDirectory===aliceDirectory&&scope.coldSourceDigest32===aliceSource&&scope.coldChromiumDigest32===aliceChromium&&
+    scope.coldArtifactDigest32===aliceColdArtifact&&scope.coldArtifactDigest32!==review.artifactSha256);
+  return Object.freeze({directory:aliceDirectory,digest32:scope.coldArtifactDigest32,sourceDigest32:aliceSource,chromiumDigest32:aliceChromium});
+}
+export async function checkSelectedCreatedColdPackage(selected){
+  await checkCreatedColdRecoveryPackage(selected.directory,selected.digest32,selected.chromiumDigest32);
+}
+
+// Called inside the original recorder's private-work section, while the same settlement remains open.
+export async function verifyOriginallyDownloadedCreatedFile({page,review,selected,backup,password,current,readMetadata,signal}){
+  const stamp=async()=>{current();const value=await readMetadata();current();
+    return [value.session32,value.graphDigest32,value.unsignedLockTxid,value.checkpointDigest32].join('/');};
+  const initial=await stamp();
+  const unchanged=async()=>{need(await stamp()===initial,'original-ready-changed');};
+  const target=join(review.out,'cold');
+  mkdirSync(target,{mode:0o700});
+  const action=page.getByTestId('native-settlement-cold-request'),response=page.getByTestId('native-settlement-cold-response');
+  await action.waitFor({state:'visible',timeout:10000});need(await action.isEnabled()&&await response.count()===1,'original-preserved');
+  await unchanged();
+  const [download]=await Promise.all([page.waitForEvent('download',{timeout:10000}),action.click({timeout:10000})]);
+  need(download.suggestedFilename()==='smirk-restore-verification-request.json','original-request-name');
+  const path=join(target,'original-request.json');await download.saveAs(path);chmodSync(path,0o600);
+  const requestBytes=publicFile(path,4096),archive=publicFile(backup.path,32*1024*1024);
+  try{
+    need(hash(archive)===backup.sha256,'original-archive-changed');await unchanged();
+    const result=await runCreatedColdChallenge({caseDirectory:target,extensionDirectory:selected.directory,
+      approved:{coldArtifactDigest32:selected.digest32,coldChromiumDigest32:selected.chromiumDigest32,sourceDigest32:selected.sourceDigest32,
+        originalRequestDigest32:hash(requestBytes),savedArchiveDigest32:backup.sha256},archive,requestBytes,signal,
+      readExistingAlicePassword:async()=>{await unchanged();return password;},
+      observeTerminal:terminal=>{writeFileSync(join(target,terminal.phase+'-terminal.json'),canonicalBytes(terminal),{flag:'wx',mode:0o600});}});
+    await unchanged();
+    need(await response.count()===1&&await response.isEnabled(),'original-response-control');
+    const resultPath=join(target,'verified-response.json');writeFileSync(resultPath,canonicalBytes(result),{flag:'wx',mode:0o600});
+    await response.setInputFiles(resultPath,{timeout:10000});
+    await page.getByTestId('native-settlement-backup-file').getByText(/^Saved recovery file verified\./).waitFor({state:'visible',timeout:10000});
+    await unchanged();
+  } finally{archive.fill(0);requestBytes.fill(0);}
 }

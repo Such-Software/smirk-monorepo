@@ -142,6 +142,12 @@ export async function mainPrivateP8(args){
   }
   await verifyBobQuiescence();
  }
+ let coldRecovery=null;
+ if(review.mode==='run'){
+  const {selectedCreatedColdPackage,checkSelectedCreatedColdPackage}=await import('./native-p8-created-cold-challenge.mjs');
+  coldRecovery=selectedCreatedColdPackage(review,privateP8CaptureScopes[review.pairId]);
+  if(coldRecovery)await checkSelectedCreatedColdPackage(coldRecovery);
+ }
  if(input.mode==='--check')return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
  need(process.platform==='linux'&&fstatSync(3).isFIFO()&&fstatSync(4).isSocket(),'p8-owned-private-public-channels-required');
  const controller=new AbortController(),parent=process.ppid,abort=()=>controller.abort(),timer=setInterval(()=>{if(process.ppid!==parent)abort();},250);process.on('SIGTERM',abort);process.on('SIGINT',abort);
@@ -177,7 +183,7 @@ export async function mainPrivateP8(args){
    const {openPrivateAssessmentUi}=await import('./native-p8-assess.mjs');
    await openPrivateAssessmentUi(page,pairScope(review.pairId));
    await privateP8UiStep('return-to-browse',()=>page.getByTestId('native-swap-route').getByRole('button',{name:'Browse',exact:true}).click({timeout}));
-   return drivePrivateAliceP8Ui({context,page,origin,review,password,assertCurrent,stock:channel,footageTypes,signal:controller.signal});
+   return drivePrivateAliceP8Ui({context,page,origin,review,coldRecovery,password,assertCurrent,stock:channel,footageTypes,signal:controller.signal});
   },async value=>{retirement=value;writeFileSync(join(review.out,'browser-retirement.json'),canonicalBytes(value),{mode:0o600,flag:'wx'});});
  }catch(error){caught=error;}finally{password='';try{await channel?.close();}catch(error){caught??=error;}channel?.dispose();clearInterval(timer);process.off('SIGTERM',abort);process.off('SIGINT',abort);if(release)try{await release(retirement?.terminal===true);}catch(error){caught??=error;}}
  if(caught)throw caught;return {schema:1,kind:review.mode==='assess'?'private-p8-readonly-assessment-result':'private-p8-live-result',pairId:review.pairId,case32:review.case32,ok:true,cause:'none',financialAuthority:false};
