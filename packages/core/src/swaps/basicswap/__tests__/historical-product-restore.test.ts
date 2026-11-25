@@ -51,11 +51,14 @@ test('archived Alice Created child uses the exact cold historical tuple without 
   {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 
  const {currentPrivateBrowserCandidatePin,activePrivateBrowserCandidate}=await import('../../../internal/native-private-browser-candidate');
+ const {reviewedPrivateC8ReadyHistory}=await import('../../../internal/native-private-c8-history');
  const {currentHistoricalReverseRequesterSupport}=await import('../../../internal/native-ordinary-reverse-admission');
  const {sameNativeHistoricalTuple}=await import('../../../internal/native-historical-product');
  const {LEGACY_NATIVE_CHAIN_PAIR,nativePairAlgorithm}=await import('../chain-pair');
  const {backupFail}=await import('../settlement-backup');
- const pin=currentPrivateBrowserCandidatePin('0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0')!;
+ assert.ok(reviewedPrivateC8ReadyHistory,'archived Alice fixture requires reviewed C8 history');
+ const pin=currentPrivateBrowserCandidatePin(reviewedPrivateC8ReadyHistory.evidenceSha256);
+ assert.ok(pin,'reviewed C8 history must select its exact private browser candidate');
  assert.equal(activePrivateBrowserCandidate(),null);
  const loaded={...pin.historical.source,algorithmId:nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'follower-recovery')};
  const old=currentHistoricalReverseRequesterSupport('browser')!.source;
