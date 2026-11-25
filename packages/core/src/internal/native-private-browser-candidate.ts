@@ -8,11 +8,11 @@ export interface PrivateBrowserCandidatePin {
 }
 export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCandidatePin>[]=Object.freeze([
   {
-    "evidenceSha256": "0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0",
+    "evidenceSha256": "77256b76468c6a45af27e03fb349b6ba5f97b4c81c95c62a0113aa2c831a24ae",
     "walletFingerprint": "58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3",
     "initial": {
       "schema": 1,
-      "reviewSha256": "d6d5dee4f1db4e9c767df1b4d71f091a3e0ed3147b8b692ebdad12d36004e83b",
+      "reviewSha256": "890845375e5136c38b6e55d56ec1a2f315bc80e0ac03758cb5de9b5f4e658818",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
@@ -24,16 +24,16 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
       },
       "purpose": "ordinary-reverse-requester",
       "limits": {
-        "ltcFundingFeeAtoms": "10000",
-        "ltcPrincipalAtoms": "110000",
+        "ltcFundingFeeAtoms": "2500",
+        "ltcPrincipalAtoms": "100001",
         "wowDepositFeeAtoms": "2000000000",
-        "wowPrincipalAtoms": "11000000000",
+        "wowPrincipalAtoms": "10000100000",
         "wowSweepFeeAtoms": "2000000000"
       }
     },
     "historical": {
       "schema": 1,
-      "reviewSha256": "d6d5dee4f1db4e9c767df1b4d71f091a3e0ed3147b8b692ebdad12d36004e83b",
+      "reviewSha256": "890845375e5136c38b6e55d56ec1a2f315bc80e0ac03758cb5de9b5f4e658818",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
