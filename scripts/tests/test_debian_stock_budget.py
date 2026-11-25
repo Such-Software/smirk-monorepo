@@ -68,6 +68,65 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaises(b.Refusal):
                 b.retained_obsolete_offer(maker,case,get,now)
 
+    def test_terminal_received_rows_adjust_only_the_two_cumulative_counts(self):
+        now = 1795591870
+        case = self.case['case_id']
+        old_scope = {'successorCase32':case, 'expiryProofSha256':b._F15_EXPIRY_PROOF, 'btcFeeSource':'electrum'}
+        offer = {'offer_id':b._F15_OFFER, 'is_own_offer':True, 'is_expired':True, 'is_revoked':False}
+        bid = {'offer_id':b._F15_OFFER, 'bid_state_ind':31}
+        proposal = '88f406f26f07898774d1539c857499b98ab82114b1aec346f5cebff63eb9edc2'
+        proof = {'kind':'f15-original-offer-and-retained-books', 'financialAuthority':False, 'settlementVerified':False,
+                 'stock':{'protectedSource':b._F15_SOURCE, 'kind':'btc-xmr-f15-pre-go-offer-expiry-observed',
+                          'case32':b._F15_CASE, 'offerId28':b._F15_OFFER, 'bidId28':b._F15_BID,
+                          'financialAuthority':False, 'offerState':4, 'bidState':31, 'observedAt':now,
+                          'sqlOfferCount':2, 'sqlBidCount':1, 'sqlTransactionCount':0, 'proposalSha256':proposal,
+                          'offerDetailSha256':b.digest(b.canonical(offer)), 'bidDetailSha256':b.digest(b.canonical(bid))},
+                 'history':{'retirementSha256':'4312bae6706f336ee588155bd203b451aca66f5740d1e7e766e6749aa736c767',
+                            'checkpointSha256':'e8fc8098e413ff7788e7ebc64efe852000c9792c674165ea8ed3e543073fc38d',
+                            'proposalSha256':proposal, 'priorBe7ExpirySha256':b._F15_EXPIRY_PROOF}}
+        raw = b.canonical(proof) + b'\n'
+        maker = SimpleNamespace(decode=json.loads, read_bytes=Mock(return_value=raw))
+        summary = {'num_sent_offers':3, 'num_recv_bids':2, 'num_recv_active_bids':1, 'num_swapping':0, 'num_watched_outputs':0}
+        rows = {'/json':summary, b._F15_OFFER_PATH:[offer], b._F15_BID_PATH:bid}
+        def request(method, endpoint):
+            self.assertEqual(method, 'GET')
+            return rows[endpoint]
+        with patch.object(b, 'RETAINED_F15', None):
+            self.assertIs(b.f15_readiness_request(maker, case, request, lambda: now), request)
+        maker.read_bytes.assert_not_called()
+        with patch.object(b, 'RETAINED_F15', {'successorCase32':case, 'terminalSha256':b.digest(raw)}), \
+             patch.object(b, 'RETAINED_OBSOLETE', old_scope):
+            enquire = b.f15_readiness_request(maker, case, request, lambda: now)
+            counts = enquire('GET', '/json')
+            self.assertEqual(counts, summary | {'num_sent_offers':2, 'num_recv_bids':1})
+            self.assertEqual(summary['num_recv_bids'], 2)
+            for name in ('num_recv_active_bids', 'num_swapping', 'num_watched_outputs', 'num_sent_offers'):
+                summary[name] += 1
+                self.assertEqual(enquire('GET', '/json')[name], counts[name] + 1)
+                summary[name] -= 1
+            summary.update(network='mainnet', num_sent_active_offers=1, num_available_bids=1,
+                           num_sent_bids=0, num_sent_active_bids=0)
+            rows['/json/updatestatus'] = {'current_version':'0.19.2'}
+            with patch.object(parent.maker, 'check_network_wallets') as wallets:
+                parent.maker.check_readiness(self.case, 'accept', enquire, None, [], retained_checked=True)
+                wallets.assert_called_once()
+                for name in ('num_sent_offers','num_recv_bids','num_available_bids','num_sent_active_offers',
+                             'num_recv_active_bids','num_swapping','num_watched_outputs'):
+                    with patch.dict(summary, {name:summary[name]+1}), self.assertRaises(parent.maker.Refusal):
+                        parent.maker.check_readiness(self.case, 'accept', enquire, None, [], retained_checked=True)
+            for field, value in [('bid_state_ind', 3), ('offer_id', b._OBSOLETE_OFFER)]:
+                with patch.dict(bid, {field:value}), self.assertRaisesRegex(b.Refusal, 'rows_changed'):
+                    enquire('GET', '/json')
+            with patch.dict(offer, {'is_expired':False}), self.assertRaisesRegex(b.Refusal, 'rows_changed'):
+                enquire('GET', '/json')
+            with self.assertRaisesRegex(b.Refusal, 'history_scope'):
+                b.f15_readiness_request(maker, b._F15_CASE, request, lambda: now)
+            with self.assertRaisesRegex(b.Refusal, 'terminal_proof'):
+                b.f15_readiness_request(maker, case, request, lambda: now-1)('GET', '/json')
+            maker.read_bytes.return_value = b.canonical(proof)
+            with self.assertRaisesRegex(b.Refusal, 'terminal_changed'):
+                enquire('GET', '/json')
+
     def test_successor_readiness_uses_retained_scope_with_financial_selection_closed(self):
         case = self.case['case_id']
         now = b._OBSOLETE_EXPIRES + 5

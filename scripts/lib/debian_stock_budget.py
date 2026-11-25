@@ -39,6 +39,16 @@ PUBLICATION_RESUME = (
 )
 
 
+# A distinct successor and independently observed final receipt must be selected together.
+RETAINED_F15 = None
+_F15_TERMINAL_PATH = Path('/home/jw/Build/smirk-p8-deb-20261121/btc-xmr-f15-pre-go-expiry/offer-observation.json')
+_F15_SOURCE = 'd8369ee9ef949ff6d8123b941b87beede252d64e'
+_F15_OFFER = '000000006b06567d3006476a1e48f8caed06a38cc97b60005e5f4234'
+_F15_BID = '000000006b0667297ad3c635b0faefab97830afe01891fd16ec31a17'
+_F15_OFFER_PATH = '/json/offers/' + _F15_OFFER + '?with_extra_info=true'
+_F15_BID_PATH = '/json/bids/' + _F15_BID
+
+
 class Refusal(Exception):
     pass
 
@@ -390,6 +400,57 @@ def retained_obsolete_offer(maker, case32, request, now):
     return historical == 1
 
 
+def f15_readiness_request(maker, case32, request, clock):
+    """Project the two authenticated, expired f15 rows out of cumulative totals only."""
+    if RETAINED_F15 is None:
+        return request
+    scope = RETAINED_F15
+    require(type(scope) is dict and set(scope) == {'successorCase32', 'terminalSha256'}
+            and scope['successorCase32'] == case32 and hex_digest(case32)
+            and case32 not in (_F15_CASE, _OBSOLETE_CASE) and hex_digest(scope['terminalSha256'])
+            and btc_successor_scope(case32)['expiryProofSha256'] == _F15_EXPIRY_PROOF,
+            'debian_stock_f15_history_scope')
+
+    def wrapped(method, endpoint, *args):
+        result = request(method, endpoint, *args)
+        if method != 'GET' or endpoint != '/json':
+            return result
+        raw = maker.read_bytes(_F15_TERMINAL_PATH, private=True, maximum=8192)
+        require(digest(raw) == scope['terminalSha256'], 'debian_stock_f15_terminal_changed')
+        proof = maker.decode(raw)
+        require(type(proof) is dict and canonical(proof) + b'\n' == raw
+                and proof.get('kind') == 'f15-original-offer-and-retained-books'
+                and proof.get('financialAuthority') is False and proof.get('settlementVerified') is False,
+                'debian_stock_f15_terminal_proof')
+        row, history = proof.get('stock'), proof.get('history')
+        require(type(row) is dict and type(history) is dict and row.get('protectedSource') == _F15_SOURCE
+                and row.get('kind') == 'btc-xmr-f15-pre-go-offer-expiry-observed'
+                and row.get('case32') == _F15_CASE and row.get('offerId28') == _F15_OFFER
+                and row.get('bidId28') == _F15_BID and row.get('financialAuthority') is False
+                and row.get('offerState') == 4 and row.get('bidState') == 31
+                and (row.get('sqlOfferCount'), row.get('sqlBidCount'), row.get('sqlTransactionCount')) == (2, 1, 0)
+                and type(row.get('observedAt')) is int and 1795591869 <= row['observedAt'] <= clock()
+                and history.get('retirementSha256') == '4312bae6706f336ee588155bd203b451aca66f5740d1e7e766e6749aa736c767'
+                and history.get('proposalSha256') == row.get('proposalSha256')
+                == '88f406f26f07898774d1539c857499b98ab82114b1aec346f5cebff63eb9edc2'
+                and history.get('checkpointSha256') == 'e8fc8098e413ff7788e7ebc64efe852000c9792c674165ea8ed3e543073fc38d'
+                and history.get('priorBe7ExpirySha256') == _F15_EXPIRY_PROOF,
+                'debian_stock_f15_terminal_proof')
+        offers = request('GET', _F15_OFFER_PATH)
+        bid = request('GET', _F15_BID_PATH)
+        require(type(offers) is list and len(offers) == 1 and type(offers[0]) is dict
+                and offers[0].get('offer_id') == _F15_OFFER and offers[0].get('is_own_offer') is True
+                and offers[0].get('is_expired') is True and offers[0].get('is_revoked') is False
+                and digest(canonical(offers[0])) == row.get('offerDetailSha256')
+                and type(bid) is dict and bid.get('offer_id') == _F15_OFFER
+                and bid.get('bid_state_ind') == 31 and digest(canonical(bid)) == row.get('bidDetailSha256'),
+                'debian_stock_f15_terminal_rows_changed')
+        require(type(result) is dict and all(type(result.get(key)) is int and result[key] >= 1
+                for key in ('num_sent_offers', 'num_recv_bids')), 'debian_stock_f15_terminal_summary')
+        return result | {'num_sent_offers': result['num_sent_offers'] - 1, 'num_recv_bids': result['num_recv_bids'] - 1}
+    return wrapped
+
+
 def prepare_action(maker, parent, review, original, selection, request, deadline, fee_quote):
     operation_review(review, original, selection)
     case, action = review['case'], review['action']
@@ -473,6 +534,7 @@ def remote_action(parent, packet, commit, mode):
                         and digest(maker.modern_reference().checked_smsg_address(result['addr_from']).encode('ascii')) == approval['senderSha256'],
                         'debian_stock_handoff_bid_changed')
         return result
+    request = f15_readiness_request(maker, selection['case32'], request, deadline.check)
     if mode == 'inspect-accept':
         directory = Path(local_case['directory'])
         retained = maker.decode(maker.read_bytes(directory / 'publish.receipt.json', private=True))
