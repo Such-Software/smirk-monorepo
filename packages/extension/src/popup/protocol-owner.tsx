@@ -15,6 +15,7 @@ import {REVERSE_PRODUCT_SELECTOR} from './native-swap-product-policy';
 import {createReverseMakerOwnerCapability,deriveReverseMakerDescriptor,createReverseMakerStageCapability,reverseOwnerChild,retireReverseOwnerCapability,prepareNativeReverseOriginVerifier,createReverseRequesterOwnerCapability,deriveReverseRequesterDescriptor,createReverseLeaderPreparationCapability,type ReverseOwnerCapability} from '../../../core/dist/swaps/basicswap/protocol-reverse-owner.js';
 import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport,assertOrdinaryReverseMakerTerms,assertOrdinaryReverseRequesterTerms} from '../../../core/dist/internal/native-ordinary-reverse-admission.js';
 import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,assertPrivateBrowserRequesterWallet} from '../../../core/dist/internal/native-private-browser-candidate.js';
+import {selectedPrivateC8ReadyHistory} from '../../../core/dist/internal/native-private-c8-history.js';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import {isActionPopup} from './surface';
 import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
@@ -2765,7 +2766,8 @@ export async function inspectPrivateOriginalLtcInput(relays:readonly string[],si
     Object.freeze({unsignedLockTxid:observed.unsignedLockTxid,unsignedLockWireSha256:observed.unsignedLockWireSha256,
       originalInputSha256:observed.originalInputSha256,assertCurrent:current}));
 }
-type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string;createdPacket?:string;createdRecoveryOnly?:boolean;createdColdNetwork?:boolean}>;
+type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string;createdPacket?:string;createdRecoveryOnly?:boolean;createdColdNetwork?:boolean;
+  c8InputReceipt?:string;c8InputReceiptSha256?:string}>;
 declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?: RetainedHistorySelection | null}}
 
 const retainedHistorySelection=import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__ ?? null;
@@ -2777,7 +2779,11 @@ const admittedRetainedHistory=(()=>{
   const createdPacket=retainedHistorySelection.createdPacket;
   if(createdPacket!==undefined&&(typeof createdPacket!=='string'||createdPacket.length>4096||
     bytesToHex(sha256(new TextEncoder().encode(createdPacket)))!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'))return null;
-  return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt,...(createdPacket===undefined?{}:{createdPacket})});
+  const c8InputReceipt=retainedHistorySelection.c8InputReceipt,c8InputReceiptSha256=retainedHistorySelection.c8InputReceiptSha256;
+  if((c8InputReceipt!==undefined||c8InputReceiptSha256!==undefined)&&(typeof c8InputReceipt!=='string'||c8InputReceipt.length>4096||
+    bytesToHex(sha256(new TextEncoder().encode(c8InputReceipt)))!==c8InputReceiptSha256))return null;
+  return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt,...(createdPacket===undefined?{}:{createdPacket}),
+    ...(c8InputReceipt===undefined?{}:{c8InputReceipt,c8InputReceiptSha256})});
 })();
 /** Only the dedicated historical build, with its live requester define absent. */
 export function coldCreatedWalletCurrent(fingerprint:string):void {
@@ -2790,8 +2796,12 @@ export function coldCreatedWalletCurrent(fingerprint:string):void {
 function selectedRetainedHistory(): RetainedHistorySelection | null { return admittedRetainedHistory; }
 function retainedHistoryForCase(id:string,cold=false) {
   const selection = selectedRetainedHistory();
-  if (!selection || (id !== selection.refundCaseId && id !== selection.unsignedCaseId)) return null;
+  if (!selection) return null;
+  if (id !== selection.refundCaseId && id !== selection.unsignedCaseId && !selection.c8InputReceipt) return null;
   const wallet = walletKeystore.getUnlocked();
+  const c8 = selection.c8InputReceipt ? selectedPrivateC8ReadyHistory(wallet.fingerprint) : null;
+  if (selection.c8InputReceipt && !c8) return fail('capability');
+  if (id !== selection.refundCaseId && id !== selection.unsignedCaseId && id !== c8?.c8CaseId) return null;
   if(cold)coldCreatedWalletCurrent(wallet.fingerprint);
   const selectedPin=()=>cold?currentPrivateBrowserCandidatePin(selection.evidenceSha256):activePrivateBrowserCandidate();
   const pin=selectedPin();
@@ -2806,8 +2816,8 @@ function retainedHistoryForCase(id:string,cold=false) {
   };
   assertCurrent();
   if (id === selection.refundCaseId) return Object.freeze({ selection: Object.freeze({disposition:'confirmed-refund' as const}), assertCurrent });
-  const receipt = selectedOriginalInputReceipt();
-  if (receipt === null) return fail('capability');
+  const receipt = id === c8?.c8CaseId ? selection.c8InputReceipt : selectedOriginalInputReceipt();
+  if (typeof receipt !== 'string') return fail('capability');
   return Object.freeze({ selection: Object.freeze({disposition:'retained-unsigned' as const,receipt}), assertCurrent });
 }
 
@@ -2921,6 +2931,10 @@ async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>r
  if(priorRetirementUnknown)return fail('retirement');
  const retention=selectedRetainedHistory();
  if(retention&&(!ids.includes(retention.refundCaseId)||!ids.includes(retention.unsignedCaseId)))return fail('capability');
+ if(retention?.c8InputReceipt){
+   const c8=selectedPrivateC8ReadyHistory(walletKeystore.getUnlocked().fingerprint);
+   if(!c8||ids.length!==3||!ids.includes(c8.c8CaseId))return fail('capability');
+ }
  check();if(signal.aborted)return fail('canceled');const relays=settlementRelaySelection(relaySource());
  const current=()=>{check();if(signal.aborted)return fail('canceled');const live=settlementRelaySelection(relaySource());if(live.length!==relays.length||live.some((url,index)=>url!==relays[index]))return fail('capability');check();if(signal.aborted)return fail('canceled');};current();
  const handles:Readonly<{close():Promise<void>}>[]=[],proofs:NativePriorCaseProof[]=[];let transferred=false,closed=false;
@@ -2976,10 +2990,14 @@ export async function inspectPrivateRetainedHistory(relays:readonly string[],sig
   if(!refund||refund.selection.disposition!=='confirmed-refund'||!unsigned||unsigned.selection.disposition!=='retained-unsigned')
     return fail('capability');
   const wallet=walletKeystore.getUnlocked(),backend=settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle());
-  const backendGeneration=api.getBackendGeneration(),ids=Object.freeze([selection.refundCaseId,selection.unsignedCaseId]);
+  const c8=selection.c8InputReceipt?selectedPrivateC8ReadyHistory(wallet.fingerprint):null;
+  const c8Owner=c8?retainedHistoryForCase(c8.c8CaseId):null;
+  if(selection.c8InputReceipt&&c8Owner?.selection.disposition!=='retained-unsigned')return fail('capability');
+  const backendGeneration=api.getBackendGeneration(),ids=Object.freeze([selection.refundCaseId,selection.unsignedCaseId,
+    ...(c8?[c8.c8CaseId]:[])]);
   const current=()=>{
     if(signal.aborted)return fail('canceled');
-    refund.assertCurrent();unsigned.assertCurrent();
+    refund.assertCurrent();unsigned.assertCurrent();c8Owner?.assertCurrent();
     if(walletKeystore.getUnlocked()!==wallet||api.getBackendGeneration()!==backendGeneration
       ||settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle())!==backend)return fail('backend');
   };
@@ -2999,7 +3017,8 @@ export async function inspectPrivateRetainedHistory(relays:readonly string[],sig
   if(failed)throw primary;
   current();
   if(!result||result.length!==ids.length||result[0]?.caseId!==ids[0]||result[0]?.disposition!=='confirmed-refund'
-    ||result[1]?.caseId!==ids[1]||result[1]?.disposition!=='retained-unsigned')return fail('storage');
+    ||result[1]?.caseId!==ids[1]||result[1]?.disposition!=='retained-unsigned'
+    ||(c8&&(result[2]?.caseId!==c8.c8CaseId||result[2]?.disposition!=='retained-unsigned')))return fail('storage');
   if(selection.createdPacket!==undefined)return Object.freeze({schema:1,kind:'private-ltc-created-history-observation',createdCheckpointObserved:true,
     rows:result,resourcesRetired:true,financialAuthority:false});
   return Object.freeze({schema:1,kind:'private-ltc-retained-history-preflight',rows:result,resourcesRetired:true,financialAuthority:false});
@@ -4525,6 +4544,8 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
       const retainedCases=new Set<string>();
       const requiredRetention=selected.retainedHistoryArchive?selectedRetainedHistory():null;
       if(selected.retainedHistoryArchive&&!requiredRetention)return fail('capability');
+      const c8Retention=requiredRetention?.c8InputReceipt?selectedPrivateC8ReadyHistory(wallet.fingerprint):null;
+      if(requiredRetention?.c8InputReceipt&&!c8Retention)return fail('capability');
       let selectedResult:NativeSettlementRestartProbeResult|undefined;
       while(projection){
         const row=projection;
@@ -4548,7 +4569,8 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
           }finally{root.fill(0);if(capability)historicalSettlements.delete(capability);capability=undefined;}
           if(row.selected)assertBackupMetadataUnchanged(readyBackupMetadata(JSON.stringify(row.metadata)),native.metadata());
           requireHistoricalFundingRefusal(native,'binding');current();requireHistoricalFundingRefusal(native,'window');current();
-          const requiresHistory=requiredRetention&&(row.caseId===requiredRetention.refundCaseId||row.caseId===requiredRetention.unsignedCaseId);
+          const requiresHistory=requiredRetention&&(row.caseId===requiredRetention.refundCaseId||row.caseId===requiredRetention.unsignedCaseId
+            ||row.caseId===c8Retention?.c8CaseId);
           if (row.history || requiresHistory) {
             const retained=retainedHistoryForCase(row.caseId,row.createdColdVerification===true);
             if(!retained||retained.selection.disposition!==row.history?.disposition)return fail('capability');
@@ -4574,7 +4596,8 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
         if(caseFailed)throw caseFailure;
         current();projection=consumeNativeSettlementMultiRestartProbe(ref,walletKeystore,wallet);
       }
-      if(!selectedResult||(requiredRetention&&(!retainedCases.has(requiredRetention.refundCaseId)||!retainedCases.has(requiredRetention.unsignedCaseId))))return fail('storage');
+      if(!selectedResult||(requiredRetention&&(!retainedCases.has(requiredRetention.refundCaseId)||!retainedCases.has(requiredRetention.unsignedCaseId)))
+        ||(c8Retention&&!retainedCases.has(c8Retention.c8CaseId)))return fail('storage');
       result=selectedResult;
     }catch(error){failed=true;failure=error;}
     const retired=await Promise.allSettled([Promise.resolve().then(()=>{if(proof)closeNativeOriginalChildProof(proof);}),

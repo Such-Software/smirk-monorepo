@@ -1,5 +1,6 @@
 import {settlementBackendIdentity} from '../swaps/basicswap/settlement-runtime';
 import type { NativeRetainedHistory } from '../swaps/basicswap/settlement-backup';
+import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../internal/native-private-c8-history';
 import {nativePairFromDirection} from '../swaps/basicswap/chain-pair';
 import type { NativeUtxoAsset } from '../swaps/basicswap/chain-pair';
 import { decodeSpendLedgerBackup, assertLedgerHistoryBudget, assertOrdinaryLedgerBudget } from './spend-ledger-backup';
@@ -1427,12 +1428,11 @@ export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:U
   return readLtcCreatedArchiveRow(inventory,wallet,proofs).association;
 }
 
-/** Bind the optional new Ready operation separately from the two historical proofs and the original Created row. */
+/** Bind the optional new Ready operation separately from the reviewed historical proofs and the original Created row. */
 export function readLtcCreatedArchiveRow(inventory:LtcBackupInventory,wallet:UnlockedWallet,
  proofs:readonly NativePriorCaseProof[],selected?:SettlementDescriptor) {
   const value=backupInventories.get(inventory);
-  if(!value||inventory.fingerprint!==wallet.fingerprint||utxoRecordAsset(value.state)!=='ltc'
-    ||proofs.length!==2||proofs[0]===proofs[1])return fail('backup_inventory_required');
+  if(!value||inventory.fingerprint!==wallet.fingerprint)return fail('backup_inventory_required');
   value.current();
   const row=matchCreatedArchiveRow(value.state,wallet,proofs,selected);value.current();return row;
 }
@@ -1444,9 +1444,11 @@ function assertCreatedLedgerPredecessor(state:WalletLtcLedgerSnapshot,descriptor
    row.association.checkpoint!==old.child.record.digest32||row.association.checkpointRevision!=='1')return fail('backup_protocol_association');
 }
 function matchCreatedArchiveRow(state:WalletLtcLedgerSnapshot,wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[],selected?:SettlementDescriptor) {
-  if(utxoRecordAsset(state)!=='ltc'||proofs.length!==2||proofs[0]===proofs[1])return fail('backup_inventory_required');
+  const c8=selectedPrivateC8ReadyHistory(wallet.fingerprint);
+  if(utxoRecordAsset(state)!=='ltc'||proofs.length!==(c8?3:2)||new Set(proofs).size!==proofs.length)
+    return fail('backup_inventory_required');
   const holds=state.operations.filter(row=>row.protocol&&row.state!=='ReleasedBeforeIntent');
-  if(holds.length!==(selected?4:3))return fail('backup_additional_protocol_hold');
+  if(holds.length!==proofs.length+(selected?2:1))return fail('backup_additional_protocol_hold');
   const matched=new Set<StoredOperation>();
   if(selected){
     authenticateNativeBackupAssociation(state,selected);
@@ -1455,20 +1457,23 @@ function matchCreatedArchiveRow(state:WalletLtcLedgerSnapshot,wallet:UnlockedWal
     assertNativeBackupUnsignedOperation(active);
     matched.add(active);
   }
+  const history:NativeRetainedHistory[]=[];
   for(const proof of proofs){
     if(proof.type!=='native-retained-history-proof')return fail('backup_additional_protocol_hold');
-    const rows=holds.filter(row=>{
+    const matches=holds.flatMap(row=>{
       const a=row.protocol!.association;
       try{
         const saved=assertNativeRetainedHistoryProof(proof,wallet,{operation32:row.id,planDigest32:row.planDigest,
           session32:a.session,graphDigest32:a.graph,protocolNamespace32:a.namespace});
         assertNativeBackupAssociationForInspection(state,saved.descriptor,false,saved.history);
-        return true;
-      }catch{return false;}
+        return [{row,history:saved.history}];
+      }catch{return [];}
     });
-    if(rows.length!==1||matched.has(rows[0]!))return fail('backup_additional_protocol_hold');
-    matched.add(rows[0]!);
+    const match=matches[0];
+    if(matches.length!==1||!match||matched.has(match.row))return fail('backup_additional_protocol_hold');
+    matched.add(match.row);history.push(match.history);
   }
+  if(c8&&!matchesCreatedReadyHistory(history,c8))return fail('backup_additional_protocol_hold');
   const remaining=holds.filter(row=>!matched.has(row));
   if(remaining.length!==1)return fail('backup_additional_protocol_hold');
   const row=remaining[0]!;

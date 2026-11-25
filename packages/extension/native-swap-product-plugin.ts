@@ -8,6 +8,7 @@ import type { Plugin } from 'vite';
 import { assertNativeProductExports, FOLLOWER_PRODUCT_SELECTOR, FOLLOWER_RECOVERY_PRODUCT_SELECTOR, REVERSE_PRODUCT_SELECTOR, type NativeProductMetadata } from './src/popup/native-swap-product-policy';
 import { currentPrivateDesktopCandidatePin, type PrivateDesktopCandidatePin } from '../core/src/internal/native-private-desktop-candidate';
 import { currentPrivateBrowserCandidatePin, type PrivateBrowserCandidatePin } from '../core/src/internal/native-private-browser-candidate';
+import { reviewedPrivateC8ReadyHistory } from '../core/src/internal/native-private-c8-history';
 import { reviewedOrdinaryLeaderAdmission, reviewedOrdinaryDesktopLeaderAdmission, reviewedHistoricalLeaderSupport, reviewedHistoricalDesktopLeaderSupport } from '../core/src/internal/native-ordinary-leader-admission';
 import { reviewedOrdinaryBrowserFollowerAdmission, reviewedOrdinaryDesktopFollowerAdmission, reviewedHistoricalBrowserFollowerSupport, reviewedHistoricalDesktopFollowerSupport } from '../core/src/internal/native-ordinary-follower-admission';
 import { reviewedOrdinaryBrowserReverseMakerAdmission, reviewedOrdinaryDesktopReverseMakerAdmission, reviewedOrdinaryBrowserReverseRequesterAdmission, reviewedOrdinaryDesktopReverseRequesterAdmission, reviewedHistoricalBrowserReverseMakerSupport, reviewedHistoricalDesktopReverseMakerSupport, reviewedHistoricalBrowserReverseRequesterSupport, reviewedHistoricalDesktopReverseRequesterSupport, parseOrdinaryReverseSupport } from '../core/src/internal/native-ordinary-reverse-admission';
@@ -268,7 +269,8 @@ function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<Pr
   const history=evidence.retainedLtcHistory;
   exact(history,['schema','refundCaseId','unsignedCaseId','historyIdsReceiptSha256','externalHistoryReceiptSha256','originalInputReceipt',
     ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdPacket')?['createdPacket']:[]),
-    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdArchivePacketSha256')?['createdArchivePacketSha256']:[])]);
+    ...(history&&typeof history==='object'&&Object.hasOwn(history,'createdArchivePacketSha256')?['createdArchivePacketSha256']:[]),
+    ...(history&&typeof history==='object'&&Object.hasOwn(history,'c8InputReceipt')?['c8InputReceipt']:[])]);
   need(evidence.wallet==='alice'&&pin.initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'&&history.schema===1
     &&hex(history.refundCaseId)&&hex(history.unsignedCaseId)&&history.refundCaseId!==history.unsignedCaseId
     &&history.historyIdsReceiptSha256==='d2f87024b3a6d33a04cb7f4288bc513573c76dd4adeef21932e6e94da46c5b32'
@@ -282,8 +284,17 @@ function privateLtcHistoryDefine(evidence:Record<string,unknown>,pin:Readonly<Pr
   if(Object.hasOwn(history,'createdArchivePacketSha256'))need(typeof history.createdPacket==='string'
     &&history.createdArchivePacketSha256===digest(Buffer.from(history.createdPacket)),
     'Private archive copy lacks matching source-bound archival evidence.');
+  const c8 = reviewedPrivateC8ReadyHistory?.evidenceSha256===pin.evidenceSha256 ? reviewedPrivateC8ReadyHistory : null;
+  const c8Receipt = history.c8InputReceipt;
+  if (c8 || Object.hasOwn(history,'c8InputReceipt')) {
+    need(c8!==null && c8.c8CaseId!==history.refundCaseId && c8.c8CaseId!==history.unsignedCaseId
+      && c8.refundCaseId===history.refundCaseId && c8.unsignedCaseId===history.unsignedCaseId
+      && typeof c8Receipt==='string' && c8Receipt.length<=4096 && digest(Buffer.from(c8Receipt))===c8.inputReceiptSha256
+      && Object.hasOwn(history,'createdArchivePacketSha256'),'Private C8 Ready history evidence differs.');
+  }
   return JSON.stringify({evidenceSha256:pin.evidenceSha256,refundCaseId:history.refundCaseId,
     unsignedCaseId:history.unsignedCaseId,originalInputReceipt:history.originalInputReceipt,
+    ...(c8?{c8InputReceipt:c8Receipt,c8InputReceiptSha256:c8.inputReceiptSha256}:{}),
     ...(typeof history.createdPacket==='string'?{createdPacket:history.createdPacket}:{}),
     ...(typeof history.createdArchivePacketSha256==='string'?{createdArchivePacketSha256:history.createdArchivePacketSha256}:{})});
 }
@@ -305,7 +316,9 @@ export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'deskt
 /** Shared desktop/extension boundary. Absence of explicit evidence emits no product. */
 export function readPrivateAliceColdEvidence(path:string):Buffer {
   const bytes=read(path,128*1024);
-  need(digest(bytes)===ALICE_CREATED_EVIDENCE_SHA256,'Private Alice cold archive evidence digest differs.');
+  const sha=digest(bytes);
+  need(sha===ALICE_CREATED_EVIDENCE_SHA256||sha===reviewedPrivateC8ReadyHistory?.evidenceSha256,
+    'Private Alice cold archive evidence digest differs.');
   return bytes;
 }
 type PrivateAliceColdInput=Readonly<{evidencePath:string;walletWasmPath:string;
@@ -372,7 +385,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
       try{runtimeWalletSha256=digest(read(privateAliceCold?.walletWasmPath??resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath||chromePath||privateAliceCold)throw error;}
       if(privateAliceArchivePath!==undefined){
         const bytes=readPrivateAliceColdEvidence(privateAliceArchivePath);
-        const value=privateBrowserDefines(currentPrivateBrowserCandidatePin(ALICE_CREATED_EVIDENCE_SHA256),
+        const value=privateBrowserDefines(currentPrivateBrowserCandidatePin(digest(bytes)),
           bytes,admitted.metadata,runtimeWalletSha256!);
         const selected=parse(Buffer.from(value.history));
         need(selected&&typeof selected==='object'&&Object.hasOwn(selected,'createdArchivePacketSha256'),

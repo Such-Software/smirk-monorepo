@@ -1,10 +1,11 @@
 import {LEGACY_NATIVE_CHAIN_PAIR} from '../chain-pair';
 import test from 'node:test';
+import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../../internal/native-private-c8-history';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 import {sha256} from '@noble/hashes/sha256';
-import {bytesToHex,hexToBytes} from '@noble/hashes/utils';
+import {bytesToHex,concatBytes,hexToBytes} from '@noble/hashes/utils';
 import {canonicalJson} from '../../../state/session-state';
 
 async function model(){
@@ -157,6 +158,7 @@ test('standalone history inspection requires both opaque holds and a stable rele
    return {async read(){reads++;return {ledger:{id:fault==='ledger-drift'?reads:1}};},async close(){closes++;if(fault==='retirement')throw Error('failed-close');}};
   }};
   const bindings={WalletKeystore:{utxoSpendGateFor(owner:object,asset:string){assert.equal(owner,wallet);assert.equal(asset,'ltc');return gate;}},
+   selectedPrivateC8ReadyHistory:()=>null,matchesCreatedReadyHistory,
    settledSourceProofs:admissions,settlementPair:()=>LEGACY_NATIVE_CHAIN_PAIR,LEGACY_NATIVE_CHAIN_PAIR,backupFail:(why:string)=>{throw Error(why);},
    assertUtxoSettledBackupInventory(_row:object,w:object,seen:object[]){assert.equal(w,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;},
    readLtcPreReadyAssociation(_inventory:unknown,owner:object,seen:object[]){assert.equal(owner,wallet);assert.deepEqual(seen,proofs);ledgerChecks++;return {namespace:'orphan',checkpoint:'ciphertext-hash'};},
@@ -186,7 +188,7 @@ test('standalone history inspection requires both opaque holds and a stable rele
  }
 });
 
-test('pre-Ready observation requires exactly two proven rows and one original unsigned LTC hold',async()=>{
+test('Created preservation matches each reviewed Ready proof and retains the exact original unsigned LTC hold',async()=>{
  const {Transaction}=await import('@scure/btc-signer');
  const source=await readFile(new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
@@ -195,10 +197,15 @@ test('pre-Ready observation requires exactly two proven rows and one original un
    const n=tree.statements.find(e=>ts.isFunctionDeclaration(e)&&e.name?.text===name);assert(n);
    return n.getText(tree).replace(/^export /,'');
  }).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- for(const fault of ['none','missing','extra','duplicate-proof','foreign-proof','second-match','attempted','wire','funding','wrong-backend','same-child','other-wallet','other-asset']){
+ for(const fault of ['none','missing','extra','duplicate-proof','foreign-proof','second-match','attempted','wire','funding','wrong-backend','same-child','other-wallet','other-asset',
+   'private-c8','private-c8-wrong-identity','private-c8-wrong-case','private-c8-closed']){
   const wallet={fingerprint:'original'},inventory={fingerprint:wallet.fingerprint},h=(n:number)=>n.toString(16).padStart(64,'0');
-  const proofs=[1,2].map(i=>({type:'native-retained-history-proof',i}));
-  const rows=[1,2,3].map(i=>({id:h(i),state:i===1?'Unknown':'ReservedUnsigned',attempted:false,wire:null as null|string,txid:null,wireDigest:null,
+  const c8=fault.startsWith('private-c8');
+  const originalInput={unsignedLockTxid:h(96),unsignedLockWireSha256:h(97),originalInputSha256:h(98)};
+  const profile={evidenceSha256:h(90),refundCaseId:h(1),unsignedCaseId:h(2),c8CaseId:h(4),inputReceiptSha256:h(91),original:originalInput};
+  assert.equal(selectedPrivateC8ReadyHistory(wallet.fingerprint),null);
+  const proofs=(c8?[1,2,4]:[1,2]).map(i=>({type:'native-retained-history-proof',i}));
+  const rows=(c8?[1,2,3,4]:[1,2,3]).map(i=>({id:h(i),state:i===1?'Unknown':'ReservedUnsigned',attempted:false,wire:null as null|string,txid:null,wireDigest:null,
     planDigest:h(i+30),plan:{version:2,lockTime:0,inputs:[{txid:h(30),vout:1,sequence:0xfffffffd}],
       outputs:[{script:'0014'+'01'.repeat(20),valueAtoms:'110000'}]},
     authority:{url:'source',dialect:'namespaced'},protocol:{association:{ownerScope:h(i+4),makerApproval:h(i+10),
@@ -215,26 +222,31 @@ test('pre-Ready observation requires exactly two proven rows and one original un
   const original=canonicalJson(rows);
   const fail=(s:string):never=>{throw new Error(s);};
   const args={backupInventories:new WeakMap([[inventory,{state:{operations:rows},current(){}}]]),utxoRecordAsset:()=>fault==='other-asset'?'btc':'ltc',fail,
+    selectedPrivateC8ReadyHistory:()=>c8&&fault!=='private-c8-closed'?profile:null,matchesCreatedReadyHistory,
     assertNativeRetainedHistoryProof(p:typeof proofs[number],_:unknown,expected:{operation32:string}){
       if(!proofs.includes(p)||fault==='foreign-proof'||(expected.operation32!==h(p.i)&&!(fault==='second-match'&&p.i===1&&expected.operation32===orphan.id)))fail('foreign');
-      return {descriptor:{},history:{}};
+      const caseId=p.i===4&&fault==='private-c8-wrong-case'?h(9):h(p.i);
+      return {descriptor:{},history:p.i===1?{caseId,disposition:'confirmed-refund'}:
+        {caseId,disposition:'retained-unsigned',original:p.i===4&&fault==='private-c8-wrong-identity'
+          ?{...originalInput,originalInputSha256:h(99)}:originalInput}};
     },assertNativeBackupAssociationForInspection(){},api:{getBaseUrl:()=> 'source',getWalletApiStyle:()=> 'namespaced'},
     Transaction,hexToBytes,bytesToHex,sha256};
   const read=new Function(...Object.keys(args),code+';return readLtcPreReadyAssociation')(...Object.values(args));
   const call=()=>read(inventory,fault==='other-wallet'?{fingerprint:'other'}:wallet,proofs);
-  if(fault==='none'){
+  if(fault==='none'||fault==='private-c8'){
     const result=call();assert.equal(result.namespace,orphan.protocol.association.namespace);
     assert.match(result.unsignedLockSha256,/^[0-9a-f]{64}$/);assert(Object.isFrozen(result));
-    const selected={reservationOperation32:h(4)};
-    rows.push({...orphan,id:h(4),protocol:{association:{...orphan.protocol.association,session:h(201),namespace:h(202)}}});
+    const selected={reservationOperation32:h(5)};
+    rows.push({...orphan,id:h(5),protocol:{association:{...orphan.protocol.association,session:h(201),namespace:h(202)}}});
     const combined={...args,authenticateNativeBackupAssociation(state:unknown,descriptor:typeof selected) {
-      assert.equal(descriptor.reservationOperation32,h(4));assert.deepEqual(state,{operations:rows});
+      assert.equal(descriptor.reservationOperation32,h(5));assert.deepEqual(state,{operations:rows});
     }};
     const archiveRow=new Function(...Object.keys(combined),code+';return readLtcCreatedArchiveRow')(...Object.values(combined));
     const bound=archiveRow(inventory,wallet,proofs,selected);
     assert.equal(bound.operation32,orphan.id);assert.equal(bound.planDigest32,orphan.planDigest);
     assert.equal(bound.association.namespace,orphan.protocol.association.namespace);
     assert.throws(call);
+    if(c8)assert.throws(()=>archiveRow(inventory,wallet,proofs.slice(0,2),selected));
     assert.throws(()=>archiveRow(inventory,wallet,proofs,{reservationOperation32:orphan.id}));
     rows.pop();
   }else assert.throws(call);
@@ -314,4 +326,42 @@ test('preservation copy checks the original released child and held ledger twice
   if(copies===1)assert.equal(copied[0],fault==='none'?9:0);
   assert(buffers.every(b=>b.every(v=>v===0)));
  }
+});
+
+test('V5 admits the additional Ready archive entry only in the exact private C8 scope', async()=>{
+ const source=await readFile(new URL('../settlement-backup.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('backup.ts',source,ts.ScriptTarget.Latest,true);
+ const entry=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='validateNativeSettlementCreatedArchive');assert(entry);
+ const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const legacy='BasicSwap/LTC-WOW/leader-settlement/v1',id=(n:number)=>n.toString(16).padStart(64,'0');
+ const session32=id(9),preservedNs=bytesToHex(sha256(new Uint8Array([
+  ...new TextEncoder().encode('Smirk/reverse-requester-leader/protocol-namespace/v1\0'),...hexToBytes(session32)])));
+ const original={unsignedLockTxid:id(4),unsignedLockWireSha256:id(5),originalInputSha256:id(6)};
+ const refund={caseId:id(1),disposition:'confirmed-refund' as const,capsuleDigest32:id(11),fundingWireDigest32:id(12),refundSpendTxid32:id(13)};
+ const previous={caseId:id(2),disposition:'retained-unsigned' as const,original};
+ const additional={caseId:id(3),disposition:'retained-unsigned' as const,original};
+ const approved={evidenceSha256:id(8),refundCaseId:refund.caseId,unsignedCaseId:previous.caseId,c8CaseId:additional.caseId,
+  inputReceiptSha256:id(7),original};
+ const input={schema:5,kind:'ready-maker-preserved-created-backup',fingerprint:id(15),source:{algorithmId:legacy},components:{},children:[],
+  history:[refund,previous,additional],preserved:{packetSha256:'b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',
+    operation32:id(16),planDigest32:id(17),session32,graphDigest32:id(18),child:{namespace32:preservedNs}}};
+ let enabled=false;
+ const bindings={prewalk(){},object:(value:object)=>value,validateNativeSettlementBackupBundleV4:(value:object)=>value,
+  NATIVE_SETTLEMENT_BACKUP_ALGORITHM:legacy,matchesCreatedReadyHistory,
+  selectedPrivateC8ReadyHistory:(fingerprint:string)=>enabled&&fingerprint===input.fingerprint?approved:null,
+  backupFail:(cause:string)=>{throw Error(cause);},digest:(value:string)=>value,
+  backupComponents:(value:object)=>value,LEGACY_NATIVE_CHAIN_PAIR,
+  hash:(bytes:Uint8Array)=>bytesToHex(sha256(bytes)),concatBytes,encoder:new TextEncoder(),hexToBytes};
+ const validate=new Function(...Object.keys(bindings),code+';return validateNativeSettlementCreatedArchive')(...Object.values(bindings));
+ assert.throws(()=>validate(input),/history_binding/);
+ assert.deepEqual(validate({...input,history:[refund,previous]}).history,[refund,previous]);
+ enabled=true;
+ assert.deepEqual(validate(input),input);
+ assert.deepEqual(validate({...input,history:[refund,previous]}).history,[refund,previous]);
+ for(const row of [
+  {...input,fingerprint:id(19)},
+  {...input,history:[refund,previous,{...additional,caseId:id(20)}]},
+  {...input,history:[refund,previous,{...additional,original:{...original,originalInputSha256:id(21)}}]},
+  {...input,history:[refund,previous,{...refund,caseId:additional.caseId}]},
+ ])assert.throws(()=>validate(row),/history_binding/);
 });

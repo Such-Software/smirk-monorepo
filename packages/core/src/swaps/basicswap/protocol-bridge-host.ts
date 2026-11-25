@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,type PrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
+import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../internal/native-private-c8-history';
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
@@ -1520,11 +1521,15 @@ export async function observeNativeRetainedHistory(host: NativeSettlementHost, a
     let history: NativeRetainedHistory;
     if (selection.disposition === 'retained-unsigned') {
       const receipt = selection.receipt;
+      const selected = selectedPrivateC8ReadyHistory(state.wallet.fingerprint);
+      const c8 = selected?.c8CaseId === state.id ? selected : null;
       if (typeof receipt !== 'string' || receipt.length > 4096
-        || settlementDigest(new TextEncoder().encode(receipt)) !== originalLtcInputReceiptSha256) throw refused();
+        || settlementDigest(new TextEncoder().encode(receipt)) !== (c8?.inputReceiptSha256 ?? originalLtcInputReceiptSha256)) throw refused();
       const { unsignedLockTxid, unsignedLockWireSha256, originalInputSha256 } = JSON.parse(receipt) as OriginalLtcInputIdentity;
       if (unsignedLockTxid !== state.descriptor.unsignedLockTxid || ![unsignedLockTxid,unsignedLockWireSha256,originalInputSha256]
         .every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))) throw refused();
+      if (c8 && (c8.original.unsignedLockTxid !== unsignedLockTxid || c8.original.unsignedLockWireSha256 !== unsignedLockWireSha256
+        || c8.original.originalInputSha256 !== originalInputSha256)) throw refused();
       history = Object.freeze({caseId:state.id,disposition:'retained-unsigned',
         original:Object.freeze({unsignedLockTxid,unsignedLockWireSha256,originalInputSha256})});
     } else if (selection.disposition === 'confirmed-refund') {
@@ -2034,12 +2039,14 @@ export async function withNativeCreatedArchiveSource(wallet:UnlockedWallet,input
 export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,proofs:readonly NativePriorCaseProof[],
   continuity:Readonly<{signal:AbortSignal;assertCurrent():void;
     createdPacket?:string}>):Promise<readonly Readonly<NativeRetainedHistoryRow>[]> {
-  if(!Array.isArray(proofs)||proofs.length!==2||!continuity||!(continuity.signal instanceof AbortSignal)||typeof continuity.assertCurrent!=='function')
-    return backupFail('arguments');
+  const c8=selectedPrivateC8ReadyHistory(wallet.fingerprint);
+  if(!Array.isArray(proofs)||proofs.length!==(c8?3:2)||!continuity||!(continuity.signal instanceof AbortSignal)
+    ||typeof continuity.assertCurrent!=='function'||(c8&&continuity.createdPacket===undefined))return backupFail('arguments');
   const descriptors=Object.getOwnPropertyDescriptors(proofs);
-  if(Reflect.ownKeys(proofs).length!==3||!descriptors[0]||!Object.hasOwn(descriptors[0],'value')
-    ||!descriptors[1]||!Object.hasOwn(descriptors[1],'value'))return backupFail('arguments');
-  const owned=[descriptors[0].value,descriptors[1].value] as readonly NativePriorCaseProof[];
+  const keys=Array.from({length:proofs.length},(_,index)=>String(index));
+  if(Reflect.ownKeys(proofs).length!==keys.length+1||keys.some(key=>!descriptors[key]||!Object.hasOwn(descriptors[key]!,'value')))
+    return backupFail('arguments');
+  const owned=keys.map(key=>descriptors[key]!.value as NativePriorCaseProof);
   const matching=owned.map(proof=>{
     const saved=settledSourceProofs.get(proof);
     if(!saved?.history||saved.state.wallet!==wallet||settlementPair(saved.state)!==LEGACY_NATIVE_CHAIN_PAIR)
@@ -2047,7 +2054,8 @@ export async function inspectNativeRetainedHistoryHolds(wallet:UnlockedWallet,pr
     const {caseId,disposition}=saved.history;
     return {saved,row:Object.freeze({caseId,disposition})};
   });
-  if(matching[0]!.row.caseId===matching[1]!.row.caseId||matching[0]!.row.disposition===matching[1]!.row.disposition)
+  if(new Set(matching.map(({row})=>row.caseId)).size!==matching.length||
+    !matchesCreatedReadyHistory(matching.map(({saved})=>saved.history!),c8))
     return backupFail('additional_settlement_case');
   const current=()=>{
     continuity.assertCurrent();
