@@ -22,7 +22,7 @@ import { ProtocolDatabase } from './protocol-indexeddb';
 import { canonicalJson } from '../../state/session-state';
 import { type OriginalLtcInputIdentity, leaderSettlementFundingPhase, historicalSettlementFunding, assertLtcBackupInventoryUnfunded, assertLtcMultiBackupInventoryUnfunded, assertUtxoSettledBackupInventory,readUtxoFundingLeaseAssetInventory, claimLtcFundingLeaseContinuity, claimLtcMultiFundingLeaseContinuity, assertLtcFundingLeaseContinuity, consumeLtcFundingLeaseContinuity, readLtcFundingLeaseInventory, ltcLedgerAad, type LtcFundingLeaseContinuity, type LtcBackupSnapshotSession } from '../../payments/utxo-spend-ledger';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
-import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, validateNativeSettlementBackupBundleV2, validateNativeSettlementBackupBundleV3, validateNativeSettlementBackupBundleV4, type NativeRetainedHistory, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementBackupBundleV3, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
+import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, validateNativeSettlementBackupBundleV2, validateNativeSettlementBackupBundleV3, validateNativeSettlementBackupBundleV4, validateNativeSettlementCreatedArchive,type NativeSettlementCreatedArchive,type NativeRetainedHistory, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementBackupBundleV3, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
@@ -30,7 +30,7 @@ import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { MAX_PROTOCOL_BYTES, ProtocolStoreError, copyBytes, sameBytes,
   type StoreCause, type StoreFailure } from './protocol-indexeddb';
 import { Transaction } from '@scure/btc-signer';
-import { readLtcPreReadyAssociation,assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
+import { readPreservedCreatedAssociation,readLtcPreReadyAssociation,assertLtcSpendLease, consumeProtocolUnsignedCompletion, validateLtcSpendPlan, type LtcSpendLease, type LtcSpendPlan, type LtcPlanInput, type ProtocolReservationAssociation, type ProtocolUnsignedRef } from '../../payments/utxo-spend-ledger';
 import { WalletKeystore, type UnlockedWallet, type NativeSettlementBackupCodec, type NativeFollowerBackupCodec, type SyntheticLeaderCreation, type FirstNativeLeaderEnrollment } from '../../keystore';
 import { NativeRecoveryCatalog, type NativeRecoveryPage, type NativeRecoveryPageCursor } from './protocol-recovery-catalog';
 import { nativeRecoveryLocatorId, validateRecoveryDescriptor, validatePreparedAcknowledgement, type NativePreparedAcknowledgement, type NativeRecoveryLocator } from './protocol-recovery';
@@ -1920,6 +1920,46 @@ async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<Protoco
       return backupFail('original_child_digest');
     check();
   }finally{createdHistoryClaims.delete(capability);root.fill(0);}
+}
+
+/** A private archive copy requires a separately selected build and the current original child.
+ * Nothing returned here can release a hold or authorize a backup used by funding. */
+export async function withNativeCreatedArchiveSource(wallet:UnlockedWallet,input:NativeSettlementCreatedArchive,signal:AbortSignal,
+ current:()=>void,copy:(bundle:NativeSettlementCreatedArchive)=>Uint8Array):Promise<Uint8Array> {
+  const selected=(import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{
+    createdPacket?:string; createdArchivePacketSha256?:string;
+  }}).__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__;
+  const packet=selected?.createdPacket;
+  if(selected?.createdArchivePacketSha256!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'
+    ||typeof packet!=='string'||packet.length>4096||bytesToHex(sha256(new TextEncoder().encode(packet)))!==selected.createdArchivePacketSha256)
+    return backupFail('created_archive_closed');
+  const check=()=>{current();if(signal.aborted)return backupFail('changed');};check();
+  const bundle=validateNativeSettlementCreatedArchive(input);
+  if(bundle.fingerprint!==wallet.fingerprint)return backupFail('wallet_identity');
+  const snapshot=await WalletKeystore.utxoSpendGateFor(wallet,'ltc').openBackupSnapshot(wallet);
+  let result:Uint8Array|undefined,failed=false,primary:unknown;
+  try{
+    const observe=async()=>{
+      check();const currentLedger=await snapshot.read();check();
+      if(backupLtcEnvelopeDigest(encodeSpendLedgerBackup(currentLedger.ledger))!==backupLtcEnvelopeDigest(bundle.components.ltc.ledger))
+        return backupFail('changed_between_passes');
+      const saved=bundle.preserved,assoc=readPreservedCreatedAssociation(currentLedger,wallet,saved.operation32,saved.planDigest32);
+      if(assoc.session!==saved.session32||assoc.graph!==saved.graphDigest32||assoc.namespace!==saved.child.namespace32||
+        assoc.checkpoint!==saved.child.record.digest32)return backupFail('created_ledger');
+      const child=await readRetainedBackupChild(assoc.namespace,assoc.checkpoint,check,signal);
+      try{
+        if(child.fence.value.token32!==saved.child.fence.value.token32)return backupFail('changed_between_passes');
+        await inspectReleasedCreated(wallet,assoc,child.record.ciphertext,packet,check);check();
+      }finally{child.record.ciphertext.fill(0);}
+    };
+    await observe();result=copy(bundle);await observe();
+  }catch(error){failed=true;primary=error;}
+  try{await snapshot.close();}catch(error){
+    result?.fill(0);if(failed)throw new AggregateError([primary,error],'Private archive copy and retirement failed');
+    throw error;
+  }
+  if(failed){result?.fill(0);throw primary;}
+  try{check();if(!result)return backupFail('changed');return result;}catch(error){result?.fill(0);throw error;}
 }
 
 /** Read and retire the exact held inventory. Native proof handles stay with their owner. */

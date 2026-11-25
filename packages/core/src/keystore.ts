@@ -83,7 +83,7 @@ import {
 } from './address';
 import { NativeSettlementBackupRefusal, backupFail, backupEncryptedKeystore, backupHeader, backupAad, nativeSettlementBackupDirection,
   encodeNativeBackup, decodeNativeBackup, encodeBackupBody, decodeBackupBody, authenticateNativeBackupBundle,
-  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, type NativeSettlementMultiBackupBundle,
+  encodeBackupBodyV2, decodeBackupBodyV2, inspectNativeSettlementBackupBundleV2, encodeBackupBodyV3, decodeBackupBodyV3, inspectNativeSettlementBackupBundleV3, encodeBackupBodyV4, decodeBackupBodyV4, inspectNativeSettlementBackupBundleV4, roundTripNativeCreatedArchiveFile, type NativeSettlementCreatedArchive,type NativeSettlementMultiBackupBundle,
   type NativeSettlementBackupBundle } from './swaps/basicswap/settlement-backup';
 import { NativeFollowerBackupRefusal, followerBackupFail, nativeFollowerBackupHeader, nativeFollowerBackupAad,
   encodeNativeFollowerBackup, decodeNativeFollowerBackup, encodeNativeFollowerBackupBody, decodeNativeFollowerBackupBody,
@@ -236,6 +236,7 @@ export interface NativeSettlementBackupCodec {
   identifyVersion(archive:Uint8Array):1|2|3|4;
   /** V2 data only; does not authenticate child-to-native-capsule identity or grant restore. */
   sealMulti(bundle:NativeSettlementMultiBackupBundle):Uint8Array;
+  preserveCreatedArchive(bundle:NativeSettlementCreatedArchive):Promise<Uint8Array>;
   openMulti(archive:Uint8Array):NativeSettlementMultiBackupBundle;
   inspectMulti(bundle:NativeSettlementMultiBackupBundle):ReturnType<typeof inspectNativeSettlementBackupBundleV2>;
   close(): void;
@@ -1870,6 +1871,12 @@ export class WalletKeystore {
           });
         },
         inspectMulti: (bundle:NativeSettlementMultiBackupBundle) => {check();const result=inspectMulti(bundle);check();return result;},
+        preserveCreatedArchive:async(input:NativeSettlementCreatedArchive)=>{
+          check();
+          const {withNativeCreatedArchiveSource}=await import('./swaps/basicswap/protocol-bridge-host');check();
+          return withNativeCreatedArchiveSource(wallet,input,signal,check,
+            bundle=>use(key=>roundTripNativeCreatedArchiveFile(bundle,fingerprint,encryptedKeystoreJson,key,{ltc,btc},catalog,settlement)));
+        },
         sealMulti: (input:NativeSettlementMultiBackupBundle) => {
           check();const body=input.schema===4?encodeBackupBodyV4(input):input.schema===3?encodeBackupBodyV3(input):encodeBackupBodyV2(input);
           try {

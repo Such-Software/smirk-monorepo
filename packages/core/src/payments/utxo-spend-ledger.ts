@@ -1385,11 +1385,28 @@ export function readLtcPreReadyAssociation(inventory:LtcBackupInventory,wallet:U
   const a=row.protocol!.association;
   if(holds.some(other=>other!==row&&(other.protocol!.association.namespace===a.namespace||
     other.protocol!.association.session===a.session)))return fail('backup_protocol_association');
+  const binding=originalUnsignedBinding(row);value.current();return binding;
+}
+
+function originalUnsignedBinding(row:StoredOperation):Readonly<ProtocolReservationAssociation & {unsignedLockSha256:string}> {
   const tx = new Transaction({ version: row.plan.version, lockTime: row.plan.lockTime, allowUnknownOutputs: true });
   for (const input of row.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of row.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
+  return Object.freeze({...row.protocol!.association,unsignedLockSha256:bytesToHex(sha256(tx.unsignedTx))});
+}
+
+/** Scoped to a current encrypted ledger read and the exact archived operation. */
+export function readPreservedCreatedAssociation(inventory:LtcBackupInventory,wallet:UnlockedWallet,operation32:string,planDigest32:string) {
+  const value=backupInventories.get(inventory);
+  if(!value||wallet.fingerprint!==inventory.fingerprint||utxoRecordAsset(value.state)!=='ltc')return fail('backup_inventory_required');
   value.current();
-  return Object.freeze({...a,unsignedLockSha256:bytesToHex(sha256(tx.unsignedTx))});
+  const rows=value.state.operations.filter(row=>row.id===operation32);
+  if(rows.length!==1)return fail('backup_protocol_association');
+  const row=rows[0]!;
+  if(!row.protocol||row.authority.url!==api.getBaseUrl()||row.authority.dialect!==api.getWalletApiStyle()
+    ||row.planDigest!==planDigest32)return fail('backup_protocol_association');
+  assertNativeBackupUnsignedOperation(row);
+  value.current();return originalUnsignedBinding(row);
 }
 
 /** Internal fixed predecessor check, usable without reacquiring the profile lock. */

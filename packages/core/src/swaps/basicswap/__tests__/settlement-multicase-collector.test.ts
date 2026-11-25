@@ -190,7 +190,7 @@ test('pre-Ready observation requires exactly two proven rows and one original un
  const {Transaction}=await import('@scure/btc-signer');
  const source=await readFile(new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
- const names=['readLtcPreReadyAssociation','assertNativeBackupUnsignedOperation'];
+ const names=['readLtcPreReadyAssociation','assertNativeBackupUnsignedOperation','originalUnsignedBinding'];
  const code=ts.transpileModule(names.map(name=>{
    const n=tree.statements.find(e=>ts.isFunctionDeclaration(e)&&e.name?.text===name);assert(n);
    return n.getText(tree).replace(/^export /,'');
@@ -266,5 +266,37 @@ test('Created observer requires the pinned native import to take one current cap
    const run=()=>impl.inspectReleasedCreated(wallet,row,ciphertext,fault==='wrong-packet'?'changed':evidence,()=>{if(closed)fail('revoked');});
    if(fault==='none'){await run();assert.equal(claims,1);}else await assert.rejects(run);
    if(root)assert(root.every(x=>x===0));
+ }
+});
+
+test('preservation copy checks the original released child and held ledger twice before returning sealed bytes',async()=>{
+ const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
+ const tree=ts.createSourceFile('bridge.ts',source,ts.ScriptTarget.Latest,true);
+ const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='withNativeCreatedArchiveSource');assert(entry);
+ const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+   .replace('import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__','compiledSelection').replace(/export \{\};?/g,'');
+ const packetDigest='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',wallet={};
+ for(const fault of ['none','closed','ledger','late-ledger','late-fence','native','late-native','close']){
+  let opens=0,reads=0,checks=0,copies=0,closes=0;
+  const copied=Uint8Array.of(9),buffers:Uint8Array[]=[];
+  const fail=(cause:string):never=>{throw new Error(cause);};
+  const child={namespace32:'ns',fence:{value:{token32:'old-fence'}},record:{digest32:'cipher-digest'}};
+  const bundle={components:{ltc:{ledger:'source-ledger'}},preserved:{child,session32:'session',graphDigest32:'graph',operation32:'op',planDigest32:'plan'}};
+  const bindings={compiledSelection:fault==='closed'?{}:{createdPacket:'fixture',createdArchivePacketSha256:packetDigest},validateNativeSettlementCreatedArchive:(v:unknown)=>v,
+   sha256:()=>hexToBytes(packetDigest),bytesToHex,backupFail:fail,encodeSpendLedgerBackup:(x:unknown)=>x,backupLtcEnvelopeDigest:(x:unknown)=>x,
+   WalletKeystore:{utxoSpendGateFor:()=>({async openBackupSnapshot(){opens++;return {async read(){reads++;return {ledger:fault==='ledger'||(fault==='late-ledger'&&reads===2)?'changed':'source-ledger'};},
+    async close(){closes++;if(fault==='close')fail('retirement');}};}})},
+   readPreservedCreatedAssociation:(_:unknown,w:object,id:string,plan:string)=>{assert.equal(w,wallet);assert.equal(id,'op');assert.equal(plan,'plan');
+    return {session:'session',graph:'graph',namespace:'ns',checkpoint:'cipher-digest'};},
+   async readRetainedBackupChild(){const bytes=Uint8Array.of(8);buffers.push(bytes);return {fence:{value:{token32:fault==='late-fence'&&reads===2?'other':'old-fence'}},record:{ciphertext:bytes}};},
+   async inspectReleasedCreated(_:object,__:object,bytes:Uint8Array){checks++;assert.equal(bytes[0],8);if(fault==='native'||(fault==='late-native'&&checks===2))fail('native');}};
+  const run=new Function(...Object.keys(bindings),code+';return withNativeCreatedArchiveSource;')(...Object.values(bindings));
+  const pending=run(wallet,bundle,new AbortController().signal,()=>{},()=>{copies++;return copied;});
+  if(fault==='none'){assert.equal(await pending,copied);assert.equal(checks,2);assert.equal(reads,2);}
+  else await assert.rejects(pending);
+  assert.equal(opens,fault==='closed'?0:1);assert.equal(closes,opens);
+  assert.equal(copies,['none','late-ledger','late-fence','late-native','close'].includes(fault)?1:0);
+  if(copies===1)assert.equal(copied[0],fault==='none'?9:0);
+  assert(buffers.every(b=>b.every(v=>v===0)));
  }
 });

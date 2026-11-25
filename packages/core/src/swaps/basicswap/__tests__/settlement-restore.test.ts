@@ -452,8 +452,8 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
  if(version===5){
   try{
    const {validateNativeSettlementCreatedArchive,inspectNativeSettlementCreatedArchive,encodeNativeSettlementCreatedArchive,
-    decodeNativeSettlementCreatedArchive,backupAad,backupHeader}=await import('../settlement-backup');
-   const {encryptWithAad,decryptWithAad}=await import('../../../crypto'),{deriveAppEncryptionKey}=await import('../../../nostr/app-enc');
+    decodeNativeSettlementCreatedArchive,roundTripNativeCreatedArchiveFile,backupAad}=await import('../settlement-backup');
+   const {decryptWithAad}=await import('../../../crypto'),{deriveAppEncryptionKey}=await import('../../../nostr/app-enc');
    const {requireNostrKeySource}=await import('../../../nostr/session-roots'),{hkdf}=await import('@noble/hashes/hkdf');
    const prior=decodeNativeBackup(original.codec.sealMulti(bundle)),fingerprint=original.wallet.fingerprint;
    const app=deriveAppEncryptionKey(requireNostrKeySource(original.wallet),'\0Smirk/internal/native-settlement-backup/v1','BasicSwap/LTC-WOW/mainnet/leader');
@@ -477,8 +477,9 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
     const inspect=(candidate:any)=>inspectNativeSettlementCreatedArchive(candidate,{ltc:original.lc,btc},original.cc,original.sc);
     const ready=inspect(input);
     assert.equal(ready.length,bundle.components.settlement.cases.length);assert(!ready.some(row=>row.namespace32===namespace));
-    const body=encodeNativeSettlementCreatedArchive(input),header=backupHeader(fingerprint,prior.header.encryptedKeystoreJson,body.length+40,prior.header.direction);
-    const file=encodeNativeBackup(header,encryptWithAad(body,key,backupAad(header)));body.fill(0);
+    assert.deepEqual(decodeNativeSettlementCreatedArchive(encodeNativeSettlementCreatedArchive(input)),input);
+    await assert.rejects(original.codec.preserveCreatedArchive(input),/created_archive_closed/);
+    const file=roundTripNativeCreatedArchiveFile(input,fingerprint,prior.header.encryptedKeystoreJson,key,{ltc:original.lc,btc},original.cc,original.sc);
     const envelope=decodeNativeBackup(file),opened=decryptWithAad(envelope.ciphertext,key,backupAad(envelope.header));
     const restored=decodeNativeSettlementCreatedArchive(opened);opened.fill(0);
     assert.deepEqual(inspect(restored),ready);assert.deepEqual(restored.preserved.child,child);

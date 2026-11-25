@@ -3,6 +3,7 @@ import {nativeSwapDeadlineObservation,type NativeSwapDeadlineObservation} from '
 import { validateSpendLedgerBackup, decodeSpendLedgerBackup, type SpendLedgerBackupEnvelope } from '../../payments/spend-ledger-backup';
 /** Fixed encrypted Ready-maker archive data. No value in this module grants an action. */
 import { sha256 } from '@noble/hashes/sha256';
+import {encryptWithAad,decryptWithAad} from '../../crypto';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { canonicalJson } from '../../state/session-state';
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
@@ -289,6 +290,28 @@ export function decodeNativeSettlementCreatedArchive(bytes:Uint8Array):NativeSet
   const value=validateNativeSettlementCreatedArchive(input);
   if(canonicalJson(value)!==text)return backupFail('encoding');
   return value;
+}
+
+/** Seal then read the same bytes using the existing wallet file header, AAD and scoped key.
+ * This copies data only. The caller owns key lifetime and native source authentication. */
+export function roundTripNativeCreatedArchiveFile(input:NativeSettlementCreatedArchive,fingerprint:string,encryptedKeystoreJson:string,
+ key:Uint8Array,codecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalog:NativeRecoveryCatalogCodec,settlement:SettlementCodec):Uint8Array {
+  const verified=validateNativeSettlementCreatedArchive(input);
+  if(verified.fingerprint!==fingerprint)return backupFail('wallet_identity');
+  inspectNativeSettlementCreatedArchive(verified,codecs,catalog,settlement);
+  const body=encodeNativeSettlementCreatedArchive(verified);let read:Uint8Array|undefined;
+  try{
+    const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(verified));
+    const aad=backupAad(header);
+    if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
+    const file=encodeNativeBackup(header,encryptWithAad(body,key,aad));
+    const received=decodeNativeBackup(file);
+    read=decryptWithAad(received.ciphertext,key,backupAad(received.header));
+    if(read.length!==body.length||!read.every((b,i)=>b===body[i]))return backupFail('changed_between_passes');
+    const reopened=decodeNativeSettlementCreatedArchive(read);
+    inspectNativeSettlementCreatedArchive(reopened,codecs,catalog,settlement);
+    return file;
+  }finally{body.fill(0);read?.fill(0);}
 }
 
 export type NativeSettlementMultiBackupBundle = NativeSettlementBackupBundleV2 | NativeSettlementBackupBundleV3 | NativeSettlementBackupBundleV4;
