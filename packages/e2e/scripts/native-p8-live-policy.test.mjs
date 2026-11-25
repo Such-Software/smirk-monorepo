@@ -63,6 +63,17 @@ test('a one-second signed offer offset cannot extend the source-bound stock runt
   {...review,offer:{...review.offer,validUntil:review.offer.validUntil-1}},
  ])assert.throws(()=>check(bad));
  assert.throws(()=>check(review,scopeFor(review,{runtimeCeilingMs:ceiling+1000})));
+ const c8={...review,case32:'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b',validUntil:1795590713000,
+  stockReference:{...review.stockReference,validUntil:1795608559},
+  offer:{...review.offer,digest32:'216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8',validUntil:1795590715}};
+ const c8Scope=(candidate,extra={})=>scopeFor(candidate,{runtimeCeilingMs:1795590713000,...extra});
+ check(c8,c8Scope(c8));
+ for(const change of [{validUntil:1795590713001},{offer:{...c8.offer,validUntil:1795590715+1}},
+  {offer:{...c8.offer,digest32:h(1)}}]){
+  const changed={...c8,...change};assert.throws(()=>check(changed,c8Scope(changed)));
+ }
+ assert.throws(()=>check(c8,c8Scope(c8,{runtimeCeilingMs:undefined})));
+ assert.throws(()=>check(c8,c8Scope(c8,{runtimeCeilingMs:1795590715000})));
 });
 test('source selection binds each admitted wallet and runtime cannot activate another scope',()=>{
  const selected=privateAliceP8Policy('ltc-wow');validatePolicy(selected);

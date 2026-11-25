@@ -181,7 +181,12 @@ export function requirePrivateP8ExactCase(review,policy,scope){
   need(hex(scope.storageModeReceiptSha256)&&scope.catalogMode===review.catalogMode&&scope.storeMode===review.storeMode,
    'p8-exact-bob-storage-mode-changed');
  }
- if(Object.hasOwn(scope,'runtimeCeilingMs')){
+ if(review.case32==='c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b'){
+  // The signed relay expiry is observational. The original stock decision controls funding time.
+  need(review.pairId==='ltc-wow'&&scope.runtimeCeilingMs===1795590713000&&review.offer.validUntil===1795590715
+   &&review.offer.digest32==='216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8'
+   &&Number.isSafeInteger(review.validUntil)&&review.validUntil<=scope.runtimeCeilingMs,'p8-exact-funded-runtime-ceiling');
+ }else if(Object.hasOwn(scope,'runtimeCeilingMs')){
   const ceiling=scope.runtimeCeilingMs;
   // The signed offer keeps its observed expiry. The earlier stock approval remains the clock authority.
   need(review.pairId==='ltc-wow'&&Number.isSafeInteger(ceiling)&&ceiling===review.stockReference.validUntil*1000

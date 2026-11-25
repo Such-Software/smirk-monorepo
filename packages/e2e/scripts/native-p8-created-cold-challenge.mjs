@@ -97,10 +97,12 @@ const aliceDirectory='/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/cold-veri
 
 // The caller validates this protected scope with requirePrivateP8ExactCase before reading the cold fields.
 export function selectedCreatedColdPackage(review,scope){
-  if(review.case32!==aliceCase)return null;
+  const offer=review.case32===aliceCase?aliceOffer
+    :review.case32==='c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b'?'216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8':null;
+  if(offer===null)return null;
   const check=condition=>{if(!condition)throw new P8Refusal('p8-cold-package-scope-changed');};
-  check(review.mode==='run'&&review.pairId==='ltc-wow'&&review.wallet==='alice'&&review.offer.digest32===aliceOffer);
-  check(scope&&Object.isFrozen(scope)&&scope.case32===aliceCase&&scope.publishedOffer.digest32===aliceOffer&&
+  check(review.mode==='run'&&review.pairId==='ltc-wow'&&review.wallet==='alice'&&review.offer.digest32===offer);
+  check(scope&&Object.isFrozen(scope)&&scope.case32===review.case32&&scope.publishedOffer.digest32===offer&&
     scope.coldArtifactDirectory===aliceDirectory&&scope.coldSourceDigest32===aliceSource&&scope.coldChromiumDigest32===aliceChromium&&
     scope.coldArtifactDigest32===aliceColdArtifact&&scope.coldArtifactDigest32!==review.artifactSha256);
   return Object.freeze({directory:aliceDirectory,digest32:scope.coldArtifactDigest32,sourceDigest32:aliceSource,chromiumDigest32:aliceChromium});
