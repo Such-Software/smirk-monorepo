@@ -412,8 +412,9 @@ def f15_readiness_request(maker, case32, request, clock):
             'debian_stock_f15_history_scope')
 
     def wrapped(method, endpoint, *args):
+        require(method == 'GET' and args in ((), (None,)), 'debian_stock_f15_history_get_only')
         result = request(method, endpoint, *args)
-        if method != 'GET' or endpoint != '/json':
+        if endpoint != '/json':
             return result
         raw = maker.read_bytes(_F15_TERMINAL_PATH, private=True, maximum=8192)
         require(digest(raw) == scope['terminalSha256'], 'debian_stock_f15_terminal_changed')

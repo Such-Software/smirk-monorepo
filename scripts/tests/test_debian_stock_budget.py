@@ -97,6 +97,8 @@ class BudgetTest(unittest.TestCase):
         with patch.object(b, 'RETAINED_F15', {'successorCase32':case, 'terminalSha256':b.digest(raw)}), \
              patch.object(b, 'RETAINED_OBSOLETE', old_scope):
             enquire = b.f15_readiness_request(maker, case, request, lambda: now)
+            with self.assertRaisesRegex(b.Refusal, 'get_only'):
+                enquire('POST', '/json')
             counts = enquire('GET', '/json')
             self.assertEqual(counts, summary | {'num_sent_offers':2, 'num_recv_bids':1})
             self.assertEqual(summary['num_recv_bids'], 2)
