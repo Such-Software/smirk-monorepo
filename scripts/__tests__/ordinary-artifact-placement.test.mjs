@@ -719,7 +719,10 @@ test('Alice V5 cannot place a graph before exact artifact binding',()=>using(asy
  const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
   evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
    retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
- assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_v5_source_closed');
+ const closed=f.projected.replace(/^const ALICE_V5=.*;$/m,'const ALICE_V5=null;')
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)');
+ const controller=await import('data:text/javascript;base64,'+Buffer.from(closed).toString('base64'));
+ assert.throws(()=>controller.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_v5_source_closed');
  assert.throws(()=>f.mod.reviewShape({...draft,evidence:f.review.evidence},hash(canonical(draft))),
   error=>error.cause==='placement_alice_history_requires_original_profile');
  assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
@@ -763,4 +766,37 @@ test('Alice V5 requires the original pre-Ready backup graph and R9 relock proof'
  const notRelocked=bytes({...runner,relockQualified:false});
  await expectCause(async()=>{const refuse=await project(notRelocked);await refuse(handler(notRelocked));},
   'placement_alice_v5_r9_relock');
+}));
+
+
+test('Alice final placement rejects unbound reviews and requires the original V5 completion and backup',()=>using(async f=>{
+ const operationId='91f5f3a490853e39020c229676396d6c';
+ const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
+   retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))));
+ const oldOp='08568a14dd43b91e17f6abb8b38c9a7c';
+ const receiptPath=join(f.base,'ordinary-placement/runs',oldOp,'completion.json');
+ const backup=f.original.extension+'.pre-ordinary-'+oldOp;
+ const before='547276be2118392cc5e325512ec758568f4dbfdaf90eca3bf00d99b0c4496456';
+ const after='e318b0ae25cde7081a31cbd313f6fa1efa480473a5d71084e7c4065ca8d273df';
+ const completion={schema:1,kind:'ordinary-public-artifact-placement-complete',operationId:oldOp,
+  sourceCommit:'335a7f774f34b4da4ea06208bedfd4864ef6e28d',walletRole:'alice',backup,
+  oldArtifactSha256:before,newArtifactSha256:after,originalPathRetained:true,oldGraphRetained:true,
+  priorAliceGraphRetained:true,olderAliceGraphRetained:true,diagnosticAliceGraphRetained:true,prereadyAliceGraphRetained:true,
+  bobGraphRetained:true,bothProfilesQuiescent:true,cooperativeOwnerReleased:true,recordingAuthorized:false,financialAuthority:false};
+ const bytes=Buffer.from(canonical(completion)+'\n');
+ await put(receiptPath,bytes);
+ const source=f.projected.replace('e3e57ed90f28d34cb82b78b30c54b67b499991d9893a1f7e4c6caa939d77a900',hash(bytes))
+  .replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')+'\nexport {originalAliceBeforeFinal};';
+ const {originalAliceBeforeFinal}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+ const h={...f.h,read:async path=>{assert.equal(path,receiptPath);return bytes;},
+  inventory:async path=>{assert.equal(path,backup);return {sha256:before};}};
+ await originalAliceBeforeFinal(h);
+ await expectCause(()=>originalAliceBeforeFinal({...h,inventory:async()=>({sha256:after})}),
+  'placement_alice_final_previous_alice_graph_changed');
+ await expectCause(()=>originalAliceBeforeFinal({...h,read:async()=>Buffer.from(canonical({...completion,prereadyAliceGraphRetained:false})+'\n')}),
+  'placement_reference_changed');
+ assert.equal((await f.h.inventory(f.original.extension)).sha256,f.old.sha256);
+ assert.equal(await present(f.lock),false);
 }));
