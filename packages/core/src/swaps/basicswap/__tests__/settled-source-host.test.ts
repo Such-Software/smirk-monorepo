@@ -111,7 +111,7 @@ test('retained owner proof joins exact refund evidence or the fixed original uns
  const actor=new Actor(),product={default:async()=>{},PlatformLeaderSettlement:Actor};
  const bindings={settlementOwner(value:unknown){if(value!==host)throw Error('host');current();return state;},settlementPair:()=>LEGACY_NATIVE_CHAIN_PAIR,
   LEGACY_NATIVE_CHAIN_PAIR,mockProduct:product,settlementDigest:(bytes:Uint8Array)=>new TextDecoder().decode(bytes)===receipt?h(22):h(99),
-  originalLtcInputReceiptSha256:h(22),settledSourceIoUnknown:new WeakSet(),settledSourceProofs:proofs,
+  selectedPrivateC8ReadyHistory:()=>null,originalLtcInputReceiptSha256:h(22),settledSourceIoUnknown:new WeakSet(),settledSourceProofs:proofs,
   transportLtc:async(scope:any,lookup:unknown)=>{calls++;assert.deepEqual(lookup,request);scope.trackTerminal(Promise.resolve());return {data:{source_id:sourceId}};},
   canonicalJson:JSON.stringify,refused:()=>Error('refused'),
   captureNativeOriginalChildProof:async(_host:unknown,value:unknown)=>{if(value!==actor)throw Error('actor');const proof={};unsignedIdentityProofs.set(proof,{facts:identity,current});return proof;},

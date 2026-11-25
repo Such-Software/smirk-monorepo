@@ -15,6 +15,7 @@ import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, va
 import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertNativeBackupUnsignedOperation, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type OriginalLtcInputIdentity, type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
+import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../internal/native-private-c8-history';
 
 const encoder = new TextEncoder();
 const MAGIC = new Uint8Array([83, 77, 75, 82, 66, 75, 80, 1]);
@@ -264,8 +265,11 @@ export function validateNativeSettlementCreatedArchive(input:unknown):NativeSett
   if(row.schema!==5||row.kind!=='ready-maker-preserved-created-backup')return backupFail('schema');
   const {preserved,...base}=row;
   const ready=validateNativeSettlementBackupBundleV4({...base,schema:4,kind:'ready-maker-retained-history-backup'});
-  if(ready.source.algorithmId!==NATIVE_SETTLEMENT_BACKUP_ALGORITHM||ready.history.length!==2||
-    new Set(ready.history.map(h=>h.disposition)).size!==2)return backupFail('history_binding');
+  const c8=selectedPrivateC8ReadyHistory(ready.fingerprint);
+  // Archived two-proof files remain readable. New C8 export and funding recheck the exact live proof set.
+  if(ready.source.algorithmId!==NATIVE_SETTLEMENT_BACKUP_ALGORITHM||
+    !(matchesCreatedReadyHistory(ready.history,null)||(c8&&matchesCreatedReadyHistory(ready.history,c8))))
+    return backupFail('history_binding');
   const detail=object(preserved,['packetSha256','operation32','planDigest32','session32','graphDigest32','child']);
   if(detail.packetSha256!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81')return backupFail('created_packet');
   const session32=digest(detail.session32);
