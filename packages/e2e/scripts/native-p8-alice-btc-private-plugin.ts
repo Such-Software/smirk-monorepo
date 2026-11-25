@@ -27,6 +27,7 @@ const coreImports = new Map([
   ['keystore', 'keystore.js'],
   ['payments/utxo-spend-ledger', 'payments/utxo-spend-ledger.js'],
   ['payments/utxo-size', 'payments/utxo-size.js'],
+  ['swaps/basicswap/settlement-runtime', 'swaps/basicswap/settlement-runtime.js'],
 ]);
 
 /** Active only in the private config. Neither popup source nor Core exports change. */

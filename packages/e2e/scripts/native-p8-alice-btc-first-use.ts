@@ -10,8 +10,10 @@ import {requireNostrKeySource} from '../../core/src/nostr/session-roots';
 import { utxoLedgerDatabase, utxoLedgerLatchKey, WALLET_SPEND_PROFILE_LOCK } from '../../core/src/payments/utxo-spend-ledger';
 import { ChromeLocalStorage } from '../../core/src/state/platform';
 import {estimateP2wpkhVsize} from '../../core/src/payments/utxo-size';
+import {settlementBackendIdentity} from '../../core/src/swaps/basicswap/settlement-runtime';
 
 const pairId='btc-xmr', walletRole='alice';
+const spentCase32='a4499dd048c70b92952d7e153fba71844034deedb863c18b00cb1d2cfc351f2f';
 const fingerprint='58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3';
 const extensionId='bleihakflfjkkellikdlfjkgbcbmcmil';
 const backend='https://api.smirk.cash/api/v1';
@@ -34,6 +36,7 @@ interface Selection {
   readonly baselineSha256:string;
   readonly chainWitnessSha256:string;
   readonly currentInventorySha256:string;
+  readonly historicalXmrJoinSha256:string;
   readonly validUntilMs:number;
 }
 function selectedCase():Readonly<Selection>|null { return null; }
@@ -71,7 +74,33 @@ export interface PrivateOwnerEvidence {
   readonly baseline:Uint8Array;
   readonly chainWitness:Uint8Array;
   readonly currentInventory:Uint8Array;
+  readonly historicalXmrJoin:Uint8Array;
 }
+export function readHistoricalAliceXmrJoin(raw:Uint8Array, expectedSha256:string) {
+  requireValue(raw.length>0&&raw.length<=4096&&sha(expectedSha256)&&digest(raw)===expectedSha256,
+    'alice-xmr-historical-join-digest');
+  const row=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+  requireValue(row&&Object.getPrototypeOf(row)===Object.prototype&&row.schema===1&&
+    row.kind==='alice-r4-historical-xmr-configured-backend-join'&&row.walletFingerprint===fingerprint&&
+    row.currentXmrOwnerVerified===false&&row.financialAuthority===false&&
+    sha(row.historicalXmrAddressSha256)&&sha(row.historicalXmrWitnessSha256)&&sha(row.backendIdentity32)&&
+    sha(row.nativeReceiptSha256)&&sha(row.nativeLockedReceiptSha256)&&sha(row.r4ReceiptSha256),
+    'alice-xmr-historical-join-scope');
+  return Object.freeze({xmrAddressSha256:row.historicalXmrAddressSha256 as string,
+    backendIdentity32:row.backendIdentity32 as string});
+}
+
+export function matchAliceXmrIdentity(address: string, backendUrl: string, apiStyle: string,
+  historical:ReturnType<typeof readHistoricalAliceXmrJoin>) {
+  requireValue(typeof address==='string'&&/^4[1-9A-HJ-NP-Za-km-z]{94}$/.test(address),
+    'alice-xmr-primary-address-shape');
+  const xmrAddressSha256=digest(new TextEncoder().encode(address));
+  const backendIdentity32=settlementBackendIdentity(backendUrl,apiStyle);
+  requireValue(xmrAddressSha256===historical.xmrAddressSha256&&backendIdentity32===historical.backendIdentity32,
+    'alice-xmr-historical-identity-changed');
+  return Object.freeze({xmrAddressSha256,backendIdentity32});
+}
+
 function chainReceipt(bytes:Uint8Array, topUp:boolean) {
   const row=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
   requireValue(row?.schema===1&&row.kind==='alice-owned-btc-chain-watch'&&row.network==='bitcoin-mainnet'&&
@@ -138,7 +167,8 @@ export { WalletKeystore as AliceBtcFirstUseKeystore };
 export function privateAliceBtcLockedFingerprint():string {
   const selected=selectedCase();
   requireValue(selected,'alice-btc-first-use-closed');
-  requireValue(window.top===window&&location.href===`chrome-extension://${extensionId}/popup.html`&&
+  requireValue(selected.case32!==spentCase32&&sha(selected.historicalXmrJoinSha256)&&
+    window.top===window&&location.href===`chrome-extension://${extensionId}/popup.html`&&
     Number.isSafeInteger(selected.validUntilMs)&&Date.now()<selected.validUntilMs,'alice-btc-first-use-origin');
   return fingerprint;
 }
@@ -147,6 +177,7 @@ export function validatePrivateAliceBtcEvidence(evidence:PrivateOwnerEvidence) {
   const selected=selectedCase();
   requireValue(selected,'alice-btc-first-use-closed');
   requireValue(evidence.pairId===pairId&&evidence.walletRole===walletRole&&evidence.case32===selected.case32&&
+    selected.case32!==spentCase32&&
     evidence.previousLtcRetirementSha256===selected.previousLtcRetirementSha256&&
     sha(selected.case32)&&sha(selected.previousLtcRetirementSha256)&&evidence.chainWitness.length<=32768&&
     evidence.baseline.length<=32768&&digest(evidence.baseline)===selected.baselineSha256&&
@@ -154,13 +185,14 @@ export function validatePrivateAliceBtcEvidence(evidence:PrivateOwnerEvidence) {
     digest(evidence.currentInventory)===selected.currentInventorySha256,
     'alice-btc-first-use-review');
   const chain=matchFirstUseChainInventory(evidence.baseline,evidence.chainWitness,evidence.currentInventory);
-  return {chain,selected};
+  const historical=readHistoricalAliceXmrJoin(evidence.historicalXmrJoin,selected.historicalXmrJoinSha256);
+  return {chain,selected,historical};
 }
 
 /** Use only inside the owned diagnostic frame. Creates no ledger or reservation. */
 export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:PrivateOwnerEvidence,
   stop:AbortSignal, requireOwnedFrame:()=>void) {
-  const {chain,selected}=validatePrivateAliceBtcEvidence(evidence);
+  const {chain,selected,historical}=validatePrivateAliceBtcEvidence(evidence);
   const wallet=owner.getUnlocked();
   const generation=owner.captureSessionGeneration(), epoch=api.getBackendGeneration();
   const signal=AbortSignal.any([stop,owner.captureSessionSignal(wallet),AbortSignal.timeout(30_000)]);
@@ -176,6 +208,8 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
   };
   current();
   requireValue(digest(new TextEncoder().encode(wallet.addresses.btc))===chain.addressSha256,'alice-btc-first-use-primary');
+  const xmrIdentity=()=>matchAliceXmrIdentity(wallet.addresses.xmr,api.getBaseUrl(),api.getWalletApiStyle(),historical);
+  xmrIdentity();
   // The existing snapshot API requires an already installed ledger. This first
   // use proof admits only actual absence, without opening IndexedDB or installing.
   const assertAbsent=async()=>{
@@ -230,14 +264,14 @@ export async function readAliceBtcFirstUse(owner:WalletKeystore, evidence:Privat
       const after=(await height()).btc;
       const confirmedCount=verifyFirstUseLiveBtcListing(chain,listing,wallet.addresses.btc,before,after);
       await assertAbsent();
-      result=Object.freeze({schema:1,pairId,walletRole,case32:selected.case32,
-        availableAtoms:String(chain.eligibleAggregateSats),confirmedUnheldInputCount:confirmedCount,
-        ledger:'absent' as const,financialAuthority:false as const});
+      result={availableAtoms:String(chain.eligibleAggregateSats),confirmedUnheldInputCount:confirmedCount};
     }finally{
       const terminals=await Promise.allSettled(pending);
       requireValue(terminals.every(row=>row.status==='fulfilled'),'alice-btc-read-retirement');
     }
     current();
-    return result;
+    return Object.freeze({schema:2,kind:'alice-btc-xmr-current-owner-digests',pairId,walletRole,case32:selected.case32,
+      ...result,ledger:'absent' as const,...xmrIdentity(),historicalXmrJoinSha256:selected.historicalXmrJoinSha256,
+      currentXmrOwnerVerified:true as const,financialAuthority:false as const});
   });
 }
