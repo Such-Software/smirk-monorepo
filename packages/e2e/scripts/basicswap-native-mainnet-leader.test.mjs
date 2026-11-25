@@ -775,7 +775,8 @@ test('actual BTC owner publication path reserves one batch before the existing o
  const code=source.slice(source.indexOf('function reserveBtcAccountingPublication('),source.indexOf('function assertNativePrechargeEntry('));
  const selected={schema:2,pairId:'btc-xmr',campaignDirectory:'/book',campaign:{}};
  const profile={};
- const referenceRow={path:'/home/Build/smirk-stock-reference-evidence/'+caseId+'.json',sha256:'r'};
+ const fixtureHome='/fixture';
+ const referenceRow={path:path.join(fixtureHome,'Build','smirk-stock-reference-evidence',caseId+'.json'),sha256:'r'};
  const controller={schema:5,case:{case_id:caseId,pairId:'btc-xmr',directory:'/case'},action:{operation:'publish'},referenceEvidence:referenceRow,
   sources:Object.fromEntries(['observer','helper','stock_plan'].flatMap(name=>[[name+'_path','/'+name],[name+'_sha256','x']]))};
  const inputReview={schema:3,kind:'ordinary-stock-operation',controller:{path:'/controller'},nativeFacts:null,valid_until:1000};
@@ -787,7 +788,7 @@ test('actual BTC owner publication path reserves one batch before the existing o
   }};
   const context=vm.createContext({
    ADMISSION:null,PUBLIC_ADMISSION:null,PUBLIC_NATIVE_PRECHARGE_ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,ROOT:'/root',CHILD:'/child',HASH:/^[a-f0-9]{64}$/,
-   path,os:{homedir:()=>'/home'},process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},fileURLToPath:()=>'/owner',
+   path,os:{homedir:()=>fixtureHome},process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},fileURLToPath:()=>'/owner',
    exact(){},need(ok,cause){if(!ok)throw Error(cause);},identity:node=>node.id,fs:{lstatSync(){return {id:'kept'};}},
    Date:{now:()=>scenario==='expired'?1000000:999000},assertSelectedRuntime(){},stockReferenceSources:()=>[],
    parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('review'),hash:()=> 'x',decodePublicStockJson:bytes=>Buffer.isBuffer(bytes)&&bytes.toString()==='review'?inputReview:bytes,
