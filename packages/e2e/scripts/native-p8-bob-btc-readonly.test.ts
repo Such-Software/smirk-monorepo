@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
+import type { BoundedReadOptions } from '../../core/src/api/client';
 import { assessAdmittedBobBtcPrimary, bobBtcRetainedPacketMaxBytes } from './native-p8-bob-btc-readonly';
 
 const code = readFileSync(new URL('./native-p8-bob-btc-readonly.ts', import.meta.url), 'utf8');
@@ -112,4 +113,43 @@ test('private packet requires the reviewed exact bytes and canonical previous-in
   assert.throws(() => parse(altered, hash(altered)));
   const extra = new TextEncoder().encode(JSON.stringify([{ ...data[0], amount: 99 }]));
   assert.throws(() => parse(extra, hash(extra)));
+});
+
+test('existing login binds the returned account, retires transport, and keeps the bearer out of the shared client', async () => {
+  const method = ast.statements.find(value => ts.isFunctionDeclaration(value) && value.name?.text === 'withBobExistingLogin');
+  assert.ok(method);
+  const js = ts.transpileModule(method.getText(ast), {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+  const linked = 'a'.repeat(64);
+  const id = '00000000-0000-4000-a000-000000000001';
+  for (const scenario of ['ok','new','wrong-key','no-account','missing-terminal','warm','read-fails']) {
+    const events: string[] = [];
+    const identity = {pubkeyHex:linked, privateKey:new Uint8Array([1])};
+    const wallet = {};
+    const client = {
+      getAccessToken: () => scenario === 'warm' ? 'synthetic-existing' : null,
+      async nostrLogin(input: unknown, opts: BoundedReadOptions) {
+        events.push('login');
+        assert.equal(input, identity);
+        if (scenario !== 'missing-terminal') opts.trackTerminal!(Promise.resolve().then(() => { events.push('retired'); }));
+        if (scenario === 'no-account') return {error:'synthetic-401', status:401};
+        return {data: {isNew:scenario === 'new', user:{id,nostrPubkey:scenario === 'wrong-key' ? 'b'.repeat(64) : linked},
+          accessToken:'synthetic-only'}};
+      },
+    };
+    const go = new Function('api','deriveNostrIdentity','requireNostrKeySource', js + '\nreturn withBobExistingLogin;')(
+      client, () => identity, (value: unknown) => { assert.equal(value,wallet); return value; });
+    const invoke = () => go(wallet, new AbortController().signal, () => {}, async (headers: object) => {
+      assert.deepEqual(headers,{Authorization:'Bearer synthetic-only'});
+      assert.deepEqual(events,['login','retired']);
+      assert.ok(identity.privateKey.every(b => b === 0));
+      events.push('read');
+      if (scenario === 'read-fails') throw new Error('synthetic failure');
+      return 'aggregate only';
+    });
+    if (scenario === 'ok') assert.equal(await invoke(), 'aggregate only');
+    else await assert.rejects(invoke());
+    assert.equal(events.includes('read'),scenario === 'ok' || scenario === 'read-fails');
+    if (scenario === 'warm') assert.deepEqual(events,[]);
+    else assert.ok(identity.privateKey.every(b => b === 0));
+  }
 });
