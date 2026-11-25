@@ -924,3 +924,47 @@ test('refreshed Bob requires durable Alice broker cleanup and the exact restored
  await expectCause(()=>different.aliceBrokerRestored(f.h),'placement_bob_history_alice_broker_cleanup');
  assert.equal(await present(f.lock),false);
 }));
+
+test('fresh Alice return pins the staged graph and later Bob retirement',()=>using(async f=>{
+ const op='b1c98ee4c4b25bfe90d5d0b0655b9a1a';
+ const originalBobOperation='9f8a64180060aa55702e723fcf9da2c7';
+ const candidateDirectory=join(f.root,'fresh-alice-stage');
+ const candidate={client:'7'.repeat(40),graph:hash('fresh Alice staged graph'),nativeSource:'26969b54c61520c1a1e5c63393c3e1a2a196ab47',
+  nativeAdmissionSha256:'d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d',
+  candidateEvidenceSha256:'0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0'};
+ const predecessor={path:join(f.base,'ordinary-placement/runs',originalBobOperation,'completion.json'),
+  sha256:'8964c420a02fdad21bd6d89dfeccbed6a76bc138c145bc11b999db91c7584c9b'};
+ const alice={process:{path:join(f.root,'alice-capture-owner.json'),sha256:hash('Alice capture')},
+  retirement:{path:join(f.root,'alice-capture-retirement.json'),sha256:hash('Alice normal retirement')}};
+ const bob={process:{path:join(f.root,'bob-capture-owner.json'),sha256:hash('Bob capture')},
+  retirement:{path:join(f.root,'bob-capture-retirement.json'),sha256:hash('Bob normal retirement')}};
+ const review={...f.review,...alice,operationId:op,out:join(f.base,'ordinary-placement/runs',op),
+  candidateDirectory,candidateClientCommit:candidate.client,
+  oldArtifactSha256:'aedd02d9abeaa0120f6fa98cafa850babefe1e24a6b55edc107c2aeddb6745c8',
+  newArtifactSha256:candidate.graph,
+  evidence:{kind:'mac-verified-private-chrome-assembly-v1'},
+  retiredBob:{profileIdentity:f.review.profileIdentity,placement:predecessor,...bob}};
+ const projected=f.projected.replaceAll('fileURLToPath(import.meta.url)','fileURLToPath(OWNER_URL)')
+  .replace(/^const ALICE_AFTER_BOB_CANDIDATE=.*;$/m,'const ALICE_AFTER_BOB_CANDIDATE='+JSON.stringify(candidateDirectory)+';')
+  .replace(/^const BOB_HISTORY_ADMISSION=.*;$/m,'const BOB_HISTORY_ADMISSION='+JSON.stringify({alice})+';')
+  .replace('d07cdda2e3333043381adc451face05ec041e503504eba166ea4508e41d97a47',hash(canonical(f.review.profileIdentity)+'\n'))
+  .replace('eff676f247f6c21288985b5c1b8ec7aa5eacab0ebf2787f927846e913081b76e',hash(canonical(f.review.profileIdentity)+'\n'));
+ const local=async admission=>import('data:text/javascript;base64,'+Buffer.from(projected.replace(
+  /^const ALICE_AFTER_BOB_ADMISSION=.*;$/m,'const ALICE_AFTER_BOB_ADMISSION='+JSON.stringify(admission)+';')).toString('base64'));
+ function check(mod,row){return mod.reviewShape(row,hash(canonical(row)));}
+ const closed=await local(null);
+ assert.throws(()=>check(closed,review),error=>error.cause==='placement_alice_after_bob_closed');
+ const selected=await local({candidate,bob});
+ check(selected,review);
+ for(const retiredBob of [
+  {...review.retiredBob,placement:{...predecessor,sha256:hash('different placement')}},
+  {...review.retiredBob,retirement:{...bob.retirement,sha256:hash('earlier Bob retirement')}},
+ ])assert.throws(()=>check(selected,{...review,retiredBob}),error=>error.cause==='placement_alice_after_bob_exact_retirement');
+ for(const drift of [{candidateDirectory:f.review.candidateDirectory},
+  {candidateDirectory:f.original.extension+'.pre-ordinary-'+originalBobOperation},
+  {newArtifactSha256:'c172d525ef4eb6f7ede4a116b9ed6c1d177d7c8a3e41897a8f729212df9d8ed2'}])
+  assert.throws(()=>check(selected,{...review,...drift}),error=>error.cause==='placement_alice_after_bob_exact_profiles_and_graphs');
+ const wrongNative=await local({candidate:{...candidate,nativeSource:'1'.repeat(40)},bob});
+ assert.throws(()=>check(wrongNative,review),error=>error.cause==='placement_alice_after_bob_exact_profiles_and_graphs');
+ assert.equal(await present(f.lock),false);
+}));

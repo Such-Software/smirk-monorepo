@@ -1,10 +1,10 @@
-// One exact placement of the Bob BTC/XMR capture graph.
+// One exact placement of the c8 Alice LTC/WOW capture graph.
 export const ordinaryArtifactPlacementSelection = Object.freeze({
   schema: 1,
-  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/9f8a64180060aa55702e723fcf9da2c7.json',
-  reviewSha256: 'f98508f5fbfc373d3828409bccb94f500236fd9bda0825daee41abcc03ee4a44',
+  reviewPath: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/b1c98ee4c4b25bfe90d5d0b0655b9a1a.json',
+  reviewSha256: '7ceb7698f7ab00431ce757ad3f0fb65c9bdf86a5d0a4d4da61c957ce4dd93b22',
   independentReview: Object.freeze({
-    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/9f8a64180060aa55702e723fcf9da2c7.independent.json',
-    sha256: '455609a72d4f1b3c3b34cfefa5752a45404411210cf7aebf3af4568de9143fd1',
+    path: '/home/jw/Build/smirk-first-native-r6-case-20261027/ordinary-placement/reviews/b1c98ee4c4b25bfe90d5d0b0655b9a1a.independent.json',
+    sha256: '535bd24cf0ed6934d82b91053afd141e995bce4ef2503a11c72f71bf656f4010',
   }),
 });
