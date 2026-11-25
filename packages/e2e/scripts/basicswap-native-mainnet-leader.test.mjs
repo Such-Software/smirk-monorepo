@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { publicStockCanonical, publicStockCaseBinding } from './basicswap-public-stock-budget.mjs';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,verifyStockAcceptanceReadback,openPrivateP8StockOwner,validatePrivateP8StockOperation } from './basicswap-native-mainnet-leader.mjs';
+import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,verifyStockAcceptanceReadback,openPrivateP8StockOwner,validatePrivateP8StockOperation,verifyPrivateP8AcceptSuccessor } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 test('only known historical maker sources are admitted for retained journals',()=>{
@@ -712,4 +712,46 @@ test('private two-case source lookup admits both exact pairs without adopting ca
  const context=vm.createContext({Object,Array,HASH:/^[0-9a-f]{64}$/,privateP8StockSelection:()=>Object.fromEntries(Object.entries(table).map(([key,terms])=>[key,terms===null?null:{terms}])),isPrivateP8Precharge:(await import('./basicswap-public-stock-budget.mjs')).isPrivateP8Precharge,publicStockPair:(await import('./basicswap-public-stock-budget.mjs')).publicStockPair,need(ok){if(!ok)throw Error('refused');},exact(row,keys){assert.deepEqual(Object.keys(row).sort(),[...keys].sort());}});
  const module=new vm.SourceTextModule(text.slice(start,end)+'export {selectPrivateP8Admission};',{context});await module.link(()=>{});await module.evaluate();const choose=module.namespace.selectPrivateP8Admission;
  assert.equal(choose('ltc-wow','1'.repeat(64)),table['ltc-wow']);assert.equal(choose('btc-xmr','2'.repeat(64)),table['btc-xmr']);assert.throws(()=>choose('btc-xmr','1'.repeat(64)));assert.throws(()=>choose('btc-wow'));table['btc-xmr'].precharge.pairId='ltc-wow';assert.throws(()=>choose('btc-xmr'));table['ltc-wow']=null;assert.throws(()=>choose('ltc-wow'));
+});
+
+test('LTC accept-only successor requires the original publication, exact wire and new browser client',()=>{
+ const bytes=value=>Buffer.from(publicStockCanonical(value)),offer='1'.repeat(56),review='2'.repeat(64);
+ const controller={schema:5,case:{case_id:caseId,pairId:'ltc-wow',stock_side:'Maker',stock_role:'Follower',
+  network:'mainnet',protocol:8,source_commit:'d9313b20fc131251b50a4cf1cbcabeefbb006656',peer:'peer-a',
+  native_role:'Leader',direction:'WowForLtc',ltc_atoms:'110000',wow_atoms:'11000000000',
+  ltc_fee_rate:'1000',wow_fee_rate:'250000000',local_messaging_address:'fixture-owner',peer_messaging_address:'fixture-discovery',
+  offer_ttl_secs:14400,lock_secs:21600},sources:{},referenceEvidence:{},action:{operation:'accept',offer_id:offer,bid_id:'3'.repeat(56)}};
+ const body={coin_from:9,coin_to:3,swap_type:'adaptor_sig',amt_from:'0.11000000000',amt_to:'0.00110000',amt_bid_min:'0.11000000000',
+  addr_from:'fixture-owner',addr_to:'fixture-discovery',automation_strat_id:-1,offer_mode:'one_time',lockseconds:21600,
+  valid_for_seconds:3600,fee_rate_from:'0.00250000000',fee_rate_to:'0.00001000'};
+ const binding=digest(bytes(publicStockCaseBinding(controller))),client='e'.repeat(40),wire='f'.repeat(64);
+ const intent=bytes({schema:1,case_sha256:binding,operation:'publish',path:'/json/offers/new',body,body_sha256:digest(bytes(body)),
+  review_sha256:review,state:'submission_may_occur'});
+ const receipt=bytes({schema:1,case_sha256:binding,operation:'publish',offer_id:offer,state:'unverified_stock_acknowledgement'});
+ const selected={case32:caseId,caseBindingSha256:binding,clientSourceCommit40:client,publishReviewSha256:review,
+  publishIntentSha256:digest(intent),publishReceiptSha256:digest(receipt),offerId28:offer,offerWireDigest32:wire};
+ const facts={clientSourceCommit40:client,offer:{offerId28:offer,digest32:wire}};
+ verifyPrivateP8AcceptSuccessor(selected,controller,facts,intent,receipt);
+ assert.throws(()=>verifyPrivateP8AcceptSuccessor(selected,{...controller,case:{...controller.case,lock_secs:22000}},facts,intent,receipt));
+ assert.throws(()=>verifyPrivateP8AcceptSuccessor(selected,controller,{...facts,clientSourceCommit40:'7'.repeat(40)},intent,receipt));
+ assert.throws(()=>verifyPrivateP8AcceptSuccessor(selected,controller,{...facts,offer:{...facts.offer,digest32:'4'.repeat(64)}},intent,receipt));
+ const otherReceipt=bytes({...JSON.parse(receipt),offer_id:'4'.repeat(56)});
+ assert.throws(()=>verifyPrivateP8AcceptSuccessor({...selected,publishReceiptSha256:digest(otherReceipt)},controller,facts,intent,otherReceipt));
+ assert.throws(()=>verifyPrivateP8AcceptSuccessor({...selected,publishReviewSha256:'5'.repeat(64)},controller,facts,intent,receipt));
+});
+
+test('an accept-only stock entry refuses both old owner effect switches',async()=>{
+ const {SourceTextModule,createContext}=await import('node:vm');
+ const entry={acceptSuccessor:{},session:true,publish:null,precharge:null};
+ let accepts=0;
+ const module=new SourceTextModule(`export ${main.toString()}`,{context:createContext({
+  privateP8StockSelection:()=>({'ltc-wow':entry}),selectPrivateP8Admission:()=>({}),parse:()=>({digest:caseId}),
+  need(ok,cause){if(!ok)throw Error(cause);},nativePrechargeMain(){assert.fail('recharged');},
+  ordinaryMain(_args,session){assert.equal(session,true);accepts++;}
+ })});
+ await module.link(()=>assert.fail('runtime import'));await module.evaluate();
+ const run=mode=>module.namespace.main([mode,'--pair','ltc-wow','--review','/missing','--expect-review',caseId]);
+ for(const mode of ['--private-p8-publish','--private-p8-precharge'])
+  await assert.rejects(run(mode),/private-p8-reviewed-stock-operation/);
+ await run('--private-p8-session');assert.equal(accepts,1);
 });
