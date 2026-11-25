@@ -525,7 +525,9 @@ export function provePrivateP8RetainedC09(snapshot,selected,controller,admission
  const terminalSnapshot=quietHistory?.terminalSnapshot;
  exact(admission,['schema','kind','case32','reservationsSha256','priorTerminalSnapshot','evidence']);
  exact(admission.priorTerminalSnapshot,snapshotKeys);
- verifyRetainedStockEvidence(admission.evidence,evidence,[...Object.keys(RETAINED_C09_EVIDENCE),'nativeAssessment'],'private-p8-c09-evidence-changed');
+ const createdHistory=Object.hasOwn(admission.evidence??{},'createdAssessment');
+ const assessmentKey=createdHistory?'createdAssessment':'nativeAssessment';
+ verifyRetainedStockEvidence(admission.evidence,evidence,[...Object.keys(RETAINED_C09_EVIDENCE),assessmentKey],'private-p8-c09-evidence-changed');
  need(Object.entries(RETAINED_C09_EVIDENCE).every(([key,digest])=>hash(evidence[key])===digest),'private-p8-c09-fixed-history');
  const priorRows=retainedStockProofs.get(parentProof),previous=retainedUnfundedBindings.get(parentProof);
  const c=controller.case,old=decodePublicStockJson(evidence.controller),prior=old.case;
@@ -539,7 +541,7 @@ export function provePrivateP8RetainedC09(snapshot,selected,controller,admission
  const precheck=decodeReviewedStockEvidence(evidence.precheck),retired=decodeReviewedStockEvidence(evidence.stockRetirement);
  const expiry=decodeReviewedStockEvidence(evidence.expiry),input=decodeReviewedStockEvidence(evidence.unsignedInput);
  const external=decodeReviewedStockEvidence(evidence.externalRefresh),ids=decodeReviewedStockEvidence(evidence.historyIds);
- const native=decodeReviewedStockEvidence(evidence.nativeAssessment),lock=retired.proof?.expectedLockRowSha256;
+ const native=decodeReviewedStockEvidence(evidence[assessmentKey]),lock=retired.proof?.expectedLockRowSha256;
  need(precheck.schema===1&&precheck.kind==='ltc-wow-state27-retirement-precheck'&&precheck.case32===prior.case_id
   &&precheck.browser?.browserRetired===true&&precheck.browser?.nativeFundingIntentAbsent===true
   &&precheck.browser?.originalRunnerVerified===true&&precheck.ownedLtc?.status==='not-observed'
@@ -564,8 +566,12 @@ export function provePrivateP8RetainedC09(snapshot,selected,controller,admission
   &&ids.wallet==='alice'&&ids.pairId==='ltc-wow'&&ids.unsignedObservationSha256===hash(evidence.unsignedInput)
   &&H.test(ids.refundCaseId)&&H.test(ids.unsignedCaseId)&&ids.refundCaseId!==ids.unsignedCaseId,
   'private-p8-c09-original-input');
- exact(native,['schema','kind','rows','resourcesRetired','financialAuthority']);
- need(native.schema===1&&native.kind==='private-ltc-retained-history-preflight'&&native.resourcesRetired===true
+ exact(native,['schema','kind','rows','resourcesRetired','financialAuthority',...(createdHistory?['createdCheckpointObserved']:[])]);
+ // This fixed Alice observation joins the same two Ready records and the original pre-Ready hold.
+ // It proves stock reconciliation only. The successor's funding retains its own artifact and backup gates.
+ need(native.schema===1&&(createdHistory?native.kind==='private-ltc-created-history-observation'&&native.createdCheckpointObserved===true
+  &&hash(evidence.createdAssessment)==='18f69f28fc21904b0b1411d555c78dcca1abe4f4431bc5f8e948905e81afa809'
+  :native.kind==='private-ltc-retained-history-preflight')&&native.resourcesRetired===true
   &&same(native.rows,[{caseId:ids.refundCaseId,disposition:'confirmed-refund'},{caseId:ids.unsignedCaseId,disposition:'retained-unsigned'}])
   &&[precheck,retired,expiry,input,external,ids,native].every(record=>record.financialAuthority===false),'private-p8-c09-native-history-unverified');
  const rows=snapshot.reservations.filter(row=>row.intent.caseId===prior.case_id);
