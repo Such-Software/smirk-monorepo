@@ -15,6 +15,7 @@ RETAINED_FLEET = '85b1819e7f7dd2f9230fc880347cd67ba1243721'
 GREEN_CASE = 'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c'
 C8_GREEN_CASE = 'c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b'
 BOB_GREEN_CASE = 'f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff01ebe'
+BOB_9356_GREEN_CASE = '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4'
 MAX_AGE = 1800
 
 
@@ -33,8 +34,14 @@ def custody_status_verified(value, fleet_commit):
     readback = value['fleetReadback']
     if readback == CUSTODY_PROOF:
         return True
+    green_cases = (
+        ('ltc-wow', GREEN_CASE),
+        ('btc-xmr', BOB_GREEN_CASE),
+        ('ltc-wow', C8_GREEN_CASE),
+        ('btc-xmr', BOB_9356_GREEN_CASE),
+    )
     if (fleet_commit != RETAINED_FLEET
-            or (value['pairId'], value['case32']) not in (('ltc-wow', GREEN_CASE), ('btc-xmr', BOB_GREEN_CASE), ('ltc-wow', C8_GREEN_CASE))
+            or (value['pairId'], value['case32']) not in green_cases
             or type(readback) is not dict or set(readback) != {'localGate', 'protectedStatus'}):
         return False
     status = readback['protectedStatus']
