@@ -14,6 +14,11 @@ use k256::{
     ProjectivePoint, Scalar,
 };
 use leader_admission::{AdmittedLeaderBid, LeaderPublicContext, ResolvedGraph};
+
+// Closed prototype. It has no production ABI or authority to update the original reservation.
+#[cfg(all(test, feature = "basicswap-owned-reverse"))]
+#[path = "historical_created.rs"]
+pub(super) mod historical_created;
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) enum Stage {
     Created,
