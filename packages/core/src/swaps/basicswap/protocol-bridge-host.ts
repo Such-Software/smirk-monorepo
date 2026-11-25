@@ -1,5 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
-import {activePrivateBrowserCandidate} from '../../internal/native-private-browser-candidate';
+import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
@@ -1887,14 +1887,16 @@ export function claimHistoricalCreated(capability:object) {
 }
 
 async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<ProtocolReservationAssociation>,
- ciphertext:Uint8Array,packet:string,current:()=>void):Promise<void> {
-  const pin=activePrivateBrowserCandidate();
+ ciphertext:Uint8Array,packet:string,current:()=>void,archivedFile=false):Promise<void> {
+  const active=activePrivateBrowserCandidate();
   const selection=(import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{
-    createdPacket?:string;evidenceSha256:string;
+    createdPacket?:string;evidenceSha256:string;createdRecoveryOnly?:boolean;
   }}).__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__;
+  const cold=archivedFile&&selection?.createdRecoveryOnly===true;
+  const pin=cold?currentPrivateBrowserCandidatePin(selection.evidenceSha256):active;
   const check=()=>{
     current();
-    if(!pin||activePrivateBrowserCandidate()!==pin||pin.walletFingerprint!==wallet.fingerprint||nativeProductSurface()!=='browser'
+    if(!pin||(cold?activePrivateBrowserCandidate()!==null:activePrivateBrowserCandidate()!==pin)||pin.walletFingerprint!==wallet.fingerprint||nativeProductSurface()!=='browser'
       ||pin.initial.source.algorithmId!=='BasicSwap/LTC-WOW/reverse-settlement/v1'
       ||!selection||selection.createdPacket!==packet||selection.evidenceSha256!==pin.evidenceSha256)
       return backupFail('additional_settlement_case');
@@ -1940,7 +1942,7 @@ export function assertCreatedArchiveSelection():void { selectedCreatedArchivePac
 /** The decoded file's original hold and opaque native child are independently authenticated. */
 export async function verifyArchivedCreatedChild(wallet:UnlockedWallet,row:Readonly<ProtocolReservationAssociation>,
  ciphertext:Uint8Array,current:()=>void):Promise<void> {
-  await inspectReleasedCreated(wallet,row,ciphertext,selectedCreatedArchivePacket(),current);
+  await inspectReleasedCreated(wallet,row,ciphertext,selectedCreatedArchivePacket(),current,true);
 }
 
 /** A private archive copy requires a separately selected build and the current original child.

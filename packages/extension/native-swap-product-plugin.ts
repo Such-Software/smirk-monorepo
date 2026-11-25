@@ -17,6 +17,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const CONFIG = '\0smirk-native-swap-config', PRODUCT = '\0smirk-native-swap-product';
 const PRIVATE_DESKTOP_DEFINE = 'import.meta.__SMIRK_PRIVATE_DESKTOP_REVERSE_REQUESTER__';
 const PRIVATE_CHROME_DEFINE = 'import.meta.__SMIRK_PRIVATE_CHROME_REVERSE_REQUESTER__';
+export const PRIVATE_ALICE_CREATED_ARCHIVE_MODE='private-alice-created-archive';
+const ALICE_CREATED_EVIDENCE_SHA256='0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0';
 const PRIVATE_LTC_HISTORY_DEFINE = 'import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Freeze the generated origin entry before the evaluated product module can escape. */
@@ -297,7 +299,14 @@ export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'deskt
 }
 
 /** Shared desktop/extension boundary. Absence of explicit evidence emits no product. */
-export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): Plugin {
+export function readPrivateAliceColdEvidence(path:string):Buffer {
+  const bytes=read(path,128*1024);
+  need(digest(bytes)===ALICE_CREATED_EVIDENCE_SHA256,'Private Alice cold archive evidence digest differs.');
+  return bytes;
+}
+type PrivateAliceColdInput=Readonly<{evidencePath:string;walletWasmPath:string}>;
+export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',privateAliceCold?:PrivateAliceColdInput): Plugin {
+  const privateAliceArchivePath=privateAliceCold?.evidencePath;
   const publicRelease = process.env.SMIRK_PUBLIC_RELEASE;
   need(publicRelease === undefined || publicRelease === '1', 'Public release mode is invalid.');
   need(!publicRelease || !process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE, 'Public release refuses a private desktop selector.');
@@ -310,6 +319,8 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
   const candidatePath = process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE;
   const chromePath=process.env.SMIRK_PRIVATE_CHROME_CANDIDATE;
   need(!chromePath||!candidatePath,'Private Chrome and desktop selectors cannot be combined.');
+  need(privateAliceArchivePath===undefined||(!chromePath&&!candidatePath&&!publicRelease),
+    'Private Alice cold recovery cannot be combined with a product release or another candidate.');
   let chromeDefine='null',privateHistoryDefine='null',chromeEvidenceSha256:string|undefined;
   let candidateDefine:string='null', candidateEvidenceSha256:string|undefined, candidateWalletSha256:string|undefined, publicWalletSha256:string|undefined, publicWalletJavascriptSha256:string|undefined;
   const checkCandidate=()=>{
@@ -323,6 +334,13 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       &&resolvedConfiguration.configFile===resolve(ROOT,'packages/extension/vite.config.ts')&&chromePath
       &&digest(read(chromePath,128*1024))===chromeEvidenceSha256,'Private Chrome build or evidence changed.');
       need(runtimeWalletSha256&&digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===runtimeWalletSha256,'Private Chrome wallet changed.');}
+    if(privateAliceArchivePath!==undefined){
+      need(surface==='browser'&&resolvedConfiguration?.root===ROOT&&!resolvedConfiguration.configFile
+        &&readPrivateAliceColdEvidence(privateAliceArchivePath).length>0,
+        'Private Alice cold recovery configuration or evidence changed.');
+      need(runtimeWalletSha256&&digest(read(privateAliceCold!.walletWasmPath,32*1024*1024))===runtimeWalletSha256,
+        'Private Alice cold recovery wallet artifact changed.');
+    }
     if(candidateEvidenceSha256!==undefined){need(surface==='desktop'&&resolvedConfiguration?.root===resolve(ROOT,'packages/desktop')&&resolvedConfiguration.configFile===resolve(ROOT,'packages/desktop/vite.config.ts'),'Private desktop candidate build surface changed.');need(candidatePath&&candidateEvidenceSha256&&digest(read(candidatePath,128*1024))===candidateEvidenceSha256,'Private desktop candidate evidence changed.');need(candidateWalletSha256&&digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===candidateWalletSha256,'Private desktop wallet artifact changed.');}
   };
   let admitted: Admission | undefined, wasmAsset: string | undefined;
@@ -335,6 +353,9 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       need(![CLIENT_SOURCE_DEFINE,ORDINARY_PRODUCT_DEFINE,PRIVATE_DESKTOP_DEFINE,PRIVATE_CHROME_DEFINE,PRIVATE_LTC_HISTORY_DEFINE]
         .some(key=>Object.hasOwn(config.define??{},key)), 'Client source define is owned by the fixed producer.');
       need(!chromePath||(surface==='browser'&&environment.mode==='private-chrome-p8'&&environment.command==='build'&&admissionPath),'Private Chrome requires its fixed normal Chrome build.');
+      need((environment.mode===PRIVATE_ALICE_CREATED_ARCHIVE_MODE)===(privateAliceArchivePath!==undefined)
+        &&(privateAliceArchivePath===undefined||surface==='browser'&&environment.command==='build'&&admissionPath),
+        'Private Alice cold recovery requires the dedicated recovery build and bound evidence.');
       need(Boolean(admissionPath) === Boolean(admissionSha), 'Native product admission requires both its path and expected digest.');
       need(!candidatePath || surface==='desktop', 'Private candidate is restricted to the desktop build.');
       need(!candidatePath || admissionPath, 'Private desktop candidate requires the native product.');
@@ -342,7 +363,16 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser'): 
       if (!admissionPath) return {define:{[PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine,[PRIVATE_LTC_HISTORY_DEFINE]:privateHistoryDefine}};
       need(environment.command === 'build', 'Native product admission supports explicit builds only.');
       admitted = readNativeProductAdmission(admissionPath, admissionSha!);
-      try{runtimeWalletSha256=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath||chromePath)throw error;}
+      try{runtimeWalletSha256=digest(read(privateAliceCold?.walletWasmPath??resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));}catch(error){if(publicRelease||candidatePath||chromePath||privateAliceCold)throw error;}
+      if(privateAliceArchivePath!==undefined){
+        const bytes=readPrivateAliceColdEvidence(privateAliceArchivePath);
+        const value=privateBrowserDefines(currentPrivateBrowserCandidatePin(ALICE_CREATED_EVIDENCE_SHA256),
+          bytes,admitted.metadata,runtimeWalletSha256!);
+        const selected=parse(Buffer.from(value.history));
+        need(selected&&typeof selected==='object'&&Object.hasOwn(selected,'createdArchivePacketSha256'),
+          'Private Alice cold recovery archival packet is absent.');
+        privateHistoryDefine=JSON.stringify({...selected,createdRecoveryOnly:true});
+      }
       if(chromePath){const bytes=read(chromePath,128*1024),pin=currentPrivateBrowserCandidatePin(digest(bytes));need(pin,'Private Chrome source selection is closed.');
         const defines=privateBrowserDefines(pin,bytes,admitted.metadata,runtimeWalletSha256!);
         chromeDefine=defines.candidate;privateHistoryDefine=defines.history;chromeEvidenceSha256=pin.evidenceSha256;}
