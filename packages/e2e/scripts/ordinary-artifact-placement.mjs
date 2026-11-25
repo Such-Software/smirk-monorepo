@@ -119,10 +119,21 @@ const ALICE_PREREADY_PREDECESSOR=Object.freeze({
  path:BASE+'/ordinary-placement/runs/'+ALICE_DIAGNOSTIC_OPERATION+'/completion.json',
  sha256:'1f1219ccddeb17151643513627e406e9938564ad030cf1dc7d9bb49fc4c95d97',
 });
+const ALICE_V5_OPERATION='08568a14dd43b91e17f6abb8b38c9a7c';
+const ALICE_V5=Object.freeze({"assemblyLogSha256":"61407355027d27585561b4412a158a4182bc403484cd91f241e7402521184bd0","assemblyResultSha256":"7792fed0b709b9ce5a26d4cb3a5046fd8117f0456f3d25306cc7ca241265605e","assemblyTerminalSha256":"4eca1df5bf26719891767683f55539a3e6ecb473af971bbe2935a07fe3ebfd59","candidateEvidenceSha256":"0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0","client":"d9410a1d6426a38a94ab10d0d193a70579542000","directory":"/home/jw/Build/smirk-p8-deb-20261121/alice-v5-candidate/staged","graph":"e318b0ae25cde7081a31cbd313f6fa1efa480473a5d71084e7c4065ca8d273df","nativeAdmissionSha256":"d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d","nativeSource":"26969b54c61520c1a1e5c63393c3e1a2a196ab47","process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/browser-owner.json","sha256":"048b05c4cd85d36030f2cf21dd576cf1144ac71101e356166848eb1d7fe0eff1"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/browser-retirement.json","sha256":"9e55b32a089ee9da3ba199f0ca78ef19f3c25af9db4de80dbbdc81aa9e171fe4"}});
+const ALICE_V5_PREDECESSOR=Object.freeze({
+ path:BASE+'/ordinary-placement/runs/'+ALICE_PREREADY_OPERATION+'/completion.json',
+ sha256:'aa43b25541c83893d065880d8abf7da5a5aec1d33d11ee0aac63d3fb51ec60a6',
+});
+const ALICE_V5_R9_RETIREMENT=Object.freeze({
+ path:'/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/runner-retirement.json',
+ sha256:'e6e50d2d7efafa93f365745b6347448080e466072359d0cdf52cf2824f216668',
+});
+const v5Placement=review=>review.operationId===ALICE_V5_OPERATION;
 const diagnosticPlacement=review=>review.operationId===ALICE_DIAGNOSTIC_OPERATION;
 const prereadyPlacement=review=>review.operationId===ALICE_PREREADY_OPERATION;
-const historyPlacement=review=>review.operationId===ALICE_HISTORY_OPERATION||diagnosticPlacement(review)||prereadyPlacement(review);
-const historyCohort=review=>prereadyPlacement(review)?ALICE_PREREADY:diagnosticPlacement(review)?ALICE_DIAGNOSTIC:ALICE_HISTORY;
+const historyPlacement=review=>review.operationId===ALICE_HISTORY_OPERATION||diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review);
+const historyCohort=review=>v5Placement(review)?ALICE_V5:prereadyPlacement(review)?ALICE_PREREADY:diagnosticPlacement(review)?ALICE_DIAGNOSTIC:ALICE_HISTORY;
 const r5Restoration=review=>review.operationId===ALICE_R5_RESTORE||historyPlacement(review);
 const retiredBobCohort=review=>r5Restoration(review)?BOB_R5_RESTORE:Object.freeze({
  operationId:BOB_OPERATION,graph:BOB.candidateGraph,previousGraph:BOB.predecessorGraph,
@@ -300,9 +311,10 @@ function reviewShape(review,expected){
   const history=historyPlacement(review)?historyCohort(review):undefined;
   if(diagnosticPlacement(review))need(history,'placement_alice_diagnostic_source_closed');
   if(prereadyPlacement(review))need(history,'placement_alice_preready_source_closed');
+  if(v5Placement(review))need(history,'placement_alice_v5_source_closed');
   fields(review.retiredBob,['profileIdentity','process','retirement','placement',...(r5?['lockedObservation']:[])],'placement_alice_restore_bob_schema');
   need(review.candidateDirectory===(history?.directory??ALICE_BACKUP)&&review.candidateClientCommit===(history?.client??ORIGINAL_ALICE_CLIENT)
-   &&review.oldArtifactSha256===(prereadyPlacement(review)?ALICE_DIAGNOSTIC.graph:diagnosticPlacement(review)?ALICE_HISTORY.graph:history?BOB.predecessorGraph:cohort.graph)
+   &&review.oldArtifactSha256===(v5Placement(review)?ALICE_PREREADY.graph:prereadyPlacement(review)?ALICE_DIAGNOSTIC.graph:diagnosticPlacement(review)?ALICE_HISTORY.graph:history?BOB.predecessorGraph:cohort.graph)
    &&review.newArtifactSha256===(history?.graph??BOB.predecessorGraph)
    &&profileDigest(review.profileIdentity)===BOB.aliceProfileSha256&&profileDigest(review.retiredBob.profileIdentity)===BOB.profileSha256,
    'placement_alice_restore_exact_profiles_and_graphs');
@@ -349,8 +361,9 @@ async function retirement(review,h){
   need(observed.processReceipt.processGroup!==bob.processReceipt.processGroup||observed.processReceipt.start!==bob.processReceipt.start,
    'placement_alice_restore_distinct_browser_observations');
   if(historyPlacement(review))await originalAliceBeforeHistory(h);
-  if(diagnosticPlacement(review)||prereadyPlacement(review))await originalAliceBeforeDiagnostic(h);
-  if(prereadyPlacement(review))await originalAliceBeforePreready(h);
+  if(diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review))await originalAliceBeforeDiagnostic(h);
+  if(prereadyPlacement(review)||v5Placement(review))await originalAliceBeforePreready(h);
+  if(v5Placement(review))await originalAliceBeforeV5(h);
  }
  return observed;
 }
@@ -388,6 +401,22 @@ async function originalAliceBeforePreready(h){
   &&prior.bothProfilesQuiescent===true&&prior.cooperativeOwnerReleased===true&&prior.financialAuthority===false,
   'placement_alice_preready_predecessor_completion');
  need((await h.inventory(prior.backup)).sha256===ALICE_HISTORY.graph,'placement_alice_preready_previous_alice_graph_changed');
+}
+async function originalAliceBeforeV5(h){
+ const prior=await jsonReference(ALICE_V5_PREDECESSOR,h,65536);
+ need(prior.schema===1&&prior.kind==='ordinary-public-artifact-placement-complete'&&prior.operationId===ALICE_PREREADY_OPERATION
+  &&prior.sourceCommit==='49513f1e2487a3649b4f927ac4c0025113102db3'&&prior.walletRole==='alice'
+  &&prior.backup===ORIGINAL.extension+'.pre-ordinary-'+ALICE_PREREADY_OPERATION&&prior.oldArtifactSha256===ALICE_DIAGNOSTIC.graph
+  &&prior.newArtifactSha256===ALICE_PREREADY.graph&&prior.originalPathRetained===true&&prior.oldGraphRetained===true
+  &&prior.priorAliceGraphRetained===true&&prior.olderAliceGraphRetained===true&&prior.diagnosticAliceGraphRetained===true
+  &&prior.bobGraphRetained===true&&prior.bothProfilesQuiescent===true&&prior.cooperativeOwnerReleased===true
+  &&prior.recordingAuthorized===false&&prior.financialAuthority===false,'placement_alice_v5_predecessor_completion');
+ need((await h.inventory(prior.backup)).sha256===ALICE_DIAGNOSTIC.graph,'placement_alice_v5_previous_alice_graph_changed');
+ const runner=await jsonReference(ALICE_V5_R9_RETIREMENT,h,65536);
+ need(equal(runner,{schema:1,kind:'alice-private-preready-runner-retired',
+  sourceCommit:'473896615981535702196a824fdb649a288c95f4',artifactSha256:ALICE_PREREADY.graph,
+  profileIdentitySha256:BOB.aliceProfileSha256,ownerReleased:true,relockQualified:true,financialAuthority:false}),
+  'placement_alice_v5_r9_relock');
 }
 async function bobUpgradePredecessor(h){
  const prior=await jsonReference(REINSTALLED_BOB_COMPLETION,h,65536);
@@ -761,8 +790,9 @@ async function execute(token,assertCurrent){
    oldGraphRetained:true,backup:observed.backup,proof:p.proof,signaturesVerifiedByPlacement:false,recordingAuthorized:false,financialAuthority:false,
    ...(bobPlacement(review)?{walletRole:'bob',aliceGraphRetained:true,bothProfilesQuiescent:true}:{}),
    ...(aliceRestoration(review)?{walletRole:'alice',bothProfilesQuiescent:true,bobGraphRetained:true,
-    ...(historyPlacement(review)?{priorAliceGraphRetained:true}:{}),...(diagnosticPlacement(review)||prereadyPlacement(review)?{olderAliceGraphRetained:true}:{}),
-    ...(prereadyPlacement(review)?{diagnosticAliceGraphRetained:true}:{})}:{})};
+    ...(historyPlacement(review)?{priorAliceGraphRetained:true}:{}),...(diagnosticPlacement(review)||prereadyPlacement(review)||v5Placement(review)?{olderAliceGraphRetained:true}:{}),
+    ...(prereadyPlacement(review)||v5Placement(review)?{diagnosticAliceGraphRetained:true}:{}),
+    ...(v5Placement(review)?{prereadyAliceGraphRetained:true}:{})}:{})};
   const readback=Buffer.from(canonical(result)+'\n');
   if(p.mode==='--resume'&&await optionalFile(join(review.out,'placement-readback.json')))need(hash(await h.read(join(review.out,'placement-readback.json'),65536))===hash(readback),'placement_retained_readback_changed');
   else await newFile(join(review.out,'placement-readback.json'),readback);
