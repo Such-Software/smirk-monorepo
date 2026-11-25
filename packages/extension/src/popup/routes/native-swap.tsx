@@ -263,7 +263,16 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   onPrepareBackupFile:invoke(manager=>manager.prepareReadyBackupFile()),
   // invoke calls the manager synchronously before its first await; no report/Promise.then on file gestures.
   onSaveBackupFile:invoke(manager=>manager.saveReadyBackupFile()),onReopenBackupFile:invoke(manager=>manager.reopenReadyBackupFile()),
-  onVerifyBackupFile:invoke(manager=>manager.resumeForeground())};
+  onVerifyBackupFile:invoke(manager=>manager.resumeForeground()),
+  ...(view?.backupFile.phase==='preserved'?{
+    onDownloadColdRequest:invoke(manager=>{
+      const request=manager.createdRecoveryChallenge();
+      const url=URL.createObjectURL(new Blob([JSON.stringify(request)],{type:'application/json'}));
+      try{const link=document.createElement('a');link.href=url;link.download='smirk-restore-verification-request.json';link.click();}
+      finally{setTimeout(()=>URL.revokeObjectURL(url),0);}
+    }),
+    onSelectColdResponse:(file:File)=>invoke(manager=>manager.acceptCreatedRecoveryFile(file))(),
+  }:{})};
  const section = route.current.split('/')[2] ?? 'my-offers';
  const historyScope = useMemo(() => ({ manager: props.manager, key: view?.scopeKey }), [
   props.manager, view?.scopeKey, route.current, unlocking, props.walletExpiryMs,

@@ -55,7 +55,7 @@ import { ensureSessionSecrets } from './session-signing';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction, observeLeaderSettlement,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
-  readLeaderPriorBackupCases,requestsCreatedArchiveFile,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
+  readLeaderPriorBackupCases,requestsCreatedArchiveFile,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
   type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativePriorCaseProof,type NativeRetainedHistoryRow,
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
   closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, NativeSettlementBackupRefusal, type NativeSettlementBackupBundle,
@@ -216,8 +216,8 @@ function assertOriginalBackupAction(original: Session, action: BackupActionBindi
   return original.assertStage(action, capsule32);
 }
 interface FundingActionBinding {
-  readonly host:NativeSettlementHost;readonly file:LeaderReadyBackupFile;readonly verified:LeaderReadyBackupVerifiedData|LeaderReadyMultiBackupVerifiedData;readonly capsule32:string;
-  readonly mode:'single'|'multi';readonly takePriorProofs?:()=>readonly NativePriorCaseProof[];
+  readonly host:NativeSettlementHost;readonly file:LeaderReadyBackupFile|Awaited<ReturnType<typeof prepareLeaderCreatedArchiveFile>>;readonly verified:LeaderReadyBackupVerifiedData|LeaderReadyMultiBackupVerifiedData|LeaderCreatedContinuityData;readonly capsule32:string;
+  readonly mode:'single'|'multi'|'created';readonly takePriorProofs?:()=>readonly NativePriorCaseProof[];
   metadata:ReturnType<typeof readyBackupMetadata>;continuity?:LeaderFundingContinuity;
   assertContext():void;assertCurrent():void;
 }
@@ -2081,6 +2081,8 @@ export interface OwnedSettlementHandle {
   saveReadyBackupFile():Promise<void>;
   reopenReadyBackupFile():Promise<void>;
   verifyReadyBackupFile():Promise<void>;
+  createdColdChallenge?():Readonly<{file32:string;nonce32:string}>;
+  acceptCreatedColdReadback?(tag:string):Promise<void>;
   readyBackupFileView():Readonly<{phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'preserved'|'verified'|'failed'|'closed';platform:'browser'|'desktop'|null}>;
   fundLock():Promise<{ok:boolean;txid:string;error?:string}>;
   retryFundingIntent():Promise<{ok:boolean;txid:string;error?:string}>;
@@ -2152,7 +2154,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   const operations=new Set<Promise<unknown>>(),activeSessions=new Set<Session>();
   type PreservedFile=Awaited<ReturnType<typeof prepareLeaderCreatedArchiveFile>>;
   let createdFile:PreservedFile|undefined;
-  let backupFile:LeaderReadyBackupFile|undefined,verifiedBackup:LeaderReadyBackupVerifiedData|LeaderReadyMultiBackupVerifiedData|undefined,backupMode:'single'|'multi'|undefined,backupFailed=false;
+  let backupFile:LeaderReadyBackupFile|undefined,verifiedBackup:LeaderReadyBackupVerifiedData|LeaderReadyMultiBackupVerifiedData|LeaderCreatedContinuityData|undefined,backupMode:'single'|'multi'|'created'|undefined,backupFailed=false;
   // Register ownership before invoking a file action, preserving the current user gesture.
   const ownImmediate=<T,>(work:()=>Promise<T>):Promise<T>=>{
     let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;
@@ -2215,7 +2217,9 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     if(watch.schema!==1||watch.session32!==expected.session32||watch.capsuleDigest32!==capsule||watch.action!=='register-wow-watch')return fail('storage');
     const capability=createSettlementActionCapability(host,'register-wow-watch',bytesToHex(h32(watch.bindingDigest32)),
       ()=>{foreground();session.assertStage('fund-lock',capsule);initial?.assertContext();},session.controller.signal);
-    if(initial)initial.continuity=initial.mode==='multi'
+    if(initial)initial.continuity=initial.mode==='created'
+      ?await beginLeaderCreatedFundingWatch(host,initial.verified as LeaderCreatedContinuityData,capability,initial.takePriorProofs?.()??fail('capability'))
+      :initial.mode==='multi'
       ?await beginLeaderMultiFundingWatch(host,initial.verified as LeaderReadyMultiBackupVerifiedData,capability,initial.takePriorProofs?.()??fail('capability'))
       :await beginLeaderFundingWatch(host,initial.verified as LeaderReadyBackupVerifiedData,capability);
     await native.registerWowWatch(capability);session.assertStage('fund-lock',capsule);
@@ -2335,14 +2339,14 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   };
 
   const withInitialFunding=async<T,>(qualification:boolean,proceed:(operation:ReturnType<LtcSpendLease['reserveProtocolFunding']>)=>Promise<T>,denied:(projection:Readonly<InitialFundingReleaseRefusal>)=>T):Promise<T>=>{
-      if(busy||closed)return fail('busy');if(!canFund||!backupFile||!verifiedBackup||!backupMode||leaderReadyBackupFileView(backupFile).phase!=='verified')return fail('capability');busy=true;
+      if(busy||closed)return fail('busy');if(!canFund||!verifiedBackup||!backupMode||(backupMode==='created'?createdFile?.view().phase!=='preserved':!backupFile||leaderReadyBackupFileView(backupFile).phase!=='verified'))return fail('capability');busy=true;
       let action:FundingActionBinding|undefined,priorHolder:Awaited<ReturnType<typeof capturePriorSettledProofs>>|undefined,result!:T,denial:Readonly<InitialFundingReleaseRefusal>|undefined,primaryCaught=false,primary:unknown;
       try{
-        const file=backupFile,verified=verifiedBackup,mode=backupMode;const source=await settlementBackupArtifact(original.pair);source.assertCurrent();original.checkOwner();
+        const file=backupMode==='created'?createdFile!:backupFile!,verified=verifiedBackup,mode=backupMode;const source=await settlementBackupArtifact(original.pair);source.assertCurrent();original.checkOwner();
         const metadata=current(),funding=previewLeaderFunding(host);foreground();const now=BigInt(original.checkOwner());
-        const beforeStage=()=>{if(closed||backupFile!==file||verifiedBackup!==verified)return fail('capability');source.assertCurrent();original.checkOwner();foreground();};
+        const beforeStage=()=>{if(closed||(mode==='created'?createdFile:backupFile)!==file||verifiedBackup!==verified)return fail('capability');source.assertCurrent();original.checkOwner();foreground();};
         const prior=await readLeaderPriorBackupCases(host);beforeStage();
-        if((mode==='multi')!==Boolean(prior.length))return fail('capability');
+        if((mode!=='single')!==Boolean(prior.length))return fail('capability');
         if(!metadata.watchAcknowledged)return fail('capability');
         if(now>=uint(metadata.fundingValidUntil)||now>=uint(metadata.messageExpiresAt.msg4)||now>=uint(metadata.messageExpiresAt.msg5))return fail('clock');
         await settlementConfirmation(original,qualification?'Check saved-file continuity':'Fund P2P swap',qualification?'Check the saved recovery file and current swap state. No transaction will be signed or sent.':`Send ${original.pair.utxo.toUpperCase()} to the agreed swap lock. Keep this wallet open and available until the swap completes or the refund is recovered.`+(prior.length?' We’ll check your saved swaps with your selected wallet server before preparing another swap.':''),
@@ -2355,17 +2359,17 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         if(!qualification&&ordinaryMakerOwners.has(original))ordinaryMakerOwners.get(original)!.check(true);
         original.beginStage('fund-lock',metadata.capsuleDigest32);original.consumeStage('fund-lock',metadata.capsuleDigest32);
         const scope=original.foregroundEpoch.capture();
-        action={host,file,verified,mode,...(mode==='multi'?{takePriorProofs:()=>priorHolder?.transfer()??fail('capability')}:{}),capsule32:metadata.capsuleDigest32,metadata:readyBackupMetadata(native.metadata()),assertContext:()=>{
-          if(closed||backupFailed||backupFile!==file||verifiedBackup!==verified||fundingActions.get(original)!==action)return fail('capability');
+        action={host,file,verified,mode,...(mode!=='single'?{takePriorProofs:()=>priorHolder?.transfer()??fail('capability')}:{}),capsule32:metadata.capsuleDigest32,metadata:readyBackupMetadata(native.metadata()),assertContext:()=>{
+          if(closed||backupFailed||(mode==='created'?createdFile:backupFile)!==file||verifiedBackup!==verified||fundingActions.get(original)!==action)return fail('capability');
           original.checkOwner();scope.assertCurrent();foreground();original.assertStage('fund-lock',metadata.capsuleDigest32);source.assertCurrent();
-          if(fundingActions.get(original)!==action||backupFile!==file||verifiedBackup!==verified)return fail('capability');
+          if(fundingActions.get(original)!==action||(mode==='created'?createdFile:backupFile)!==file||verifiedBackup!==verified)return fail('capability');
         },assertCurrent:()=>{action!.assertContext();assertBackupMetadataUnchanged(action!.metadata,native.metadata());action!.assertContext();}};
         if(fundingActions.has(original))return fail('busy');fundingActions.set(original,action);action.assertCurrent();
         // Fresh full unlocks with no session cache still need scoped LTC signer keys.
         await ensureSessionSecrets(original.wallet);action.assertCurrent();
         const refreshedPrior=await readLeaderPriorBackupCases(host);action.assertCurrent();
         if(canonicalJson(refreshedPrior)!==canonicalJson(prior))return fail('capability');
-        if(mode==='multi'){priorHolder=await capturePriorSettledProofs(refreshedPrior,()=>original.settlementRelays??fail('capability'),action.assertContext,scope.signal);action.assertCurrent();}
+        if(mode!=='single'){priorHolder=await capturePriorSettledProofs(refreshedPrior,()=>original.settlementRelays??fail('capability'),action.assertContext,scope.signal);action.assertCurrent();}
         await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
         const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
         if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
@@ -2472,11 +2476,29 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       catch(error){return await failBackupFile(error);}
       finally{busy=false;}
     }),
+    createdColdChallenge:()=>{
+      if(busy||closed||!createdFile||!canFund||verifiedBackup)return fail('capability');
+      original.checkOwner();return createdFile.challenge();
+    },
+    acceptCreatedColdReadback:(tag:string)=>own(async()=>{
+      if(busy||closed||!createdFile||!canFund||verifiedBackup)return fail('capability');busy=true;
+      const file=createdFile;
+      try{
+        const codec=await walletKeystore.captureNativeSettlementBackupCodec(original.wallet);
+        let proof:LeaderCreatedContinuityData;
+        try{original.checkOwner();proof=claimLeaderCreatedContinuity(host,file,codec,tag);}
+        finally{codec.close();}
+        if(closed||createdFile!==file)return fail('capability');original.checkOwner();verifiedBackup=proof;backupMode='created';
+      }finally{busy=false;}
+    }),
     readyBackupFileView:()=>{
       if(closed)return Object.freeze({phase:'closed',platform:null});
       if(retirementFailed||backupFailed)return Object.freeze({phase:'failed',platform:null});
       if(!canFund)return Object.freeze({phase:'unavailable',platform:null});
-      if(createdFile)return createdFile.view();
+      if(createdFile){
+        const view=createdFile.view();
+        return view.phase==='preserved'&&verifiedBackup&&backupMode==='created'?Object.freeze({...view,phase:'verified' as const}):view;
+      }
       return backupFile?leaderReadyBackupFileView(backupFile):Object.freeze({phase:'not-prepared',platform:null});
     },
 

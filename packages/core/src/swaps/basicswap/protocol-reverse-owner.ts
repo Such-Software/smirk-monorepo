@@ -252,4 +252,12 @@ export function reverseLeaderOriginalFacts(reference:ReverseLeaderOriginalBindin
  const witness=childWitness(reference,leaderBindings);if(!witness.consumed||witness.state.capture.host!==parent||witness.state.capture.wallet!==wallet)return fail('origin');current(witness.state,initial);
  return Object.freeze({descriptor:witness.state.descriptor,proposal:witness.state.proposal,source:witness.state.source,policy:witness.state.initial,surface:witness.state.capture.surface});
 }
+/** SHA-256 of the original accepted offer wire, checked both by its native child and the owning requester. */
+export function reverseLeaderOriginalOfferDigest(reference:ReverseLeaderOriginalBinding,parent:ProtocolBridgeHost,wallet:UnlockedWallet):string {
+ const witness=childWitness(reference,leaderBindings);
+ if(!witness.consumed||witness.state.participant!=='requester'||witness.state.capture.host!==parent||
+   witness.state.capture.wallet!==wallet)return fail('origin');
+ current(witness.state,true);
+ return hex(witness.facts.offerDigest32);
+}
 export function bindReverseLeaderContinuity(reference:ReverseLeaderOriginalBinding,continuity:unknown):void{const witness=childWitness(reference,leaderBindings);if(!witness.consumed||witness.continuity&&witness.continuity!==continuity)return fail('origin');current(witness.state,true);witness.continuity=continuity;}

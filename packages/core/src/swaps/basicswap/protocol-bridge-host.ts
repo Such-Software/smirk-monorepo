@@ -6,7 +6,7 @@ import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistori
 import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 import {walletWasmArtifactDigest} from '@smirk/wasm';
-import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
+import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,reverseLeaderOriginalOfferDigest,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
 import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport,assertOrdinaryFollowerTerms,type OrdinaryFollowerAdmission,type OrdinaryFollowerSupport,type OrdinaryFollowerSurface} from '../../internal/native-ordinary-follower-admission';
 import type {ForwardFollowerCampaign} from '../../internal/native-forward-follower-campaign';
 import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderProposal,type OrdinaryLeaderProposal,type OrdinaryLeaderAdmission} from '../../internal/native-ordinary-leader-admission';
@@ -1842,8 +1842,9 @@ interface NativeMultiBackupPass {
   readonly preserved?:NativeSettlementCreatedArchive['preserved'];
   readonly children:readonly Readonly<{child:NativeSettlementBackupComponents['child'];originalChildDigest32:string}>[];
 }
-function sameMultiBackupHistory(snapshot:NativeMultiBackupPass,bundle:NativeSettlementMultiBackupBundle):boolean {
-  return canonicalJson(snapshot.history??[])===canonicalJson(bundle.schema===4?bundle.history:[]);
+function sameMultiBackupHistory(snapshot:NativeMultiBackupPass,bundle:NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive):boolean {
+  return canonicalJson(snapshot.history??[])===canonicalJson(bundle.schema===4||bundle.schema===5?bundle.history:[])
+    &&(bundle.schema===5?!!snapshot.preserved&&canonicalJson(snapshot.preserved)===canonicalJson(bundle.preserved):!snapshot.preserved);
 }
 function proofsForAsset(proofs:readonly NativePriorCaseProof[],wallet:UnlockedWallet,asset:NativeUtxoAsset):readonly NativePriorCaseProof[]{
  return proofs.filter(proof=>{const value=settledSourceProofs.get(proof);if(!value||value.state.wallet!==wallet)throw refused();value.current();return settlementPair(value.state).utxoAsset===asset;});
@@ -2054,7 +2055,7 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
   let preserved:NativeSettlementCreatedArchive['preserved']|undefined;
   if(preserveCreated){
     const packet=selectedCreatedArchivePacket();
-    if('funding' in snapshot||settlementPair(state)!==LEGACY_NATIVE_CHAIN_PAIR)return backupFail('created_archive_closed');
+    if(('funding' in snapshot&&state.fundingContinuity?.facts.schema!==5)||settlementPair(state)!==LEGACY_NATIVE_CHAIN_PAIR)return backupFail('created_archive_closed');
     const row=readLtcCreatedArchiveRow(ltc,state.wallet,proofs,descriptor),association=row.association;
     const child=await readRetainedBackupChild(association.namespace,association.checkpoint,current,state.runtime.signal);
     try{
@@ -2263,8 +2264,8 @@ type BackupFile = LeaderBackupResource & {
 const leaderBackupExports = new WeakMap<LeaderReadyBackupExport, BackupExport>();
 const leaderBackupFiles = new WeakMap<LeaderReadyBackupFile, BackupFile>();
 interface VerifiedBackupFacts {
-  host:NativeSettlementHost;stamp:BackupStamp;file:BackupFile;claimed:boolean;
-  schema:1|2|3|4;multiBundle?:NativeSettlementMultiBackupBundle;selected:NativeSettlementBackupBundle['selected'];components:ReturnType<typeof backupComponentFacts>;
+  host:NativeSettlementHost;stamp:BackupStamp;file:BackupFile|CreatedClaimFile;claimed:boolean;createdProof?:LeaderCreatedContinuityData;
+  schema:1|2|3|4|5;multiBundle?:NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive;selected:NativeSettlementBackupBundle['selected'];components:ReturnType<typeof backupComponentFacts>;
   ltcEnvelopeDigest32:string;acknowledgement:NativeSettlementAcknowledgement;
 }
 const leaderBackupVerified = new WeakMap<LeaderReadyBackupVerifiedData,VerifiedBackupFacts>();
@@ -2406,6 +2407,29 @@ export function requestsCreatedArchiveFile():boolean {
 
 type CreatedBackupFile=Awaited<ReturnType<typeof import('./settlement-created-file').prepareCreatedArchiveFile>>;
 
+type CreatedClaimFile=ReturnType<CreatedBackupFile['claimColdReadback']>;
+export interface LeaderCreatedContinuityData {readonly type:'leader-created-cold-continuity'}
+const createdArchiveFiles=new WeakMap<CreatedBackupFile,NativeSettlementHost>();
+const createdArchiveOrigins=new WeakMap<CreatedBackupFile,{host:NativeSettlementHost;stamp:BackupStamp;bundle:NativeSettlementCreatedArchive}>();
+const createdArchiveClaims=new WeakMap<LeaderCreatedContinuityData,{host:NativeSettlementHost;stamp:BackupStamp;bundle:NativeSettlementCreatedArchive;file:CreatedClaimFile;claimed:boolean}>();
+export function claimLeaderCreatedContinuity(host:NativeSettlementHost,file:CreatedBackupFile,codec:NativeSettlementBackupCodec,tag:string):LeaderCreatedContinuityData {
+ const origin=createdArchiveOrigins.get(file);
+ if(!origin||origin.host!==host||file.view().phase!=='preserved')throw refused();
+ const state=readyBackupOwner(host,origin.stamp);WalletKeystore.assertNativeSettlementBackupCodec(codec,state.wallet);
+ createdArchiveOrigins.delete(file);
+ const verified=file.claimColdReadback(codec,tag);
+ const proof:LeaderCreatedContinuityData=Object.freeze({type:'leader-created-cold-continuity'});
+ createdArchiveClaims.set(proof,{...origin,file:verified,claimed:false});return proof;
+}
+/** The held ledger asks its actual claiming host for the exact original row to recheck. */
+export function createdFundingPredecessor(proof:LeaderCreatedContinuityData,wallet:UnlockedWallet,descriptor:SettlementDescriptor) {
+ const origin=createdArchiveClaims.get(proof),continuity=origin?.stamp.state.fundingContinuity;
+ if(!origin||!origin.claimed||origin.file.closed||origin.file.ownerSignal.aborted||origin.stamp.state.wallet!==wallet||
+   !continuity||continuity.failed||continuity.facts.createdProof!==proof||continuity.state.descriptor!==descriptor||
+   origin.bundle.selected.caseId!==continuity.state.id)return backupFail('created_cold_readback');
+ return origin.bundle.preserved;
+}
+
 async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,source:BackupSource,
  text:string,proofs:readonly NativePriorCaseProof[],action:'export-ready-backup'|'verify-ready-backup',
  use:(bundle:NativeSettlementCreatedArchive,state:SettlementHostState,stamp:BackupStamp)=>Promise<T>):Promise<T> {
@@ -2432,17 +2456,24 @@ async function withLeaderCreatedArchive<T>(host:NativeSettlementHost,codec:Nativ
 export async function prepareLeaderCreatedArchiveFile(host:NativeSettlementHost,codec:NativeSettlementBackupCodec,
  source:BackupSource,text:string,proofs:readonly NativePriorCaseProof[]) {
   let file:CreatedBackupFile|undefined;
-  try{return await withLeaderCreatedArchive(host,codec,source,text,proofs,'export-ready-backup',async(bundle,state,stamp)=>{
+  try{const prepared=await withLeaderCreatedArchive(host,codec,source,text,proofs,'export-ready-backup',async(bundle,state,stamp)=>{
     const {prepareCreatedArchiveFile}=await import('./settlement-created-file');
     const signal=state.backupSignal;
     if(!(signal instanceof AbortSignal)||signal.aborted)return backupFail('closed');
     file=await prepareCreatedArchiveFile(state.wallet,codec,bundle,signal,()=>{readyBackupOwner(host,stamp);});return file;
-  });}catch(error){await file?.close();throw error;}
+  });
+    createdArchiveFiles.set(prepared,host);return prepared;
+  }catch(error){await file?.close();throw error;}
 }
 
 export async function verifyLeaderCreatedArchiveFile(host:NativeSettlementHost,file:CreatedBackupFile,codec:NativeSettlementBackupCodec,
  source:BackupSource,text:string,proofs:readonly NativePriorCaseProof[]) {
-  return withLeaderCreatedArchive(host,codec,source,text,proofs,'verify-ready-backup',bundle=>file.verify(codec,bundle));
+  const result=await withLeaderCreatedArchive(host,codec,source,text,proofs,'verify-ready-backup',async(bundle,_state,stamp)=>{
+    if(createdArchiveFiles.get(file)!==host)throw refused();
+    createdArchiveFiles.delete(file);
+    const receipt=await file.verify(codec,bundle);return {receipt,bundle,stamp};
+  });
+  readyBackupOwner(host,result.stamp);createdArchiveOrigins.set(file,{host,stamp:result.stamp,bundle:result.bundle});return result.receipt;
 }
 
 /** Separate V2 export: ciphertext only, never a verified backup or funding admission. */
@@ -2686,7 +2717,7 @@ interface FundingContinuityState {
 }
 const fundingContinuities=new WeakMap<LeaderFundingContinuity,FundingContinuityState>();
 // Every future row requires explicit source, artifact and actual storage-platform release evidence.
-const initialFundingReleases:readonly Readonly<{schema:1|2|4;algorithm:string;sourceDigest32:string;surface:'browser'|'desktop'}>[]=[];
+const initialFundingReleases:readonly Readonly<({schema:1|2|4}|{schema:5;offerWireDigest32:string})&{algorithm:string;sourceDigest32:string;surface:'browser'|'desktop'}>[]=[];
 export interface InitialFundingReleaseRefusal {
   readonly kind:'fundless-continuity-boundary';readonly stage:'release-table';readonly continuityValidated:true;readonly bindingConsumed:true;readonly releaseGranted:false;
 }
@@ -2697,7 +2728,19 @@ export function projectInitialFundingReleaseRefusal(error:unknown):Readonly<Init
   return error&&typeof error==='object'?initialFundingReleaseRefusals.get(error):undefined;
 }
 
+function assertCreatedFundingRelease(stamp:BackupStamp,file:CreatedClaimFile):void {
+ const leader=stamp.state.original?.leader,reverse=leader?.trade?.reverseOriginal;
+ if(file.closed||file.ownerSignal.aborted||readyBackupFilePlatform(file.flow)!=='browser'||!leader?.parent.host||!reverse)throw refused();
+ const offer=reverseLeaderOriginalOfferDigest(reverse,leader.parent.host,stamp.state.wallet);
+ if(!initialFundingReleases.some(row=>row.schema===5&&row.offerWireDigest32===offer&&row.algorithm===stamp.source.algorithmId
+   &&row.sourceDigest32===stamp.sourceDigest&&row.surface==='browser'))throw refused();
+}
 function assertInitialFundingRelease(saved:FundingContinuityState):void {
+  if(saved.facts.schema===5){
+    const origin=saved.facts.createdProof&&createdArchiveClaims.get(saved.facts.createdProof);
+    if(!origin||origin.file!==saved.facts.file||origin.host!==saved.host)throw refused();
+    assertCreatedFundingRelease(origin.stamp,origin.file);
+  }
   const qualified=syntheticLeaderHosts.get(saved.facts.host);
   if(qualified){
     if(qualified.continuity&&qualified.continuity!==saved)throw refused();
@@ -2736,9 +2779,9 @@ function assertInitialFundingRelease(saved:FundingContinuityState):void {
 }
 function fundingContinuityOwner(saved:FundingContinuityState,action=false):void {
   const {state,facts}=saved,original=state.original,terms=original?.leader?.trade;
-  if(saved.failed||saved.phase==='abandoned'||(facts.schema!==1&&facts.schema!==2&&facts.schema!==3&&facts.schema!==4)||(facts.schema!==1&&(!facts.multiBundle||!saved.priorProofs))
+  if(saved.failed||saved.phase==='abandoned'||(facts.schema!==1&&facts.schema!==2&&facts.schema!==3&&facts.schema!==4&&facts.schema!==5)||(facts.schema!==1&&(!facts.multiBundle||!saved.priorProofs))
     ||state.fundingContinuity!==saved||leaderBackupVerified.get(saved.verified)!==facts
-    ||facts.file.closed||facts.file.phase!=='verified'||facts.file.controller.signal.aborted||facts.file.ownerSignal?.aborted||!facts.claimed
+    ||facts.file.closed||('controller' in facts.file?(facts.file.phase!=='verified'||facts.file.controller.signal.aborted):facts.schema!==5)||facts.file.ownerSignal?.aborted||!facts.claimed
     ||!original||!terms?.assertFundingAction||terms.wallet!==state.wallet||facts.stamp.state!==state
     ||!original.readbackDigest||!original.committedDigest||bytesToHex(original.readbackDigest)!==facts.stamp.originalV6
     ||bytesToHex(original.committedDigest)!==facts.stamp.originalV6||state.descriptorJson!==facts.selected.descriptorJson)throw refused();
@@ -2776,6 +2819,14 @@ export function beginLeaderFundingWatch(host:NativeSettlementHost,verified:Leade
 /** V2 is claimed only with newly observed live proofs after the saved-file interaction. */
 export function beginLeaderMultiFundingWatch(host:NativeSettlementHost,verified:LeaderReadyMultiBackupVerifiedData,
  capability:SettlementActionCapability,proofs:readonly NativePriorCaseProof[]):Promise<LeaderFundingContinuity> {
+ return beginMultiFundingWatch(host,verified,capability,proofs,false);
+}
+export function beginLeaderCreatedFundingWatch(host:NativeSettlementHost,verified:LeaderCreatedContinuityData,
+ capability:SettlementActionCapability,proofs:readonly NativePriorCaseProof[]):Promise<LeaderFundingContinuity> {
+ return beginMultiFundingWatch(host,verified,capability,proofs,true);
+}
+function beginMultiFundingWatch(host:NativeSettlementHost,verified:LeaderReadyMultiBackupVerifiedData|LeaderCreatedContinuityData,
+ capability:SettlementActionCapability,proofs:readonly NativePriorCaseProof[],created:boolean):Promise<LeaderFundingContinuity>{
  if(!Array.isArray(proofs)||proofs.length>256)return Promise.reject(new NativeSettlementBackupRefusal('arguments'));
  const descriptors=Object.getOwnPropertyDescriptors(proofs);
  if(Reflect.ownKeys(proofs).length!==proofs.length+1||Array.from({length:proofs.length},(_,i)=>i).some(i=>!descriptors[i]||!Object.hasOwn(descriptors[i]!,'value')))
@@ -2784,11 +2835,14 @@ export function beginLeaderMultiFundingWatch(host:NativeSettlementHost,verified:
  if(new Set(owned).size!==owned.length)return Promise.reject(new NativeSettlementBackupRefusal('arguments'));
  let saved:FundingContinuityState|undefined,reference:LeaderFundingContinuity|undefined;
  try{
-  const multi=leaderMultiBackupVerified.get(verified);if(!multi||multi.host!==host||multi.claimed||multi.file.closed||multi.file.phase!=='verified'||multi.file.ownerSignal?.aborted)throw refused();
+  const createdClaim=created?createdArchiveClaims.get(verified as LeaderCreatedContinuityData):undefined;
+  const multi=created?createdClaim:leaderMultiBackupVerified.get(verified as LeaderReadyMultiBackupVerifiedData);
+  if(!multi||multi.host!==host||multi.claimed||multi.file.closed||('phase'in multi.file&&multi.file.phase!=='verified')||multi.file.ownerSignal?.aborted)throw refused();
+  if(createdClaim)assertCreatedFundingRelease(createdClaim.stamp,createdClaim.file);
   const state=readyBackupOwner(host,multi.stamp),consent=capability&&typeof capability==='object'?actionConsents.get(capability):undefined;
   if(state.fundingContinuity||!consent||consent.state!==state||consent.action!=='register-wow-watch'||!state.fundingBinding)throw refused();
   multi.claimed=true;const internal:LeaderReadyBackupVerifiedData=Object.freeze({type:'leader-ready-backup-verified-data'});
-  const facts:VerifiedBackupFacts={host,stamp:multi.stamp,file:multi.file,claimed:true,schema:multi.bundle.schema,multiBundle:multi.bundle,selected:multi.bundle.selected,
+  const facts:VerifiedBackupFacts={host,stamp:multi.stamp,file:multi.file,claimed:true,schema:multi.bundle.schema,multiBundle:multi.bundle,...(createdClaim?{createdProof:verified as LeaderCreatedContinuityData}:{}),selected:multi.bundle.selected,
    components:backupComponentFacts(multi.bundle.components),ltcEnvelopeDigest32:backupLtcEnvelopeDigest(multi.bundle.components.ltc.ledger),
    acknowledgement:fundingBindings.get(state.fundingBinding)!.acknowledgement};
   leaderBackupVerified.set(internal,facts);reference=Object.freeze({type:'leader-funding-continuity'});
@@ -2807,8 +2861,8 @@ export function beginLeaderMultiFundingWatch(host:NativeSettlementHost,verified:
   try{
    fundingContinuityOwner(value,true);inventory=await WalletKeystore.utxoSpendGateFor(value.state.wallet,settlementPair(value.state).utxoAsset).openBackupSnapshot(value.state.wallet);
    const original=hexToBytes(value.facts.stamp.originalV6),checkpoint=value.state.readback!;
-   const first=await collectLeaderMultiBackupPass(host,value.state,checkpoint,original,inventory,owned);fundingContinuityOwner(value,true);
-   const second=await collectLeaderMultiBackupPass(host,value.state,checkpoint,original,inventory,owned);fundingContinuityOwner(value,true);
+   const first=await collectLeaderMultiBackupPass(host,value.state,checkpoint,original,inventory,owned,value.facts.schema===5);fundingContinuityOwner(value,true);
+   const second=await collectLeaderMultiBackupPass(host,value.state,checkpoint,original,inventory,owned,value.facts.schema===5);fundingContinuityOwner(value,true);
    const bundle=value.facts.multiBundle!;
    if(canonicalJson(first)!==canonicalJson(second)||canonicalJson(first.components)!==canonicalJson(bundle.components)||canonicalJson(first.children)!==canonicalJson(bundle.children)||('ledgers' in bundle&&canonicalJson(first.ledgers)!==canonicalJson(bundle.ledgers))||!sameMultiBackupHistory(first,bundle))throw refused();
    value.phase='watching';fundingContinuityOwner(value,true);
@@ -2902,13 +2956,13 @@ export function bindLeaderFundingLease(reference:LeaderFundingContinuity,lease:L
   return backupJob(saved.state,async()=>{
     try{fundingContinuityOwner(saved,true);if(saved.phase!=='finished'||saved.lease||saved.leaseProof||!saved.successor)throw refused();
       saved.lease=lease;saved.leaseProof=saved.facts.schema!==1
-        ?claimLtcMultiFundingLeaseContinuity(lease,saved.state.wallet,saved.facts.ltcEnvelopeDigest32,saved.state.descriptor,proofsForAsset(saved.priorProofs??[],saved.state.wallet,settlementPair(saved.state).utxoAsset))
+        ?claimLtcMultiFundingLeaseContinuity(lease,saved.state.wallet,saved.facts.ltcEnvelopeDigest32,saved.state.descriptor,proofsForAsset(saved.priorProofs??[],saved.state.wallet,settlementPair(saved.state).utxoAsset),saved.facts.createdProof)
         :claimLtcFundingLeaseContinuity(lease,saved.state.wallet,saved.facts.ltcEnvelopeDigest32,saved.state.descriptor);
       const originalV6=hexToBytes(saved.facts.stamp.originalV6),checkpoint=saved.state.readback!;
       if(saved.facts.schema!==1){
         if(!saved.priorProofs||!saved.facts.multiBundle)throw refused();
-        const first=await collectLeaderMultiBackupPass(saved.host,saved.state,checkpoint,originalV6,{funding:saved.leaseProof},saved.priorProofs);fundingContinuityOwner(saved,true);
-        const second=await collectLeaderMultiBackupPass(saved.host,saved.state,checkpoint,originalV6,{funding:saved.leaseProof},saved.priorProofs);fundingContinuityOwner(saved,true);
+        const first=await collectLeaderMultiBackupPass(saved.host,saved.state,checkpoint,originalV6,{funding:saved.leaseProof},saved.priorProofs,saved.facts.schema===5);fundingContinuityOwner(saved,true);
+        const second=await collectLeaderMultiBackupPass(saved.host,saved.state,checkpoint,originalV6,{funding:saved.leaseProof},saved.priorProofs,saved.facts.schema===5);fundingContinuityOwner(saved,true);
         const facts=backupComponentFacts(first.components),expected={...saved.facts.components,ltc:{...saved.facts.components.ltc,ledger:facts.ltc.ledger},settlement:saved.successor};
         if(canonicalJson(first)!==canonicalJson(second)||canonicalJson(facts)!==canonicalJson(expected)
           ||canonicalJson(first.children)!==canonicalJson(saved.facts.multiBundle.children)

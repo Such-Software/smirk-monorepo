@@ -190,7 +190,7 @@ test('pre-Ready observation requires exactly two proven rows and one original un
  const {Transaction}=await import('@scure/btc-signer');
  const source=await readFile(new URL('../../../payments/utxo-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
- const names=['readLtcPreReadyAssociation','readLtcCreatedArchiveRow','assertNativeBackupUnsignedOperation','originalUnsignedBinding'];
+ const names=['readLtcPreReadyAssociation','readLtcCreatedArchiveRow','matchCreatedArchiveRow','assertNativeBackupUnsignedOperation','originalUnsignedBinding'];
  const code=ts.transpileModule(names.map(name=>{
    const n=tree.statements.find(e=>ts.isFunctionDeclaration(e)&&e.name?.text===name);assert(n);
    return n.getText(tree).replace(/^export /,'');

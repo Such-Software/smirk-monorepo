@@ -157,3 +157,12 @@ test('selected BTC/XMR labels preserve explicit unverified selection and do not 
  click(element('wow-candidate-'+id));assert.deepEqual(selected,[id]);await flush();assert.deepEqual(requests,[]);
  click(element('discover-wow'));await flush();assert.deepEqual(requests,[{action:'discover-wow'}]);
 });
+
+test('cold verification controls require a preserved file and never start funding',async()=>{
+ let requests=0;
+ const controls={onDownloadColdRequest:()=>{requests++;},onSelectColdResponse:()=>{},onAction:()=>assert.fail('funding action')};
+ show({...controls,backupFile:{phase:'needs-reopen',platform:'browser'}});
+ assert.ok(!byTestId(root,'native-settlement-cold-request'));
+ show({...controls,backupFile:{phase:'preserved',platform:'browser'}});click(element('cold-request'));await flush();
+ assert.equal(requests,1);assert(isDisabled(element('fund')));
+});

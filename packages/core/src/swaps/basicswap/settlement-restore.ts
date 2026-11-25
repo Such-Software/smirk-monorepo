@@ -1,3 +1,4 @@
+import {readCreatedColdChallenge,type CreatedColdChallenge} from './settlement-created-continuity';
 import { nativePairFromAlgorithm, type NativeUtxoAsset } from './chain-pair';
 import { utxoLedgerDatabase } from '../../payments/utxo-spend-ledger';
 import {assertNativeOriginalChildProof,assertNativeRestartHistory,type NativeOriginalChildProof,type NativeRetainedHistoryProof} from './protocol-bridge-host';
@@ -301,6 +302,7 @@ export interface NativeSettlementRestartProjection {
 type RestartState = {
  owner: WalletKeystore; wallet: UnlockedWallet; lease: NativeSettlementRestartLease; archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive;
  multiCases?:ReturnType<import('../../keystore').NativeSettlementBackupCodec['inspectMulti']>; verifiedCases?:Set<string>; activeCase?:string;
+ coldChallenge?:CreatedColdChallenge; completionRechecked?:boolean;
  phase: 'authenticating' | 'ready' | 'probing' | 'verified' | 'completed' | 'failed'; secondPassStarted: boolean; current(): void;
 };
 const restartReferences = new WeakMap<NativeSettlementRestartRef, RestartState>();
@@ -380,12 +382,12 @@ export function authenticateNativeSettlementMultiRestart(owner:WalletKeystore,wa
  return authenticateNativeSettlementRestartVersion(owner,wallet,lease,archive,expectedInput,nonce,true);
 }
 export function authenticateCreatedArchiveRestart(owner:WalletKeystore,wallet:UnlockedWallet,lease:NativeSettlementRestartLease,
- archive:Uint8Array,expected:NativeSettlementRestoreExpected,nonce:object) {
- return authenticateNativeSettlementRestartVersion(owner,wallet,lease,archive,expected,nonce,'created-rehearsal');
+ archive:Uint8Array,expected:NativeSettlementRestoreExpected,nonce:object,challenge?:CreatedColdChallenge) {
+ return authenticateNativeSettlementRestartVersion(owner,wallet,lease,archive,expected,nonce,'created-rehearsal',challenge);
 }
 
 async function authenticateNativeSettlementRestartVersion(owner:WalletKeystore,wallet:UnlockedWallet,lease:NativeSettlementRestartLease,
- archive:Uint8Array,expectedInput:NativeSettlementRestoreExpected,nonce:object,multi:boolean|'created-rehearsal'):Promise<NativeSettlementRestartRef> {
+ archive:Uint8Array,expectedInput:NativeSettlementRestoreExpected,nonce:object,multi:boolean|'created-rehearsal',challenge?:CreatedColdChallenge):Promise<NativeSettlementRestartRef> {
  const expected = expectedContext(expectedInput), archiveDigest = hash(archive);
  WalletKeystore.consumeNativeSettlementRestartCapture(owner, wallet, lease, archiveDigest, nonce);
  const codec = await owner.captureNativeSettlementBackupCodec(wallet);
@@ -393,12 +395,14 @@ async function authenticateNativeSettlementRestartVersion(owner:WalletKeystore,w
  try {
   WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, archiveDigest);
   const bundle = multi==='created-rehearsal'?await codec.openPreservedCreatedFile(archive):multi?codec.openMulti(archive):codec.open(archive), descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
-  const multiCases=bundle.schema!==1&&bundle.schema!==5?codec.inspectMulti(bundle):undefined;
+  const coldChallenge=challenge===undefined?undefined:readCreatedColdChallenge(challenge);
+  if(coldChallenge&&(bundle.schema!==5||coldChallenge.file32!==archiveDigest))return backupFail('created_challenge');
+  const multiCases=bundle.schema===5&&coldChallenge?codec.inspectCreatedReadyRows(bundle):bundle.schema!==1&&bundle.schema!==5?codec.inspectMulti(bundle):undefined;
   if (bundle.selected.caseId !== expected.caseId || bundle.selected.descriptorDigest32 !== expected.descriptorDigest32 || canonicalJson(bundle.source) !== canonicalJson(expected.source)
     || jsonHash(bundle.nativeMetadata) !== expected.metadataDigest32 || descriptor.backendIdentity32 !== settlementBackendIdentity(expected.backendUrl, expected.apiStyle)) return backupFail('restart_expected_case');
   ref = Object.freeze({ type: 'native-settlement-restart' });
   const current = () => WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, archiveDigest);
-  restartReferences.set(ref, { owner, wallet, lease, archiveDigest, bundle, ...(multiCases?{multiCases,verifiedCases:new Set<string>()}:{}),
+  restartReferences.set(ref, { owner, wallet, lease, archiveDigest, bundle,...(coldChallenge?{coldChallenge}:{}), ...(multiCases?{multiCases,verifiedCases:new Set<string>()}:{}),
     phase: 'authenticating', secondPassStarted: false, current });
   await compareNativeRestartRows(ref);
  } catch (error) { failure = error; }
@@ -410,7 +414,7 @@ async function authenticateNativeSettlementRestartVersion(owner:WalletKeystore,w
 /** Complete only a preservation rehearsal. The quarantine marker and all held operations remain in place. */
 export async function finishCreatedArchiveRehearsal(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet) {
  const value=restart(ref,['ready']);
- if(value.owner!==owner||value.wallet!==wallet||value.bundle.schema!==5)return backupFail('restart_version');
+ if(value.owner!==owner||value.wallet!==wallet||value.bundle.schema!==5||value.coldChallenge)return backupFail('restart_version');
  const bundle=value.bundle;
  try{
    let start!:()=>void;
@@ -439,7 +443,7 @@ export function consumeNativeSettlementMultiRestartProbe(ref:NativeSettlementRes
  const value=restart(ref,['ready','probing']);if(value.owner!==owner||value.wallet!==wallet||!value.multiCases||!value.verifiedCases||value.activeCase)return backupFail('restart_reference');
  const next=value.multiCases.find(row=>!value.verifiedCases!.has(row.caseId));if(!next)return null;
  value.phase='probing';value.activeCase=next.caseId;return Object.freeze({...next,source:Object.freeze({...value.bundle.source}),
-  ...(value.bundle.schema===4?{retainedHistoryArchive:true as const}:{}),
+  ...(value.bundle.schema===4||value.bundle.schema===5?{retainedHistoryArchive:true as const}:{}),
   archiveDigest32:value.archiveDigest,metadataDigest32:jsonHash(value.bundle.nativeMetadata),selected:next.caseId===value.bundle.selected.caseId,metadata:next.caseId===value.bundle.selected.caseId?value.bundle.nativeMetadata:null});
 }
 /** The proof must come from the exact live native historical actor for this case. */
@@ -471,8 +475,19 @@ export function assertNativeSettlementRestartCompleted(ref: NativeSettlementRest
 /** Readonly lifetime completion only. This does not attest a native probe or grant funding. */
 export async function completeNativeSettlementRestart(ref: NativeSettlementRestartRef): Promise<void> {
  const value = restart(ref, ['verified']); value.phase = 'completed';
- try { await value.owner.completeNativeSettlementRestartLease(value.lease, ref); }
+ try { await value.owner.completeNativeSettlementRestartLease(value.lease, ref);value.completionRechecked=true; }
  catch (error) { value.phase = 'failed'; try { await value.owner.closeNativeSettlementRestartLease(value.lease); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native restart completion or retirement failed.'); } throw error; }
+}
+/** One claim only after every Ready child, both historical dispositions, and the archived
+ * Created child authenticated, the second database read retired, and the owner rechecked its lease. */
+export function consumeCompletedCreatedChallenge(ref:NativeSettlementRestartRef,wallet:UnlockedWallet):CreatedColdChallenge {
+ const value=restartReferences.get(ref);
+ if(!value||value.wallet!==wallet||value.bundle.schema!==5||!value.coldChallenge||value.phase!=='completed'
+   ||!value.completionRechecked||!value.secondPassStarted||!value.multiCases||!value.verifiedCases||value.activeCase
+   ||value.verifiedCases.size!==value.multiCases.length||value.multiCases.some(row=>!value.verifiedCases!.has(row.caseId)))
+   return backupFail('created_cold_readback');
+ value.owner.assertUnlockedWallet(wallet);
+ const challenge=value.coldChallenge;delete value.coldChallenge;return challenge;
 }
 export async function closeNativeSettlementRestart(ref: NativeSettlementRestartRef): Promise<void> {
  const value = ref && typeof ref === 'object' ? restartReferences.get(ref) : undefined;

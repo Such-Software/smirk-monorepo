@@ -5,6 +5,7 @@ import {canonicalJson} from '../../state/session-state';
 import {backupFail,type NativeSettlementCreatedArchive} from './settlement-backup';
 import {createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback,
   closeReadyBackupFileFlow,readyBackupFilePlatform, type ReadyBackupFileProof} from './settlement-backup-file-flow';
+import {newCreatedColdChallenge,type CreatedColdChallenge} from './settlement-created-continuity';
 import {withNativeCreatedArchiveSource} from './protocol-bridge-host';
 
 /** Save and reopen through the normal browser/desktop file owner. The readback attests preservation only. */
@@ -18,9 +19,20 @@ export async function prepareCreatedArchiveFile(wallet:UnlockedWallet,codec:Nati
     const flow=await createReadyBackupFileFlow(file,signal);
     const digest32=bytesToHex(sha256(file));
     const platform=readyBackupFilePlatform(flow);
-    let proof:ReadyBackupFileProof|undefined;
+    let proof:ReadyBackupFileProof|undefined,challenge:CreatedColdChallenge|undefined;
+    let claimed=false;
     let phase:'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'preserved'|'closed'='ready-to-save';
     return Object.freeze({
+      challenge(){
+        assertOwner();if(signal.aborted||phase!=='preserved'||claimed)return backupFail('created_challenge');
+        return challenge??=newCreatedColdChallenge(digest32);
+      },
+      claimColdReadback(reader:NativeSettlementBackupCodec,tag:string){
+        current(reader);
+        if(!challenge||claimed||phase!=='preserved')return backupFail('created_challenge');
+        claimed=true;reader.verifyCompletedCreatedRestart(challenge,tag);current(reader);
+        return Object.freeze({flow,ownerSignal:signal,get closed(){return phase==='closed'||signal.aborted;}});
+      },
       view:()=>Object.freeze({phase:signal.aborted?'closed' as const:phase,platform}),
       async save(){assertOwner();proof=await saveReadyBackupFile(flow);assertOwner();phase=proof?'pending-verification':'needs-reopen';},
       async reopen(){assertOwner();proof=await reopenReadyBackupFile(flow);assertOwner();phase='pending-verification';},
