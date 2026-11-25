@@ -69,7 +69,7 @@ function model(api) {
     };
     context.pages = () => [...state.pages]; context.serviceWorkers = () => Array.from({ length: state.workers }, (_item, index) => ({
       url: () => index ? `chrome-extension://${'p'.repeat(32)}/thunk.js` : `chrome-extension://${state.extensionId}/recovery-identity.js`,
-      evaluate: async () => ({ id: state.extensionId, manifest: api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }));
+      evaluate: async () => ({ id: state.extensionId, manifest: state.manifest ?? api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST }) }));
     state.finishNatural = (code = 0, signal = null) => { state.alive = false; if (!state.holdChildTerminal) state.child.emit('close', code, signal); connected = false; };
     const value = { contexts: () => [context], isConnected: () => connected,
       newBrowserCDPSession: async () => ({ send: async command => {
@@ -814,4 +814,36 @@ test('EPERM after actual child close remains unknown despite later absent observ
     await assert.rejects(owner.runPhase('verify', async () => {}, m.observe), safeRefusal);
     await assert.rejects(owner.close(), safeRefusal);
   } finally { await f.close(); }
+});
+
+test('only the dedicated cold verifier can issue one existing-account login then one Litecoin evidence request',async()=>{
+  const f=await privateSource();
+  try{
+    for(const mode of ['allowed','duplicate','reversed','off-origin','redirect','wrong-frame','method','during-import','offline']){
+      const m=model(f.api),manifest=mode==='offline'?f.api.NATIVE_SETTLEMENT_RECOVERY_MANIFEST:f.api.NATIVE_CREATED_COLD_VERIFICATION_MANIFEST;
+      m.state.manifest=manifest;
+      const owner=await f.api.__create(m.options,m.ops,manifest);
+      const send=(page,path,invalid)=>{
+        let allowed=false;
+        const request={url:()=>path,method:()=>invalid==='method'?'GET':'POST',resourceType:()=>'fetch',frame:()=>invalid==='wrong-frame'?{}:page.mainFrame(),
+          isNavigationRequest:()=>false,redirectedFrom:()=>invalid==='redirect'?{}:null};
+        m.state.http({request:()=>request,continue(){allowed=true;},abort(){}});
+        return allowed;
+      };
+      const login='https://api.smirk.cash/api/v1/auth/nostr',ltc='https://api.smirk.cash/api/v1/wallet/utxo/ltc_evidence';
+      if(mode==='during-import'){
+        await assert.rejects(owner.runPhase('import',async({page})=>assert.equal(send(page,login),false),m.observe));
+      }else{
+        await owner.runPhase('import',async()=>{},m.observe);
+        const work=owner.runPhase('verify',async({page})=>{
+          if(mode==='allowed'||mode==='duplicate'){
+            assert(send(page,login));assert(send(page,ltc));if(mode==='duplicate')assert(!send(page,ltc));return;
+          }
+          assert(!send(page,mode==='reversed'?ltc:mode==='off-origin'?login.replace('api.smirk.cash','example.invalid'):login,mode));
+        },m.observe);
+        if(mode==='allowed')assert((await work).ok);else await assert.rejects(work);
+      }
+      await owner.close();
+    }
+  }finally{await f.close();}
 });

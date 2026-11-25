@@ -444,6 +444,7 @@ export function consumeNativeSettlementMultiRestartProbe(ref:NativeSettlementRes
  const next=value.multiCases.find(row=>!value.verifiedCases!.has(row.caseId));if(!next)return null;
  value.phase='probing';value.activeCase=next.caseId;return Object.freeze({...next,source:Object.freeze({...value.bundle.source}),
   ...(value.bundle.schema===4||value.bundle.schema===5?{retainedHistoryArchive:true as const}:{}),
+  ...(value.bundle.schema===5&&value.coldChallenge?{createdColdVerification:true as const}:{}),
   archiveDigest32:value.archiveDigest,metadataDigest32:jsonHash(value.bundle.nativeMetadata),selected:next.caseId===value.bundle.selected.caseId,metadata:next.caseId===value.bundle.selected.caseId?value.bundle.nativeMetadata:null});
 }
 /** The proof must come from the exact live native historical actor for this case. */

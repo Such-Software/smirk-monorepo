@@ -14,7 +14,7 @@ import { ensureOrdinarySwapEnrollment } from './ordinary-swap-enrollment';
 import {REVERSE_PRODUCT_SELECTOR} from './native-swap-product-policy';
 import {createReverseMakerOwnerCapability,deriveReverseMakerDescriptor,createReverseMakerStageCapability,reverseOwnerChild,retireReverseOwnerCapability,prepareNativeReverseOriginVerifier,createReverseRequesterOwnerCapability,deriveReverseRequesterDescriptor,createReverseLeaderPreparationCapability,type ReverseOwnerCapability} from '../../../core/dist/swaps/basicswap/protocol-reverse-owner.js';
 import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport,assertOrdinaryReverseMakerTerms,assertOrdinaryReverseRequesterTerms} from '../../../core/dist/internal/native-ordinary-reverse-admission.js';
-import {activePrivateBrowserCandidate,assertPrivateBrowserRequesterWallet} from '../../../core/dist/internal/native-private-browser-candidate.js';
+import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,assertPrivateBrowserRequesterWallet} from '../../../core/dist/internal/native-private-browser-candidate.js';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import {isActionPopup} from './surface';
 import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
@@ -55,7 +55,7 @@ import { ensureSessionSecrets } from './session-signing';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction, observeLeaderSettlement,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
-  readLeaderPriorBackupCases,requestsCreatedArchiveFile,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
+  readLeaderPriorBackupCases,requestsCreatedArchiveFile,leaderCreatedRecoveryRequest,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
   type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativePriorCaseProof,type NativeRetainedHistoryRow,
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
   closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, NativeSettlementBackupRefusal, type NativeSettlementBackupBundle,
@@ -2081,7 +2081,7 @@ export interface OwnedSettlementHandle {
   saveReadyBackupFile():Promise<void>;
   reopenReadyBackupFile():Promise<void>;
   verifyReadyBackupFile():Promise<void>;
-  createdColdChallenge?():Readonly<{file32:string;nonce32:string}>;
+  createdColdChallenge?():ReturnType<typeof leaderCreatedRecoveryRequest>;
   acceptCreatedColdReadback?(tag:string):Promise<void>;
   readyBackupFileView():Readonly<{phase:'unavailable'|'not-prepared'|'ready-to-save'|'needs-reopen'|'pending-verification'|'verifying'|'preserved'|'verified'|'failed'|'closed';platform:'browser'|'desktop'|null}>;
   fundLock():Promise<{ok:boolean;txid:string;error?:string}>;
@@ -2478,7 +2478,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     }),
     createdColdChallenge:()=>{
       if(busy||closed||!createdFile||!canFund||verifiedBackup)return fail('capability');
-      original.checkOwner();return createdFile.challenge();
+      original.checkOwner();return leaderCreatedRecoveryRequest(host,createdFile);
     },
     acceptCreatedColdReadback:(tag:string)=>own(async()=>{
       if(busy||closed||!createdFile||!canFund||verifiedBackup)return fail('capability');busy=true;
@@ -2765,7 +2765,7 @@ export async function inspectPrivateOriginalLtcInput(relays:readonly string[],si
     Object.freeze({unsignedLockTxid:observed.unsignedLockTxid,unsignedLockWireSha256:observed.unsignedLockWireSha256,
       originalInputSha256:observed.originalInputSha256,assertCurrent:current}));
 }
-type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string;createdPacket?:string}>;
+type RetainedHistorySelection = Readonly<{evidenceSha256:string; refundCaseId:string; unsignedCaseId:string; originalInputReceipt:string;createdPacket?:string;createdRecoveryOnly?:boolean;createdColdNetwork?:boolean}>;
 declare global {interface ImportMeta {readonly __SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?: RetainedHistorySelection | null}}
 
 const retainedHistorySelection=import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__ ?? null;
@@ -2779,18 +2779,29 @@ const admittedRetainedHistory=(()=>{
     bytesToHex(sha256(new TextEncoder().encode(createdPacket)))!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'))return null;
   return Object.freeze({evidenceSha256,refundCaseId,unsignedCaseId,originalInputReceipt,...(createdPacket===undefined?{}:{createdPacket})});
 })();
+/** Only the dedicated historical build, with its live requester define absent. */
+export function coldCreatedWalletCurrent(fingerprint:string):void {
+  const row=retainedHistorySelection;
+  const pin=row&&currentPrivateBrowserCandidatePin(row.evidenceSha256);
+  if(!row||row.createdRecoveryOnly!==true||row.createdColdNetwork!==true||!admittedRetainedHistory?.createdPacket||!pin||activePrivateBrowserCandidate()!==null||
+    pin.walletFingerprint!==fingerprint||pin.initial.source.algorithmId!=='BasicSwap/LTC-WOW/reverse-settlement/v1'||
+    api.getBaseUrl()!=='https://api.smirk.cash/api/v1'||api.getWalletApiStyle()!=='namespaced')return fail('capability');
+}
 function selectedRetainedHistory(): RetainedHistorySelection | null { return admittedRetainedHistory; }
-function retainedHistoryForCase(id:string) {
+function retainedHistoryForCase(id:string,cold=false) {
   const selection = selectedRetainedHistory();
   if (!selection || (id !== selection.refundCaseId && id !== selection.unsignedCaseId)) return null;
-  const pin=activePrivateBrowserCandidate();
+  const wallet = walletKeystore.getUnlocked();
+  if(cold)coldCreatedWalletCurrent(wallet.fingerprint);
+  const selectedPin=()=>cold?currentPrivateBrowserCandidatePin(selection.evidenceSha256):activePrivateBrowserCandidate();
+  const pin=selectedPin();
   if (!pin || selection.refundCaseId === selection.unsignedCaseId || pin.evidenceSha256 !== selection.evidenceSha256
     || ORDINARY_LEADER_BUILD_SURFACE !== 'browser' || isActionPopup()
     || pin.initial.source.algorithmId !== nativePairAlgorithm(LEGACY_NATIVE_CHAIN_PAIR,'reverse-settlement')) return fail('capability');
-  const wallet = walletKeystore.getUnlocked();
   const assertCurrent = () => {
     foreground();walletKeystore.assertUnlockedWallet(wallet);
-    if (activePrivateBrowserCandidate() !== pin || walletKeystore.getUnlocked() !== wallet || wallet.fingerprint !== pin.walletFingerprint)
+    if(cold)coldCreatedWalletCurrent(wallet.fingerprint);
+    if (selectedPin() !== pin || walletKeystore.getUnlocked() !== wallet || wallet.fingerprint !== pin.walletFingerprint)
       return fail('wallet');
   };
   assertCurrent();
@@ -4536,7 +4547,7 @@ export async function probeNativeSettlementMultiRestart(ref:NativeSettlementRest
           requireHistoricalFundingRefusal(native,'binding');current();requireHistoricalFundingRefusal(native,'window');current();
           const requiresHistory=requiredRetention&&(row.caseId===requiredRetention.refundCaseId||row.caseId===requiredRetention.unsignedCaseId);
           if (row.history || requiresHistory) {
-            const retained=retainedHistoryForCase(row.caseId);
+            const retained=retainedHistoryForCase(row.caseId,row.createdColdVerification===true);
             if(!retained||retained.selection.disposition!==row.history?.disposition)return fail('capability');
             historyProof=await observeNativeRetainedHistory(host,native,retained.selection,{signal,assertCurrent:()=>{current();retained.assertCurrent();}});
             current();confirmNativeSettlementMultiRestartCase(ref,walletKeystore,wallet,historyProof);current();
