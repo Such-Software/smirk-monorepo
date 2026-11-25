@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse} from './native-p8-alice-btc-first-use';
+import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
 import {estimateP2wpkhVsize} from '../../core/src/payments/utxo-size';
 
 const candidate=(prefix:string, value:number)=>({id:prefix.repeat(64),value});
@@ -47,4 +48,27 @@ test('private first-use accepts exactly the fresh full watch and same-tip new-ou
   assert.throws(()=>match({...base,currentOutpointDigests:['c'.repeat(64)]},topUp,full),/receipts-differ/);
   assert.throws(()=>match(base,{...topUp,eligibleAggregateSats:99999},full),/chain-inventory/);
   assert.throws(()=>match(base,topUp,{...full,immatureCoinbaseCount:1}),/mainnet|witness/);
+});
+
+test('a later stable BTC height requires the identical confirmed inputs and aggregate',()=>{
+  const address='fixture-primary';
+  const first={txid:'1'.repeat(64),vout:0,value:62153,height:41};
+  const added={txid:'2'.repeat(64),vout:1,value:100000,height:43};
+  const proofId=(row:typeof first)=>{
+    const index=Buffer.alloc(4);
+    index.writeUInt32BE(row.vout);
+    return createHash('sha256').update(Buffer.from(row.txid,'hex')).update(index).digest('hex');
+  };
+  const old={...base,currentOutpointDigests:[proofId(first)]};
+  const sameTip={...full,currentOutpointDigests:[proofId(first),proofId(added)]};
+  const chain=matchFirstUseChainInventory(encode(old),encode({...sameTip,newOnly:true,eligibleUnspentCount:1,eligibleAggregateSats:100000}),encode(sameTip));
+  const listing={asset:'btc',address,utxos:[first,added]};
+  const verify=(before:number,after:number,rows=listing.utxos)=>
+    verifyFirstUseLiveBtcListing(chain,{...listing,utxos:rows},address,before,after);
+  assert.equal(verify(44,44),2);
+  assert.throws(()=>verify(42,42),/listing-scope/);
+  assert.throws(()=>verify(44,45),/listing-scope/);
+  assert.throws(()=>verify(44,44,[first,{...added,vout:2}]),/outpoints-changed/);
+  assert.throws(()=>verify(44,44,[first,{...added,value:100001}]),/outpoints-changed/);
+  assert.throws(()=>verify(44,44,[first,{...added,height:0}]),/listing-output/);
 });
