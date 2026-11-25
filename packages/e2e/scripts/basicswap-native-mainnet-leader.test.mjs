@@ -6,7 +6,8 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { publicStockCanonical, publicStockCaseBinding } from './basicswap-public-stock-budget.mjs';
 import { MainnetCampaignBudget } from '../fixtures/basicswap-mainnet-budget.mjs';
-import { main, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,verifyStockAcceptanceReadback,openPrivateP8StockOwner,validatePrivateP8StockOperation,verifyPrivateP8AcceptSuccessor } from './basicswap-native-mainnet-leader.mjs';
+
+import { main, compareFourthBtcPublishedAccept, validatePrivateP8AcceptSuccessor, stockOperatorCause, verifyStockBudgetBinding, readCompletedPublicStockPrior,decodeStockChildFrame,readerDiagnostic,stockChildStdio,retainedMakerSource,verifyPrivateP8StockStatus,verifyStockAcceptanceReadback,openPrivateP8StockOwner,validatePrivateP8StockOperation,verifyPrivateP8AcceptSuccessor } from './basicswap-native-mainnet-leader.mjs';
 const digest = value => createHash('sha256').update(value).digest('hex');
 const caseId = 'a'.repeat(64), oldCase = 'old-case-retained';
 test('only known historical maker sources are admitted for retained journals',()=>{
@@ -934,4 +935,28 @@ test('stock-reserved publication recovery preserves the snapshot and never reser
  assert.throws(()=>invoke({...exactAttempt,resume:'c'.repeat(64)}),/already-attempted/);
  journal={node:'different'};
  assert.throws(()=>invoke(exactAttempt),/already-attempted/);
+});
+
+test('a fourth stock acceptance needs the original publication and its unchanged accounting',()=>{
+ const case32='9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4',client='a'.repeat(40);
+ const digest=v=>createHash('sha256').update(publicStockCanonical(v)).digest('hex');
+ const owner={pairId:'btc-xmr',clientSourceCommit40:client,childSha256:digest('published-child')};
+ const precharge={pairId:'btc-xmr',clientSourceCommit40:client,cases:[{caseId:case32}],notAfter:2000};
+ const accounting={case32,received:{terminal:{sha256:'83d114992ae5c7e5cfd012ba9f66e5a56748421b368fb19fd20c6da86529c301'}}};
+ const row={schema:1,kind:'btc-xmr-fourth-published-accept',case32,clientSourceCommit40:client,
+  caseBindingSha256:digest('case'),publishReviewSha256:digest('review'),publishIntentSha256:digest('intent'),
+  publishReceiptSha256:digest('receipt'),offerWireDigest32:digest('wire'),offerExpiresAt:1900,offerId28:'a'.repeat(56)};
+ const publication={rowSha256:digest(row),publicationChildSha256:owner.childSha256,
+  publicationInputsSha256:digest({owner,precharge,accounting})};
+ const entry={session:true,publish:null,precharge:null,acceptSuccessor:row,btcAccountingSuccessor:accounting,
+  terms:{owner:{...owner,childSha256:digest('accept-child')},precharge}};
+ assert.throws(()=>validatePrivateP8AcceptSuccessor('btc-xmr',entry));
+ assert.equal(compareFourthBtcPublishedAccept('btc-xmr',entry,publication),row);
+ for(const changed of [{session:false},{publish:digest('republish')},{precharge:digest('reserve')},
+   {acceptSuccessor:{...row,offerId28:'b'.repeat(56)}},{acceptSuccessor:{...row,publishReceiptSha256:digest('other')}},
+   {btcAccountingSuccessor:{...accounting,received:{terminal:{sha256:digest('wrong predecessor')}}}},
+   {terms:{owner:entry.terms.owner,precharge:{...precharge,notAfter:3000}}}]){
+  assert.throws(()=>compareFourthBtcPublishedAccept('btc-xmr',{...entry,...changed},publication));
+ }
+ assert.throws(()=>compareFourthBtcPublishedAccept('ltc-wow',entry,publication));
 });

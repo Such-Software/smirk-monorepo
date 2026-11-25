@@ -210,6 +210,15 @@ export function privateAliceSourceJoin(root,policy){
   if(stockChanges.every(change=>change.client&&change.controller))
    for(const change of stockChanges)change.controller[2]=change.client[2];
  }
+ // The #281 Bob artifact uses the original #240 native code. Compare the four actual stock-only transitions together.
+ if(policy.pairId==='btc-xmr'&&client==='9a570eff5e8064d45b2d95dcbc8c963cc73b3197'&&native==='26969b54c61520c1a1e5c63393c3e1a2a196ab47'&&nativeBuild===native){
+  const stockChanges=[["scripts/control-basicswap-stock-taker.py","3ab4a70dc034340ded6287be83abf2cf0db6badd","a35bc3d6395c2a98758bf8f24c37f843eabaee49"],["scripts/lib/debian_stock_budget.py","233161e5c93cdb52e6643c9aa2cd6e13432f364f","9a071f47ec76e78d4f848e3629dcdb1dec2bf65e"],["scripts/lib/debian_stock_budget_selection.json","406d7c6316426997d9b9a06c3b236347d163319e","8801a0a47aa61b7216483bb3ebbb8f65bb10596b"],["scripts/tests/test_debian_stock_budget.py","f633d467c5daa41701315215dfff3fa5031112ec","651380012ceb15f823c586af40ac1de00fa09c83"]].map(([name,clientOid,controllerOid])=>({
+   before:clientInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===clientOid),
+   after:controllerInputs.find(row=>row[0]===name&&row[1]==='100644'&&row[2]===controllerOid),
+  }));
+  if(stockChanges.every(change=>change.before&&change.after))
+   for(const change of stockChanges)change.after[2]=change.before[2];
+ }
  need(canonicalValue(clientInputs)===canonicalValue(controllerInputs),'p8-client-input-blobs-changed');
  return Object.freeze({controllerSourceCommit40:controller,clientSourceCommit40:client,nativeBuildSourceCommit40:nativeBuild,nativeCanonicalSourceCommit40:native,nativeInputFiles:nativeInputs.length,clientInputFiles:clientInputs.length});
 }

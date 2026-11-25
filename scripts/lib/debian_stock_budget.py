@@ -19,7 +19,10 @@ ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
 # inventory. A matching external review or signed message alone opens no capability.
-CASE_SELECTION_SHA256 = '24fe682bb74dbe6081877fbc0354a6937affb63bd903b7221d378ecfccaa94ce'
+CASE_SELECTION_SHA256 = '6386cd923ee69675b97a09038456c89bfcc303cdeaeb3df3d2b1eb46a0a416f2'
+# Bind the future exact published offer separately from publication authority.
+FOURTH_ACCEPT_OFFER = '000000006b06a5ccd04cf9bc306d2407b3c236b8a85ad41a2ab3db31'
+_FOURTH_CASE = '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4'
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
 OPERATIONS = ('publish', 'accept')
@@ -76,6 +79,17 @@ def hex_digest(value, size=64):
     return type(value) is str and re.fullmatch('[0-9a-f]{' + str(size) + '}', value) and value != '0' * size
 
 
+def published_accept_case(selection):
+    case = selection.get('case32')
+    if case == _F15_CASE:
+        return FOURTH_ACCEPT_OFFER is None
+    return (case == _FOURTH_CASE and hex_digest(FOURTH_ACCEPT_OFFER, 56)
+            and FOURTH_ACCEPT_OFFER not in (_F15_OFFER, _OBSOLETE_OFFER)
+            and selection.get('publishedOfferId28') == FOURTH_ACCEPT_OFFER
+            and RETAINED_F15 == {'successorCase32': case,
+                                 'terminalSha256': '83d114992ae5c7e5cfd012ba9f66e5a56748421b368fb19fd20c6da86529c301'})
+
+
 def read_selection(read):
     require(hex_digest(CASE_SELECTION_SHA256), 'debian_stock_financial_selection_closed')
     raw = read(SELECTOR, maximum=4096)
@@ -84,13 +98,14 @@ def read_selection(read):
     fields = {'schema', 'operation', 'controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256',
               'originalInventorySha256', 'preflightSha256', 'validUntil'}
     handoff = {'acceptTemplateSha256'}
-    f15_accept = (set(row) == fields | handoff | {'publishedOfferId28'} and row.get('schema') == 2
-                  and row.get('operation') == 'accept' and row.get('case32') == _F15_CASE
+    published_accept = (set(row) == fields | handoff | {'publishedOfferId28'} and row.get('schema') == 2
+                  and row.get('operation') == 'accept' and published_accept_case(row)
                   and hex_digest(row.get('acceptTemplateSha256'))
                   and hex_digest(row.get('publishedOfferId28'), 56)) if type(row) is dict else False
     require(type(row) is dict and type(row.get('schema')) is int and ((set(row) == fields and row['schema'] == 1)
             or (set(row) == fields | handoff and row['schema'] == 2 and row['operation'] == 'publish'
-                and all(hex_digest(row[key]) for key in handoff)) or f15_accept)
+                and all(hex_digest(row[key]) for key in handoff)) or published_accept)
+            and (row.get('case32') != _FOURTH_CASE or row.get('operation') != 'accept' or published_accept)
             and all(hex_digest(row[k]) for k in ('controllerSha256', 'case32', 'caseSha256', 'stockPlanSha256', 'allowedSignersSha256', 'preflightSha256'))
             and row['operation'] in OPERATIONS
             and row['originalInventorySha256'] == ORIGINAL_INVENTORY, 'debian_stock_financial_selection_scope')
@@ -209,10 +224,11 @@ def check_signature(grant, signature, selection, public, *, handoff=False):
 def handoff_selection(review, selection):
     """Bind the exact template before the stock assigns an offer or a bid exists."""
     action = review['action']
-    f15_accept = (selection['operation'] == 'accept' and selection.get('case32') == _F15_CASE
-                  and review.get('case', {}).get('case_id') == _F15_CASE
+    published_accept = (selection['operation'] == 'accept' and published_accept_case(selection)
+                  and review.get('case', {}).get('case_id') == selection.get('case32')
                   and selection.get('publishedOfferId28') == action.get('offer_id'))
-    require(selection.get('schema') == 2 and (selection['operation'] == 'publish' or f15_accept)
+    require(selection.get('schema') == 2 and ((selection['operation'] == 'publish' and
+            _FOURTH_CASE not in (selection.get('case32'), review.get('case', {}).get('case_id'))) or published_accept)
             and set(action) == {'operation', 'offer_id', 'bid_id'} and action['operation'] == 'accept'
             and hex_digest(action['offer_id'], 56) and hex_digest(action['bid_id'], 56)
             and digest(canonical(review | {'action': action | {'offer_id': None, 'bid_id': None}})) == selection['acceptTemplateSha256'],
