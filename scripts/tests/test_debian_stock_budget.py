@@ -562,18 +562,22 @@ class BudgetTest(unittest.TestCase):
                              'acceptTemplateSha256': b.digest(b.canonical(template)),
                              'publishedOfferId28': review['action']['offer_id']}
         raw = b.canonical(grant)
-        with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(raw)):
-            self.assertEqual(b.read_selection(lambda *_a, **_kw: raw), grant)
-        chosen = b.handoff_selection(review, grant)
-        self.assertEqual(chosen['controllerSha256'], b.digest(b.canonical(review)))
-        for changed in (publication, review | {'action': review['action'] | {'offer_id': 'a' * 56}},
-                        review | {'case': case | {'case_id': 'b' * 64}}):
-            with self.assertRaisesRegex(b.Refusal, 'handoff_template_changed'):
-                b.handoff_selection(changed, grant)
-        changed_grant = b.canonical(grant | {'case32':'b' * 64})
-        with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(changed_grant)):
+        with patch.object(b, 'FOURTH_ACCEPT_OFFER', 'a' * 56), patch.object(b, 'CASE_SELECTION_SHA256', b.digest(raw)):
             with self.assertRaisesRegex(b.Refusal, 'financial_selection_scope'):
-                b.read_selection(lambda *_a, **_kw: changed_grant)
+                b.read_selection(lambda *_a, **_kw: raw)
+        with patch.object(b, 'FOURTH_ACCEPT_OFFER', None):
+            with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(raw)):
+                self.assertEqual(b.read_selection(lambda *_a, **_kw: raw), grant)
+            chosen = b.handoff_selection(review, grant)
+            self.assertEqual(chosen['controllerSha256'], b.digest(b.canonical(review)))
+            for changed in (publication, review | {'action': review['action'] | {'offer_id': 'a' * 56}},
+                            review | {'case': case | {'case_id': 'b' * 64}}):
+                with self.assertRaisesRegex(b.Refusal, 'handoff_template_changed'):
+                    b.handoff_selection(changed, grant)
+            changed_grant = b.canonical(grant | {'case32':'b' * 64})
+            with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(changed_grant)):
+                with self.assertRaisesRegex(b.Refusal, 'financial_selection_scope'):
+                    b.read_selection(lambda *_a, **_kw: changed_grant)
 
     def test_fourth_accept_requires_separate_exact_offer_and_retained_terminal(self):
         review, selection, _, _ = self.handoff_fixture()
