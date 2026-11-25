@@ -529,6 +529,15 @@ async function flow(desktop, options) {
         // Space moves to the next word field, so one typed line fills the grid.
         desktop.axSecret(['type', desktop.pid], words.join(' '));
         desktop.press('AXButton', '^Continue$');
+        await until(() => {
+          const labels = desktop.snapshot().texts ?? [];
+          return labels.includes('Restore scan history') && ['Monero', 'Wownero', 'Grin'].every(asset => labels.includes(asset));
+        }, { timeout: 60_000, what: 'saved scan choices for Monero, Wownero and Grin' });
+        if (desktop.match('^Saved (Monero|Wownero|Grin) scan unavailable$')) {
+          throw new SmokeError('a required saved scan cannot be resumed');
+        }
+        // A fresh wizard defaults to saved scans. Leave those choices intact.
+        desktop.press('AXButton', '^Continue$');
         await until(() => desktop.snapshot().secureFields >= 2, { timeout: 60_000, what: 'the password step' });
         for (const index of [0, 1]) {
           if (!desktop.ax('focus', desktop.pid, 'secure', index).ok) throw new SmokeError('could not focus a password field');
