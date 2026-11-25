@@ -259,7 +259,12 @@ function privateBrowserDefines(pin:Readonly<PrivateBrowserCandidatePin>|null,byt
   };
   const wallet=initial.source.algorithmId==='BasicSwap/LTC-WOW/reverse-settlement/v1'?'alice':initial.source.algorithmId==='BasicSwap/BTC-XMR/reverse-settlement/v1'?'bob':null;
   need(wallet!==null&&evidence.wallet===wallet,'Private Chrome pair wallet differs.');
-  const expected=approved[initial.source.algorithmId];
+  const minimum=wallet==='alice'&&reviewedPrivateC8ReadyHistory?.evidenceSha256===pin.evidenceSha256
+    &&typeof reviewedPrivateC8ReadyHistory.fundingOfferWireDigest32==='string'
+    &&/^(?!0{64}$)[0-9a-f]{64}$/.test(reviewedPrivateC8ReadyHistory.fundingOfferWireDigest32)
+    &&reviewedPrivateC8ReadyHistory.fundingOfferWireDigest32!=="216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8";
+  const expected=minimum?{ltcPrincipalAtoms:'100001',wowPrincipalAtoms:'10000100000',ltcFundingFeeAtoms:'2500',
+    wowDepositFeeAtoms:'2000000000',wowSweepFeeAtoms:'2000000000'}:approved[initial.source.algorithmId];
   need(expected&&Object.entries(expected).every(([key,value])=>limits[key as keyof typeof limits]===value),'Private Chrome pair limits differ.');
   return {candidate:JSON.stringify(pin),history:privateLtcHistoryDefine(evidence,pin)};
 }

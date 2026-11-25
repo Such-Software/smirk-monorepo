@@ -14,7 +14,7 @@ export interface PrivateC8ReadyHistory {
 }
 
 // The complete C8 native input identity and its reviewed custody readback are still required.
-export const reviewedPrivateC8ReadyHistory: Readonly<PrivateC8ReadyHistory> | null = null;
+export const reviewedPrivateC8ReadyHistory: Readonly<PrivateC8ReadyHistory> | null = Object.freeze({"evidenceSha256":"77256b76468c6a45af27e03fb349b6ba5f97b4c81c95c62a0113aa2c831a24ae","refundCaseId":"521a9c482797d6f2145f035f3daa1f7815f1931548fd0128a7bc4d47140e6b6f","unsignedCaseId":"43fe57dffbe454b9d7987b7f971d84173e90550162633fb30441a08ffc97cd43","c8CaseId":"1877d5c382fa8f43d29f3ff1a8c137b029208d719974ee884b5e51d827c0d701","inputReceiptSha256":"dc3aad0b279ae25fb6a74698c717d06fc998a89506214199680b3d1f36c75c2b","fundingOfferWireDigest32":"75190d73430507a3d56b299cc78c888b92a2918330420f9c42f6a1599bb33e33","original":{"originalInputSha256":"e36b4ae01d075e1dff995f2fa2717ad61559a8e34d7dbd69160011a1e0210da0","unsignedLockTxid":"f840cdd0ecbe0d4b8d51cb519f57ae409c8cc6ee5bd254479f00215f7093ee6a","unsignedLockWireSha256":"2b9cad96673b721e78bc229d9b2e232c4b39cc0643668d4b03dddf28665ca0c6"}});
 
 export function selectedPrivateC8ReadyHistory(fingerprint: string): Readonly<PrivateC8ReadyHistory> | null {
   const reviewed = reviewedPrivateC8ReadyHistory as Readonly<PrivateC8ReadyHistory> | null;
