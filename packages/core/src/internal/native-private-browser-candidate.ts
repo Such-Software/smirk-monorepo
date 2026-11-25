@@ -8,17 +8,17 @@ export interface PrivateBrowserCandidatePin {
 }
 export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCandidatePin>[]=Object.freeze([
   {
-    "evidenceSha256": "5163b30b6276ebcca84fd232c9bea831b7568c126edd7a188dda2738833fbba6",
+    "evidenceSha256": "630a19c3485d24650adf669e55b17dfc13eba3021ed0d41efea42d180c5189de",
     "walletFingerprint": "58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3",
     "initial": {
       "schema": 1,
-      "reviewSha256": "f49132340f5ac52ea16cc01066fd1edcd8d420fab557cc0b37e67bfd1b86c54c",
+      "reviewSha256": "043be368d6537eda6043a699888533eea72ebe83d83fdb1d05dc5f9a051ede23",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
-        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
-        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
-        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "nativeInputsDigest32": "3d793ed603ac203ac9ffb9d76b332735862fa71f39c484a2807a19442ca6ffe8",
+        "productWasmDigest32": "ecf83b817e2a6de384b657af76e77fcb2fb123cdd157fa490a4537d38ef8d4cb",
+        "productGlueDigest32": "eaad63afa4c5432ff399d08c57de5daa90f694cc0911ef048e96944f4f83c878",
         "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439",
         "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1"
       },
@@ -33,13 +33,13 @@ export const reviewedPrivateBrowserCandidates:readonly Readonly<PrivateBrowserCa
     },
     "historical": {
       "schema": 1,
-      "reviewSha256": "f49132340f5ac52ea16cc01066fd1edcd8d420fab557cc0b37e67bfd1b86c54c",
+      "reviewSha256": "043be368d6537eda6043a699888533eea72ebe83d83fdb1d05dc5f9a051ede23",
       "surface": "browser",
       "extensionId": "bleihakflfjkkellikdlfjkgbcbmcmil",
       "source": {
-        "nativeInputsDigest32": "7cd34406364685d74d631694728710935a20bfb704a2a55c3040f0d6a64a84f4",
-        "productWasmDigest32": "ac6458eeb68bd6b6e52915c3fa94ec188759c7653639c6b035130922235e84c3",
-        "productGlueDigest32": "9622420ac0524eee92df336a5fe0c23d8bb36b71bae1f1b96c331dd181638201",
+        "nativeInputsDigest32": "3d793ed603ac203ac9ffb9d76b332735862fa71f39c484a2807a19442ca6ffe8",
+        "productWasmDigest32": "ecf83b817e2a6de384b657af76e77fcb2fb123cdd157fa490a4537d38ef8d4cb",
+        "productGlueDigest32": "eaad63afa4c5432ff399d08c57de5daa90f694cc0911ef048e96944f4f83c878",
         "walletWasmDigest32": "6563c44979c80e947168951b6c5cd3424923c535c0b668456aeb95512ad43439",
         "algorithmId": "BasicSwap/LTC-WOW/reverse-settlement/v1"
       },
