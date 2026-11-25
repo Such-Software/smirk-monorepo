@@ -1922,10 +1922,7 @@ async function inspectReleasedCreated(wallet:UnlockedWallet,row:Readonly<Protoco
   }finally{createdHistoryClaims.delete(capability);root.fill(0);}
 }
 
-/** A private archive copy requires a separately selected build and the current original child.
- * Nothing returned here can release a hold or authorize a backup used by funding. */
-export async function withNativeCreatedArchiveSource(wallet:UnlockedWallet,input:NativeSettlementCreatedArchive,signal:AbortSignal,
- current:()=>void,copy:(bundle:NativeSettlementCreatedArchive)=>Uint8Array):Promise<Uint8Array> {
+function selectedCreatedArchivePacket():string {
   const selected=(import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{
     createdPacket?:string; createdArchivePacketSha256?:string;
   }}).__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__;
@@ -1933,6 +1930,22 @@ export async function withNativeCreatedArchiveSource(wallet:UnlockedWallet,input
   if(selected?.createdArchivePacketSha256!=='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81'
     ||typeof packet!=='string'||packet.length>4096||bytesToHex(sha256(new TextEncoder().encode(packet)))!==selected.createdArchivePacketSha256)
     return backupFail('created_archive_closed');
+  return packet;
+}
+
+export function assertCreatedArchiveSelection():void { selectedCreatedArchivePacket(); }
+
+/** The decoded file's original hold and opaque native child are independently authenticated. */
+export async function verifyArchivedCreatedChild(wallet:UnlockedWallet,row:Readonly<ProtocolReservationAssociation>,
+ ciphertext:Uint8Array,current:()=>void):Promise<void> {
+  await inspectReleasedCreated(wallet,row,ciphertext,selectedCreatedArchivePacket(),current);
+}
+
+/** A private archive copy requires a separately selected build and the current original child.
+ * Nothing returned here can release a hold or authorize a backup used by funding. */
+export async function withNativeCreatedArchiveSource(wallet:UnlockedWallet,input:NativeSettlementCreatedArchive,signal:AbortSignal,
+ current:()=>void,copy:(bundle:NativeSettlementCreatedArchive)=>Uint8Array):Promise<Uint8Array> {
+  const packet=selectedCreatedArchivePacket();
   const check=()=>{current();if(signal.aborted)return backupFail('changed');};check();
   const bundle=validateNativeSettlementCreatedArchive(input);
   if(bundle.fingerprint!==wallet.fingerprint)return backupFail('wallet_identity');

@@ -272,8 +272,11 @@ test('Created observer requires the pinned native import to take one current cap
 test('preservation copy checks the original released child and held ledger twice before returning sealed bytes',async()=>{
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('bridge.ts',source,ts.ScriptTarget.Latest,true);
- const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='withNativeCreatedArchiveSource');assert(entry);
- const code=ts.transpileModule(entry.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+ const entries=['selectedCreatedArchivePacket','withNativeCreatedArchiveSource'].map(name=>{
+   const entry=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(entry);
+   return entry.getText(tree).replace(/^export /,'');
+ });
+ const code=ts.transpileModule(entries.join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
    .replace('import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__','compiledSelection').replace(/export \{\};?/g,'');
  const packetDigest='b83e6e17011458a493172b6c7abf79822e013984b185f1e72f17cd30b4e8ce81',wallet={};
  for(const fault of ['none','closed','ledger','late-ledger','late-fence','native','late-native','close']){

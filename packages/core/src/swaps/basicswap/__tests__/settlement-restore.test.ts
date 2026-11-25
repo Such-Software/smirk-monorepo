@@ -452,7 +452,7 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
  if(version===5){
   try{
    const {validateNativeSettlementCreatedArchive,inspectNativeSettlementCreatedArchive,encodeNativeSettlementCreatedArchive,
-    decodeNativeSettlementCreatedArchive,roundTripNativeCreatedArchiveFile,backupAad}=await import('../settlement-backup');
+    decodeNativeSettlementCreatedArchive,roundTripNativeCreatedArchiveFile,openNativeCreatedArchiveFile,backupAad}=await import('../settlement-backup');
    const {decryptWithAad}=await import('../../../crypto'),{deriveAppEncryptionKey}=await import('../../../nostr/app-enc');
    const {requireNostrKeySource}=await import('../../../nostr/session-roots'),{hkdf}=await import('@noble/hashes/hkdf');
    const prior=decodeNativeBackup(original.codec.sealMulti(bundle)),fingerprint=original.wallet.fingerprint;
@@ -480,6 +480,44 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
     assert.deepEqual(decodeNativeSettlementCreatedArchive(encodeNativeSettlementCreatedArchive(input)),input);
     await assert.rejects(original.codec.preserveCreatedArchive(input),/created_archive_closed/);
     const file=roundTripNativeCreatedArchiveFile(input,fingerprint,prior.header.encryptedKeystoreJson,key,{ltc:original.lc,btc},original.cc,original.sc);
+    const readFile=(bytes:Uint8Array)=>openNativeCreatedArchiveFile(bytes,fingerprint,key,{ltc:original.lc,btc},original.cc,original.sc);
+    assert.deepEqual(readFile(file),input);
+    await assert.rejects(original.codec.openPreservedCreatedFile(file),/created_archive_closed/);
+    // Exercise the real cold import and restart stores with a synthetic child. The production
+    // native opener stays closed in this test build, so only that read is supplied by the fixture.
+    const model=targetModel(),cold=new WalletKeystore(model.storage),signal=new AbortController().signal;
+    const capture=cold.captureNativeSettlementBackupCodec.bind(cold);
+    cold.captureNativeSettlementBackupCodec=async(wallet)=>{
+      const codec=await capture(wallet);
+      return {...codec,openPreservedCreatedFile:async(bytes)=>{
+        const result=readFile(bytes);
+        assert.deepEqual(result.preserved.child,child);
+        return result;
+      }};
+    };
+    const expected:NativeSettlementRestoreExpected={caseId:original.caseId,descriptorDigest32:input.selected.descriptorDigest32,
+      source:input.source,metadataDigest32:cd(input.nativeMetadata),backendUrl:'http://127.0.0.1:12345',apiStyle:'namespaced'};
+    let target:Awaited<ReturnType<WalletKeystore['stageNativeSettlementRestoreHeader']>>|undefined;
+    try{
+      target=await cold.stageNativeSettlementRestoreHeader(file,digest(file),signal);
+      const wallet=await cold.unlockForNative(original.password,cold.captureNativeUnlockAdmission(signal));
+      const ref=await cold.prepareCreatedArchiveRehearsal(wallet,target,expected);
+      const imported=await restoreNativeSettlement(cold,wallet,ref);
+      assert.equal(imported.state,'imported-awaiting-historical-verification');
+      const records=model.databases.get(PROTOCOL_DB)!.records!,fences=model.databases.get(PROTOCOL_DB)!.fences!;
+      assert.equal(records.length,input.children.length+1);
+      assert.deepEqual(records.find(row=>row.key===namespace)?.value,ciphertext);
+      assert.equal(fences.find(row=>row.key===namespace)?.value.state,'released');
+      assert.deepEqual(model.databases.get(LTC_LEDGER_DB)!.wallets![0]!.value,ledger);
+      await cold.closeNativeSettlementRestoreTarget(target);target=undefined;
+      api.setBaseUrl(expected.backendUrl);api.setWalletApiStyle(expected.apiStyle);
+      const receipt=await cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal);
+      assert.equal(receipt.readyCases,input.children.length);assert.equal(receipt.preservedChildren,1);
+      assert.equal(receipt.financialAuthority,false);
+      assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,imported.state);
+      records.splice(records.findIndex(row=>row.key===namespace),1);
+      await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal));
+    }finally{if(target)await cold.closeNativeSettlementRestoreTarget(target);await cold.lock();model.restore();}
     const envelope=decodeNativeBackup(file),opened=decryptWithAad(envelope.ciphertext,key,backupAad(envelope.header));
     const restored=decodeNativeSettlementCreatedArchive(opened);opened.fill(0);
     assert.deepEqual(inspect(restored),ready);assert.deepEqual(restored.preserved.child,child);

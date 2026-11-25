@@ -292,6 +292,22 @@ export function decodeNativeSettlementCreatedArchive(bytes:Uint8Array):NativeSet
   return value;
 }
 
+/** Authenticate exactly the file supplied by the reader, including its wallet and direction. */
+export function openNativeCreatedArchiveFile(file:Uint8Array,fingerprint:string,key:Uint8Array,
+ codecs:Readonly<Record<NativeUtxoAsset,WalletLtcLedgerCodec>>,catalog:NativeRecoveryCatalogCodec,settlement:SettlementCodec):NativeSettlementCreatedArchive {
+  const {header,ciphertext}=decodeNativeBackup(file);
+  if(header.fingerprint!==fingerprint)return backupFail('wallet_identity');
+  let body:Uint8Array;
+  try{body=decryptWithAad(ciphertext,key,backupAad(header));}catch{return backupFail('authentication');}
+  try{
+    const reopened=decodeNativeSettlementCreatedArchive(body);
+    if(reopened.fingerprint!==fingerprint)return backupFail('wallet_identity');
+    if(nativeSettlementBackupDirection(reopened)!==header.direction)return backupFail('direction');
+    inspectNativeSettlementCreatedArchive(reopened,codecs,catalog,settlement);
+    return reopened;
+  }finally{body.fill(0);}
+}
+
 /** Seal then read the same bytes using the existing wallet file header, AAD and scoped key.
  * This copies data only. The caller owns key lifetime and native source authentication. */
 export function roundTripNativeCreatedArchiveFile(input:NativeSettlementCreatedArchive,fingerprint:string,encryptedKeystoreJson:string,
@@ -299,19 +315,16 @@ export function roundTripNativeCreatedArchiveFile(input:NativeSettlementCreatedA
   const verified=validateNativeSettlementCreatedArchive(input);
   if(verified.fingerprint!==fingerprint)return backupFail('wallet_identity');
   inspectNativeSettlementCreatedArchive(verified,codecs,catalog,settlement);
-  const body=encodeNativeSettlementCreatedArchive(verified);let read:Uint8Array|undefined;
+  const body=encodeNativeSettlementCreatedArchive(verified);
   try{
     const header=backupHeader(fingerprint,encryptedKeystoreJson,body.length+40,nativeSettlementBackupDirection(verified));
     const aad=backupAad(header);
     if(12+aad.length+header.ciphertextBytes>MAX_NATIVE_SETTLEMENT_BACKUP_BYTES)return backupFail('capacity');
     const file=encodeNativeBackup(header,encryptWithAad(body,key,aad));
-    const received=decodeNativeBackup(file);
-    read=decryptWithAad(received.ciphertext,key,backupAad(received.header));
-    if(read.length!==body.length||!read.every((b,i)=>b===body[i]))return backupFail('changed_between_passes');
-    const reopened=decodeNativeSettlementCreatedArchive(read);
-    inspectNativeSettlementCreatedArchive(reopened,codecs,catalog,settlement);
+    const reopened=openNativeCreatedArchiveFile(file,fingerprint,key,codecs,catalog,settlement);
+    if(canonicalJson(reopened)!==canonicalJson(verified))return backupFail('changed_between_passes');
     return file;
-  }finally{body.fill(0);read?.fill(0);}
+  }finally{body.fill(0);}
 }
 
 export type NativeSettlementMultiBackupBundle = NativeSettlementBackupBundleV2 | NativeSettlementBackupBundleV3 | NativeSettlementBackupBundleV4;
@@ -364,7 +377,7 @@ export function validateNativeSettlementBackupBundleV3(input:unknown):NativeSett
   if(!own||canonicalJson(own.inventory)!==canonicalJson(selected.components.ltc))return backupFail('ledger_association');
   return Object.freeze({...selected,schema:3,kind:'ready-maker-mixed-pair-backup',ledgers:Object.freeze(ledgers)});
 }
-export function nativeBackupLedgerSet(bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle):readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[] {
+export function nativeBackupLedgerSet(bundle:NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive):readonly Readonly<{asset:NativeUtxoAsset;inventory:NativeSettlementBackupComponents['ltc']}>[] {
   return 'ledgers' in bundle?bundle.ledgers:Object.freeze([Object.freeze({asset:nativePairFromAlgorithm(bundle.source.algorithmId,'leader-settlement').utxoAsset,inventory:bundle.components.ltc})]);
 }
 export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSettlementBackupBundleV2 {

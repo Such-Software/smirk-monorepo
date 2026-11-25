@@ -13,7 +13,7 @@ import { SettlementStore } from './settlement-store';
 import { ProtocolDatabase, PROTOCOL_DB } from './protocol-indexeddb';
 import { SETTLEMENT_DB, validateSettlementDescriptor } from './settlement-record';
 import { settlementBackendIdentity } from './settlement-runtime';
-import { backupMetadata, backupFail, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, nativeBackupLedgerSet, type NativeSettlementBackupComponents } from './settlement-backup';
+import { backupMetadata, backupFail, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementCreatedArchive, nativeBackupLedgerSet, type NativeSettlementBackupComponents } from './settlement-backup';
 
 export interface NativeSettlementRestoreRef { readonly type: 'native-settlement-restore' }
 export interface NativeSettlementRestoreExpected {
@@ -38,10 +38,10 @@ export class NativeSettlementRestoreFailure extends Error {
 type Component = keyof NativeSettlementBackupComponents;
 type RestoreState = {
  owner: WalletKeystore; wallet: UnlockedWallet; target: NativeSettlementRestoreTarget;
- archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle; backendUrl: string; apiStyle: 'flat' | 'namespaced';
+ archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive; backendUrl: string; apiStyle: 'flat' | 'namespaced';
  phase: 'prepared' | 'restoring' | 'imported' | 'failed'; completion: 'unavailable' | 'ready' | 'consumed'; claimed: Set<string>;
  activeUtxoAsset?:NativeUtxoAsset;
- multiChildren?: NativeSettlementMultiBackupBundle['children'];
+ multiChildren?: readonly NativeSettlementBackupComponents['child'][];
  current(): void;
 };
 const references = new WeakMap<NativeSettlementRestoreRef, RestoreState>();
@@ -114,15 +114,26 @@ export async function captureNativeSettlementRestore(owner: WalletKeystore, wall
  references.get(prepared)!.current();
  return prepared;
 }
+/** The Created row is a released protocol record, never a settlement row or a Ready locator. */
+export function nativeRestoreReleasedChildren(bundle:NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive) {
+ const children=bundle.children.map(row=>row.child);
+ if(bundle.schema!==5)return children;
+ children.push(bundle.preserved.child);
+ children.sort((left,right)=>left.namespace32<right.namespace32?-1:left.namespace32>right.namespace32?1:0);
+ if(children.length>256||children.some((child,i)=>i>0&&children[i-1]!.namespace32===child.namespace32))
+   return backupFail('child_association');
+ return children;
+}
+
 /** V2 capture uses the same cold target; completion remains quarantined until historical verification. */
 export async function captureNativeSettlementMultiRestore(owner:WalletKeystore,wallet:UnlockedWallet,
- target:NativeSettlementRestoreTarget,archive:Uint8Array,expected:NativeSettlementRestoreExpected,token:object):Promise<NativeSettlementRestoreRef> {
+ target:NativeSettlementRestoreTarget,archive:Uint8Array,expected:NativeSettlementRestoreExpected,token:object,createdRehearsal=false):Promise<NativeSettlementRestoreRef> {
  expected=expectedContext(expected);const archiveDigest=hash(archive);
  WalletKeystore.consumeNativeSettlementRestoreCapture(owner,wallet,target,archiveDigest,token);
  const codec=await owner.captureNativeSettlementBackupCodec(wallet);let prepared:NativeSettlementRestoreRef|undefined,failure:unknown;
  try{
   WalletKeystore.assertNativeSettlementRestoreTarget(owner,wallet,target,archiveDigest);
-  const bundle=codec.openMulti(archive),descriptor=validateSettlementDescriptor(bundle.selected.descriptorJson);
+  const bundle=createdRehearsal?await codec.openPreservedCreatedFile(archive):codec.openMulti(archive),descriptor=validateSettlementDescriptor(bundle.selected.descriptorJson);
   if(bundle.selected.caseId!==expected.caseId||bundle.selected.descriptorDigest32!==expected.descriptorDigest32
     ||canonicalJson(bundle.source)!==canonicalJson(expected.source)||jsonHash(bundle.nativeMetadata)!==expected.metadataDigest32
     ||descriptor.backendIdentity32!==settlementBackendIdentity(expected.backendUrl,expected.apiStyle))return backupFail('restore_expected_case');
@@ -130,7 +141,7 @@ export async function captureNativeSettlementMultiRestore(owner:WalletKeystore,w
   const ref:NativeSettlementRestoreRef=Object.freeze({type:'native-settlement-restore'});
   const current=()=>{WalletKeystore.assertNativeSettlementRestoreTarget(owner,wallet,target,archiveDigest);owner.assertUnlockedWallet(wallet);
     if(signal.aborted||owner.captureSessionGeneration()!==generation||owner.captureSessionSignal(wallet)!==signal)return backupFail('restore_wallet_changed');};
-  current();references.set(ref,{owner,wallet,target,archiveDigest,bundle,multiChildren:bundle.children,backendUrl:expected.backendUrl,apiStyle:expected.apiStyle,
+  current();references.set(ref,{owner,wallet,target,archiveDigest,bundle,multiChildren:nativeRestoreReleasedChildren(bundle),backendUrl:expected.backendUrl,apiStyle:expected.apiStyle,
     phase:'prepared',completion:'unavailable',claimed:new Set(),current});prepared=ref;
  }catch(error){failure=error;}
  try{codec.close();}catch(cleanup){failure=new AggregateError([...(failure?[failure]:[]),cleanup],'Native restore authentication or retirement failed.');}
@@ -187,11 +198,11 @@ export function readNativeRestoreChild(ref: NativeSettlementRestoreRef, namespac
 /** Fixed V2 child set only; no caller-selected namespaces or ciphertext. */
 export function claimNativeRestoreChildren(ref:NativeSettlementRestoreRef) {
  const value=state(ref);if(!value.multiChildren)return backupFail('restore_version');
- component(ref,'child',true);return value.multiChildren.map(row=>row.child);
+ component(ref,'child',true);return value.multiChildren;
 }
 export function readNativeRestoreChildren(ref:NativeSettlementRestoreRef) {
  const value=state(ref);if(!value.multiChildren)return backupFail('restore_version');
- component(ref,'child',false);return value.multiChildren.map(row=>row.child);
+ component(ref,'child',false);return value.multiChildren;
 }
 /** Keystore uses this fixed projection only to write the quarantine's backend preference. */
 export function nativeRestoreCompletion(ref: NativeSettlementRestoreRef, owner: WalletKeystore, target: NativeSettlementRestoreTarget) {
@@ -225,7 +236,7 @@ async function performNativeSettlementRestore(owner: WalletKeystore, wallet: Unl
   await run(catalog.restoreNativeBackupRows(ref));
   store = new SettlementStore(wallet, await run(owner.captureSettlementCodec(wallet)));
   await run(store.restoreNativeBackupRows(ref));
-  const childNamespace=value.multiChildren?.[0]?.child.namespace32??value.bundle.components.child.namespace32;
+  const childNamespace=value.multiChildren?.[0]?.namespace32??value.bundle.components.child.namespace32;
   protocol = new ProtocolDatabase(hexToBytes(childNamespace), value.current, () => {});
   if(value.multiChildren)await run(protocol.restoreReleasedManyFromNativeBackup(ref,nativeRestoreSignal(ref)));
   else await run(protocol.restoreReleasedFromNativeBackup(ref,nativeRestoreSignal(ref)));
@@ -288,7 +299,7 @@ export interface NativeSettlementRestartProjection {
  readonly metadata: NativeSettlementBackupBundle['nativeMetadata']; readonly source: NativeSettlementBackupBundle['source'];
 }
 type RestartState = {
- owner: WalletKeystore; wallet: UnlockedWallet; lease: NativeSettlementRestartLease; archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle;
+ owner: WalletKeystore; wallet: UnlockedWallet; lease: NativeSettlementRestartLease; archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive;
  multiCases?:ReturnType<import('../../keystore').NativeSettlementBackupCodec['inspectMulti']>; verifiedCases?:Set<string>; activeCase?:string;
  phase: 'authenticating' | 'ready' | 'probing' | 'verified' | 'completed' | 'failed'; secondPassStarted: boolean; current(): void;
 };
@@ -317,7 +328,7 @@ export function readNativeRestartChild(ref: NativeSettlementRestartRef, namespac
 }
 export function readNativeRestartChildren(ref:NativeSettlementRestartRef) {
  const value=restart(ref);if(value.bundle.schema===1)return backupFail('restart_version');
- return value.bundle.children.map(row=>row.child);
+ return nativeRestoreReleasedChildren(value.bundle);
 }
 async function compareNativeRestartRows(ref: NativeSettlementRestartRef): Promise<void> {
  const value = restart(ref), signal = nativeRestartSignal(ref);
@@ -345,7 +356,7 @@ async function compareNativeRestartRows(ref: NativeSettlementRestartRef): Promis
   await run(() => catalog!.verifyNativeRestartRows(ref));
   store = new SettlementStore(value.wallet, await run(() => value.owner.captureSettlementCodec(value.wallet)));
   await run(() => store!.verifyNativeRestartRows(ref));
-  const childNamespace=value.bundle.schema!==1?value.bundle.children[0]!.child.namespace32:value.bundle.components.child.namespace32;
+  const childNamespace=value.bundle.schema!==1?nativeRestoreReleasedChildren(value.bundle)[0]!.namespace32:value.bundle.components.child.namespace32;
   protocol = new ProtocolDatabase(hexToBytes(childNamespace), value.current, abort);
   if(value.bundle.schema!==1)await run(()=>protocol!.verifyReleasedManyFromNativeRestart(ref));
   else await run(() => protocol!.verifyReleasedFromRestart(ref));
@@ -368,16 +379,21 @@ export function authenticateNativeSettlementMultiRestart(owner:WalletKeystore,wa
  archive:Uint8Array,expectedInput:NativeSettlementRestoreExpected,nonce:object):Promise<NativeSettlementRestartRef> {
  return authenticateNativeSettlementRestartVersion(owner,wallet,lease,archive,expectedInput,nonce,true);
 }
+export function authenticateCreatedArchiveRestart(owner:WalletKeystore,wallet:UnlockedWallet,lease:NativeSettlementRestartLease,
+ archive:Uint8Array,expected:NativeSettlementRestoreExpected,nonce:object) {
+ return authenticateNativeSettlementRestartVersion(owner,wallet,lease,archive,expected,nonce,'created-rehearsal');
+}
+
 async function authenticateNativeSettlementRestartVersion(owner:WalletKeystore,wallet:UnlockedWallet,lease:NativeSettlementRestartLease,
- archive:Uint8Array,expectedInput:NativeSettlementRestoreExpected,nonce:object,multi:boolean):Promise<NativeSettlementRestartRef> {
+ archive:Uint8Array,expectedInput:NativeSettlementRestoreExpected,nonce:object,multi:boolean|'created-rehearsal'):Promise<NativeSettlementRestartRef> {
  const expected = expectedContext(expectedInput), archiveDigest = hash(archive);
  WalletKeystore.consumeNativeSettlementRestartCapture(owner, wallet, lease, archiveDigest, nonce);
  const codec = await owner.captureNativeSettlementBackupCodec(wallet);
  let ref: NativeSettlementRestartRef | undefined, failure: unknown;
  try {
   WalletKeystore.assertNativeSettlementRestartLease(owner, wallet, lease, archiveDigest);
-  const bundle = multi?codec.openMulti(archive):codec.open(archive), descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
-  const multiCases=bundle.schema!==1?codec.inspectMulti(bundle):undefined;
+  const bundle = multi==='created-rehearsal'?await codec.openPreservedCreatedFile(archive):multi?codec.openMulti(archive):codec.open(archive), descriptor = validateSettlementDescriptor(bundle.selected.descriptorJson);
+  const multiCases=bundle.schema!==1&&bundle.schema!==5?codec.inspectMulti(bundle):undefined;
   if (bundle.selected.caseId !== expected.caseId || bundle.selected.descriptorDigest32 !== expected.descriptorDigest32 || canonicalJson(bundle.source) !== canonicalJson(expected.source)
     || jsonHash(bundle.nativeMetadata) !== expected.metadataDigest32 || descriptor.backendIdentity32 !== settlementBackendIdentity(expected.backendUrl, expected.apiStyle)) return backupFail('restart_expected_case');
   ref = Object.freeze({ type: 'native-settlement-restart' });
@@ -391,10 +407,22 @@ async function authenticateNativeSettlementRestartVersion(owner:WalletKeystore,w
  if (!ref) return backupFail('restart_authentication_unknown');
  const value = restart(ref); value.current(); value.phase = 'ready'; return ref;
 }
+/** Complete only a preservation rehearsal. The quarantine marker and all held operations remain in place. */
+export async function finishCreatedArchiveRehearsal(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet) {
+ const value=restart(ref,['ready']);
+ if(value.owner!==owner||value.wallet!==wallet||value.bundle.schema!==5)return backupFail('restart_version');
+ const bundle=value.bundle;
+ try{
+   await compareNativeRestartRows(ref);value.current();
+   return Object.freeze({kind:'created-archive-quarantine-reopened' as const,archiveDigest32:value.archiveDigest,
+     readyCases:bundle.children.length,preservedChildren:1 as const,financialAuthority:false as const});
+ }finally{await closeNativeSettlementRestart(ref);}
+}
+
 /** One fixed probe, actual original owner identity, no caller-selected case or metadata. */
 export function consumeNativeSettlementRestartProbe(ref: NativeSettlementRestartRef, owner: WalletKeystore, wallet: UnlockedWallet): NativeSettlementRestartProjection {
  const value = restart(ref, ['ready']); if (value.owner !== owner || value.wallet !== wallet) return backupFail('restart_wallet_identity');
- if(value.multiCases)return backupFail('restart_version');
+ if(value.multiCases||value.bundle.schema===5)return backupFail('restart_version');
  value.phase = 'probing';
  return Object.freeze({ caseId: value.bundle.selected.caseId, archiveDigest32: value.archiveDigest, metadataDigest32: jsonHash(value.bundle.nativeMetadata),
   metadata: backupMetadata(value.bundle.nativeMetadata), source: Object.freeze({ ...value.bundle.source }) });

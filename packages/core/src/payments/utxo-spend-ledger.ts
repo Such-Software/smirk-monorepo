@@ -1,3 +1,4 @@
+import {settlementBackendIdentity} from '../swaps/basicswap/settlement-runtime';
 import type { NativeRetainedHistory } from '../swaps/basicswap/settlement-backup';
 import {nativePairFromDirection} from '../swaps/basicswap/chain-pair';
 import type { NativeUtxoAsset } from '../swaps/basicswap/chain-pair';
@@ -1400,13 +1401,20 @@ export function readPreservedCreatedAssociation(inventory:LtcBackupInventory,wal
   const value=backupInventories.get(inventory);
   if(!value||wallet.fingerprint!==inventory.fingerprint||utxoRecordAsset(value.state)!=='ltc')return fail('backup_inventory_required');
   value.current();
-  const rows=value.state.operations.filter(row=>row.id===operation32);
+  const result=readCreatedArchiveOperation(value.state,operation32,planDigest32,settlementBackendIdentity(api.getBaseUrl(),api.getWalletApiStyle()));
+  value.current();return result;
+}
+
+/** Data comparison only. The caller authenticates the encrypted ledger before using this projection. */
+export function readCreatedArchiveOperation(state:WalletLtcLedgerSnapshot,operation32:string,planDigest32:string,backendIdentity32:string) {
+  if(utxoRecordAsset(state)!=='ltc')return fail('backup_protocol_association');
+  const rows=state.operations.filter(row=>row.id===operation32);
   if(rows.length!==1)return fail('backup_protocol_association');
   const row=rows[0]!;
-  if(!row.protocol||row.authority.url!==api.getBaseUrl()||row.authority.dialect!==api.getWalletApiStyle()
+  if(!row.protocol||settlementBackendIdentity(row.authority.url,row.authority.dialect)!==backendIdentity32
     ||row.planDigest!==planDigest32)return fail('backup_protocol_association');
   assertNativeBackupUnsignedOperation(row);
-  value.current();return originalUnsignedBinding(row);
+  return originalUnsignedBinding(row);
 }
 
 /** Internal fixed predecessor check, usable without reacquiring the profile lock. */
