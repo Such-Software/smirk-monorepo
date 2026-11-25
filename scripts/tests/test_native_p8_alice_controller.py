@@ -29,6 +29,11 @@ class P8BoundaryTest(unittest.TestCase):
         readback = {'localGate':line, 'protectedStatus':status}
         receipt = {'pairId':'ltc-wow', 'case32':proof.GREEN_CASE, 'fleetReadback':readback}
         self.assertTrue(proof.custody_status_verified(receipt, fleet))
+        bob = {**receipt, 'pairId': 'btc-xmr', 'case32': proof.BOB_GREEN_CASE}
+        self.assertTrue(proof.custody_status_verified(bob, fleet))
+        self.assertFalse(proof.custody_status_verified({**bob, 'case32': proof.GREEN_CASE}, fleet))
+        self.assertFalse(proof.custody_status_verified({**receipt, 'case32': proof.BOB_GREEN_CASE}, fleet))
+        self.assertFalse(proof.custody_status_verified(bob, '1'*40))
         self.assertFalse(proof.custody_status_verified(receipt, '1'*40))
         for changes in ({'pairId':'btc-xmr'}, {'case32':'2'*64},
                         {'fleetReadback':{**readback,'localGate':line.replace('covered_by_ci','waived')}},
