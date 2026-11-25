@@ -301,7 +301,7 @@ export interface NativeSettlementRestartProjection {
 }
 type RestartState = {
  owner: WalletKeystore; wallet: UnlockedWallet; lease: NativeSettlementRestartLease; archiveDigest: string; bundle: NativeSettlementBackupBundle|NativeSettlementMultiBackupBundle|NativeSettlementCreatedArchive;
- multiCases?:ReturnType<import('../../keystore').NativeSettlementBackupCodec['inspectMulti']>; verifiedCases?:Set<string>; activeCase?:string;
+ multiCases?:ReturnType<import('../../keystore').NativeSettlementBackupCodec['inspectMulti']>; verifiedCases?:Set<string>; activeCase?:string; openedCreatedColdCase?:string;
  coldChallenge?:CreatedColdChallenge; completionRechecked?:boolean;
  phase: 'authenticating' | 'ready' | 'probing' | 'verified' | 'completed' | 'failed'; secondPassStarted: boolean; current(): void;
 };
@@ -446,6 +446,19 @@ export function consumeNativeSettlementMultiRestartProbe(ref:NativeSettlementRes
   ...(value.bundle.schema===4||value.bundle.schema===5?{retainedHistoryArchive:true as const}:{}),
   ...(value.bundle.schema===5&&value.coldChallenge?{createdColdVerification:true as const}:{}),
   archiveDigest32:value.archiveDigest,metadataDigest32:jsonHash(value.bundle.nativeMetadata),selected:next.caseId===value.bundle.selected.caseId,metadata:next.caseId===value.bundle.selected.caseId?value.bundle.nativeMetadata:null});
+}
+/** Issue one owner-local opener check for the active case of a challenged V5 restart. */
+export function claimCreatedColdRestartCase(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet,id:string):()=>void {
+ const current=()=>{
+  const value=restart(ref,['probing']);
+  if(value.owner!==owner||value.wallet!==wallet||value.bundle.schema!==5||!value.coldChallenge||value.activeCase!==id)
+   return backupFail('restart_reference');
+  return value;
+ };
+ const value=current();
+ if(value.openedCreatedColdCase===id)return backupFail('restart_reference');
+ value.openedCreatedColdCase=id;
+ return ()=>{current();};
 }
 /** The proof must come from the exact live native historical actor for this case. */
 export function confirmNativeSettlementMultiRestartCase(ref:NativeSettlementRestartRef,owner:WalletKeystore,wallet:UnlockedWallet,proof:NativeOriginalChildProof|NativeRetainedHistoryProof):void {
