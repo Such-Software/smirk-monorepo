@@ -28,15 +28,81 @@ function originalRequest(raw,archive,sourceDigest32){
   return request;
 }
 
+// Recovery returns only these source-owned labels across the isolated browser boundary.
+const entryStages=new Set([
+  'input', 'environment', 'platform', 'target-inventory', 'wallet-initialize', 'product-initialize',
+  'artifact-association', 'backend-context', 'saved-backend', 'header-stage', 'unlock-admission',
+  'unlock', 'archive-version', 'cold-sign-in', 'prepare-restore', 'import', 'import-result',
+  'import-backend', 'capture-restart', 'verify', 'verify-result', 'cleanup-abort', 'cleanup-restart',
+  'cleanup-target', 'cleanup-wallet', 'cleanup-pending', 'cleanup-bytes', 'cleanup-observers',
+  'final-exposure', 'result', 'entry-evaluation',
+]);
+const entryGuardCauses=new Set([
+  'schema', 'expected', 'expected-source', 'expected-backend', 'one-attempt', 'input', 'revoked',
+  'origin', 'platform', 'archive-digest', 'locks-occupied', 'session-occupied', 'target-occupied',
+  'target-not-cold', 'wallet-artifact', 'artifact', 'artifact-association', 'route-changed',
+  'artifact-changed', 'saved-backend', 'import-result', 'import-backend', 'verify-result',
+  'result-missing', 'cold-session', 'cold-sign-in',
+]);
+const entryCoreCauses=new Set([
+  'address_book', 'association', 'authentication', 'bounds', 'capacity', 'capture',
+  'catalog_association', 'catalog_index', 'changed_between_passes', 'ciphertext', 'digest', 'effects',
+  'encoding', 'encrypted_keystore', 'envelope', 'header', 'integer', 'key_order', 'keystore_missing',
+  'keystore_presence', 'keystore_undefined', 'latch', 'ledger', 'metadata', 'released_child',
+  'restart_admission', 'restart_archive_digest', 'restart_authentication_unknown', 'restart_backend',
+  'restart_backend_changed', 'restart_backend_missing', 'restart_capture_identity',
+  'restart_catalog_identity', 'restart_child_identity', 'restart_closed', 'restart_completion',
+  'restart_database_inventory', 'restart_expected_case', 'restart_header',
+  'restart_inventory_unsupported', 'restart_lease_identity', 'restart_local_schema', 'restart_locks',
+  'restart_marker', 'restart_marker_missing', 'restart_not_completed', 'restart_observer',
+  'restart_presence', 'restart_profile_busy', 'restart_reference', 'restart_revoked',
+  'restart_settlement_identity', 'restart_storage_identity', 'restart_verification_repeated',
+  'restart_wallet_identity', 'restore_archive_digest', 'restore_backend_occupied',
+  'restore_backend_readback', 'restore_capture_identity', 'restore_catalog_identity',
+  'restore_child_identity', 'restore_component_not_written', 'restore_database_unknown_or_occupied',
+  'restore_expected_case', 'restore_expected_digest', 'restore_expected_schema',
+  'restore_exposure_revoked', 'restore_header_readback', 'restore_imported_reference',
+  'restore_incomplete', 'restore_inventory_unsupported', 'restore_keystore_occupied',
+  'restore_marker_readback', 'restore_observer', 'restore_origin_storage_unknown_or_occupied',
+  'restore_preparation_unknown', 'restore_prepare_repeated', 'restore_profile_busy', 'restore_reference',
+  'restore_registration_refused', 'restore_repeated_component', 'restore_result_unknown',
+  'restore_settlement_identity', 'restore_stage_admission', 'restore_storage_identity',
+  'restore_target_cold', 'restore_target_identity', 'restore_target_revoked', 'restore_target_wallet',
+  'restore_unlock_admission', 'restore_unlock_transition', 'restore_wallet_changed',
+  'restore_wallet_identity', 'retirement', 'schema', 'settlement_association', 'settlement_index',
+  'source', 'u64', 'wallet_changed', 'wallet_identity',
+]);
+
+function entryDiagnostic(result,phase){
+  if(result?.kind!=='native-settlement-recovery-entry-refused')return undefined;
+  const value=result.diagnostic;
+  need(exact(result,['schema','kind','diagnostic'])&&result.schema===1&&
+    exact(value,['schema','kind','phase','stage','causeKind','cause'])&&
+    value.schema===1&&value.kind==='native-settlement-recovery-entry-refusal'&&
+    (value.phase===phase||(value.phase==='unavailable'&&['input','environment','entry-evaluation'].includes(value.stage)))&&
+    entryStages.has(value.stage)&&
+    (value.causeKind==='unknown'&&value.cause==='diagnostic-payload-withheld'||
+     value.causeKind==='entry-guard'&&entryGuardCauses.has(value.cause)||
+     value.causeKind==='core-backup'&&entryCoreCauses.has(value.cause)),'entry-diagnostic');
+  return Object.freeze({schema:1,kind:value.kind,phase:value.phase,stage:value.stage,causeKind:value.causeKind,cause:value.cause});
+}
+
 async function evaluatePhase(page,input){
   try {
     return await page.evaluate(async data=>{
       const archive=Uint8Array.from(data.archive);
+      let entry;
       try{
-        const entry=await import(chrome.runtime.getURL('recovery.js'));
+        entry=await import(chrome.runtime.getURL('recovery.js'));
         return await entry.runNativeSettlementRecovery({archive,archiveDigest32:data.file32,password:data.password,expected:data.expected,
           ...(data.phase==='verify'?{coldChallenge:{file32:data.file32,nonce32:data.nonce32}}:{})});
-      } catch {return null;}
+      } catch(error){
+        const diagnostic=entry?.nativeSettlementRecoveryFailure?.(error)??{
+          schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'unavailable',
+          stage:'entry-evaluation',causeKind:'unknown',cause:'diagnostic-payload-withheld',
+        };
+        return {schema:1,kind:'native-settlement-recovery-entry-refused',diagnostic};
+      }
       finally{archive.fill(0);data.archive.fill(0);data.password='';}
     },input);
   } finally{input.archive.fill(0);input.password='';}
@@ -50,7 +116,16 @@ function validTerminal(value,phase,graph){
 }
 
 // The owning, reviewed outer adapter binds its two original downloads and separate cold artifact before supplying custody.
-export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,approved,archive,requestBytes,readExistingAlicePassword,observeTerminal,signal}){
+export function runCreatedColdChallenge(input){
+  return runColdPhases(input,['import','verify']);
+}
+
+// An explicitly reviewed quarantine owner can isolate import. It cannot reach the verify-phase network policy.
+export function runCreatedColdImportDiagnostic(input){
+  return runColdPhases(input,['import']);
+}
+
+async function runColdPhases({caseDirectory,extensionDirectory,approved,archive,requestBytes,readExistingAlicePassword,observeTerminal,signal},phases){
   need(exact(approved,['coldArtifactDigest32','coldChromiumDigest32','sourceDigest32','originalRequestDigest32','savedArchiveDigest32'])&&
     Object.values(approved).every(digest)&&archive instanceof Uint8Array&&requestBytes instanceof Uint8Array&&
     typeof readExistingAlicePassword==='function'&&typeof observeTerminal==='function','owner-input');
@@ -63,13 +138,16 @@ export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,
   signal?.addEventListener('abort',abort,{once:true});
   let challengeReceipt,password;
   try{
-    for(const phase of ['import','verify']){
+    for(const phase of phases){
       signal?.throwIfAborted();
+      let diagnostic;
       const terminal=await owner.runPhase(phase,async({page})=>{
         if(phase==='import')password=await readExistingAlicePassword();
         need(typeof password==='string'&&password.length>0&&password.length<=1024,'password-carrier');
         need(hash(archive)===original.file32,'saved-file-changed');
         const result=await evaluatePhase(page,{phase,...original,archive:Array.from(archive),password});
+        diagnostic=entryDiagnostic(result,phase);
+        need(!diagnostic,'entry');
         need(result?.phase===phase&&result.resourcesRetired===true&&result.archiveDigest32===original.file32,'entry');
         if(phase==='import'){
           need(result.kind==='created-archive-quarantine-import'&&result.state==='imported-awaiting-historical-verification'&&
@@ -79,11 +157,12 @@ export async function runCreatedColdChallenge({caseDirectory,extensionDirectory,
               result.kind==='created-cold-archive-verification'&&digest(result.tag),'authenticated-restart');
           challengeReceipt=Object.freeze({...result});
         }
-      },observeTerminal);
+      },value=>observeTerminal(diagnostic?Object.freeze({...value,entryDiagnostic:diagnostic}):value));
       need(validTerminal(terminal,phase,artifactDigest32),'phase-retirement');
     }
   } finally{password=undefined;try{await owner.close();}finally{signal?.removeEventListener('abort',abort);}}
   signal?.throwIfAborted();
+  if(phases.length===1)return Object.freeze({schema:1,kind:'created-cold-import-diagnostic',imported:true,financialAuthority:false});
   need(challengeReceipt,'verified-response');
   return challengeReceipt;
 }

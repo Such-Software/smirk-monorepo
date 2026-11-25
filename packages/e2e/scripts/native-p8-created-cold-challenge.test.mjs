@@ -9,7 +9,7 @@ const built=await build({entryPoints:[path.pathname],platform:'node',format:'esm
   name:'inert-chromium',setup(b){b.onResolve({filter:/native-settlement-recovery-browser\.mjs$/},()=>({path:'inert',namespace:'test'}));
     b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:'export const createCreatedColdRecoverySupervisor=(options,tool)=>globalThis.__coldOwnerTest(options,tool),checkCreatedColdRecoveryPackage=(...args)=>globalThis.__checkColdPackage(...args)'}));},
 }]});
-const {runCreatedColdChallenge,selectedCreatedColdPackage,checkSelectedCreatedColdPackage,verifyOriginallyDownloadedCreatedFile}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
+const {runCreatedColdChallenge,runCreatedColdImportDiagnostic,selectedCreatedColdPackage,checkSelectedCreatedColdPackage,verifyOriginallyDownloadedCreatedFile}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'));
 
 test('the two retired browsers bind original downloads, preserve challenge scope, and read the enrolled carrier once',async()=>{
  for(const mode of ['normal','changed-request','wrong-source','changed-file','bad-import','wrong-tag-file','incomplete-retirement']){
@@ -47,6 +47,65 @@ test('the two retired browsers bind original downloads, preserve challenge scope
      if(['changed-request','wrong-source','changed-file'].includes(mode)){assert(!created);assert.equal(passwords,0);}
      else assert(closed);
    }
+  }finally{delete globalThis.__coldOwnerTest;}
+ }
+});
+
+test('import-only diagnosis retires quarantine and never reaches the verify phase or emits a challenge tag',async()=>{
+ const archive=randomBytes(128),file32=hash(archive),source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',
+   nativeInputsDigest32:digest(),productGlueDigest32:digest(),productWasmDigest32:digest(),
+   sourceCommit40:randomBytes(20).toString('hex'),walletWasmDigest32:digest()};
+ const expected={source,caseId:digest(),descriptorDigest32:digest(),metadataDigest32:digest(),backendUrl:'https://api.smirk.cash/api/v1',apiStyle:'namespaced'};
+ const requestBytes=Buffer.from(JSON.stringify({file32,nonce32:digest(),expected}));
+ const approved={coldArtifactDigest32:digest(),coldChromiumDigest32:digest(),sourceDigest32:hash(JSON.stringify(source)),
+   savedArchiveDigest32:file32,originalRequestDigest32:hash(requestBytes)};
+ const phases=[];
+ let closed=false;
+ globalThis.__coldOwnerTest=async()=>({async runPhase(phase,work,observe){
+   phases.push(phase);assert.equal(phase,'import');
+   await work({page:{evaluate:async(_run,data)=>{
+     assert.equal(data.phase,'import');
+     return {kind:'created-archive-quarantine-import',state:'imported-awaiting-historical-verification',phase,
+       archiveDigest32:file32,caseId:expected.caseId,metadataDigest32:expected.metadataDigest32,resourcesRetired:true};
+   }}});
+   const terminal={phase,ok:true,workCompleted:true,retirementUnknown:false,pendingTasks:0,deniedApplicationRequests:0,
+    profile:{retained:true},ownedPageTerminal:true,process:{directChildTerminal:true,groupAbsent:true,cdpDisconnected:true},artifactDigest32:approved.coldArtifactDigest32};
+   await observe(terminal);return terminal;
+ },async close(){closed=true;}});
+ try{
+   const result=await runCreatedColdImportDiagnostic({caseDirectory:'inert',extensionDirectory:'inert',approved,archive,requestBytes,
+     readExistingAlicePassword:async()=> 'fixture-password',observeTerminal:value=>assert.equal(value.phase,'import')});
+   assert.deepEqual(phases,['import']);assert.equal(closed,true);
+   assert.deepEqual(result,{schema:1,kind:'created-cold-import-diagnostic',imported:true,financialAuthority:false});
+ }finally{delete globalThis.__coldOwnerTest;}
+});
+
+test('the retired import preserves only the finite entry failure and never begins verification',async()=>{
+ const archive=randomBytes(128),file32=hash(archive);
+ const source={algorithmId:'BasicSwap/LTC-WOW/leader-settlement/v1',nativeInputsDigest32:digest(),productGlueDigest32:digest(),
+   productWasmDigest32:digest(),sourceCommit40:randomBytes(20).toString('hex'),walletWasmDigest32:digest()};
+ const expected={source,caseId:digest(),descriptorDigest32:digest(),metadataDigest32:digest(),backendUrl:'https://api.smirk.cash/api/v1',apiStyle:'namespaced'};
+ const requestBytes=Buffer.from(JSON.stringify({file32,nonce32:digest(),expected}));
+ const approved={coldArtifactDigest32:digest(),coldChromiumDigest32:digest(),sourceDigest32:hash(JSON.stringify(source)),
+   savedArchiveDigest32:file32,originalRequestDigest32:hash(requestBytes)};
+ const exact={schema:1,kind:'native-settlement-recovery-entry-refusal',phase:'import',stage:'header-stage',causeKind:'core-backup',cause:'restore_header_readback'};
+ for(const diagnostic of [exact,{...exact,phase:'verify'},{...exact,cause:'foreign-label'},{...exact,extra:'foreign private bytes'}]){
+  const observed=[];
+  let closed=false;
+  globalThis.__coldOwnerTest=async()=>({async runPhase(phase,work,observe){
+   assert.equal(phase,'import');
+   try{
+    await work({page:{evaluate:async()=>({schema:1,kind:'native-settlement-recovery-entry-refused',diagnostic})}});
+   }finally{await observe({phase,ok:false,workCompleted:false,process:{groupAbsent:true}});}
+   assert.fail('a refusal cannot complete import');
+  },async close(){closed=true;}});
+  try{
+   await assert.rejects(runCreatedColdChallenge({caseDirectory:'inert',extensionDirectory:'inert',approved,archive,requestBytes,
+     readExistingAlicePassword:async()=> 'fixture-password',observeTerminal:value=>observed.push(value)}),
+    {message:diagnostic===exact?'p8-cold-entry':'p8-cold-entry-diagnostic'});
+   assert.equal(closed,true);
+   assert.deepEqual(observed,[{phase:'import',ok:false,workCompleted:false,process:{groupAbsent:true},
+      ...(diagnostic===exact?{entryDiagnostic:exact}:{})}]);
   }finally{delete globalThis.__coldOwnerTest;}
  }
 });
