@@ -61,10 +61,11 @@ test('only named operational retirement and placement tests can evolve independe
 });
 
 
-test('Bob #255 admits each complete readiness transition and refuses mixed or foreign inputs',async t=>{
+test('Bob #255 admits complete readiness and publication transitions and refuses mixed or foreign inputs',async t=>{
  const f=fixture(t);
  const [parent,budget,fixtures]=['scripts/check-btc-xmr-stock-parent.py','scripts/lib/debian_stock_budget.py','scripts/tests/test_debian_stock_budget.py'];
- const names=[parent,budget,fixtures],objects=rev=>names.map(name=>f.git('rev-parse',rev+':'+name));
+ const selector='scripts/lib/debian_stock_budget_selection.json',taker='scripts/control-basicswap-stock-taker.py';
+ const names=[parent,budget,fixtures,selector,taker],objects=rev=>names.map(name=>f.git('rev-parse',rev+':'+name));
  for(const name of names)f.write(name,'synthetic original '+name+'\n');
  const client=f.commit('test: original Bob client inputs'),old=objects(client);
  const alternate=f.git('commit-tree',f.git('rev-parse',client+'^{tree}'),'-p',client,'-m','test: different client with identical files');
@@ -75,6 +76,10 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
  const ready=f.commit('test: exact read-only readiness selector'),next=objects(ready);
  for(const name of [budget,fixtures])f.write(name,'synthetic publication preparation '+name+'\n');
  const preflight=f.commit('test: exact publication preparation'),prepared=objects(preflight);
+ for(const name of [budget,fixtures])f.write(name,'synthetic closed fee parity '+name+'\n');
+ const parity=f.commit('test: exact closed fee parity'),feeParity=objects(parity);
+ for(const name of [budget,selector,taker])f.write(name,'synthetic publication-only selection '+name+'\n');
+ const publication=f.commit('test: exact publication-only selection'),published=objects(publication);
  const replacements=[
   ['21f6d442525d6a378bca1e837f2a98c85632a72c',client],
   ['c2da6c759a00310a0e7f43c467296c7feb5b2fa5',old[0]],
@@ -86,6 +91,13 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
   ['78ba04a440e9988726be8a4382138aef123306d5',next[2]],
   ['e0a29ce61107908bb1f954ee3e18b9795f4554ac',prepared[1]],
   ['3695275847c3d32b767745865891fe2a23181992',prepared[2]],
+  ['394e2c0d26803dec3b18f2ffd73783acef8f2e00',old[3]],
+  ['5c45a338064c1dcac0dfbb6723bca1d5e057e0d8',old[4]],
+  ['10ed26f2d23f9a44ccf837350ae3cc23631760da',feeParity[1]],
+  ['248fdd7502fe068cf3e9ebb886283e92fd83af6e',feeParity[2]],
+  ['bf7fa85785359d0f8107df5434ad7ade070d82ef',published[1]],
+  ['24ad9171bf7b302d33ccddfabe367e5b4802c8d1',published[3]],
+  ['9f32bba97d629a16b9a9de790f88783a7e324f80',published[4]],
   ['./native-p8-live-policy.mjs',new URL('./native-p8-live-policy.mjs',import.meta.url).href],
  ];
  // Run the production join against the disposable SHA identities.
@@ -94,6 +106,16 @@ test('Bob #255 admits each complete readiness transition and refuses mixed or fo
  const {privateAliceSourceJoin:joins}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
  const policy={...f.policy,pairId:'btc-xmr',clientSourceCommit40:client};
  const refused=error=>error.message==='p8-client-input-blobs-changed';
+ assert.equal(joins(f.root,policy).controllerSourceCommit40,publication);
+ for(const name of [selector,taker,fixtures]){
+  f.git('checkout','-q','--detach',publication);
+  f.git('checkout',preflight,'--',name);
+  f.commit('test: publication with a mixed predecessor file');
+  assert.throws(()=>joins(f.root,policy),refused);
+ }
+ f.git('checkout','-q','--detach',parity);
+ assert.equal(joins(f.root,policy).controllerSourceCommit40,parity);
+ f.git('checkout','-q','--detach',preflight);
  assert.equal(joins(f.root,policy).controllerSourceCommit40,preflight);
  f.git('checkout',ready,'--',fixtures);
  f.commit('test: preparation with earlier readiness test inputs');

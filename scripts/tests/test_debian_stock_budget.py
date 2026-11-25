@@ -129,6 +129,31 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaises(b.Refusal):
                 b.verify_btc_publication_fee(case|{'max_ltc_fee_rate':'1999'},quote)
 
+    def test_f15_accepts_only_its_two_observed_1000_satoshi_electrum_paths(self):
+        case = self.case | {'case_id':b._F15_CASE,'ltc_fee_rate':'1000','max_ltc_fee_rate':'1000',
+                            'wow_fee_rate':'20000000','max_wow_fee_rate':'20000000'}
+        scope = {'successorCase32':b._F15_CASE,'expiryProofSha256':b._F15_EXPIRY_PROOF,'btcFeeSource':'electrum'}
+        allowed = {'target':2,'source':'electrum_default','rateAtoms':1000}
+        with patch.object(b,'RETAINED_OBSOLETE',scope):
+            for source in ('electrum','electrum_default'):
+                b.verify_btc_publication_fee(case,lambda:allowed | {'source':source})
+            for drift in ({'target':3},{'source':'min_relay_fee'},{'rateAtoms':999},{'rateAtoms':1001}):
+                with self.subTest(drift=drift), self.assertRaises(b.Refusal):
+                    b.verify_btc_publication_fee(case,lambda:allowed | drift)
+            quote = Mock(return_value=allowed)
+            for drift in ({'ltc_fee_rate':'999'},{'max_ltc_fee_rate':'1001'},{'ltc_atoms':'100000'},
+                          {'wow_atoms':'1000000000'},{'wow_fee_rate':'20000001'},{'max_wow_fee_rate':'20000001'}):
+                with self.subTest(drift=drift), self.assertRaises(b.Refusal):
+                    b.verify_btc_publication_fee(case | drift,quote)
+            quote.assert_not_called()
+            with self.assertRaises(b.Refusal):
+                b.verify_btc_publication_fee(case | {'case_id':self.case['case_id']},quote)
+        with patch.object(b,'RETAINED_OBSOLETE',scope | {'expiryProofSha256':'1'*64}), self.assertRaises(b.Refusal):
+            b.verify_btc_publication_fee(case,lambda:allowed)
+        with patch.object(b,'RETAINED_OBSOLETE',scope | {'successorCase32':self.case['case_id']}):
+            with self.assertRaises(b.Refusal):
+                b.verify_btc_publication_fee(case | {'case_id':self.case['case_id']},lambda:allowed)
+
     def test_publication_fee_quote_uses_accepted_socket_and_refuses_changed_runtime_target(self):
         config = b.canonical({'chainclients':{'bitcoin':{'conf_target':2}}})
         runtime = {'configSha256':b.digest(config)}
