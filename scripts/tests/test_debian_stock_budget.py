@@ -52,7 +52,8 @@ class BudgetTest(unittest.TestCase):
         policy={'successorCase32':case,'expiryProofSha256':b.digest(raw),'btcFeeSource':'electrum'}
         maker=SimpleNamespace(read_bytes=Mock(return_value=raw),decode=json.loads)
         get=Mock(return_value=[row])
-        self.assertFalse(b.retained_obsolete_offer(maker,case,get,now))
+        with patch.object(b, 'RETAINED_OBSOLETE', None):
+            self.assertFalse(b.retained_obsolete_offer(maker,case,get,now))
         maker.read_bytes.assert_not_called()
         get.assert_not_called()
         with patch.object(b,'RETAINED_OBSOLETE',policy), \
@@ -540,7 +541,8 @@ class BudgetTest(unittest.TestCase):
                 self.assertIsNone(body)
                 calls.append(endpoint)
                 return {'addr_from':sender,'expired_at':expected['bidExpiresAt']}
-            with patch.object(b.sys,'platform','linux'), patch.object(b,'read_selection',return_value=selection), \
+            with patch.object(b, 'RETAINED_OBSOLETE', None), \
+                 patch.object(b.sys,'platform','linux'), patch.object(b,'read_selection',return_value=selection), \
                  patch.object(b,'checked_runtime',return_value=(Mock(),Mock())), patch.object(maker,'check_readiness'), \
                  patch.object(maker,'exchange',side_effect=exchange), \
                  patch.object(maker,'offer_check',return_value=expected['offerExpiresAt']), \
