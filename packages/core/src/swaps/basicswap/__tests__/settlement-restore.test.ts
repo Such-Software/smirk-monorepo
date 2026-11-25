@@ -523,6 +523,21 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
       await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,revoked.signal));
       cold.completeNativeSettlementRestartLease=complete;
       assert(revoked.signal.aborted);assert.equal(model.held.size,0);
+      const canceled=new AbortController(),verifyLocal=cold.verifyNativeSettlementRestartLocal.bind(cold);
+      let calls=0,readEntered!:()=>void,releaseRead!:()=>void,finished=false;
+      const entered=new Promise<void>(resolve=>{readEntered=resolve;});
+      const blocked=new Promise<void>(resolve=>{releaseRead=resolve;});
+      cold.verifyNativeSettlementRestartLocal=async lease=>{
+        if(++calls===3){readEntered();await blocked;}
+        return verifyLocal(lease);
+      };
+      const secondPass=cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,canceled.signal);
+      const rejected=assert.rejects(secondPass).then(()=>{finished=true;});
+      try{
+        await entered;canceled.abort();await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(finished,false);assert(model.held.size>0);
+      }finally{releaseRead();await rejected;cold.verifyNativeSettlementRestartLocal=verifyLocal;}
+      assert.equal(model.held.size,0);
       records.splice(records.findIndex(row=>row.key===namespace),1);
       await assert.rejects(cold.reopenCreatedArchiveRehearsal(wallet,file,digest(file),expected,signal));
     }finally{if(target)await cold.closeNativeSettlementRestoreTarget(target);await cold.lock();model.restore();}
