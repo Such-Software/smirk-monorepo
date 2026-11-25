@@ -22,7 +22,7 @@ function fixture(pairId='ltc-wow'){
 }
 const bind=f=>validateCompletedReceiptBinding(f);
 test('source closed refuses before any page, output, or runtime object is trusted',async()=>{
- const closed={...fixture(),review:{...fixture().review,pairId:'btc-xmr'}};
+ const closed={...fixture(),review:{...fixture().review,pairId:'unknown-pair'}};
  assert.throws(()=>requirePrivateP8ReceiptCapture(closed.review),/source-closed/);
  const {capturePrivateP8CompletedReceipt}=await import('./native-p8-receipt-capture.mjs');
  await assert.rejects(capturePrivateP8CompletedReceipt({...closed,page:new Proxy({},{get(){throw Error('page touched');}})}),/source-closed/);

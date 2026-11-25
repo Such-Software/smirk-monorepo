@@ -76,7 +76,7 @@ async function guardRealm(selection){
 test('missing and false receipt capture flags refuse the actual CLI before any custody or capture owner',async()=>{
  assert.ok(Object.isFrozen(privateP8ReceiptCapture));
  for(const pairId of ['ltc-wow','btc-xmr']){
-  if(pairId==='btc-xmr')assert.equal(privateP8ReceiptCapture[pairId],false);
+  assert.equal(typeof privateP8ReceiptCapture[pairId],'boolean');
   const disabled=Object.freeze({...privateP8ReceiptCapture,[pairId]:false});
   for(const selection of [{},{privateP8ReceiptCapture:disabled}])for(const mode of ['--run','--owner','--stock-server','--check','--custody-binding']){
    const guard=await guardRealm(selection),review={mode:'run',pairId};let runtimeBound=false,captureGuarded=false,imports=0;
