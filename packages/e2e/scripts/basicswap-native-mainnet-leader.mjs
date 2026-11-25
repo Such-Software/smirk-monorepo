@@ -812,6 +812,7 @@ function btcAccountingInputs({owner:selected,precharge:profile,btcAccountingSucc
  const failed=retainedStockEvidence(scope.failed,refs),expired=retainedStockEvidence(scope.expired,refs);
  const {baseline,readiness}=retainedStockEvidence({baseline:scope.baseline,readiness:scope.readiness},refs);
  const evidence={failed,expired,baseline,readiness};
+ if(scope.received)evidence.received=retainedStockEvidence(scope.received,refs);
  return {proof:verifyBtcSuccessorAccounting({admission,selected,profile,evidence,now,home}),failed};
 }
 function reserveBtcAccountingPublication(owner,accounting,controller,attempt,review,refs){
