@@ -20,12 +20,14 @@
 import {
   chainProviders,
   recentlySpentInputs,
+  smirkBackendBinding,
   resolveFeeRateOrFallback,
   deriveNostrIdentityForOrigin,
   nostrKeySource,
   type SessionState,
   type UnlockedWallet,
 } from '@smirk/core';
+import { utxoProviderGeneration } from '@smirk/core/internal/wallet-authority';
 import {
   signableMessageRefusal,
   websiteChallengeOriginRefusal,
@@ -143,13 +145,29 @@ export async function executeApproval(
   approval: ApprovalApproval,
   deps: ExecuteApprovalDeps,
 ): Promise<DappApprovalResult> {
-  const effectBackend=deps.commitEffect ? {url:deps.api.getBaseUrl(),generation:deps.api.getBackendGeneration(),style:deps.api.getWalletApiStyle()} : null;
-  const commitEffect=async()=>{
+  const utxo = request.kind === 'requestPayment' && (request.asset === 'btc' || request.asset === 'ltc')
+    ? { asset: request.asset, provider: chainProviders.utxo(request.asset), generation: utxoProviderGeneration(chainProviders, request.asset) }
+    : null;
+  const binding = utxo && smirkBackendBinding(utxo.provider);
+  if (utxo && (utxo.provider.asset !== utxo.asset || binding && (binding.asset !== utxo.asset || binding.client !== deps.api))) {
+    throw Error('The payment provider does not match the selected asset or backend.');
+  }
+  const backendPayment = !!binding || request.kind === 'requestPayment' && (request.asset === 'wow' || request.asset === 'xmr');
+  const effectBackend = deps.commitEffect || backendPayment
+    ? { url: deps.api.getBaseUrl(), generation: deps.api.getBackendGeneration(), style: deps.api.getWalletApiStyle() }
+    : null;
+  const assertEffectScope = () => {
     deps.assertOperationSession(deps.wallet);
-    if(effectBackend!==null && (deps.api.getBaseUrl()!==effectBackend.url || deps.api.getBackendGeneration()!==effectBackend.generation || deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('Backend changed.');
+    if (utxo && (chainProviders.utxo(utxo.asset) !== utxo.provider || utxo.provider.asset !== utxo.asset
+      || utxoProviderGeneration(chainProviders, utxo.asset) !== utxo.generation)) throw Error('Payment provider changed.');
+    if (effectBackend && (deps.api.getBaseUrl() !== effectBackend.url
+      || deps.api.getBackendGeneration() !== effectBackend.generation
+      || deps.api.getWalletApiStyle() !== effectBackend.style)) throw Error('Backend changed.');
+  };
+  const commitEffect = async () => {
+    assertEffectScope();
     await deps.commitEffect?.();
-    deps.assertOperationSession(deps.wallet);
-    if(effectBackend!==null && (deps.api.getBaseUrl()!==effectBackend.url || deps.api.getBackendGeneration()!==effectBackend.generation || deps.api.getWalletApiStyle()!==effectBackend.style))throw Error('Backend changed.');
+    assertEffectScope();
   };
   // A message to sign is a non-empty string, checked before anything else
   // (the password prompt included): the stored request is whatever JSON the
@@ -248,18 +266,56 @@ export async function executeApproval(
         req.asset,
       );
 
-      // Pull a real fee rate. send-handler doesn't fall back to a
-      // "normal" tier on its own; passing 0 makes selectUtxos
-      // compute fee = ceil(vsize * 0) = 0, then trip the
-      // `feeSat <= 0` guard and fail every dapp UTXO payment. Use
-      // the same Electrum source as the SendWizard; if that
-      // roundtrip fails, resolveFeeRateOrFallback drops to the shared
-      // floored fallback (same as send/tip) so the tx still lands.
+      const assertPaymentScope = () => {
+        assertEffectScope();
+        if (deps.effectSignal?.aborted) throw Error('Payment document canceled.');
+      };
+      const signInRequired = 'Open Smirk once to sign in, then retry the payment.';
+      const signInRefusal = { kind: 'requestPayment', approved: true, result: { success: false, error: signInRequired } } as const;
+      const readSession = async () => {
+        assertPaymentScope();
+        return deps.readBootstrapCache(deps.wallet.fingerprint);
+      };
+
+      // The backend serves both the fee estimate and broadcast behind bearer auth.
+      // A direct provider owns its own estimate and needs no wallet sign-in.
       let feeRateSatPerVb = 1;
-      if (req.asset === 'btc' || req.asset === 'ltc') {
-        const tiers = await chainProviders.utxo(req.asset).estimateFee().catch(() => null);
+      if (utxo) {
+        if (binding) {
+          const session = await readSession();
+          assertPaymentScope();
+          if (!session) return signInRefusal;
+          deps.api.setAccessToken(session.accessToken);
+        }
+        assertPaymentScope();
+        const tiers = await utxo.provider.estimateFee().catch(() => null);
+        assertPaymentScope();
         const fee = tiers?.data?.model === 'rate-estimate' ? tiers.data : null;
         feeRateSatPerVb = resolveFeeRateOrFallback(fee?.normal);
+      }
+
+      const sendEffect = deps.commitEffect ? { commit: commitEffect, signal: deps.effectSignal! } : undefined;
+      let signInExpired = false;
+      if (backendPayment) {
+        const cached = await readSession();
+        assertPaymentScope();
+        if (!cached) return signInRefusal;
+        if (sendEffect) {
+          // Desktop confirms in the send handler. Its document or cached session can
+          // expire during that wait, so refresh after the document commits.
+          sendEffect.commit = async () => {
+            await commitEffect();
+            const session = await readSession();
+            assertPaymentScope();
+            if (!session) {
+              signInExpired = true;
+              throw Error(signInRequired);
+            }
+            deps.api.setAccessToken(session.accessToken);
+          };
+        } else {
+          deps.api.setAccessToken(cached.accessToken);
+        }
       }
 
       const result = await deps.send(
@@ -273,7 +329,7 @@ export async function executeApproval(
         },
         excludeInputs,
         undefined,
-        deps.commitEffect ? {commit:commitEffect,signal:deps.effectSignal!} : undefined,
+        sendEffect,
       );
 
       if (
@@ -307,7 +363,7 @@ export async function executeApproval(
         approved: true,
         result: result.ok
           ? { success: true, txid: result.txid }
-          : { success: false, error: result.error ?? 'send failed' },
+          : { success: false, error: signInExpired ? signInRequired : result.error ?? 'send failed' },
       };
     }
 
