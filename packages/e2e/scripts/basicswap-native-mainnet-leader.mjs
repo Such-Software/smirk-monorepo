@@ -126,7 +126,7 @@ const BTC_F15_PUBLICATION_CHILD='c7c52068dd08135b2e238f7bce928c5b9ffca67b77b1c44
 const BTC_FOURTH_CASE='9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4';
 const BTC_FOURTH_KIND='btc-xmr-fourth-published-accept';
 // Supplied only by a future protected review of the real publication and wire.
-const BTC_FOURTH_PUBLICATION=null;
+const BTC_FOURTH_PUBLICATION=Object.freeze({"publicationChildSha256":"83ca8675fc8618cf10ff4ded2d056ae728078c16f935322644b2d1f96b231ae9","publicationInputsSha256":"16b809d4930ea0123e6febb73f73e0c1537e084a2693abacf4ea39f8e3024434","rowSha256":"44d418212d46461175d412b62edd3e361f36aeb40ee2b97435e72af558d6ba8c"});
 const stockObjectDigest=value=>hash(Buffer.from(stable(value)));
 
 function btcPublishedAccept(row) {
@@ -272,7 +272,7 @@ function privateP8StockSelection() {
   let bytes;
   try{bytes=readOwned(file,32768,false);}
   catch(error){if(error.code==='ENOENT')return Object.freeze({'ltc-wow':null,'btc-xmr':null});throw error;}
-  need(hash(bytes)==='84a9d1bd6b9a359d53d14b15c3554212afac8a93c1b80631dd9ef5f466a748db','private-p8-stock-selection-changed');
+  need(hash(bytes)==='2e609d094cf48532ab11bada07fefbe5d2fa76ad113205e70720145262ed31c6','private-p8-stock-selection-changed');
   const row=decodePublicStockJson(bytes);
   exact(row,['schema','pairs']);exact(row.pairs,['ltc-wow','btc-xmr']);
   need(row.schema===1,'private-p8-stock-selection-schema');

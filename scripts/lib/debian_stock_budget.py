@@ -19,9 +19,9 @@ ORIGINAL_INVENTORY = '56e706bcc1a7c5a9cb014c57cfe84913d2f75ee43686f5893fbe57b85f
 SOURCE = 'd9313b20fc131251b50a4cf1cbcabeefbb006656'
 # A future protected selection binds the exact case, signer file and original
 # inventory. A matching external review or signed message alone opens no capability.
-CASE_SELECTION_SHA256 = '24fe682bb74dbe6081877fbc0354a6937affb63bd903b7221d378ecfccaa94ce'
+CASE_SELECTION_SHA256 = '6386cd923ee69675b97a09038456c89bfcc303cdeaeb3df3d2b1eb46a0a416f2'
 # Bind the future exact published offer separately from publication authority.
-FOURTH_ACCEPT_OFFER = None
+FOURTH_ACCEPT_OFFER = '000000006b06a5ccd04cf9bc306d2407b3c236b8a85ad41a2ab3db31'
 _FOURTH_CASE = '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4'
 HERE = Path(__file__).resolve().parent
 SELECTOR = HERE / 'debian_stock_budget_selection.json'
