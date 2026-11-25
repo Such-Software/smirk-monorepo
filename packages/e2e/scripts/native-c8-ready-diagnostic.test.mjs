@@ -11,10 +11,10 @@ test('the standalone graph authorizes no host and has an inert-page network poli
  assert.equal(C8_READY_MANIFEST.background.service_worker,'background.js');
 });
 
-test('the checked-in launcher refuses before acquiring owner or requesting any carrier',async()=>{
+test('an unreviewed digest refuses before acquiring the owner or requesting a carrier',async()=>{
  const never=()=>assert.fail('closed launcher accessed runtime');
- await assert.rejects(launchC8ReadyDiagnostic(null,{acquireOwner:never,readInput:never}),/closed/);
- await assert.rejects(launchC8ReadyDiagnostic(Object.freeze({}),{acquireOwner:never,readInput:never}),/closed/);
+ await assert.rejects(launchC8ReadyDiagnostic(null,{acquireOwner:never,readInput:never}),/c8-diagnostic-(?:launch-closed|exact-review)/);
+ await assert.rejects(launchC8ReadyDiagnostic(Object.freeze({}),{acquireOwner:never,readInput:never}),/c8-diagnostic-(?:launch-closed|exact-review)/);
 });
 
 test('the synthetic page driver denies every socket and all non-origin requests before its one carrier read',async()=>{

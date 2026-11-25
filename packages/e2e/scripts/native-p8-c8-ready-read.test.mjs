@@ -1,15 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {copyFileSync,mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const repo=new URL('../../../',import.meta.url), parent=fileURLToPath(new URL('scripts/native-p8-c8-cold-import-parent.py',repo));
-const nodeEntry=fileURLToPath(new URL('./native-p8-c8-ready-read.mjs',import.meta.url));
 const ready='/home/jw/Build/smirk-p8-deb-20261121/lw-c8cfb9a6/ready-read/review.json';
-test('the new Ready parent and Node commands refuse before opening any original profile or receipt',()=>{
- const python=spawnSync('python3',['-I','-B',parent,'--check','--review',ready,'--expect-review','c'.repeat(64)],{encoding:'utf8'});
+test('closed Ready selection refuses before opening any original profile or receipt',t=>{
+ const root=mkdtempSync(join(realpathSync(tmpdir()),'smirk-c8-null-selection-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const dir=join(root,'packages/e2e/scripts');
+ mkdirSync(dir,{recursive:true});
+ mkdirSync(join(root,'scripts'));
+ const closedParent=join(root,'scripts/native-p8-c8-cold-import-parent.py');
+ copyFileSync(parent,closedParent);
+ for(const name of ['native-c8-ready-diagnostic.mjs','native-p8-live-policy.mjs','native-p8-c8-ready-read.mjs']){
+  copyFileSync(new URL(name,import.meta.url),join(dir,name));
+ }
+ writeFileSync(join(dir,'native-p8-c8-ready-read-selection.json'),'null\n',{mode:0o600});
+ const python=spawnSync('python3',['-I','-B',closedParent,'--check','--review',ready,'--expect-review','c'.repeat(64)],{encoding:'utf8'});
  assert.equal(python.status,1);assert.equal(python.stdout,'');assert.match(python.stderr,/c8-ready-selection-closed/);
- const node=spawnSync(process.execPath,[nodeEntry,'--check',ready,'c'.repeat(64)],{encoding:'utf8'});
+ const node=spawnSync(process.execPath,[join(dir,'native-p8-c8-ready-read.mjs'),'--check',ready,'c'.repeat(64)],{encoding:'utf8'});
  assert.equal(node.status,1);assert.equal(node.stderr,'');
  const row=JSON.parse(node.stdout);assert.match(row.cause,/selection-closed/);assert.equal(row.financialAuthority,false);
 });
