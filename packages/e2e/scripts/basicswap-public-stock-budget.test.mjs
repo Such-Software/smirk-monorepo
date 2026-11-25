@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {createHash} from 'node:crypto';
+import {inspectPrivateP8Ac2Checkpoint,readPrivateP8RetainedAc2,provePrivateP8RetainedAc2} from './basicswap-public-stock-budget.mjs';
 import {spawnSync} from 'node:child_process';
 import {STOCK_REFERENCE_SHA256,STOCK_REFERENCE} from './basicswap-stock-reference.mjs';
 import {MainnetCampaignBudget} from '../fixtures/basicswap-mainnet-budget.mjs';
@@ -711,4 +712,47 @@ test('successive unfunded predecessors keep distinct acknowledgements, terminal 
  assert.throws(()=>verifyNext({...nextEvidence,expiredOffer:line({...nextExpiry,observedAt:850,offerExpiredAt:849})}));
  assert.throws(()=>verifyNext({...nextEvidence,expiredOffer:line({...nextExpiry,terminalSnapshot:{...nextTerminal,transactionCount:2}})},
    first,terminalSnapshot,{...nextTerminal,transactionCount:2}));
+});
+
+test('ac2 retained incoming observation joins both clocks, the previous original history and each unchanged lock',()=>{
+ const case32=h(8),previousSnapshot={
+  "bidCount": 7,
+  "offerCount": 5,
+  "refundedBidId28": "000000006b03e0bd6dd555c585e9520fa9a07bbee7aa0be25ed17282",
+  "refundedOfferId28": "000000006b03b13453f1c472fa67489554d5bb30cc44f4805920a15b",
+  "retainedUnsignedBidId28": "000000006b04d9aedcf6964757d0073bcdb1e662e2bd642202997662",
+  "retainedUnsignedLockRowSha256": "9ba982d3238aab51f1b8c09e6c9c5cf6369550685cfa742235a71b24c33ad9bf",
+  "sha256": "86adcb94f73830c4d8cc7f5f1052659f224dae55d91851e2af91955e68581be5",
+  "transactionCount": 2
+};
+ // Model the observer's output in memory. A future protected admission must bind the actual observed bytes.
+ const terminalSnapshot={...previousSnapshot,offerCount:6,bidCount:8,sha256:h(7)};
+ const quiet={case32,device:16777233,inode:377128465,terminalSnapshot};
+ const at=1795579761;
+ const row={schema:1,kind:'ltc-wow-ac2-original-incoming-bid-and-offer-expired',
+  case32:'ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c',observedAt:at,
+  offerExpiredAt:at-1,bidExpiredAt:at-30,offerState:4,bidState:31,device:quiet.device,inode:quiet.inode,
+  previousSnapshot,terminalSnapshot,retainedReservations:36,acceptPostDispatched:false,stockTransactionsAdded:0,financialAuthority:false,
+retirementSha256:'3bfeed72b15af417ad4a2fa3d186d562bad7041a66658321f1fee446a1c73b02',
+ stockState3Sha256:'065e3d84bac8655f1927e157d2f54ea1feff5606232a70308c40fbb9ea3d2af3',
+ guardReadbackSha256:'97173ea344070be6634b62702bdd4797f33da3204217624c890408964d095e65',
+ originalFactsSha256:'fb5b9600c3d05d4e846471a0a446884195792ee678e2811f279801afbced2816',
+ signedOfferSha256:'cb62def2204cf15ae4bc0f3df7cd19b9579a7d52e5fd30f9886d42da59de08a2',
+ retainedCheckpointSha256:'2c87b5192ac86399b3b6742a759508765fe62ad418cac9e777ebfc8b03d8a7dd',
+ };
+ const read=(row,expected=quiet,clock=at)=>{
+  const raw=Buffer.from(JSON.stringify(row)+'\n');
+  return readPrivateP8RetainedAc2({schema:1,kind:'ltc-wow-retained-ac2-incoming',case32,expiry:{path:'/fixture/expiry',sha256:hash(raw)}},raw,case32,expected,clock);
+ };
+ const observed=read(row);
+ assert.equal(observed.case32,case32);
+ assert.throws(()=>provePrivateP8RetainedAc2({},case32,{case32},observed));
+ for(const bad of [{bidState:3},{offerState:1},{observedAt:at-2},{bidExpiredAt:at},
+   {previousSnapshot:{...previousSnapshot,refundedBidId28:id(5)}},{retirementSha256:h(4)},{acceptPostDispatched:true},
+   {stockTransactionsAdded:1},{financialAuthority:true}])assert.throws(()=>read({...row,...bad}));
+ assert.throws(()=>read(row,{...quiet,inode:quiet.inode+1}));
+ assert.throws(()=>read(row,quiet,at-1));
+ const changed={...terminalSnapshot,retainedUnsignedLockRowSha256:h(3)};
+ assert.throws(()=>read({...row,terminalSnapshot:changed},{...quiet,terminalSnapshot:changed}));
+ assert.throws(()=>inspectPrivateP8Ac2Checkpoint({reservations:[]},case32));
 });

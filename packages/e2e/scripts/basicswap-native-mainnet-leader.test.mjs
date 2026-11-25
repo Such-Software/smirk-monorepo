@@ -755,3 +755,142 @@ test('an accept-only stock entry refuses both old owner effect switches',async()
   await assert.rejects(run(mode),/private-p8-reviewed-stock-operation/);
  await run('--private-p8-session');assert.equal(accepts,1);
 });
+
+test('actual BTC owner publication path reserves one batch before the existing one-shot child',async()=>{
+ const vm=await import('node:vm');
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('function reserveBtcAccountingPublication('),source.indexOf('function assertNativePrechargeEntry('));
+ const selected={schema:2,pairId:'btc-xmr',campaignDirectory:'/book',campaign:{}};
+ const profile={};
+ const referenceRow={path:'/home/Build/smirk-stock-reference-evidence/'+caseId+'.json',sha256:'r'};
+ const controller={schema:5,case:{case_id:caseId,pairId:'btc-xmr',directory:'/case'},action:{operation:'publish'},referenceEvidence:referenceRow,
+  sources:Object.fromEntries(['observer','helper','stock_plan'].flatMap(name=>[[name+'_path','/'+name],[name+'_sha256','x']]))};
+ const inputReview={schema:3,kind:'ordinary-stock-operation',controller:{path:'/controller'},nativeFacts:null,valid_until:1000};
+ const proof={case32:caseId},nativeRows=[{intent:'native BTC'},{intent:'native XMR'}],stockRows=[{intent:'stock BTC'},{intent:'stock XMR'}];
+ for(const scenario of ['valid','history-refused','old-attempt','journal-present','reference-changed','book-already-charged','expired']){
+  const seen=[];let snapshot={reservations:nativeRows},referenceChecks=0,closed=0;
+  const owner={snapshot:()=>snapshot,reserveBatch(rows){
+   assert.deepEqual(rows,stockRows);seen.push('atomic stock batch');snapshot={reservations:[...nativeRows,...stockRows]};return {status:'reserved'};
+  }};
+  const context=vm.createContext({
+   ADMISSION:null,PUBLIC_ADMISSION:null,PUBLIC_NATIVE_PRECHARGE_ADMISSION:null,PUBLIC_COMPLETED_HISTORY_ADMISSION:null,ROOT:'/root',CHILD:'/child',HASH:/^[a-f0-9]{64}$/,
+   path,os:{homedir:()=>'/home'},process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},fileURLToPath:()=>'/owner',
+   exact(){},need(ok,cause){if(!ok)throw Error(cause);},identity:node=>node.id,fs:{lstatSync(){return {id:'kept'};}},
+   Date:{now:()=>scenario==='expired'?1000000:999000},assertSelectedRuntime(){},stockReferenceSources:()=>[],
+   parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('review'),hash:()=> 'x',decodePublicStockJson:bytes=>Buffer.isBuffer(bytes)&&bytes.toString()==='review'?inputReview:bytes,
+   reference(ref){if(ref.path==='/controller')return controller;if(ref.path==='/old-book'&&++referenceChecks===2&&scenario==='reference-changed')throw Error('reference drift');return Buffer.from('ref');},
+   btcAccountingInputs(selection,case32,now,refs){
+    assert.equal(case32,caseId);assert.equal(selection.btcAccountingSuccessor.case32,caseId);seen.push('retained history');
+    if(scenario==='history-refused')throw Error('retained history refused');
+    refs.push({value:{path:'/old-book'},privateFile:true,identity:'kept'});return {proof,failed:Buffer.from('old')};
+   },
+   validatePublicStockPlan(_owner,_review,_controller,_facts,_now,_home,_observation,failed){assert(Buffer.isBuffer(failed));return {operation:'publish'};},
+   validatePrivateP8StockOperation(){seen.push('original plan verified');},selectPublicStockCompletedHistory:()=>null,
+   MainnetCampaignBudget:{open(){seen.push('open third book');return owner;}},
+   verifyNativePrecharge(){seen.push('verify native rows');},
+   inspectPreIntentAttempt(){return {refs:[],index:scenario==='old-attempt'?1:0,resume:scenario==='old-attempt'?'old':null};},
+   preIntentJournal:()=>scenario==='journal-present'?{}:null,
+   inspectBtcSuccessorBook(actual,budget,expectedController){
+    assert.equal(actual,proof);
+    if(expectedController){
+     assert.equal(expectedController,controller);
+     if(scenario==='book-already-charged')throw Error('stock rows already charged');
+     assert.deepEqual(budget.reservations,nativeRows);
+     return {state:'native-precharged',stockRows};
+    }
+    assert.deepEqual(budget.reservations,[...nativeRows,...stockRows]);return {state:'stock-reserved'};
+   },
+   reservePublicStockExposure(){assert.fail('legacy reservation path');},
+   beginPreIntentAttempt(_attempt,_controller,exposure){assert.equal(exposure.snapshot,snapshot);seen.push('durable intent');},
+   runOwnedStockChild(_selection,_review,_case,binding){
+    assert(binding.btcAccounting&&binding.refs.some(row=>row.value.path==='/old-book'));seen.push('owning child');return {ok:true};
+   },
+   retireStockBudget(){closed++;return false;},retired(_caught,error){return error;},
+  });
+  const module=new vm.SourceTextModule(code+'\nexport {ordinaryMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});
+  await module.link(()=>assert.fail('runtime import'));await module.evaluate();
+  const reserve=()=>module.namespace.ordinaryMain([],false,{owner:selected,precharge:profile,btcAccountingSuccessor:{case32:caseId}});
+  if(scenario==='valid'){
+   assert.deepEqual({...await reserve()},{ok:true});
+   assert.deepEqual(seen,['retained history','original plan verified','open third book','verify native rows','atomic stock batch','durable intent','owning child']);
+  }else{
+   await assert.rejects(reserve());
+   assert(!seen.includes('atomic stock batch')&&!seen.includes('owning child'));
+  }
+  assert.equal(closed,scenario==='history-refused'?0:1);
+ }
+});
+
+test('actual BTC precharge checks retained inputs and exact book rows before any native batch',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('function assertNativePrechargeEntry('),source.indexOf('export async function main('));
+ const profile={campaignDirectory:'/book',campaign:{},notAfter:1000,cases:[{caseId}]},selected={pairId:'btc-xmr',campaignDirectory:'/book',campaign:{}};
+ const nativeRows=[{intentId:'BTC'},{intentId:'XMR'}];
+ for(const scenario of ['valid','history-refused','foreign-book-rows','reference-changed']){
+  const seen=[];const retainedProof={case32:caseId};
+  let snapshot={reservations:[],cumulativeReserved:{BTC:'0',XMR:'0'}};
+  const context=vm.createContext({
+   ADMISSION:null,ROOT:'/root',Buffer,path,Date:{now:()=>900000},process:{platform:'darwin',execArgv:[],env:{},argv:['node','/owner']},
+   fileURLToPath:()=>'/owner',need(ok,cause){if(!ok)throw Error(cause);},assertSelectedRuntime(){},
+   parse:()=>({file:'/review',digest:'x'}),readOwned:()=>Buffer.from('review'),hash:()=> 'x',exact(){},stable:()=> '',
+   decodePublicStockJson:()=>({schema:1,kind:'ordinary-native-exposure-precharge',selectionSha256:'x',valid_until:990}),
+   nativePrechargeRows:()=>nativeRows,nativePrechargePresent:()=>snapshot.reservations.length===nativeRows.length,
+   checkNativePrechargeCapacity(){seen.push('capacity');},
+   btcAccountingInputs(_selection,case32,_now,refs){
+    assert.equal(case32,caseId);seen.push('retained history');
+    if(scenario==='history-refused')throw Error('retained history refused');
+    refs.push({value:{path:'/old-book'},identity:'same'});return {proof:retainedProof};
+   },
+   fs:{lstatSync(){return {}; }},identity:()=> 'same',reference(ref){
+    if(ref.path==='/old-book'&&scenario==='reference-changed')throw Error('reference drift');
+   },
+   inspectBtcSuccessorBook(proof,current){
+    assert.equal(proof,retainedProof);assert.equal(current,snapshot);seen.push('book verified');
+    if(scenario==='foreign-book-rows')throw Error('third book has foreign rows');
+   },
+   MainnetCampaignBudget:{open(){seen.push('open third book');return {snapshot:()=>snapshot,reserveBatch(rows){
+    assert.deepEqual(rows,nativeRows);seen.push('atomic native batch');
+    snapshot={reservations:rows.map(intent=>({intent,reportedTransactionId:null})),cumulativeReserved:{BTC:'1',XMR:'1'}};
+    return {status:'reserved',reservations:snapshot.reservations};
+   }};}},
+   retireStockBudget(){return false;},retired(_caught,error){return error;},
+  });
+  const module=new vm.SourceTextModule(code+'\nexport {nativePrechargeMain};',{context,initializeImportMeta(meta){meta.url='file:///owner';}});
+  await module.link(()=>assert.fail('runtime import'));await module.evaluate();
+  const charge=()=>module.namespace.nativePrechargeMain([],{owner:selected,precharge:profile,btcAccountingSuccessor:{case32:caseId}});
+  if(scenario==='valid'){
+   const result=await charge();assert.equal(result.status,'reserved');assert.equal(result.sendPermission,false);
+   assert.deepEqual(seen,['retained history','open third book','book verified','capacity','atomic native batch','book verified']);
+  }else{
+   await assert.rejects(charge());
+   assert(!seen.includes('atomic native batch'));
+  }
+ }
+});
+
+test('BTC successor cannot use a missing selector or the old stock case to bypass two predecessors',async()=>{
+ const vm=await import('node:vm'),source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('function privateP8StockSelection('),source.indexOf('function stockInventorySelection('));
+ const legacy='be7ead09492658fa47955cc8d5b8cf063e170645a6d2bbb2b142873eb9ee046f';
+ const prospective='f'.repeat(64),hashGate=code.match(/hash\(bytes\)==='([a-f0-9]{64})'/)[1];
+ let selected,typed;
+ const context=vm.createContext({ROOT:'/root',path,HASH:/^[a-f0-9]{64}$/,BTC_RETAINED_PUBLICATION_CASE:legacy,
+  get BTC_ACCOUNTING_SUCCESSOR_CASE(){return typed;},readOwned:()=>Buffer.alloc(0),hash:()=>hashGate,
+  decodePublicStockJson:()=>({schema:1,pairs:{'btc-xmr':selected,'ltc-wow':null}}),
+  exact(row,keys){assert.deepEqual(Object.keys(row).sort(),Array.from(keys).sort());},
+  need(value,cause){if(!value)throw Error(cause);},
+ });
+ const module=new vm.SourceTextModule(code+'\nexport {privateP8StockSelection};',{context});
+ await module.link(()=>assert.fail('runtime import'));await module.evaluate();
+ const check=module.namespace.privateP8StockSelection;
+ const build=(case32,extra={})=>({terms:{precharge:{cases:[{caseId:case32}]}},publish:prospective,precharge:prospective,session:false,...extra});
+ typed=null;selected=build(legacy);assert.equal(check()['btc-xmr'],selected);
+ selected=build(prospective);assert.throws(check,/private-p8-btc-accounting-successor-closed/);
+ selected=build(prospective,{btcAccountingSuccessor:{case32:prospective}});
+ assert.throws(check,/private-p8-btc-accounting-successor-closed/);
+ typed=prospective;assert.equal(check()['btc-xmr'],selected);
+ selected=build(prospective,{session:true,btcAccountingSuccessor:{case32:prospective}});
+ assert.throws(check,/private-p8-btc-accounting-successor-closed/);
+ selected=build(legacy,{btcAccountingSuccessor:{case32:prospective}});
+ assert.throws(check,/private-p8-btc-accounting-successor-closed/);
+});
