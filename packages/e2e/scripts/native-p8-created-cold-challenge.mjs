@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import {TextDecoder} from 'node:util';
 import {mkdirSync,writeFileSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
-import {publicFile,canonicalBytes,P8Refusal} from './native-p8-live-policy.mjs';
+import {MINIMUM_LTC_CASE,hex,publicFile,canonicalBytes,P8Refusal} from './native-p8-live-policy.mjs';
+import {privateP8CaptureScopes,privateAliceP8Policy} from './native-p8-live-selection.mjs';
 import {checkCreatedColdRecoveryPackage,createCreatedColdRecoverySupervisor} from '../../../scripts/lib/native-settlement-recovery-browser.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -176,6 +177,20 @@ const aliceDirectory='/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/cold-veri
 
 // The caller validates this protected scope with requirePrivateP8ExactCase before reading the cold fields.
 export function selectedCreatedColdPackage(review,scope){
+  if(review.case32===MINIMUM_LTC_CASE){
+    const policy=privateAliceP8Policy('ltc-wow');
+    const directory='/home/jw/Build/smirk-p8-deb-20261121/lw-a2f6af9e/cold-verifier/extension';
+    if(!scope||scope!==privateP8CaptureScopes['ltc-wow']||policy.case32!==MINIMUM_LTC_CASE
+      ||hash(canonicalBytes(scope))!==policy.activationReviewSha256||scope.case32!==MINIMUM_LTC_CASE
+      ||review.mode!=='run'||review.wallet!=='alice'||review.pairId!=='ltc-wow'
+      ||!hex(review.offer?.digest32)||scope.publishedOffer?.digest32!==review.offer.digest32
+      ||!hex(policy.artifactSha256)||scope.artifactSha256!==policy.artifactSha256||review.artifactSha256!==scope.artifactSha256
+      ||!hex(scope.coldArtifactDigest32)||scope.coldArtifactDigest32===scope.artifactSha256||scope.coldArtifactDigest32===aliceColdArtifact
+      ||scope.coldArtifactDirectory!==directory||scope.coldSourceDigest32!==aliceSource||scope.coldChromiumDigest32!==aliceChromium
+      ||scope.c8InputReceiptSha256!=='dc3aad0b279ae25fb6a74698c717d06fc998a89506214199680b3d1f36c75c2b')
+      throw new P8Refusal('p8-cold-package-scope-changed');
+    return Object.freeze({directory,digest32:scope.coldArtifactDigest32,sourceDigest32:aliceSource,chromiumDigest32:aliceChromium});
+  }
   const offer=review.case32===aliceCase?aliceOffer
     :review.case32==='c8cfb9a6d052b69d963627ea1b52ce1f343b5695e932b129500efd83cdffb31b'?'216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8':null;
   if(offer===null)return null;

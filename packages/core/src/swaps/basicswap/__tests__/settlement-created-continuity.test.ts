@@ -41,13 +41,34 @@ test('V5 cannot use a release for another case, schema, surface, source or algor
  const stamp={state:{id:'selected',wallet:{},original:{leader:{parent:{host:{}},trade:{reverseOriginal:{}}}}},source:{algorithmId:'leader'},sourceDigest:'source'},file={closed:false,ownerSignal:{aborted:false},flow:{}};
  const row={schema:5,offerWireDigest32:'accepted-offer',algorithm:'leader',sourceDigest32:'source',surface:'browser'},initialFundingReleases:object[]=[];
  const {assertCreatedFundingRelease:check}=await body('../protocol-bridge-host.ts',['assertCreatedFundingRelease'],{
-   initialFundingReleases,reverseLeaderOriginalOfferDigest:()=> 'accepted-offer',readyBackupFilePlatform:()=> 'browser',refused:()=>Error('closed')});
+   initialFundingReleases,selectedPrivateC8ReadyHistory:()=>null,reverseLeaderOriginalOfferDigest:()=> 'accepted-offer',readyBackupFilePlatform:()=> 'browser',refused:()=>Error('closed')});
  assert.throws(()=>check(stamp,file));
  for(const delta of [{schema:4},{offerWireDigest32:'another'},{algorithm:'other'},{sourceDigest32:'other'},{surface:'desktop'}]){
    initialFundingReleases[0]={...row,...delta};assert.throws(()=>check(stamp,file));
  }
  initialFundingReleases[0]=row;check(stamp,file);
  file.closed=true;assert.throws(()=>check(stamp,file));file.closed=false;file.ownerSignal.aborted=true;assert.throws(()=>check(stamp,file));
+});
+
+test('four-history funding requires the actual original wire, active Alice pin and existing browser source release',async()=>{
+ const old='216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8',next='22'.repeat(32),evidence='33'.repeat(32);
+ const stamp={state:{wallet:{fingerprint:'alice'},original:{leader:{parent:{host:{}},trade:{reverseOriginal:{}}}}},
+   source:{algorithmId:'leader'},sourceDigest:'source'};
+ const file={closed:false,ownerSignal:{aborted:false},flow:{}};
+ let wire=next,active=evidence;
+ const history:{evidenceSha256:string;fundingOfferWireDigest32?:string}={evidenceSha256:evidence};
+ const release={schema:5,offerWireDigest32:old,algorithm:'leader',sourceDigest32:'source',surface:'browser'};
+ const {assertCreatedFundingRelease:check}=await body('../protocol-bridge-host.ts',['assertCreatedFundingRelease'],{
+   initialFundingReleases:[release],selectedPrivateC8ReadyHistory:(wallet:string)=>{assert.equal(wallet,'alice');return history;},
+   activePrivateBrowserCandidate:()=>({evidenceSha256:active}),reverseLeaderOriginalOfferDigest:()=>wire,
+   readyBackupFilePlatform:()=> 'browser',refused:()=>Error('closed')});
+ assert.throws(()=>check(stamp,file));
+ history.fundingOfferWireDigest32=next;check(stamp,file);
+ release.offerWireDigest32='44'.repeat(32);assert.throws(()=>check(stamp,file));release.offerWireDigest32=old;
+ wire=old;assert.throws(()=>check(stamp,file));history.fundingOfferWireDigest32=old;assert.throws(()=>check(stamp,file));history.fundingOfferWireDigest32=next;
+ wire=next;active='other';assert.throws(()=>check(stamp,file));
+ active=evidence;release.sourceDigest32='other';assert.throws(()=>check(stamp,file));
+ release.sourceDigest32='source';history.fundingOfferWireDigest32=wire='00'.repeat(32);assert.throws(()=>check(stamp,file));
 });
 
 test('a held funding cursor retains and rechecks the original Created operation without treating it as the selected spend',async()=>{

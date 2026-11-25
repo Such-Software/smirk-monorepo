@@ -41,6 +41,13 @@ class P8BoundaryTest(unittest.TestCase):
         self.assertFalse(proof.custody_status_verified(c8, '1' * 40))
         wrong_status = {**readback, 'protectedStatus': {**status, 'status': 'pending'}}
         self.assertFalse(proof.custody_status_verified({**c8, 'fleetReadback': wrong_status}, fleet))
+        minimum = {**receipt, 'case32': 'a2f6af9e177824ad7657fe289f73eeb56c9a7a15905e3d2c5cc4eb8ac4a4edaf'}
+        self.assertTrue(proof.custody_status_verified(minimum, fleet))
+        for drift in ({'pairId': 'btc-xmr'}, {'case32': minimum['case32'][:-1] + '0'},
+                      {'fleetReadback': wrong_status}, {'fleetReadback': {**readback, 'localGate': 'covered_by_ci'}}):
+            with self.subTest(minimum_change=drift):
+                self.assertFalse(proof.custody_status_verified({**minimum, **drift}, fleet))
+        self.assertFalse(proof.custody_status_verified(minimum, '1' * 40))
         self.assertFalse(proof.custody_status_verified({**bob, 'case32': proof.GREEN_CASE}, fleet))
         self.assertFalse(proof.custody_status_verified({**receipt, 'case32': proof.BOB_GREEN_CASE}, fleet))
         self.assertFalse(proof.custody_status_verified(bob, '1'*40))

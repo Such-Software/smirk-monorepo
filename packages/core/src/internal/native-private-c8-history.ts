@@ -8,6 +8,8 @@ export interface PrivateC8ReadyHistory {
   readonly unsignedCaseId: string;
   readonly c8CaseId: string;
   readonly inputReceiptSha256: string;
+  /** Selected only after stock returns this case's authenticated offer wire. */
+  readonly fundingOfferWireDigest32?: string;
   readonly original: Extract<NativeRetainedHistory,{disposition:'retained-unsigned'}>['original'];
 }
 

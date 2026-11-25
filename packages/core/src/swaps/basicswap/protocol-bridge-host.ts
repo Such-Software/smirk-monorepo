@@ -2812,8 +2812,15 @@ function assertCreatedFundingRelease(stamp:BackupStamp,file:CreatedClaimFile):vo
  const leader=stamp.state.original?.leader,reverse=leader?.trade?.reverseOriginal;
  if(file.closed||file.ownerSignal.aborted||readyBackupFilePlatform(file.flow)!=='browser'||!leader?.parent.host||!reverse)throw refused();
  const offer=reverseLeaderOriginalOfferDigest(reverse,leader.parent.host,stamp.state.wallet);
- if(!initialFundingReleases.some(row=>row.schema===5&&row.offerWireDigest32===offer&&row.algorithm===stamp.source.algorithmId
-   &&row.sourceDigest32===stamp.sourceDigest&&row.surface==='browser'))throw refused();
+ const history=selectedPrivateC8ReadyHistory(stamp.state.wallet.fingerprint);
+ // A four-history actor can fund only the wire selected for that exact private build.
+ if(history&&(!history.fundingOfferWireDigest32||!/^(?!0{64}$)[0-9a-f]{64}$/.test(history.fundingOfferWireDigest32)
+   ||activePrivateBrowserCandidate()?.evidenceSha256!==history.evidenceSha256))throw refused();
+ const predecessor='216563a36fbc471fd3318427e2c1c667a58e4db59d8311db4c9a86c5612962c8';
+ if(!initialFundingReleases.some(row=>row.schema===5&&row.algorithm===stamp.source.algorithmId
+   &&row.sourceDigest32===stamp.sourceDigest&&row.surface==='browser'&&(history
+     ? row.offerWireDigest32===predecessor&&offer!==predecessor&&history.fundingOfferWireDigest32===offer
+     : row.offerWireDigest32===offer)))throw refused();
 }
 function assertInitialFundingRelease(saved:FundingContinuityState):void {
   if(saved.facts.schema===5){
