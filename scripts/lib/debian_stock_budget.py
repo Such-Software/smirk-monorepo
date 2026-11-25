@@ -38,6 +38,12 @@ PUBLICATION_RESUME = (
     '57dce5d26e11f49286f482ee704c33a2c4b9d55f45000dad7a176e2c582db47b',
 )
 
+FOURTH_PUBLICATION_RESUME = (
+    '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4',
+    '5981e1c147dc48fe0e4d03fd309a19508d857706c157d65caa128ff75d00f4f9',
+    '5d7c4d73982f2fa26c052ad277634292dc8335796035a07a5ee8ab443f9c1e71',
+)
+
 
 # A distinct successor and independently observed final receipt must be selected together.
 RETAINED_F15 = {'successorCase32': '9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4', 'terminalSha256': '83d114992ae5c7e5cfd012ba9f66e5a56748421b368fb19fd20c6da86529c301'}
@@ -852,7 +858,7 @@ def require_owned_maker_start(plan, review, review_sha, channel):
         return
     require(review['schema'] == 5 and case['pairId'] == 'btc-xmr'
             and review['action'] == {'operation':'publish'} and channel.operation == 'publish'
-            and (case['case_id'], review_sha, channel.pre_intent_resume) == PUBLICATION_RESUME
+            and (case['case_id'], review_sha, channel.pre_intent_resume) in (PUBLICATION_RESUME, FOURTH_PUBLICATION_RESUME)
             and not os.path.lexists(case['directory']), 'debian_stock_fresh_maker_only')
 
 

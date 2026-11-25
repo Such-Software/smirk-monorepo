@@ -119,6 +119,24 @@ test('both historical books and readiness bind one separately capped third book 
   {...f.controller,case:{...f.controller.case,ltc_address_sha256:h(42)}}),/stock-owner-drift/);
 });
 
+test('publish recovery requires the original unpaid stock rows and publish payload',()=>{
+ const f=fixture(),proof=verifyBtcSuccessorAccounting(f.prepare());
+ const native=nativePrechargeRows(f.profile,f.selected),precharged=withRows(f.baseline,native);
+ const {stockRows}=inspectBtcSuccessorBook(proof,precharged,f.controller);
+ const held=withRows(f.baseline,[...native,...stockRows]);
+ const original=structuredClone(held);
+ const recovered=inspectBtcSuccessorBook(proof,held,f.controller,'publish-recovery');
+ assert.equal(recovered.state,'stock-reserved');
+ assert.deepEqual(recovered.stockRows,stockRows);
+ assert.deepEqual(held,original);
+ assert.equal(recovered.sendPermission,false);
+ assert.throws(()=>inspectBtcSuccessorBook(proof,precharged,f.controller,'publish-recovery'),/original-stock-rows/);
+ const drift=structuredClone(held);
+ drift.reservations.at(-1).reportedTransactionId=h(42);
+ assert.throws(()=>inspectBtcSuccessorBook(proof,drift,f.controller,'publish-recovery'),/third-book-rows/);
+ assert.throws(()=>inspectBtcSuccessorBook(proof,held,{...f.controller,action:{operation:'accept'}},'publish-recovery'),/stock-owner-drift/);
+});
+
 test('acceptance only reuses the exact publication rows in the original third book',()=>{
  const f=fixture(),proof=verifyBtcSuccessorAccounting(f.prepare());
  const native=nativePrechargeRows(f.profile,f.selected),precharged=withRows(f.baseline,native);
