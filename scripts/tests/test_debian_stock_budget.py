@@ -575,6 +575,33 @@ class BudgetTest(unittest.TestCase):
             with self.assertRaisesRegex(b.Refusal, 'financial_selection_scope'):
                 b.read_selection(lambda *_a, **_kw: changed_grant)
 
+    def test_fourth_accept_requires_separate_exact_offer_and_retained_terminal(self):
+        review, selection, _, _ = self.handoff_fixture()
+        review = review | {'case': review['case'] | {'case_id': b._FOURTH_CASE}}
+        template = review | {'action': {'operation':'accept', 'offer_id':None, 'bid_id':None}}
+        offer = review['action']['offer_id']
+        grant = selection | {'case32':b._FOURTH_CASE, 'caseSha256':b.digest(b.canonical(review['case'])),
+                             'operation':'accept', 'publishedOfferId28':offer,
+                             'acceptTemplateSha256':b.digest(b.canonical(template)), 'preflightSha256':'e'*64}
+        def read(row):
+            raw = b.canonical(row)
+            with patch.object(b, 'CASE_SELECTION_SHA256', b.digest(raw)):
+                return b.read_selection(lambda *_a, **_kw: raw)
+        with self.assertRaisesRegex(b.Refusal,'financial_selection_scope'):
+            read(grant)
+        with patch.object(b, 'FOURTH_ACCEPT_OFFER', offer):
+            self.assertEqual(read(grant), grant)
+            self.assertEqual(b.handoff_selection(review,grant)['controllerSha256'], b.digest(b.canonical(review)))
+            for changed in (grant | {'publishedOfferId28':b._F15_OFFER}, grant | {'case32':b._F15_CASE},
+                            {k:v for k,v in (grant | {'schema':1}).items() if k not in ('publishedOfferId28','acceptTemplateSha256')}):
+                with self.assertRaisesRegex(b.Refusal,'financial_selection_scope'):
+                    read(changed)
+            for changed in (grant | {'operation':'publish'}, grant | {'publishedOfferId28':b._F15_OFFER}):
+                with self.assertRaisesRegex(b.Refusal,'handoff_template_changed'):
+                    b.handoff_selection(review,changed)
+            with patch.object(b, 'RETAINED_F15', None), self.assertRaisesRegex(b.Refusal,'financial_selection_scope'):
+                read(grant)
+
     def test_owner_attestation_binds_exact_technical_review_case_and_expiry(self):
         review, source_policy, packet, receipt = self.handoff_fixture()
         self.assertEqual(source_policy['operation'],'publish')

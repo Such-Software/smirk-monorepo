@@ -123,6 +123,42 @@ const BTC_F15_CASE='f15b3eead20b621d5a1fbf0a5265fa4911c9b27a3bbda26bdcd76fb35ff0
 const BTC_F15_TERMS='b6838dfaa395cafca1de010a70b5e93b36b8bb8cb1036b8a7d085f87362777a4';
 const BTC_F15_ACCOUNTING='35dc9a5ba6c67ffce7e32db21d4906e42d529bed38d4dc789a2f929abe9482c2';
 const BTC_F15_PUBLICATION_CHILD='c7c52068dd08135b2e238f7bce928c5b9ffca67b77b1c449462e4ad1635d2046';
+const BTC_FOURTH_CASE='9356bbb2956ec6903f0cd52866dbe826de0e1d7787a953d5025045b3b2816aa4';
+const BTC_FOURTH_KIND='btc-xmr-fourth-published-accept';
+// Supplied only by a future protected review of the real publication and wire.
+const BTC_FOURTH_PUBLICATION=null;
+const stockObjectDigest=value=>hash(Buffer.from(stable(value)));
+
+function btcPublishedAccept(row) {
+ if(row?.kind==='btc-xmr-f15b-published-accept')return BTC_FOURTH_PUBLICATION===null;
+ return row?.kind===BTC_FOURTH_KIND&&row.case32===BTC_FOURTH_CASE&&BTC_FOURTH_PUBLICATION!==null
+  &&stockObjectDigest(row)===BTC_FOURTH_PUBLICATION.rowSha256;
+}
+
+// Pure comparison only. The owning entry always passes its protected source selection.
+export function compareFourthBtcPublishedAccept(pairId,entry,publication) {
+ const row=entry.acceptSuccessor,{owner,precharge}=entry.terms??{};
+ need(publication!==null&&typeof publication==='object','private-p8-fourth-publication-closed');
+ exact(publication,['rowSha256','publicationChildSha256','publicationInputsSha256']);
+ exact(row,['schema','kind','case32','clientSourceCommit40','caseBindingSha256','publishReviewSha256',
+  'publishIntentSha256','publishReceiptSha256','offerId28','offerWireDigest32','offerExpiresAt']);
+ need(pairId==='btc-xmr'&&row.schema===1&&row.kind===BTC_FOURTH_KIND&&row.case32===BTC_FOURTH_CASE
+  &&entry.session===true&&entry.publish===null&&entry.precharge===null&&!Object.hasOwn(entry,'publishRecovery')
+  &&owner?.pairId===pairId&&precharge?.pairId===pairId&&row.clientSourceCommit40===owner.clientSourceCommit40
+  &&/^[0-9a-f]{40}$/.test(row.clientSourceCommit40)&&row.clientSourceCommit40===precharge.clientSourceCommit40
+  &&precharge.cases?.length===1&&precharge.cases[0].caseId===row.case32
+  &&Number.isSafeInteger(row.offerExpiresAt)&&row.offerExpiresAt>0&&row.offerExpiresAt<=precharge.notAfter
+  &&typeof row.offerId28==='string'&&/^[0-9a-f]{56}$/.test(row.offerId28)
+  &&entry.btcAccountingSuccessor?.case32===row.case32
+  &&entry.btcAccountingSuccessor.received?.terminal?.sha256==='83d114992ae5c7e5cfd012ba9f66e5a56748421b368fb19fd20c6da86529c301'
+  &&['caseBindingSha256','publishReviewSha256','publishIntentSha256','publishReceiptSha256','offerWireDigest32']
+   .every(k=>typeof row[k]==='string'&&HASH.test(row[k]))
+  &&Object.values(publication).every(v=>typeof v==='string'&&HASH.test(v))
+  &&stockObjectDigest(row)===publication.rowSha256,'private-p8-fourth-original-publication');
+ const inputs={owner:{...owner,childSha256:publication.publicationChildSha256},precharge,accounting:entry.btcAccountingSuccessor};
+ need(stockObjectDigest(inputs)===publication.publicationInputsSha256,'private-p8-fourth-publication-terms');
+ return row;
+}
 
 function validateBtcF15AcceptSuccessor(pairId,entry){
  const row=entry.acceptSuccessor,{owner,precharge}=entry.terms??{};
@@ -180,8 +216,9 @@ function validateLtcC8AcceptSuccessor(pairId,entry){
 }
 
 export function validatePrivateP8AcceptSuccessor(pairId,entry) {
+  if(entry.acceptSuccessor?.kind===BTC_FOURTH_KIND)return compareFourthBtcPublishedAccept(pairId,entry,BTC_FOURTH_PUBLICATION);
   if(entry.acceptSuccessor?.kind===LTC_C8_ACCEPT_KIND)return validateLtcC8AcceptSuccessor(pairId,entry);
-  if(entry.acceptSuccessor?.kind==='btc-xmr-f15b-published-accept')return validateBtcF15AcceptSuccessor(pairId,entry);
+  if(btcPublishedAccept(entry.acceptSuccessor))return validateBtcF15AcceptSuccessor(pairId,entry);
   const row=entry.acceptSuccessor;
   exact(row,['schema','kind','case32','predecessorClientSourceCommit40','clientSourceCommit40','caseBindingSha256',
     'publishReviewSha256','publishIntentSha256','publishReceiptSha256','offerId28','offerWireDigest32']);
@@ -210,7 +247,8 @@ export function validatePrivateP8AcceptSuccessor(pairId,entry) {
 
 export function verifyPrivateP8AcceptSuccessor(row,controller,facts,intentRaw,receiptRaw) {
   const binding=hash(Buffer.from(publicStockCanonical(publicStockCaseBinding(controller))));
-  const btc=row.kind==='btc-xmr-f15b-published-accept',c8=row.kind===LTC_C8_ACCEPT_KIND;
+  const btc=btcPublishedAccept(row),c8=row.kind===LTC_C8_ACCEPT_KIND;
+  if(row.kind===BTC_FOURTH_KIND)need(btc,'private-p8-fourth-publication-closed');
   need(controller.schema===5&&controller.case.pairId===(btc?'btc-xmr':'ltc-wow')&&controller.case.case_id===row.case32
     &&(!btc||String(row.offerExpiresAt)===facts?.offer?.validUntil&&Math.floor(Date.now()/1000)<row.offerExpiresAt)
     &&(!c8||String(row.offerExpiresAt)===facts?.offer?.validUntil&&controller.case.valid_until===row.ownerDeadline
@@ -296,7 +334,7 @@ function privateP8StockSelection() {
       need(pairId==='btc-xmr'&&BTC_ACCOUNTING_SUCCESSOR_CASE!==null
         &&entry.btcAccountingSuccessor?.case32===BTC_ACCOUNTING_SUCCESSOR_CASE
         &&entry.terms?.precharge?.cases?.[0]?.caseId===BTC_ACCOUNTING_SUCCESSOR_CASE
-        &&(accepting?entry.acceptSuccessor?.kind==='btc-xmr-f15b-published-accept'&&entry.session===true:entry.session===false),
+        &&(accepting?btcPublishedAccept(entry.acceptSuccessor)&&entry.session===true:entry.session===false),
       'private-p8-btc-accounting-successor-closed');
     }
     const ac2Case='ac2dc5f5a9ce9aac5c3df0d0cca01b3a6c7aa358f8fca132342ab4e7eb8f8a5c';
@@ -857,7 +895,7 @@ async function ordinaryMain(args, session=false, privateSelection=null, publishR
   const predecessorRefs=[],planTime=Math.floor(Date.now()/1000);
   let btcAccounting=null;
   if(privateSelection?.btcAccountingSuccessor){
-    const accepting=acceptSuccessor?.kind==='btc-xmr-f15b-published-accept';
+    const accepting=acceptSuccessor!==null&&btcPublishedAccept(acceptSuccessor);
     need((!publishRecovery||!accepting)&&!quietHistory&&!review.retired&&!review.completed
       &&(accepting?session&&controller.action.operation==='accept'&&facts!==null
         :!session&&controller.action.operation==='publish'&&facts===null&&!acceptSuccessor),
