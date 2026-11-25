@@ -906,3 +906,32 @@ test('BTC successor cannot use a missing selector or the old stock case to bypas
  selected=build(legacy,{btcAccountingSuccessor:{case32:prospective}});
  assert.throws(check,/private-p8-btc-accounting-successor-closed/);
 });
+
+test('stock-reserved publication recovery preserves the snapshot and never reserves again',async()=>{
+ const vm=await import('node:vm');
+ const source=fs.readFileSync(new URL('./basicswap-native-mainnet-leader.mjs',import.meta.url),'utf8');
+ const code=source.slice(source.indexOf('function reserveBtcAccountingPublication('),source.indexOf('function ac2HistoryInput('));
+ const retirement='a'.repeat(64),snapshot=Object.freeze({reserved:true}),stockRows=Object.freeze([]);
+ const controller={case:{case_id:'b'.repeat(64)}},accounting={proof:{}},review={valid_until:Math.floor(Date.now()/1000)+60};
+ const exactAttempt={index:1,resume:retirement},selection={'000.retired.json':retirement};
+ let journal=null;
+ const context=vm.createContext({
+  preIntentJournal:()=>journal,
+  inspectBtcSuccessorBook(proof,actual,input,operation){
+   assert.equal(proof,accounting.proof);assert.equal(actual,snapshot);
+   if(input){assert.equal(input,controller);assert.equal(operation,'publish-recovery');}
+   return {stockRows,state:'stock-reserved'};
+  },
+  need(value,cause){if(!value)throw Error(cause);},
+ });
+ const m=new vm.SourceTextModule(code+'\nexport {reserveBtcAccountingPublication};',{context});
+ await m.link(()=>assert.fail('runtime import'));await m.evaluate();
+ const reserve=m.namespace.reserveBtcAccountingPublication;
+ const owner={snapshot:()=>snapshot,reserveBatch:()=>assert.fail('recovery must retain the original charge')};
+ const invoke=attempt=>reserve(owner,accounting,controller,attempt,review,[],selection);
+ assert.equal(invoke(exactAttempt).snapshot,snapshot);
+ assert.throws(()=>invoke({...exactAttempt,index:2}),/already-attempted/);
+ assert.throws(()=>invoke({...exactAttempt,resume:'c'.repeat(64)}),/already-attempted/);
+ journal={node:'different'};
+ assert.throws(()=>invoke(exactAttempt),/already-attempted/);
+});

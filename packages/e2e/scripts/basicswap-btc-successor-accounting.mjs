@@ -229,7 +229,8 @@ export function inspectBtcSuccessorBook(proof,snapshot,controller=null,operation
  verifyCampaignBaseline(snapshot,baseline,[]);
  if(controller!==null){
   const c=controller.case;
-  need((operation==='publish'||operation==='accept')&&controller.schema===5&&controller.action?.operation===operation&&c?.pairId==='btc-xmr'
+  const wireOperation=operation==='publish-recovery'?'publish':operation;
+  need((wireOperation==='publish'||wireOperation==='accept')&&controller.schema===5&&controller.action?.operation===wireOperation&&c?.pairId==='btc-xmr'
    &&c.case_id===proof.case32&&c.engine_pid===enginePid&&c.stock_side==='Maker'
    &&c.stock_role==='Follower'&&c.direction==='XmrForBtc'
    &&stock.every((row,index)=>{const slot=index===0?'ltc':'wow';return row.amount===c['max_'+slot+'_exposure_atoms']
@@ -241,6 +242,7 @@ export function inspectBtcSuccessorBook(proof,snapshot,controller=null,operation
  const state=rows.length===0?'empty':rows.length===native.length?'native-precharged':'stock-reserved';
  if(controller!==null){
   if(operation==='accept')need(state==='stock-reserved','accept-original-stock-rows');
+  else if(operation==='publish-recovery')need(state==='stock-reserved','publish-recovery-original-stock-rows');
   else need(state==='native-precharged','publication-book-not-fresh');
  }
  return Object.freeze({state,

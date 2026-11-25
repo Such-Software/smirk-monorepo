@@ -250,7 +250,11 @@ class BudgetTest(unittest.TestCase):
                 parent.stock_publication_fee_basis(owner,deadline,runtime)
 
     def test_exact_prejournal_publication_can_open_fresh_maker(self):
-        case32, review_sha, retirement = b.PUBLICATION_RESUME
+        for case32, review_sha, retirement in (b.PUBLICATION_RESUME, b.FOURTH_PUBLICATION_RESUME):
+            with self.subTest(case32=case32):
+                self.check_exact_prejournal_publication(case32, review_sha, retirement)
+
+    def check_exact_prejournal_publication(self, case32, review_sha, retirement):
         with tempfile.TemporaryDirectory() as directory:
             journal = Path(directory)/'maker'
             review = self.review | {'case': self.case | {'case_id':case32, 'directory':str(journal)}}
