@@ -84,7 +84,8 @@ async function boundedArtifactFile(path, initial) {
   if (primary) throw primary;
   return value;
 }
-async function extensionInventory(path,manifestExpected=NATIVE_SETTLEMENT_RECOVERY_MANIFEST) {
+async function extensionInventory(path,manifestExpected=NATIVE_SETTLEMENT_RECOVERY_MANIFEST,
+    identityWorker=NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH) {
   const root = await directory(path), files = [], retained = new Map(); let total = 0, nodes = 0;
   async function walk(base, relative = '') {
     const before = await lstat(base, { bigint: true });
@@ -99,7 +100,7 @@ async function extensionInventory(path,manifestExpected=NATIVE_SETTLEMENT_RECOVE
         if (!info.isFile() || info.nlink !== 1n || info.size > 32n * 1024n * 1024n || total + Number(info.size) > 128 * 1024 * 1024) throw failure('artifact-bounds');
         const bytes = await boundedArtifactFile(file, info);
         total += bytes.length; files.push({ path: name, bytes: bytes.length, sha256: hash(bytes) });
-        if (['manifest.json', NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH].includes(name)) retained.set(name, bytes);
+        if (['manifest.json', identityWorker].includes(name)) retained.set(name, bytes);
       }
     }
     const after = await lstat(base, { bigint: true });
@@ -110,7 +111,7 @@ async function extensionInventory(path,manifestExpected=NATIVE_SETTLEMENT_RECOVE
   if (!manifestBytes || manifestBytes.length > 64 * 1024) throw failure('artifact-manifest');
   const manifest = JSON.parse(manifestBytes.toString('utf8'));
   if (canonical(manifest) !== canonical(manifestExpected)
-    || retained.get(NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH)?.toString('utf8') !== NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE
+    || retained.get(identityWorker)?.toString('utf8') !== NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE
     || !files.some(file => file.path === NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH)) throw failure('artifact-manifest');
   return { root, files, digest32: hash(JSON.stringify({ schema: 1, files })) };
 }
@@ -493,6 +494,13 @@ async function createWithSystem(options, ops,manifest=NATIVE_SETTLEMENT_RECOVERY
 }
 /** Internal trusted operator callbacks only. Never expose this module through wallet/UI bridges. */
 export function createNativeSettlementRecoverySupervisor(options) {return platformOwner(options,NATIVE_SETTLEMENT_RECOVERY_MANIFEST);}
+export async function checkC8DiagnosticPackage(directory,digest32) {
+  const {C8_READY_MANIFEST,C8_READY_WORKER}=await import('../../packages/e2e/scripts/native-c8-ready-diagnostic.mjs');
+  const inventory=await extensionInventory(directory,C8_READY_MANIFEST,C8_READY_WORKER);
+  if(inventory.digest32!==digest32)throw failure('artifact-digest');
+  const pages=inventory.files.filter(file=>file.path.endsWith('.html'));
+  if(pages.length!==1||pages[0].path!==NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH)throw failure('artifact-manifest');
+}
 export async function checkCreatedColdRecoveryPackage(directory,digest32,chromiumDigest32) {
   const inventory=await extensionInventory(directory,NATIVE_CREATED_COLD_VERIFICATION_MANIFEST);
   if(inventory.digest32!==digest32)throw failure('artifact-digest');

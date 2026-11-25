@@ -62,6 +62,10 @@ packages/e2e/scripts/native-p8-bob-btc-readonly.test.ts export-ignore
 packages/e2e/scripts/vite.config.private-bob-btc-readonly.ts export-ignore
 packages/e2e/scripts/native-p8-c8-cold-import-selection.json export-ignore
 packages/e2e/scripts/native-p8-c8-cold-import.mjs export-ignore
+packages/e2e/scripts/native-c8-ready-diagnostic.test.mjs export-ignore
+packages/e2e/scripts/native-p8-c8-ready-read-selection.json export-ignore
+packages/e2e/scripts/native-p8-c8-ready-read.mjs export-ignore
+packages/e2e/scripts/native-p8-c8-ready-read.test.mjs export-ignore
 packages/e2e/scripts/native-p8-capture-integration.test.mjs export-ignore
 packages/e2e/scripts/native-p8-created-cold-challenge.mjs export-ignore
 packages/e2e/scripts/native-p8-created-cold-challenge.test.mjs export-ignore

@@ -11,6 +11,8 @@ import { nativeSwapProductPlugin, readNativeProductAdmission, nativeCompileInput
 import { NATIVE_SETTLEMENT_RECOVERY_MANIFEST, NATIVE_CREATED_COLD_VERIFICATION_MANIFEST, NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE,
   NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH, NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH } from '../../../scripts/lib/native-settlement-recovery-browser.mjs';
 
+import {C8_READY_PURPOSE,C8_READY_MANIFEST,C8_READY_WORKER} from '../../e2e/scripts/native-c8-ready-diagnostic.mjs';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const hash = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex');
 const need = (value: unknown, cause: string): void => { if (!value) throw new BuildRefusal(cause); };
@@ -40,7 +42,7 @@ export function nativeRecoveryBuildFailure(error: unknown): Readonly<{ kind: str
       cause: typeof message === 'string' && PUBLIC_NATIVE_CAUSES.has(message) ? message : errno ?? 'diagnostic payload withheld', ...(errno ? { errno } : {}) });
   } catch { return Object.freeze({ kind: 'unknown', cause: 'diagnostic payload withheld' }); }
 }
-interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string; readonly purpose: 'storage-smoke' | 'ready-archive' | 'wow-ordinary-ledger' | 'wow-ordinary-send' | typeof PRIVATE_ALICE_CREATED_ARCHIVE_MODE | typeof PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE;
+interface Options { readonly admission: string; readonly admissionSha256: string; readonly walletPkg: string; readonly out: string; readonly purpose: 'storage-smoke' | 'ready-archive' | 'wow-ordinary-ledger' | 'wow-ordinary-send' | typeof PRIVATE_ALICE_CREATED_ARCHIVE_MODE | typeof PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE | typeof C8_READY_PURPOSE;
   readonly privateAliceEvidence?: string }
 function canonicalPath(path: string): boolean {
   return typeof path === 'string' && isAbsolute(path) && resolve(path) === path && dirname(path) !== path
@@ -66,9 +68,9 @@ function read(path: string, maximum: number): Buffer {
 export function admitNativeRecoveryBuild(args: readonly string[], env: NodeJS.ProcessEnv = process.env): Options {
   const flags = ['--admission', '--admission-sha256', '--wallet-pkg', '--out'];
   const privateAlice=Array.isArray(args)&&args.length===12&&args[8]==='--purpose'
-    &&isPrivateAliceCreatedRecoveryMode(args[9]!)&&args[10]==='--alice-evidence';
+    &&(isPrivateAliceCreatedRecoveryMode(args[9]!)||args[9]===C8_READY_PURPOSE)&&args[10]==='--alice-evidence';
   const ordinaryPurpose=Array.isArray(args)&&args.length===10&&args[8]==='--purpose'
-    &&['ready-archive','wow-ordinary-ledger','wow-ordinary-send'].includes(args[9]!);
+    &&['ready-archive','wow-ordinary-ledger','wow-ordinary-send',C8_READY_PURPOSE].includes(args[9]!);
   need(Array.isArray(args)&&(args.length===8||ordinaryPurpose||privateAlice)
     &&flags.every((flag,index)=>args[index*2]===flag),'exact build options required');
   const value:Options={admission:args[1]!,admissionSha256:args[3]!,walletPkg:args[5]!,out:args[7]!,
@@ -98,8 +100,11 @@ export function nativeRecoveryJsxOptions(): Readonly<{ jsx: 'automatic'; jsxImpo
   return Object.freeze({ jsx: 'automatic', jsxImportSource: 'preact' });
 }
 export function nativeRecoveryBuildPurpose(purpose: string): Readonly<{entry:string;kind:string;scope:string}> {
-  need(purpose === 'storage-smoke' || purpose === 'ready-archive' || purpose === 'wow-ordinary-ledger' || purpose === 'wow-ordinary-send' || isPrivateAliceCreatedRecoveryMode(purpose), 'fixed build purpose required');
-  return Object.freeze(purpose === 'wow-ordinary-send'
+  need(purpose === 'storage-smoke' || purpose === 'ready-archive' || purpose === 'wow-ordinary-ledger' || purpose === 'wow-ordinary-send' || purpose===C8_READY_PURPOSE || isPrivateAliceCreatedRecoveryMode(purpose), 'fixed build purpose required');
+  return Object.freeze(purpose === C8_READY_PURPOSE
+    ? { entry:'packages/extension/src/recovery/native-c8-ready-observation.ts',kind:'native-settlement-private-alice-c8-ready-observation-build',
+      scope:'Dedicated original-profile C8 Ready observation. Local authenticated reads only.' }
+    : purpose === 'wow-ordinary-send'
     ? { entry:'packages/e2e/fixtures/wow-ordinary-send.ts',kind:'wow-ordinary-send-qualification-build',
       scope:'Dedicated synthetic nonchain first-send enrollment, gesture and signer. This build alone projects WOW installation on; production remains closed. No live wallet, live submission, funding or release activation.' }
     : purpose === 'wow-ordinary-ledger'
@@ -135,6 +140,13 @@ export function admitNativeRecoveryCoreIdentity(modules: ReadonlySet<string>, ro
     for (const path of ['packages/e2e/fixtures/wow-ordinary-send-bridge.tsx', 'packages/extension/src/popup/send-handler.ts',
       'packages/extension/src/popup/ordinary-wow-enrollment.ts', 'packages/extension/src/popup/operation-auth.ts',
       'packages/extension/src/popup/singletons.ts']) need(modules.has(join(root,path)), 'ordinary send owning module missing');
+  }
+  if (purpose===C8_READY_PURPOSE) {
+    for (const path of ['keystore.js','swaps/basicswap/native-c8-ready-observation.js','swaps/basicswap/settlement-store.js'])
+      need(modules.has(join(prefix,path)), 'C8 Ready owning module missing');
+    // The immutable native glue can import the shared owner. No other browser entry is admitted.
+    for (const path of ['packages/extension/src/popup/index.tsx','packages/extension/src/recovery/native-settlement-restore.ts'])
+      need(!modules.has(join(root,path)), 'C8 Ready graph contains additional entry authority');
   }
   if (purpose==='ready-archive'||isPrivateAliceCreatedRecoveryMode(purpose)) {
     for (const path of ['packages/core/dist/keystore.js','packages/core/dist/api/client.js','packages/core/dist/chain/registry.js',
@@ -176,7 +188,9 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   need(admitted.has(options), 'original build admission required'); admitted.delete(options);
   need(!existing(options.out), 'output already exists'); privateDirectory(dirname(options.out));
   const selection = nativeRecoveryBuildPurpose(options.purpose);
-  const privateColdMode=isPrivateAliceCreatedRecoveryMode(options.purpose)?options.purpose:undefined;
+  const c8=options.purpose===C8_READY_PURPOSE;
+  const privateColdMode=isPrivateAliceCreatedRecoveryMode(options.purpose)?options.purpose:
+    c8&&options.privateAliceEvidence!==undefined?PRIVATE_ALICE_CREATED_ARCHIVE_MODE:undefined;
   const authenticatedCold=privateColdMode===PRIVATE_ALICE_CREATED_COLD_VERIFICATION_MODE;
   need((privateColdMode!==undefined)===(options.privateAliceEvidence!==undefined),'private Alice recovery evidence required');
   const native = readNativeProductAdmission(options.admission, options.admissionSha256);
@@ -197,7 +211,8 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   if(options.privateAliceEvidence!==undefined)inputs.set(options.privateAliceEvidence,privateAliceEvidenceSha256!);
   for (const path of nativeCompileInputs(ROOT)) inputs.set(join(ROOT, path), hash(read(join(ROOT, path), 16 * 1024 * 1024)));
   for (const path of ['packages/extension/src/recovery/native-settlement-recovery.html',
-    'packages/extension/scripts/build-native-settlement-recovery.ts', selection.entry, 'scripts/lib/native-settlement-recovery-browser.mjs']) {
+    'packages/extension/scripts/build-native-settlement-recovery.ts', selection.entry, 'scripts/lib/native-settlement-recovery-browser.mjs',
+    ...(c8?['packages/e2e/scripts/native-c8-ready-diagnostic.mjs']:[])]) {
     const full = join(ROOT, path); inputs.set(full, hash(read(full, 4 * 1024 * 1024)));
   }
   mkdirSync(options.out, { mode: 0o700 });
@@ -256,13 +271,15 @@ export async function buildNativeSettlementRecovery(options: Options): Promise<v
   }
   const write = (name: string, bytes: Uint8Array | string) => writeFileSync(join(extension, name), bytes, { flag: 'wx', mode: 0o600 });
   write(NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH, read(join(ROOT, 'packages/extension/src/recovery/native-settlement-recovery.html'), 16 * 1024));
-  write('manifest.json', JSON.stringify(authenticatedCold?NATIVE_CREATED_COLD_VERIFICATION_MANIFEST:NATIVE_SETTLEMENT_RECOVERY_MANIFEST, null, 2) + '\n');
-  write(NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH, NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE);
+  write('manifest.json', JSON.stringify(c8?C8_READY_MANIFEST:
+    authenticatedCold?NATIVE_CREATED_COLD_VERIFICATION_MANIFEST:NATIVE_SETTLEMENT_RECOVERY_MANIFEST, null, 2) + '\n');
+  const identityWorker=c8?C8_READY_WORKER:NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH;
+  write(identityWorker, NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_SOURCE);
   native.check();
   need(hash(read(join(options.walletPkg, 'smirk_wasm.js'), 4 * 1024 * 1024)) === hash(walletJs)
     && hash(read(join(options.walletPkg, 'smirk_wasm_bg.wasm'), 16 * 1024 * 1024)) === hash(walletWasm), 'wallet artifacts changed');
   for (const [path, digest] of inputs) need(hash(read(path, 16 * 1024 * 1024)) === digest, 'source changed during build');
-  for (const path of [NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH, 'manifest.json', NATIVE_SETTLEMENT_RECOVERY_IDENTITY_WORKER_PATH]) expectedFiles.add(path);
+  for (const path of [NATIVE_SETTLEMENT_RECOVERY_PAGE_PATH, 'manifest.json', identityWorker]) expectedFiles.add(path);
   for (const tool of tools) need(hash(read(tool.path, 256 * 1024 * 1024)) === tool.sha256, 'build tool changed');
   const files: RecoveryInventoryFile[] = []; let nodes = 0;
   const walk = (relative: string) => {
