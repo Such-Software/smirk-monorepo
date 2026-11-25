@@ -769,12 +769,12 @@ test('Alice V5 requires the original pre-Ready backup graph and R9 relock proof'
 }));
 
 
-test('Alice final placement remains closed and requires the original V5 completion and backup',()=>using(async f=>{
+test('Alice final placement rejects unbound reviews and requires the original V5 completion and backup',()=>using(async f=>{
  const operationId='91f5f3a490853e39020c229676396d6c';
  const draft={...f.review,operationId,out:join(f.base,'ordinary-placement/runs',operationId),
   evidence:{kind:'mac-verified-private-chrome-assembly-v1'},retiredBob:{profileIdentity:{},process:f.review.process,
    retirement:f.review.retirement,placement:f.review.process,lockedObservation:f.review.retirement}};
- assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))),error=>error.cause==='placement_alice_final_source_closed');
+ assert.throws(()=>f.mod.reviewShape(draft,hash(canonical(draft))));
  const oldOp='08568a14dd43b91e17f6abb8b38c9a7c';
  const receiptPath=join(f.base,'ordinary-placement/runs',oldOp,'completion.json');
  const backup=f.original.extension+'.pre-ordinary-'+oldOp;

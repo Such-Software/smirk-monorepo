@@ -130,7 +130,7 @@ const ALICE_V5_R9_RETIREMENT=Object.freeze({
  sha256:'e6e50d2d7efafa93f365745b6347448080e466072359d0cdf52cf2824f216668',
 });
 const ALICE_FINAL_OPERATION='91f5f3a490853e39020c229676396d6c';
-const ALICE_FINAL=null;
+const ALICE_FINAL=Object.freeze({"assemblyLogSha256":"c5a2f4d99bc74a600e4a04fe098dabdd74c94327bcd404d74f13fb7c4a684509","assemblyResultSha256":"9fb2224a6404aceb8892de4b7d81aee765bd4298a17b9c3b72826c1d27b10030","assemblyTerminalSha256":"8f90b5e3746af6c51db078aa73f78f0ff8e3dd7e3a15d8296de785f05397d178","candidateEvidenceSha256":"0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0","client":"8586977e907693d98e985050c04c3dd4f5bfe382","directory":"/home/jw/Build/smirk-p8-deb-20261121/lw-ac2dc5f5/actor-candidate/staged","graph":"c172d525ef4eb6f7ede4a116b9ed6c1d177d7c8a3e41897a8f729212df9d8ed2","nativeAdmissionSha256":"d2e41d113a8314b678554217bc38db44b31e88cdde55112c3455320b5102962d","nativeSource":"26969b54c61520c1a1e5c63393c3e1a2a196ab47","process":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/browser-owner.json","sha256":"048b05c4cd85d36030f2cf21dd576cf1144ac71101e356166848eb1d7fe0eff1"},"retirement":{"path":"/home/jw/Build/smirk-p8-deb-20261121/alice-native-preready-9/browser-retirement.json","sha256":"9e55b32a089ee9da3ba199f0ca78ef19f3c25af9db4de80dbbdc81aa9e171fe4"}});
 const ALICE_FINAL_PREDECESSOR=Object.freeze({
  path:BASE+'/ordinary-placement/runs/'+ALICE_V5_OPERATION+'/completion.json',
  sha256:'e3e57ed90f28d34cb82b78b30c54b67b499991d9893a1f7e4c6caa939d77a900',
