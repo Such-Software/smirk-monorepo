@@ -40,7 +40,7 @@ test('new funding and saved exact funding-intent retry are separate explicit req
 });
 test('submitted/unknown stay distinct, and retries forward exact kind plus retry choice without a chain',async()=>{
  const requests:NativeSwapSettlementRequest[]=[];show({metadata:{state:'ready',value:metadata({effects:[{kind:'msg4',digest32:hash(10),state:'unknown',attempts:2},{kind:'msg5',digest32:hash(11),state:'submitted',attempts:1},{kind:'refund',digest32:hash(12),state:'prepared',attempts:0}]})},enabledActions:['publish-msg4','release-msg5','publish-recovery:refund'],onAction:request=>{requests.push(request);}});
- assert.match(root.textContent,/Outcome unknown/);assert.match(root.textContent,/Submitted, not confirmed/);assert.match(element('msg4').textContent,/Retry exact/);
+ assert.match(root.textContent,/Outcome unknown/);assert.match(root.textContent,/Submitted, not confirmed/);assert.match(element('msg4').textContent,/Retry sending/);
  click(element('msg4'));await flush();assert.deepEqual(requests,[{action:'publish-msg4',retry:true}]);click(element('msg5'));await flush();click(element('refund'));await flush();
  assert.deepEqual(requests,[{action:'publish-msg4',retry:true},{action:'release-msg5',retry:true},{action:'publish-recovery',kind:'refund',retry:false}]);
  const blocked=element('refund-spend');blocked.removeAttribute('disabled');click(blocked);await flush();assert.ok(!requests.some(request=>request.action==='publish-recovery'&&request.kind==='refund-spend'));
@@ -131,7 +131,7 @@ test('discovery requires explicit enabled action and candidate selection never v
  show({wowDepositCandidates:[id],onAction:request=>{requests.push(request);},onWowTransactionChange:value=>selected.push(value)});
  click(element('discover-wow'));await flush();assert.deepEqual(requests,[]);
  show({revision:2,wowDepositCandidates:[id],enabledActions:['discover-wow'],onAction:request=>{requests.push(request);},onWowTransactionChange:value=>selected.push(value)});
- click(element('wow-candidate-'+id));assert.deepEqual(selected,[id]);assert.deepEqual(requests,[]);assert.match(root.textContent,/unverified WOW candidate/);
+ click(element('wow-candidate-'+id));assert.deepEqual(selected,[id]);assert.deepEqual(requests,[]);assert.match(root.textContent,/Use deposit/);
  click(element('discover-wow'));await flush();assert.deepEqual(requests,[{action:'discover-wow'}]);
 });
 

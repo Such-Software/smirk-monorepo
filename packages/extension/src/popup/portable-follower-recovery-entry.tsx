@@ -85,7 +85,7 @@ export function PortableFollowerRecoveryEntry({backendReady}:{backendReady:Promi
  return <main data-testid="portable-follower-recovery-entry" style={{padding:16,maxWidth:640,margin:'auto'}}>
   <h1>Saved swap recovery</h1>
   <p>This entry opens historical recovery without signing in or creating a wallet. Use the original encrypted file and wallet password. New funding stays unavailable.</p>
-  {!available&&<p role="status">Portable follower recovery is unavailable in this build.</p>}
+  {!available&&<p role="status">Opening a recovery file is not available on this screen. Use Saved swaps.</p>}
   <p><a data-testid="portable-recovery-return" href="popup.html" onClick={event=>{event.preventDefault();void close().then(()=>window.location.assign('popup.html')).catch(()=>{});}}>Return to wallet</a></p>
   <fieldset disabled={!available||!ready||busy||Boolean(view)}>
    <legend>Selected backend</legend>

@@ -1,3 +1,4 @@
+import {formatDeadline} from './swap-time';
 import { Button } from './Button';
 
 export interface NativeSwapRecoverySummary {
@@ -42,7 +43,7 @@ export function NativeSwapRecovery({ result, canRefresh = true, currentBackendId
     {result.state === 'not-loaded' && <p role="status">Your records have not been loaded.</p>}
     {result.state === 'loading' && <p role="status">Loading saved records…</p>}
     {result.state === 'unknown' && <p role="alert">{unavailable[result.reason]}</p>}
-    {!openingAvailable && <p role="status">{{ unavailable: 'Opening recovery records is unavailable in this build or current context.', 'full-unlock': 'A normal full wallet unlock is required before opening a recovery record.', 'persistent-window': 'Open a persistent wallet surface before opening a recovery record.', 'active-session': 'The current swap session must remain separate from opening another recovery record.' }[openingReason]}</p>}
+    {!openingAvailable && <p role="status">{{ unavailable: 'Saved swaps cannot be opened from here right now. Reopen the wallet window and try again.', 'full-unlock': 'A normal full wallet unlock is required before opening a recovery record.', 'persistent-window': 'Open a persistent wallet surface before opening a recovery record.', 'active-session': 'The current swap session must remain separate from opening another recovery record.' }[openingReason]}</p>}
     {malformed && <p role="alert">Recovery summaries are invalid. Their status is unknown.</p>}
     {rows && !malformed && (rows.length === 0 ? <p role="status">No saved records in the authenticated wallet catalog.</p>
       : <ul>{rows.map(row => {
@@ -54,7 +55,7 @@ export function NativeSwapRecovery({ result, canRefresh = true, currentBackendId
             <dt>Recovery record</dt><dd>{row.id}</dd>
             <dt>Unsigned lock transaction</dt><dd>{row.unsignedLockTxid}</dd>
             <dt>Backend identity</dt><dd>{row.backendIdentity32}</dd>
-            <dt>Initial funding deadline (Unix seconds)</dt><dd>{row.fundingValidUntil}</dd>
+            <dt>Funding deadline</dt><dd>{formatDeadline(Number(row.fundingValidUntil))}</dd>
           </dl><p>A ready record does not prove the swap was funded or completed.</p></details>
           {row.phase === 'Pending' && <p>This preparation cannot be opened as a ready recovery record.</p>}
           {!sameBackend && <p>Cannot resume with the chosen backend. Select the original backend before opening this record.</p>}

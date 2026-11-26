@@ -23,8 +23,9 @@ test('cancellation, concurrency, abort and lifecycle loss never approve',async()
   const pending=confirmAction('first');assert.equal(await confirmAction('concurrent'),false);click(buttonsByText(f.body,/^Cancel$/)[0]!);assert.equal(await pending,false);
   const escaped=confirmAction('escape');f.emit('keydown','Escape');assert.equal(await escaped,false);
   const controller=new AbortController(),aborted=confirmAction('abort',controller.signal);controller.abort();assert.equal(await aborted,false);assert.equal(await confirmAction('already aborted',controller.signal),false);
-  const hidden=confirmAction('hidden');Object.defineProperty(document,'visibilityState',{configurable:true,writable:true,value:'hidden'});f.emit('visibilitychange');assert.equal(await hidden,false);assert.equal(await confirmAction('not visible'),false);
-  Object.defineProperty(document,'visibilityState',{configurable:true,writable:true,value:'visible'});
+  const hidden=confirmAction('hidden');Object.defineProperty(document,'visibilityState',{configurable:true,writable:true,value:'hidden'});f.emit('visibilitychange');
+  assert.ok(buttonsByText(f.body,/^Continue$/).length===1,'a hidden document must not cancel the dialog');
+  Object.defineProperty(document,'visibilityState',{configurable:true,writable:true,value:'visible'});f.emit('visibilitychange');click(buttonsByText(f.body,/^Continue$/)[0]!);assert.equal(await hidden,true);
   const retired=confirmAction('retire');f.windowEvents.dispatchEvent(new Event('pagehide'));assert.equal(await retired,false);
  }finally{f.close();}
 });

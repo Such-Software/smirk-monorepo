@@ -1,7 +1,7 @@
 /** Fixed selected-relay transport under one captured wallet and backend. */
 import { api } from '@smirk/core';
 import { readSettlementLtcEvidence } from '../../../core/dist/swaps/basicswap/settlement-transport.js';
-import { NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-relay';
+import { NATIVE_PEER_LISTEN_SECONDS, NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-relay';
 import { NativeSwapForeground } from './native-swap-foreground';
 import type { NativeFollowerIo } from './native-follower-coordinator';
 export interface NativeFollowerTransportScope {
@@ -31,7 +31,7 @@ export function nativeFollowerTransport(scope:NativeFollowerTransportScope,urls:
       return Object.freeze(await Promise.all(frames.map(async frame=>{const relay=new NativeMakerRelay(capture(),relays);active.add(relay);try{return await relay.publish(frame.wire);}finally{await release(relay);}})));
     },
     listen(receive){check();if(suspending)throw Error('Native taker transport suspended.');const relay=new NativeMakerRelay(capture(),relays);active.add(relay);
-      let listener;try{listener=relay.listen(message=>{check();const selected=peer;if(selected!==null){const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));if(event.pubkey!==selected)return;}receive(message.wire);},30,peer??undefined);}catch(error){void release(relay).catch(()=>{});throw error;}
+      let listener;try{listener=relay.listen(message=>{check();const selected=peer;if(selected!==null){const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));if(event.pubkey!==selected)return;}receive(message.wire);},NATIVE_PEER_LISTEN_SECONDS,peer??undefined);}catch(error){void release(relay).catch(()=>{});throw error;}
       const owned=listener;let retirement:Promise<void>|undefined;const close=()=>retirement??=(async()=>{await owned.close();await release(relay);})();
       void owned.done.then(close,close).catch(()=>{});return Object.freeze({done:owned.done,close});
     },

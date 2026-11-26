@@ -15,7 +15,7 @@ const element=(id:string)=>{const found=byTestId(root,'native-maker-'+id);assert
 beforeEach(()=>{restore=installMiniDom();root=miniDocument.createElement('div');});
 afterEach(()=>{render(null,root as unknown as Element);restore();});
 test('default unavailability and mounting never start an owner or invoke a callback',async()=>{
- let calls=0;show({availability:undefined,actions:{onInitialize:()=>{calls++;}}});const initialize=element('initialize');assert.ok(isDisabled(initialize));initialize.removeAttribute('disabled');click(initialize);await flush();assert.equal(calls,0);assert.match(root.textContent,/Offer creation is not enabled/);
+ let calls=0;show({availability:undefined,actions:{onInitialize:()=>{calls++;}}});const initialize=element('initialize');assert.ok(isDisabled(initialize));initialize.removeAttribute('disabled');click(initialize);await flush();assert.equal(calls,0);assert.match(root.textContent,/Creating offers is not available/);
 });
 test('full unlock and persistent surface are explicit navigation, never initialization',async()=>{
  let unlock=0,persistent=0,initialize=0;const actions={onInitialize:()=>{initialize++;},onRequestFullUnlock:()=>{unlock++;},onOpenPersistentSurface:()=>{persistent++;}};

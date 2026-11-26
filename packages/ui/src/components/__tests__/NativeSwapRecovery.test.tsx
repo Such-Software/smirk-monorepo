@@ -71,7 +71,7 @@ test('Ready and matching backend alone never enable opening; refresh remains exp
  const ready = row('Ready'); render(h(NativeSwapRecovery, { result: { state: 'ready', summaries: [ready] }, currentBackendIdentity32: ready.backendIdentity32,
  onRefresh: () => { refreshes++; }, onOpen: id => { opens.push(id); } }), root as unknown as Element);
  const open = element(`native-recovery-open-${ready.id}`); assert.ok(isDisabled(open)); open.removeAttribute('disabled'); click(open); assert.deepEqual(opens, []);
- click(element('native-recovery-refresh')); assert.equal(refreshes, 1); assert.match(root.textContent, /Opening recovery records is unavailable/);
+ click(element('native-recovery-refresh')); assert.equal(refreshes, 1); assert.match(root.textContent, /cannot be opened from here/);
 });
 
 test('received-payment inspection is explicit and preserves Ready and backend restrictions',()=>{

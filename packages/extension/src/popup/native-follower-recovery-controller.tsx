@@ -10,7 +10,7 @@ import {walletKeystore} from './singletons';
 import {captureReverseHistoricalSource} from './native-reverse-historical-source';
 import {authorizeOperation} from './operation-auth';
 import {NativeSwapForeground,type NativeSwapForegroundScope} from './native-swap-foreground';
-import {NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
+import {NATIVE_PEER_LISTEN_SECONDS,NativeMakerRelay,nativeMakerRelaySelection} from './native-maker-relay';
 import {readNativeSwapRecoverySourcePolicy} from './native-swap-policy';
 import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
@@ -219,7 +219,7 @@ export class NativeFollowerRecoveryController {
  scanMessages(urls:readonly string[]):void{this.#check();this.#foreground.assertCurrent();if(this.#busy||this.#listening)return fail('busy');const relays=nativeMakerRelaySelection(urls),epoch=this.#foreground.capture();
   const relay=new NativeMakerRelay({signal:epoch.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-172800),assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:terminal=>this.#trackTerminal(terminal)},relays);
   this.#relays.add(relay);
-  try{const listener=relay.listen(message=>{try{this.addMessage(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));}catch{/* Unverified ingress cannot authorize a recovery transition. */}});
+  try{const listener=relay.listen(message=>{try{this.addMessage(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));}catch{/* Unverified ingress cannot authorize a recovery transition. */}},NATIVE_PEER_LISTEN_SECONDS);
    epoch.assertCurrent();this.#check();this.#listening=true;this.#messageScan='listening';
    const terminal=(async()=>{let outcome:NativeFollowerRecoveryView['messageScan']='unknown',primary:unknown;
     try{outcome=await listener.done;}catch(error){primary=error;}

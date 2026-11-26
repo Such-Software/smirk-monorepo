@@ -327,7 +327,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <label>Privacy asset<select data-testid="native-pair-privacy" style={inputStyle} value={pair.privacy} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${pair.utxo}-${event.currentTarget.value}`});}}>
     <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option></select></label>
   </div>}
-  {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} transaction and recovery testing is in progress. New swaps for this pair are unavailable in this build.</p>}
+  {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
   {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow',`${utxoSymbol} for ${privacySymbol}`],['wow-for-ltc',`${privacySymbol} for ${utxoSymbol}`]] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
@@ -346,7 +346,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
      </div></details>
-     {!props.reverseRequesterAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
+     {!props.reverseRequesterAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
      {props.reverseRequesterAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
@@ -361,7 +361,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div><NativeFollowerPanel message={message} pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount(pair.privacy,takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
@@ -430,7 +430,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
-    {!props.reverseMakerAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
+    {!props.reverseMakerAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
@@ -443,7 +443,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     if((action==='accept-intent'||action==='take-handoff')&&(!fee||!/^[1-9][0-9]{0,19}$/.test(fee)||BigInt(fee)>0xffffffffffffffffn))return;
     report(invoke(manager=>manager.requestReverseMaker(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee??undefined)));}} />
    </>}
-   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
+   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
     onSettings={()=>{void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} />}
