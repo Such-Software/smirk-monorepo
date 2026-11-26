@@ -91,7 +91,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     stages={takerStages(taker,u,q)} nowMs={props.nowMs} expiresAtSec={phase==='selected'?(taker.tradeDeadline??undefined):undefined} expiresLabel="The other side's offer"
     confirmations={taker.claimCredit?.state==='waiting'?[{label:`${u} received`,current:taker.claimCredit.confirmations,required:taker.claimCredit.minimumConfirmations}]:undefined}
     notice={takerNotice(taker,u,q,props.message??null,new Date(props.nowMs??Date.now()),sec=>formatDeadline(sec,props.nowMs,'matures'))}
-    recovery={fundsLocked(phase!)?{auto:AUTO_REFUND_SHIPPED,summary:AUTO_REFUND_SHIPPED?`Keep this window open. If the other side stops, your ${q} is refunded without any action from you.`:`If the other side stops, you can refund your ${q} after the lock expires. Keep your recovery file and this window open.`,refundAtSec:taker.tradeDeadline??undefined}:undefined}
+    recovery={fundsLocked(phase!)?{auto:AUTO_REFUND_SHIPPED,summary:AUTO_REFUND_SHIPPED?`Keep this window open. If the other side stops, your ${q} is refunded without any action from you.`:`If the other side stops, you can refund your ${q} after the lock expires. The exact refund time is not known yet. Keep your recovery file and this window open.`}:undefined}
     txids={[...(taker.signedDeposit?.txid32?[{label:`${q} lock transaction`,id:taker.signedDeposit.txid32,explorerUrl:explorerFor(pair.privacy,taker.signedDeposit.txid32)}]:[]),...(taker.economic?.effect?.localId?[{label:`${u} claim transaction`,id:String(taker.economic.effect.localId),explorerUrl:explorerFor(pair.utxo,String(taker.economic.effect.localId))}]:[])]}
     primary={primary}/>
    <details class="native-swap-card"><summary>Advanced: manual steps</summary>
