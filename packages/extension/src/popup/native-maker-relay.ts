@@ -161,7 +161,7 @@ export class NativeMakerRelay {
         owned?.close(); resolve(acknowledged);
       };
       const canceled = () => finish(false);
-      const timer = setTimeout(() => finish(false), 8000);
+      const timer = setTimeout(() => finish(false), 20000);
       this.#controller.signal.addEventListener('abort', canceled, { once: true });
       try {
         this.#live(parsed.expiration); owned = this.#socket(url);

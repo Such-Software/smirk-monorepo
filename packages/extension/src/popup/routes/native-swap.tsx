@@ -42,6 +42,8 @@ export interface NativeSwapRouteProps {
  readonly onOpenFollowerRecovery:(file:File,signal:AbortSignal)=>Promise<void>;
  readonly onScanOffers:(relays:readonly string[],signal:AbortSignal)=>Promise<void>;
  readonly onFullUnlock: (password: string) => Promise<void>;
+ /** Unlock again with a session long enough for the whole swap. The password is entered inline; it is never stored. */
+ readonly onExtendUnlock?: (password: string) => Promise<void>;
  readonly onCancelUnlock: () => void;
  readonly onOpenPersistent: () => Promise<void>;
 }
@@ -128,7 +130,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const invalidatePublicOffer = () => { publicEpoch.current++; publicPending.current=false; setPublicPreparing(false); setPublicOffer(null); setPublicCopy(null); };
  useLayoutEffect(() => { invalidatePublicOffer(); return () => { publicEpoch.current++; }; },
   [props.manager, route.current, props.draftScope?.fingerprint, props.draftScope?.backendUrl, props.draftScope?.apiStyle, props.draftScope?.apiEpoch, props.walletExpiryMs, unlocking]);
- const startUnlock = () => { invalidatePublicOffer(); setUnlocking(true); };
+ const [extendMode,setExtendMode]=useState(false);
+ const startUnlock = () => { invalidatePublicOffer(); setExtendMode(false); setUnlocking(true); };
+ const startExtend = () => { invalidatePublicOffer(); setExtendMode(true); setUnlocking(true); };
 
  useEffect(() => {
   const manager = props.manager;
@@ -357,9 +361,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow',`${utxoSymbol} for ${privacySymbol}`],['wow-for-ltc',`${privacySymbol} for ${utxoSymbol}`]] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
-  {unlocking ? <div data-testid="native-full-unlock"><p>A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.</p>
-   <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await props.onFullUnlock(password); if (!alive.current) return; setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
-   <Button variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); }}>Cancel full unlock</Button>
+  {unlocking ? <div data-testid="native-full-unlock"><p>{extendMode?`Enter your password to keep the wallet unlocked while this swap runs (about ${Math.ceil((nativePairCompletionBudgetSeconds(pair)+1800)/3600)} hours). It locks again after that.`:'A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.'}</p>
+   <LockScreen onUnlock={async password => { if (!alive.current || latest.current !== props) throw Error('The full unlock view changed.'); await (extendMode&&props.onExtendUnlock?props.onExtendUnlock(password):props.onFullUnlock(password)); if (!alive.current) return; setExtendMode(false); setUnlocking(false); setMessage('Wallet unlocked. Review the current terms or saved record and choose the action again.'); }} />
+   <Button variant="secondary" onClick={() => { props.onCancelUnlock(); setUnlocking(false); setExtendMode(false); }}>Cancel</Button>
   </div> : section === 'browse' && effectiveDirection==='wow-for-ltc' ? <div>
    {view?.reverseLeader?<NativeReverseLeaderPanel view={view.reverseLeader} sourceAvailable={Boolean(view.reverseAvailability.requester)} canPrepareSettlement={Boolean(props.reverseRequesterAvailable)&&validWowFee(sweepFee)} onAction={(action,id)=>{if(!view)return;
     const fee=action==='prepare-settlement'?parseAmount(pair.privacy,sweepFee):undefined;if(action==='prepare-settlement'&&(fee===null||fee===undefined||fee<=0n))return;
@@ -376,7 +380,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      {props.reverseRequesterAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
-     {props.reverseRequesterAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={()=>{void navigate('settings');}}>Auto-lock settings</Button>}
+     {props.reverseRequesterAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
      {view?.reverseOffers.map(offer=><article key={offer.digest32} data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33}><p>Receive {atomicToText(offer.proposal.amount_from,pair.privacy)} {privacySymbol} and pay {atomicToText(offer.proposal.amount_to,pair.utxo)} {utxoSymbol}.</p>
       <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}.</p><Button disabled={!view.reverseAvailability.requester||view.busy} onClick={()=>{if(view.reverseAvailability.requester&&!view.busy)report(invoke(manager=>manager.takeReverseOffer(offer.digest32,{scopeKey:view.scopeKey,revision:view.revision})));}}>Review and take offer</Button></article>)}
     </div>}
@@ -394,7 +398,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
    onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
-   onSettings={()=>{invalidatePublicOffer();void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
+   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div class="native-swap-stack">
    <p class="native-swap-description">Resume a saved swap on this device, or open an encrypted recovery file. Keep your original wallet data and recovery file.</p>
@@ -460,7 +464,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
-    {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={()=>{void navigate('settings');}}>Auto-lock settings</Button>}
+    {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
     <Button testid="reverse-maker-initialize" disabled={!pairQualified||!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
    </>}
    {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per {privacySymbol} transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,pair.privacy):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
@@ -472,7 +476,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.reverseMaker&&view.taker&&<NativeFollowerPanel message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
-    onSettings={()=>{void navigate('settings');}} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} />}
+    onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} />}
    {view?.reverseMaker&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
