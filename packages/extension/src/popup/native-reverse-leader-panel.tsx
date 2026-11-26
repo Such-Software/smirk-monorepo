@@ -12,7 +12,7 @@ export function NativeReverseLeaderPanel({sourceAvailable,view,onAction,canPrepa
  const button=(action:ReverseLeaderAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-leader-${action}`} disabled={!sourceAvailable||view.busy||view.foregroundSuspended||!enabled||view.phase==='closed'} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
  return <section data-testid="native-reverse-leader-panel"><h2>Continue the {pair.privacy.toUpperCase()} for {pair.utxo.toUpperCase()} swap</h2>
   <p>Pay {atomicToText(view.economicAmounts.ltcAtoms,pair.utxo)} {pair.utxo.toUpperCase()} and receive {atomicToText(view.economicAmounts.wowAtoms,pair.privacy)} {pair.privacy.toUpperCase()}.</p>
-  {!sourceAvailable&&<p role="status">This swap direction is unavailable in this build.</p>}
+  {!sourceAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
   {view.inboxLimited&&<p role="status">Message limit reached. Close this session and review its recovery options.</p>}
   {view.foregroundSuspended&&<Button testid="reverse-leader-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(current(true))onAction('resume');}}>Resume swap</Button>}
   {['leader-prepared','accept-prepared','awaiting-msg3'].includes(view.phase)&&!view.recoveryCatalogEnrolled&&<div>

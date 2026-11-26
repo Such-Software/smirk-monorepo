@@ -1,4 +1,5 @@
 import type {NativeSwapDeadlineObservation} from '@smirk/core';
+import {formatDeadline} from './swap-time';
 import {NativeSwapDeadlines} from './NativeSwapDeadlines';
 import {useLayoutEffect,useRef,useState} from 'preact/hooks';
 import {Button} from './Button';
@@ -104,8 +105,9 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
  };
  const action=(id:string,label:string,request:NativeSwapSettlementRequest)=>{
   const name=control(request),enabled=context&&permitted(request),reason=props.refusalReasons?.[name];
-  return <div><Button testid={`native-settlement-${id}`} variant="secondary" disabled={!enabled||busy} onClick={()=>run(props.onAction?()=>props.onAction!(Object.freeze({...request})):undefined,enabled,false,()=>permitted(request,latest.current))}>{label}</Button>
-   {!enabled&&<p>{reason?reasons[reason]:reasons['not-admitted']}</p>}</div>;
+  // Unavailable actions are hidden from people, never shown as disabled buttons with a generic refusal.
+  return <div hidden={!enabled}>{!enabled&&reason&&reason!=='not-admitted'&&<p>{reasons[reason]}</p>}<Button testid={`native-settlement-${id}`} variant="secondary" disabled={!enabled||busy} onClick={()=>run(props.onAction?()=>props.onAction!(Object.freeze({...request})):undefined,enabled,false,()=>permitted(request,latest.current))}>{label}</Button>
+   </div>;
  };
  const effect=(kind:NativeSwapEffectKind)=>metadata?.effects.find(value=>value.kind===kind);
  const retry=(kind:NativeSwapEffectKind)=>{const value=effect(kind);return Boolean(value&&(value.state!=='prepared'||value.attempts>0));};
@@ -125,8 +127,8 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
    <p>Recovery data is available. This alone does not prove funding or completion.</p>
    <p>{metadata.watchAcknowledged?'Joint-address watch registration acknowledged.':'No watch registration acknowledgement in this snapshot.'} A registered watch does not guarantee monitoring while the wallet is closed or suspended.</p>
    <p>{metadata.fundingObserved?'The selected backend reports funding observation. This is not independent confirmation.':'No funding observation is recorded in this snapshot. This does not prove absence.'}</p>
-   <dl><dt>Unsigned {utxoSymbol} lock transaction</dt><dd>{metadata.unsignedLockTxid}</dd><dt>Initial funding deadline (Unix seconds)</dt><dd>{metadata.fundingValidUntil}</dd>
-    <dt>MSG4 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg4}</dd><dt>MSG5 expiry (Unix seconds)</dt><dd>{metadata.messageExpiresAt.msg5}</dd>
+   <dl><dt>Unsigned {utxoSymbol} lock transaction</dt><dd>{metadata.unsignedLockTxid}</dd><dt>Funding deadline</dt><dd>{formatDeadline(Number(metadata.fundingValidUntil))}</dd>
+    <dt>Lock confirmation expires</dt><dd>{formatDeadline(Number(metadata.messageExpiresAt.msg4))}</dd><dt>Release expires</dt><dd>{formatDeadline(Number(metadata.messageExpiresAt.msg5))}</dd>
     <dt>Swap {privacySymbol} watch address</dt><dd>{metadata.wowWatchAddress}</dd><dt>{privacySymbol} restore height</dt><dd>{metadata.wowRestoreOrigin}</dd></dl>
    <details><summary>Recovery identifiers</summary><dl><dt>Session</dt><dd>{metadata.session32}</dd><dt>Graph</dt><dd>{metadata.graphDigest32}</dd><dt>Checkpoint</dt><dd>{metadata.checkpointDigest32}</dd><dt>Revision</dt><dd>{metadata.checkpointRevision}</dd></dl></details>
    <NativeSwapDeadlines observation={metadata.deadlines??null} utxoSymbol={utxoSymbol}/>
@@ -140,7 +142,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
     <Button testid="native-settlement-backup-prepare" variant="secondary" disabled={!context||busy||props.foregroundSuspended||!metadata?.watchAcknowledged||!props.backupPreparationAvailable||!props.onPrepareBackupFile}
      onClick={()=>run(props.onPrepareBackupFile,Boolean(metadata?.watchAcknowledged&&props.backupPreparationAvailable&&!props.foregroundSuspended),false,
       ()=>latest.current.backupFile?.phase==='not-prepared'&&Boolean(latest.current.backupPreparationAvailable)&&!latest.current.foregroundSuspended&&!latest.current.busy)}>Prepare recovery file</Button>
-    {!props.backupPreparationAvailable&&<p>Recovery file preparation is unavailable in this build.</p>}
+    {!props.backupPreparationAvailable&&<p>The recovery file cannot be prepared right now. Reopen the wallet window and try again.</p>}
     {!metadata?.watchAcknowledged&&<p>Register the swap watch before preparing this recovery file.</p>}
    </div>}
    {props.backupFile?.phase==='ready-to-save'&&<div><p>Choose where to save the encrypted recovery file.</p>
@@ -169,26 +171,26 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
    {props.backupFile?.phase==='failed'&&<p role="alert">The recovery file action did not complete. Keep any saved file and review this swap.</p>}
    {props.backupFile?.phase==='closed'&&<p>Recovery file actions are closed.</p>}
   </section>
-  <h3>Explicit actions</h3><p>Every action still requires the wallet's current custody, source and recovery checks.</p>
-  <p>Watch registration shares a view-only credential for this swap with the selected backend after confirmation.</p>
-  {action('watch','Review joint-address watch registration',{action:'register-wow-watch'})}
+  <h3>Next step</h3>
+    {action('watch','Review joint-address watch registration',{action:'register-wow-watch'})}
   {action('fund',`Review initial ${utxoSymbol} funding`,{action:'fund-lock'})}
+  <details><summary>Recovery</summary>
   {action('retry-funding','Retry exact saved funding transaction',{action:'retry-funding-intent'})}
-  <p>Saved funding-intent retry is separate from new funding and cannot create a replacement transaction.</p>
-  {action('discover-wow',`Find unverified ${privacySymbol} deposit candidates`,{action:'discover-wow'})}
+    {action('discover-wow',`Look for the ${privacySymbol} deposit`,{action:'discover-wow'})}
   {(props.wowDepositCandidates??[]).filter(hex).slice(0,16).map(id=><Button key={id} testid={`native-settlement-wow-candidate-${id}`} variant="secondary"
    disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
    onClick={()=>{if(stillRendered()&&!busy&&!props.foregroundSuspended&&latest.current.wowDepositCandidates?.includes(id))props.onWowTransactionChange?.(id);}}>
-   Select unverified {privacySymbol} candidate …{id.slice(-12)}</Button>)}
+   Use deposit …{id.slice(-12)}</Button>)}
   <label>Candidate {privacySymbol} transaction ID<input data-testid="native-settlement-wow-transaction" autoComplete="off" autoCapitalize="none" spellcheck={false} aria-invalid={candidate&&!hex(candidate)?true:undefined} value={candidate} maxLength={64} disabled={!context||busy||props.foregroundSuspended||!props.onWowTransactionChange}
    onInput={event=>{const value=event.currentTarget.value;if(stillRendered()&&!busy&&!props.foregroundSuspended&&value.length<=64)props.onWowTransactionChange?.(value);}}/></label>
   {candidate&&!hex(candidate)&&<p role="alert">Enter exactly 64 lowercase hexadecimal characters.</p>}
   <p>A transaction ID is only a candidate. Native verification must establish the original joint output and its chain conditions.</p>
   {action('observe-wow',`Verify candidate ${privacySymbol} deposit`,{action:'observe-wow',transaction32:candidate})}
-  {action('msg4',retry('msg4')?'Retry exact MSG4':'Review and publish MSG4',{action:'publish-msg4',retry:retry('msg4')})}
-  {action('msg5',retry('msg5')?'Retry exact MSG5':'Review MSG5 release',{action:'release-msg5',retry:retry('msg5')})}
+  {action('msg4',retry('msg4')?'Retry sending the lock confirmation':'Send lock confirmation',{action:'publish-msg4',retry:retry('msg4')})}
+  {action('msg5',retry('msg5')?'Retry release':'Release to the other side',{action:'release-msg5',retry:retry('msg5')})}
   {action('prepare-sweep',`Review fixed ${privacySymbol} sweep preparation`,{action:'prepare-wow-sweep'})}
   {(['refund','refund-spend','wow-sweep'] as const).map(kind=><div key={kind}>{action(kind,`${retry(kind)?'Retry exact':'Review and publish fixed'} ${effectLabel(kind)}`,{action:'publish-recovery',kind,retry:retry(kind)})}</div>)}
+  </details>
   <Button testid="native-settlement-refresh" variant="secondary" disabled={!context||busy||props.foregroundSuspended||!props.onRefresh} onClick={()=>run(props.onRefresh,!props.foregroundSuspended,false,()=>!latest.current.foregroundSuspended&&!latest.current.busy)}>Refresh current metadata</Button>
   <p>Closing this view does not cancel the swap, delete recovery records or release inputs.</p>
   <Button testid="native-settlement-close-view" variant="secondary" disabled={!context||!props.onCloseView} onClick={()=>run(props.onCloseView,true,true)}>Close view</Button>

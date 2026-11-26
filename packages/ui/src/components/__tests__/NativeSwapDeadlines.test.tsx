@@ -6,11 +6,11 @@ test('explicit Bitcoin presentation keeps the same observed timing without Litec
  const html=render(h(NativeSwapDeadlines,{observation:row,utxoSymbol:'BTC'}));
  assert.ok(html.includes('Bitcoin block 110'));
  assert.ok(!html.includes('Litecoin'));
- assert.ok(html.includes('115360 Unix seconds'));
+ assert.ok(html.includes('days ago'));
  assert.ok(html.includes('Fresh native checks'));
 });
 test('display separates time maturity, safety cutoff, block-height recovery and source trust',()=>{
- const html=render(h(NativeSwapDeadlines,{observation:row}));for(const value of ['115360 Unix seconds','111760 Unix seconds','Litecoin block 110','not independent chainwork verification','Fresh native checks'])assert.ok(html.includes(value));
+ const html=render(h(NativeSwapDeadlines,{observation:row}));for(const value of ['days ago','Litecoin block 110','not independent chainwork verification','Fresh native checks'])assert.ok(html.includes(value));
  assert.ok(!html.includes('<button'));
 });
 test('missing and malformed historical timing never invents a maturity',()=>{

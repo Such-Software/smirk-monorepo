@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef } from 'preact/hooks';
 
 let requestOpen = false;
 
-/** Explicit in-app consent works in native WebViews without a browser dialog delegate. */
+/** A hidden document no longer cancels the dialog (tab switch, screenshot tools, popup blur); pagehide and abort still do.
+ * Explicit in-app consent works in native WebViews without a browser dialog delegate. */
 function requestAction(message: string, confirmation: boolean, signal?: AbortSignal): Promise<boolean> {
   if (requestOpen || typeof document === 'undefined' || typeof window === 'undefined'
-    || !document.body || document.visibilityState !== 'visible' || signal?.aborted) return Promise.resolve(false);
+    || !document.body || signal?.aborted) return Promise.resolve(false);
   requestOpen = true;
   const previousFocus = document.activeElement;
   const host = document.createElement('div');
@@ -19,7 +20,6 @@ function requestAction(message: string, confirmation: boolean, signal?: AbortSig
     const finish = (accepted: boolean) => {
       if (closed) return;
       closed = true;
-      document.removeEventListener('visibilitychange', visibility);
       document.removeEventListener('focusin', focus, true);
       document.removeEventListener('keydown', keyboard, true);
       window.removeEventListener('pagehide', abort);
@@ -31,7 +31,6 @@ function requestAction(message: string, confirmation: boolean, signal?: AbortSig
       resolve(accepted);
     };
     const abort = () => finish(false);
-    const visibility = () => { if (document.visibilityState !== 'visible') finish(false); };
     const first = () => cancel ?? proceed;
     const focus = () => { if (!closed && panel && !panel.contains(document.activeElement)) first()?.focus(); };
     const keyboard = (event: KeyboardEvent) => {
@@ -45,12 +44,11 @@ function requestAction(message: string, confirmation: boolean, signal?: AbortSig
         next?.focus();
       }
     };
-    document.addEventListener('visibilitychange', visibility);
     document.addEventListener('focusin', focus, true);
     document.addEventListener('keydown', keyboard, true);
     window.addEventListener('pagehide', abort, { once: true });
     signal?.addEventListener('abort', abort, { once: true });
-    if (signal?.aborted || document.visibilityState !== 'visible') { finish(false); return; }
+    if (signal?.aborted) { finish(false); return; }
     try {
       render(<div style={{ position: 'fixed', inset: 0, zIndex: 100001, background: 'rgba(0,0,0,0.75)', display: 'grid', placeItems: 'center', padding: 16 }}>
         <div ref={element => { panel = element; }} role="dialog" aria-modal="true" aria-labelledby="action-dialog-title" aria-describedby="action-dialog-message"

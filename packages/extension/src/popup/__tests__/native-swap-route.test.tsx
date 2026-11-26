@@ -109,7 +109,7 @@ test('detached action cannot operate on a replaced parent manager', async () => 
 });
 test('Browse states unavailable without discovery; Saved loads only on explicit request', async () => {
  let loads = 0; const props = { ...base(), onLoadRecoveries: async () => { loads++; } }; show(props); await flush();
- click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Taker browsing is unavailable/); assert.equal(loads, 0);
+ click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Browsing offers is not available right now/); assert.equal(loads, 0);
  click(buttonsByText(root, /^Saved swaps$/)[0]!); await flush(); assert.equal(loads, 0); click(byTestId(root, 'native-recovery-refresh')!); await flush(); assert.equal(loads, 1);
  assert.ok(!root.textContent.includes('No recovery records were found'));
 });

@@ -31,6 +31,9 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const wallNow = Date.now.bind(Date);
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+/** Real peers answer in minutes, not seconds. Protocol listens use the long window; offer scans keep 30 s. */
+export const NATIVE_PEER_LISTEN_SECONDS = 300;
+export const NATIVE_PEER_LISTEN_MAX_SECONDS = 900;
 export class NativeMakerRelayRefusal extends Error {
   constructor(readonly cause: 'selection' | 'scope' | 'event' | 'busy' | 'closed' | 'bounds') {
     super(`Native swap relay refused: ${cause}.`);
@@ -185,7 +188,7 @@ export class NativeMakerRelay {
   }
   listen(onMessage: (message: NativeMakerRelayMessage) => void, seconds = 30, author?: string): NativeMakerRelayListener {
     if (this.#listening) return refuse('busy');
-    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 30 || author !== undefined && !hash(author)) return refuse('bounds');
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > NATIVE_PEER_LISTEN_MAX_SECONDS || author !== undefined && !hash(author)) return refuse('bounds');
     this.#check();
     let subscription: string;
     try { subscription = 'smirk-native-' + globalThis.crypto.randomUUID(); } catch { return refuse('scope'); }

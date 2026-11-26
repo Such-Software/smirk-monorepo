@@ -1,10 +1,11 @@
 import type {NativeSwapDeadlineObservation} from '@smirk/core';
 import {nativeSwapDeadlineObservation} from '@smirk/core';
+import {formatRelative} from './swap-time';
 function time(value:string|null):string {
  if(value===null)return 'Unknown until confirmed parent inclusion is observed';
  const seconds=BigInt(value),milliseconds=seconds*1000n;
- if(milliseconds>8_640_000_000_000_000n)return `${value} Unix seconds`;
- return `${new Date(Number(milliseconds)).toLocaleString()} (${value} Unix seconds)`;
+ if(milliseconds>8_640_000_000_000_000n)return 'a date too far away to display';
+ return `${new Date(Number(milliseconds)).toLocaleString()} (${formatRelative(Number(seconds))})`;
 }
 /** These estimates never enable a button or authorize a recovery effect. */
 export function NativeSwapDeadlines({observation,utxoSymbol='LTC'}:{readonly observation:NativeSwapDeadlineObservation|null;readonly utxoSymbol?:'BTC'|'LTC'}) {

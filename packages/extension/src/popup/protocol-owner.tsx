@@ -45,7 +45,7 @@ import { readyBackupMetadata, assertBackupMetadataUnchanged, nativeBackupArtifac
 import { NativeSwapForeground, NativeSwapForegroundRefusal, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
 import { NativeMakerCoordinator, type NativeMakerPublication, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
-import { NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
+import { NATIVE_PEER_LISTEN_SECONDS, NativeMakerRelay, nativeMakerRelaySelection, type NativeMakerRelayListener } from './native-maker-relay';
 import { assertFirstMakerConstraints, assertFirstMakerFundingCaps, makerWowTip, makerWowFeeQuote, assertMakerOrigin, makerSweepFeeCap, makerSettlementPolicy, assertMakerInitialFundingAdmission, NativeMakerSettlementPolicyRefusal } from './native-maker-settlement-policy';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
@@ -686,7 +686,7 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
     },
     listen(onMessage){
       current();if(suspension)return fail('foreground');receiver??=new NativeMakerRelay(scope(),relays);
-      const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();});
+      const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();},NATIVE_PEER_LISTEN_SECONDS);
       listeners.add(listener);
       void listener.done.finally(()=>{const terminal=listener.close();track(terminal);void terminal.finally(()=>listeners.delete(listener)).catch(()=>{});}).catch(()=>{});
       current();return listener;

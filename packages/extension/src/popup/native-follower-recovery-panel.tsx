@@ -35,7 +35,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
    <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
-    <p role="status">Release scan: {view.messageScan}.</p><p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 30 seconds.</p>
+    <p role="status">Release scan: {view.messageScan}.</p><p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 5 minutes.</p>
     <Button testid="native-saved-scan" disabled={!live||view.listening||!props.relays.length} onClick={()=>{if(live&&!view.listening&&props.relays.length)props.onScan();}}>Scan selected relays for release messages</Button>
     <label>Paste an encrypted maker release event<textarea data-testid="native-saved-message" maxLength={73728} value={text} disabled={!live}
      onInput={event=>{if(live)setText(event.currentTarget.value);}} style={{display:'block',width:'100%',boxSizing:'border-box'}}/></label>

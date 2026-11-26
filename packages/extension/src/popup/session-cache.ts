@@ -5,7 +5,7 @@ import {
   clampAutoLockMinutes, sweepLegacyBtcLtc, LEGACY_WALLET_KEY,
   type SessionCachePayload, type UnlockedWallet, type LegacySweepResult,
 } from '@smirk/core';
-import { storage, walletKeystore, sessionStorage, utxoSpendLedger } from './singletons';
+import { storage, walletKeystore, sessionStorage, utxoSpendLedger, uiDrafts } from './singletons';
 import { clearCachedActiveNostrKey } from './nostr-vault';
 import { ensureSessionSecrets } from './session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
@@ -23,6 +23,8 @@ export async function clearSessionCache(): Promise<void> {
     // drops the session drops it too.
     sessionStorage.remove(DAPP_FLOW_GRACE_KEY),
     clearCachedActiveNostrKey(),
+    // Drafts are public form text, but they belong to the session that is ending.
+    uiDrafts.clear(),
   ]);
 }
 
