@@ -3579,6 +3579,7 @@ function followerPartsDigest(parts:readonly Uint8Array[]):string {
 }
 const followerFailures=new WeakMap<object,Readonly<{primary:unknown;cleanup:readonly unknown[]}>>();
 function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]):never {
+  try{const e=primary as {name?:string;message?:unknown;stack?:unknown;cause?:unknown};console.error('[swap-owner] follower owner failure',{name:e?.name,cause:e?.cause,message:String(e?.message??primary).slice(0,500),stack:String(e?.stack??'').slice(0,2500),cleanup:cleanup.length});}catch{/* diagnostics only */}
   let error:ProtocolOwnerRefusal;try{error=followerRefusal(primary);}catch{error=new ProtocolOwnerRefusal('artifact');}
   followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));throw error;
 }
