@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {ordinarySourceFixture} from './ordinary-source-fixture';
 import {nativePairFromAssets} from '../swaps/basicswap/chain-pair';
 import {extensionPageOk} from '../internal/extension-page';
+import {extensionPageOkFor} from './extension-page-fixture';
 
 const h=(c:string)=>c.repeat(64);
 const source={nativeInputsDigest32:h('1'),productWasmDigest32:h('2'),productGlueDigest32:h('3'),walletWasmDigest32:h('4')};
@@ -49,4 +50,11 @@ test('extension page identity pins Chrome ids and accepts a Firefox moz-extensio
     assert.equal(extensionPageOk(id,{id:'smirk@such.software'}),true);assert.equal(extensionPageOk(id,{}),false);
     g2.location={protocol:'https:',hostname:'example.com'};assert.equal(extensionPageOk(id,{id}),false);
   }finally{g2.location=prior;}
+});
+
+test('an unpacked build with a build-derived admission accepts its own non-store extension id, a hand-pinned row does not',()=>{
+  const pinned='a'.repeat(32),other='b'.repeat(32),location={protocol:'chrome-extension:',hostname:other};
+  assert.equal(extensionPageOkFor(location,null)(pinned,{id:other}),false);
+  assert.equal(extensionPageOkFor(location,{surface:'browser'})(pinned,{id:other}),true);
+  assert.equal(extensionPageOkFor(location,{surface:'browser'})(pinned,{id:pinned}),false);
 });
