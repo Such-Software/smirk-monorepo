@@ -16,3 +16,10 @@ test('a saved selection is returned as stored even when it differs from the live
   const saved:BackendConfig={url:'https://other.example/api/v1',apiStyle:'flat',chosenAt:5};
   assert.deepEqual(await readEffectiveBackendConfig(storageWith(saved),{url:DEFAULT_BACKEND_URL,apiStyle:'namespaced'}),saved);
 });
+
+test('the WOW ledger no longer demands a saved selection on the default backend',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('../../payments/wow-spend-ledger.ts',import.meta.url),'utf8');
+  assert.match(source,/readEffectiveBackendConfig\(this\.storage/);
+  assert.doesNotMatch(source,/const selected = await readBackendConfig\(this\.storage\)/);
+});

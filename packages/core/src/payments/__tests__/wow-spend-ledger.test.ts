@@ -313,8 +313,10 @@ test('observer retirement failure still drains database and both admission locks
     assert.ok(admission.close() === closing);
     await assert.rejects(closing, error => error instanceof WowLedgerRefusal && error.cause === 'observer_retirement_failed');
     assert.equal(env.held(), 0); assert.throws(() => admission.assertCurrent());
+    // A profile with no saved selection runs on the default backend (the live client is on it), so it is admitted.
     await storage.remove('smirk_backend_v1');
-    await assert.rejects(owner.beginWowSpend(wallet));
+    const defaulted = await owner.beginWowSpend(wallet);
+    await assert.rejects(defaulted.close(), error => error instanceof WowLedgerRefusal && error.cause === 'observer_retirement_failed');
     assert.equal(env.held(), 0);
   } finally { await owner.lock(); env.restore(); }
 });

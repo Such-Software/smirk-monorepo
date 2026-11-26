@@ -18,7 +18,7 @@ import { ownOrdinaryXmrDecoyRead } from '../api/ordinary-xmr-decoy-read';
 import { chainProviders, lwsProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
-import { BACKEND_CONFIG_KEY, readBackendConfig } from '../api/backend-config';
+import { BACKEND_CONFIG_KEY, readBackendConfig, readEffectiveBackendConfig } from '../api/backend-config';
 import { canonicalJson } from '../state/session-state';
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
@@ -1020,7 +1020,8 @@ export class WalletWowSpendGate {
       };
       unsubscribe = this.storage.subscribe(changed => { if (changed === key || changed === BACKEND_CONFIG_KEY) revoked = true; });
       current();
-      const selected = await readBackendConfig(this.storage); current();
+      // A profile that never chose a backend runs on the default one; see readEffectiveBackendConfig.
+      const selected = await readEffectiveBackendConfig(this.storage, { url: url ?? '', apiStyle: dialect ?? 'flat' }); current();
       if (!selected || selected.url !== url || selected.apiStyle !== dialect || !Number.isSafeInteger(selected.chosenAt)) return fail('backend_selection_required');
       const p = await presence(this.storage, key); current();
       if (p.present) requiredProfiles.add(key);
