@@ -2,6 +2,8 @@
 
 > Status: active · Owner: Smirk release tooling · Updated: 2026-11-08 · Type: procedure
 
+**2026-11-26 update.** The CI macOS leg is back to the v0.3.1 shape: `tauri-action` imports the Developer ID certificate, signs, notarizes through the API key and builds the updater archive, and `sign-macos-dmg.sh` (the v0.3.1 script) finishes the disk image. The runner label is the plain `macos-latest`, with no per-run enrollment and no synthetic self-test. `scripts/ci/build-sign-macos-local.sh` is the hand fallback on any Mac. The private-profile wrapper described below (`build-sign-macos.sh`, `macos-signing-common.sh`, the native importer and the notary profile enrollment) stays in the tree but is not used by CI; it never ran against the real certificate.
+
 The Mac candidate workflow builds `macos-signing-keychain.m` with the runner's fixed Xcode compiler. Its only argument is a new private keychain path. It reads the PKCS12 from bounded private-file stdin and reads the existing certificate passphrase from the protected environment. Security APIs create the keychain, import the exact selected identity, and grant `/usr/bin/codesign` access. Certificate and keychain passwords never enter process arguments or output. The user keychain search list stays unchanged.
 
 `macos-signing-common.sh` converts the input to the legacy PKCS12 format required by the native importer. OpenSSL reads the selected passphrase by environment name. The transient PKCS12 and PEM files stay inside a private job directory and are removed before signing. No private key material is retained as a build artifact.
