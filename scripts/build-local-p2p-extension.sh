@@ -35,18 +35,24 @@ node --import tsx packages/extension/scripts/build-native-swap-product.ts \
   --cargo "$(command -v cargo)" --wasm-bindgen "$WB" \
   --target-dir "$CARGO_TARGET_DIR" --prior-product "$WORK/prior/swap_core_bg.wasm"
 
-# 3. Seal, then consume against this checked source, exactly as the release jobs do.
+# 3. Seal, then consume against this checked source, exactly as the release jobs do. The tool reports through
+# GITHUB_OUTPUT, so give it a file and read the values back.
 read -r ADMISSION_SHA256 < "$WORK/producer/admission.sha256"
+out_value() { grep -m1 "^$2=" "$1" | cut -d= -f2-; }
+export GITHUB_OUTPUT="$WORK/pack.out"; : > "$GITHUB_OUTPUT"
 node --import tsx scripts/native-release-product.mjs pack \
   --admission "$WORK/producer/admission.json" --expect-admission "$ADMISSION_SHA256" \
   --out "$WORK/bundle" --build-commit "$BUILD_COMMIT"
-MANIFEST_SHA256="$(shasum -a 256 "$WORK/bundle/manifest.json" | cut -d' ' -f1)"
+MANIFEST_SHA256="$(out_value "$GITHUB_OUTPUT" manifest_sha256)"
+test -n "$MANIFEST_SHA256" || { echo 'pack reported no manifest digest.' >&2; exit 1; }
+export GITHUB_OUTPUT="$WORK/consume.out"; : > "$GITHUB_OUTPUT"
 node --import tsx scripts/native-release-product.mjs consume \
-  --bundle "$WORK/bundle" --expect-manifest "$MANIFEST_SHA256" --out "$WORK/local" --build-commit "$BUILD_COMMIT" | tee "$WORK/consume.out"
+  --bundle "$WORK/bundle" --expect-manifest "$MANIFEST_SHA256" --out "$WORK/local" --build-commit "$BUILD_COMMIT"
 
 # 4. Bind the admitted product to the Chrome frontend build and build it.
-export SMIRK_NATIVE_SWAP_ADMISSION="$WORK/local/admission.json"
-export SMIRK_NATIVE_SWAP_ADMISSION_SHA256="$(shasum -a 256 "$SMIRK_NATIVE_SWAP_ADMISSION" | cut -d' ' -f1)"
+export SMIRK_NATIVE_SWAP_ADMISSION="$(out_value "$GITHUB_OUTPUT" admission)"
+export SMIRK_NATIVE_SWAP_ADMISSION_SHA256="$(out_value "$GITHUB_OUTPUT" admission_sha256)"
+unset GITHUB_OUTPUT
 export SMIRK_SEALED_WALLET_BUNDLE="$WORK/bundle" SMIRK_SEALED_WALLET_MANIFEST_SHA256="$MANIFEST_SHA256" SMIRK_SEALED_WALLET_BUILD_COMMIT="$BUILD_COMMIT"
 make ext-chrome
 rm -rf "$OUT/chrome"; cp -R packages/extension/dist "$OUT/chrome"
