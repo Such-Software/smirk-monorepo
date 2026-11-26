@@ -1,3 +1,4 @@
+import {extensionPageOkFor} from './extension-page-fixture';
 /**
  * Tests for the 2026-06-13 wrapped-key session-cache hardening.
  *
@@ -666,7 +667,7 @@ test('actual persistent-surface guard rejects foreign storage wrong extension an
  const ts=(await import('typescript')).default,source=ts.createSourceFile('keystore.ts',await(await import('node:fs/promises')).readFile(new URL('../keystore.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS),node=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='firstNativeLeaderSurface');assert(node);
  const code=ts.transpileModule(node.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  class Area{};class Derived extends Area{};const id='a'.repeat(32),runtime={id,getManifest:()=>({manifest_version:3})},location={protocol:'chrome-extension:',hostname:id};
- const guard=new Function('ChromeLocalStorage','location','globalThis','FirstNativeLeaderRefusal',code+';return firstNativeLeaderSurface;')(Area,location,{chrome:{runtime}},FirstNativeLeaderRefusal);
+ const guard=new Function('ChromeLocalStorage','location','globalThis','FirstNativeLeaderRefusal','extensionPageOk',code+';return firstNativeLeaderSurface;')(Area,location,{chrome:{runtime}},FirstNativeLeaderRefusal,extensionPageOkFor(location));
  guard(new Area(),{extensionId:id});assert.throws(()=>guard(new Derived(),{extensionId:id}));assert.throws(()=>guard({}, {extensionId:id}));runtime.id='b'.repeat(32);assert.throws(()=>guard(new Area(),{extensionId:id}));runtime.id=id;runtime.getManifest=()=>({manifest_version:2});assert.throws(()=>guard(new Area(),{extensionId:id}));
 });
 

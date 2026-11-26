@@ -1,3 +1,4 @@
+import {extensionPageOkFor} from './extension-page-fixture';
 /** Actual keystore campaign methods with modeled storage, wallet and locks. No live authority. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +29,7 @@ async function fixture(ltc:'legacy'|'ledger'='ledger',wow:'legacy'|'ledger'='led
  const api={getBaseUrl:()=>backend,getWalletApiStyle:()=> 'flat',getBackendGeneration:()=>1};
  const top:any={};top.top=top;
  const host={chrome:{runtime:{id:policy.extensionId,getManifest:()=>({manifest_version:3})},storage:{local:area,onChanged:chromeEvents}}};
- const Model=new Function('exports','currentForwardFollowerCampaign','forwardCampaignAttempts','forwardCampaignEnrollments','ltcWalletOwners','capturedChromeLocalStorageMatches','WowLedgerRefusal','canonicalJson','KEYSTORE_KEY','testBridge','api','globalThis','location','window',code+';return exports.WalletKeystore;')({},()=>selected,attempts,enrollments,owners,capturedChromeLocalStorageMatches,WowLedgerRefusal,JSON.stringify,'keystore',bridge,api,host,{protocol:'chrome-extension:',hostname:policy.extensionId},top);
+ const Model=new Function('exports','currentForwardFollowerCampaign','forwardCampaignAttempts','forwardCampaignEnrollments','ltcWalletOwners','capturedChromeLocalStorageMatches','WowLedgerRefusal','canonicalJson','KEYSTORE_KEY','testBridge','api','globalThis','location','window','extensionPageOk',code+';return exports.WalletKeystore;')({},()=>selected,attempts,enrollments,owners,capturedChromeLocalStorageMatches,WowLedgerRefusal,JSON.stringify,'keystore',bridge,api,host,{protocol:'chrome-extension:',hostname:policy.extensionId},top,extensionPageOkFor({protocol:'chrome-extension:',hostname:policy.extensionId}));
  Model.firstNativeLeaderRequiresLedger=()=>false;
  const instance:any=new Model();Object.assign(instance,{storage,cached:wallet,lockGeneration:1,sessionResources:session,syntheticLeaderOrigin:false,followerOnly:false,
   assertUnlockedWallet(value:unknown){if(value!==wallet||session.signal.aborted)throw Error('wallet revoked');},
