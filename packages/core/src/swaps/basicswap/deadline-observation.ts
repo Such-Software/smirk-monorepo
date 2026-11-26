@@ -48,3 +48,31 @@ export function changedSwapAnchor(previous:NativeSwapDeadlineObservation,next:Na
  return previous.source32!==next.source32||BigInt(next.anchorHeight)<BigInt(previous.anchorHeight)
   ||next.anchorHeight===previous.anchorHeight&&next.anchorHash32!==previous.anchorHash32;
 }
+
+/** Real refund time for the UI. Chain median time is what BIP113 uses, so this is when the refund can first confirm. */
+export interface NativeRefundTiming {
+ /** Unix ms at which the refund timelock matures by chain median time, or null when no verified snapshot exists. */
+ readonly refundMaturesAtMs: number | null;
+ readonly state: 'unknown' | 'pending' | 'due';
+ /** Conservative seconds left, using the median-time lag of the snapshot, never negative. */
+ readonly secondsRemaining: number | null;
+}
+export function nativeRefundTiming(observation:NativeSwapDeadlineObservation|null,nowMs:number):Readonly<NativeRefundTiming> {
+ if(!observation||observation.refundMaturesAtMtp===null||observation.observedAt===null||!Number.isSafeInteger(nowMs)||nowMs<0)
+  return Object.freeze({refundMaturesAtMs:null,state:'unknown',secondsRemaining:null});
+ const matures=Number(BigInt(observation.refundMaturesAtMtp)*1000n);
+ // Median time trails wall time. Advance the observed median by the elapsed time since observation.
+ const median=Number(BigInt(observation.chainMedianTime)*1000n)+Math.max(0,nowMs-Number(BigInt(observation.observedAt)*1000n));
+ const left=Math.max(0,Math.ceil((matures-median)/1000));
+ return Object.freeze({refundMaturesAtMs:matures,state:left===0?'due':'pending',secondsRemaining:left});
+}
+export type NativeAutoRecoveryAction='publish-refund'|'publish-refund-spend';
+/**
+ * The recovery step a driver may fire without a tap. A refund only returns the user's own funds and the native owner
+ * independently refuses before maturity, so this is a scheduling decision, never an authorization.
+ */
+export function nextAutoRecoveryAction(enabled:readonly string[],observation:NativeSwapDeadlineObservation|null,nowMs:number):NativeAutoRecoveryAction|null {
+ if(enabled.includes('publish-refund-spend'))return 'publish-refund-spend';
+ if(enabled.includes('publish-refund')&&nativeRefundTiming(observation,nowMs).state==='due')return 'publish-refund';
+ return null;
+}
