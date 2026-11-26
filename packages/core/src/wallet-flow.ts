@@ -714,6 +714,7 @@ export async function fetchAllBalances(
             options.grinPending,
             restorePolicy,
             options.restoreContext ? grinRestoreSelection(options.restoreContext, options.api!, options.grinRewindHash) : undefined,
+            options.api ? readGrinScanOrigin(options.api, options.grinRewindHash) : undefined,
           )
         : Promise.resolve(zero),
     ),
@@ -988,6 +989,19 @@ async function fetchLwsBalance(
   };
 }
 
+/** The server's retained scan origin and progress for this Grin wallet, or null when unreadable. */
+function readGrinScanOrigin(
+  api: Pick<SmirkApi, 'getGrinRestoreOrigin'>,
+  rewindHash: string,
+): () => Promise<{ startHeight: number; scanHeight: number } | null> {
+  return async () => {
+    const r = await api.getGrinRestoreOrigin(rewindHash);
+    const d = r.data;
+    if (!d || !d.exists || d.start_height === null || d.scan_height === null) return null;
+    return { startHeight: d.start_height, scanHeight: d.scan_height };
+  };
+}
+
 /**
  * Grin balance from `POST /wallet/grin/scan` (the source of truth) + chain tip
  * + the minimal local pending overlay. Grin has NO custodial balance endpoint;
@@ -1008,6 +1022,7 @@ async function fetchGrinBalance(
   overlay: GrinPendingOverlay | undefined,
   restorePolicy?: RestorePowPolicy | undefined,
   selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  readOrigin?: (() => Promise<{ startHeight: number; scanHeight: number } | null>) | undefined,
 ): Promise<AssetBalance> {
   // Tip first, then the priced scan, through the one helper every grin scan
   // shares (see `grin-restore-scan.ts`).
@@ -1026,6 +1041,27 @@ async function fetchGrinBalance(
     restorePolicy,
     selection,
   );
+  if (scanRes.code === 'SCAN_SYNCING') {
+    // The server is still backfilling this wallet's history. That is progress,
+    // not a failure: surface it as scan progress (banner plus the fast poll)
+    // instead of a bare error that reads as a broken Grin. `error` stays set so
+    // a last-known balance is kept rather than overwritten with this zero.
+    const tipNow = heightRes.data?.height ?? 0;
+    const origin = tipNow > 0 && readOrigin ? await readOrigin().catch(() => null) : null;
+    const scanProgress: ScanProgress | undefined = origin && tipNow > origin.startHeight
+      ? {
+          scannedHeight: origin.scanHeight,
+          blockchainHeight: tipNow,
+          fraction: Math.max(0, Math.min(1, (origin.scanHeight - origin.startHeight) / Math.max(1, tipNow - origin.startHeight))),
+        }
+      : undefined;
+    return {
+      confirmed: 0n,
+      pending: 0n,
+      error: 'Grin is still scanning your history. Your balance will appear when the scan finishes.',
+      ...(scanProgress ? { scanProgress } : {}),
+    };
+  }
   if (scanRes.error || !scanRes.data) {
     return { confirmed: 0n, pending: 0n, error: scanRes.error ?? 'Network error' };
   }
