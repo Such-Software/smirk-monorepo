@@ -110,7 +110,7 @@ export type { GrinSessionRef, GrinSessionSummary } from './payments/grin-session
 export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } from './internal/native-first-desktop-leader-admission';
 export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 
-export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS} from "./swaps/basicswap/deadline-observation";
+export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS,nativeRefundTiming,nextAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
 export { nativePairCompletionBudgetSeconds, nativePairMinimumFundingCsvSeconds, nativeChainPair, nativePairFromAssets, nativePairFromDirection, nativePairAlgorithm, nativePairFromAlgorithm, LEGACY_NATIVE_CHAIN_PAIR, NativeChainPairRefusal } from './swaps/basicswap/chain-pair';
 export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId, NativePairDirection, NativePairRole } from './swaps/basicswap/chain-pair';
-export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock} from "./swaps/basicswap/deadline-observation";
+export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock,NativeRefundTiming,NativeAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
