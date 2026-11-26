@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readAllInbound, sendSlatepack, type SlatepackChannels } from '../channels';
+import { readAllInbound, readAllInboundDetailed, sendSlatepack, type SlatepackChannels } from '../channels';
 import type { InboundSlatepack } from '../slatepack-channel';
 
 function stubChannels(over: {
@@ -94,4 +94,17 @@ test('readAllInbound survives one transport throwing', async () => {
   });
   const all = await readAllInbound(chans);
   assert.deepEqual(all.map((i) => i.slateId), ['b1']);
+});
+
+test('readAllInboundDetailed reports a failed transport instead of passing it off as empty', async () => {
+  const chans = stubChannels({
+    nostrInbox: async () => [],
+    backendInbox: async () => {
+      throw new Error('relay 503');
+    },
+  });
+  const { items, failures } = await readAllInboundDetailed(chans);
+  assert.deepEqual(items, []);
+  assert.deepEqual(failures, [{ channel: 'backend', message: 'relay 503' }]);
+  assert.deepEqual(await readAllInbound(chans), [], 'the plain reader still returns [] and never throws');
 });

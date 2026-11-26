@@ -52,16 +52,35 @@ export function sendSlatepack(
  * doesn't sink the other.
  */
 export async function readAllInbound(channels: SlatepackChannels): Promise<InboundSlatepack[]> {
-  const settle = async (ch: SlatepackChannel): Promise<InboundSlatepack[]> => {
+  return (await readAllInboundDetailed(channels)).items;
+}
+
+/** A transport that could not be read: an error is not an empty inbox. */
+export interface InboundReadFailure {
+  channel: 'nostr' | 'backend';
+  message: string;
+}
+
+/**
+ * Like {@link readAllInbound}, but also reports which transports failed, so a
+ * caller can say "could not reach the relay" instead of showing an empty inbox.
+ * Never throws.
+ */
+export async function readAllInboundDetailed(
+  channels: SlatepackChannels,
+): Promise<{ items: InboundSlatepack[]; failures: InboundReadFailure[] }> {
+  const failures: InboundReadFailure[] = [];
+  const settle = async (name: 'nostr' | 'backend', ch: SlatepackChannel): Promise<InboundSlatepack[]> => {
     try {
       return await ch.inbox();
-    } catch {
+    } catch (e) {
+      failures.push({ channel: name, message: e instanceof Error ? e.message : 'inbox read failed' });
       return [];
     }
   };
-  const [nostr, backend] = await Promise.all([settle(channels.nostr), settle(channels.backend)]);
+  const [nostr, backend] = await Promise.all([settle('nostr', channels.nostr), settle('backend', channels.backend)]);
   const bySlate = new Map<string, InboundSlatepack>();
   // Backend first, then let Nostr overwrite on a slateId collision.
   for (const item of [...backend, ...nostr]) bySlate.set(item.slateId, item);
-  return [...bySlate.values()].sort((a, b) => b.createdAt - a.createdAt);
+  return { items: [...bySlate.values()].sort((a, b) => b.createdAt - a.createdAt), failures };
 }

@@ -62,7 +62,7 @@ import {
   fallbackFeeTiers,
   deriveNostrIdentity,
   buildSlatepackChannels,
-  readAllInbound,
+  readAllInboundDetailed,
   isGoblinPayUri,
   parseGoblinPayUri,
   encodeNpub,
@@ -494,8 +494,13 @@ async function fetchGrinInbox(
       const resolved = await getActiveNostrIdentityFromWallet(wallet);
       if (resolved.identity) {
         const channels = buildSlatepackChannels({ grin: api, userId, identity: resolved.identity });
-        const inbound = await readAllInbound(channels);
-        return { items: inbound.map(inboundToInboxItem), loading: false, error: null };
+        const { items: inbound, failures } = await readAllInboundDetailed(channels);
+        // An unreadable transport is an error, not an empty inbox: the Inbox shows this
+        // only when there is nothing to list, so partial results are never hidden.
+        const error = failures.length
+          ? `Could not read the ${failures.map((f) => (f.channel === 'nostr' ? 'Nostr relay' : 'Smirk relay')).join(' or the ')}. Pull to retry.`
+          : null;
+        return { items: inbound.map(inboundToInboxItem), loading: false, error };
       }
     } catch (e) {
       // Fall through to the backend-only path on any channel-construction error.

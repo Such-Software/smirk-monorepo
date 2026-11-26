@@ -226,8 +226,9 @@ function Paste({
   useEffect(() => {
     lastText.current = text;
     if (text === savedText.current) return undefined;
-    const t = setTimeout(() => { savedText.current = text; draft.current?.(text); }, 250);
-    return () => clearTimeout(t);
+    // Saved on every change (a local write): a debounce would lose the last keystrokes when the popup closes.
+    savedText.current = text; draft.current?.(text);
+    return undefined;
   }, [text]);
   useEffect(() => {
     const flush = () => { if (lastText.current !== savedText.current) { savedText.current = lastText.current; draft.current?.(lastText.current); } };
