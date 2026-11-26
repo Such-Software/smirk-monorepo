@@ -200,6 +200,8 @@ interface Session {
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
+  /** Swap session ids minted by this owner. Used to release never-signed funding holds when the owner ends. */
+  swapSessions: Set<string>;
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
   beginMaterialization(binding:string):number; beginStage(action:string, binding:string, maximumDeadline?:number):number; assertStage(action:string,binding:string):number; finishFollowerStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
@@ -334,11 +336,13 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
     }
     const backend=backendIdentity(config.url,style);
     timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
+    const swapSessions=new Set<string>();
     const releaseLedger=async()=>{
-      const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
+      const pending=ledgerAcquisition;await pending?.catch(()=>undefined);
+      await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,pair,signal,controller,generation,trade,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,pair,signal,controller,generation,trade,swapSessions,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       firstFailure:()=>firstFailure,
       beginStage(action,binding,maximumDeadline){
         if(!trade||stage)return fail('capability');const now=check(false);
@@ -385,6 +389,16 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
       },
       async drain(){
         let ledgerFailure:unknown;
+        // Owner end: free unsigned funding reservations of swaps that never reached a signed lock. Stage-level releases
+        // must not do this because a later stage still adopts those reservations. The ledger refuses signed or attempted rows itself.
+        // drain also quiesces between live stages, so only a disposed (aborted) owner is terminal.
+        if(controller.signal.aborted){
+          const ids=[...swapSessions];swapSessions.clear();
+          if(ids.length){let lease:LtcSpendLease|undefined;
+            try{lease=heldLedger??await walletKeystore.beginUtxoSpend(wallet,pair.utxo);for(const session of ids)await lease.releaseTerminalProtocolHolds({session});}
+            catch{/* locked, not enrolled or nothing reserved: no hold to free */}
+            finally{if(lease&&lease!==heldLedger)try{await lease.close();}catch{/* best effort */}}}
+        }
         try{await releaseLedger();}catch(error){ledgerFailure=error;}
         // Abort may expose a resource acquired late. Join every registration,
         // including those made while an earlier terminal is settling.
@@ -524,6 +538,7 @@ function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|u
     }else{desc=descriptor(old,w);}
     const session=sha256(concatBytes(d('Smirk/native-owner-session/v1'),w,h32(desc.approvalCommitment32),s.backend,u64(s.generation),u64(BigInt(s.deadline)),new Uint8Array([p?(s.trade?3:1):2])));
     s.check();const host=createProtocolBridgeHost(h32(desc.storeNamespace32),session,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.check(),assertCurrent:()=>{s.check();}});
+    s.swapSessions.add(bytesToHex(session));
     if(s.trade)tradeOwners.set(bytesToHex(session),s);
     const claim=JSON.stringify({mode:p?(s.trade?'create-trade':'create'):'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
     const handle:Capability=Object.freeze({type:'foreground-owner-capability'});pending.set(handle,{session:s,host,claim,root,claimed:false});
