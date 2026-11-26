@@ -22,7 +22,7 @@ import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
  * `'grin-paste-incoming'` id so popup-close mid-flow resumes cleanly.
  */
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { mustGetAsset } from '@smirk/assets';
 import type { WizardState } from '@smirk/core';
 
@@ -155,6 +155,7 @@ export function GrinPasteIncomingWizard(props: GrinPasteIncomingWizardProps) {
         <Paste
           assetId={props.assetId}
           initialValue={fields.armoredIncoming ?? ''}
+          onDraft={(text) => { void wizard.patchFields({ armoredIncoming: text }); }}
           {...(props.onReadClipboard ? { onReadClipboard: props.onReadClipboard } : {})}
           onContinue={async (armored) => {
             await wizard.patchFields({ armoredIncoming: armored });
@@ -204,17 +205,35 @@ export function GrinPasteIncomingWizard(props: GrinPasteIncomingWizardProps) {
 function Paste({
   assetId,
   initialValue,
+  onDraft,
   onReadClipboard,
   onContinue,
 }: {
   assetId: string;
   initialValue: string;
+  /** Saves the unsent text so closing the popup keeps it (a slatepack holds no secret). */
+  onDraft?: (text: string) => void;
   onReadClipboard?: () => Promise<string>;
   onContinue: (armored: string) => void;
 }) {
   const asset = mustGetAsset(assetId);
   const [text, setText] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
+  const draft = useRef(onDraft);
+  draft.current = onDraft;
+  const lastText = useRef(text);
+  const savedText = useRef(initialValue);
+  useEffect(() => {
+    lastText.current = text;
+    if (text === savedText.current) return undefined;
+    const t = setTimeout(() => { savedText.current = text; draft.current?.(text); }, 250);
+    return () => clearTimeout(t);
+  }, [text]);
+  useEffect(() => {
+    const flush = () => { if (lastText.current !== savedText.current) { savedText.current = lastText.current; draft.current?.(lastText.current); } };
+    window.addEventListener('pagehide', flush);
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+  }, []);
 
   const looksLikeSlatepack = (s: string): boolean =>
     s.trimStart().startsWith('BEGINSLATEPACK');
