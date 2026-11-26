@@ -163,7 +163,7 @@ jobs:
             os_label: windows
 
     # The owned Mac worker serves one fresh run only. A retry needs a new dispatch.
-    runs-on: ${{ matrix.os_label == 'macos' && format('smirk-owned-macos-{0}', github.run_id) || matrix.runner }}
+    runs-on: ${{ matrix.runner }}
     name: ${{ matrix.os_label }} build
     # Default every run step to bash (git-bash on Windows). Otherwise Windows runs
     # steps in PowerShell, whose execution policy blocks the generated .ps1 (this
@@ -467,8 +467,9 @@ jobs:
           printf '%s' "$APPLE_API_KEY_P8_BASE64" | openssl base64 -d -A > "$key_path"
           echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
 
-      # Mac signing uses the fixed native importer without credential arguments.
-      # The other platforms retain tauri-action. Neither path publishes a release.
+      # tauri-action signs and notarizes macOS (same seven APPLE_* secrets as
+      # v0.3.1) and builds Linux and Windows. It sets no tagName, so it publishes
+      # no release. `scripts/ci/build-sign-macos-local.sh` is the hand fallback.
       # Windows is built twice, on purpose.
       #
       # The signed installer is what users should run: an unknown-publisher
@@ -508,25 +509,7 @@ jobs:
           done
           ls -la "$dest"
 
-      - name: Exercise native signing custody with an owned synthetic identity
-        if: matrix.os_label == 'macos'
-        run: node --test scripts/__tests__/macos-signing-keychain.native.test.mjs
-
-      - name: Build and sign the macOS candidate with private native custody
-        if: matrix.os_label == 'macos'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-          APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: bash scripts/ci/build-sign-macos.sh
-
       - name: Build + sign Tauri bundles
-        if: matrix.os_label != 'macos'
         uses: tauri-apps/tauri-action@v0
         id: tauri
         # Windows NSIS bundling is flaky on this runner (makensis "0x2"); the exe
@@ -537,6 +520,17 @@ jobs:
         # it literally true and re-assert strictness for Linux below.
         continue-on-error: true
         env:
+          # macOS code signing (Developer ID Application). tauri-action imports
+          # the certificate into a temporary keychain, signs with the hardened
+          # runtime and notarizes through the API key. This is the v0.3.1 shape.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # macOS notarization (App Store Connect API key, notarytool)
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
           # Payload signing is configured in tauri.conf.json and requires this
           # private key to match its pinned public key. The current client does
           # not invoke update checks or installation; users download and reinstall.
@@ -548,11 +542,11 @@ jobs:
           projectPath: packages/desktop
           args: ${{ matrix.args }}
 
-      # Mac signing fails directly. Re-assert Linux strictness because the shared
-      # Linux/Windows action retains a literal continue-on-error for Windows NSIS.
-      # Windows is intentionally exempt (NSIS is allowed to fail; exe is staged).
-      - name: Enforce build success (Linux)
-        if: matrix.os_label == 'linux' && steps.tauri.outcome != 'success'
+      # Re-assert strictness for macOS/Linux: the shared action keeps a literal
+      # continue-on-error for Windows NSIS, which would otherwise swallow a real
+      # failure on those two. Windows is intentionally exempt (exe is staged).
+      - name: Enforce build success (macOS/Linux)
+        if: matrix.os_label != 'windows' && steps.tauri.outcome != 'success'
         shell: bash
         run: |
           echo "tauri build failed on ${{ matrix.os_label }} (outcome=${{ steps.tauri.outcome }})"

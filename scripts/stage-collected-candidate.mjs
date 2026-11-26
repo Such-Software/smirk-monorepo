@@ -13,7 +13,8 @@ import {validatePortableNativeBundle,nativeReleaseRefusalCause} from './native-r
 const VERSION='0.3.2',ROLES=['native','macos','linux','windows','extension'];
 const JOBS=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
 const WORKFLOWS=new Set(['918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e',
- '19297687956f77ff4b419bc315621d82adede29c49a7de0bc50bf9784c51f835']);
+ '19297687956f77ff4b419bc315621d82adede29c49a7de0bc50bf9784c51f835',
+ '2d77a5a6d86d88e1d583ae7c15afa3281b5397544d4a65972de83c08ad604798']);
 export const STAGE_LIMITS=Object.freeze({archive:512*1024**2,role:1024**3,total:2*1024**3,entries:256,pax:65536});
 export class StageRefusal extends Error{}
 const need=(value,cause)=>{if(!value)throw new StageRefusal('Candidate staging refused: '+cause+'.');};
