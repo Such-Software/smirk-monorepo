@@ -173,6 +173,19 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   const key=`${view.revision}:${next}`;if(autoRefundFired.current===key)return;autoRefundFired.current=key;
   report(()=>settlementRequest({action:'publish-recovery',kind:next==='publish-refund'?'refund':'refund-spend',retry:false}).then(()=>undefined));
  },[view?.revision,view?.busy,refundTick,props.availability.state]);
+ // Read-only observations need no tap: look for the counterparty deposit and verify it when exactly one candidate exists.
+ // Watch registration, funding, lock confirmation and release keep their explicit confirmations.
+ const [observeTick,setObserveTick]=useState(0),autoObserveFired=useRef('');
+ useEffect(()=>{const t=setInterval(()=>setObserveTick(n=>n+1),20000);return()=>clearInterval(t);},[]);
+ useEffect(()=>{
+  if(!view||view.closed||view.busy||view.settlement.state!=='ready'||props.availability.state!=='ready'||view.maker?.foregroundSuspended)return;
+  const enabled=sourcePolicy.settlementActions as readonly string[];
+  const candidates=(view.wowDepositCandidates??[]).filter(id=>/^[0-9a-f]{64}$/.test(id));
+  const next=enabled.includes('observe-wow')&&candidates.length===1?{action:'observe-wow' as const,transaction32:candidates[0]!}:enabled.includes('discover-wow')?{action:'discover-wow' as const}:null;
+  if(!next)return;
+  const key=`${view.revision}:${next.action}:${observeTick}`;if(autoObserveFired.current===key)return;autoObserveFired.current=key;
+  report(()=>settlementRequest(next as Parameters<NativeSwapSession['requestSettlement']>[0]).then(()=>undefined));
+ },[view?.revision,view?.busy,observeTick,props.availability.state]);
  const firstMaker=view?.firstMaker??null;
  const renderedRevision=view?.revision;
  const firstCase=firstMaker?.active&&firstMaker.availability.state==='ready'&&view&&!view.closed&&!view.notice

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { uiDrafts } from '../singletons';
 import {
   api,
   initSmirkMessaging,
@@ -50,6 +51,20 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   const selection = useRef({ pubkey: '', generation: 0 });
   const [recipient, setRecipient] = useState('');
   const [text, setText] = useState('');
+  // The composer survives the popup closing on blur (ui-drafts.ts). Cleared on lock and wallet switch.
+  const dmLoaded = useRef(false);
+  useEffect(() => {
+    dmLoaded.current = false;
+    void uiDrafts.load<{ recipient: string; text: string }>('dm-compose', wallet.fingerprint).then(saved => {
+      if (saved && typeof saved.recipient === 'string' && typeof saved.text === 'string') { setRecipient(saved.recipient); setText(saved.text); }
+      dmLoaded.current = true;
+    });
+  }, [wallet.fingerprint]);
+  useEffect(() => {
+    if (!dmLoaded.current) return;
+    if (!recipient && !text) void uiDrafts.remove('dm-compose');
+    else void uiDrafts.save('dm-compose', wallet.fingerprint, { recipient, text });
+  }, [recipient, text]);
   const draftAttempt = useRef<{ binding: string; attempt: DmSendAttempt } | null>(null);
   const [cooldownMs, setCooldownMs] = useState(0);
   const [status, setStatus] = useState<'idle' | 'sending'>('idle');
