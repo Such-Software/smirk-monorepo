@@ -175,6 +175,7 @@ export function NativeSwapSettlement(props:NativeSwapSettlementProps) {
     {action('watch','Review joint-address watch registration',{action:'register-wow-watch'})}
   {action('fund',`Review initial ${utxoSymbol} funding`,{action:'fund-lock'})}
   <details><summary>Recovery</summary>
+  <p>Your {utxoSymbol} refunds automatically while Smirk is open and unlocked; otherwise as soon as you reopen it.</p>
   {action('retry-funding','Retry exact saved funding transaction',{action:'retry-funding-intent'})}
     {action('discover-wow',`Look for the ${privacySymbol} deposit`,{action:'discover-wow'})}
   {(props.wowDepositCandidates??[]).filter(hex).slice(0,16).map(id=><Button key={id} testid={`native-settlement-wow-candidate-${id}`} variant="secondary"

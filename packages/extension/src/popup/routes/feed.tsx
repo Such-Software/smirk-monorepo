@@ -1,3 +1,5 @@
+import { uiDrafts } from '../singletons';
+import { useDraft } from '../ui-drafts-hook';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   api,
@@ -66,7 +68,10 @@ export function FeedRoute({
   const [notes, setNotes] = useState<DisplayNote[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
-  const [text, setText] = useState('');
+  // The post composer survives the popup closing on blur; cleared on lock and wallet switch (ui-drafts.ts).
+  const composeDraft = useDraft(uiDrafts, 'feed-compose', wallet.fingerprint, '');
+  const text = composeDraft.value;
+  const setText = (value: string) => composeDraft.set(value);
   const [sending, setSending] = useState(false);
   // A single tick source so every note's relative time stays fresh without a
   // per-note timer.

@@ -19,6 +19,7 @@ import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,assertPr
 import {selectedPrivateC8ReadyHistory} from '../../../core/dist/internal/native-private-c8-history.js';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import {isActionPopup} from './surface';
+import {swapSuspendsOnBlur} from './swap-focus-policy';
 import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
 import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
@@ -69,6 +70,7 @@ import {utxoLedgerNetwork,utxoLedgerNamespace} from '../../../core/dist/payments
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
+import { automaticSettlementActive } from './automatic-settlement';
 import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED, currentForwardFollowerCampaign, type ForwardFollowerCampaign } from '@smirk/core/internal/wallet-authority';
 
@@ -199,6 +201,8 @@ interface Session {
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
+  /** Swap session ids minted by this owner. Used to release never-signed funding holds when the owner ends. */
+  swapSessions: Set<string>;
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
   beginMaterialization(binding:string):number; beginStage(action:string, binding:string, maximumDeadline?:number):number; assertStage(action:string,binding:string):number; finishFollowerStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
@@ -247,7 +251,8 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
   const terminals=new Set<Promise<unknown>>();
   const trackTerminal=(terminal:Promise<unknown>)=>{terminals.add(terminal);void terminal.finally(()=>terminals.delete(terminal)).catch(()=>{});};
   let foregroundEpoch:NativeSwapForeground|undefined;
-  const suspendForeground=()=>foregroundEpoch?.suspend();
+  // The persistent swap window and desktop keep the live session across blur. Lock, idle lock and close still end it.
+  const suspendForeground=()=>{if(!swapSuspendsOnBlur())return;foregroundEpoch?.suspend();};
   const hidden=()=>{if(document.visibilityState!=='visible')suspendForeground();};
   const closeForeground=()=>foregroundEpoch?.close();
   const removeForegroundListeners=()=>{
@@ -332,11 +337,13 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
     }
     const backend=backendIdentity(config.url,style);
     timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
+    const swapSessions=new Set<string>();
     const releaseLedger=async()=>{
-      const pending=ledgerAcquisition;await pending?.catch(()=>undefined);await heldLedger?.close();
+      const pending=ledgerAcquisition;await pending?.catch(()=>undefined);
+      await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,pair,signal,controller,generation,trade,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,pair,signal,controller,generation,trade,swapSessions,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       firstFailure:()=>firstFailure,
       beginStage(action,binding,maximumDeadline){
         if(!trade||stage)return fail('capability');const now=check(false);
@@ -383,6 +390,16 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
       },
       async drain(){
         let ledgerFailure:unknown;
+        // Owner end: free unsigned funding reservations of swaps that never reached a signed lock. Stage-level releases
+        // must not do this because a later stage still adopts those reservations. The ledger refuses signed or attempted rows itself.
+        // drain also quiesces between live stages, so only a disposed (aborted) owner is terminal.
+        if(controller.signal.aborted){
+          const ids=[...swapSessions];swapSessions.clear();
+          if(ids.length){let lease:LtcSpendLease|undefined;
+            try{lease=heldLedger??await walletKeystore.beginUtxoSpend(wallet,pair.utxo);for(const session of ids)await lease.releaseTerminalProtocolHolds({session});}
+            catch{/* locked, not enrolled or nothing reserved: no hold to free */}
+            finally{if(lease&&lease!==heldLedger)try{await lease.close();}catch{/* best effort */}}}
+        }
         try{await releaseLedger();}catch(error){ledgerFailure=error;}
         // Abort may expose a resource acquired late. Join every registration,
         // including those made while an earlier terminal is settling.
@@ -522,6 +539,7 @@ function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|u
     }else{desc=descriptor(old,w);}
     const session=sha256(concatBytes(d('Smirk/native-owner-session/v1'),w,h32(desc.approvalCommitment32),s.backend,u64(s.generation),u64(BigInt(s.deadline)),new Uint8Array([p?(s.trade?3:1):2])));
     s.check();const host=createProtocolBridgeHost(h32(desc.storeNamespace32),session,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.check(),assertCurrent:()=>{s.check();}});
+    s.swapSessions.add(bytesToHex(session));
     if(s.trade)tradeOwners.set(bytesToHex(session),s);
     const claim=JSON.stringify({mode:p?(s.trade?'create-trade':'create'):'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
     const handle:Capability=Object.freeze({type:'foreground-owner-capability'});pending.set(handle,{session:s,host,claim,root,claimed:false});
@@ -2183,6 +2201,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   };
   const run=async(action:SettlementAction,execute:(cap:SettlementActionCapability,readScope:Readonly<{signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}>)=>Promise<string>,input?:string):Promise<string>=>{
     if(busy||closed)return fail('busy');if(action!=='discover-wow')discovered=undefined;busy=true;let session:Session|undefined;
+    const automatic=automaticSettlementActive(action);
     try{
       current();foreground();
       session=await capture(Math.floor(original.wallet.sessionExpiresAtMs!==undefined?original.wallet.sessionExpiresAtMs/1000:clock()/1000+600),true,original.pair);
@@ -2193,10 +2212,11 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       const labels:Partial<Record<SettlementAction,string>>={'discover-wow':`Find unverified ${session.pair.privacy.toUpperCase()} deposit candidates`,'register-wow-watch':'Register swap monitoring','publish-msg4':'Send swap funding proof',
         'release-msg5':'Authorize the swap claim','observe-wow':`Check the ${session.pair.privacy.toUpperCase()} deposit`,'prepare-wow-sweep':`Prepare the ${session.pair.privacy.toUpperCase()} claim`,
         'publish-wow-sweep':`Send the ${session.pair.privacy.toUpperCase()} claim`,'publish-refund':`Send the ${session.pair.utxo.toUpperCase()} refund`,'publish-refund-spend':`Complete the ${session.pair.utxo.toUpperCase()} refund`};
-      await settlementConfirmation(session,labels[action]??'Continue P2P swap',
+      if(automatic&&!(session.wallet.seed instanceof Uint8Array))return fail('wallet');
+      if(!automatic)await settlementConfirmation(session,labels[action]??'Continue P2P swap',
         action==='release-msg5'?`Authorize the counterparty claim after checking both chains. Keep this wallet available to claim the ${session.pair.privacy.toUpperCase()} payment.`:'Approve this action for the selected swap.',
         [['Swap',expected.session32],['Backend',api.getBaseUrl()]]);
-      await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
+      if(!automatic)await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
       session.beginStage(action,binding);session.consumeStage(action,binding);
       const active=session;
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);
