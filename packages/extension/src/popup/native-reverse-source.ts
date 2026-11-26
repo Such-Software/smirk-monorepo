@@ -1,5 +1,6 @@
 /// <reference path="../../../core/src/internal/native-ordinary-leader-platform.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import { LEGACY_NATIVE_CHAIN_PAIR, type NativeChainPair } from '@smirk/core';
 import {currentNativeHistoricalProduct} from '../../../core/dist/internal/native-historical-product.js';
 import {nativeHistoricalProductSource} from './native-swap-policy';
@@ -19,7 +20,7 @@ function matchesRuntime(policy:Readonly<OrdinaryReverseSupport>|null):boolean{
    &&runtime.windowLabel===policy.windowLabel&&policy.bundleTypes.includes(runtime.bundleType);
  }
  const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
- return typeof location!=='undefined'&&location.protocol==='chrome-extension:'&&location.hostname===policy.extensionId&&runtime?.id===policy.extensionId
+ return typeof location!=='undefined'&&extensionPageOk(policy.extensionId,runtime)
   &&typeof runtime.getManifest==='function'&&runtime.getManifest().manifest_version===3&&typeof window!=='undefined'&&window.top===window;
 }
 function sameSource(initial:Readonly<OrdinaryReverseSupport>|null,historical:Readonly<OrdinaryReverseSupport>|null):boolean{

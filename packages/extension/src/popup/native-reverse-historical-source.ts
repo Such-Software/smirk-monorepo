@@ -1,5 +1,6 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 /** Historical compatibility checks. This object cannot create or register a protocol owner. */
+import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import {WalletKeystore,type UnlockedWallet} from '../../../core/dist/keystore.js';
 import {LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,api,ChromeLocalStorage} from '@smirk/core';
 import {canonicalJson} from '@smirk/core/internal/wallet-authority';
@@ -31,8 +32,7 @@ export async function captureReverseHistoricalSource(wallet:UnlockedWallet,parti
    if(participant==='maker')WalletKeystore.assertOrdinaryReverseMakerDesktopContext(wallet,current,storage);else WalletKeystore.assertOrdinaryReverseRequesterDesktopContext(wallet,current,storage);
   }else{
    const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
-   if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==current.extensionId
-    ||runtime?.id!==current.extensionId||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw Error('Historical reverse platform differs.');
+   if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||!extensionPageOk(current.extensionId,runtime)||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw Error('Historical reverse platform differs.');
   }
  };
  check(false);return Object.freeze({initial:null,check});

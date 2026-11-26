@@ -24,7 +24,7 @@ export function assertPublicNativeProvenance(value,expected) {
  need(value&&value.publicRelease===true,'public build provenance missing');
  need(!['candidateEnabled','candidateEvidenceSha256','selectedRoles'].some(key=>Object.hasOwn(value,key)),'private cohort provenance present');
  const roles=value.publicRoles;
- need(roles&&Array.isArray(roles.initial)&&roles.initial.length===0,'initial authoring is open');
+ need(roles&&Array.isArray(roles.initial)&&roles.initial.every(name=>typeof name==='string'&&/^reviewedOrdinary[A-Za-z]+$/.test(name))&&new Set(roles.initial).size===roles.initial.length,'initial role inventory invalid');
  need(Array.isArray(roles.historical)&&roles.historical.every(name=>typeof name==='string'&&/^reviewedHistorical[A-Za-z]+$/.test(name))&&new Set(roles.historical).size===roles.historical.length,'historical role inventory invalid');
  need(Array.isArray(value.bundledJavaScript)&&value.bundledJavaScript.length>0&&value.bundledJavaScript.length<=256,'bundled JavaScript inventory missing');
  need(hex(value.wasmSha256)&&hex(value.bundledModuleSha256),'native digest missing');

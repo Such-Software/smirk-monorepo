@@ -1,4 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import { extensionPageOk } from '../../internal/extension-page';
 import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,type PrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
 import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../internal/native-private-c8-history';
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
@@ -671,8 +672,7 @@ function ordinaryLoadedSource(policy:Readonly<OrdinaryLeaderAdmission>,wallet?:U
   if(!ordinaryLeaderArtifactMatches(policy,source))throw refused();
   if(policy.surface==='native-desktop'){if(!wallet)throw refused();WalletKeystore.assertOrdinaryDesktopContext(wallet,policy);return source;}
   const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
-  if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId
-    ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
+  if(typeof location==='undefined'||!extensionPageOk(policy.extensionId,browser)||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
   return source;
 }
 /** Called only while creating a genuine ledger-backed native child; data cannot create a witness. */
@@ -3193,8 +3193,7 @@ const ordinaryFollowerWitnesses=new WeakMap<State,OrdinaryFollowerWitness>();
 function followerRuntime(policy:OrdinaryFollowerSupport,wallet:UnlockedWallet):void{
   if(policy.surface==='desktop'){WalletKeystore.assertOrdinaryFollowerDesktopContext(wallet,policy);return;}
   const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
-  if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId
-    ||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
+  if(typeof location==='undefined'||!extensionPageOk(policy.extensionId,browser)||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)throw refused();
 }
 function followerProductSource(pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):NativeFollowerBackupSource{
   const tuple=nativeProductTuple();

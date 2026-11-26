@@ -40,7 +40,7 @@ export type NativeRecoveryStorageSmoke = SmokeCommon & (
 export async function runNativeSettlementRecoverySmoke(): Promise<NativeRecoveryStorageSmoke> {
   check(arguments.length === 0 && !attempted, 'one fixed attempt required'); attempted = true;
   const currentUrl = new URL(location.href), phase = currentUrl.searchParams.get('phase');
-  check(currentUrl.protocol === 'chrome-extension:' && currentUrl.host === chrome.runtime.id
+  check(new URL(chrome.runtime.getURL('/')).origin===currentUrl.origin
     && currentUrl.pathname === '/recovery.html' && !currentUrl.hash && !currentUrl.username && !currentUrl.password
     && currentUrl.searchParams.size === 1 && (phase === 'import' || phase === 'verify'), 'fixed extension page required');
   const startWall = Date.now(), startMono = performance.now(); let lastWall = startWall, lastMono = startMono;

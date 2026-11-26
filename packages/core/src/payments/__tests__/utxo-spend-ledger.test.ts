@@ -18,7 +18,7 @@ import { reviveForSessionCache, serializeForSessionCache, restoreUnlockedFromCac
 import { ChromeLocalStorage, ChromeSessionStorage, InMemoryStorage, WebLocalStorage, type PlatformStorage } from '../../state/platform';
 import { chainProviders } from '../../chain/registry';
 import { UtxoAddressBook, snapshotLtcBookForBackup } from '../../utxo-addressbook';
-import { assertNativeBackupUnsignedOperation, assertLtcBackupInventoryUnfunded, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, } from '../utxo-spend-ledger';
+import { assertNativeBackupUnsignedOperation, assertLtcBackupInventoryUnfunded, consumeProtocolUnsignedCompletion, createLtcSpendPlan, validateSignedLtcPlan, ltcLedgerLatchKey, ltcLedgerNamespace, assertLtcSpendLease, LtcLedgerRefusal, validateLtcLedgerSnapshot, excludedUtxoInputs, } from '../utxo-spend-ledger';
 const network = { bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0 } as const;
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
@@ -238,6 +238,21 @@ test('authenticated unsigned protocol associations preserve original authority a
   (s:typeof snapshot)=>{s.operations[0]!.wire='00';},
   ...['ExactBroadcastIntent','Unknown','Submitted','Consumed'].map(state=>(s:typeof snapshot)=>{s.operations[0]!.state=state;}),
  ]){const changed=structuredClone(snapshot);modify(changed);assert.throws(()=>validateLtcLedgerSnapshot(changed,snapshot.namespace));}
+});
+test('a released protocol reservation no longer holds its inputs (U20)',()=>{
+ const key=secp256k1.getPublicKey(randomBytes(32));const address=p2wpkh(key,network).address!;
+ const plan=createLtcSpendPlan({inputs:[{txid:bytesToHex(Uint8Array.from({length:32},(_,i)=>i)),vout:300,value:200000,ownerAddress:address}],destination:address,amount:199000,fee:1000,feeRate:1});
+ const authority={session:'11'.repeat(32),generation:1,providerGeneration:1,clientGeneration:1,url:'https://public-fixture.invalid/api/v1',dialect:'namespaced',fence:'22'.repeat(32),reservationRevision:1,validUntil:100};
+ const association={ownerScope:'33'.repeat(32),makerApproval:'44'.repeat(32),session:'55'.repeat(32),graph:'66'.repeat(32),template:'77'.repeat(32),namespace:'88'.repeat(32),checkpoint:'99'.repeat(32),checkpointRevision:'1'};
+ const snapshot={schema:1,namespace:'aa'.repeat(32),genesis:'bb'.repeat(32),revision:3,fence:'cc'.repeat(32),operations:[{id:'dd'.repeat(32),authority,
+  state:'ReservedUnsigned',plan,planDigest:createHash('sha256').update(JSON.stringify(plan)).digest('hex'),attempted:false,wire:null as string|null,txid:null,wireDigest:null,
+  protocol:{association,adoptions:[{...authority,session:'ee'.repeat(32),fence:'ff'.repeat(32),reservationRevision:3}]}}]};
+   const held=excludedUtxoInputs(validateLtcLedgerSnapshot(snapshot,snapshot.namespace));
+  assert.equal(held.size,1);
+  const released=structuredClone(snapshot) as unknown as typeof snapshot;released.operations[0]!.state='ReleasedBeforeIntent' as never;
+  const after=validateLtcLedgerSnapshot(released,snapshot.namespace);
+  assert.equal(after.operations[0]!.state,'ReleasedBeforeIntent');
+  assert.equal(excludedUtxoInputs(after).size,0);
 });
 
 

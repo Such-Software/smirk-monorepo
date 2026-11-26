@@ -1,6 +1,7 @@
 import { LEGACY_NATIVE_CHAIN_PAIR, nativeChainPair, nativePairAlgorithm, nativePairFromAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Fixed reviewed source data for the forward WOW-paying requester. No policy value mints an owner. */
 import type {NativeFollowerBackupSource} from '../swaps/basicswap/follower-backup';
+import { nativeBuildRow } from './native-build-admission';
 export type OrdinaryFollowerSurface = 'browser' | 'desktop';
 interface OrdinaryFollowerCommon {
   readonly schema: 1;
@@ -79,14 +80,16 @@ export function parseOrdinaryFollowerSupport(input:unknown,historical:boolean):R
 }
 export function currentOrdinaryFollowerAdmission(surface:OrdinaryFollowerSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryFollowerAdmission>|null{
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
-  const selected=surface==='browser'?reviewedOrdinaryBrowserFollowerAdmission:reviewedOrdinaryDesktopFollowerAdmission;
-  if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected,false) as OrdinaryFollowerAdmission;
+  const selected=nativeBuildRow(surface,surface,nativePairAlgorithm(pair,'follower-recovery'),'ordinary-forward-follower',['ltcPrincipalAtoms','wowPrincipalAtoms','wowDepositFeeAtoms'],pair)
+    ??(surface==='browser'?reviewedOrdinaryBrowserFollowerAdmission:reviewedOrdinaryDesktopFollowerAdmission);
+  if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected as never,false) as OrdinaryFollowerAdmission;
   if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'follower-recovery'))return null;return value;
 }
 export function currentHistoricalFollowerSupport(surface:OrdinaryFollowerSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryFollowerSupport>|null{
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
-  const selected=surface==='browser'?reviewedHistoricalBrowserFollowerSupport:reviewedHistoricalDesktopFollowerSupport;
-  if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected,true);
+  const selected=nativeBuildRow(surface,surface,nativePairAlgorithm(pair,'follower-recovery'),'historical-forward-follower',null,pair)
+    ??(surface==='browser'?reviewedHistoricalBrowserFollowerSupport:reviewedHistoricalDesktopFollowerSupport);
+  if(selected===null)return null;const value=parseOrdinaryFollowerSupport(selected as never,true);
   if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'follower-recovery'))return null;return value;
 }
 export function assertOrdinaryFollowerTerms(policy:OrdinaryFollowerAdmission,terms:Readonly<Record<string,string>>,maxFee:string):void{

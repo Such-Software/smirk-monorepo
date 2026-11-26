@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
+import {extensionPageOkFor} from './extension-page-fixture';
 
 test('reverse participant initial and history presentation gates remain independent and closed on unknown inputs',async()=>{
  const text=await readFile(new URL('../native-reverse-source.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('reverse.ts',text,ts.ScriptTarget.Latest,true);
@@ -36,12 +37,13 @@ test('reverse source presentation accepts only the fixed current browser or desk
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='matchesRuntime');assert(node);
  const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const browser={surface:'browser',extensionId:'a'.repeat(32)},runtime={id:browser.extensionId,getManifest:()=>({manifest_version:3})},win:any={};win.top=win;
- const match=(surface:string,platform:unknown,chrome:unknown,location:unknown,window:unknown,policy:unknown)=>new Function('ORDINARY_LEADER_BUILD_SURFACE','readOrdinaryLeaderPlatform','chrome','location','window',code+';return matchesRuntime;')(surface,()=>platform,chrome,location,window)(policy);
- assert.equal(match('browser',undefined,{runtime},{protocol:'chrome-extension:',hostname:browser.extensionId},win,browser),true);
- assert.equal(match('browser',undefined,{runtime:{...runtime,id:'b'.repeat(32)}},{protocol:'chrome-extension:',hostname:browser.extensionId},win,browser),false);
- assert.equal(match('browser',undefined,{runtime},{protocol:'https:',hostname:browser.extensionId},win,browser),false);
+ const pageOk=(location:unknown)=>extensionPageOkFor(location);
+ const match=async(surface:string,platform:unknown,chrome:unknown,location:unknown,window:unknown,policy:unknown)=>new Function('ORDINARY_LEADER_BUILD_SURFACE','readOrdinaryLeaderPlatform','chrome','location','window','extensionPageOk',code+';return matchesRuntime;')(surface,()=>platform,chrome,location,window,await pageOk(location))(policy);
+ assert.equal(await match('browser',undefined,{runtime},{protocol:'chrome-extension:',hostname:browser.extensionId},win,browser),true);
+ assert.equal(await match('browser',undefined,{runtime:{...runtime,id:'b'.repeat(32)}},{protocol:'chrome-extension:',hostname:browser.extensionId},win,browser),false);
+ assert.equal(await match('browser',undefined,{runtime},{protocol:'https:',hostname:browser.extensionId},win,browser),false);
  const desktop={surface:'desktop',appIdentifier:'cash.smirk.wallet',appVersion:'0.3.2',windowLabel:'main',bundleTypes:['app']};
- assert.equal(match('desktop',{...desktop,bundleType:'app'},undefined,undefined,undefined,desktop),true);
- assert.equal(match('desktop',{...desktop,appVersion:'0.3.3',bundleType:'app'},undefined,undefined,undefined,desktop),false);
- assert.equal(match('browser',{...desktop,bundleType:'app'},undefined,undefined,undefined,desktop),false);
+ assert.equal(await match('desktop',{...desktop,bundleType:'app'},undefined,undefined,undefined,desktop),true);
+ assert.equal(await match('desktop',{...desktop,appVersion:'0.3.3',bundleType:'app'},undefined,undefined,undefined,desktop),false);
+ assert.equal(await match('browser',{...desktop,bundleType:'app'},undefined,undefined,undefined,desktop),false);
 });
