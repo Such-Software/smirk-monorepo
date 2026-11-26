@@ -135,6 +135,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    </details>}
    {(phase==='claim-submitted'||phase==='completed')&&<div>
     {action('observe-claim-credit','Check received Litecoin')}
+    {taker.lockWait&&<p role="status" data-testid="native-taker-lock-wait">Waiting for their {u} lock to confirm ({taker.lockWait.confirmations}/{taker.lockWait.required}). Nothing is sent from your side yet. Keep this window open.</p>}
     {taker.claimCredit?.state==='unknown'&&<p role="status">{u} receipt is unknown. Check the selected backend and try again.</p>}
     {taker.claimCredit?.state==='waiting'&&<p role="status">Waiting for {u} confirmation: {taker.claimCredit.confirmations} of {taker.claimCredit.minimumConfirmations}.</p>}
     {taker.claimCredit?.state==='verified'&&<p role="status">Received {atomicToText(taker.claimCredit.receivedAtoms,pair.utxo)} {u}. Fee {atomicToText(taker.claimCredit.feeAtoms,pair.utxo)} {u}. {taker.claimCredit.confirmations} confirmations reported by the selected backend.</p>}

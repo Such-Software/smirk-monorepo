@@ -27,6 +27,15 @@ export interface NativeFollowerIo {
   resumeForeground():void;
   close():Promise<void>;
 }
+const REQUIRED_LOCK_CONFIRMATIONS=6;
+/** Confirmations of the peer's lock in a validated evidence response: tip minus inclusion height plus one, or 0. */
+export function lockConfirmations(raw:string):number{
+  try{const value=JSON.parse(raw) as {lock?:{inclusion?:{height?:unknown}|null}|null;tip?:{height?:unknown}};
+    const included=value.lock?.inclusion?.height,tip=value.tip?.height;
+    if(typeof included!=='string'||typeof tip!=='string'||!/^[0-9]{1,19}$/.test(included)||!/^[0-9]{1,19}$/.test(tip))return 0;
+    const count=BigInt(tip)-BigInt(included)+1n;return count>0n&&count<1000000n?Number(count):0;}
+  catch{return 0;}
+}
 export interface NativeFollowerView {
   readonly phase:NativeFollowerPhase; readonly busy:boolean; readonly listening:boolean; readonly foregroundSuspended:boolean;
   readonly tradeDeadline:number|null;
@@ -39,6 +48,8 @@ export interface NativeFollowerView {
   readonly signedDeposit:Readonly<{operation32:string;txid32:string|null;feeAtoms:string|null}>|null;
   readonly depositOutcome:'none'|'submitted'|'unknown';
   readonly economic:NativeFollowerEconomicResult|null; readonly claimCredit:FollowerClaimCredit|null;
+  /** Set while the peer's lock is not yet confirmed enough to verify. Verification keeps waiting; it never fails on a timer. */
+  readonly lockWait:Readonly<{confirmations:number;required:number;attempts:number}>|null;
 }
 export class NativeFollowerCoordinatorRefusal extends Error {
   constructor(readonly cause:'owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement'){
@@ -63,7 +74,7 @@ export class NativeFollowerCoordinator {
   #phase:NativeFollowerPhase='selected'; #tradeDeadline:number|null=null; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
-  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null; #claimObservedAt:number|null=null;
+  #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null; #lockWait:NativeFollowerView['lockWait']=null; #claimObservedAt:number|null=null;
   readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
   constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
     if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
@@ -112,7 +123,7 @@ export class NativeFollowerCoordinator {
       acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
       accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
       deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
-      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit});
+      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit,lockWait:this.#lockWait});
   }
   subscribe(listener:(view:NativeFollowerView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
   /** Public capture identity only, bound to this retained native owner and selected offer transport. */
@@ -190,8 +201,25 @@ export class NativeFollowerCoordinator {
     }catch{try{this.#check();}catch{void this.close().catch(()=>{});}}
     finally{if(!retained)owned?.fill(0);this.#receiving=false;this.#emit();}
   }
+  /**
+   * Wait, without a timer of our own, until the peer's lock is on chain with the confirmations the owner requires.
+   * A backend that cannot answer yet and a lock that is not yet confirmed enough are both "not arrived yet", never a
+   * failure. Real failures (aborts, the trade deadline, malformed evidence) still end the session.
+   */
+  async #awaitLockEvidence(request:Parameters<NativeFollowerIo['readLtc']>[0]):Promise<string>{
+    for(let attempt=1;;attempt++){
+      this.#check();
+      let raw:string|undefined;
+      try{raw=await this.#io.readLtc(request);}
+      catch(error){if(!(error instanceof Error)||error.message!=='Native taker evidence is unavailable.')throw error;}
+      const confirmations=raw===undefined?0:lockConfirmations(raw);
+      if(raw!==undefined&&confirmations>=REQUIRED_LOCK_CONFIRMATIONS){this.#lockWait=null;this.#emit();return raw;}
+      this.#lockWait=Object.freeze({confirmations,required:REQUIRED_LOCK_CONFIRMATIONS,attempts:attempt});this.#emit();
+      await new Promise<void>(resolve=>{const timer=setTimeout(resolve,attempt<4?3000:10000);this.#io.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});
+    }
+  }
   retainLock(digest32:string):Promise<void>{this.#require('awaiting-msg4');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='lock')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
-    return this.#run(async()=>{await this.#owner.retainLockSpend(selected.wire);this.#check();const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);const raw=await this.#io.readLtc(this.#owner.ltcLockEvidenceRequest());this.#check();await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();for(const value of this.#messages.values())value.wire.fill(0);this.#messages.clear();this.#phase='lock-retained';});}
+    return this.#run(async()=>{await this.#owner.retainLockSpend(selected.wire);this.#check();const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);const raw=await this.#awaitLockEvidence(this.#owner.ltcLockEvidenceRequest());this.#check();await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();for(const value of this.#messages.values())value.wire.fill(0);this.#messages.clear();this.#phase='lock-retained';});}
   prepareRecovery():Promise<void>{this.#require('lock-retained');return this.#run(async()=>{await this.#owner.prepareRecovery();this.#check();this.#phase='recovery-ready';});}
   prepareFile():Promise<void>{this.#check();if(!['recovery-ready','deposit-signed','deposit-submitted','deposit-unknown','deposit-observed','claim-ready','swipe-ready','sweep-prepared','sweep-signed'].includes(this.#phase))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{await this.#owner.prepareRecoveryBackupFile();this.#check();this.#backupVersion='none';});}

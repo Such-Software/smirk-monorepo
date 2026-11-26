@@ -37,7 +37,7 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
   assertCurrent(){if(abort.signal.aborted)throw Error('Wallet changed');return now;},peerAuthor:()=>peer,pinPeer(value){if(peer!==null)throw Error('Peer already selected');peer=value;count('pinPeer');},
   async publish(frames){count('publish');sent.push(frames.map(row=>new Uint8Array(row.wire)));return frames.map(row=>({eventId:row.eventId,outcome:'unknown',relayAcknowledgements:0}));},
   listen(next){count('listen');receiver=next;const done=deferred();const listener={done:done.promise.then(()=>'closed' as const),async close(){count('listenerClose');done.resolve();receiver=undefined;}};currentListener=listener;listenHook?.();return listener;},
-  async readLtc(){count('readLtc');return '{}';},subscribeForegroundSuspension(listener){suspension=listener;return()=>{suspension=undefined;};},
+  async readLtc(){count('readLtc');return '{"tip":{"height":"100"},"lock":{"inclusion":{"height":"95"}}}';},subscribeForegroundSuspension(listener){suspension=listener;return()=>{suspension=undefined;};},
   async suspendForeground(){count('suspend');suspension?.();await currentListener?.close();},resumeForeground(){count('resume');},async close(){count('ioClose');await currentListener?.close();},
  };
  const coordinator=new NativeFollowerCoordinator(owner,io);
@@ -149,4 +149,22 @@ test('new-pair reverse handoffs retain their original coin IDs and reject legacy
   assert.equal(next.view().phase,'ack-accepted');assert.equal(f.calls.connect,undefined);assert.equal(f.calls.bid,undefined);
   await next.close();await f.coordinator.close();
  }
+});
+
+test('verifying the peer lock waits for the backend and for confirmations instead of ending the session',async()=>{
+ const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);
+ const script:(string|Error)[]=[Error('Native taker evidence is unavailable.'),
+  '{"tip":{"height":"100"},"lock":null}',
+  '{"tip":{"height":"100"},"lock":{"inclusion":{"height":"98"}}}',
+  '{"tip":{"height":"100"},"lock":{"inclusion":{"height":"95"}}}'] as never;
+ const reads:number[]=[];
+ f.io.readLtc=async()=>{reads.push(reads.length);const next=script.shift();if(next===undefined)throw Error('script exhausted');if(next instanceof Error)throw next;return next;};
+ const waits:(number|undefined)[]=[];f.coordinator.subscribe(view=>{waits.push(view.lockWait?.confirmations);});
+ const digest=f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32;
+ const realSetTimeout=globalThis.setTimeout;(globalThis as {setTimeout:unknown}).setTimeout=((fn:()=>void)=>realSetTimeout(fn,0)) as never;
+ try{await f.coordinator.retainLock(digest);}finally{(globalThis as {setTimeout:unknown}).setTimeout=realSetTimeout;}
+ assert.equal(reads.length,4);
+ assert.equal(f.coordinator.view().phase,'lock-retained');
+ assert.equal(f.coordinator.view().lockWait,null);
+ assert.ok(waits.includes(0)&&waits.includes(3));
 });
