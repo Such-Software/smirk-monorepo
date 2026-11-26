@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {rollup} from 'rollup';
 import {test} from 'node:test';
-import {assessFirstUseFeeTemplate,matchFirstUseChainInventory,readAliceBtcFirstUse,requireAliceBtcReadResult,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
+import {assessFirstUseFeeTemplate,matchAliceXmrIdentity,matchFirstUseChainInventory,readAliceBtcFirstUse,readHistoricalAliceXmrJoin,requireAliceBtcReadResult,verifyFirstUseLiveBtcListing} from './native-p8-alice-btc-first-use';
 import {createAuthMethods} from '../../core/src/api/auth';
 import {ApiClient} from '../../core/src/api/client';
 import {generateMnemonicPhrase} from '../../core/src/hd';
@@ -147,4 +147,30 @@ test('private policy files are written after successful ordinary output and pres
     assert.deepEqual(JSON.parse(await readFile(join(output,'alice-primary-rules.json'),'utf8')),loginOnlyRules);
     assert.equal(await readFile(join(output,'background.js'),'utf8'),'chrome.runtime.onInstalled.addListener(() => {});\n');
   }finally{await bundle.close();}
+});
+
+
+test('the current Alice XMR digest must match the exact historical witness and configured backend',()=>{
+  const digest=(data:Uint8Array|string)=>createHash('sha256').update(data).digest('hex');
+  const address='4'+'1'.repeat(94), url='https://api.smirk.cash/api/v1';
+  const backendIdentity32='2c6ab10718d94ae1adae9836d48acf574899ffa7755950df87646297a2d2624a';
+  const row={schema:1,kind:'alice-r4-historical-xmr-configured-backend-join',
+    walletFingerprint:'58cbdc9063aecc7e617c2c78b103d0cd93d72a126e460d0d5e154242e6722de3',
+    currentXmrOwnerVerified:false,financialAuthority:false,historicalXmrAddressSha256:digest(address),
+    historicalXmrWitnessSha256:'1'.repeat(64),backendIdentity32,nativeReceiptSha256:'2'.repeat(64),
+    nativeLockedReceiptSha256:'3'.repeat(64),r4ReceiptSha256:'4'.repeat(64)};
+  const raw=encode(row), proof=readHistoricalAliceXmrJoin(raw,digest(raw));
+  assert.deepEqual(matchAliceXmrIdentity(address,url,'namespaced',proof),{
+    xmrAddressSha256:row.historicalXmrAddressSha256,backendIdentity32,
+  });
+  assert.throws(()=>readHistoricalAliceXmrJoin(raw,'5'.repeat(64)),/join-digest/);
+  for(const changed of [{...row,currentXmrOwnerVerified:true},{...row,walletFingerprint:'6'.repeat(64)},
+    {...row,financialAuthority:true}]){
+    const bytes=encode(changed);
+    assert.throws(()=>readHistoricalAliceXmrJoin(bytes,digest(bytes)),/join-scope/);
+  }
+  assert.throws(()=>matchAliceXmrIdentity('4'+'2'.repeat(94),url,'namespaced',proof),/identity-changed/);
+  assert.throws(()=>matchAliceXmrIdentity(address,url,'flat',proof),/identity-changed/);
+  assert.throws(()=>matchAliceXmrIdentity(address,url+'/','namespaced',proof),/identity-changed/);
+  assert.throws(()=>matchAliceXmrIdentity('',url,'namespaced',proof),/address-shape/);
 });

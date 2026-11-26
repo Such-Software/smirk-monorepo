@@ -7,14 +7,15 @@ const require = (value, cause) => { if (!value) throw Error(cause); };
 
 /** Native arm is a separate owning receipt. This projects its byte-bound, value-free inputs only. */
 export function makeAliceBtcProofFrame(admission, evidence) {
-  require(admission?.schema === 1 && admission.kind === 'alice-btc-first-use-native-approval' &&
+  require(admission?.schema === 1 && admission.kind === 'alice-btc-xmr-identity-native-approval' &&
     admission.financialAuthority === false && admission.walletRole === 'alice' && admission.pairId === 'btc-xmr' &&
-    ['case32','previousLtcRetirementSha256','lockedCheckSha256','baselineSha256','chainWitnessSha256','currentInventorySha256']
+    ['case32','previousLtcRetirementSha256','lockedCheckSha256','baselineSha256','chainWitnessSha256','currentInventorySha256','historicalXmrJoinSha256']
       .every(key => exactDigest(admission[key])) &&
     Number.isSafeInteger(admission.validUntilMs) && Date.now() < admission.validUntilMs,
     'alice-btc-native-approval');
   const projection = {};
-  for (const [label, key] of [['baseline','baselineSha256'],['chainWitness','chainWitnessSha256'],['currentInventory','currentInventorySha256']]) {
+  for (const [label, key] of [['baseline','baselineSha256'],['chainWitness','chainWitnessSha256'],['currentInventory','currentInventorySha256'],
+    ['historicalXmrJoin','historicalXmrJoinSha256']]) {
     const bytes = evidence[label];
     require(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= 4096 &&
       digest(bytes) === admission[key], 'alice-btc-proof-digest');

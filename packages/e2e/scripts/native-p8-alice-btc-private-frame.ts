@@ -11,13 +11,14 @@ type Result = Awaited<ReturnType<typeof readAliceBtcFirstUse>>;
 function evidenceFromCarrier(raw: unknown): PrivateOwnerEvidence {
   if (typeof raw !== 'string' || raw.length > 32_768) throw new Error('private-proof-shape');
   const row = JSON.parse(raw);
-  const fields = ['pairId', 'walletRole', 'case32', 'previousLtcRetirementSha256', 'baseline', 'chainWitness', 'currentInventory'];
+  const fields = ['pairId', 'walletRole', 'case32', 'previousLtcRetirementSha256', 'baseline', 'chainWitness', 'currentInventory', 'historicalXmrJoin'];
   if (!row || Object.getPrototypeOf(row) !== Object.prototype || Object.keys(row).length !== fields.length ||
       fields.some(name => typeof row[name] !== 'string')) throw new Error('private-proof-shape');
   const encode = (value: string) => new TextEncoder().encode(value);
   return Object.freeze({pairId:row.pairId, walletRole:row.walletRole, case32:row.case32,
     previousLtcRetirementSha256:row.previousLtcRetirementSha256, baseline:encode(row.baseline),
-    chainWitness:encode(row.chainWitness), currentInventory:encode(row.currentInventory)});
+    chainWitness:encode(row.chainWitness), currentInventory:encode(row.currentInventory),
+    historicalXmrJoin:encode(row.historicalXmrJoin)});
 }
 
 /** A dedicated page. There is no route into the ordinary wallet or swap UI. */
