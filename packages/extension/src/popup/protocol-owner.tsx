@@ -70,6 +70,7 @@ import {utxoLedgerNetwork,utxoLedgerNamespace} from '../../../core/dist/payments
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
+import { automaticSettlementActive } from './automatic-settlement';
 import { captureNativeRecoveryCatalog, type NativeRecoveryCatalogAccess, NativeRecoveryRefusal, validateRecoveryDescriptor, type NativeRecoveryLocator, type NativeRecoveryPage, type NativeRecoveryPageCursor, smirkBackendBinding, utxoProviderGeneration, createProtocolBridgeHost, createProtocolLeaderSibling, createProtocolFollowerSibling, type CreatedLeaderBinding, type ProtocolUnsignedRef, type ProtocolUnsignedReceipt, type ProtocolBridgeHost } from '@smirk/core/internal/wallet-authority';
 import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_ENABLED, currentForwardFollowerCampaign, type ForwardFollowerCampaign } from '@smirk/core/internal/wallet-authority';
 
@@ -2200,6 +2201,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   };
   const run=async(action:SettlementAction,execute:(cap:SettlementActionCapability,readScope:Readonly<{signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}>)=>Promise<string>,input?:string):Promise<string>=>{
     if(busy||closed)return fail('busy');if(action!=='discover-wow')discovered=undefined;busy=true;let session:Session|undefined;
+    const automatic=automaticSettlementActive(action);
     try{
       current();foreground();
       session=await capture(Math.floor(original.wallet.sessionExpiresAtMs!==undefined?original.wallet.sessionExpiresAtMs/1000:clock()/1000+600),true,original.pair);
@@ -2210,10 +2212,11 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       const labels:Partial<Record<SettlementAction,string>>={'discover-wow':`Find unverified ${session.pair.privacy.toUpperCase()} deposit candidates`,'register-wow-watch':'Register swap monitoring','publish-msg4':'Send swap funding proof',
         'release-msg5':'Authorize the swap claim','observe-wow':`Check the ${session.pair.privacy.toUpperCase()} deposit`,'prepare-wow-sweep':`Prepare the ${session.pair.privacy.toUpperCase()} claim`,
         'publish-wow-sweep':`Send the ${session.pair.privacy.toUpperCase()} claim`,'publish-refund':`Send the ${session.pair.utxo.toUpperCase()} refund`,'publish-refund-spend':`Complete the ${session.pair.utxo.toUpperCase()} refund`};
-      await settlementConfirmation(session,labels[action]??'Continue P2P swap',
+      if(automatic&&!(session.wallet.seed instanceof Uint8Array))return fail('wallet');
+      if(!automatic)await settlementConfirmation(session,labels[action]??'Continue P2P swap',
         action==='release-msg5'?`Authorize the counterparty claim after checking both chains. Keep this wallet available to claim the ${session.pair.privacy.toUpperCase()} payment.`:'Approve this action for the selected swap.',
         [['Swap',expected.session32],['Backend',api.getBaseUrl()]]);
-      await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
+      if(!automatic)await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
       session.beginStage(action,binding);session.consumeStage(action,binding);
       const active=session;
       const capability=createSettlementActionCapability(host,action,binding,()=>{foreground();active.assertStage(action,binding);},active.controller.signal);

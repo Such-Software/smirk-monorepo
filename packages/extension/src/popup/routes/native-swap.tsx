@@ -1,6 +1,7 @@
 import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
 import { nativeSwapLayoutCss } from '../native-swap-layout';
+import { withAutomaticSettlement } from '../automatic-settlement';
 import { NATIVE_SWAP_DEFAULTS } from '../native-swap-defaults';
 import {NativeSwapReminderPanel} from '../native-swap-reminder-panel';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -156,10 +157,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  };
  const closeView = () => { invalidatePublicOffer(); cancelScan();props.onCancelUnlock(); void navigate('swap'); };
  const sourcePolicy={settlementPreparation:view?.settlementPreparation??'unavailable',settlementActions:view?.settlementActions??[]};
- const settlementRequest=(request:Parameters<NativeSwapSession['requestSettlement']>[0])=>{
+ const settlementRequest=(request:Parameters<NativeSwapSession['requestSettlement']>[0],automatic=false)=>{
   if(!view||view.settlement.state!=='ready')return Promise.reject(Error('The settlement view changed.'));
   const context=makerSettlementContext(view.scopeKey,view.revision,view.settlement.value);
-  return invoke(manager=>manager.requestSettlement(request,context))();
+  return invoke(manager=>automatic?withAutomaticSettlement(()=>manager.requestSettlement(request,context)):manager.requestSettlement(request,context))();
  };
  // Auto-refund: a refund only returns the user's own funds and the native owner refuses before maturity, so firing is a scheduling decision.
  // It runs only while this window is open and unlocked; the reminder alarm covers the locked case.
@@ -171,7 +172,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   const next=nextAutoRecoveryAction(enabled,view.settlement.value.deadlines??null,Date.now());
   if(!next)return;
   const key=`${view.revision}:${next}`;if(autoRefundFired.current===key)return;autoRefundFired.current=key;
-  report(()=>settlementRequest({action:'publish-recovery',kind:next==='publish-refund'?'refund':'refund-spend',retry:false}).then(()=>undefined));
+  report(()=>settlementRequest({action:'publish-recovery',kind:next==='publish-refund'?'refund':'refund-spend',retry:false},true).then(()=>undefined));
  },[view?.revision,view?.busy,refundTick,props.availability.state]);
  // Read-only observations need no tap: look for the counterparty deposit and verify it when exactly one candidate exists.
  // Watch registration, funding, lock confirmation and release keep their explicit confirmations.
@@ -184,7 +185,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   const next=enabled.includes('observe-wow')&&candidates.length===1?{action:'observe-wow' as const,transaction32:candidates[0]!}:enabled.includes('discover-wow')?{action:'discover-wow' as const}:null;
   if(!next)return;
   const key=`${view.revision}:${next.action}:${observeTick}`;if(autoObserveFired.current===key)return;autoObserveFired.current=key;
-  report(()=>settlementRequest(next as Parameters<NativeSwapSession['requestSettlement']>[0]).then(()=>undefined));
+  report(()=>settlementRequest(next as Parameters<NativeSwapSession['requestSettlement']>[0],true).then(()=>undefined));
  },[view?.revision,view?.busy,observeTick,props.availability.state]);
  const firstMaker=view?.firstMaker??null;
  const renderedRevision=view?.revision;
