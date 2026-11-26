@@ -51,7 +51,7 @@ import { assertFirstMakerConstraints, assertFirstMakerFundingCaps, makerWowTip, 
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { LEGACY_NATIVE_CHAIN_PAIR, nativePairAlgorithm, nativePairCompletionBudgetSeconds, nativeChainPair, nativePairFromDirection, type NativeChainPair, type NativePairDirection, type NativePrivacyAsset, type NativeUtxoAsset, api, chainProviders, ChromeLocalStorage, readBackendConfig, BACKEND_CONFIG_KEY, createUtxoSpendPlan, estimateP2wpkhVsize, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { LEGACY_NATIVE_CHAIN_PAIR, nativePairAlgorithm, nativePairCompletionBudgetSeconds, nativeChainPair, nativePairFromDirection, type NativeChainPair, type NativePairDirection, type NativePrivacyAsset, type NativeUtxoAsset, api, chainProviders, ChromeLocalStorage, readEffectiveBackendConfig, BACKEND_CONFIG_KEY, createUtxoSpendPlan, estimateP2wpkhVsize, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
@@ -328,7 +328,7 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
     if(!trade && wallet.sessionExpiresAtMs!==undefined) until=Math.min(until,Math.floor(wallet.sessionExpiresAtMs/1000));
     monoUntil=lastMono+Math.max(0,until*1000-last);
     check();
-    const config=await readBackendConfig(storage);check();
+    const config=await readEffectiveBackendConfig(storage,{url:scope.url,apiStyle:style});check();
     // No fallback selection or boot side effect. This closed slice needs an
     // explicit saved selection already applied to the actual API singleton.
     if(!config) return backendRefusal('no saved backend selection (smirk_backend_v1 absent)');

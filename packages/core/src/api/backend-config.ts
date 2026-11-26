@@ -33,6 +33,24 @@ export async function readBackendConfig(
   return storage.get<BackendConfig>(BACKEND_CONFIG_KEY);
 }
 
+/** The public default backend that the api singleton uses until a different one is saved. */
+export const DEFAULT_BACKEND_URL = 'https://api.smirk.cash/api/v1';
+
+/**
+ * The backend selection in force. A profile that never chose a backend has nothing saved and runs on the default
+ * one, so absence means the default instance, provided the live client is actually pointed at it. A saved selection
+ * is returned as stored, and any mismatch with the live client stays the caller's refusal.
+ */
+export async function readEffectiveBackendConfig(
+  storage: PlatformStorage,
+  live: { url: string; apiStyle: WalletApiStyle },
+): Promise<BackendConfig | null> {
+  const saved = await readBackendConfig(storage);
+  if (saved) return saved;
+  if (live.url !== DEFAULT_BACKEND_URL) return null;
+  return { url: DEFAULT_BACKEND_URL, apiStyle: live.apiStyle, chosenAt: 0 };
+}
+
 export async function writeBackendConfig(
   storage: PlatformStorage,
   cfg: BackendConfig,
