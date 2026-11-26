@@ -73,11 +73,11 @@ function exact(v: unknown, keys: readonly string[]): asserts v is Record<string,
   need(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(key => keys.includes(key))
     && keys.every(key => Object.hasOwn(v, key)), 'Native product admission has an invalid schema.');
 }
-/** Windows reports projected POSIX bits, not ACLs. Public artifact hashes remain mandatory. */
+/** Windows reports projected POSIX bits, not ACLs. Public artifact hashes remain mandatory. A group-writable ancestor owned by root or this user is accepted (an external build volume root is usually 0775); world-writable ancestors and symlinks are refused. */
 export function nativeProductPathStatAllowed(info: {isSymbolicLink():boolean;uid:number;mode:number}, platform:NodeJS.Platform, temporaryRoot=false):boolean {
   if(info.isSymbolicLink())return false;
   if(platform==='win32')return true;
-  return [0,process.getuid?.()].includes(info.uid)&&(!(info.mode&0o022)||temporaryRoot&&info.uid===0&&Boolean(info.mode&0o1000));
+  return [0,process.getuid?.()].includes(info.uid)&&(!(info.mode&0o002)||temporaryRoot&&info.uid===0&&Boolean(info.mode&0o1000));
 }
 export function nativeProductCanonicalPath(path:string,platform:NodeJS.Platform):boolean {
   const paths=platform==='win32'?win32:{isAbsolute,resolve};
