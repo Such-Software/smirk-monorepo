@@ -136,7 +136,7 @@ import {
 } from './nostr-vault';
 import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
-import { storage, store, router, walletKeystore, sessionStorage } from './singletons';
+import { storage, store, router, walletKeystore, sessionStorage, uiDrafts } from './singletons';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
 import { readSessionOnboarding, SessionOnboardingError, type SessionOnboarding } from './session-onboarding';
@@ -923,6 +923,20 @@ function App() {
   }, []);
   const renderedNativeScope = nativeScopeNow();
   const nativeDraft = sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope) ? nativeDraftState.draft : initialNativeDraftState().draft;
+  // Amounts, pair and relays are public form text. They survive the popup being destroyed on blur (ui-drafts.ts).
+  const nativeDraftScopeKey = renderedNativeScope?.fingerprint ?? null, nativeDraftRestored = useRef<string | null>(null);
+  useEffect(() => {
+    if (!renderedNativeScope || !nativeDraftScopeKey || nativeDraftRestored.current === nativeDraftScopeKey) return;
+    nativeDraftRestored.current = nativeDraftScopeKey;
+    void uiDrafts.load<Parameters<typeof replaceNativeDraftState>[2]>('native-swap-draft', nativeDraftScopeKey).then(saved => {
+      const scope = nativeScopeNow();
+      if (!saved || !scope || !sameNativeDraftScope(scope, renderedNativeScope) || nativeDraftRef.current.editedFields.length) return;
+      try { writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, saved)); } catch { /* a stale or malformed draft is dropped */ }
+    });
+  }, [nativeDraftScopeKey]);
+  useEffect(() => {
+    if (nativeDraftScopeKey && nativeDraftState.editedFields.length && sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope)) void uiDrafts.save('native-swap-draft', nativeDraftScopeKey, nativeDraftState.draft);
+  }, [nativeDraftState]);
   const patchNativeDraft = (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => {
     reconcileNativeContext();
     const current = nativeScopeNow();

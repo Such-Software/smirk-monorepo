@@ -17,6 +17,7 @@ import {
  *  view state + wizard form fields (recipient/amount), which aren't
  *  privacy-regressing if persisted. */
 export const storage = new ChromeLocalStorage();
+import { UiDraftStore } from './ui-drafts';
 export const store = new SessionStateStore(storage);
 export const router = new RouteController(store);
 
@@ -33,6 +34,9 @@ export const walletKeystore = new WalletKeystore(storage);
 /** Ephemeral `chrome.storage.session` cache (cleared on browser close): the
  *  balance snapshots and complete scoped-key grace-period caches live here. */
 export const sessionStorage = new ChromeSessionStorage();
+
+/** Form drafts that survive the popup closing on blur. Cleared on lock. See ui-drafts.ts. */
+export const uiDrafts = new UiDraftStore(sessionStorage);
 
 /** Fixed custodian composition; callers cannot substitute a per-send sink. */
 export const ltcSpendLedger = Object.freeze({
