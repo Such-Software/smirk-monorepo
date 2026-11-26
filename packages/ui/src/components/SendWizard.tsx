@@ -1731,7 +1731,7 @@ function GrinExchange(props: GrinExchangeProps) {
   // handler so the second click is dropped before any await fires.
   const finalizingRef = useRef(false);
   const [s2Text, setS2Text] = useState(props.pastedS2 ?? '');
-  // Keep the pasted response across a closed popup. Debounced; the last value is
+  // Keep the pasted response across a closed popup. The last value is
   // flushed when the step unmounts or the page is hidden.
   const draftS2 = useRef(props.onDraftS2);
   draftS2.current = props.onDraftS2;
@@ -1740,8 +1740,9 @@ function GrinExchange(props: GrinExchangeProps) {
   useEffect(() => {
     lastS2.current = s2Text;
     if (s2Text === savedS2.current) return undefined;
-    const t = setTimeout(() => { savedS2.current = s2Text; draftS2.current?.(s2Text); }, 250);
-    return () => clearTimeout(t);
+    // Saved on every change (a local write): a debounce would lose the last keystrokes when the popup closes.
+    savedS2.current = s2Text; draftS2.current?.(s2Text);
+    return undefined;
   }, [s2Text]);
   useEffect(() => {
     const flush = () => { if (lastS2.current !== savedS2.current) { savedS2.current = lastS2.current; draftS2.current?.(lastS2.current); } };

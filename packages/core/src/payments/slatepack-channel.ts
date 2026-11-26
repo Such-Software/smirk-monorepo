@@ -163,7 +163,9 @@ export class BackendRelayChannel implements SlatepackChannel {
 
   async inbox(): Promise<InboundSlatepack[]> {
     const res = await this.#deps.grin.getGrinPendingSlatepacks(this.#deps.userId);
-    if (res.error || !res.data) return [];
+    // A failed read is an error, not an empty inbox. readAllInbound still maps it to [];
+    // readAllInboundDetailed reports it.
+    if (res.error || !res.data) throw new Error(res.error ?? 'relay inbox read failed');
     const secs = (iso: string) => Math.floor(Date.parse(iso) / 1000) || 0;
     const map = (
       e: { id: string; slate_id: string; sender_user_id: string; amount: number; slatepack: string; created_at: string; expires_at: string },

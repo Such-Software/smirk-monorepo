@@ -29,7 +29,7 @@ test('a half-pasted Grin slatepack survives closing and reopening the popup', as
   const box = page.getByTestId('grin-incoming');
   await expect(box).toBeVisible({ timeout: 15_000 });
   await box.fill(DRAFT);
-  // Debounced save, then the popup goes away.
+  // Save, then the popup goes away.
   await page.waitForTimeout(800);
   await page.close();
 
@@ -38,7 +38,7 @@ test('a half-pasted Grin slatepack survives closing and reopening the popup', as
   const restored = reopened.getByTestId('grin-incoming');
   await expect(restored).toBeVisible({ timeout: 40_000 });
   await expect(restored).toHaveValue(DRAFT);
-  // Closing immediately after typing (inside the debounce) must keep it too.
+  // Closing immediately after typing (immediately after typing) must keep it too.
   await restored.fill(`${DRAFT} more`);
   await reopened.close();
   const third = await context.newPage();
