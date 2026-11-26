@@ -16,6 +16,8 @@ test "$(cargo --version | cut -d' ' -f2)" = 1.97.1 || { echo 'cargo 1.97.1 requi
 WB="${WASM_BINDGEN:-$HOME/.cargo/bin/wasm-bindgen}"
 test "$("$WB" --version | cut -d' ' -f2)" = 0.2.121 || { echo 'wasm-bindgen 0.2.121 required.' >&2; exit 1; }
 mkdir -p "$WORK"
+# Homebrew LLVM supplies the wasm C toolchain for secp256k1 (needed by make wasm too).
+export CC_wasm32_unknown_unknown="$LLVM/bin/clang" AR_wasm32_unknown_unknown="$LLVM/bin/llvm-ar"
 
 # 1. Asset registry (source admission reads it) and the wallet wasm.
 npm run build -w @smirk/assets
@@ -23,7 +25,6 @@ npm run build -w @smirk/wasm
 make wasm
 
 # 2. Prior product (reproducible-path remap) and the fixed reverse-settlement product.
-export CC_wasm32_unknown_unknown="$LLVM/bin/clang" AR_wasm32_unknown_unknown="$LLVM/bin/llvm-ar"
 export CARGO_TARGET_DIR="$WORK/target"
 export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$ROOT=/smirk" "--remap-path-prefix=$HOME/.cargo=/cargo" "--remap-path-prefix=$HOME/.rustup=/rustup")"
 cargo build --locked --release -p swap-core --no-default-features --features browser-owned-leader-recovery --target wasm32-unknown-unknown
