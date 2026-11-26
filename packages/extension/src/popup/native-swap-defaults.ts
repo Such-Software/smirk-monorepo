@@ -8,6 +8,13 @@ export const NATIVE_SWAP_DEFAULTS = Object.freeze({
  maxWowFee: '0.02',
 });
 
+/**
+ * The first three of stock BasicSwap 0.19.2's DEFAULT_NOSTR_RELAYS (basicswap/network/nostr/nostr.py), which a stock peer
+ * publishes its offers to. The wallet accepts at most three relays. The list stays editable under Advanced, and a backend
+ * that advertises relays still replaces it until the user edits it.
+ */
+export const NATIVE_DEFAULT_RELAYS: readonly string[] = Object.freeze(nativeMakerRelaySelection(['wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.damus.io']));
+
 /** A messaging inbox is not evidence that a relay carries BasicSwap events. */
 export function nativeSwapBackendRelays(value: unknown): readonly string[] {
  if (!value || typeof value !== 'object') return Object.freeze([]);

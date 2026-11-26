@@ -3,7 +3,7 @@ import { nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeCha
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
-import { NATIVE_SWAP_DEFAULTS } from './native-swap-defaults';
+import { NATIVE_SWAP_DEFAULTS, NATIVE_DEFAULT_RELAYS } from './native-swap-defaults';
 /** Legacy field names remain stable in handoffs; pair supplies their asset units. */
 export interface NativeSwapDraft {
  readonly pair?: NativePairId;
@@ -66,7 +66,7 @@ export function readNativeSwapIntent(text: string, context: { fingerprint: strin
 }
 
 export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: NATIVE_SWAP_DEFAULTS.offerSeconds,
- lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: Object.freeze([]) });
+ lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: NATIVE_DEFAULT_RELAYS });
 /** Public terms only; native authoring independently validates every field and clock. */
 export function nativeSwapProposal(draft: NativeSwapDraft, nowMs: number, walletExpiryMs?: number): OwnedJournalProposal {
  return proposalWithWindow(draft,nowMs,walletExpiryMs,1800,0);

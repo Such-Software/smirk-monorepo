@@ -112,6 +112,7 @@ import {
   legacyCheckRecordKey,
   legacyFindingNeedsAttention,
   type BackendCapabilities,
+  nativePairCompletionBudgetSeconds,
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
@@ -239,6 +240,7 @@ import {
   writeSessionCache,
   clearSessionCache,
   writeSessionHandoff,
+  extendSessionCacheExpiry,
 } from './session-cache';
 import { maybeAutoLegacyCheck, readLegacyCheck } from './legacy-funds';
 import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from './legacy-after-sign-in';
@@ -988,7 +990,7 @@ function App() {
   };
   // Entry only navigates. Recovery or authoring acquires an owner after its explicit action.
   const openNativeView = async () => { await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers'); };
-  const unlockNativeWallet = async (password: string) => {
+  const unlockNativeWallet = async (password: string, extendForMs?: number) => {
     const origin = walletStateRef.current;
     if (!backendSelectionResolved || !origin || origin.kind === 'empty') throw new Error('Resolve this wallet and saved backend before the native full unlock.');
     const originGeneration = walletKeystore.captureSessionGeneration();
@@ -1017,7 +1019,8 @@ function App() {
       const minutes = clampAutoLockMinutes((await store.load()).ui.autoLockMinutes ?? 0); check();
       const originalExpiry = origin.kind === 'unlocked' ? origin.wallet.sessionExpiresAtMs : undefined;
       const configuredExpiry = minutes === 0 ? undefined : Date.now() + minutes * 60000;
-      const capturedExpiry = Math.min(originalExpiry ?? Infinity, configuredExpiry ?? Infinity);
+      // Extending for a swap is an explicit, password-confirmed choice. The ordinary native unlock never extends.
+      const capturedExpiry = extendForMs !== undefined ? Date.now() + extendForMs : Math.min(originalExpiry ?? Infinity, configuredExpiry ?? Infinity);
       check();
       const unlocked = await walletKeystore.unlockForNative(password, admission);
       // Success has committed custody. From here there is no async cache or state
@@ -1042,6 +1045,8 @@ function App() {
         }
         throw new Error('Wallet unlock completed; the native continuation was canceled. Review the current wallet before choosing another action.');
       }
+      // An explicit extension must also reach the session cache: a cache change rewrites wallet.sessionExpiresAtMs from it.
+      if (extendForMs !== undefined && Number.isFinite(capturedExpiry)) await extendSessionCacheExpiry(capturedExpiry).catch(() => {});
     } finally { if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; } controller.abort(); }
   };
   const readNativeBackendChoice = async () => {
@@ -2967,7 +2972,7 @@ function App() {
                 const manager=await ensureNativeManager();
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
                 if(FIRST_ORIGINAL_LEADER_SURFACE==='desktop')await manager.initializeFirstDesktopMaker();else await manager.initializeFirstMaker();
-              }, onFullUnlock: unlockNativeWallet, onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
+              }, onFullUnlock: (password: string) => unlockNativeWallet(password), onExtendUnlock: (password: string) => unlockNativeWallet(password, (nativePairCompletionBudgetSeconds(nativeDraftPair(nativeDraftRef.current.draft)) + 1800) * 1000), onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
               takerAuthoringAvailable:readNativeSwapSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).takerAuthoring==='available',
               onScanOffers:async(relays,signal)=>{
                 signal.throwIfAborted();

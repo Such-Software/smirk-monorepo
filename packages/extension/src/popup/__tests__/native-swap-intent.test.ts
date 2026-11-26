@@ -20,7 +20,7 @@ test('public handoff binds wallet, backend dialect and saved choice revision and
 });
 test('editable fee suggestions leave amounts and relay authority unset; conversions remain exact', () => {
  const initial = emptyNativeSwapDraft(); assert.ok(Number(initial.feeLtc) > 0); assert.ok(Number(initial.feeWow) > 0);
- assert.equal(initial.sendLtc, ''); assert.equal(initial.receiveWow, ''); assert.deepEqual(initial.relays, []); assert.throws(() => nativeSwapProposal(initial, now));
+ assert.equal(initial.sendLtc, ''); assert.equal(initial.receiveWow, ''); assert.deepEqual(initial.relays, ['wss://relay.primal.net/', 'wss://nos.lol/', 'wss://relay.damus.io/']); assert.throws(() => nativeSwapProposal(initial, now));
  const proposal = nativeSwapProposal(draft(), now); assert.equal(proposal.protocol_version, '8'); assert.equal(proposal.amount_from, '200000'); assert.equal(proposal.amount_to, '2000000000');
  assert.equal(proposal.fee_from, '1234'); assert.equal(proposal.fee_to, '40000000'); assert.equal(proposal.lock_value, '172800'); assert.equal(proposal.deadline, String(now / 1000 + 1800));
  assert.throws(() => nativeSwapProposal({ ...draft(), feeLtc: '1.2345' }, now)); assert.throws(() => nativeSwapProposal({ ...draft(), feeWow: '0' }, now));

@@ -933,7 +933,7 @@ export class NativeSwapSession {
           this.#reverseOffers.set(offer.digest32,{offer,wire});retained=true;this.#emit();
         }catch{/* Unsolicited relay data cannot initialize a reverse requester. */}finally{if(!retained)wire.fill(0);}});
         this.#offerInspections.add(work);void work.then(()=>this.#offerInspections.delete(work),()=>this.#offerInspections.delete(work));
-      });this.#offerScan='scanning';
+     }, 90 /* peers answer in seconds to a minute; 30 s missed real relays */);this.#offerScan='scanning';
       void listener.done.then(async outcome=>{cancelSignal?.removeEventListener('abort',cancel);await listener.close();await scanner.close();if(this.#scanner===scanner&&!this.#closing){this.#offerScan=outcome;this.#scanner=undefined;this.#scannerAbort=undefined;this.#emit();}}).catch(()=>{if(this.#scanner===scanner){this.#offerScan='unknown';this.#emit();}});
     });
   }
@@ -1073,7 +1073,7 @@ export class NativeSwapSession {
           this.#offers.set(offer.digest32,{offer,wire});retained=true;this.#emit();
         }catch{/* Unsolicited relay data cannot initialize a taker. */}finally{if(!retained)wire.fill(0);}});
         this.#offerInspections.add(work);void work.then(()=>this.#offerInspections.delete(work),()=>this.#offerInspections.delete(work));
-      });
+     }, 90 /* peers answer in seconds to a minute; 30 s missed real relays */);
       this.#offerScan='scanning';
       void listener.done.then(async outcome=>{cancelSignal?.removeEventListener('abort',cancel);await listener.close();await scanner.close();if(this.#scanner===scanner&&!this.#closing){this.#offerScan=outcome;this.#scanner=undefined;this.#scannerAbort=undefined;this.#emit();}}).catch(()=>{if(this.#scanner===scanner){this.#offerScan='unknown';this.#emit();}});
     });
