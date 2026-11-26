@@ -21,9 +21,12 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 - This is an unreleased candidate. Source checks do not establish signing,
   notarization, distribution or a completed protocol 8 swap.
-- New native peer-to-peer authoring is closed in public builds. Qualified saved
-  swap recovery remains separate from new-trade admission. A private capped
-  requester test is explicitly selected and is not a public release capability.
+- Native peer-to-peer swaps (LTC/WOW and BTC/XMR, against a stock BasicSwap
+  peer) are open in builds that carry the native product. Admission is derived
+  from the compiled product and wallet digests, so nothing is re-pinned per
+  build; amount, fee, address, timelock and key-proof checks still apply to every
+  trade. Chrome and Firefox are both supported. A swap that ends without
+  broadcasting its lock releases its reserved inputs.
 - Public release builds clear inherited private cohort selection, refuse private
   authority at admission, and verify the staged product and artifact provenance.
 - The native settlement implementation targets BasicSwap 0.19.2, protocol 8.

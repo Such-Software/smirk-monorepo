@@ -828,6 +828,8 @@ export interface LtcSpendLease {
   reserveProtocolFunding(binding: NativePreparedFundingBinding): ProtocolFundingOperation;
   reserveProtocolFundingRetry(binding:NativeExactFundingRetryBinding):ProtocolFundingRetryOperation;
   adoptProtocolUnsigned(reference: ProtocolUnsignedRef): Promise<ProtocolUnsignedReceipt>;
+  /** Release the unsigned reservations of a swap that ended without broadcasting its lock. Returns how many rows were released. */
+  releaseTerminalProtocolHolds(swap: Readonly<{ session?: string; graph?: string }>): Promise<number>;
   close(): Promise<void>;
 }
 const leases = new WeakMap<LtcSpendLease, {
@@ -1242,6 +1244,24 @@ class Session {
         return submitted ? { ok: true, txid: actual.txid } : unverified;
       },
     });
+  }
+  /**
+   * A swap that ended (refunded, settled, abandoned or expired) without ever signing its lock must give its inputs back.
+   * Only rows that never reached exact-intent are released. A row that signed keeps its hold, because its inputs are
+   * spent, or in flight, on chain and releasing them could allow a conflicting spend.
+   */
+  async releaseTerminalProtocolHolds(swap: Readonly<{ session?: string; graph?: string }>): Promise<number> {
+    const ids = [swap.session, swap.graph].filter((value): value is string => typeof value === 'string');
+    if (!ids.length || ids.some(value => !HEX32.test(value))) return fail('protocol_association');
+    let released = 0;
+    await this.mutate(s => {
+      for (const row of s.operations) {
+        const a = row.protocol?.association;
+        if (!a || row.state !== 'ReservedUnsigned' || row.attempted || row.wire !== null || row.txid !== null || row.wireDigest !== null || row.funding) continue;
+        if ((swap.session !== undefined && a.session === swap.session) || (swap.graph !== undefined && a.graph === swap.graph)) { row.state = 'ReleasedBeforeIntent'; released++; }
+      }
+    });
+    return released;
   }
   async close(): Promise<void> {
     this.stopFunding();
@@ -1905,6 +1925,10 @@ export class WalletLtcSpendGate {
           return session.adoptProtocol(reference, lease, this, { session: sessionId, generation,
             providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
             validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
+        },
+        releaseTerminalProtocolHolds: async (swap: Readonly<{ session?: string; graph?: string }>) => {
+          current(); if (!session) return fail('ledger_not_enrolled');
+          return session.releaseTerminalProtocolHolds(swap);
         },
         close: () => {
           if (closing)

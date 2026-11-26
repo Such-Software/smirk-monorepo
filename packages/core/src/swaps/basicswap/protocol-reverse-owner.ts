@@ -1,4 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import { extensionPageOk } from '../../internal/extension-page';
 import {nativeChainPair,nativePairDirectionTag,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair} from './chain-pair';
 import {utxoLedgerNetwork} from '../../payments/utxo-spend-ledger';
 /** Fixed reverse imports. Callback claims provide liveness; only native origins establish child witnesses. */
@@ -40,7 +41,7 @@ function backend():string{const url=api.getBaseUrl(),style=api.getWalletApiStyle
 function runtime(policy:OrdinaryReverseSupport,wallet:UnlockedWallet,participant:'maker'|'requester'):void{
  if(policy.surface==='desktop'){if(participant==='maker')WalletKeystore.assertOrdinaryReverseMakerDesktopContext(wallet,policy);else WalletKeystore.assertOrdinaryReverseRequesterDesktopContext(wallet,policy);return;}
  const browser=(globalThis as typeof globalThis&{chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
- if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId||browser?.id!==policy.extensionId||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)return fail('source');
+ if(typeof location==='undefined'||!extensionPageOk(policy.extensionId,browser)||browser.getManifest?.().manifest_version!==3||typeof window==='undefined'||window.top!==window)return fail('source');
 }
 interface StageCallbacks {assertCurrent():void}
 interface CommonCapture extends StageCallbacks {readonly wallet:UnlockedWallet;readonly surface:OrdinaryReverseSurface;readonly claim:string;readonly host:ProtocolBridgeHost;readonly root:Uint8Array}

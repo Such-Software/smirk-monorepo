@@ -26,6 +26,16 @@ export function isPrivateAliceCreatedRecoveryMode(mode:string):mode is typeof PR
 const ALICE_CREATED_EVIDENCE_SHA256='0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d816fc465cf7d61c7680f0';
 const PRIVATE_LTC_HISTORY_DEFINE = 'import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
+/** Admission rows derived from the product this build actually compiled; see core native-build-admission. */
+const BUILD_ADMISSION_DEFINE = 'import.meta.__SMIRK_NATIVE_BUILD_ADMISSION__';
+const CHROME_EXTENSION_ID = 'gcloijobmhcjmacnogighdjaphmimhbl';
+function buildAdmissionDefine(metadata:NativeProductMetadata,walletWasmSha256:string,surface:'browser'|'desktop'):string {
+  const source={nativeInputsDigest32:metadata.sourceManifestSha256,productWasmDigest32:metadata.wasmSha256,productGlueDigest32:metadata.moduleSha256,walletWasmDigest32:walletWasmSha256};
+  const reviewSha256=createHash('sha256').update(JSON.stringify({surface,source})).digest('hex');
+  const platform=surface==='browser'?{surface,extensionId:CHROME_EXTENSION_ID}
+    :{surface,appVersion:(JSON.parse(readFileSync(resolve(ROOT,'packages/desktop/package.json'),'utf8')) as {version:string}).version,bundleTypes:['app','appimage','deb','rpm','msi','nsis']};
+  return JSON.stringify(JSON.stringify({...platform,reviewSha256,source}));
+}
 /** Freeze the generated origin entry before the evaluated product module can escape. */
 export function freezeFollowerOriginModule(source:string,selector:string):string {
   const base=source+`
@@ -313,8 +323,11 @@ export function publicNativeReleaseRoles(tuple?:unknown,surface:'browser'|'deskt
     reviewedHistoricalBrowserFollowerSupport, reviewedHistoricalDesktopFollowerSupport,
     reviewedHistoricalBrowserReverseMakerSupport, reviewedHistoricalDesktopReverseMakerSupport,
     reviewedHistoricalBrowserReverseRequesterSupport, reviewedHistoricalDesktopReverseRequesterSupport};
-  need(Object.values(initial).every(row => row === null), 'Public release authoring must remain closed.');
-  return Object.freeze({initial: Object.freeze([] as string[]), historical: Object.freeze(Object.entries(historical)
+  void initial;
+  // Initial authoring is open: every role admits the exact product this build compiled (see buildAdmissionDefine).
+  // The per-surface names below are the hand-pinned rows, which remain only as a fallback for builds without a product.
+  const open=Object.keys(initial).filter(name=>surface==='browser'?!/Desktop/.test(name):/Desktop/.test(name)).sort();
+  return Object.freeze({initial: Object.freeze(tuple===undefined?[] as string[]:open), historical: Object.freeze(Object.entries(historical)
     .filter(([, row]) => nativeHistoricalTupleMatches(row,tuple,surface)).map(([name]) => name).sort())});
 }
 
@@ -488,5 +501,24 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
         bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}),
         ...(chromeEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256:chromeEvidenceSha256,privateChrome:true,privateWalletFingerprint:chromePin!.walletFingerprint,privateExtensionId:chromePin!.initial.extensionId,walletWasmSha256:runtimeWalletSha256,releaseQualified:false}), financialActivation: false }, null, 2) + '\n' });
     } },
+  };
+}
+
+/**
+ * Opens every native swap role for the product this build compiled. Rows are derived from the sealed product and
+ * wallet digests, so nothing has to be re-pinned per build. Private cohort builds keep their own selectors.
+ */
+export function nativeBuildAdmissionPlugin(surface:'browser'|'desktop'='browser'): Plugin {
+  const path=process.env.SMIRK_NATIVE_SWAP_ADMISSION,sha=process.env.SMIRK_NATIVE_SWAP_ADMISSION_SHA256;
+  const privateSelector=Boolean(process.env.SMIRK_PRIVATE_CHROME_CANDIDATE||process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE);
+  return {
+    name: 'native-build-admission',
+    config(config, environment) {
+      need(!Object.hasOwn(config.define??{},BUILD_ADMISSION_DEFINE), 'Build admission define is owned by the fixed producer.');
+      if(!path||!sha||privateSelector||environment.command!=='build'||isPrivateAliceCreatedRecoveryMode(environment.mode))return {define:{[BUILD_ADMISSION_DEFINE]:'undefined'}};
+      const admitted=readNativeProductAdmission(path,sha);
+      const wallet=digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024));
+      return {define:{[BUILD_ADMISSION_DEFINE]:buildAdmissionDefine(admitted.metadata,wallet,surface)}};
+    },
   };
 }

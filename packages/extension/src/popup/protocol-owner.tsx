@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import {readNativeSwapRecoverySourcePolicy} from './native-swap-policy';
 import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -765,8 +766,7 @@ const historicalSettlementSources=new WeakMap<OwnedSettlementHandle,Readonly<{re
 function ordinaryLeaderSurface(policy:OrdinaryLeaderSupport):void {
   if(policy.surface==='native-desktop'){const wallet=walletKeystore.getUnlocked();if(!wallet)return fail('wallet');WalletKeystore.assertOrdinaryDesktopContext(wallet,policy,storage);foreground();return;}
   const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
-  if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||location.protocol!=='chrome-extension:'
-    ||location.hostname!==policy.extensionId||runtime?.id!==policy.extensionId||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3
+  if(Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype||typeof location==='undefined'||!extensionPageOk(policy.extensionId,runtime)||typeof runtime.getManifest!=='function'||runtime.getManifest().manifest_version!==3
     ||typeof window==='undefined'||window.top!==window)return fail('artifact');
   foreground();
 }
@@ -915,7 +915,7 @@ function firstMakerBrowserSurface(policy:Readonly<FirstNativeLeaderAdmission>):b
   try{
     const host=typeof chrome==='undefined'?undefined:chrome.runtime;
     return Object.getPrototypeOf(storage)===ChromeLocalStorage.prototype&&typeof location!=='undefined'
-      &&location.protocol==='chrome-extension:'&&location.hostname===policy.extensionId&&host?.id===policy.extensionId
+      &&extensionPageOk(policy.extensionId,host)
       &&typeof host.getManifest==='function'&&host.getManifest().manifest_version===3;
   }catch{throw new FirstNativeLeaderRefusal('surface');}
 }
@@ -4009,7 +4009,7 @@ async function reverseSource(participant:'maker'|'requester',selected:ReturnType
   if(!policy||canonicalJson(policy)!==identity||['nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32'].some(key=>policy.source[key as keyof typeof policy.source]!==source.value[key as keyof typeof source.value]))return fail('artifact');
   if(policy.surface==='desktop'){
    if(participant==='maker')WalletKeystore.assertOrdinaryReverseMakerDesktopContext(wallet,policy,storage);else WalletKeystore.assertOrdinaryReverseRequesterDesktopContext(wallet,policy,storage);
-  }else if(typeof location==='undefined'||location.protocol!=='chrome-extension:'||location.hostname!==policy.extensionId||chrome.runtime?.id!==policy.extensionId
+  }else if(typeof location==='undefined'||!extensionPageOk(policy.extensionId,chrome.runtime)
    ||chrome.runtime.getManifest().manifest_version!==3||typeof window==='undefined'||window.top!==window)return fail('artifact');
  };
  current();return Object.freeze({source,current});

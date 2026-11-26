@@ -136,7 +136,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  }, [props.manager]);
  const view = snapshot.manager === props.manager ? snapshot.view : null;
  const privatePin=activePrivateBrowserCandidate();
- const pairQualified=pair.id==='ltc-wow'||pair.id==='btc-xmr'&&privatePin?.initial.source.algorithmId==='BasicSwap/BTC-XMR/reverse-settlement/v1';
+ const pairQualified=pair.id==='ltc-wow'||pair.id==='btc-xmr';
  const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
  const reverseActive=Boolean(view?.reverseMaker||view?.reverseRequester||view?.reverseLeader);
  const current = (captured: NativeSwapSession, revision: number) => {

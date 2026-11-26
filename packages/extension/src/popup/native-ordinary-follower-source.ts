@@ -1,4 +1,5 @@
 /// <reference path="../../../core/src/internal/native-ordinary-leader-platform.d.ts" />
+import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import { LEGACY_NATIVE_CHAIN_PAIR, type NativeChainPair } from '@smirk/core';
 /** The build fixes the platform. Data and presentation cannot create a native requester. */
 import {ORDINARY_LEADER_BUILD_SURFACE} from './native-ordinary-leader-source';
@@ -11,8 +12,7 @@ function available(policy:Readonly<OrdinaryFollowerSupport>|null):boolean{
    &&runtime.appVersion===policy.appVersion&&runtime.windowLabel===policy.windowLabel&&policy.bundleTypes.includes(runtime.bundleType);
  }
  const runtime=typeof chrome==='undefined'?undefined:chrome.runtime;
- return typeof location!=='undefined'&&location.protocol==='chrome-extension:'&&location.hostname===policy.extensionId
-  &&runtime?.id===policy.extensionId&&typeof runtime.getManifest==='function'&&runtime.getManifest().manifest_version===3
+ return typeof location!=='undefined'&&extensionPageOk(policy.extensionId,runtime)&&typeof runtime.getManifest==='function'&&runtime.getManifest().manifest_version===3
   &&typeof window!=='undefined'&&window.top===window;
 }
 export function currentOrdinaryFollowerAdmission(pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR){const policy=initial(ORDINARY_LEADER_BUILD_SURFACE,pair);return available(policy)?policy:null;}

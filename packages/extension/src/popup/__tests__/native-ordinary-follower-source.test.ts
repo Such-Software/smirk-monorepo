@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
+import {extensionPageOkFor} from './extension-page-fixture';
 async function model(surface:'browser'|'desktop',runtime:unknown,location:unknown,window:unknown,desktop?:unknown){
  const source=await readFile(new URL('../native-ordinary-follower-source.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('source.ts',source,ts.ScriptTarget.Latest,true);
  const node=tree.statements.find(row=>ts.isFunctionDeclaration(row)&&row.name?.text==='available');assert(node);
  const code=ts.transpileModule(node.getText(tree),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
- return compileWithPair('ORDINARY_LEADER_BUILD_SURFACE','chrome','location','window','readOrdinaryLeaderPlatform',code+';return available;')(surface,{runtime},location,window,()=>desktop) as (value:unknown)=>boolean;
+ return compileWithPair('ORDINARY_LEADER_BUILD_SURFACE','chrome','location','window','readOrdinaryLeaderPlatform','extensionPageOk',code+';return available;')(surface,{runtime},location,window,()=>desktop,await extensionPageOkFor(location)) as (value:unknown)=>boolean;
 }
 test('follower presentation requires its selected browser or native desktop identity',async()=>{
  const id='a'.repeat(32),policy={surface:'browser',extensionId:id},runtime={id,getManifest:()=>({manifest_version:3})},window:any={};window.top=window;

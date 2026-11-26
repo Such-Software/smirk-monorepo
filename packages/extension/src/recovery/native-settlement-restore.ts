@@ -113,7 +113,7 @@ export async function runNativeSettlementRecovery(input: NativeSettlementRecover
   };
   const timer=setTimeout(revoke,300000);
   try {
-    check(url.protocol==='chrome-extension:' && url.host===chrome.runtime.id && url.pathname==='/recovery.html'
+    check(new URL(chrome.runtime.getURL('/')).origin===url.origin && url.pathname==='/recovery.html'
       && !url.hash && !url.username && !url.password && url.searchParams.size===1 && (phase==='import'||phase==='verify'),'origin');
     if(hasChallenge)check(phase==='verify','origin');
     current();window.addEventListener('pagehide',revoke);window.addEventListener('blur',revoke);document.addEventListener('visibilitychange',hidden);

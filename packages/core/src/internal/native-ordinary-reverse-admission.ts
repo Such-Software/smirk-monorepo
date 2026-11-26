@@ -2,6 +2,7 @@ import { LEGACY_NATIVE_CHAIN_PAIR, nativeChainPair, nativePairAlgorithm, nativeP
 import {currentPrivateDesktopCandidatePin} from './native-private-desktop-candidate';
 import {activePrivateBrowserCandidate} from './native-private-browser-candidate';
 /** Reviewed reverse source data. Only a genuine native handoff can establish a financial owner. */
+import { nativeBuildRow } from './native-build-admission';
 export type OrdinaryReverseSurface='browser'|'desktop';
 export type OrdinaryReversePurpose='ordinary-reverse-maker'|'historical-reverse-maker'|'ordinary-reverse-requester'|'historical-reverse-requester';
 export interface OrdinaryReverseSource {
@@ -89,7 +90,10 @@ export function parseOrdinaryReverseSupport(input:unknown,purpose:OrdinaryRevers
  return Object.freeze({...value,limits:Object.freeze({ltcPrincipalAtoms:atoms(limits.ltcPrincipalAtoms),wowPrincipalAtoms:atoms(limits.wowPrincipalAtoms),ltcFundingFeeAtoms:atoms(limits.ltcFundingFeeAtoms),wowDepositFeeAtoms:atoms(limits.wowDepositFeeAtoms),wowSweepFeeAtoms:atoms(limits.wowSweepFeeAtoms)})});
 }
 function selected(surface:OrdinaryReverseSurface,row:OrdinaryReverseSupport|null,purpose:OrdinaryReversePurpose,pair:NativeChainPair):Readonly<OrdinaryReverseSupport|OrdinaryReverseAdmission>|null{
- if(surface!=='browser'&&surface!=='desktop')return fail('surface');if(row===null)return null;const value=parseOrdinaryReverseSupport(row,purpose);if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'reverse-settlement'))return null;return value;
+ if(surface!=='browser'&&surface!=='desktop')return fail('surface');
+ const built=nativeBuildRow(surface,surface,nativePairAlgorithm(pair,'reverse-settlement'),purpose,purpose.startsWith('ordinary-')?['ltcPrincipalAtoms','wowPrincipalAtoms','ltcFundingFeeAtoms','wowDepositFeeAtoms','wowSweepFeeAtoms']:null,pair);
+ if(built)row=built as never;
+ if(row===null)return null;const value=parseOrdinaryReverseSupport(row,purpose);if(value.surface!==surface)return fail('surface');if(value.source.algorithmId!==nativePairAlgorithm(pair,'reverse-settlement'))return null;return value;
 }
 export function currentOrdinaryReverseMakerAdmission(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseAdmission>|null{return selected(surface,surface==='browser'?reviewedOrdinaryBrowserReverseMakerAdmission:reviewedOrdinaryDesktopReverseMakerAdmission,'ordinary-reverse-maker',pair) as Readonly<OrdinaryReverseAdmission>|null;}
 export function currentHistoricalReverseMakerSupport(surface:OrdinaryReverseSurface,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryReverseSupport>|null{return selected(surface,surface==='browser'?reviewedHistoricalBrowserReverseMakerSupport:reviewedHistoricalDesktopReverseMakerSupport,'historical-reverse-maker',pair);}
