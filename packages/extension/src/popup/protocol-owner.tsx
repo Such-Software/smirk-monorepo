@@ -411,7 +411,11 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
       until=deadline;monoUntil=Math.min(monoUntil,lastMono+Math.max(0,until*1000-last));if(timer!==undefined)clearTimeout(timer);
       timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));check();
     }};
-  }catch(error){dispose();throw error instanceof ProtocolOwnerRefusal?error:new ProtocolOwnerRefusal('backend');}
+  }catch(error){dispose();
+    if(error instanceof ProtocolOwnerRefusal)throw error;
+    // An unexpected failure used to surface as a bare 'backend' refusal. Keep the cause in the console (no secrets: name, message, stack).
+    try{console.error('[swap-owner] owner creation failed',{name:(error as Error)?.name,message:String((error as Error)?.message??error).slice(0,500),stack:String((error as Error)?.stack??'').slice(0,2000)});}catch{/* logging must not mask the refusal */}
+    throw new ProtocolOwnerRefusal('backend');}
 }
 function configureMakerPolicy(s:Session,relays:readonly string[]):void {
   s.checkOwner();if(s.makerPolicy)return fail('capability');
