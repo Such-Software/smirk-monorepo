@@ -240,6 +240,7 @@ import {
   writeSessionCache,
   clearSessionCache,
   writeSessionHandoff,
+  extendSessionCacheExpiry,
 } from './session-cache';
 import { maybeAutoLegacyCheck, readLegacyCheck } from './legacy-funds';
 import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from './legacy-after-sign-in';
@@ -1039,6 +1040,8 @@ function App() {
         }
         throw new Error('Wallet unlock completed; the native continuation was canceled. Review the current wallet before choosing another action.');
       }
+      // An explicit extension must also reach the session cache: a cache change rewrites wallet.sessionExpiresAtMs from it.
+      if (extendForMs !== undefined && Number.isFinite(capturedExpiry)) await extendSessionCacheExpiry(capturedExpiry).catch(() => {});
     } finally { if (nativeUnlockAbort.current === controller) { nativeUnlockAbort.current = null; nativeUnlockIntent.current = null; nativeUnlockOwner.current = null; } controller.abort(); }
   };
   const readNativeBackendChoice = async () => {

@@ -11,6 +11,7 @@ import { ensureSessionSecrets } from './session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import { SESSION_LOCK_KEY, canRestoreLocalSession, acknowledgePasswordUnlock } from './session-lock';
 import { DAPP_FLOW_GRACE_KEY } from './flow-grace-scope';
+import { extendedCacheEntry } from './session-extend';
 
 const SESSION_HANDOFF_KEY = 'smirk.session.handoff.v1';
 export const HANDOFF_TTL_MS = 30_000;
@@ -41,6 +42,16 @@ async function finishCacheWrite(key: string, entry: SessionCachePayload, wallet:
     await sessionStorage.remove(key);
   }
   throw new Error('Wallet was locked while its session was being saved.');
+}
+
+/** Move the cached session deadline later for a swap the user explicitly extended. Never shortens it. */
+export async function extendSessionCacheExpiry(expiresAtMs: number): Promise<void> {
+  const stored = await sessionStorage.get(SESSION_CACHE_KEY);
+  if (!stored) return;
+  let entry: SessionCachePayload | null = null;
+  try { entry = parseSessionCache(reviveForSessionCache(stored)); } catch { return; }
+  const next = extendedCacheEntry(entry, expiresAtMs);
+  if (next) await sessionStorage.set(SESSION_CACHE_KEY, serializeForSessionCache(next));
 }
 
 /** Restore complete scoped keys only, preserving the original expiry. */
