@@ -39,7 +39,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
+ const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
