@@ -1,4 +1,4 @@
-import { nativePairCompletionBudgetSeconds } from '@smirk/core';
+import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
 import { nativeSwapLayoutCss } from '../native-swap-layout';
 import { NATIVE_SWAP_DEFAULTS } from '../native-swap-defaults';
@@ -161,6 +161,18 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   const context=makerSettlementContext(view.scopeKey,view.revision,view.settlement.value);
   return invoke(manager=>manager.requestSettlement(request,context))();
  };
+ // Auto-refund: a refund only returns the user's own funds and the native owner refuses before maturity, so firing is a scheduling decision.
+ // It runs only while this window is open and unlocked; the reminder alarm covers the locked case.
+ const [refundTick,setRefundTick]=useState(0),autoRefundFired=useRef('');
+ useEffect(()=>{const t=setInterval(()=>setRefundTick(n=>n+1),30000);return()=>clearInterval(t);},[]);
+ useEffect(()=>{
+  if(!view||view.closed||view.busy||view.settlement.state!=='ready'||props.availability.state!=='ready')return;
+  const enabled=sourcePolicy.settlementActions.flatMap(name=>name==='publish-recovery:refund'?['publish-refund']:name==='publish-recovery:refund-spend'?['publish-refund-spend']:[]);
+  const next=nextAutoRecoveryAction(enabled,view.settlement.value.deadlines??null,Date.now());
+  if(!next)return;
+  const key=`${view.revision}:${next}`;if(autoRefundFired.current===key)return;autoRefundFired.current=key;
+  report(()=>settlementRequest({action:'publish-recovery',kind:next==='publish-refund'?'refund':'refund-spend',retry:false}).then(()=>undefined));
+ },[view?.revision,view?.busy,refundTick,props.availability.state]);
  const firstMaker=view?.firstMaker??null;
  const renderedRevision=view?.revision;
  const firstCase=firstMaker?.active&&firstMaker.availability.state==='ready'&&view&&!view.closed&&!view.notice

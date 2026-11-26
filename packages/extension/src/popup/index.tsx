@@ -136,6 +136,7 @@ import {
 } from './nostr-vault';
 import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
+import { setSwapFocusPolicy } from './swap-focus-policy';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts } from './singletons';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -608,6 +609,8 @@ const IS_DESKTOP = chrome.runtime.id === 'smirk-desktop';
 // The toolbar popup always gets the compact layout, decided from context, not
 // measured (see ./surface). Tabs, the pop-out window and desktop measure.
 const ACTION_POPUP = !IS_DESKTOP && isActionPopup();
+// The pop-out swap window and desktop keep live swaps running across blur (swap-focus-policy.ts).
+if (!ACTION_POPUP) setSwapFocusPolicy('persist');
 // Pins the popup's size in styles.css before the first paint, so no viewport
 // media query can widen it.
 if (ACTION_POPUP) document.documentElement.setAttribute('data-surface', 'popup');

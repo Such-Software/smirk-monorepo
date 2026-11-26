@@ -7,6 +7,7 @@ import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView
 import { backendScope, type BackendScope } from './backend-generation';
 import { storage, walletKeystore } from './singletons';
 import { isActionPopup } from './surface';
+import { swapSuspendsOnBlur } from './swap-focus-policy';
 import {activePrivateBrowserCandidate} from '../../../core/dist/internal/native-private-browser-candidate.js';
 import { NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-relay';
 import { NativeFollowerCoordinator, NativeFollowerCoordinatorRefusal, type NativeFollowerView, type NativeFollowerIo } from './native-follower-coordinator';
@@ -184,7 +185,7 @@ export class NativeSwapSession {
   #backupPreparationFailure: Readonly<{handle:OwnedSettlementHandle;case32:string;refusal:BackupPreparationRefusal}> | undefined;
   #closing: Promise<void> | undefined;
   readonly #revoked = () => { void this.close().catch(() => {}); };
-  readonly #blur = () => { void this.suspendForeground().catch(() => { this.#notice = 'outcome-unknown'; this.#revoked(); }); };
+  readonly #blur = () => { if (!swapSuspendsOnBlur()) return; void this.suspendForeground().catch(() => { this.#notice = 'outcome-unknown'; this.#revoked(); }); };
   readonly #hidden = () => { if (document.visibilityState !== 'visible') this.#blur(); };
 
   constructor(wallet: UnlockedWallet,pair:Readonly<NativeChainPair>=LEGACY_NATIVE_CHAIN_PAIR) {

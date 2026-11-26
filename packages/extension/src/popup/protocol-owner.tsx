@@ -19,6 +19,7 @@ import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,assertPr
 import {selectedPrivateC8ReadyHistory} from '../../../core/dist/internal/native-private-c8-history.js';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import {isActionPopup} from './surface';
+import {swapSuspendsOnBlur} from './swap-focus-policy';
 import { assertOrdinaryLeaderTerms,ordinaryLeaderArtifactMatches,ordinaryLeaderActionProjection,type OrdinaryLeaderAdmission,type OrdinaryLeaderSupport,type OrdinaryFundingPhase } from './native-ordinary-leader-admission';
 import {ORDINARY_LEADER_BUILD_SURFACE,currentOrdinaryLeaderAdmission,currentHistoricalLeaderSupport} from './native-ordinary-leader-source';
 import { nativeSwapSettlementView } from './native-swap-settlement-view';
@@ -247,7 +248,8 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
   const terminals=new Set<Promise<unknown>>();
   const trackTerminal=(terminal:Promise<unknown>)=>{terminals.add(terminal);void terminal.finally(()=>terminals.delete(terminal)).catch(()=>{});};
   let foregroundEpoch:NativeSwapForeground|undefined;
-  const suspendForeground=()=>foregroundEpoch?.suspend();
+  // The persistent swap window and desktop keep the live session across blur. Lock, idle lock and close still end it.
+  const suspendForeground=()=>{if(!swapSuspendsOnBlur())return;foregroundEpoch?.suspend();};
   const hidden=()=>{if(document.visibilityState!=='visible')suspendForeground();};
   const closeForeground=()=>foregroundEpoch?.close();
   const removeForegroundListeners=()=>{

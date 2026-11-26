@@ -30,7 +30,8 @@ const labels:Record<string,string>={selected:'Offer selected','connect-prepared'
 const AUTO_REFUND_SHIPPED=false;
 const explorerFor=(asset:string,id:string)=>explorerUrlForPendingOutgoing(asset,id);
 export function NativeFollowerPanel(props:NativeFollowerPanelProps){
- const [consent,setConsent]=useState(false),[retry,setRetry]=useState(0),[tick,setTick]=useState(0),fired=useRef('');
+ const [consent,setConsent]=useState(false),[retry,setRetry]=useState(0),[tick,setTick]=useState(0),fired=useRef(''),timing=useRef<{start:number;last:number}|null>(null);
+ const logStep=(name:string)=>{const now=Date.now(),t=timing.current??(timing.current={start:now,last:now});console.info(`[swap-timing] step=${name} sinceLastStepMs=${now-t.last} sinceStartMs=${now-t.start}`);t.last=now;};
  const pair=props.pair??LEGACY_NATIVE_CHAIN_PAIR,u=pair.utxo.toUpperCase(),q=pair.privacy.toUpperCase();
  const label=(text:string)=>text.replaceAll('Litecoin',u).replaceAll('LTC',u).replaceAll('WOW',q);
  const view=props.view,taker=view?.taker,available=props.sourceAvailable&&view?.takerAvailability==='available',reason=!props.sourceAvailable?'unavailable':view?.takerAvailability??(props.sourceAvailable?props.availability.state==='needs-full-unlock'?'needs-full-unlock':props.availability.state==='needs-persistent-window'?'needs-persistent-window':'available':'unavailable'),busy=Boolean(view?.busy||taker?.busy),closed=Boolean(view?.closed||taker?.phase==='closed');
@@ -43,15 +44,15 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  useEffect(()=>{
   if(!view||!taker)return;
   // Blur suspends the live session; coming back resumes it without a tap.
-  if(taker.foregroundSuspended&&props.autoAdvance!==false&&!busy&&!closed&&typeof document!=='undefined'&&document.visibilityState==='visible'){const key=`${view.revision}:resume:${retry}`;if(fired.current!==key){fired.current=key;props.onAction('resume');}return;}
-  if(gesture){const key=`${view.revision}:file:${gesture}:${retry}`;if(fired.current!==key){fired.current=key;props.onFile(gesture);}return;}
+  if(taker.foregroundSuspended&&props.autoAdvance!==false&&!busy&&!closed&&typeof document!=='undefined'&&document.visibilityState==='visible'){const key=`${view.revision}:resume:${retry}`;if(fired.current!==key){fired.current=key;logStep('resume');props.onAction('resume');}return;}
+  if(gesture){const key=`${view.revision}:file:${gesture}:${retry}`;if(fired.current!==key){fired.current=key;logStep(`file-${gesture}`);props.onFile(gesture);}return;}
   if(!step)return;
-  if(step.poll){const t=setTimeout(()=>{props.onAction(step.action,step.id);setTick(n=>n+1);},tick===0?1500:20000);return()=>clearTimeout(t);}
-  const key=`${view.revision}:${step.action}:${step.id??''}:${retry}`;if(fired.current===key)return;fired.current=key;props.onAction(step.action,step.id);
+  if(step.poll){const t=setTimeout(()=>{logStep(step.action);props.onAction(step.action,step.id);setTick(n=>n+1);},tick===0?1500:20000);return()=>clearTimeout(t);}
+  const key=`${view.revision}:${step.action}:${step.id??''}:${retry}`;if(fired.current===key)return;fired.current=key;logStep(step.action);props.onAction(step.action,step.id);
  },[view?.revision,step?.action,step?.id,step?.poll,gesture,retry,tick,active,taker?.foregroundSuspended]);
  const offer0=view?.offers[0],send=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`:`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`):q,get=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`:`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`):u;
  const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent;
- const primary=!taker?undefined:phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active)props.onAction('prepare-connect');}}
+ const primary=!taker?undefined:phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');props.onAction('prepare-connect');}}}
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
   :props.message?{label:'Try again',onClick:()=>setRetry(n=>n+1)}:undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
