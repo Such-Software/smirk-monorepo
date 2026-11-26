@@ -3734,10 +3734,10 @@ async function configureFollowerRecovery(current:FollowerOwner,p:OwnedJournalPro
         const grant=s.captureMakerRead('configure-recovery',current.offerDigest32),check=()=>{grant.assertCurrent();scope.assertCurrent();s.checkOwner();current.campaign?.assertCurrent();if(s.wallet.addresses[s.pair.privacy]!==wowDestination)return fail('wallet');};
         const options={signal:grant.signal,timeoutMs:10000,maxResponseBytes:256*1024,assertCurrent:check,trackTerminal:(terminal:Promise<void>)=>s.trackTerminal(terminal)};
         check();const height=await api.getBlockchainHeights({...options,maxResponseBytes:4096});check();
-        if(height.error||!height.data)return fail('backend');const origin=makerWowTip(height.data[s.pair.privacy]);
+        if(height.error||!height.data){try{console.error('[swap-owner] recovery setup: block heights request failed',String(JSON.stringify(height.error??'no data')).slice(0,300));}catch{/* diagnostics only */}return fail('backend');}const origin=makerWowTip(height.data[s.pair.privacy]);
         const view=s.wallet.keys[s.pair.privacy].privateViewKey;if(!(view instanceof Uint8Array)||view.length!==32||!view.some(Boolean))return fail('wallet');
         const response=await api.getUnspentOuts(s.pair.privacy,wowDestination,bytesToHex(view),options);check();
-        if(response.error||!response.data)return fail('backend');const quote=makerWowFeeQuote(response.data);
+        if(response.error||!response.data){try{console.error('[swap-owner] recovery setup: unspent outputs request failed',String(JSON.stringify(response.error??'no data')).slice(0,300));}catch{/* diagnostics only */}return fail('backend');}const quote=makerWowFeeQuote(response.data);
         if(BigInt(quote.feePerWeight)*1000n>uint(wowFeeRate))return fail('arguments');
         const artifact=await settlementBackupArtifact(s.pair);check();artifact.assertCurrent();
         const source:NativeFollowerBackupSource=Object.freeze({...artifact.value,algorithmId:nativePairAlgorithm(s.pair,'follower-recovery')});
