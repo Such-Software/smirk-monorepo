@@ -26,7 +26,11 @@
  *   node packages/e2e/demo/capture-demo.mjs \
  *     --extension-dir ~/Build/smirk-marketing/ext-chrome-0.3.0-run-NNNN \
  *     --wallet-file packages/smoke-tests/secrets/smoke-mnemonics.env \
- *     [--wallet-var SMOKE_ALICE_MNEMONIC] [--out ~/Build/smirk-marketing]
+ *     [--wallet-var SMOKE_ALICE_MNEMONIC] [--out ~/Build/smirk-marketing] [--scene tour|grin]
+ *
+ * `--scene grin` records restore (the Grin row and balance after import), receive and send. The
+ * send stops at the Compose step, so the scene never broadcasts. Use a wallet that holds Grin
+ * and whose Grin scan the server has finished, or the balance screen shows scan progress.
  */
 import { chromium } from 'playwright-core';
 import { randomBytes } from 'node:crypto';
@@ -207,6 +211,42 @@ const TOUR = [
   }],
 ];
 
+/** A public npub used only to reach the Grin Compose step. Nothing is ever sent: the scene stops
+ *  at "Continue to slatepack" and never taps it, so no slate is built and nothing is broadcast. */
+const GRIN_SCENE_RECIPIENT = 'npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6';
+
+/** The Grin scene: restore (balance after import), receive, send. Run with `--scene grin`.
+ *  A live Grin send, with footage, is the live lane's job (see e2e README, Grin). */
+const GRIN_TOUR = [
+  ['g01-home-grin', 'Grin, restored from your seed', async (p) => {
+    await tabRoot(p, 'home');
+    await p.getByTestId('asset-row-grin').waitFor({ timeout: 30_000 });
+  }],
+  ['g02-grin-balance', 'Your Grin balance, scanned on chain', async (p) => {
+    await tabRoot(p, 'home');
+    await p.getByTestId('asset-row-grin').click();
+    await p.getByTestId('asset-detail-balance').waitFor({ timeout: 30_000 });
+  }],
+  ['g03-receive-grin', 'Receive by slatepack address', async (p) => {
+    await tabRoot(p, 'home');
+    await p.getByTestId('home-action-receive').click();
+    await p.getByTestId('receive-asset-grin').click();
+    await p.getByTestId('receive-address').waitFor({ timeout: 30_000 });
+  }],
+  ['g04-send-grin', 'Send over Nostr or by slatepack', async (p) => {
+    await tabRoot(p, 'home');
+    await p.getByTestId('home-action-send').click();
+    const pick = p.getByTestId('send-asset-grin');
+    await pick.or(p.getByTestId('send-address-input')).first().waitFor({ timeout: 15_000 });
+    if (await pick.isVisible()) await pick.click();
+    await p.getByTestId('send-address-input').fill(GRIN_SCENE_RECIPIENT);
+    await p.getByTestId('send-address-continue').click();
+    await p.getByTestId('send-amount-input').fill('0.01');
+    await p.getByTestId('send-compose-continue').waitFor({ timeout: 15_000 });
+  }],
+  ['g05-home-return', 'Your keys never leave your device', async (p) => { await tabRoot(p, 'home'); }],
+];
+
 function encode(frames, marks, startedAt, outDir, fontFile) {
   // Resample to an exact 30 fps timeline: each output tick shows the latest frame
   // captured at or before it. (Concatenating the raw ~20 ms frames lets ffmpeg
@@ -263,10 +303,13 @@ async function main() {
   const fontFile = argument('font', '/System/Library/Fonts/Supplemental/Arial Bold.ttf');
   const manifest = JSON.parse(readFileSync(join(extensionDir, 'manifest.json'), 'utf8'));
   if (!existsSync(fontFile)) throw new Error('caption font not found; pass --font');
+  const scene = argument('scene', 'tour');
+  if (!['tour', 'grin'].includes(scene)) throw new Error('--scene must be tour or grin');
+  const TOURS = scene === 'grin' ? GRIN_TOUR : TOUR;
   const words = readWalletPhrase(walletFile, variable);
 
   const raw = join(out, 'raw', 'popup');
-  const video = join(out, 'video', `v${manifest.version}`);
+  const video = join(out, 'video', `v${manifest.version}${scene === 'tour' ? '' : `-${scene}`}`);
   const frameDir = join(video, 'frames');
   rmSync(frameDir, { recursive: true, force: true });
   for (const dir of [raw, frameDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -292,7 +335,7 @@ async function main() {
     // Warm-up, unrecorded: visit every screen once so data is cached and the
     // recorded tour does not sit on refresh spinners.
     stage = 'warm-up';
-    for (const [name, , reach] of TOUR) {
+    for (const [name, , reach] of TOURS) {
       await reach(page);
       await settle(page, 600);
       await assertSafe(page, `warm-up ${name}`);
@@ -303,7 +346,7 @@ async function main() {
     recorder = recording;
     const startedAt = Date.now() / 1000;
     const marks = [];
-    for (const [name, caption, reach] of TOUR) {
+    for (const [name, caption, reach] of TOURS) {
       stage = name;
       await reach(page);
       // The caption starts when its screen arrives, not after it settles.
@@ -325,7 +368,7 @@ async function main() {
       rmSync(frameDir, { recursive: true, force: true });
     }
     rmSync(join(video, 'frames.txt'), { force: true });
-    console.log(`Captured ${TOUR.length - 1} screenshots in ${raw} and promo videos in ${video} from extension ${manifest.version}.`);
+    console.log(`Captured ${TOURS.length - 1} screenshots in ${raw} and promo videos in ${video} from extension ${manifest.version}.`);
   } catch (error) {
     error.message = `${stage}: ${error.message}`;
     if (recording) await recording.stop();

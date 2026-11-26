@@ -538,6 +538,7 @@ export function SendWizard(props: SendWizardProps) {
             {...(fields.grinRelayId ? { relayId: fields.grinRelayId } : {})}
             {...(fields.grinExchangeError ? { error: fields.grinExchangeError } : {})}
             {...(fields.grinPastedS2 ? { pastedS2: fields.grinPastedS2 } : {})}
+            onDraftS2={(text) => { void wizard.patchFields({ grinPastedS2: text }); }}
             {...(typeof fields.grinFeeAtomic === 'number'
               ? { feeAtomic: BigInt(fields.grinFeeAtomic) }
               : {})}
@@ -1706,6 +1707,9 @@ interface GrinExchangeProps {
    *  textarea opens already populated and the user just confirms the
    *  finalize. */
   pastedS2?: string;
+  /** Persists the response slatepack as it is typed or pasted, so closing the popup
+   *  before "Finalize" keeps it. A slatepack response holds no secret. */
+  onDraftS2?: (text: string) => void;
   /** Actual atomic fee committed to in the built S1. Renders a
    *  read-only amount/fee/total summary on the Share-slatepack view
    *  so the sender can verify the slate before handing it over. */
@@ -1727,6 +1731,23 @@ function GrinExchange(props: GrinExchangeProps) {
   // handler so the second click is dropped before any await fires.
   const finalizingRef = useRef(false);
   const [s2Text, setS2Text] = useState(props.pastedS2 ?? '');
+  // Keep the pasted response across a closed popup. Debounced; the last value is
+  // flushed when the step unmounts or the page is hidden.
+  const draftS2 = useRef(props.onDraftS2);
+  draftS2.current = props.onDraftS2;
+  const lastS2 = useRef(s2Text);
+  const savedS2 = useRef(props.pastedS2 ?? '');
+  useEffect(() => {
+    lastS2.current = s2Text;
+    if (s2Text === savedS2.current) return undefined;
+    const t = setTimeout(() => { savedS2.current = s2Text; draftS2.current?.(s2Text); }, 250);
+    return () => clearTimeout(t);
+  }, [s2Text]);
+  useEffect(() => {
+    const flush = () => { if (lastS2.current !== savedS2.current) { savedS2.current = lastS2.current; draftS2.current?.(lastS2.current); } };
+    window.addEventListener('pagehide', flush);
+    return () => { window.removeEventListener('pagehide', flush); flush(); };
+  }, []);
   const [copied, setCopied] = useState(false);
 
   // If the Inbox dispatcher arrives with a pasted S2 after this
