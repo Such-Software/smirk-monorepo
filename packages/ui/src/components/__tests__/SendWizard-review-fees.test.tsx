@@ -775,10 +775,11 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
   assert.equal(shown(m.root, 'send-review-submit'), false);
   assert.match(m.root.textContent, /Submission unverified/);
   assert.match(m.root.textContent, /Check Activity before trying again/);
-  assert.match(m.root.textContent, /The transaction relay reported a warning/);
+  assert.match(m.root.textContent, /did not return a transaction ID/);
+  assert.doesNotMatch(m.root.textContent, /relay reported a warning/);
   assert.doesNotMatch(m.root.textContent, /Open in Explorer/);
   const draft = (await m.store.load()).wizards.send;
   assert.equal(draft?.step, 4);
   assert.equal(draft?.fields.lastTxid, '');
-  assert.match(String(draft?.fields.relayWarning), /reported a warning/);
+  assert.equal(typeof draft?.fields.relayWarning, 'string');
 });

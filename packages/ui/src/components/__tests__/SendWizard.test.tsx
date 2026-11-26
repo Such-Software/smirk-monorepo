@@ -100,8 +100,8 @@ test('a saved UTXO receipt with server text stays open and has no success or tra
     assert.match(unverified, /Submission unverified/);
     assert.match(unverified, /Check Activity/);
     assert.match(unverified, /Broadcast relay warning/);
-    assert.match(unverified, /Warning text from the relay\nSee the relay notice/);
-    assert.doesNotMatch(unverified, /&lt;br|<a\b|href=|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
+    assert.match(unverified, /did not return a transaction ID/);
+    assert.doesNotMatch(unverified, /Warning text from the relay|See the relay notice|&lt;br|<a\b|href=|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
     const coerced = render(h(DoneStep, { txid: ['ab'.repeat(32)] as unknown as string, assetId, onClose }));
     assert.match(coerced, /Submission unverified/);
     assert.doesNotMatch(coerced, /Open in Explorer/);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ApiClient, type BoundedReadOptions } from '../client';
-import { createWalletUtxoMethods } from '../wallet-utxo';
+import { createWalletUtxoMethods, UTXO_RELAY_NOTICE } from '../wallet-utxo';
 import { createWalletLwsMethods } from '../wallet-lws';
 import { WalletKeystore } from '../../keystore';
 import { InMemoryStorage } from '../../state/platform';
@@ -107,8 +107,8 @@ test('UTXO broadcast only acknowledges the submitted wire and never returns serv
         assert.ok(!JSON.stringify(reply).includes(warning));
       }
       if (reported === warning) {
-        assert.match(reply.relayWarning ?? '', /warning\.\nMore information/);
-        assert.doesNotMatch(reply.relayWarning ?? '', /[<>]|href=/);
+        assert.equal(reply.relayWarning, UTXO_RELAY_NOTICE);
+        assert.doesNotMatch(JSON.stringify(reply), /relay reported|More information|href=|example\.invalid/);
       } else {
         assert.equal(reply.relayWarning, undefined);
       }

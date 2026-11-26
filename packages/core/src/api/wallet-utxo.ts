@@ -7,20 +7,18 @@ import { utxoTransactionId } from '../payments/send-broadcast-checkpoint';
 
 export type UtxoBroadcastResponse<T> = ApiResponse<T> & { relayWarning?: string };
 
-/** A legacy broadcast reply can put an Electrum warning in the txid slot. */
+/** Fixed notice shown when a relay reply was not a transaction id. */
+export const UTXO_RELAY_NOTICE =
+  'The relay did not return a transaction ID, so we could not confirm the broadcast.';
+
+/**
+ * A relay can put free text (banners, notices, links) in the txid slot. That
+ * text is third-party and untrusted (phishing vector), so it is never carried
+ * to the UI: any non-txid, non-empty string maps to one fixed notice.
+ */
 export function utxoRelayWarning(value: unknown): string | undefined {
   if (typeof value !== 'string' || /^[0-9a-f]{64}$/i.test(value)) return undefined;
-  const text = value.slice(0, 4096)
-    .replace(/<(?:br\s*\/?|\/(?:p|div|li))\s*>/gi, '\n')
-    .replace(/<!--[\s\S]*?-->|<[^<>]*>/g, '')
-    .replace(/&(?:nbsp|#160);/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '')
-    .replace(/[ \t]*\n[ \t]*/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  if (text.length > 1000) return text.slice(0, 1000).trimEnd() + '…';
-  return text || undefined;
+  return value.trim() ? UTXO_RELAY_NOTICE : undefined;
 }
 
 /** An owned address paired with its client-side BIP84 master path (G9). */
