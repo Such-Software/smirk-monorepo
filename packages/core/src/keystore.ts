@@ -1,5 +1,6 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import { extensionPageOk } from './internal/extension-page';
 import {createdColdTag,verifyCreatedColdTag,readCreatedColdChallenge,type CreatedColdChallenge} from './swaps/basicswap/settlement-created-continuity';
 import {decodeSpendLedgerBackup} from './payments/spend-ledger-backup';
 import { nativePairFromAlgorithm, type NativePrivacyAsset, type NativeUtxoAsset } from './swaps/basicswap/chain-pair';
@@ -893,7 +894,7 @@ function firstNativeLeaderCurrent(state: FirstOriginalLeaderEnrollmentState): vo
 function firstNativeLeaderSurface(storage: PlatformStorage, policy: Readonly<FirstNativeLeaderAdmission>): void {
   const host=(globalThis as {chrome?:{runtime?:{id?:unknown;getManifest?:()=>{manifest_version?:unknown}}}}).chrome?.runtime;
   if (Object.getPrototypeOf(storage)!==ChromeLocalStorage.prototype || typeof location==='undefined'
-    || location.protocol!=='chrome-extension:' || location.hostname!==policy.extensionId || host?.id!==policy.extensionId
+    || !host||!extensionPageOk(policy.extensionId,host)
     || typeof host.getManifest!=='function' || host.getManifest().manifest_version!==3) throw new FirstNativeLeaderRefusal('surface');
 }
 
@@ -1221,8 +1222,7 @@ export class WalletKeystore {
         ||this.lockGeneration!==generation||this.sessionResources.signal!==resources||wallet.fingerprint!==policy.walletFingerprint||wallet.sessionExpiresAtMs!==expiry
         ||WalletKeystore.firstNativeLeaderRequiresLedger(wallet)
         ||!chrome?.storage?.local||!chrome.storage.onChanged||!capturedChromeLocalStorageMatches(storage,chrome.storage.local,chrome.storage.onChanged)
-        ||typeof location==='undefined'||location.protocol!=='chrome-extension:'
-        ||location.hostname!==policy.extensionId||host?.id!==policy.extensionId||host.getManifest?.().manifest_version!==3
+        ||typeof location==='undefined'||!host||!extensionPageOk(policy.extensionId,host)||host.getManifest?.().manifest_version!==3
         ||typeof window==='undefined'||window.top!==window||currentForwardFollowerCampaign()!==policy
         ||api.getBaseUrl()!==policy.backend.url||api.getWalletApiStyle()!==policy.backend.dialect||api.getBackendGeneration()!==backendGeneration
         ||!Number.isSafeInteger(now)||now<last||now>=policy.expiresAtMs||!Number.isFinite(mono)||mono<lastMono||mono-startedMono>=120000

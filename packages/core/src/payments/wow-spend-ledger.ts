@@ -1649,7 +1649,7 @@ function qualificationPlatform(phase: 'import' | 'verify'): QualificationChrome 
   if (!chrome?.runtime || !chrome.storage?.local || !chrome.storage.session || !globalThis.location)
     return qualificationRefuse('qualification_platform');
   const url = new URL(location.href);
-  if (url.protocol !== 'chrome-extension:' || url.host !== chrome.runtime.id || url.pathname !== '/recovery.html'
+  if (new URL(chrome.runtime.getURL('/')).origin!==url.origin || url.pathname !== '/recovery.html'
     || url.search !== '?phase=' + phase || url.hash || url.username || url.password)
     return qualificationRefuse('qualification_origin');
   return chrome;

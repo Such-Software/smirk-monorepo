@@ -7,6 +7,7 @@ interface OrdinaryLeaderCommon {
   readonly coinFrom:'BTC'|'LTC'; readonly coinTo:'XMR'|'WOW'; readonly protocol:8; readonly swapType:5;
   readonly source:Omit<NativeSettlementBackupBundle['source'],'sourceCommit40'|'algorithmId'> & Readonly<{algorithmId:string}>;
 }
+import { nativeBuildRow } from './native-build-admission';
 export type OrdinaryDesktopBundle='app'|'appimage'|'deb'|'rpm'|'msi'|'nsis';
 export type OrdinaryLeaderSupport=OrdinaryLeaderCommon & (
   Readonly<{surface:'persistent-browser-mv3';extensionId:string}> |
@@ -89,9 +90,15 @@ export function parseOrdinaryLeaderSupport(value:unknown,historical:boolean):Rea
   const limits=record(row.limits,['ltcPrincipalAtoms','wowPrincipalAtoms','ltcFundingFeeAtoms','wowSweepFeeAtoms']);
   return Object.freeze({...base,purpose:'ordinary-native-ltc-leader',limits:Object.freeze({ltcPrincipalAtoms:atoms(limits.ltcPrincipalAtoms),wowPrincipalAtoms:atoms(limits.wowPrincipalAtoms),ltcFundingFeeAtoms:atoms(limits.ltcFundingFeeAtoms),wowSweepFeeAtoms:atoms(limits.wowSweepFeeAtoms)})});
 }
+function leaderBuildRow(surface:'browser'|'desktop',pair:NativeChainPair,historical:boolean):Record<string,unknown>|null{
+  const row=nativeBuildRow(surface,surface==='desktop'?'native-desktop':'persistent-browser-mv3',nativePairAlgorithm(pair,'leader-settlement'),
+    historical?'historical-native-ltc-leader':'ordinary-native-ltc-leader',historical?null:['ltcPrincipalAtoms','wowPrincipalAtoms','ltcFundingFeeAtoms','wowSweepFeeAtoms'],pair);
+  if(!row)return null;
+  return {...row,network:'mainnet',role:'leader',coinFrom:pair.utxoAsset.toUpperCase(),coinTo:pair.privacyAsset.toUpperCase(),protocol:8,swapType:5};
+}
 export function currentOrdinaryLeaderAdmission(surface:'browser'|'desktop'='browser',pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryLeaderAdmission>|null {
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
-  const selected=surface==='desktop'?reviewedOrdinaryDesktopLeaderAdmission:reviewedOrdinaryLeaderAdmission;
+  const selected=leaderBuildRow(surface,pair,false)??(surface==='desktop'?reviewedOrdinaryDesktopLeaderAdmission:reviewedOrdinaryLeaderAdmission);
   if(selected===null)return null;
   const policy=parseOrdinaryLeaderSupport(selected,false) as OrdinaryLeaderAdmission;
   if(policy.surface!==(surface==='desktop'?'native-desktop':'persistent-browser-mv3'))return fail('surface');
@@ -100,7 +107,7 @@ export function currentOrdinaryLeaderAdmission(surface:'browser'|'desktop'='brow
 }
 export function currentHistoricalLeaderSupport(surface:'browser'|'desktop'='browser',pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):Readonly<OrdinaryLeaderSupport>|null {
   if(surface!=='browser'&&surface!=='desktop')return fail('surface');
-  const selected=surface==='desktop'?reviewedHistoricalDesktopLeaderSupport:reviewedHistoricalLeaderSupport;
+  const selected=leaderBuildRow(surface,pair,true)??(surface==='desktop'?reviewedHistoricalDesktopLeaderSupport:reviewedHistoricalLeaderSupport);
   if(selected===null)return null;
   const policy=parseOrdinaryLeaderSupport(selected,true);
   if(policy.surface!==(surface==='desktop'?'native-desktop':'persistent-browser-mv3'))return fail('surface');

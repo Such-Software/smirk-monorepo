@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
+import {extensionPageOkFor} from './extension-page-fixture';
 async function model(surface:'browser'|'desktop'='browser',pair:Readonly<NativeChainPair>=LEGACY_NATIVE_CHAIN_PAIR){
  const text=await readFile(new URL('../native-reverse-historical-source.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('source.ts',text,ts.ScriptTarget.Latest,true),node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='captureReverseHistoricalSource');assert(node);
@@ -22,7 +23,7 @@ async function model(surface:'browser'|'desktop'='browser',pair:Readonly<NativeC
   fixedImport:async(id:string)=>{calls.push(id);if(id==='@smirk/internal/native-swap-product-config')return {configuration};if(id==='@smirk/wasm')return {walletWasmArtifactDigest:()=>({state:'ready',digest32:source.walletWasmDigest32})};throw Error('Unknown module');},
   nativeBackupArtifactSource:()=>loaded,REVERSE_PRODUCT_SELECTOR:'fixed-reverse',ChromeLocalStorage,storage,window,location:{protocol:'chrome-extension:',hostname:'a'.repeat(32)},chrome:{runtime:{id:'a'.repeat(32),getManifest:()=>({manifest_version:3})}},
  };
- const capture=new Function(...Object.keys(deps),code+';return captureReverseHistoricalSource;')(...Object.values(deps));
+ const capture=new Function(...Object.keys(deps),'extensionPageOk',code+';return captureReverseHistoricalSource;')(...Object.values(deps),await extensionPageOkFor(deps.location));
  return {capture,wallet,calls,source,loaded,configuration,deps,signal,setPolicy(value:any){policy=value;},policy:()=>policy,lock(){live=false;},backend(){backend=false;},generation(){generation++;}};
 }
 test('historical support does not require initial admission, limits or a new-trade expiry',async()=>{
