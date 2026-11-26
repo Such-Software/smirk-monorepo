@@ -373,6 +373,7 @@ export class NativeSwapSession {
     queuedRevision=this.#emit(); return completed;
   }
   #recordFailure(error: unknown): void {
+    try{console.error('[swap-owner] session operation failed',{name:(error as Error)?.name,cause:(error as {cause?:unknown})?.cause,message:String((error as Error)?.message??error).slice(0,500),stack:String((error as Error)?.stack??'').slice(0,2000)});}catch{/* diagnostics only */}
     if ((error instanceof ProtocolOwnerRefusal||error instanceof NativeFollowerCoordinatorRefusal||error instanceof NativeReverseRefusal) && error.cause === 'retirement') this.#cleanupFailed = true;
     if (!this.#closing) this.#notice = error instanceof NativeReverseRefusal && error.cause === 'canceled' ? 'canceled'
       : error instanceof NativeSwapSessionRefusal && error.cause === 'outcome-unknown' ? 'outcome-unknown'
