@@ -184,6 +184,32 @@ export function SentTipsRoute({
   const error = status.owner === owner ? status.error : undefined;
   const load = () => refresher.current?.refresh() ?? Promise.resolve();
 
+  // A signed funding transaction that was never recorded server-side leaves the
+  // tip a draft. Cancel cannot see the chain, so record the candidate txid first.
+  // The attach is idempotent per (tip, txid) and the backend verifies the amount.
+  const candidateFor = (tipId: string): string | undefined => {
+    const backup = (metadata.owner === owner ? metadata.backups : []).find((b) => b.tipId === tipId);
+    if (!backup?.fundingTxid) return undefined;
+    if (backup.fundingBackendUrl !== undefined && backup.fundingBackendUrl !== api.getBaseUrl()) return undefined;
+    return backup.fundingTxid;
+  };
+  const attachedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!current() || data.owner !== owner) return;
+    let recorded = false;
+    void (async () => {
+      for (const t of data.tips) {
+        const txid = t.status === 'draft' ? candidateFor(t.id) : undefined;
+        if (!txid || attachedRef.current.has(t.id)) continue;
+        attachedRef.current.add(t.id);
+        const r = await api.attachSocialTipFunding(t.id, txid);
+        if (!r.error && r.data) recorded = true; else attachedRef.current.delete(t.id);
+        if (!current()) return;
+      }
+      if (recorded) void load();
+    })();
+  }, [data, metadata, owner]);
+
   return (
     <SentTipsScreen
       rows={rows}
@@ -208,6 +234,16 @@ export function SentTipsRoute({
       }}
       onDiscardDraft={async (tipId) => {
         if (!current()) return { ok: false, error: 'Wallet session changed' };
+        const candidate = candidateFor(tipId);
+        if (candidate) {
+          const attached = await api.attachSocialTipFunding(tipId, candidate);
+          if (!current()) return { ok: false, error: 'Wallet session changed; refresh to reconcile' };
+          if (!attached.error && attached.data) {
+            void load();
+            return { ok: false, error: 'This tip was already funded. The server has now recorded it. Use Cancel and reclaim instead.' };
+          }
+          return { ok: false, error: 'This tip has a signed funding transaction the server has not recorded yet. Try again before canceling.' };
+        }
         const r = await api.cancelSocialTip(tipId);
         if (r.error || r.data?.ok !== true) {
           return { ok: false, error: r.error ?? 'The server did not confirm cancellation' };

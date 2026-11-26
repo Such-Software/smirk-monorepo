@@ -110,6 +110,36 @@ for (const acknowledged of [true, false]) {
   });
 }
 
+test('a draft with a signed funding candidate records the txid instead of canceling', async (t) => {
+  const draft = { ...tip(0), asset: 'wow', status: 'draft' };
+  const txid = 'ab'.repeat(32);
+  const key = `smirk:tip-key-backup:${draft.id}`;
+  localBackups[key] = {
+    tipId: draft.id, asset: 'wow', tipAddress: 'synthetic-tip-address', amount: draft.amount,
+    createdAt: Date.parse(draft.created_at), isPublic: true, keyCiphertextHex: '00', fundingTxid: txid,
+  };
+  const cancel = t.mock.method(api, 'cancelSocialTip', async () => ({ data: { ok: true }, status: 200 }));
+  let attachOk = false;
+  const attach = t.mock.method(api, 'attachSocialTipFunding', (async (id: string, funded: string) => {
+    assert.equal(id, draft.id); assert.equal(funded, txid);
+    return attachOk ? { data: { tip_id: id, status: 'pending_confirmation' }, status: 200 } : { error: 'down', status: 503 };
+  }) as never);
+
+  mount(); await settle();
+  requests[0]!.resolve({ data: { tips: [draft] } }); await settle();
+  assert.ok(attach.mock.callCount() >= 1, 'the candidate is recorded without waiting for a cancel');
+  assert.ok(click(byTestId(root, 'sent-tip-toggle')!)); await settle();
+  assert.ok(click(byTestId(root, 'sent-tip-discard-btn')!)); await settle();
+  assert.equal(cancel.mock.callCount(), 0, 'cancel is refused while the funding is unrecorded');
+  assert.match(byTestId(root, 'sent-tip-row-message')!.textContent, /signed funding transaction/i);
+
+  attachOk = true;
+  assert.ok(click(byTestId(root, 'sent-tip-discard-btn')!)); await settle();
+  assert.equal(cancel.mock.callCount(), 0);
+  assert.match(byTestId(root, 'sent-tip-row-message')!.textContent, /already funded.*Cancel and reclaim/i);
+  assert.equal(localBackups[key]?.fundingTxid, txid);
+});
+
 test('visible polling updates the row and open detail without reloading metadata', async (t) => {
   mount(); await settle(); await respond(0, 5);
   assert.ok(click(byTestId(root, 'sent-tip-toggle')!)); await settle();
