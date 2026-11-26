@@ -235,6 +235,7 @@ function assertOriginalFundingAction(original:Session,capsule32:string):number {
   if(fundingActions.get(original)!==binding||original.settlementHost!==binding.host)return fail('capability');
   return original.assertStage('fund-lock',capsule32);
 }
+const backendRefusal=(reason:string):never=>{try{console.warn('[swap-owner] backend refusal: '+reason);}catch{/* diagnostics only */}return fail('backend');};
 async function capture(deadline: number | undefined, trade=false, pair:Readonly<NativeChainPair>=LEGACY_NATIVE_CHAIN_PAIR): Promise<Session> {
   let wallet:UnlockedWallet;try{wallet=walletKeystore.getUnlocked();}catch{return fail('wallet');} if (!wallet || !(wallet.seed instanceof Uint8Array) || wallet.seed.length!==64) return fail('wallet');
   const walletExpiryMs=wallet.sessionExpiresAtMs;
@@ -280,10 +281,11 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
       if(walletKeystore.captureSessionSignal(wallet)!==signal)return failed('wallet','wallet-identity');
       if(walletKeystore.captureSessionGeneration()!==raw)return failed('wallet','wallet-generation');
       try{walletKeystore.assertUnlockedWallet(wallet);}catch(error){remember('wallet-check');throw error;}
-      if (!scope.current() || api.getWalletApiStyle()!==style) return failed('backend','backend');
+      if (!scope.current() || api.getWalletApiStyle()!==style) {try{console.warn('[swap-owner] backend refusal: scope or api style changed',{scope:scope.current(),style,now:api.getWalletApiStyle()});}catch{/* diagnostics only */}return failed('backend','backend');}
       if(trade && (api.getBackendGeneration()!==clientGeneration || (tradeRoute &&
         (chainProviders.utxo(pair.utxo)!==tradeRoute.provider || utxoProviderGeneration(chainProviders,pair.utxo)!==tradeRoute.epoch
-          || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))return failed('backend','backend');
+          || smirkBackendBinding(tradeRoute.provider)!==tradeRoute.binding || tradeRoute.binding.client!==api))))
+        {try{console.warn('[swap-owner] backend refusal: trade route or client generation changed');}catch{/* diagnostics only */}return failed('backend','backend');}
       if(Math.floor(now/1000)>=until)return failed('clock','owner-wall-expired');
       if(wallet.sessionExpiresAtMs!==undefined&&(!Number.isSafeInteger(wallet.sessionExpiresAtMs)||now>=wallet.sessionExpiresAtMs))return failed('clock','wallet-expired');
       if(stageRequired)try{foregroundEpoch?.assertCurrent();}catch(error){remember('foreground');throw error;}
@@ -329,10 +331,11 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
     const config=await readBackendConfig(storage);check();
     // No fallback selection or boot side effect. This closed slice needs an
     // explicit saved selection already applied to the actual API singleton.
-    if(!config || config.url!==scope.url || config.apiStyle!==style) return fail('backend');
+    if(!config) return backendRefusal('no saved backend selection (smirk_backend_v1 absent)');
+    if(config.url!==scope.url || config.apiStyle!==style) return backendRefusal('saved backend '+config.url+'/'+config.apiStyle+' differs from api singleton '+scope.url+'/'+style);
     if(trade){
       const provider=chainProviders.utxo(pair.utxo),binding=smirkBackendBinding(provider),epoch=utxoProviderGeneration(chainProviders,pair.utxo);
-      if(provider.asset!==pair.utxo||!binding||binding.asset!==pair.utxo||binding.client!==api||epoch===undefined)return fail('backend');
+      if(provider.asset!==pair.utxo||!binding||binding.asset!==pair.utxo||binding.client!==api||epoch===undefined)return backendRefusal('UTXO provider for '+pair.utxo+' is not the Smirk backend client binding (binding='+(binding?binding.asset:'none')+', sameClient='+String(binding?.client===api)+')');
       tradeRoute=Object.freeze({provider,binding,epoch});check();
     }
     const backend=backendIdentity(config.url,style);
