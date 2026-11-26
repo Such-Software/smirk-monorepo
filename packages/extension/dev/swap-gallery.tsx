@@ -19,7 +19,7 @@ const panel = (t: any, message: string | null = null, offers: any[] = []) => <Na
 const txid = 'c0ffee'.repeat(10) + 'abcd';
 const frames: Record<string, any> = {
   '01-browse-offers': panel(null as any, null, [offer]),
-  '02-quote': <NativeSwapQuote pairLabel="Litecoin for Wownero" youSend="42 WOW" youGet="1 LTC" rate="42 WOW per LTC" fees={[{ label: 'LTC network fee', value: '~0.00002 LTC' }, { label: 'WOW network fee', value: '~0.001 WOW' }]}
+  '02-quote': <NativeSwapQuote sendSymbol="WOW" getSymbol="LTC" refundHours={6} youSend="42 WOW" youGet="1 LTC" rate="42 WOW per LTC" fees={[{ label: 'LTC network fee', value: '~0.00002 LTC' }, { label: 'WOW network fee', value: '~0.001 WOW' }]}
     roughTime="30 to 60 minutes" expiresAtSec={sec + 9 * 60} nowMs={NOW} onConfirm={noop} onBack={noop} />,
   '03-ready-to-start': panel(taker('selected'), null, [offer]),
   '04-waiting-for-peer': panel(taker('awaiting-ack', { listening: true }), null, [offer]),

@@ -880,7 +880,8 @@ function App() {
   useLayoutEffect(() => {
     nativeAppAlive.current = true;
     const hidden = () => { if (document.visibilityState !== 'visible') cancelNativeUnlock(); };
-    window.addEventListener('blur', cancelNativeUnlock); document.addEventListener('visibilitychange', hidden);
+    // The desktop window keeps a pending unlock across blur so typing is never lost; the popup still cancels (it is destroyed anyway).
+    if (!IS_DESKTOP) { window.addEventListener('blur', cancelNativeUnlock); document.addEventListener('visibilitychange', hidden); }
     return () => { nativeAppAlive.current = false; cancelNativeUnlock(); window.removeEventListener('blur', cancelNativeUnlock); document.removeEventListener('visibilitychange', hidden); };
   }, []);
   const nativeWallet = walletState?.kind === 'unlocked' ? walletState.wallet : null;

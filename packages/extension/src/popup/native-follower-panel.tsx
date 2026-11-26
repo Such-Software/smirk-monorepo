@@ -2,9 +2,10 @@ import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeCh
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, NativeSwapProgress, formatDeadline } from '@smirk/ui';
-import { fileGesture, takerStageIndex, nextAutoStep, takerNotice, takerStages } from './native-follower-progress';
+import { fileGesture, fundsLocked, nextAutoStep, takerNotice, takerStages } from './native-follower-progress';
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
+import { explorerUrlForPendingOutgoing } from './explorer';
 export interface NativeFollowerPanelProps {
   readonly pair?:Readonly<NativeChainPair>;
   readonly reverseMaker?:boolean;
@@ -25,7 +26,9 @@ const labels:Record<string,string>={selected:'Offer selected','connect-prepared'
  'deposit-observed':'WOW deposit verified','claim-ready':'Litecoin claim prepared','swipe-ready':'Litecoin recovery prepared',
  'sweep-prepared':'WOW recovery prepared','sweep-signed':'WOW recovery signed','claim-submitted':'Litecoin claim broadcast attempted',
  'recovery-submitted':'Recovery broadcast attempted',completed:'Litecoin received',closed:'Swap session closed'};
-const takerStageIndexLocked=(phase?:string)=>takerStageIndex(phase??'')>=4&&takerStageIndex(phase??'')<6;
+/** Flip to true when swap-engine ships scheduled auto-refund; until then the copy says the user can refund. */
+const AUTO_REFUND_SHIPPED=false;
+const explorerFor=(asset:string,id:string)=>explorerUrlForPendingOutgoing(asset,id);
 export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const [consent,setConsent]=useState(false),[retry,setRetry]=useState(0),[tick,setTick]=useState(0),fired=useRef('');
  const pair=props.pair??LEGACY_NATIVE_CHAIN_PAIR,u=pair.utxo.toUpperCase(),q=pair.privacy.toUpperCase();
@@ -49,7 +52,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const offer0=view?.offers[0],send=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`:`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`):q,get=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`:`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`):u;
  const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent;
  const primary=!taker?undefined:phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active)props.onAction('prepare-connect');}}
-  :fundStage?{label:`Save recovery file and lock ${q}`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
+  :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
   :props.message?{label:'Try again',onClick:()=>setRetry(n=>n+1)}:undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
  const postDeposit=phase&&['deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
@@ -57,7 +60,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   {!taker&&<h2>{props.reverseMaker?`Your ${q} offer`:'Browse peer offers'}</h2>}{view?.maker&&<p>A maker session is active. Return to My offers to continue it.</p>}{(!taker||props.reverseMaker)&&<p>{props.reverseMaker?`Pay ${q} and receive ${u}. You are the offer maker and protocol follower.`:`Receive ${u} and pay ${q}. Looking for offers on the relays selected under Advanced. This takes up to 30 seconds.`}</p>}
   {!taker&&<>
    <div><Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
-    onClick={()=>{if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Find offers</Button>
+    onClick={()=>{if(reason==='needs-persistent-window'){props.onPersistent();return;}if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>{reason==='needs-persistent-window'?'Continue in swap window':'Find offers'}</Button>
     <Button variant="secondary" disabled={busy||view?.offerScan!=='scanning'} onClick={()=>{if(!busy&&view?.offerScan==='scanning')props.onStopScan();}}>Stop scan</Button></div>
    <p role="status">{reason==='unavailable'?'Browsing offers is not available right now. Open the wallet window again, or use Trocador or THORChain to swap in the meantime.':view?.offerScan==='scanning'?'Looking for offers...':view?.offerScan==='elapsed'?'Search finished.':'Tap Find offers to look for peers.'}</p>
    {reason==='needs-duration'&&<div><p>This swap needs more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining in a finite wallet unlock. Choose a longer duration in Auto-lock, then lock and unlock again. Existing sessions keep their original deadline.</p><Button variant="secondary" onClick={props.onSettings}>Auto-lock settings</Button></div>}
@@ -84,11 +87,11 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   </>}
   {taker&&<>
    <NativeSwapProgress title={phase==='selected'?'Ready to start':'Swap in progress'} youSend={send} youGet={get} done={phase==='completed'||taker.claimCredit?.state==='verified'}
-    stages={takerStages(taker,u,q)} nowMs={props.nowMs} expiresAtSec={taker.tradeDeadline??undefined} expiresLabel="The other side's offer"
+    stages={takerStages(taker,u,q)} nowMs={props.nowMs} expiresAtSec={phase==='selected'?(taker.tradeDeadline??undefined):undefined} expiresLabel="The other side's offer"
     confirmations={taker.claimCredit?.state==='waiting'?[{label:`${u} received`,current:taker.claimCredit.confirmations,required:taker.claimCredit.minimumConfirmations}]:undefined}
     notice={takerNotice(taker,u,q,props.message??null,new Date(props.nowMs??Date.now()),sec=>formatDeadline(sec,props.nowMs,'matures'))}
-    recovery={takerStageIndexLocked(phase)?{auto:true,summary:`Keep this window open. If the other side stops, your ${q} is refunded without any action from you.`,refundAtSec:taker.tradeDeadline??undefined}:undefined}
-    txids={[...(taker.signedDeposit?.txid32?[{label:`${q} lock`,id:taker.signedDeposit.txid32}]:[]),...(taker.economic?.effect?.localId?[{label:'Claim transaction',id:String(taker.economic.effect.localId)}]:[])]}
+    recovery={fundsLocked(phase!)?{auto:AUTO_REFUND_SHIPPED,summary:AUTO_REFUND_SHIPPED?`Keep this window open. If the other side stops, your ${q} is refunded without any action from you.`:`If the other side stops, you can refund your ${q} after the lock expires. Keep your recovery file and this window open.`,refundAtSec:taker.tradeDeadline??undefined}:undefined}
+    txids={[...(taker.signedDeposit?.txid32?[{label:`${q} lock transaction`,id:taker.signedDeposit.txid32,explorerUrl:explorerFor(pair.privacy,taker.signedDeposit.txid32)}]:[]),...(taker.economic?.effect?.localId?[{label:`${u} claim transaction`,id:String(taker.economic.effect.localId),explorerUrl:explorerFor(pair.utxo,String(taker.economic.effect.localId))}]:[])]}
     primary={primary}/>
    <details class="native-swap-card"><summary>Advanced: manual steps</summary>
    <h3>{props.reverseMaker&&taker.phase==='ack-accepted'?'Requester accepted':props.reverseMaker&&taker.phase==='bid-prepared'?'Maker response ready':label(labels[taker.phase]??'Swap progress')}</h3>

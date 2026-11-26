@@ -9,11 +9,12 @@ const stageOf: Record<string, number> = {
   selected: 0, 'connect-prepared': 0, 'awaiting-ack': 0,
   'ack-accepted': 1, 'bid-prepared': 1, 'awaiting-accept': 1,
   'msg3-prepared': 2, 'awaiting-msg4': 2,
-  'lock-retained': 3, 'recovery-ready': 3,
-  'deposit-signed': 4, 'deposit-submitted': 4, 'deposit-unknown': 4,
-  'deposit-observed': 5, 'claim-ready': 5, 'swipe-ready': 5, 'sweep-prepared': 5, 'sweep-signed': 5,
-  'claim-submitted': 6, completed: 7, closed: 7,
+  'lock-retained': 3, 'recovery-ready': 3, 'deposit-signed': 3, 'deposit-submitted': 3, 'deposit-unknown': 3,
+  'deposit-observed': 4, 'claim-ready': 4, 'swipe-ready': 4, 'sweep-prepared': 4, 'sweep-signed': 4,
+  'claim-submitted': 5, completed: 6, closed: 6,
 };
+/** True once our coins are (or may be) on-chain and a refund path matters. */
+export function fundsLocked(phase: string): boolean { return ['deposit-submitted','deposit-unknown','deposit-observed','claim-ready','swipe-ready','sweep-prepared','sweep-signed'].includes(phase); }
 export function takerStageIndex(phase: string): number { return stageOf[phase] ?? 0; }
 
 export function takerStages(taker: Taker, u: string, q: string): ProgressStage[] {
@@ -24,8 +25,7 @@ export function takerStages(taker: Taker, u: string, q: string): ProgressStage[]
     ['connect', 'Contact the other side'],
     ['terms', 'Agree on terms'],
     ['their-lock', `Wait for their ${u} lock`, 'Usually a few minutes while their transaction confirms.'],
-    ['file', 'Save your recovery file'],
-    ['fund', `Lock your ${q}`],
+    ['fund', `Lock your ${q}`, 'Your recovery file is saved first, then the lock is signed and sent.'],
     ['confirm', 'Wait for confirmations and release', 'Both chains need confirmations; this is the longest step.'],
     ['claim', `Receive your ${u}`],
   ];
@@ -85,7 +85,7 @@ export function fileGesture(phase: string): 'save' | 'reopen' | null { return ph
 export interface TakerNotice { readonly tone: 'info' | 'warn' | 'error'; readonly what: string; readonly funds: string; readonly next: string }
 /** Every message says what happened, whether funds are safe, and what happens next. */
 export function takerNotice(taker: Taker, u: string, q: string, message: string | null, now: Date, formatTime: (s: number) => string): TakerNotice | undefined {
-  const locked = takerStageIndex(taker.phase) >= 4 && takerStageIndex(taker.phase) < 7;
+  const locked = fundsLocked(taker.phase);
   const funds = locked
     ? `Your ${q} is locked on-chain. ${taker.tradeDeadline ? `If the swap does not finish it refunds automatically ${formatTime(taker.tradeDeadline)}.` : 'If the swap does not finish it refunds automatically.'}`
     : `Nothing has left your wallet yet.`;
