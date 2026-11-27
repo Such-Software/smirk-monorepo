@@ -1,0 +1,101 @@
+# Its own workspace with its own Cargo.lock, like packages/desktop/src-tauri:
+# libp2p and tokio stay out of the root lock and of the shipping closure checks.
+[workspace]
+
+[package]
+name = "eigenswap-net"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "Native networking for a taker of BTC to XMR atomic swaps with eigenwallet makers. Experimental, not wired into any application."
+repository = "https://github.com/Such-Software/smirk-monorepo"
+publish = false
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+eigenswap-core = { path = "../eigenswap-core" }
+
+# NET-1: the releases the reference stack was read from. Pinned exactly so
+# that an ambiguity is resolved against the same code the maker runs.
+libp2p-core = "=0.42.0"
+libp2p-noise = "=0.45.0"
+libp2p-yamux = "=0.46.0"
+libp2p-identity = { version = "=0.2.13", features = ["ed25519", "peerid", "rand"] }
+multistream-select = "=0.13.0"
+multiaddr = "=0.18.2"
+
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+tokio = { version = "1", default-features = false, features = ["net", "time", "rt", "sync", "io-util", "macros"] }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+thiserror = "2"
+zeroize = { version = "1", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "test-util"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+# For the maker stub and the throwaway wallet of the tests, which sign with
+# keys other than the taker's swap key and so cannot use the crate-private
+# signer of eigenswap-core. Same versions as eigenswap-core pins.
+ecdsa_fun = { version = "=0.10.0", default-features = false, features = ["std", "adaptor", "serde"] }
+secp256kfun = { version = "=0.10.0", default-features = false, features = ["std", "serde"] }
+bincode = { version = "1.3", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+ripemd = { version = "0.1", default-features = false }
+rand_chacha = { version = "0.3", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# The root workspace lint set, copied because this crate is its own workspace.
+[lints.clippy]
+unwrap_or_default = "allow"
+borrow_as_ptr = "deny"
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+cast_ptr_alignment = "deny"
+cast_sign_loss = "deny"
+checked_conversions = "deny"
+cloned_instead_of_copied = "deny"
+enum_glob_use = "deny"
+expl_impl_clone_on_copy = "deny"
+explicit_into_iter_loop = "deny"
+explicit_iter_loop = "deny"
+flat_map_option = "deny"
+float_cmp = "deny"
+fn_params_excessive_bools = "deny"
+ignored_unit_patterns = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+invalid_upcast_comparisons = "deny"
+large_stack_arrays = "deny"
+linkedlist = "deny"
+macro_use_imports = "deny"
+manual_instant_elapsed = "deny"
+manual_let_else = "deny"
+manual_ok_or = "deny"
+manual_string_new = "deny"
+map_unwrap_or = "deny"
+match_bool = "deny"
+match_same_arms = "deny"
+missing_fields_in_debug = "deny"
+needless_pass_by_value = "deny"
+ptr_cast_constness = "deny"
+range_minus_one = "deny"
+range_plus_one = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_else = "deny"
+string_add_assign = "deny"
+uninlined_format_args = "deny"
+unnecessary_box_returns = "deny"
+unnecessary_join = "deny"
+unnecessary_wraps = "deny"
+unnested_or_patterns = "deny"
+unused_async = "deny"
+unused_self = "deny"
+zero_sized_map_values = "deny"
+unchecked_time_subtraction = "deny"

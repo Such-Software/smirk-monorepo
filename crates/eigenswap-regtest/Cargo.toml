@@ -1,0 +1,112 @@
+# Its own workspace with its own Cargo.lock: a regtest-only test harness,
+# outside the root workspace and outside every shipping graph.
+[workspace]
+
+[package]
+name = "eigenswap-regtest"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "REGTEST-ONLY taker harness for BTC to XMR swaps against an eigenwallet reference maker. Refuses every other network. Not a wallet."
+repository = "https://github.com/Such-Software/smirk-monorepo"
+publish = false
+
+[lib]
+crate-type = ["lib"]
+
+[[bin]]
+name = "eigenswap-regtest"
+path = "src/main.rs"
+
+[dependencies]
+eigenswap-core = { path = "../eigenswap-core" }
+eigenswap-net = { path = "../eigenswap-net" }
+
+libp2p-identity = { version = "=0.2.13", features = ["ed25519", "peerid"] }
+multiaddr = "=0.18.2"
+tokio = { version = "1", default-features = false, features = ["net", "time", "rt", "sync", "io-util", "macros"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false }
+ripemd = { version = "0.1", default-features = false }
+bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
+# The wallet key of the harness signs its own inputs. It is not the swap key,
+# whose signer stays private to eigenswap-core (BTC-9).
+ecdsa_fun = { version = "=0.10.0", default-features = false, features = ["std"] }
+secp256kfun = { version = "=0.10.0", default-features = false, features = ["std"] }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+# RVW-11: ring selection from a stored seed, so a retry repeats its requests.
+rand_chacha = { version = "0.3", default-features = false }
+thiserror = "2"
+zeroize = { version = "1", default-features = false }
+# The Monero sweep is built and signed by the vendored wallet library.
+monero-wallet = { package = "wownero-wallet", path = "../monero-oxide/monero-oxide/wallet", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "test-util"] }
+# For the maker stub shared with eigenswap-net's tests.
+ecdsa_fun = { version = "=0.10.0", default-features = false, features = ["std", "adaptor", "serde"] }
+secp256kfun = { version = "=0.10.0", default-features = false, features = ["std", "serde"] }
+bincode = { version = "1.3", default-features = false }
+rand_chacha = { version = "0.3", default-features = false }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+libp2p-core = "=0.42.0"
+libp2p-noise = "=0.45.0"
+libp2p-yamux = "=0.46.0"
+multistream-select = "=0.13.0"
+# Keys for a destination wallet in the sweep tests.
+curve25519-dalek = { version = "4", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# The root workspace lint set, copied because this crate is its own workspace.
+[lints.clippy]
+unwrap_or_default = "allow"
+borrow_as_ptr = "deny"
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_precision_loss = "deny"
+cast_ptr_alignment = "deny"
+cast_sign_loss = "deny"
+checked_conversions = "deny"
+cloned_instead_of_copied = "deny"
+enum_glob_use = "deny"
+expl_impl_clone_on_copy = "deny"
+explicit_into_iter_loop = "deny"
+explicit_iter_loop = "deny"
+flat_map_option = "deny"
+float_cmp = "deny"
+fn_params_excessive_bools = "deny"
+ignored_unit_patterns = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+invalid_upcast_comparisons = "deny"
+large_stack_arrays = "deny"
+linkedlist = "deny"
+macro_use_imports = "deny"
+manual_instant_elapsed = "deny"
+manual_let_else = "deny"
+manual_ok_or = "deny"
+manual_string_new = "deny"
+map_unwrap_or = "deny"
+match_bool = "deny"
+match_same_arms = "deny"
+missing_fields_in_debug = "deny"
+needless_pass_by_value = "deny"
+ptr_cast_constness = "deny"
+range_minus_one = "deny"
+range_plus_one = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_else = "deny"
+string_add_assign = "deny"
+uninlined_format_args = "deny"
+unnecessary_box_returns = "deny"
+unnecessary_join = "deny"
+unnecessary_wraps = "deny"
+unnested_or_patterns = "deny"
+unused_async = "deny"
+unused_self = "deny"
+zero_sized_map_values = "deny"
+unchecked_time_subtraction = "deny"

@@ -16,20 +16,79 @@ use crate::{
   WalletOutput,
 };
 
+/// How many blocks past the spendable age a gamma draw below that age is spread over
+/// (`RECENT_SPEND_WINDOW` in wallet2, which both Monero and Wownero set to 15 blocks).
 const RECENT_WINDOW: u64 = 15;
-const BLOCKS_PER_YEAR: usize = (365 * 24 * 60 * 60) / BLOCK_TIME;
-#[allow(clippy::cast_precision_loss)]
-const TIP_APPLICATION: f64 = (DEFAULT_LOCK_WINDOW * BLOCK_TIME) as f64;
+
+/// The most candidate positions one selection may draw before it gives up.
+///
+/// Each draw is a gamma sample and a binary search, so this bounds a failing selection to tens of
+/// milliseconds. A healthy chain accepts most draws and a young regtest chain about a quarter of
+/// them; a distribution which rejects more than 99.99% of draws is one we should refuse rather
+/// than sample forever. Without this bound, a distribution whose outputs all sit in its first
+/// block (or behind positions already tried) spun this loop indefinitely without reaching an
+/// `await`, so no caller-side timeout could interrupt it.
+const MAX_CANDIDATE_DRAWS: usize = 250_000;
+
+/// The chain constants decoy selection depends on.
+///
+/// The sampling is wallet2's `gamma_picker` on both chains. Only these constants differ, and using
+/// the wrong ones skews ring ages away from the chain's real spend pattern, a fingerprint, and
+/// on Wownero excludes outputs between 4 and 10 blocks old which every native wallet selects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DecoyParameters {
+  /// `DIFFICULTY_TARGET_V2`, in seconds.
+  block_time: usize,
+  /// `CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE`, in blocks.
+  spendable_age: usize,
+  /// The coinbase unlock window currently enforced by consensus, in blocks.
+  coinbase_lock_window: usize,
+}
+
+impl DecoyParameters {
+  /// Monero: 120 second blocks, a 10 block spendable age and a 60 block coinbase unlock.
+  pub const MONERO: Self = Self {
+    block_time: BLOCK_TIME,
+    spendable_age: DEFAULT_LOCK_WINDOW,
+    coinbase_lock_window: COINBASE_LOCK_WINDOW,
+  };
+
+  /// Wownero v0.11: 300 second blocks, a 4 block spendable age, and the 288 block coinbase unlock
+  /// (`CRYPTONOTE_MINED_MONEY_UNLOCK_WINDOW_V2`) that `Blockchain::prevalidate_miner_transaction`
+  /// enforces.
+  pub const WOWNERO: Self = Self { block_time: 300, spendable_age: 4, coinbase_lock_window: 288 };
+
+  fn blocks_per_year(self) -> usize {
+    (365 * 24 * 60 * 60) / self.block_time
+  }
+
+  /// wallet2's `DEFAULT_UNLOCK_TIME`, in seconds.
+  #[allow(clippy::cast_precision_loss)]
+  fn tip_application(self) -> f64 {
+    (self.spendable_age * self.block_time) as f64
+  }
+
+  /// wallet2's `RECENT_SPEND_WINDOW`, in seconds.
+  fn recent_window(self) -> u64 {
+    RECENT_WINDOW * u64::try_from(self.block_time).expect("block time exceeded u64::MAX")
+  }
+}
+
+fn internal(reason: &str) -> TransactionsError {
+  InterfaceError::InternalError(reason.to_string()).into()
+}
 
 async fn select_n(
   rng: &mut (impl RngCore + CryptoRng),
   rpc: &impl ProvidesDecoys,
+  parameters: DecoyParameters,
   block_number: usize,
   output_being_spent: &WalletOutput,
   ring_len: u8,
   fingerprintable_deterministic: bool,
 ) -> Result<Vec<(u64, [Point; 2])>, TransactionsError> {
-  if block_number <= DEFAULT_LOCK_WINDOW {
+  let lock_window = parameters.spendable_age;
+  if block_number <= lock_window {
     Err(InterfaceError::InternalError("not enough blocks to select decoys".to_string()))?;
   }
   if block_number > rpc.latest_block_number().await? {
@@ -38,17 +97,17 @@ async fn select_n(
     ))?;
   }
 
-  // Get the distribution
+  // Get the distribution, which the interface has checked never decreases
   let distribution = rpc.ringct_output_distribution(..= block_number).await?;
-  if distribution.len() < DEFAULT_LOCK_WINDOW {
+  if distribution.len() < lock_window {
     Err(InterfaceError::InternalError("not enough blocks to select decoys".to_string()))?;
   }
-  let highest_output_exclusive_bound = distribution[distribution.len() - DEFAULT_LOCK_WINDOW];
+  let highest_output_exclusive_bound = distribution[distribution.len() - lock_window];
   // This assumes that each miner TX had one output (as sane) and checks we have sufficient
   // outputs even when excluding them (due to their own timelock requirements)
   // Considering this a temporal error for very new chains, it's sufficiently sane to have
   if highest_output_exclusive_bound.saturating_sub(
-    u64::try_from(COINBASE_LOCK_WINDOW).expect("coinbase lock window exceeds 2^{64}"),
+    u64::try_from(parameters.coinbase_lock_window).expect("coinbase lock window exceeds 2^{64}"),
   ) < u64::from(ring_len)
   {
     Err(InterfaceError::InternalError("not enough decoy candidates".to_string()))?;
@@ -57,11 +116,16 @@ async fn select_n(
   // Determine the outputs per second
   #[allow(clippy::cast_precision_loss)]
   let per_second = {
-    let blocks = distribution.len().min(BLOCKS_PER_YEAR);
+    let blocks = distribution.len().min(parameters.blocks_per_year());
     let initial = distribution[distribution.len().saturating_sub(blocks + 1)];
     let outputs = distribution[distribution.len() - 1].saturating_sub(initial);
-    (outputs as f64) / ((blocks * BLOCK_TIME) as f64)
+    (outputs as f64) / ((blocks * parameters.block_time) as f64)
   };
+  // With no outputs in the window every draw maps to the same position, so selection could only
+  // ever repeat itself. wallet2 refuses this too ("No rct outputs").
+  if !(per_second.is_finite() && (per_second > 0.0)) {
+    Err(internal("the output distribution shows no recent outputs to select decoys from"))?;
+  }
 
   let output_being_spent_index = output_being_spent.relative_id.index_on_blockchain;
 
@@ -74,6 +138,7 @@ async fn select_n(
 
   let mut first_iter = true;
   let mut iters = 0;
+  let mut draws = 0;
   // Iterates until we have enough decoys
   // If an iteration only returns a partial set of decoys, the remainder will be obvious as decoys
   // to the RPC
@@ -91,10 +156,9 @@ async fn select_n(
       // We check both that we aren't at the maximum amount of iterations and that the not-yet
       // selected candidates exceed the amount of candidates necessary to trigger the next iteration
       if (iters == MAX_ITERS) ||
-        ((highest_output_exclusive_bound -
-          u64::try_from(do_not_select.len())
-            .expect("amount of ignored decoys exceeds 2^{64}")) <
-          u64::from(ring_len))
+        (highest_output_exclusive_bound.saturating_sub(
+          u64::try_from(do_not_select.len()).expect("amount of ignored decoys exceeds 2^{64}"),
+        ) < u64::from(ring_len))
       {
         Err(InterfaceError::InternalError("hit decoy selection round limit".to_string()))?;
       }
@@ -103,6 +167,13 @@ async fn select_n(
     let remaining = decoy_count - res.len();
     let mut candidates = Vec::with_capacity(remaining);
     while candidates.len() != remaining {
+      draws += 1;
+      if draws > MAX_CANDIDATE_DRAWS {
+        Err(internal(
+          "decoy selection rejected nearly every position the output distribution offered",
+        ))?;
+      }
+
       // Use a gamma distribution, as Monero does
       // https://github.com/monero-project/monero/blob/cc73fe71162d564ffda8e549b79a350bca53c45
       //   /src/wallet/wallet2.cpp#L142-L143
@@ -111,13 +182,11 @@ async fn select_n(
         .sample(rng)
         .exp();
       #[allow(clippy::cast_precision_loss)]
-      if age > TIP_APPLICATION {
-        age -= TIP_APPLICATION;
+      if age > parameters.tip_application() {
+        age -= parameters.tip_application();
       } else {
         // f64 does not have try_from available, which is why these are written with `as`
-        age = (rng.next_u64() %
-          (RECENT_WINDOW * u64::try_from(BLOCK_TIME).expect("BLOCK_TIME exceeded u64::MAX")))
-          as f64;
+        age = (rng.next_u64() % parameters.recent_window()) as f64;
       }
 
       #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
@@ -154,7 +223,7 @@ async fn select_n(
       Some(
         candidates
           .binary_search(&output_being_spent_index)
-          .expect("selected a ring which didn't include the real spend"),
+          .map_err(|_| internal("selected a ring which didn't include the real spend"))?,
       )
     } else {
       None
@@ -209,6 +278,7 @@ async fn select_n(
 async fn select_decoys<R: RngCore + CryptoRng>(
   rng: &mut R,
   rpc: &impl ProvidesDecoys,
+  parameters: DecoyParameters,
   ring_len: u8,
   block_number: usize,
   input: &WalletOutput,
@@ -222,7 +292,8 @@ async fn select_decoys<R: RngCore + CryptoRng>(
   // We should almost never naturally generate an insane transaction, hence why this doesn't
   // bother with an overage
   let decoys =
-    select_n(rng, rpc, block_number, input, ring_len, fingerprintable_deterministic).await?;
+    select_n(rng, rpc, parameters, block_number, input, ring_len, fingerprintable_deterministic)
+      .await?;
 
   // Form the complete ring
   let mut ring = decoys;
@@ -239,7 +310,9 @@ async fn select_decoys<R: RngCore + CryptoRng>(
     They aren't worth the complexity to implement here, especially since they're non-deterministic.
   */
 
-  // We need to convert our positional indexes to offset indexes
+  // We need to convert our positional indexes to offset indexes. Every position is distinct, so
+  // after sorting each offset is positive; a repeat would encode as zero, which `Decoys::new`
+  // refuses rather than us panicking on it.
   let mut offsets = Vec::with_capacity(ring.len());
   {
     offsets.push(ring[0].0);
@@ -248,16 +321,11 @@ async fn select_decoys<R: RngCore + CryptoRng>(
     }
   }
 
-  Ok(
-    Decoys::new(
-      offsets,
-      // Binary searches for the real spend since we don't know where it sorted to
-      u8::try_from(ring.partition_point(|x| x.0 < input.relative_id.index_on_blockchain))
-        .expect("ring of size <= u8::MAX had an index exceeding u8::MAX"),
-      ring.into_iter().map(|output| output.1).collect(),
-    )
-    .expect("selected a syntactically-invalid set of Decoys"),
-  )
+  let signer_index =
+    u8::try_from(ring.partition_point(|x| x.0 < input.relative_id.index_on_blockchain))
+      .map_err(|_| internal("ring of size <= u8::MAX had an index exceeding u8::MAX"))?;
+  Decoys::new(offsets, signer_index, ring.into_iter().map(|output| output.1).collect())
+    .ok_or_else(|| internal("selected a syntactically-invalid set of Decoys"))
 }
 
 /// An output with decoys selected.
@@ -291,7 +359,23 @@ impl OutputWithDecoys {
     block_number: usize,
     output: WalletOutput,
   ) -> Result<OutputWithDecoys, TransactionsError> {
-    let decoys = select_decoys(rng, rpc, ring_len, block_number, &output, false).await?;
+    Self::new_for_chain(rng, rpc, DecoyParameters::MONERO, ring_len, block_number, output).await
+  }
+
+  /// Select decoys for this output, sampling as the given chain's native wallet does.
+  ///
+  /// [`OutputWithDecoys::new`] is this with [`DecoyParameters::MONERO`]. The same privacy caveats
+  /// apply: only connect to trusted RPCs.
+  pub async fn new_for_chain(
+    rng: &mut (impl Send + Sync + RngCore + CryptoRng),
+    rpc: &impl ProvidesDecoys,
+    parameters: DecoyParameters,
+    ring_len: u8,
+    block_number: usize,
+    output: WalletOutput,
+  ) -> Result<OutputWithDecoys, TransactionsError> {
+    let decoys =
+      select_decoys(rng, rpc, parameters, ring_len, block_number, &output, false).await?;
     Ok(OutputWithDecoys { output: output.data.clone(), decoys })
   }
 
@@ -303,6 +387,9 @@ impl OutputWithDecoys {
   ///
   /// The set of decoys selected may be fingerprintable as having been produced by this
   /// methodology.
+  ///
+  /// This samples with Monero's constants, and the RPC's deterministic unlock rule applies
+  /// Monero's 10 block spendable age, so it is not suited to Wownero.
   ///
   /// The methodology used to sample decoys SHOULD prevent an RPC controlled by a passive adversary
   /// from discovering the output actually being spent. An RPC controlled by an active adversary,
@@ -316,7 +403,9 @@ impl OutputWithDecoys {
     block_number: usize,
     output: WalletOutput,
   ) -> Result<OutputWithDecoys, TransactionsError> {
-    let decoys = select_decoys(rng, rpc, ring_len, block_number, &output, true).await?;
+    let decoys =
+      select_decoys(rng, rpc, DecoyParameters::MONERO, ring_len, block_number, &output, true)
+        .await?;
     Ok(OutputWithDecoys { output: output.data.clone(), decoys })
   }
 
@@ -368,3 +457,6 @@ impl OutputWithDecoys {
     Ok(Self { output: OutputData::read(r)?, decoys: Decoys::read(r)? })
   }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,84 @@
+[
+ {
+  "seq": 2,
+  "t_us": 1794797349306142,
+  "kind": "taker_seed_scope",
+  "root_seed": "e0d2e6915cfb799ca6fd09e77cccd78ff689e2716b35e3cf72dc2622a377c6de",
+  "scope_ascii": "BOB_SWAP_SECRET_KEYS_V1",
+  "scoped_seed_sha256_root_scope": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b"
+ },
+ {
+  "seq": 3,
+  "t_us": 1794797349313683,
+  "kind": "taker_key_derivation",
+  "hkdf": "HKDF-SHA256",
+  "salt_ascii": "eigenwallet/bob-swap-keys/v1",
+  "ikm": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b",
+  "swap_id": "10b9e693-eb8a-44bf-ab06-c74a794f47a9",
+  "swap_id_bytes": "10b9e693eb8a44bfab06c74a794f47a9",
+  "info_bitcoin": "10b9e693eb8a44bfab06c74a794f47a9424954434f494e",
+  "info_monero": "10b9e693eb8a44bfab06c74a794f47a94d4f4e45524f",
+  "okm_bitcoin_32": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "okm_monero_64": "22aa535d150c640b6392d5ac8e543b48b77b4626c66c3388be9f39c77f1e653bd51ffce6facd976ba795205c560fba20a6fcb41e56d2ad72bed90b43f1253a5e",
+  "b": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "s_b_le": "2c9c86256894e3a5e8099aca8bec2534352523c004554a66035ecd687da4a901"
+ },
+ {
+  "seq": -1,
+  "t_us": 0,
+  "kind": "ownership_sign",
+  "secret_key": "4f52cf046c4b064b5ac26addaa8c24558a55ffd6531945de85d6649db644f241",
+  "challenge": "517b76af747958b01798246145619837900cb5e6da249bf4355c71ba617ffe3e",
+  "public_key": "0388cf68e7b10b248127fb6fdbdf46accd82910390a228eac7cfadb69dd363de8c",
+  "signature_der": "3045022100c244ad5bff390ed4be9c8d3a608717ca583664f1c5a2b7938716e78670c8567802200d93c3b3903b9badf79e010ca4d5834294adff062ffe01fff9ae3e10dbdf856f",
+  "signature_compact": "c244ad5bff390ed4be9c8d3a608717ca583664f1c5a2b7938716e78670c856780d93c3b3903b9badf79e010ca4d5834294adff062ffe01fff9ae3e10dbdf856f"
+ },
+ {
+  "seq": 380,
+  "t_us": 1794797372330418,
+  "kind": "taker_seed_scope",
+  "root_seed": "e0d2e6915cfb799ca6fd09e77cccd78ff689e2716b35e3cf72dc2622a377c6de",
+  "scope_ascii": "BOB_SWAP_SECRET_KEYS_V1",
+  "scoped_seed_sha256_root_scope": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b"
+ },
+ {
+  "seq": 381,
+  "t_us": 1794797372331117,
+  "kind": "taker_key_derivation",
+  "hkdf": "HKDF-SHA256",
+  "salt_ascii": "eigenwallet/bob-swap-keys/v1",
+  "ikm": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b",
+  "swap_id": "10b9e693-eb8a-44bf-ab06-c74a794f47a9",
+  "swap_id_bytes": "10b9e693eb8a44bfab06c74a794f47a9",
+  "info_bitcoin": "10b9e693eb8a44bfab06c74a794f47a9424954434f494e",
+  "info_monero": "10b9e693eb8a44bfab06c74a794f47a94d4f4e45524f",
+  "okm_bitcoin_32": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "okm_monero_64": "22aa535d150c640b6392d5ac8e543b48b77b4626c66c3388be9f39c77f1e653bd51ffce6facd976ba795205c560fba20a6fcb41e56d2ad72bed90b43f1253a5e",
+  "b": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "s_b_le": "2c9c86256894e3a5e8099aca8bec2534352523c004554a66035ecd687da4a901"
+ },
+ {
+  "seq": 601,
+  "t_us": 1794797383739786,
+  "kind": "taker_seed_scope",
+  "root_seed": "e0d2e6915cfb799ca6fd09e77cccd78ff689e2716b35e3cf72dc2622a377c6de",
+  "scope_ascii": "BOB_SWAP_SECRET_KEYS_V1",
+  "scoped_seed_sha256_root_scope": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b"
+ },
+ {
+  "seq": 602,
+  "t_us": 1794797383740356,
+  "kind": "taker_key_derivation",
+  "hkdf": "HKDF-SHA256",
+  "salt_ascii": "eigenwallet/bob-swap-keys/v1",
+  "ikm": "1f7a6746360de29d6bbfb077a9732fe0f54b34ac7c9a37f7935c35ccb286145b",
+  "swap_id": "10b9e693-eb8a-44bf-ab06-c74a794f47a9",
+  "swap_id_bytes": "10b9e693eb8a44bfab06c74a794f47a9",
+  "info_bitcoin": "10b9e693eb8a44bfab06c74a794f47a9424954434f494e",
+  "info_monero": "10b9e693eb8a44bfab06c74a794f47a94d4f4e45524f",
+  "okm_bitcoin_32": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "okm_monero_64": "22aa535d150c640b6392d5ac8e543b48b77b4626c66c3388be9f39c77f1e653bd51ffce6facd976ba795205c560fba20a6fcb41e56d2ad72bed90b43f1253a5e",
+  "b": "e9f60979b67d06f990b019daad4d761866a061d04e15e9f732e6399e65f119ae",
+  "s_b_le": "2c9c86256894e3a5e8099aca8bec2534352523c004554a66035ecd687da4a901"
+ }
+]

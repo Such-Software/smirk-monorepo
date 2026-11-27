@@ -1,0 +1,159 @@
+# Eigenwallet XMR/BTC swap interoperability
+
+> Status: draft; regtest-only taker crates on a topic branch, not integrated, never run on mainnet · Updated 2026-11-16 · Applies to: Smirk desktop and extension clients
+
+This document owns the plan for taking XMR/BTC offers from eigenwallet makers
+(the network formerly called UnstoppableSwap). The behavioral specification
+lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
+[Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
+[Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
+contract. No code for this feature exists yet.
+
+## Decisions
+
+- **Independent implementation.** Eigenwallet core is GPL-3.0 and this
+  repository is MIT. We do not link or copy its code. We extract a behavioral
+  specification from it, implement from the specification alone, then compare
+  the two for mismatches and for weaknesses on either side.
+- **Taker role only.** The taker pays BTC and receives XMR. Selling XMR for
+  BTC on this network means running a maker, which is out of scope.
+- **Desktop first.** Swaps, the Tor client and the timelock watcher live in
+  the desktop app. The extension reaches them in connected mode. An
+  extension-only mode through a backend stream gateway is a later, additive
+  step with a stated privacy cost.
+- **Primitives are reused, not rewritten.** Adaptor signatures and the
+  cross-curve proof come from `ecdsa_fun` and `sigma_fun` (0BSD), at the
+  versions upstream pins (0.10.0 and 0.7.0), because the encodings must match
+  byte for byte.
+- **Rust libp2p for networking.** Maker registrations at rendezvous points are
+  signed in the layout Rust libp2p uses, which differs from the published
+  libp2p specification. A different libp2p implementation would discover
+  nothing.
+
+## The protocol at release 5.0.4
+
+Read from upstream source at release 5.0.4 (2026-11-16). Details and
+exact encodings are in the specification.
+
+- **Bitcoin locks first.** The taker funds a two-key output; the maker then
+  locks XMR to an address whose spend key is split between the parties.
+- **Timeline on mainnet.**
+
+  | Event | Blocks after the lock confirms | Approximate time |
+  | --- | --- | --- |
+  | Maker stops redeeming | 18 | 3 hours |
+  | Taker can cancel | 30 | 5 hours |
+  | Maker can punish | 174 | 29 hours |
+
+  Monero finality is taken at 10 confirmations, Bitcoin at 1.
+- **Punish is total loss for the taker.** A taker absent from the cancel point
+  through the punish point loses the BTC. Recovering the XMR afterwards
+  depends on the maker cooperating.
+- **Transaction family.** Lock, redeem, cancel, punish, full refund, partial
+  refund, early refund, and an anti-spam deposit family (withhold, mercy,
+  reclaim). A maker may require a deposit of up to 20% of the amount, which it
+  can withhold on any refund.
+- **Fees are fixed at setup.** Cancel and refund are version 3 transactions
+  with no fee bumping implemented upstream. A sharp fee rise during a swap is
+  a real risk to the refund path.
+- **Not recoverable from the seed alone.** Part of the per-swap key material
+  is random, and the maker's keys and signatures exist only in local state.
+  A recovery file is required, as with native swaps.
+- **Optional features.** Hermes (delivering the encrypted signature through a
+  Monero transaction) and Apollo (an encrypted on-chain backup) are optional
+  for a taker. A taker that implements neither still completes swaps.
+
+## Network surface
+
+- libp2p over TCP with Noise and Yamux; at most five streams per connection.
+- Discovery through rendezvous points; makers listen on TCP and usually on an
+  onion service.
+- No version handshake. Compatibility is carried by protocol identifiers:
+  `/comit/xmr/btc/bid-quote/2.0.0` for quotes and
+  `/comit/xmr/btc/swap_setup/5.0.0` for setup.
+- A browser cannot open TCP at all, which is why the desktop app carries the
+  first implementation.
+
+## Upstream moves quickly
+
+The copy this work started from was release 3.7.0 (March 2026). By 5.0.4
+there had been two breaking protocol releases (4.0.0 and 5.0.1) and security
+fixes in 4.6.6 and 4.13.0, the second of which changed the cross-curve proof
+so that older and newer peers reject each other. Interoperating means
+tracking upstream releases: each new release is diffed against the
+specification before our taker is allowed to talk to makers running it.
+
+## Where our taker is deliberately stricter
+
+The specification marks these as safety clauses. None changes what a maker
+observes on the wire.
+
+- Signatures from the maker are normalized or rejected if not low-S.
+- Chain facts that release funds are not taken from a single server.
+- Rendezvous and peer-supplied addresses are filtered before dialing.
+- The network identity is independent of the wallet seed.
+- Reserve proofs on quotes are verified where a full daemon is available.
+- A redeem is watched for after a refund is published.
+
+## What Smirk already has
+
+- Monero transaction construction, signing and joint-address sweep in Rust
+  (`crates/smirk-wasm`, vendored `monero-oxide`), exercised so far for
+  Wownero.
+- Bitcoin transaction building (`crates/btc-ext`).
+- Durable swap storage, leases, the recovery file and consent dialogs.
+
+## Sequence
+
+1. Specification extracted from upstream 5.0.4. Done.
+2. Vectors captured: seven swaps between the reference maker and taker on
+   regtest. Done; discovery records, reserve proofs and reorganization
+   behavior are still unverified.
+3. Taker implemented from the specification by a session that has not read
+   upstream source. Done for the offline core (`crates/eigenswap-core`),
+   desktop networking (`crates/eigenswap-net`) and a regtest-only harness
+   (`crates/eigenswap-regtest`). Not built: discovery, wormholes, Hermes,
+   reserve proof checks, the spend that invalidates an unbroadcast lock, and
+   any wallet or application integration.
+4. Live runs against a reference 5.0.4 maker on regtest. Status:
+
+   | Scenario | Result |
+   | --- | --- |
+   | Quote | Correct in eight of eight runs |
+   | Happy path through the Monero sweep | Completed; lock, redeem and sweep confirmed on chain; a wallet at the destination received the swept amount; the sweep has the same structure as the reference taker's |
+   | Cancel and full refund, zero deposit | Completed; 999,700 of 1,000,000 sat returned |
+   | Partial refund and reclaim, 5% deposit | Completed; 999,457 of 1,000,000 sat returned |
+   | Punish, then cooperative redeem and sweep | Completed; the maker granted the redeem |
+   | Early refund | Completed twice; 999,850 of 1,000,000 sat returned |
+   | Withhold, then mercy | Completed; 999,276 of 1,000,000 sat returned |
+   | Cooperative redeem refused, sweep failure branches, reorganizations, fee bumping | Not run |
+
+   Twice in twenty-one maker starts the reference maker stopped answering
+   quotes and had to be restarted; the taker reported a retryable wait.
+
+   These runs used one maker build on one host, at harness commit
+   `ec355bc1`. They are not yet a CI lane, and none of the review fixes of
+   step 5 has run against the maker yet.
+5. Independent review by six reviewers, one of whom compared the
+   implementation with upstream behavior. Done; findings are section 07 of
+   the specification. Applied and tested against the harness's fakes: every
+   RVW clause (RVW-18 and RVW-19 for one source per chain) and comparison
+   items 1, 3 to 5, 7, 12 to 17; the record is
+   `eigenswap/spec/QUESTIONS.md`, round seven. Open: bumping a slow lock
+   (item 2), the chain scan (item 6), two independent sources per chain
+   (items 10 and 11) and the refund fee bump (item 18). The vendored decoy
+   selection is now bounded and takes Monero's or Wownero's chain constants.
+   A second independent review of that work found no critical issue; its
+   fixes and the owner's two decisions (sweep fee warning, 10 MiB quote
+   default) are in `QUESTIONS.md` W13.
+6. Rerun every path against the reference maker, a second independent review
+   of the key and money paths, then one capped mainnet swap, then reviewed
+   activation. Default closed until then.
+
+## Documentation checklist
+
+- [x] Each changed behavior has one owner and an implementation reference.
+- [ ] Build, verification and failure paths are documented.
+- [x] Implemented, planned and deployed status remain distinct.
+- [ ] Generated references come from their source definitions.
+- [x] Private evidence and all credential values are absent.

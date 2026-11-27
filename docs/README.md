@@ -17,6 +17,7 @@
 - [Integrate a dapp](DAPP_INTEGRATION.md) and [API package reference](../packages/dapp-api/README.md)
 - [Interaction and copy principles](UI_DESIGN.md)
 - [Proposed P2P swap interaction and recovery](P2P_SWAPS.md)
+- [Proposed eigenwallet XMR/BTC interoperability](EIGENSWAP.md), its [taker specification](eigenswap/spec/README.md), and [outbound streams to counterparties](TRANSPORTS.md)
 - [Native swap settlement milestones and qualification](SWAP_SETTLEMENT.md)
 - [Accessibility requirements](ACCESSIBILITY.md)
 - [Privacy and light-wallet data boundaries](../PRIVACY.md)
