@@ -1,6 +1,7 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
+import { assertNativeEvidenceSupport, type NativeEvidenceBackendRefusal } from './native-evidence-backend';
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativeChainPair, nativePairCompletionBudgetSeconds, type NativeChainPair, type NativeUtxoAsset, type NativePrivacyAsset, api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
@@ -1086,13 +1087,8 @@ export class NativeSwapSession {
    * Only an explicit "false" refuses: an unreachable or older backend is left to the in-swap wait, which explains itself.
    */
   async #assertNativeEvidenceBackend():Promise<void>{
-    let features:Record<string,unknown>|undefined;
-    try{const response=await api.getCapabilities();features=response.data?.features as unknown as Record<string,unknown>|undefined;}catch{return;}
-    const missing=[this.pair.utxo,this.pair.privacy].filter(asset=>features?.[`native_${asset}_evidence`]===false);
-    if(missing.length){
-      try{console.error('[swap-owner] backend lacks native chain evidence',{missing});}catch{/* diagnostics only */}
-      throw new Error(`The selected backend does not provide native ${missing.map(asset=>asset.toUpperCase()).join(' and ')} chain evidence, so a peer-to-peer swap could not be verified. Choose a backend that does under Settings, then try again. Nothing was sent.`);
-    }
+    try{await assertNativeEvidenceSupport(this.pair,()=>api.getCapabilities());}
+    catch(error){try{console.error('[swap-owner] backend lacks affirmed native chain evidence',{reason:(error as NativeEvidenceBackendRefusal).reason,missing:(error as NativeEvidenceBackendRefusal).missing});}catch{/* diagnostics only */}throw error;}
   }
   takeOffer(digest32:string,maxWowFeeAtoms:string,expected:NativeTakerContext):Promise<void>{
     this.#takerContext(expected);if(this.#takerAvailability()!=='available'||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement||this.#hasReverse())return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
