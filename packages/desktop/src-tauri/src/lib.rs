@@ -15,3 +15,5 @@ pub mod native_first_leader;
 pub mod native_ready_backup;
 
 pub mod wallet_store;
+#[cfg(feature = "private-transport")]
+pub mod private_transport;

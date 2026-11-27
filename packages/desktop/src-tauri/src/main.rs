@@ -88,6 +88,12 @@ fn main() {
         }
         builder = builder.plugin(smirk_desktop::native_ready_backup::plugin());
     }
+    // v0.3.3 private transport: registered only in builds with the feature;
+    // nothing starts until the wallet window asks.
+    #[cfg(feature = "private-transport")]
+    {
+        builder = builder.plugin(smirk_desktop::private_transport::plugin());
+    }
     builder
         // Embedded-browser plugin state. Commands registered in the
         // invoke_handler below. See browser_plugin.rs file header for

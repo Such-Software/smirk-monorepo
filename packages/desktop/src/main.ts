@@ -10,7 +10,9 @@
  *     `globalThis.__smirk_browser__`. The popup's BottomNav surfaces
  *     a Browse tab only when this global is present, which keeps
  *     the extension build's UI untouched.
- *  3. Install native HTTP for swaps, then dynamic-import the popup.
+ *  3. Install native HTTP for swaps and, when the user chose Tor, the
+ *     private transport (before any backend request), then dynamic-import
+ *     the popup.
  *     This runs the popup's mount logic
  *     against our shimmed globals; the wallet UI takes over from
  *     there.
@@ -19,6 +21,9 @@
  * reader can follow the hand-off in one read.
  */
 
+// FIRST: libraries read the global WebSocket when their modules load, so
+// the switchable one must be in place before anything else is imported.
+import './websocket-switch';
 import { getPageApiInjectionScript } from '@such-software/smirk-dapp-api';
 import {
   IframeBrowserController,
@@ -32,6 +37,8 @@ import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSuppor
 import {initializeOrdinaryLeaderPlatform} from './native-ordinary-leader-platform';
 import { installDesktopLocalSwaps } from './local-swaps';
 import { installDesktopHttp } from './native-http';
+import { api } from '@smirk/core';
+import { chromeChoiceStore, installPrivateTransport } from './private-transport';
 import { showStartupError, type StartupStage } from './startup-error';
 import {
   TauriBrowserController,
@@ -96,6 +103,11 @@ async function boot(): Promise<void> {
     stage = 'browser services';
     await installBrowserController();
     await installDesktopLocalSwaps();
+    // Before the wallet's first backend request: a user who chose Tor gets
+    // it back now, and nothing goes out directly meanwhile. A build without
+    // the native plugin installs nothing.
+    stage = 'private transport';
+    await installPrivateTransport(api, chromeChoiceStore());
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
     stage = 'wallet interface';

@@ -1,0 +1,649 @@
+//! Private transport (v0.3.3 T2): Tor for the desktop wallet's own traffic.
+//!
+//! The wallet window asks for one of two modes, each only after the user
+//! chose it:
+//!
+//! - **managed**: the `smirk-connector` sidecar (arti in its own process,
+//!   with its own lock), state and cache in the app's data directory. It
+//!   exits when the app closes its stdin or dies;
+//! - **adopted**: a Tor the user already runs on 9050 (tor) or 9150 (Tor
+//!   Browser), checked with a SOCKS greeting first. The app never stops a
+//!   daemon it did not start.
+//!
+//! HTTP goes through [`fetch`], which serves only the origins the wallet
+//! registered with [`set_routes`] (its backend's canonical URL and onion),
+//! never follows redirects, and fails when Tor is off or not answering.
+//! There is no clearnet fallback in this module: a caller that wants one
+//! must not use it.
+//!
+//! Default closed twice: the `private-transport` feature is off in builds,
+//! and nothing starts until the wallet window asks.
+
+use std::{
+    collections::BTreeSet,
+    net::SocketAddr,
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::{Deserialize, Serialize};
+use tauri::Manager;
+use tauri_plugin_shell::{
+    process::{CommandChild, CommandEvent},
+    ShellExt,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::Mutex,
+};
+
+/// Where a Tor the user already runs listens: tor's default and Tor
+/// Browser's. Nothing else is adopted.
+pub const LOCAL_TOR_PORTS: [u16; 2] = [9050, 9150];
+/// The largest response body handed back to the wallet.
+const MAX_BODY: usize = 16 * 1024 * 1024;
+/// One request, end to end. Onion services can take tens of seconds on a
+/// cold circuit, and bootstrap may still be running.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the sidecar may take to open its SOCKS port. Bootstrap itself
+/// continues in the background and is reported as status.
+const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(30);
+/// The sidecar's name in `bundle.externalBin`.
+const SIDECAR: &str = "smirk-connector";
+
+/// Whether a SOCKS5 server answers at `address`: a greeting offering no
+/// authentication must come back accepted. No answer is no Tor.
+async fn probe(address: SocketAddr, within: Duration) -> bool {
+    let attempt = async {
+        let mut stream = TcpStream::connect(address).await?;
+        stream.write_all(&[5, 1, 0]).await?;
+        let mut answer = [0u8; 2];
+        stream.read_exact(&mut answer).await?;
+        Ok::<_, std::io::Error>(answer == [5, 0])
+    };
+    matches!(tokio::time::timeout(within, attempt).await, Ok(Ok(true)))
+}
+
+#[path = "private_transport_ws.rs"]
+mod ws;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn fail(reason: impl Into<String>) -> String {
+    reason.into()
+}
+
+/// Only the bundled main wallet window may drive this, as for the other
+/// native commands.
+fn caller(webview: &tauri::Webview) -> Result<()> {
+    let url = webview.url().map_err(|_| fail("origin-unavailable"))?;
+    let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
+    if webview.label() != "main" || webview.window().label() != "main" || !bundled {
+        return Err(fail("bundled-main-required"));
+    }
+    Ok(())
+}
+
+/// The running sidecar: its SOCKS port and its last reported status.
+struct Sidecar {
+    child: Option<CommandChild>,
+    socks: SocketAddr,
+    status: Arc<StdMutex<StatusView>>,
+}
+
+impl Drop for Sidecar {
+    fn drop(&mut self) {
+        // Closing our end of its stdin would stop it too; killing is
+        // immediate and also covers a sidecar that stopped reading.
+        if let Some(child) = self.child.take() {
+            let _ = child.kill();
+        }
+    }
+}
+
+enum Mode {
+    Off,
+    Managed(Sidecar),
+    Adopted(SocketAddr),
+}
+
+struct Inner {
+    mode: Mode,
+    routes: BTreeSet<String>,
+}
+
+/// The transport's state, owned by the plugin.
+pub struct Owner(Mutex<Inner>);
+
+impl Default for Owner {
+    fn default() -> Self {
+        Self(Mutex::new(Inner {
+            mode: Mode::Off,
+            routes: BTreeSet::new(),
+        }))
+    }
+}
+
+/// What the wallet's Tor status line shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum StatusView {
+    /// Tor is not in use.
+    Off,
+    /// The embedded client is bootstrapping.
+    Starting {
+        /// From 0 to 1.
+        fraction: f32,
+        /// Why it is stuck, when known.
+        blocked: Option<String>,
+    },
+    /// Requests can go out.
+    Ready {
+        /// A Tor the user runs, not ours.
+        adopted: bool,
+    },
+    /// The embedded client failed; requests fail until it is started again.
+    Failed {
+        /// arti's reason.
+        reason: String,
+    },
+}
+
+fn view(mode: &Mode) -> StatusView {
+    match mode {
+        Mode::Off => StatusView::Off,
+        Mode::Adopted(_) => StatusView::Ready { adopted: true },
+        Mode::Managed(sidecar) => sidecar
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    }
+}
+
+/// One stdout line of the sidecar, as `smirk-connector`'s `src/main.rs`
+/// documents it. Unknown lines are ignored.
+enum SidecarLine {
+    Listening(SocketAddr),
+    Status(StatusView),
+    Error(String),
+}
+
+fn parse_sidecar_line(line: &[u8]) -> Option<SidecarLine> {
+    let value: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    match text("event")? {
+        "listening" => {
+            let socks: SocketAddr = text("socks")?.parse().ok()?;
+            // The sidecar binds loopback only; anything else is not ours.
+            socks
+                .ip()
+                .is_loopback()
+                .then_some(SidecarLine::Listening(socks))
+        }
+        "status" => Some(SidecarLine::Status(match text("state")? {
+            "starting" => StatusView::Starting {
+                fraction: value.get("fraction")?.as_f64()? as f32,
+                blocked: text("blocked").map(str::to_owned),
+            },
+            "ready" => StatusView::Ready { adopted: false },
+            "failed" => StatusView::Failed {
+                reason: text("reason").unwrap_or("unknown").to_owned(),
+            },
+            _ => return None,
+        })),
+        "error" => Some(SidecarLine::Error(
+            text("reason").unwrap_or("unknown").to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Starts the sidecar and waits for its SOCKS port. Its later status lines
+/// keep `status` current; if it ends, the status says so and requests fail.
+async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result<Sidecar> {
+    let state = root.join("state");
+    let cache = root.join("cache");
+    let (mut events, child) = app
+        .shell()
+        .sidecar(SIDECAR)
+        .map_err(|error| fail(format!("tor-sidecar-unavailable: {error}")))?
+        .args([
+            "tor".as_ref(),
+            "--state".as_ref(),
+            state.as_os_str(),
+            "--cache".as_ref(),
+            cache.as_os_str(),
+        ])
+        .spawn()
+        .map_err(|error| fail(format!("tor-sidecar-unavailable: {error}")))?;
+    let status = Arc::new(StdMutex::new(StatusView::Starting {
+        fraction: 0.0,
+        blocked: None,
+    }));
+    let listening = tokio::time::timeout(SIDECAR_START_TIMEOUT, async {
+        while let Some(event) = events.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => match parse_sidecar_line(&line) {
+                    Some(SidecarLine::Listening(socks)) => return Ok(socks),
+                    Some(SidecarLine::Error(reason)) => {
+                        return Err(fail(format!("tor-start-failed: {reason}")))
+                    }
+                    _ => {}
+                },
+                CommandEvent::Terminated(_) => return Err(fail("tor-sidecar-exited")),
+                _ => {}
+            }
+        }
+        Err(fail("tor-sidecar-exited"))
+    })
+    .await;
+    let socks = match listening {
+        Ok(Ok(socks)) => socks,
+        Ok(Err(reason)) => {
+            let _ = child.kill();
+            return Err(reason);
+        }
+        Err(_) => {
+            let _ = child.kill();
+            return Err(fail("tor-sidecar-start-timeout"));
+        }
+    };
+    let watched = Arc::clone(&status);
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            let next = match event {
+                CommandEvent::Stdout(line) => match parse_sidecar_line(&line) {
+                    Some(SidecarLine::Status(view)) => view,
+                    Some(SidecarLine::Error(reason)) => StatusView::Failed { reason },
+                    _ => continue,
+                },
+                CommandEvent::Terminated(_) => StatusView::Failed {
+                    reason: "the Tor sidecar exited".into(),
+                },
+                _ => continue,
+            };
+            *watched
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        }
+    });
+    Ok(Sidecar {
+        child: Some(child),
+        socks,
+        status,
+    })
+}
+
+/// An origin the wallet may reach: `https://host[:port]` anywhere, or
+/// `http://<v3>.onion[:port]`. Plain http is only for onions, which carry
+/// their own encryption and authentication.
+/// A v3 onion host: 56 base32 characters and `.onion`, nothing in front.
+fn is_onion_host(host: &str) -> bool {
+    host.len() == 62
+        && host.ends_with(".onion")
+        && host[..56]
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'2'..=b'7'))
+}
+
+/// The SOCKS port requests go through now, or why there is none. Never a
+/// direct route.
+async fn socks_address(owner: &Owner) -> Result<SocketAddr> {
+    let inner = owner.0.lock().await;
+    match &inner.mode {
+        Mode::Off => Err(fail("tor-off")),
+        Mode::Adopted(address) => Ok(*address),
+        Mode::Managed(sidecar) => {
+            if let StatusView::Failed { reason } = view(&inner.mode) {
+                return Err(fail(format!("tor-failed: {reason}")));
+            }
+            Ok(sidecar.socks)
+        }
+    }
+}
+
+pub fn route_origin(text: &str) -> Result<String> {
+    let url = url::Url::parse(text).map_err(|_| fail("route-not-a-url"))?;
+    let host = url.host_str().ok_or_else(|| fail("route-without-host"))?;
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => is_onion_host(host),
+        _ => false,
+    };
+    if !scheme_ok || !url.username().is_empty() || url.password().is_some() {
+        return Err(fail("route-refused"));
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+#[tauri::command]
+async fn status(webview: tauri::Webview, state: tauri::State<'_, Owner>) -> Result<StatusView> {
+    caller(&webview)?;
+    Ok(view(&state.0.lock().await.mode))
+}
+
+/// Which of the known local Tor ports answer as SOCKS5 right now.
+#[tauri::command]
+async fn probe_local(webview: tauri::Webview) -> Result<Vec<u16>> {
+    caller(&webview)?;
+    let mut answering = Vec::new();
+    for port in LOCAL_TOR_PORTS {
+        if probe(SocketAddr::from(([127, 0, 0, 1], port)), PROBE_TIMEOUT).await {
+            answering.push(port);
+        }
+    }
+    Ok(answering)
+}
+
+/// Starts the embedded client. The user chose this.
+#[tauri::command]
+async fn enable_managed(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+) -> Result<StatusView> {
+    caller(&webview)?;
+    let mut inner = state.0.lock().await;
+    if !matches!(inner.mode, Mode::Managed(_)) {
+        let root = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| fail("data-directory-unavailable"))?
+            .join("tor");
+        inner.mode = Mode::Managed(start_sidecar(&app, &root).await?);
+    }
+    Ok(view(&inner.mode))
+}
+
+/// Uses a Tor the user already runs, after checking that it answers.
+#[tauri::command]
+async fn adopt(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    port: u16,
+) -> Result<StatusView> {
+    caller(&webview)?;
+    if !LOCAL_TOR_PORTS.contains(&port) {
+        return Err(fail("adopt-port-refused"));
+    }
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    if !probe(address, PROBE_TIMEOUT).await {
+        return Err(fail("adopt-no-answer"));
+    }
+    let mut inner = state.0.lock().await;
+    // Replacing a managed client drops it, which stops it. An adopted
+    // daemon is never stopped by us.
+    inner.mode = Mode::Adopted(address);
+    Ok(view(&inner.mode))
+}
+
+#[tauri::command]
+async fn disable(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    sockets: tauri::State<'_, ws::Sockets>,
+) -> Result<StatusView> {
+    caller(&webview)?;
+    ws::close_all(&sockets).await;
+    let mut inner = state.0.lock().await;
+    inner.mode = Mode::Off;
+    Ok(view(&inner.mode))
+}
+
+/// Replaces the origins [`fetch`] may reach.
+#[tauri::command]
+async fn set_routes(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    origins: Vec<String>,
+) -> Result<Vec<String>> {
+    caller(&webview)?;
+    if origins.len() > 16 {
+        return Err(fail("too-many-routes"));
+    }
+    let routes = origins
+        .iter()
+        .map(|origin| route_origin(origin))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let mut inner = state.0.lock().await;
+    inner.routes = routes;
+    Ok(inner.routes.iter().cloned().collect())
+}
+
+/// A request from the wallet.
+#[derive(Debug, Deserialize)]
+pub struct FetchRequest {
+    url: String,
+    method: String,
+    #[serde(default)]
+    headers: Vec<(String, String)>,
+    /// Base64.
+    #[serde(default)]
+    body: Option<String>,
+    /// The isolation group: requests with different values never share a
+    /// circuit. `[A-Za-z0-9_-]`, at most 64 characters.
+    isolation: String,
+}
+
+/// The answer, as the wallet's `fetch` shim rebuilds a `Response` from it.
+#[derive(Debug, Serialize)]
+pub struct FetchResponse {
+    status: u16,
+    headers: Vec<(String, String)>,
+    /// Base64.
+    body: String,
+}
+
+/// Headers the transport owns or that would identify the route.
+fn forwarded(name: &str) -> bool {
+    !matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authorization"
+            | "proxy-connection"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+    )
+}
+
+#[tauri::command]
+async fn fetch(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    request: FetchRequest,
+) -> Result<FetchResponse> {
+    caller(&webview)?;
+    let url = url::Url::parse(&request.url).map_err(|_| fail("fetch-not-a-url"))?;
+    let origin = route_origin(url.as_str())?;
+    let isolation = &request.isolation;
+    if isolation.is_empty()
+        || isolation.len() > 64
+        || !isolation
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(fail("fetch-isolation-refused"));
+    }
+    if !state.0.lock().await.routes.contains(&origin) {
+        return Err(fail("fetch-route-not-registered"));
+    }
+    let socks = socks_address(&state).await?;
+    let method = match request.method.to_ascii_uppercase().as_str() {
+        method @ ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") => {
+            reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| fail("fetch-method"))?
+        }
+        _ => return Err(fail("fetch-method-refused")),
+    };
+    // socks5h: the name goes to Tor, never to a local resolver. The
+    // credentials name the isolation group (smirk-connector, and Tor's own
+    // IsolateSOCKSAuth for an adopted daemon).
+    let proxy = reqwest::Proxy::all(format!("socks5h://{isolation}:smirk@{socks}"))
+        .map_err(|_| fail("proxy-refused"))?;
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|_| fail("client-refused"))?;
+    let mut builder = client.request(method, url);
+    for (name, value) in request.headers.iter().filter(|(name, _)| forwarded(name)) {
+        builder = builder.header(name, value);
+    }
+    if let Some(body) = request.body {
+        let bytes = STANDARD
+            .decode(body)
+            .map_err(|_| fail("fetch-body-not-base64"))?;
+        if bytes.len() > MAX_BODY {
+            return Err(fail("fetch-body-too-large"));
+        }
+        builder = builder.body(bytes);
+    }
+    let mut response = builder
+        .send()
+        .await
+        .map_err(|error| fail(format!("fetch-failed: {error}")))?;
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+        })
+        .collect();
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| fail(format!("fetch-body-failed: {error}")))?
+    {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(fail("fetch-response-too-large"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(FetchResponse {
+        status,
+        headers,
+        body: STANDARD.encode(body),
+    })
+}
+
+pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("private-transport")
+        .setup(|app, _| {
+            app.manage(Owner::default());
+            app.manage(ws::Sockets::default());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            status,
+            probe_local,
+            enable_managed,
+            adopt,
+            disable,
+            set_routes,
+            fetch,
+            ws::ws_open,
+            ws::ws_send,
+            ws::ws_close
+        ])
+        .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routes_are_https_or_onion_origins_only() {
+        let onion = "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/api/v1";
+        assert_eq!(
+            route_origin(onion).unwrap(),
+            "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion"
+        );
+        assert_eq!(
+            route_origin("https://api.smirk.cash/api/v1").unwrap(),
+            "https://api.smirk.cash"
+        );
+        // Host names are case-insensitive; the origin is the lowercase form.
+        assert_eq!(
+            route_origin("http://ABCDEFGHIJKLMNOPQRSTUVWXYZ234567abcdefghijklmnopqrstuvwx.onion/")
+                .unwrap(),
+            "http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion"
+        );
+        for refused in [
+            "http://api.smirk.cash/api/v1",
+            "http://127.0.0.1:8080/",
+            "http://short.onion/",
+            "http://evil.abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/",
+            "https://user:pass@api.smirk.cash/",
+            "ftp://api.smirk.cash/",
+            "not a url",
+        ] {
+            assert!(route_origin(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn sidecar_lines_are_read_strictly() {
+        assert!(matches!(
+            parse_sidecar_line(br#"{"event":"listening","socks":"127.0.0.1:41234"}"#),
+            Some(SidecarLine::Listening(socks)) if socks.port() == 41234
+        ));
+        // A SOCKS port off loopback is not the sidecar's.
+        assert!(parse_sidecar_line(br#"{"event":"listening","socks":"10.0.0.2:9050"}"#).is_none());
+        assert!(matches!(
+            parse_sidecar_line(
+                br#"{"event":"status","state":"starting","fraction":0.25,"blocked":null}"#
+            ),
+            Some(SidecarLine::Status(StatusView::Starting {
+                blocked: None,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse_sidecar_line(br#"{"event":"status","state":"ready"}"#),
+            Some(SidecarLine::Status(StatusView::Ready { adopted: false }))
+        ));
+        assert!(matches!(
+            parse_sidecar_line(br#"{"event":"status","state":"failed","reason":"x"}"#),
+            Some(SidecarLine::Status(StatusView::Failed { .. }))
+        ));
+        assert!(matches!(
+            parse_sidecar_line(br#"{"event":"error","reason":"x"}"#),
+            Some(SidecarLine::Error(_))
+        ));
+        for ignored in [
+            &b"not json"[..],
+            br#"{"event":"other"}"#,
+            br#"{"state":"ready"}"#,
+        ] {
+            assert!(parse_sidecar_line(ignored).is_none());
+        }
+    }
+
+    #[test]
+    fn the_route_and_identity_headers_are_the_transports() {
+        for owned in [
+            "Host",
+            "connection",
+            "Proxy-Authorization",
+            "Transfer-Encoding",
+        ] {
+            assert!(!forwarded(owned), "{owned}");
+        }
+        for passed in ["Authorization", "Content-Type", "Accept", "X-Smirk-Request"] {
+            assert!(forwarded(passed), "{passed}");
+        }
+    }
+}

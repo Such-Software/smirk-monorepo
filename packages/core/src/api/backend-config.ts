@@ -195,7 +195,12 @@ const HTTP_OK_ORIGIN =
  * `flat`. The onboarding "choose backend" step and the Settings screen call
  * this and show the returned instance name / chains / restore policy.
  */
-export async function connectBackend(rawUrl: string): Promise<ConnectResult> {
+export async function connectBackend(
+  rawUrl: string,
+  /** The route to probe through (W4). The probe must travel the way later
+   *  requests will: through Tor when the user chose Tor. */
+  transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
+): Promise<ConnectResult> {
   let url = rawUrl.trim().replace(/\/+$/, '');
   if (!url) return { ok: false, url, error: 'Enter a backend URL.' };
   if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
@@ -209,7 +214,7 @@ export async function connectBackend(rawUrl: string): Promise<ConnectResult> {
   // Accept a bare origin (append the versioned API base the wallet speaks).
   if (!/\/api\/v\d+$/.test(url)) url = `${url}/api/v1`;
   try {
-    const res = await fetch(`${url}/capabilities`, {
+    const res = await transport(`${url}/capabilities`, {
       headers: { accept: 'application/json' },
     });
     if (!res.ok) {

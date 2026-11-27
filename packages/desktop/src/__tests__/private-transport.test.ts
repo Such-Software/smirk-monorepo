@@ -1,0 +1,209 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { installPrivateTransport, routeUrl, torTransport, torCommands, type TorChoice } from '../private-transport';
+
+const ONION = 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/api/v1';
+
+test('the route changes the origin only; path and query stay canonical', () => {
+  const routes = { canonical: 'https://api.example.org/api/v1', onion: ONION };
+  assert.equal(
+    routeUrl('https://api.example.org/api/v1/wallet/balance?x=1', routes),
+    'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/api/v1/wallet/balance?x=1',
+  );
+  // Without an onion the request goes to the canonical URL, through an exit.
+  assert.equal(
+    routeUrl('https://api.example.org/api/v1/prices', { canonical: routes.canonical }),
+    'https://api.example.org/api/v1/prices',
+  );
+  // This transport carries one backend; anything else is refused.
+  assert.throws(() => routeUrl('https://elsewhere.example/api/v1/prices', routes));
+});
+
+test('a request goes to the plugin with the signed headers and an isolation group', async () => {
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const invoke = async <T,>(command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    return {
+      status: 200,
+      headers: [['content-type', 'application/json']],
+      body: btoa('{"ok":true}'),
+    } as T;
+  };
+  const transport = torTransport({ canonical: 'https://api.example.org/api/v1', onion: ONION }, 'backend', invoke);
+  const response = await transport('https://api.example.org/api/v1/auth/nostr', {
+    method: 'POST',
+    headers: { Authorization: 'Nostr token-for-canonical', 'Content-Type': 'application/json' },
+    body: '{"a":1}',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, 'plugin:private-transport|fetch');
+  const request = (calls[0].args as { request: Record<string, unknown> }).request;
+  assert.match(String(request.url), /\.onion\/api\/v1\/auth\/nostr$/);
+  assert.equal(request.isolation, 'backend');
+  assert.deepEqual(request.headers, [
+    ['Authorization', 'Nostr token-for-canonical'],
+    ['Content-Type', 'application/json'],
+  ]);
+  assert.equal(atob(String(request.body)), '{"a":1}');
+});
+
+test('a plugin failure is the request failure, never a fallback', async () => {
+  const transport = torTransport({ canonical: 'https://api.example.org/api/v1' }, 'backend', async () => {
+    throw new Error('tor-off');
+  });
+  await assert.rejects(transport('https://api.example.org/api/v1/prices', {}), /tor-off/);
+});
+
+test('an aborted request ends at once', async () => {
+  const transport = torTransport({ canonical: 'https://api.example.org/api/v1' }, 'backend', () => new Promise(() => {}));
+  const controller = new AbortController();
+  const pending = transport('https://api.example.org/api/v1/prices', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, (error: Error) => error.name === 'AbortError');
+});
+
+test('commands name the plugin and pass their arguments', async () => {
+  const calls: string[] = [];
+  const commands = torCommands(async <T,>(command: string, args?: Record<string, unknown>) => {
+    calls.push(`${command} ${JSON.stringify(args ?? {})}`);
+    return undefined as T;
+  });
+  await commands.adopt(9150);
+  await commands.setRoutes(['https://api.example.org']);
+  assert.deepEqual(calls, [
+    'plugin:private-transport|adopt {"port":9150}',
+    'plugin:private-transport|set_routes {"origins":["https://api.example.org"]}',
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// installPrivateTransport: the controller, the remembered choice, startup.
+// ---------------------------------------------------------------------------
+type Transport = ((url: string, init: RequestInit) => Promise<Response>) | null;
+
+function fakeTarget(base = 'https://api.example.org/api/v1') {
+  const listeners = new Set<() => void>();
+  const target = {
+    base,
+    transport: null as Transport,
+    getBaseUrl: () => target.base,
+    setTransport: (transport: Transport) => {
+      target.transport = transport;
+    },
+    subscribeBackendChanges: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    switchTo(next: string) {
+      target.base = next;
+      for (const listener of listeners) listener();
+    },
+  };
+  return target;
+}
+
+function fakeStore(initial: TorChoice | null = null) {
+  let value = initial;
+  return {
+    get: async () => value,
+    set: async (next: TorChoice | null) => {
+      value = next;
+    },
+    now: () => value,
+  };
+}
+
+/** A plugin that answers; `start` controls when enable_managed resolves. */
+function fakePlugin(options: { absent?: boolean; startFails?: boolean } = {}) {
+  const calls: string[] = [];
+  let release: () => void = () => {};
+  const started = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const invoke = async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+    const name = command.replace('plugin:private-transport|', '');
+    calls.push(name === 'set_routes' ? `set_routes ${JSON.stringify(args)}` : name);
+    if (options.absent) throw new Error('plugin not found');
+    switch (name) {
+      case 'enable_managed':
+        await started;
+        if (options.startFails) throw new Error('tor-start-failed');
+        return { state: 'starting', fraction: 0, blocked: null } as T;
+      case 'fetch':
+        return { status: 200, headers: [], body: btoa('{}') } as T;
+      default:
+        return { state: 'off' } as T;
+    }
+  };
+  return { invoke, calls, release };
+}
+
+test('without the native plugin nothing is installed', async () => {
+  delete (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__;
+  const target = fakeTarget();
+  const plugin = fakePlugin({ absent: true });
+  assert.equal(await installPrivateTransport(target, fakeStore(), plugin.invoke), 'absent');
+  assert.equal((globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__, undefined);
+  assert.equal(target.transport, null);
+});
+
+test('a remembered choice is back on before the first request, which waits for Tor', async () => {
+  const target = fakeTarget();
+  const plugin = fakePlugin();
+  const installing = installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke);
+  // While Tor starts, a request is held, not sent directly.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(target.transport, 'a transport is in place before Tor is up');
+  const request = target.transport!('https://api.example.org/api/v1/prices', {});
+  plugin.release();
+  assert.equal(await installing, 'on');
+  assert.equal((await request).status, 200);
+  assert.ok(plugin.calls.includes('fetch'), 'the request went through the plugin');
+  assert.ok(plugin.calls.some((call) => call.startsWith('set_routes') && call.includes('https://api.example.org')));
+});
+
+test('if a remembered Tor fails to start, requests are refused, not sent directly', async () => {
+  const target = fakeTarget();
+  const plugin = fakePlugin({ startFails: true });
+  plugin.release();
+  assert.equal(await installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke), 'failed');
+  assert.ok(target.transport, 'a refusing transport stays installed');
+  await assert.rejects(target.transport!('https://api.example.org/api/v1/prices', {}), /not sent/);
+  // Sockets too: a new one fails, it never opens directly.
+  const socket = new WebSocket('wss://relay.example.org/');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(socket.readyState, 3);
+});
+
+test('enable remembers the choice; disable forgets it and returns to direct', async () => {
+  const target = fakeTarget();
+  const store = fakeStore();
+  const plugin = fakePlugin();
+  plugin.release();
+  assert.equal(await installPrivateTransport(target, store, plugin.invoke), 'off');
+  assert.equal(target.transport, null, 'off means direct, as before');
+  const controller = (globalThis as { __smirk_private_transport__?: { enable(c: TorChoice): Promise<unknown>; disable(): Promise<unknown> } })
+    .__smirk_private_transport__!;
+  await controller.enable({ mode: 'managed' });
+  assert.deepEqual(store.now(), { mode: 'managed' });
+  assert.ok(target.transport);
+  await controller.disable();
+  assert.equal(store.now(), null);
+  assert.equal(target.transport, null);
+  assert.ok(plugin.calls.includes('disable'));
+});
+
+test('switching backends re-registers the route for the new one', async () => {
+  const target = fakeTarget();
+  const plugin = fakePlugin();
+  plugin.release();
+  await installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke);
+  target.switchTo('https://api.moon.vote/api/v1');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(plugin.calls.some((call) => call.startsWith('set_routes') && call.includes('https://api.moon.vote')));
+  // The new transport carries the new backend.
+  const response = await target.transport!('https://api.moon.vote/api/v1/prices', {});
+  assert.equal(response.status, 200);
+});

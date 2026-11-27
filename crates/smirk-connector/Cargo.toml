@@ -1,0 +1,60 @@
+# Its own workspace with its own Cargo.lock, like packages/desktop/src-tauri
+# and crates/eigenswap-net: arti and its tree stay out of the root lock, the
+# wasm build and the shipping closure checks of the extension.
+[workspace]
+
+[package]
+name = "smirk-connector"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+description = "Smirk Desktop's Tor connection: an embedded arti client behind a loopback SOCKS5 port, with per-credential circuit isolation. Linking design W7."
+repository = "https://github.com/Such-Software/smirk-monorepo"
+publish = false
+
+[lib]
+crate-type = ["lib"]
+
+# The sidecar Smirk Desktop starts and supervises (v0.3.3 decision: Tor runs
+# in its own process, so arti stays out of the desktop's lock and crash
+# domain). See src/main.rs for the protocol.
+[[bin]]
+name = "smirk-connector"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned exactly: a Tor client is a security boundary, and a version bump is
+# a reviewed change, not a lockfile refresh. rustls and bundled SQLite keep
+# the desktop build free of system OpenSSL and SQLite. onion-service-client
+# reaches .onion backends; vanguards guard those circuits.
+arti-client = { version = "=0.48.0", default-features = false, features = [
+  "tokio",
+  "rustls",
+  "compression",
+  "static-sqlite",
+  "onion-service-client",
+  "vanguards",
+] }
+# The runtime type arti-client is built on; same release as arti-client.
+tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tokio", "rustls"] }
+# rustls 0.23 needs a process-wide crypto provider, and arti leaves the
+# choice to the application. ring: the desktop app already ships it (through
+# tauri-plugin-http), and it needs no C toolchain beyond a compiler, unlike
+# aws-lc-rs (cmake and nasm on Windows). arti prefers aws-lc-rs for speed and
+# hybrid post-quantum TLS; TLS here only protects the link to the first
+# relay, inside which Tor's own circuit encryption runs.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "io-std", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
+
+# The sidecar ships inside the desktop bundle: the same size-first profile as
+# packages/desktop/src-tauri.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
