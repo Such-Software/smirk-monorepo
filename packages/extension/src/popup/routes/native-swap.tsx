@@ -401,7 +401,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
    onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
-   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)}
+   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div class="native-swap-stack">
    <p class="native-swap-description">Resume a saved swap on this device, or open an encrypted recovery file. Keep your original wallet data and recovery file.</p>
@@ -479,7 +479,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.reverseMaker&&view.taker&&<NativeFollowerPanel message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
-    onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} />}
+    onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView} />}
    {view?.reverseMaker&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
