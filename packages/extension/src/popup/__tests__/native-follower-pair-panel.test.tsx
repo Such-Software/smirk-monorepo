@@ -16,7 +16,16 @@ for(const utxo of ['btc','ltc']as const)for(const privacy of ['xmr','wow']as con
    assert.match(root.textContent,new RegExp(`Receive 0\\.0011 ${u} for 0\\.11 ${q}`));
    assert.ok(isDisabled(byTestId(root,'native-taker-select')!));
    const taker={phase:'completed',busy:false,listening:false,foregroundSuspended:false,messages:[],deliveries:[],acks:[],accepts:[],backupFile:{phase:'not-prepared'},backupVersion:'none',signedDeposit:null,economic:null,claimCredit:{state:'verified',receivedAtoms:'109000',feeAtoms:'1000',confirmations:6}};
-   render(h(NativeFollowerPanel,{...props,view:{...view,taker,offers:[]}}as unknown as NativeFollowerPanelProps),root as never);
+   const selected = view.offers[0]!.proposal;
+   const other = {...view.offers[0], proposal: {...selected, amount_to: '1', amount_from: '2'}};
+   for (const offers of [[other, view.offers[0]], []]) {
+    for (const reverseMaker of [false, true]) {
+     const activeView = {...view, taker, offers, proposal: reverseMaker ? null : selected,
+      reverseMaker: reverseMaker ? {offerAmounts: {amountFrom: selected.amount_to, amountTo: selected.amount_from}} : null};
+     render(h(NativeFollowerPanel, {...props, reverseMaker, view: activeView} as unknown as NativeFollowerPanelProps), root as never);
+     assert.ok(root.textContent.includes(`You send 0.11 ${q}, you get 0.0011 ${u}.`));
+    }
+   }
    assert.match(root.textContent,new RegExp(`Received 0\\.00109 ${u}\\. Fee 0\\.00001 ${u}`));
    assert.match(root.textContent,new RegExp(`${u} received`));
    if(utxo==='btc')assert.doesNotMatch(root.textContent,/Litecoin|\bLTC\b/);

@@ -50,7 +50,10 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   if(step.poll){const t=setTimeout(()=>{logStep(step.action);props.onAction(step.action,step.id);setTick(n=>n+1);},tick===0?1500:20000);return()=>clearTimeout(t);}
   const key=`${view.revision}:${step.action}:${step.id??''}:${retry}`;if(fired.current===key)return;fired.current=key;logStep(step.action);props.onAction(step.action,step.id);
  },[view?.revision,step?.action,step?.id,step?.poll,gesture,retry,tick,active,taker?.foregroundSuspended]);
- const offer0=view?.offers[0],send=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`:`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`):q,get=offer0?(props.reverseMaker?`${atomicToText(offer0.proposal.amount_to,pair.privacy)} ${q}`:`${atomicToText(offer0.proposal.amount_from,pair.utxo)} ${u}`):u;
+ const paidAtoms = props.reverseMaker ? view?.reverseMaker?.offerAmounts.amountFrom : view?.proposal?.amount_to;
+ const receivedAtoms = props.reverseMaker ? view?.reverseMaker?.offerAmounts.amountTo : view?.proposal?.amount_from;
+ const send = paidAtoms ? `${atomicToText(paidAtoms, pair.privacy)} ${q}` : q;
+ const get = receivedAtoms ? `${atomicToText(receivedAtoms, pair.utxo)} ${u}` : u;
  const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent;
  const primary=!taker?undefined:phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');props.onAction('prepare-connect');}}}
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
