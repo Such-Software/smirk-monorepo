@@ -263,8 +263,8 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
   };
   let heldLedger:LtcSpendLease|undefined;
   let ledgerAcquisition:Promise<LtcSpendLease>|undefined;
-  const abort=() => {remember('wallet-signal');controller.abort();};signal.addEventListener('abort',abort,{once:true});
-  const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) {remember('backend');controller.abort();} });
+  const abort=() => {remember('wallet-signal');try{console.warn('[swap-owner] wallet session ended (lock, expiry or switch); the swap session ends');}catch{/* diagnostics only */}controller.abort();};signal.addEventListener('abort',abort,{once:true});
+  const unsubscribe=storage.subscribe(key => { if (key===BACKEND_CONFIG_KEY) {remember('backend');try{console.warn('[swap-owner] backend selection changed; the swap session ends');}catch{/* diagnostics only */}controller.abort();} });
   let timer:ReturnType<typeof setTimeout> | undefined;
   const dispose=() => {foregroundEpoch?.close();removeForegroundListeners();if(stageTimer!==undefined)clearTimeout(stageTimer);for(const [key,value] of tradeOwners)if(value.controller===controller)tradeOwners.delete(key);controller.abort();signal.removeEventListener('abort',abort);unsubscribe();if(timer!==undefined)clearTimeout(timer);};
   const check=(stageRequired=true):number => {
@@ -339,7 +339,7 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
       tradeRoute=Object.freeze({provider,binding,epoch});check();
     }
     const backend=backendIdentity(config.url,style);
-    timer=setTimeout(()=>{remember('owner-timer-fired');controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
+    timer=setTimeout(()=>{remember('owner-timer-fired');try{console.warn('[swap-owner] owner session deadline reached; the session ends',{until});}catch{/* diagnostics only */}controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
     const swapSessions=new Set<string>();
     const releaseLedger=async()=>{
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);

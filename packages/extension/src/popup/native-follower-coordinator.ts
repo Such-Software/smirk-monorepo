@@ -208,7 +208,7 @@ export class NativeFollowerCoordinator {
    */
   async #awaitLockEvidence(request:Parameters<NativeFollowerIo['readLtc']>[0]):Promise<string>{
     for(let attempt=1;;attempt++){
-      this.#check();
+      try{this.#check();}catch(error){try{console.error('[swap-owner] waiting for the peer lock ended the session',{attempts:attempt-1,message:String((error as Error)?.message??error).slice(0,300)});}catch{/* diagnostics only */}throw error;}
       let raw:string|undefined;
       try{raw=await this.#io.readLtc(request);}
       catch(error){if(!(error instanceof Error)||error.message!=='Native taker evidence is unavailable.')throw error;}

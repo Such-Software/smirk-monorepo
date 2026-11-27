@@ -1080,13 +1080,27 @@ export class NativeSwapSession {
     });
   }
   stopOfferScan():Promise<void>{return this.#run(async()=>{await this.#stopDiscovery();this.#check();});}
+  /**
+   * A swap cannot be verified without the backend's native chain evidence. Starting one against a backend that says it has
+   * none would make the peer lock real coins that this wallet could never confirm, so refuse before any message is sent.
+   * Only an explicit "false" refuses: an unreachable or older backend is left to the in-swap wait, which explains itself.
+   */
+  async #assertNativeEvidenceBackend():Promise<void>{
+    let features:Record<string,unknown>|undefined;
+    try{const response=await api.getCapabilities();features=response.data?.features as unknown as Record<string,unknown>|undefined;}catch{return;}
+    const missing=[this.pair.utxo,this.pair.privacy].filter(asset=>features?.[`native_${asset}_evidence`]===false);
+    if(missing.length){
+      try{console.error('[swap-owner] backend lacks native chain evidence',{missing});}catch{/* diagnostics only */}
+      throw new Error(`The selected backend does not provide native ${missing.map(asset=>asset.toUpperCase()).join(' and ')} chain evidence, so a peer-to-peer swap could not be verified. Choose a backend that does under Settings, then try again. Nothing was sent.`);
+    }
+  }
   takeOffer(digest32:string,maxWowFeeAtoms:string,expected:NativeTakerContext):Promise<void>{
     this.#takerContext(expected);if(this.#takerAvailability()!=='available'||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement||this.#hasReverse())return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
     const selected=this.#offers.get(digest32);if(!selected)return Promise.reject(new NativeSwapSessionRefusal('record'));
     if(!/^[1-9][0-9]{0,19}$/.test(maxWowFeeAtoms)||BigInt(maxWowFeeAtoms)>0xffffffffffffffffn)return Promise.reject(new NativeSwapSessionRefusal('record'));
     const wire=new Uint8Array(selected.wire),relays=this.#relays;
     return this.#run(async revision=>{let owner:OwnedInitialActiveFollowerHandle|undefined,io:NativeFollowerIo|undefined,coordinator:NativeFollowerCoordinator|undefined;
-      try{if(this.#revision!==revision)return refuse('changed');await this.#stopDiscovery();this.#takerForeground();const current=await inspectNativeFollowerOffer(wire);this.#check();if(!this.#matchesPair(current.proposal,true))return refuse('changed');
+      try{if(this.#revision!==revision)return refuse('changed');await this.#assertNativeEvidenceBackend();await this.#stopDiscovery();this.#takerForeground();const current=await inspectNativeFollowerOffer(wire);this.#check();if(!this.#matchesPair(current.proposal,true))return refuse('changed');
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
         owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal,{relayUrls:relays,maxWowFeeAtoms});this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();

@@ -168,3 +168,19 @@ test('verifying the peer lock waits for the backend and for confirmations instea
  assert.equal(f.coordinator.view().lockWait,null);
  assert.ok(waits.includes(0)&&waits.includes(3));
 });
+
+test('a fifteen-minute wait for the peer lock (simulated clock) keeps the session alive and ends with verification',async()=>{
+ const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);
+ let simulated=0,reads=0;
+ f.io.readLtc=async()=>{reads++;
+  if(simulated<15*60)throw Error('Native taker evidence is unavailable.');
+  return '{"tip":{"height":"100"},"lock":{"inclusion":{"height":"95"}}}';};
+ const realSetTimeout=globalThis.setTimeout;
+ (globalThis as {setTimeout:unknown}).setTimeout=((fn:()=>void,delay:number)=>{simulated+=delay/1000;f.advance(delay/1000);return realSetTimeout(fn,0);}) as never;
+ try{await f.coordinator.retainLock(f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32);}
+ finally{(globalThis as {setTimeout:unknown}).setTimeout=realSetTimeout;}
+ assert.ok(simulated>=15*60,'the clock advanced at least fifteen minutes');
+ assert.ok(reads>40,'many reads, none fatal');
+ assert.equal(f.coordinator.view().phase,'lock-retained');
+ assert.equal(f.coordinator.view().lockWait,null);
+});
