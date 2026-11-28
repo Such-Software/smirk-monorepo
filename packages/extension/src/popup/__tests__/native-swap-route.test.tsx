@@ -562,3 +562,36 @@ test('an active trade replaces the pair and direction selectors with its fixed t
  assert.equal(byTestId(root,'native-pair-utxo'),null);assert.equal(byTestId(root,'native-direction-pay-utxo'),null);
  assert.match(byTestId(root,'native-trade-summary')!.textContent,/^You pay 0\.22 WOW · You receive 0\.0022 LTC$/);
 });
+test('the offer form shows each minimum and blocks review while a total is at or below it',async()=>{
+ const ready={...base(),availability:{state:'ready' as const}};
+ let starts=0;show({...ready,onInitialize:async()=>{starts++;}});await flush();
+ assert.equal(byTestId(root,'native-draft-sendLtc-minimum')!.textContent,'Minimum: more than 0.001 LTC (100,000 sats)');
+ assert.equal(byTestId(root,'native-draft-receiveWow-minimum')!.textContent,'Minimum: more than 0.001 WOW');
+ assert.equal(byTestId(root,'native-draft-sendLtc-refused'),null);assert.ok(!isDisabled(byTestId(root,'native-maker-initialize')!));
+ // The tester report: 100 WOW at 21 sats each asks for 0.000021 LTC in total.
+ show({...ready,draft:{...draft(),sendLtc:'0.000021',receiveWow:'100'},onInitialize:async()=>{starts++;}});await flush();
+ const refused=byTestId(root,'native-draft-sendLtc-refused')!;
+ assert.equal(refused.getAttribute('data-side'),'utxo');
+ assert.match(refused.textContent,/The LTC amount is too small\..*The smallest LTC amount that works is 0\.00100001 LTC \(100,001 sats\)\./);
+ assert.equal(byTestId(root,'native-draft-receiveWow-refused'),null);
+ assert.match(byTestId(root,'native-draft-rate')!.textContent,/1 WOW = 21 sats/);
+ assert.ok(isDisabled(byTestId(root,'native-maker-initialize')!));click(byTestId(root,'native-maker-initialize')!);await flush();assert.equal(starts,0);
+ assert.ok(byTestId(root,'native-draft-amounts-needed'));
+ // Exactly the minimum is still refused: the stock check is strict.
+ show({...ready,draft:{...draft(),sendLtc:'0.001'}});await flush();assert.ok(byTestId(root,'native-draft-sendLtc-refused'));
+ show({...ready,draft:{...draft(),sendLtc:'0.00100001'}});await flush();assert.equal(byTestId(root,'native-draft-sendLtc-refused'),null);
+ show({...ready,draft:{...draft(),pair:'btc-xmr',receiveWow:'0.0005'}});await flush();
+ assert.equal(byTestId(root,'native-draft-sendLtc-minimum')!.textContent,'Minimum: more than 0.001 BTC (100,000 sats)');
+ assert.match(byTestId(root,'native-draft-receiveWow-refused')!.textContent,/The XMR amount is too small\./);
+});
+test('the pay-privacy offer form cannot start with a missing or too-small total',async()=>{
+ let starts=0;const ready={...base(),availability:{state:'ready' as const},reverseMakerAvailable:true,walletExpiryMs:Date.now()+24*3600000,onInitializeReverse:async()=>{starts++;}};
+ show({...ready,draft:{...draft(),pay:'privacy' as const,sendLtc:'0.0002'}});await flush();
+ assert.match(byTestId(root,'native-draft-sendLtc-refused')!.textContent,/The LTC amount is too small\./);
+ assert.ok(isDisabled(byTestId(root,'reverse-maker-initialize')!));click(byTestId(root,'reverse-maker-initialize')!);await flush();assert.equal(starts,0);
+ assert.match(byTestId(root,'reverse-maker-amounts-needed')!.textContent,/Fix the amount marked above/);
+ show({...ready,draft:{...draft(),pay:'privacy' as const,sendLtc:''}});await flush();
+ assert.match(byTestId(root,'reverse-maker-amounts-needed')!.textContent,/Enter both amounts/);assert.ok(isDisabled(byTestId(root,'reverse-maker-initialize')!));
+ show({...ready,draft:{...draft(),pay:'privacy' as const}});await flush();
+ assert.equal(byTestId(root,'reverse-maker-amounts-needed'),null);assert.ok(!isDisabled(byTestId(root,'reverse-maker-initialize')!));
+});

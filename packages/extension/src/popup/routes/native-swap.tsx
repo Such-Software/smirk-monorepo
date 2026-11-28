@@ -1,4 +1,4 @@
-import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction } from '@smirk/core';
+import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
 import { nativeSwapLayoutCss } from '../native-swap-layout';
 import { withAutomaticSettlement } from '../automatic-settlement';
@@ -14,7 +14,7 @@ import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
 import {NativeOrdinaryPublicDetails} from '../native-ordinary-public-details';
 import {NativePrechargeIdentityPanel} from '../native-precharge-identity-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
-import { nativeDraftPair, nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
+import { nativeDraftAmountCheck, nativeDraftPair, nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
@@ -342,11 +342,20 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const captureCase=section==='saved'||captureBusy||!view||view.closed||view.notice?undefined:firstCase??(/^[0-9a-f]{64}$/.test(view.captureCase32??'')&&/[1-9a-f]/.test(view.captureCase32??'')?view.captureCase32??undefined:undefined);
  const backupRefusal=section!=='saved'&&privatePin&&!captureBusy&&view?.notice&&view.captureCase32?view.backupPreparationRefusal:undefined;
  const edit = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
- const field = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, label: string) => <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
-  <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy}
-   onInput={event => edit(key, event.currentTarget.value)} style={inputStyle} /></label>;
+ // Both totals must clear the other wallets' per-coin floor, so the form says so before anything is prepared.
+ const amountCheck=nativeDraftAmountCheck(props.draft),amountsReady=amountCheck.complete&&amountCheck.issues.length===0;
+ const field = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, label: string, side?: 'utxo' | 'privacy') => {
+  const issue=side?amountCheck.issues.find(row=>row.side===side):undefined;
+  return <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
+  <input data-testid={`native-draft-${key}`} inputMode="decimal" maxLength={32} value={props.draft[key]} disabled={Boolean(view?.maker) || view?.busy} aria-invalid={issue?'true':undefined}
+   onInput={event => edit(key, event.currentTarget.value)} style={inputStyle} />
+  {side&&<small data-testid={`native-draft-${key}-minimum`} style={{opacity:0.8}}>{swapMinimumHint(side==='utxo'?pair.utxo:pair.privacy)}</small>}
+  {issue&&<span role="alert" data-testid={`native-draft-${key}-refused`} data-side={issue.side} data-reason={issue.reason} style={{color:'var(--smirk-danger, #c53030)'}}>{issue.message}</span>}</label>;
+ };
  const ltcAmount=parseAmount(pair.utxo,props.draft.sendLtc),wowAmount=parseAmount(pair.privacy,props.draft.receiveWow);
  const rate=ltcAmount!==null&&ltcAmount>0n&&wowAmount!==null&&wowAmount>0n?(wowAmount*10n**BigInt(pair.utxoDecimals)*1000000n/(ltcAmount*10n**BigInt(pair.privacyDecimals))):null;
+ const satsEach=rate===null||wowAmount===null||ltcAmount===null?null:ltcAmount*10n**BigInt(pair.privacyDecimals)*100n/wowAmount;
+ const priceText=satsEach===null?'':satsEach===0n?` (1 ${privacySymbol} is less than 0.01 sats)`:` (1 ${privacySymbol} = ${satsEach/100n}${satsEach%100n?`.${(satsEach%100n).toString().padStart(2,'0').replace(/0+$/,'')}`:''} sats)`;
  const rateText=rate===null?'Enter both amounts to see the rate.':rate===0n?`Less than 0.000001 ${privacySymbol} per ${utxoSymbol}`:`${rate/1000000n}.${(rate%1000000n).toString().padStart(6,'0').replace(/0+$/,'')||'0'} ${privacySymbol} per ${utxoSymbol}`;
  return <section class="native-swap-page" data-testid="native-swap-route" data-native-swap-case={captureCase} data-native-private-wallet-admitted={view?.privateContinuationAvailable===true?'true':'false'}
   data-native-swap-revision={Number.isSafeInteger(renderedRevision)&&renderedRevision!==undefined&&renderedRevision>=0?renderedRevision:undefined}
@@ -467,7 +476,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
    {!view?.reverseMaker&&<><h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
-    {field('receiveWow',`${privacySymbol} to give`)}{field('sendLtc',`${utxoSymbol} to receive`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
+    {field('receiveWow',`${privacySymbol} to give`,'privacy')}{field('sendLtc',`${utxoSymbol} to receive`,'utxo')}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
@@ -476,7 +485,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
-    <Button testid="reverse-maker-initialize" disabled={!pairQualified||!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
+    {!amountsReady&&<p role="status" data-testid="reverse-maker-amounts-needed">{amountCheck.issues.length?'Fix the amount marked above to continue.':'Enter both amounts to continue.'}</p>}
+    <Button testid="reverse-maker-initialize" disabled={!amountsReady||!pairQualified||!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(amountsReady&&props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
    </>}
    {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per {privacySymbol} transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,pair.privacy):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
     <NativeReverseMakerPanel view={view.reverseMaker} sourceAvailable={view.reverseAvailability.maker} canAcceptIntent={validWowFee(takerFee)} canHandoff={Boolean(view.reverseMakerMaxFeeAtoms&&/^[1-9][0-9]{0,19}$/.test(view.reverseMakerMaxFeeAtoms)&&BigInt(view.reverseMakerMaxFeeAtoms)<=0xffffffffffffffffn)} onAction={(action,id)=>{if(!view)return;
@@ -515,7 +525,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    </div>}
    {!view?.maker && !firstMaker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
     <h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
-    {field('sendLtc', `You give · ${utxoSymbol}`)}{field('receiveWow', `You receive · ${privacySymbol}`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
+    {field('sendLtc', `You give · ${utxoSymbol}`,'utxo')}{field('receiveWow', `You receive · ${privacySymbol}`,'privacy')}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
     <p>Starting fee suggestions are editable. Exact transaction fees require a later review.</p>
     {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
@@ -525,7 +535,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
       rows={2} style={relayStyle} />
     </label>
     <p>The authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the wallet unlock. Consent delays can cause expiry.</p></div></details>
-    {draftError && (props.draft.sendLtc.trim()||props.draft.receiveWow.trim()) && <p role="status">{draftError}</p>}
+    {draftError && amountCheck.issues.length===0 && (props.draft.sendLtc.trim()||props.draft.receiveWow.trim()) && <p role="status">{draftError}</p>}
+    {amountCheck.issues.length>0 && <p role="status" data-testid="native-draft-amounts-needed">Fix the amount marked above to continue.</p>}
    </div>}
    {(!firstMaker||view?.maker)&&<NativeSwapMaker scopeKey={view?.scopeKey ?? 'native-public-draft'} revision={view?.revision ?? 0} availability={availability} view={view?.maker ?? null}
     terms={terms} relays={view?.relays.length ? view.relays : props.draft.relays} backendLabel={view?.backendLabel ?? props.backendLabel} {...(view?.notice ? { notice: view.notice } : {})} actions={actions} />}
