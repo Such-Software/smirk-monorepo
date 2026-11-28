@@ -70,27 +70,40 @@ function openDatabase(): Promise<IDBDatabase> {
   return opening;
 }
 
-/** One read/write transaction serializes competing windows and settles only after the commit. */
-export async function updateReview(action?: Action, expectedId?: string, historyId?: string): Promise<SampleReview> {
+/** A saved link keeps its identity when a newer request replaces it in the inbox. */
+export async function updateReview(action?: Action, expectedId?: string, requestId?: string): Promise<{ review: SampleReview; archived: boolean }> {
+  if (requestId !== undefined && !validId(requestId)) throw Error('This saved request is unavailable.');
   const database = await openDatabase();
   return new Promise((resolve,reject) => {
     const transaction = database.transaction('inbox','readwrite');
     const store = transaction.objectStore('inbox');
-    const key = historyId ? 'history:'+historyId : 'current';
-    const request = store.get(key);
+    const request = store.get('current');
     let result: SampleReview, failure: unknown;
+    let archived = false;
+    function abort(error: unknown) { failure = error; transaction.abort(); }
     request.onsuccess = () => {
       try {
-        const stored: unknown = request.result;
-        if (historyId && (!validId(historyId) || !stored || action)) throw Error('This saved request is unavailable.');
-        const current = nextReview(stored,Date.now());
-        // A late tap in another view belongs to the request originally reviewed.
-        result = action && current.id === expectedId ? nextReview(current,Date.now(),action) : current;
+        const stored: SampleReview | undefined = request.result;
+        if (requestId && stored?.id !== requestId) {
+          const archive = store.get('history:'+requestId);
+          archive.onsuccess = () => {
+            try {
+              if (archive.result?.id !== requestId || action) throw Error('This saved request is unavailable.');
+              result = nextReview(archive.result,Date.now());
+              archived = true;
+              if (!['accepted','declined','expired'].includes(result.state)) throw Error('The saved outcome is unavailable.');
+            } catch (error) { abort(error); }
+          };
+          return;
+        }
+        const now = Date.now();
+        const current = nextReview(stored,now);
+        result = action && current.id === expectedId ? nextReview(current,now,action) : current;
         if (result.id !== current.id) store.add(current,'history:'+current.id);
-        if (result !== stored && !historyId) store.put(result,key);
-      } catch (error) { failure = error; transaction.abort(); }
+        if (result !== stored) store.put(result,'current');
+      } catch (error) { abort(error); }
     };
-    transaction.oncomplete = () => resolve(result);
+    transaction.oncomplete = () => resolve({review:result, archived});
     transaction.onabort = () => reject(failure ?? Error('The request could not be saved on this device.'));
   });
 }

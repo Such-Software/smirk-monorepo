@@ -19,6 +19,7 @@ function TradeTerms() {
 
 function ReviewInbox() {
   const [review, setReview] = useState<SampleReview | null>(null);
+  const [archived, setArchived] = useState(false);
   const [failure, setFailure] = useState('');
   const [working, setWorking] = useState(false);
   const pending = useRef(false);
@@ -35,7 +36,10 @@ function ReviewInbox() {
       if (id !== undefined && !validId(id)) throw Error('This saved request is unavailable.');
       const result = await updateReview(action,review?.id,id);
       if (sequence !== generation.current) return;
-      setReview(result);
+      if (action === 'open') history.replaceState(null, '', '#request='+result.review.id);
+      if (action === 'new' || action === 'back') history.replaceState(null, '', location.pathname+location.search);
+      setReview(result.review);
+      setArchived(result.archived);
       setFailure('');
       if (action) {
         channel.current?.postMessage('changed');
@@ -43,6 +47,7 @@ function ReviewInbox() {
       }
     } catch (error) {
       if (sequence !== generation.current) return;
+      setReview(null);
       setFailure(error instanceof Error ? error.message : 'Device storage is unavailable.');
     } finally {
       if (action) { pending.current = false; setWorking(false); }
@@ -88,7 +93,7 @@ function ReviewInbox() {
         </div>
         <TradeTerms/>
         {reviewing && <p class="consent">Accepting records your decision on this device. No funds move.</p>}
-        {outcome && !historyId() && <div class="actions"><button class="primary" disabled={working} data-testid="new-sample" onClick={() => void load('new')}>New sample</button></div>}
+        {outcome && !archived && <div class="actions"><button class="primary" disabled={working} data-testid="new-sample" onClick={() => void load('new')}>New sample</button></div>}
         {!outcome && <div class="actions">
           {reviewing ? <>
             <button class="primary" data-testid="accept-request" disabled={working} onClick={() => void load('accept')}>Accept sample swap</button>
@@ -97,7 +102,9 @@ function ReviewInbox() {
         </div>}
       </article>}
       {review && <p class="footnote">{outcome ? 'Saved on this device.' : 'Local sample request. No wallet connection needed.'}</p>}
-      {historyId() ? <a class="history" href="#">Return to current sample</a> : review?.previousId && !reviewing && <a class="history" href={'#request='+review.previousId}>View previous sample</a>}
+
+      {(archived || (failure && historyId())) && <a class="history" href="#">Return to current sample</a>}
+      {review?.previousId && !reviewing && <a class="history" href={'#request='+review.previousId}>View previous sample</a>}
     </section>
   </div>;
 }

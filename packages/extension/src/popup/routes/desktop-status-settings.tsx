@@ -3,8 +3,8 @@ import { Button } from '@smirk/ui';
 import { probeDesktopStatus, type DesktopStatusResult } from '../desktop-status';
 
 const feedback: Record<DesktopStatusResult, string> = {
-  available: 'Smirk Desktop responded to the check.',
-  unavailable: 'Open Smirk Desktop. In Settings → Backend → Browser extension status, allow your browser and check again.',
+  available: 'Smirk Desktop is running. This extension handles its own swaps and signing.',
+  unavailable: 'You can continue in this extension. To check again, open Smirk Desktop and allow your browser in Settings → Backend → Browser extension status.',
   denied: 'To check the desktop app, allow browser access to native applications when prompted.',
   'host-unavailable': 'The browser could not reach the Smirk status helper. In Smirk Desktop, open Settings → Backend → Browser extension status and allow your browser.',
   invalid: 'The helper returned an unrecognized reply. Check that the browser helper and desktop app are compatible.',

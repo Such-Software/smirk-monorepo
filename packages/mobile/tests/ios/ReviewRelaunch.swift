@@ -30,5 +30,11 @@ final class ReviewRelaunch: XCTestCase {
         app.launch()
         XCTAssertTrue(accepted.waitForExistence(timeout: 10))
         XCTAssertFalse(accept.exists)
+        let returnLink = webView.links["Return to current sample"]
+        if returnLink.exists { returnLink.tap() }
+        webView.buttons["New sample"].tap()
+        webView.links["View previous sample"].tap()
+        XCTAssertTrue(accepted.waitForExistence(timeout: 5))
+        XCTAssertFalse(accept.exists)
     }
 }
