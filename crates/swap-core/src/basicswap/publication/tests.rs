@@ -174,3 +174,50 @@ fn work_cannot_extend_offer_or_revocation_validity() {
     let draft = ready(prepare_revoke(&offer, &context, &mut OsRng).unwrap());
     assert!(draft.finish(&route, 1600, &mut OsRng).is_err());
 }
+
+/// Emits an expired synthetic advertisement for the independent stock discovery
+/// test. The fixture receives only the public discovery key from the test runner.
+#[test]
+#[cfg(feature = "basicswap-negotiation")]
+#[ignore = "driven by tests/stock_offer_discovery.py"]
+fn stock_discovery_event() {
+    let key = std::env::var("SMIRK_TEST_DISCOVERY_PUBKEY").unwrap();
+    let recipient = k256::PublicKey::from_sec1_bytes(&hex::decode(key).unwrap()).unwrap();
+    let maker = random_secret();
+    let route = random_secret();
+    let context = MessageContext {
+        sender: &maker,
+        event_signer: &route,
+        recipient: &recipient,
+        address_prefix: 56,
+        sent: 1_700_000_000,
+        ttl_seconds: 3600,
+    };
+    let mut offer = terms();
+    offer.protocol_version = 8;
+    let publication = OfferPublication {
+        terms: &offer,
+        fee_rate_from: 1000,
+        fee_rate_to: 2000,
+    };
+    let frame = ready(prepare_offer(&publication, &context, &mut OsRng).unwrap())
+        .finish(&route, context.sent, &mut OsRng)
+        .unwrap();
+    println!("SMIRK_TEST_EVENT={}", std::str::from_utf8(frame.as_bytes()).unwrap());
+    use std::io::{Read, Write};
+    std::io::stdout().flush().unwrap();
+    let mut wire = Vec::new();
+    std::io::stdin().take(65537).read_to_end(&mut wire).unwrap();
+    assert!(wire.len() <= 65536);
+    use crate::basicswap::negotiation::{receive_negotiation, NegotiationPayload};
+    let reply = receive_negotiation(&wire, &maker, context.sent).unwrap();
+    let NegotiationPayload::ReverseIntent(intent) = reply.payload() else {
+        panic!("Expected a stock reverse bid intent");
+    };
+    assert_eq!(intent.offer_id, *frame.id());
+    assert_eq!(intent.protocol_version, offer.protocol_version);
+    assert_eq!(intent.amount_from, offer.amount_from);
+    assert_eq!(intent.amount_to, offer.amount_to);
+    assert_eq!(intent.message_nets, "nostr");
+    println!("SMIRK_TEST_REVERSE_INTENT_RECEIVED");
+}
