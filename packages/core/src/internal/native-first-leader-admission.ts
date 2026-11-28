@@ -2,6 +2,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
 import type { NativeSettlementBackupBundle } from '../swaps/basicswap/settlement-backup';
+import { nativeOfferAmountsAccepted } from '../swaps/basicswap/offer-amount-limits';
 const numericTerms = ['protocol_version','coin_from','coin_to','amount_from','amount_to','min_bid_amount','time_valid','lock_type','lock_value','swap_type','fee_from','fee_to','deadline'] as const;
 export type FirstNativeLeaderProposal = Readonly<Record<typeof numericTerms[number] | 'message_nets', string>>;
 export interface FirstNativeLeaderAdmission {
@@ -62,8 +63,7 @@ export function validateFirstOriginalLeaderTerms(p: Record<string, unknown>): Om
   const raw = data(p.proposal, [...numericTerms,'message_nets']);
   const proposal = Object.freeze(Object.fromEntries([...numericTerms.map(name => [name,atoms(raw[name])]),['message_nets',raw.message_nets]])) as FirstNativeLeaderProposal;
   if (proposal.protocol_version !== '7' || proposal.coin_from !== '3' || proposal.coin_to !== '9' || proposal.min_bid_amount !== proposal.amount_from
-    || BigInt(proposal.amount_from) <= 100000n || BigInt(proposal.amount_from) >= 1000000000000000n
-    || BigInt(proposal.amount_to) <= 100000000n || BigInt(proposal.amount_to) >= 1000000000000000000n
+    || !nativeOfferAmountsAccepted({ utxo: 'ltc', privacy: 'wow' }, BigInt(proposal.amount_from), BigInt(proposal.amount_to))
     || BigInt(proposal.time_valid) < 600n || BigInt(proposal.time_valid) > 172800n || proposal.lock_type !== '2'
     || BigInt(proposal.deadline)>8640000000000n || proposal.lock_value !== '172800' || proposal.swap_type !== '5' || proposal.message_nets !== 'nostr') return refuse('schema');
   const fee = data(p.fees,['fundingAtoms','successAtoms','refundAtoms','refundSpendAtoms','wowSweepAtoms']);
