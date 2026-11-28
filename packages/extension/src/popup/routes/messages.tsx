@@ -40,7 +40,7 @@ import { useDraft } from '../ui-drafts-hook';
 const DM_EMPTY: Readonly<{ recipient: string; text: string }> = Object.freeze({ recipient: '', text: '' });
 import { nip05HomeDomain } from '../nip05';
 import {
-  describeDelivery, publicRelayAlwaysNote, publicRelayQuestion, readDmPublicRelayPref, relayHosts,
+  describeDelivery, describeInboxPublication, publicRelayAlwaysNote, publicRelayQuestion, readDmPublicRelayPref, relayHosts,
   writeDmPublicRelayPref, type DmPublicRelayPref,
 } from '../dm-public-relays';
 
@@ -281,7 +281,9 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     try {
       await authorizeOperation('sign', wallet, 'Publish your message inbox relay list');
       assertOperationSession(wallet);
-      await publishDmInbox(id, { includePublicRelays: true });
+      const publication = await publishDmInbox(id, { includePublicRelays: true });
+      // Say which relays took it: one that did not answer cannot hand the list to a sender.
+      setPublicNote(describeInboxPublication(publication));
       return await writeDmPublicRelayPref(wallet.fingerprint, { enabled: true, advertised: [...pref.advertised, id.pubkeyHex] });
     } catch {
       return null;
@@ -314,7 +316,8 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
           try {
             await authorizeOperation('sign', wallet, 'Remove public relays from your message inbox relay list');
             assertOperationSession(wallet);
-            await publishDmInbox(identity, { withdrawPublicRelays: true });
+            const publication = await publishDmInbox(identity, { withdrawPublicRelays: true });
+            if (scope.current() && selection.current === currentSelection) setPublicNote(describeInboxPublication(publication));
           } catch {
             if (scope.current() && selection.current === currentSelection) {
               setPublicNote('Public relays are off, but your published inbox relay list still names them. Messages sent there will not be seen.');

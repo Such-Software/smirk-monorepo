@@ -8,7 +8,7 @@
  * here per wallet. Absent, unreadable or malformed storage reads as "not
  * allowed", never as consent.
  */
-import type { DmSendResult } from '@smirk/core';
+import type { DmInboxPublication, DmSendResult } from '@smirk/core';
 
 const KEY = 'smirk.messaging.public-relays.v1';
 
@@ -66,6 +66,19 @@ export function publicRelayQuestion(relays: readonly string[]): string {
 export function publicRelayAlwaysNote(relays: readonly string[]): string {
   return `Always: also read replies from ${relayHosts(relays)} and publish your inbox relay list there, ` +
     'which links your npub to this server in public. Change it any time on this screen.';
+}
+
+/**
+ * Which relays took the inbox relay list. A relay that did not answer is
+ * named: a sender who looks only there will not find the list.
+ */
+export function describeInboxPublication(result: DmInboxPublication): string {
+  if (!result.published) return 'Your inbox relay list is already published.';
+  const accepted = result.acceptedRelays;
+  if (!accepted) return 'Your inbox relay list was published.';
+  const missed = result.attemptedRelays.filter((r) => !accepted.includes(r));
+  return `Inbox published to ${accepted.length} of ${result.attemptedRelays.length} relays.` +
+    (missed.length ? ` No answer from ${relayHosts(missed)}.` : '');
 }
 
 export interface DeliveryText {

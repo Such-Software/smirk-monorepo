@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DmSendResult } from '@smirk/core';
 import {
-  describeDelivery, parseDmPublicRelayPref, publicRelayQuestion, readDmPublicRelayPref, relayHosts,
+  describeDelivery, describeInboxPublication, parseDmPublicRelayPref, publicRelayQuestion, readDmPublicRelayPref, relayHosts,
 } from '../dm-public-relays';
 
 const RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
@@ -25,6 +25,17 @@ test('the question names every relay and what those relays learn', () => {
   assert.match(q, /relay\.damus\.io, nos\.lol, relay\.primal\.net/);
   assert.match(q, /not the content/);
   assert.equal(relayHosts(['wss://relay.example:7447/', 'not a url']), 'relay.example:7447, not a url');
+});
+
+test('inbox publication names the count and the relays that did not answer', () => {
+  const inboxRelays = ['wss://relay.smirk.cash', ...RELAYS];
+  assert.equal(describeInboxPublication({ inboxRelays, published: true, attemptedRelays: inboxRelays,
+    acceptedRelays: ['wss://relay.smirk.cash', 'wss://nos.lol', 'wss://relay.primal.net'] }),
+    'Inbox published to 3 of 4 relays. No answer from relay.damus.io.');
+  assert.equal(describeInboxPublication({ inboxRelays, published: true, attemptedRelays: inboxRelays, acceptedRelays: inboxRelays }),
+    'Inbox published to 4 of 4 relays.');
+  assert.equal(describeInboxPublication({ inboxRelays, published: true, attemptedRelays: inboxRelays }), 'Your inbox relay list was published.');
+  assert.match(describeInboxPublication({ inboxRelays, published: false, attemptedRelays: [] }), /already published/);
 });
 
 test('delivery text counts relays and never claims more than relay acceptance', () => {
