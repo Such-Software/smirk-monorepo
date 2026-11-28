@@ -12,6 +12,22 @@ export interface NativeFollowerRecoveryPanelProps {
  readonly relays:readonly string[];readonly onOpen:(file:File)=>void;readonly onAction:(action:FollowerEconomicAction,digest32?:string)=>void;
  readonly onClaimCredit?:()=>void;readonly onMessage:(text:string)=>void;readonly onScan:()=>void;readonly onResume:()=>void;readonly onClose:()=>void;
 }
+/** The happy path in four steps. The refund controls stay under Refund and recovery. */
+export const RECOVERY_STEPS=[
+ {id:'open',label:'Open your recovery file',hint:'Choose the encrypted recovery file this wallet saved during the swap.'},
+ {id:'verify',label:'Verify your deposit',hint:'Tap "Verify original WOW deposit". The wallet checks the chain; nothing is sent.'},
+ {id:'release',label:'Find the release',hint:'Open "Maker release" below and scan the relays, then verify the message it finds.'},
+ {id:'claim',label:'Claim your coins',hint:'Review and broadcast the claim, then check that the coins arrived.'},
+] as const;
+const RECOVERY_PHASE_TEXT:Readonly<Record<string,string>>={restored:'Recovery file opened. Nothing has been checked against the chain yet.','deposit-verified':'Your deposit is confirmed on-chain.',
+ 'claim-ready':'The release verified. Your claim is ready to broadcast.','swipe-ready':'A recovery transaction is ready to broadcast.','refund-ready':'The refund is ready to broadcast.',
+ 'sweep-prepared':'The refund of your deposit is prepared and needs your signature.','sweep-signed':'The refund of your deposit is signed and ready to broadcast.',
+ broadcast:'A transaction was sent. Waiting for it to confirm.',completed:'Recovery complete. The coins arrived.',closed:'This recovery session is closed.'};
+/** Index into RECOVERY_STEPS of the step to do now; 4 when the happy path is finished. Refund phases stay on the step they left. */
+export function recoveryStep(view:Pick<NativeFollowerRecoveryView,'phase'>|null):number{
+ if(!view)return 0;
+ switch(view.phase){case 'restored':return 1;case 'deposit-verified':return 2;case 'claim-ready':case 'broadcast':return 3;case 'completed':return 4;default:return 2;}
+}
 export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelProps){
  const [text,setText]=useState('');const view=props.view;
  const timing=(view?.metadata as (NativeFollowerRecoveryView['metadata']&Pick<NativeSwapSettlementMetadata,'deadlines'>)|undefined)?.deadlines??null;
@@ -21,8 +37,13 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
  const money=(name:FollowerEconomicAction)=>name.startsWith('dispatch-')||name.startsWith('retry-')||name==='sign-sweep';
  const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled||money(name)&&!checked}
   onClick={()=>{if(live&&enabled&&(!money(name)||checked)&&view)props.onAction(name,digest32);}}>{label}</Button>;
+ const step=recoveryStep(view);
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
   <h2>WOW for LTC recovery</h2>
+  <ol data-testid="native-saved-steps" data-step={step} style={{margin:0,paddingLeft:20,display:'flex',flexDirection:'column',gap:4}}>
+   {RECOVERY_STEPS.map((row,index)=><li key={row.id} data-state={index<step?'done':index===step?'current':'pending'} aria-current={index===step?'step':undefined}
+    style={{fontWeight:index===step?600:400,opacity:index>step?0.6:1}}>{row.label}{index<step?' (done)':''}{index===step&&<span style={{display:'block',fontWeight:400,fontSize:13}}>{row.hint}</span>}</li>)}
+  </ol>
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
    :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
   {!props.available&&<p role="status">Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.</p>}
@@ -31,7 +52,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
   {view&&<>
-   <p role="status">Recovery: {view.phase}. {view.busy?'Action pending.':''}</p>
+   <p role="status" data-phase={view.phase}>{RECOVERY_PHASE_TEXT[view.phase]??'Recovery is open.'} {view.busy?'Working on it...':''}</p>
    <NativeSwapDeadlines observation={timing}/>
    <NativeSwapReminderPanel metadata={view.metadata} busy={props.busy||view.busy}/>
    <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
