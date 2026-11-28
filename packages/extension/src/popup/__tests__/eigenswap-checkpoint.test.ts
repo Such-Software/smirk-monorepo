@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha';
+import { bytesToHex } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha256';
+import type { UnlockedWallet, WalletKeystore } from '@smirk/core';
+import { eigenCheckpointReader, installEigenCheckpointReader } from '../eigenswap-checkpoint';
+
+test('the desktop reader opens the Rust fixture with a wallet- and swap-specific key', async () => {
+  const seed = new Uint8Array(64).fill(0x38);
+  const wallet = { seed, fingerprint: bytesToHex(sha256(sha256(seed))) } as UnlockedWallet;
+  let unlocked = true;
+  const owner = { assertUnlockedWallet() { if (!unlocked) throw Error('locked'); } } as WalletKeystore;
+  const archive = readFileSync(new URL('../../../../../crates/eigenswap-core/tests/vectors/_codec/taker-checkpoint-v1.bin', import.meta.url));
+  const id = bytesToHex(archive.subarray(40, 56));
+  let calls = 0, last: Uint8Array | undefined;
+  installEigenCheckpointReader(async request => {
+    last = request;
+    calls++;
+    if (request[0] === 0) return [id];
+    assert.equal(bytesToHex(request.subarray(1, 33)), wallet.fingerprint);
+    assert.equal(bytesToHex(request.subarray(33, 49)), id);
+    const plaintext = xchacha20poly1305(request.subarray(49, 81), archive.subarray(56, 80), archive.subarray(0, 56)).decrypt(archive.subarray(80));
+    assert.ok(plaintext.length > 0);
+    plaintext.fill(0);
+    return {version: 1, swap_id: id, btc_lock_sat: '100', xmr_lock_piconero: '10', stage: 'awaiting-maker-payment', terminal: false};
+  });
+  const reader = eigenCheckpointReader(owner, wallet)!;
+  assert.deepEqual(await reader.list(), [id]);
+  const view = await reader.restore(new File([Uint8Array.from(archive)], 'test.eigenswap'));
+  assert.equal(view.swap_id, id);
+  assert.ok(last?.every(byte => byte === 0));
+  const wrong = Uint8Array.from(archive);
+  wrong[8] = wrong[8]! ^ 1;
+  await assert.rejects(reader.restore(new File([wrong], 'other.eigenswap')), /current wallet/);
+  unlocked = false;
+  await assert.rejects(reader.read(id), /locked/);
+  assert.equal(calls, 2);
+});

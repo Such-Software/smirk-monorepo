@@ -36,7 +36,10 @@ import {currentOrdinaryFollowerAdmission,currentHistoricalFollowerSupport} from 
 import {currentOrdinaryReverseMakerAdmission,currentHistoricalReverseMakerSupport,currentOrdinaryReverseRequesterAdmission,currentHistoricalReverseRequesterSupport} from '../../core/dist/internal/native-ordinary-reverse-admission.js';
 import {initializeOrdinaryLeaderPlatform} from './native-ordinary-leader-platform';
 import { installDesktopLocalSwaps } from './local-swaps';
+import type { BrowserStatusController } from '../../extension/src/popup/browser-status-settings';
 import { installDesktopHttp } from './native-http';
+import { invoke } from '@tauri-apps/api/core';
+import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
 import { chromeChoiceStore, installPrivateTransport } from './private-transport';
 import { showStartupError, type StartupStage } from './startup-error';
@@ -100,6 +103,21 @@ async function boot(): Promise<void> {
   let stage: StartupStage = 'native HTTP';
   try {
     installDesktopHttp();
+    if (/Mac/i.test(navigator.platform)) {
+      (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
+        enabled: () => invoke('plugin:browser-status|enabled'),
+        set: choice => invoke('plugin:browser-status|set', { choice }),
+      };
+    }
+    installEigenCheckpointReader(async request => {
+      try { return await invoke('smirk_eigenswap_checkpoint', request); }
+      catch (e) {
+        const code = e && typeof e === 'object' && 'cause' in e ? e.cause : null;
+        throw Error(code === 'eigenswap-checkpoint-already-present'
+          ? 'A different checkpoint is already saved for this swap.'
+          : 'The checkpoint could not be verified for this wallet. Reopen the wallet and check the file.');
+      }
+    });
     stage = 'browser services';
     await installBrowserController();
     await installDesktopLocalSwaps();

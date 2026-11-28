@@ -14,6 +14,7 @@ crate-type = ["lib"]
 default = []
 
 [dependencies]
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 # Pinned exactly: the specification (XMR-7) names these versions because the
 # transcripts and encodings must match the maker byte for byte.
 secp256kfun = { version = "=0.10.0", default-features = false, features = ["std", "serde"] }

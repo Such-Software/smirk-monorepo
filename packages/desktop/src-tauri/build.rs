@@ -13,6 +13,7 @@ fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "smirk_eigenswap_checkpoint",
                 "smirk_wallet_store_read",
                 "smirk_wallet_store_mutate",
                 "smirk_browser_open",
@@ -39,6 +40,10 @@ fn main() {
             .plugin(
                 "native-ready-backup",
                 tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),
+            )
+            .plugin(
+                "browser-status",
+                tauri_build::InlinedPlugin::new().commands(&["enabled", "set"]),
             )
             .plugin(
                 "private-transport",

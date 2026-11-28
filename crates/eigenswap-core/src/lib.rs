@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bitcoin;
+pub mod checkpoint;
 pub mod crypto;
 pub mod keys;
 pub mod machine;

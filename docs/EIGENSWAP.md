@@ -1,13 +1,13 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: draft; regtest-only taker crates on a topic branch, not integrated, never run on mainnet · Updated 2026-11-16 · Applies to: Smirk desktop and extension clients
+> Status: regtest taker and desktop checkpoint inspection; live wallet execution pending · Updated 2026-11-27 · Applies to: Smirk desktop and extension clients
 
 This document owns the plan for taking XMR/BTC offers from eigenwallet makers
 (the network formerly called UnstoppableSwap). The behavioral specification
 lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
 [Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
 [Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
-contract. No code for this feature exists yet.
+contract. The taker runs in the regtest harness. Production funding and desktop deadline monitoring remain under development.
 
 ## Decisions
 
@@ -103,6 +103,24 @@ observes on the wire.
 - Bitcoin transaction building (`crates/btc-ext`).
 - Durable swap storage, leases, the recovery file and consent dialogs.
 
+## Desktop checkpoint inspection
+
+With the wallet fully unlocked, **Saved swaps → Saved eigenswaps** can import
+a version 1 encrypted checkpoint produced by the Smirk eigenswap engine and
+reopen its saved stage and agreed amounts. The legacy regtest directory and
+eigenwallet backups have different formats. The wallet has no live eigenswap
+writer or watcher yet. Importing a file performs an offline inspection.
+
+A native producer uses `eigenswap_core::checkpoint::wallet_key` and
+`checkpoint::seal` with the same wallet and the swap's durable record, state
+and progress. The encrypted envelope authenticates its format version,
+wallet fingerprint and swap ID. Desktop validates the record and state,
+then atomically inserts the ciphertext in the local wallet store. A
+second import of identical bytes succeeds. A different archive for the
+same slot is refused to preserve the saved copy. Freshness requires
+independent chain observations before an execution owner could resume
+the swap.
+
 ## Sequence
 
 1. Specification extracted from upstream 5.0.4. Done.
@@ -114,7 +132,7 @@ observes on the wire.
    desktop networking (`crates/eigenswap-net`) and a regtest-only harness
    (`crates/eigenswap-regtest`). Not built: discovery, wormholes, Hermes,
    reserve proof checks, the spend that invalidates an unbroadcast lock, and
-   any wallet or application integration.
+   any wallet or live wallet execution.
 4. Live runs against a reference 5.0.4 maker on regtest. Status:
 
    | Scenario | Result |

@@ -46,6 +46,7 @@
     "allow-smirk-local-swap-open",
     "allow-smirk-local-swap-command",
     "allow-smirk-local-swap-refresh",
+    "allow-smirk-eigenswap-checkpoint",
     "allow-smirk-wallet-store-read",
     "allow-smirk-wallet-store-mutate"
   ]

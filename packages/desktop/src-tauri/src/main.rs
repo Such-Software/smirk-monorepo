@@ -19,6 +19,14 @@ use smirk_desktop::local_swap;
 // wallet-specific action that needs a menu should emit
 // `smirk:menu:<action>` to the webview.
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Some(result) = smirk_desktop::browser_status::native_entry() {
+        if let Err(error) = result {
+            eprintln!("Smirk browser status refused: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let context = smirk_desktop::application::context();
     #[cfg(feature = "native-first-leader")]
     let native_first_leader = match smirk_desktop::native_first_leader::prepare(&context) {
@@ -60,6 +68,8 @@ fn main() {
         // holds <all_urls> host permissions and bypasses CORS entirely. Requests
         // routed through this plugin leave the webview and are not subject to it.
         .plugin(tauri_plugin_http::init());
+    #[cfg(target_os = "macos")]
+    { builder = builder.plugin(smirk_desktop::browser_status::plugin()); }
     #[cfg(feature = "native-first-leader")]
     {
         builder = builder.plugin(smirk_desktop::wallet_store::plugin(Some(
@@ -108,6 +118,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            smirk_desktop::wallet_store::eigenswap::smirk_eigenswap_checkpoint,
             smirk_desktop::wallet_store::smirk_wallet_store_read,
             smirk_desktop::wallet_store::smirk_wallet_store_mutate,
             browser_plugin::smirk_browser_open,

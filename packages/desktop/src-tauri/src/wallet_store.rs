@@ -1,4 +1,5 @@
 //! The sole owner of the compiled profile's wallet snapshot. No caller supplies a path.
+pub mod eigenswap;
 use rand_core::{OsRng, RngCore};
 use serde::{
     de::{self, MapAccess, Visitor},
@@ -241,6 +242,15 @@ impl WalletStore {
     pub fn mutate(&self, mutation: Mutation) -> Result<Map<String, Value>> {
         let mut s = self.locked()?;
         s.current()?;
+        if let Mutation::Set { items } = &mutation {
+            if items.keys().any(|key| key.starts_with(eigenswap::PREFIX)) {
+                return Err(fail("eigenswap-checkpoint-reserved"));
+            }
+        }
+        Self::apply(&mut s, mutation)
+    }
+
+    fn apply(s: &mut State, mutation: Mutation) -> Result<Map<String, Value>> {
         let mut next = s.values.clone();
         let mut changes = Map::new();
         let header_touched;

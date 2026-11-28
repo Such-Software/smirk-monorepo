@@ -13,6 +13,7 @@ import { storage } from '../singletons';
 import { COMMUNITY_SERVERS } from '../server-directory';
 import { DEFAULT_BACKEND } from '../../backend-boot';
 import { rememberBackendAccount } from '../../backend-accounts';
+import { BrowserStatusSettings } from '../browser-status-settings';
 import { TorSettings } from './tor-settings';
 
 /**
@@ -129,6 +130,7 @@ export function BackendRoute({
         onBack={onBack}
       />
       <TorSettings />
+      <BrowserStatusSettings />
     </div>
   );
 }

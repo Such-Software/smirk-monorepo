@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { probeDesktopStatus, supportsDesktopStatus } from '../desktop-status';
+
+function browser(grant = true) {
+  const calls: unknown[] = [];
+  const receive = new Set<(message: unknown) => void>();
+  const disconnect = new Set<() => void>();
+  const port = {
+    onMessage: { addListener: (fn: (message: unknown) => void) => receive.add(fn), removeListener: (fn: (message: unknown) => void) => receive.delete(fn) },
+    onDisconnect: { addListener: (fn: () => void) => disconnect.add(fn), removeListener: (fn: () => void) => disconnect.delete(fn) },
+    postMessage: (message: unknown) => calls.push(message),
+    disconnect: () => calls.push('closed'),
+  };
+  return { calls, receive, disconnect, api: {
+    permissions: { request: async (permission: unknown) => { calls.push(permission); return grant; } },
+    runtime: { connectNative: (host: string) => { calls.push(host); return port; } },
+  } };
+}
+test('desktop status requests only the one permitted operation and verifies the whole reply', async t => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const previous = Object.getOwnPropertyDescriptor(g, 'chrome');
+  t.after(() => { if (previous) Object.defineProperty(g, 'chrome', previous); else delete g.chrome; });
+  for (const [reply, expected] of [
+    [{ version: 1, desktop: 'available' }, 'available'],
+    [{ version: 1, desktop: 'unavailable' }, 'unavailable'],
+    [{ version: 1, desktop: 'available', signing: true }, 'invalid'],
+    [{ version: 2, desktop: 'available' }, 'invalid'],
+    [null, 'invalid'],
+  ] as const) {
+    const b = browser();
+    Object.defineProperty(g, 'chrome', { configurable: true, value: b.api });
+    const result = probeDesktopStatus(new AbortController().signal);
+    await Promise.resolve();
+    assert.deepEqual(b.calls, [{ permissions: ['nativeMessaging'] }, 'cash.smirk.wallet_status', { version: 1, action: 'status' }]);
+    b.receive.forEach(fn => fn(reply));
+    assert.equal(await result, expected);
+    assert.equal(b.receive.size + b.disconnect.size, 0);
+    assert.equal(b.calls.at(-1), 'closed');
+  }
+  const denied = browser(false);
+  Object.defineProperty(g, 'chrome', { configurable: true, value: denied.api });
+  assert.equal(await probeDesktopStatus(new AbortController().signal), 'denied');
+  assert.equal(denied.calls.length, 1);
+  const missing = browser();
+  Object.defineProperty(g, 'chrome', { configurable: true, value: missing.api });
+  const result = probeDesktopStatus(new AbortController().signal);
+  await Promise.resolve();
+  missing.disconnect.forEach(fn => fn());
+  assert.equal(await result, 'host-unavailable');
+  const abort = new AbortController();
+  const dropped = probeDesktopStatus(abort.signal);
+  await Promise.resolve();
+  abort.abort();
+  await assert.rejects(dropped, { name: 'AbortError' });
+  assert.equal(missing.receive.size + missing.disconnect.size, 0);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hung = probeDesktopStatus(new AbortController().signal);
+  await Promise.resolve();
+  t.mock.timers.tick(5000);
+  assert.equal(await hung, 'timeout');
+  assert.equal(missing.receive.size + missing.disconnect.size, 0);
+});
+
+test('only the supported macOS store release offers the desktop status check', () => {
+  const store = 'mbohhckapcchfmanheggbkekofhajnci';
+  assert.equal(supportsDesktopStatus('MacIntel', store), true);
+  assert.equal(supportsDesktopStatus('Win32', store), false);
+  assert.equal(supportsDesktopStatus('MacIntel', 'wallet@smirk.cash'), false);
+  assert.equal(supportsDesktopStatus('MacIntel', 'smirk-desktop'), false);
+});

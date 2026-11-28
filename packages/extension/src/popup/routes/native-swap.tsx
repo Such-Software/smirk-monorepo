@@ -19,7 +19,11 @@ import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
+import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
+import type { EigenCheckpointReader } from '../eigenswap-checkpoint';
+
 export interface NativeSwapRouteProps {
+ readonly eigenRecovery?: EigenCheckpointReader | undefined;
  readonly manager: NativeSwapSession | null;
  readonly availability: NativeSwapAvailability;
  readonly draft: NativeSwapDraft;
@@ -413,6 +417,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div class="native-swap-stack">
+   {props.eigenRecovery && <EigenRecoveryPanel key={props.eigenRecovery.walletId} reader={props.eigenRecovery} />}
    <p class="native-swap-description">Resume a saved swap on this device, or open an encrypted recovery file. Keep your original wallet data and recovery file.</p>
    {view&&reverseActive?<Button testid="native-close-reverse" variant="secondary" disabled={view.busy||Boolean(view.taker?.busy||view.reverseMaker?.busy||view.reverseRequester?.busy||view.reverseLeader?.busy)} onClick={()=>{if(!view.busy)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>
     :view?.taker&&<Button testid="native-close-taker" variant="secondary" disabled={view.busy||view.taker.busy} onClick={()=>{if(!view.busy&&!view.taker?.busy)report(invoke(manager=>manager.closeTaker({scopeKey:view.scopeKey,revision:view.revision})));}}>Close original swap session to open saved recovery</Button>}

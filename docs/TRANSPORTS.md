@@ -1,6 +1,6 @@
 # Outbound streams to swap counterparties
 
-> Status: draft; provider 1's connector exists on branch `feat/smirk-connector-20261117`, not yet wired into the app · Updated 2026-11-17 · Applies to: Smirk desktop and extension clients
+> Status on the v0.3.3 branch · Updated 2026-11-27 · Applies to Smirk desktop and extension clients
 
 This document owns one thing: how wallet code obtains a byte stream to a swap
 counterparty that only listens on TCP or a Tor onion service. Its first
@@ -13,6 +13,12 @@ address updates, then Reticulum and I2P), the rule of one canonical API URL
 with the route changed below `fetch`, the connection card, and the order of
 Tor routes for the extension. This document builds on those decisions and
 reuses their work items; it does not restate them.
+
+## Current reach
+
+Desktop private-transport builds can send Trocador and THORChain HTTP reads through Tor. The macOS native-messaging link exposes desktop availability. Carrying swap traffic or requesting desktop signatures over that link requires further work.
+
+Extension-only swaps remain a supported product path. For an eigenswap maker reachable only through Tor, the proposed backend stream can run on Smirk’s backend or a compatible backend the user selects. The gateway can observe the client address, requested peer and connection timing. The wallet must authenticate the maker end to end. Production gateway service and browser protocol interoperability still need verification.
 
 ## Why a second seam is needed
 

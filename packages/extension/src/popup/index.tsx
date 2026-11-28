@@ -138,6 +138,7 @@ import {
 import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { setSwapFocusPolicy } from './swap-focus-policy';
+import { eigenCheckpointReader } from './eigenswap-checkpoint';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts } from './singletons';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -2965,7 +2966,7 @@ function App() {
           ),
           swap: <SwapRouter activeSwapLink={activeSwapLink} wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
             {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
-            nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
+            nativeSwap={{ eigenRecovery: eigenCheckpointReader(walletKeystore, walletState.wallet), manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
               onLoadDefaults: async signal => {
                 reconcileNativeContext();
                 const scope = nativeScopeNow(), owner = nativeOwnerNow();

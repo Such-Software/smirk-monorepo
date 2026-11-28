@@ -22,6 +22,8 @@ import { SentTipsRoute } from './sent-tips';
 import { LegacyFundsRoute } from './legacy-funds';
 import { NostrIdentityRoute } from './nostr-identity';
 import { BackendRoute } from './backend';
+import { supportsDesktopStatus } from '../desktop-status';
+import { DesktopStatusSettings } from './desktop-status-settings';
 import { OperationAuthSettings } from '../operation-auth-settings';
 
 /**
@@ -1414,6 +1416,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
           question (what can websites do with this wallet), and it is what
           makes the broad host permission defensible. */}
       <ConnectedSitesPanel />
+      {supportsDesktopStatus(navigator.platform, chrome.runtime.id) && <DesktopStatusSettings />}
 
       {/* Security section: fingerprint display, change-password
           flow, export-raw-keys panel. Three audit-flagged TODOs

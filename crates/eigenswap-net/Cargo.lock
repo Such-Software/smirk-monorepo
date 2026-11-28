@@ -455,6 +455,7 @@ dependencies = [
  "bech32",
  "bincode 1.3.3",
  "bs58",
+ "chacha20poly1305",
  "ecdsa_fun",
  "hkdf",
  "rand_chacha 0.3.1",
