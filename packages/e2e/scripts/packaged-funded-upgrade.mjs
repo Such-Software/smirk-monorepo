@@ -76,6 +76,9 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
         args: privacyBrowserArgs(proxy, extension),
       });
       context.setDefaultTimeout(15000);
+      let observing = false,
+        exactReads = 0,
+        unexpectedWrites = 0;
       await context.route(/^https?:/, (route) => {
         const request = route.request(),
           url = new URL(request.url());
@@ -85,6 +88,32 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
           )
         )
           broadcasts++;
+        if (observing && request.method() !== 'GET') {
+          const isDepositRead =
+            url.origin === endpoint &&
+            url.pathname === '/api/v1/wallet/lws/wow_evidence' &&
+            request.method() === 'POST';
+          if (isDepositRead) {
+            const body = request.postDataJSON();
+            if (
+              body?.transaction === fixture.transactionId &&
+              Array.isArray(body.ring_indices) &&
+              !body.ring_indices.length
+            ) {
+              exactReads++;
+              return route.fulfill({
+                status: 503,
+                json: {
+                  error: 'The synthetic transaction has no confirmation evidence.',
+                  code: 'NODE_UNAVAILABLE',
+                },
+                headers: { 'access-control-allow-origin': '*' },
+              });
+            }
+          }
+          if (request.method() !== 'OPTIONS') unexpectedWrites++;
+          return route.abort();
+        }
         if (url.origin !== endpoint || request.method() !== 'GET') return route.abort();
         return route.fulfill({
           json: url.pathname.endsWith('/capabilities')
@@ -182,6 +211,31 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
         await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
         await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
         await expect(section.getByTestId('native-saved-dispatch-claim')).toBeDisabled();
+        stage = build + ' verify original deposit against unavailable synthetic evidence';
+        observing = true;
+        await section.getByTestId('native-saved-observe-deposit').click();
+        await expect(section.getByTestId('native-saved-deposit-wait')).toContainText(
+          /not mined yet|waiting for confirmation/i,
+        );
+        assert.equal(exactReads, 1);
+        assert.equal(unexpectedWrites, 0);
+        await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
+        await expect(
+          section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
+        ).toBeVisible();
+        await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
+        await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
+        for (const control of [
+          'dispatch-claim',
+          'dispatch-refund',
+          'dispatch-swipe',
+          'sign-sweep',
+          'dispatch-wow-sweep',
+        ]) {
+          await expect(section.getByTestId('native-saved-' + control)).toBeDisabled();
+        }
+        assert.equal(unexpectedWrites, 0);
+        observing = false;
       } else {
         await expect(alerts).toBeVisible();
         await expect(section.getByTestId('native-saved-observe-deposit')).toHaveCount(0);
