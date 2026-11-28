@@ -1,0 +1,230 @@
+// Installed Chrome qualification for a disposable, old-source forward LTC/WOW follower.
+// Run --check-refusal with two unpacked builds to verify the untrusted-file boundary alone.
+// A synthetic producer calls qualifyFundedUpgrade directly; profile secrets stay in memory.
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chromium, expect } from '@playwright/test';
+import { createKeystore } from '../../core/dist/keystore.js';
+import { generateMnemonicPhrase } from '../../core/dist/hd.js';
+import { privacyBrowserArgs, startPrivacyProxy } from '../fixtures/startup-privacy-proxy.ts';
+import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
+
+const backend = 'https://127.0.0.1:18443/api/v1';
+const endpoint = new URL(backend).origin;
+const hex = /^[0-9a-f]{64}$/;
+const baselineCommit = 'c598d23636a6d5d999565881cfad95502e404f2d';
+
+async function seedForRefusal({ worker, password }) {
+  const key = await createKeystore(generateMnemonicPhrase(), password);
+  await worker.evaluate((key) => chrome.storage.local.set({ smirk_keystore_v1: key }), key);
+  return { fingerprint: key.fingerprint, archive: randomBytes(128) };
+}
+
+/**
+ * prepareOriginal({page, worker, password, backend}) populates only a new baseline profile.
+ * It returns {sourceCommit, fingerprint, archive: Uint8Array, transactionId} from a synthetic,
+ * native-produced funded follower. The original archive must open in BOTH packaged clients.
+ */
+export async function qualifyFundedUpgrade({ baseline, candidate, prepareOriginal }) {
+  if (typeof prepareOriginal !== 'function')
+    throw Error('A synthetic v0.3.2 funded-checkpoint producer is required.');
+  return run({ baseline, candidate, prepareOriginal, positive: true });
+}
+
+async function run({ baseline, candidate, prepareOriginal, positive }) {
+  assertPrivateCapture();
+  const dir = await mkdtemp(join(tmpdir(), 'smirk-funded-upgrade-'));
+  const extension = join(dir, 'extension'),
+    profile = join(dir, 'profile');
+  const password = randomBytes(32).toString('base64url');
+  let stage = 'start private recorder',
+    proxy,
+    context,
+    fixture,
+    id,
+    broadcasts = 0;
+  try {
+    stage = 'verify original v0.3.2 package artifacts';
+    for (const [file, digest] of [
+      ['popup.js', 'b9968dd548fac164c72978f4c2fb794053d9983f74b1d35b4b945b6a42ed7eb0'],
+      [
+        'native-swap/swap_core_bg.wasm',
+        'e046b6418de8d6b8547bc3d0e81ff9eaa6e8827d594a1b5a4a32c6ee21af7d1b',
+      ],
+    ])
+      assert.equal(
+        createHash('sha256')
+          .update(await readFile(join(baseline, file)))
+          .digest('hex'),
+        digest,
+      );
+    stage = 'start private recorder';
+    proxy = await startPrivacyProxy();
+    for (const [i, source] of [baseline, candidate].entries()) {
+      const build = i ? 'candidate' : 'baseline';
+      stage = build + ' package install';
+      if (i) await rm(extension, { recursive: true });
+      await cp(source, extension, { recursive: true });
+      context = await chromium.launchPersistentContext(profile, {
+        headless: true,
+        channel: 'chromium',
+        ignoreDefaultArgs: ['--disable-extensions'],
+        args: privacyBrowserArgs(proxy, extension),
+      });
+      context.setDefaultTimeout(15000);
+      await context.route(/^https?:/, (route) => {
+        const request = route.request(),
+          url = new URL(request.url());
+        if (
+          /(?:broadcast|submit[_-]?(?:raw)?(?:tx|transaction)|send[_-]?raw[_-]?transaction)/i.test(
+            url.pathname,
+          )
+        )
+          broadcasts++;
+        if (url.origin !== endpoint || request.method() !== 'GET') return route.abort();
+        return route.fulfill({
+          json: url.pathname.endsWith('/capabilities')
+            ? { contract_version: 1, features: {}, chains: {} }
+            : { data: [] },
+          headers: { 'access-control-allow-origin': '*' },
+        });
+      });
+      await context.routeWebSocket(/.*/, (ws) => ws.close());
+      const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
+      const currentId = new URL(worker.url()).host;
+      if (i) assert.equal(currentId, id);
+      id = currentId;
+      const page = await context.newPage();
+      await page.goto('chrome-extension://' + id + '/popup.html?ctx=tab');
+      if (!i) {
+        stage = 'baseline synthetic fixture generation';
+        fixture = await prepareOriginal({ page, worker, password, backend });
+        assert.ok(hex.test(fixture.fingerprint));
+        assert.ok(
+          fixture.archive instanceof Uint8Array &&
+            fixture.archive.length >= 40 &&
+            fixture.archive.length <= 32 * 1024 * 1024,
+        );
+        if (positive)
+          assert.ok(fixture.sourceCommit === baselineCommit && hex.test(fixture.transactionId));
+        stage = 'baseline wallet identity';
+        await worker.evaluate(
+          async ({ fingerprint, backend }) => {
+            const { smirk_keystore_v1: key } = await chrome.storage.local.get('smirk_keystore_v1');
+            if (key?.fingerprint !== fingerprint) throw Error('Fixture identity differs.');
+            await chrome.storage.local.set({
+              smirk_backend_v1: { url: backend, apiStyle: 'namespaced', chosenAt: 1 },
+              'smirk.swap-resume.v1': {
+                schema: 1,
+                fingerprint,
+                pair: 'ltc-wow',
+                fundsMayHaveLeft: true,
+                savedAt: Date.now(),
+              },
+            });
+          },
+          { fingerprint: fixture.fingerprint, backend },
+        );
+      }
+      stage = build + ' profile unlock';
+      await worker.evaluate(
+        async ({ fingerprint, backend, token }) => {
+          const { smirk_keystore_v1: key } = await chrome.storage.local.get('smirk_keystore_v1');
+          if (key?.fingerprint !== fingerprint) throw Error('The persisted wallet changed.');
+          await chrome.storage.session.set({
+            smirk_bootstrap_cache_v1: {
+              fingerprint,
+              backendUrl: backend,
+              accessToken: token,
+              bootstrap: { userId: 'offline-test' },
+              cachedAt: Date.now(),
+              expiresAtMs: Date.now() + 600000,
+            },
+          });
+        },
+        { fingerprint: fixture.fingerprint, backend, token: randomBytes(32).toString('hex') },
+      );
+      await page.reload();
+      await page.getByTestId('lockscreen-password-input').fill(password);
+      await page.getByTestId('lockscreen-unlock-btn').click();
+      stage = build + ' saved swap navigation';
+      await page
+        .getByTestId(i ? 'review-legacy-swap' : 'native-resume-swap')
+        .filter({ visible: true })
+        .first()
+        .click();
+      const section = page.getByTestId('native-recovery-file-section').filter({ visible: true }).first();
+      await section.locator('summary').click();
+      const input = section.getByTestId('native-saved-open');
+      stage = build + ' same-wallet recovery picker admission';
+      await expect(input).toBeEnabled();
+      const alerts = page
+        .getByTestId('native-swap-route')
+        .filter({ visible: true })
+        .first()
+        .getByRole('alert');
+      if (!positive) await expect(alerts).toHaveCount(0);
+      stage = build + ' native recovery file import';
+      await input.setInputFiles({
+        name: 'synthetic-follower.encrypted',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from(fixture.archive),
+      });
+      if (positive) {
+        await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
+        await expect(
+          section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
+        ).toBeVisible();
+        await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
+        await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
+        await expect(section.getByTestId('native-saved-dispatch-claim')).toBeDisabled();
+      } else {
+        await expect(alerts).toBeVisible();
+        await expect(section.getByTestId('native-saved-observe-deposit')).toHaveCount(0);
+        await expect(section.getByTestId('native-saved-dispatch-claim')).toHaveCount(0);
+      }
+      stage = build + ' network boundary';
+      assert.equal(broadcasts, 0);
+      proxy.assertBounded();
+      await context.close();
+      context = undefined;
+    }
+    console.log(
+      positive
+        ? 'Both installed packages restored the same authenticated synthetic funded LTC/WOW checkpoint after Chrome restart; payment actions remained gated.'
+        : 'Both installed packages refused the untrusted recovery file for the same synthetic wallet after Chrome restart. No funded checkpoint was tested.',
+    );
+  } catch (error) {
+    throw Error(
+      'Offline packaged recovery failed at ' +
+        stage +
+        ' (' +
+        (failureSite(error) ?? 'unknown source location') +
+        '). Wallet data withheld.',
+    );
+  } finally {
+    fixture?.archive?.fill(0);
+    try {
+      await context?.close();
+    } finally {
+      try {
+        await proxy?.close();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [mode, baseline, candidate, ...extra] = process.argv.slice(2);
+  if (mode !== '--check-refusal' || !baseline || !candidate || extra.length)
+    throw Error(
+      'Expected --check-refusal followed by previous and candidate unpacked packages. Funded checks require the synthetic producer API.',
+    );
+  await run({ baseline, candidate, prepareOriginal: seedForRefusal, positive: false });
+}
