@@ -3555,7 +3555,10 @@ function HomeRouter({
           try {
             // A typed slatepack address owns its encryption destination. Backend
             // registration is not proof of that key and must not replace it.
-            const recipientSlatepackAddress = recipientPubkeyHex
+            // The wizard's "Slatepack only" choice sends exactly '' (no recipient:
+            // plain armor, handed over by hand); typed input is validated before
+            // it gets here, so '' never stands for a malformed address.
+            const recipientSlatepackAddress = recipientPubkeyHex || toAddress === ''
               ? undefined : validateGrinRecipientAddress(toAddress);
             // Build both transports under the ACTIVE identity (from the vault), so a
             // send from a burner/imported identity is gift-wrapped by IT, not always
