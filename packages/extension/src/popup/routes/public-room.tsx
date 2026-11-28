@@ -214,7 +214,7 @@ export function RoomConversation({
   const list = useRef<HTMLUListElement>(null);
   const initialRead = useRef(lastRead);
   const positioned = useRef(false);
-  const seen = useRef({ name: '', timestamp: lastRead });
+  const seen = useRef({ name: '', timestamp: lastRead, ids: '' });
   useEffect(() => {
     if (!view || !visible) return;
     const element = list.current;
@@ -230,6 +230,7 @@ export function RoomConversation({
       if (document.visibilityState !== 'visible') return;
       const bounds = element?.getBoundingClientRect();
       let timestamp = seen.current.timestamp;
+      const visibleMessages: { id: string; createdAt: number }[] = [];
       if (bounds && element)
         for (const child of Array.from(element.children)) {
           const row = child as HTMLElement,
@@ -237,13 +238,22 @@ export function RoomConversation({
           if (
             rect.bottom > Math.max(0, bounds.top) &&
             rect.top < Math.min(window.innerHeight, bounds.bottom)
-          )
-            timestamp = Math.max(timestamp, Number(row.dataset.time));
+          ) {
+            const createdAt = Number(row.dataset.time);
+            timestamp = Math.max(timestamp, createdAt);
+            visibleMessages.push({ id: row.dataset.eventId!, createdAt });
+          }
         }
-      if (seen.current.name === view.name && seen.current.timestamp === timestamp) return;
-      seen.current = { name: view.name, timestamp };
+      const ids = visibleMessages.map((e) => e.id).join();
+      if (
+        seen.current.name === view.name &&
+        seen.current.timestamp === timestamp &&
+        seen.current.ids === ids
+      )
+        return;
+      seen.current = { name: view.name, timestamp, ids };
       void store
-        .readThrough(recordKey, view.name, timestamp)
+        .readThrough(recordKey, view.name, timestamp, visibleMessages)
         .catch(() => setError('Could not save your reading position.'));
     };
     const schedule = () => {
@@ -342,6 +352,7 @@ export function RoomConversation({
                 <li
                   key={message.id}
                   data-time={message.createdAt}
+                  data-event-id={message.id}
                   style={{ padding: '8px 0', borderBottom: '1px solid var(--smirk-border)' }}
                 >
                   <small>

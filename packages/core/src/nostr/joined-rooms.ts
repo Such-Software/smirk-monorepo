@@ -11,6 +11,10 @@ export interface JoinedRoom {
   author?: string;
   name: string;
   lastRead: number;
+  readIds?: string[];
+  tiesUnknown?: boolean;
+  unread?: string[];
+  checkedAt?: number;
 }
 export interface RoomDirectory {
   rooms: JoinedRoom[];
@@ -96,13 +100,51 @@ export class JoinedRoomStore {
       d.open = key;
     });
   }
-  readThrough(key: string, name: string, timestamp: number) {
+  readThrough(
+    key: string,
+    name: string,
+    timestamp: number,
+    visible: { id: string; createdAt: number }[] = [],
+  ) {
     return this.change((d) => {
       const room = d.rooms.find((r) => joinedRoomKey(r) === key);
-      if (room) {
-        room.name = name.slice(0, 80);
-        room.lastRead = Math.max(room.lastRead, Math.min(Math.floor(Date.now() / 1000), timestamp));
+      if (!room) return;
+      room.name = name.slice(0, 80);
+      const prior = room.lastRead;
+      room.lastRead = Math.max(prior, timestamp);
+      const seen = visible.filter((e) => hex.test(e.id));
+      if (room.lastRead > prior || seen.some((e) => e.createdAt === room.lastRead)) {
+        const same = room.lastRead === prior;
+        const ids = [
+          ...new Set([
+            ...(same ? (room.readIds ?? []) : []),
+            ...seen.filter((e) => e.createdAt === room.lastRead).map((e) => e.id),
+          ]),
+        ];
+        // Once the bounded tie set fills, classify further equal-time events as unknown.
+        room.tiesUnknown =
+          (same && (room.tiesUnknown === true || (prior > 0 && !room.readIds))) || ids.length > 8;
+        room.readIds = ids.slice(0, 8);
       }
+      if (room.unread) room.unread = room.unread.filter((id) => !seen.some((e) => e.id === id));
+    });
+  }
+  recordUpdates(key: string, messages: { id: string; createdAt: number }[], signal: AbortSignal) {
+    return this.change((d) => {
+      signal.throwIfAborted();
+      const room = d.rooms.find((r) => joinedRoomKey(r) === key);
+      if (!room || d.open === key) return;
+      const newer = messages.filter(
+        (e) =>
+          hex.test(e.id) &&
+          (e.createdAt > room.lastRead ||
+            (e.createdAt === room.lastRead &&
+              room.readIds &&
+              !room.tiesUnknown &&
+              !room.readIds.includes(e.id))),
+      );
+      room.unread = [...new Set([...(room.unread ?? []), ...newer.map((e) => e.id)])].slice(0, 4);
+      room.checkedAt = Date.now();
     });
   }
   async leave(key: string) {
