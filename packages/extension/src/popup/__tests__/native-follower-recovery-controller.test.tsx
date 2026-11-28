@@ -15,7 +15,7 @@ import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/com
 import type {NativeFollowerRecoveryController} from '../native-follower-recovery-controller';
 const flush=()=>new Promise<void>(yes=>setImmediate(yes));
 function deferred(){let resolve!:()=>void,reject!:(error:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
-let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
+let probeResult:"ready"|"pending"|"unreachable"|"refused"="ready";const foreign=new Set<string>();let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
 beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body');Object.defineProperty(document,'body',{configurable:true,value:body});Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>true});});
 afterEach(()=>{render(null,body as unknown as Element);restore();});
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
@@ -30,7 +30,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let authCanceled=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
- let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
+ let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure:unknown=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
  const historical={addresses:wallet.addresses,metadata:metadata(),validUntil:Math.floor(Date.now()/1000)+120,
   assertCurrent(){if(!live)throw Error('Historical custody revoked');portableScope?.assertCurrent();},
@@ -39,7 +39,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
+ const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -53,7 +53,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   async observeFollowerClaimCredit(actualHost:any){assert.equal(actualHost,host);calls.push('observe-claim-credit');const action=scope.action();action.assertCurrent();await executing?.promise;action.assertCurrent();if(executionFailure)throw Error('Synthetic observation failure');return {state:'verified',transaction32:hash(22),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false};},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
-  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw Error('Synthetic native refusal');
+  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw executionFailure===true?Error('Synthetic native refusal'):executionFailure;
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },
   async authorizeOperation(){calls.push('authorize');await auth?.promise;if(authCanceled)throw operationCanceled('Password canceled');},
@@ -64,7 +64,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
   cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
-  revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
+  revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(error?:unknown){executionFailure=error===undefined?true:error;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
 test('opening uses the fixed wallet codec and restore host without network, signing or funding',async()=>{const f=await fixture(),controller=await f.open();assert.deepEqual(f.calls,['codec','restore']);assert.equal(controller.view().phase,'restored');assert.equal((controller as any).fund,undefined);await assert.rejects(controller.request('fund-wow' as any));await controller.close();assert.deepEqual(f.calls.slice(-2),['native-close','codec-close']);});
@@ -155,7 +155,11 @@ test('cold claim observation suppresses late results and retires on failure',asy
 test('reverse authenticated restore uses historical support without new funding and rechecks it before actions',async()=>{
  const f=await fixture(true),controller=await f.open();assert(f.calls.includes('reverse-support'));
  assert.equal((controller as any).fund,undefined);assert.equal(controller.view().phase,'restored');
- await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));
+ // A mempool deposit (503) or no answer defers the check: no native call, recovery stays open.
+ for(const state of ['pending','unreachable'] as const){probeResult=state;await controller.request('observe-deposit');
+  assert(!f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,state);}
+ probeResult='ready';
+ await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().depositWait,null);
  f.revokeReverse();const before=f.calls.slice();assert.throws(()=>controller.request('observe-deposit'));assert.deepEqual(f.calls,before);
  await controller.close();assert(f.calls.includes('native-close'));
 });
@@ -168,4 +172,23 @@ test('reverse source refusal after native restore joins the retained child and c
 
 test('reverse recovery uses the authenticated restored pair for historical source selection',async()=>{
  for(const utxo of ['btc','ltc'] as const)for(const privacy of ['xmr','wow'] as const){const f=await fixture(true,nativePairFromAssets(utxo,privacy));const controller=await f.open();assert(f.calls.includes('reverse-support'));assert(!f.calls.some(call=>call.startsWith('execute-')));await controller.close();assert(f.calls.includes('native-close'));}
+});
+
+test('a scan keeps the newest releases, lists them newest first, and a reopened recovery skips one that failed for this swap',async()=>{
+ const f=await fixture(),controller=await f.open();
+ const text=(n:number)=>JSON.stringify({id:hash(60+n),created_at:1_000+n});
+ for(let n=0;n<12;n++)controller.addMessage(text(n));
+ const listed=controller.view().messages.map(row=>row.digest32);
+ assert.equal(listed.length,8,'the oldest are evicted, not the newest');
+ assert.deepEqual(listed,[11,10,9,8,7,6,5,4].map(n=>bytesToHex(sha256(new TextEncoder().encode(text(n))))),'newest first');
+ // The newest is another swap's release: authentication fails, native recovery closes.
+ f.failExecution({kind:'Refused',cause:'SMSG authentication failed'});
+ const pending=controller.request('prepare-claim',listed[0]),rejected=assert.rejects(pending);await approve();await rejected;
+ assert.equal(controller.view().closed,true);
+ f.failExecution(false);
+ const reopened=await f.open();
+ for(let n=0;n<12;n++)reopened.addMessage(text(n));
+ assert.equal(reopened.view().skippedForeign,1);
+ assert(!reopened.view().messages.some(row=>row.digest32===listed[0]),'the failed release is not offered again');
+ await reopened.close();
 });

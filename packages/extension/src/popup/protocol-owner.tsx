@@ -2695,6 +2695,8 @@ export async function listNativeSettlementSummaries(cancelSignal?:AbortSignal):P
     if(cancelSignal?.aborted)return fail('canceled');
     try{if(walletKeystore.getUnlocked()!==wallet||codec?.signal.aborted)return Object.freeze({state:'unknown',reason:'locked'});}
     catch{return Object.freeze({state:'unknown',reason:'locked'});}
+    // Diagnostics only: the refusal class and cause say why local records could not be listed. No record content.
+    try{console.warn('[swap-owner] recovery summaries unavailable', error instanceof ProtocolOwnerRefusal ? error.cause : 'local storage read failed');}catch{/* diagnostics only */}
     return Object.freeze({state:'unknown',reason:'unavailable'});
   }
   if(cancelSignal?.aborted)return fail('canceled');foreground();
@@ -3581,9 +3583,13 @@ function followerPartsDigest(parts:readonly Uint8Array[]):string {
 }
 const followerFailures=new WeakMap<object,Readonly<{primary:unknown;cleanup:readonly unknown[]}>>();
 function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]):never {
-  try{const e=primary as {name?:string;message?:unknown;stack?:unknown;cause?:unknown};console.error('[swap-owner] follower owner failure',{name:e?.name,cause:e?.cause,message:String(e?.message??primary).slice(0,500),stack:String(e?.stack??'').slice(0,2500),cleanup:cleanup.length});}catch{/* diagnostics only */}
   let error:ProtocolOwnerRefusal;try{error=followerRefusal(primary);}catch{error=new ProtocolOwnerRefusal('artifact');}
-  followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));throw error;
+  followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));
+  // Preserve only the fixed refusal needed to recognize unrelated relay traffic.
+  try{if((primary as {cause?:unknown})?.cause==='SMSG authentication failed')Object.defineProperty(error,'diagnosticCause',{value:'SMSG authentication failed',enumerable:false});
+    console.warn('[swap-owner] follower owner failure',error instanceof NativeFollowerRefusal ? error.nativeCause : error.cause, cleanup.length);
+  }catch{/* diagnostics only */}
+  throw error;
 }
 /** The reverse leader tail reuses the native leader engine and its fixed catalog diagnostics. */
 function throwReverseLeaderFailure(primary:unknown,cleanup:readonly unknown[]):never {
@@ -3971,11 +3977,12 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         if(!current.sibling||current.recoveryHost)return fail('capability');
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
       },"Your selected backend will receive this swap's joint view key to scan its deposit. Spending keys stay on this device. Funding requires separate approval.");},
-      prepareRecoveryBackupFile(folder?: FollowerBackupFolder){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
+      // The second save is intentional: after signing, the file must also hold the signed deposit so it can claim or refund.
+      prepareRecoveryBackupFile(folder?: FollowerBackupFolder){const updated=Boolean(current.wowDepositOperation32);return recoveryAction('export-recovery-backup',updated?'Save the updated swap recovery':'Save encrypted swap recovery',async()=>{
         if(!current.sibling||!current.recoveryHost)return fail('capability');
         if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
         current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling,folder);
-      });},
+      },updated?`This second copy adds your signed ${s.pair.privacy.toUpperCase()} deposit, so the file can claim or refund once the lock is sent. Keep this copy. It replaces the first.`:undefined);},
       async saveRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await saveFollowerRecoveryBackupFile(current.recoveryFile);},
       async reopenRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await reopenFollowerRecoveryBackupFile(current.recoveryFile);},
       verifyRecoveryBackupFile(){return recoveryAction('verify-recovery-backup','Verify encrypted swap recovery',async()=>{

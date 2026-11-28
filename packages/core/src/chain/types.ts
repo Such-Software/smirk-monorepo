@@ -253,8 +253,9 @@ export interface GrinScanResult {
   scanned_height?: number | null;
   blockchain_height?: number | null;
 }
+/** The backend's reply to POST /wallet/grin/broadcast (schema GrinBroadcastResponse). */
 export interface GrinBroadcastResult {
-  success: boolean;
+  ok: boolean;
 }
 
 // ---- Fee model ----

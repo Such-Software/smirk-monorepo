@@ -275,6 +275,7 @@ import { NativeSwapSession, type NativeSwapSessionView } from './native-swap-ses
 import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
+import { clearRecoveredReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
 import { activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
@@ -996,6 +997,19 @@ function App() {
   const scope = nativeScopeNow();
   const activeWindowScope = nativeWallet && scope ? JSON.stringify([scope.fingerprint, scope.backendUrl, scope.apiStyle]) : null;
   const [activeWindow, setActiveWindow] = useState(false);
+  const [savedReminder, setSavedReminder] = useState<{scope: string; marker: SwapReminder} | null>(null);
+  useLayoutEffect(() => {
+    const refresh = () => {
+      try {
+        const marker = activeWindowScope && readSwapReminder(localStorage, activeWindowScope, Math.floor(Date.now()/1000));
+        setSavedReminder(marker && activeWindowScope ? {scope:activeWindowScope, marker} : null);
+      } catch { setSavedReminder(null); }
+    };
+    refresh();
+    window.addEventListener('storage', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { window.removeEventListener('storage', refresh); window.removeEventListener('focus', refresh); };
+  }, [activeWindowScope, nativeManager]);
   const [activeWindowError, setActiveWindowError] = useState('');
   useLayoutEffect(() => {
     setActiveWindowError('');
@@ -1007,6 +1021,13 @@ function App() {
     const current = () => nativeManagerRef.current === nativeManager && nativeManagerOwner.current &&
       sameNativeContextOwner(nativeManagerOwner.current, nativeOwnerNow());
     const update = (view: NativeSwapSessionView) => {
+      if (current() && (view.taker || view.followerRecovery?.phase === 'completed')) {
+        try {
+          updateSwapReminder(localStorage, activeWindowScope, nativeManager.pair.id, view, Math.floor(Date.now()/1000));
+          clearRecoveredReminder(localStorage, activeWindowScope, view.followerRecovery);
+        }
+        catch { /* Recovery files remain available when browser storage is unavailable. */ }
+      }
       if (!activeSwapRoute(view) || !current()) { unregister?.(); unregister = undefined; return; }
       if (unregister) return;
       unregister = registerActiveSwapWindow({ scope: activeWindowScope, open: () =>
@@ -1113,7 +1134,7 @@ function App() {
         throw new Error('The wallet, swap view or backend changed before opening the persistent surface.');
     };
     await currentTransfer();
-    const draft = saved ? initialNativeDraftState().draft : nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
+    const draft = saved ? { ...initialNativeDraftState().draft, pair: nativeDraftPair(captured.snapshot.draft).id } : nativeSwapDraft(captured.snapshot.draft), expiresAtMs = Date.now() + 300000;
     const chosenAt = await readNativeBackendChoice(); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
     const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
@@ -1147,8 +1168,8 @@ function App() {
       const intent = readNativeSwapIntent(text, { fingerprint: nativeWallet.fingerprint, backendUrl: selected.url, apiStyle: style, backendChosenAt: chosenAt }, Date.now());
       const confirmedChoice = await readNativeBackendChoice();
       if (canceled || !currentDraft() || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
-      const adopted = intent.action !== 'saved' ? replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft) : nativeDraftRef.current;
-      if (intent.action !== 'saved') writeNativeDraft(adopted);
+      const adopted = intent.action !== 'saved' ? replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft) : intent.draft.pair ? patchNativeDraftState(nativeDraftRef.current, targetScope, {field:'pair', value:intent.draft.pair}) : nativeDraftRef.current;
+      if (adopted !== nativeDraftRef.current) writeNativeDraft(adopted);
       await router.navigate(intent.action === 'saved' ? 'swap/native/saved' : intent.action === 'browse' ? 'swap/native/browse' : 'swap/native/my-offers');
       const scope = nativeScopeNow();
       if (canceled || !scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, adopted, scope) || nativeCurrentWallet() !== nativeWallet || !selected.current()) return;
@@ -2896,11 +2917,16 @@ function App() {
   const nativeEntry = readNativeSwapEntry({ persistent: true,
     fullUnlock: walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64,
     hasRetainedSession: nativeManager !== null, draft: nativeDraft });
-  const activeSwapLink = (activeWindow || activeWindowError) && <div>
+  const resume = !activeWindow && !nativeManager && savedReminder?.scope === activeWindowScope ? savedReminder?.marker : null;
+  const activeSwapLink = (activeWindow || activeWindowError || resume) && <div>
     {activeWindow && <button data-testid="view-active-swap" onClick={() => {
       setActiveWindowError('');
       void openActiveWindow().catch(() => setActiveWindowError('Could not open the active swap. Review Saved swaps to continue.'));
     }}>View active swap</button>}
+    {resume && <><button data-testid="resume-saved-swap" onClick={() => {
+      patchNativeDraft(scope, {field:'pair', value:resume.pair});
+      void router.navigate(resume.recoverable ? 'swap/native/saved' : 'swap/native/browse');
+    }}>{resume.recoverable ? 'Resume swap' : 'Return to swap offers'}</button>{resume.funded && <p>Your coin may still be locked in this swap.</p>}</>}
     {activeWindowError && <p role="status">{activeWindowError}</p>}
   </div>;
   return (
@@ -3559,7 +3585,10 @@ function HomeRouter({
           try {
             // A typed slatepack address owns its encryption destination. Backend
             // registration is not proof of that key and must not replace it.
-            const recipientSlatepackAddress = recipientPubkeyHex
+            // The wizard's "Slatepack only" choice sends exactly '' (no recipient:
+            // plain armor, handed over by hand); typed input is validated before
+            // it gets here, so '' never stands for a malformed address.
+            const recipientSlatepackAddress = recipientPubkeyHex || toAddress === ''
               ? undefined : validateGrinRecipientAddress(toAddress);
             // Build both transports under the ACTIVE identity (from the vault), so a
             // send from a burner/imported identity is gift-wrapped by IT, not always

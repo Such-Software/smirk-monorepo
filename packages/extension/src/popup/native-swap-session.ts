@@ -14,7 +14,7 @@ import { NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-rela
 import { NativeFollowerCoordinator, NativeFollowerCoordinatorRefusal, type NativeFollowerView, type NativeFollowerIo } from './native-follower-coordinator';
 import {NativeFollowerRecoveryController,type NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
-import { nextAutoStep } from './native-follower-progress';
+import { followerPollDelay, sessionAutoStep } from './native-follower-progress';
 import { nativeFollowerTransport } from './native-follower-transport';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -83,6 +83,7 @@ export interface NativeSwapSessionView {
   readonly takerAvailability:'available'|'unavailable'|'needs-full-unlock'|'needs-persistent-window'|'needs-duration';
   readonly offers:readonly NativeFollowerOffer[];
   /** The active taker's own agreed terms, copied when the trade started. Discovery expiry never changes them. */
+  readonly sessionContinuation?: boolean;
   readonly fundingContinuation?: boolean;
   readonly continuationPaused?: boolean;
   readonly takerTerms:NativeTakerTerms|null;
@@ -206,7 +207,7 @@ export class NativeSwapSession {
   #closing: Promise<void> | undefined;
   readonly #revoked = () => { void this.close().catch(() => {}); };
   readonly #resumeContinuation = () => {
-    if (this.#authorizedFollower && !this.#closing) this.#scheduleContinuation(this.view());
+    if (this.#taker && !this.#closing) this.#scheduleContinuation(this.view());
   };
   readonly #blur = () => { if (!swapSuspendsOnBlur()) return; void this.suspendForeground().catch(() => { this.#notice = 'outcome-unknown'; this.#revoked(); }); };
   readonly #hidden = () => { if (document.visibilityState !== 'visible') this.#blur(); };
@@ -364,8 +365,9 @@ export class NativeSwapSession {
       reverseAvailability:Object.freeze({maker:this.#reverseMaker?(this.#taker?readNativeReverseSourcePolicy(this.pair).historicalMaker:this.#reverseCurrent('maker')):this.#reverseReady('maker'),
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy(this.pair).historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
       captureCase32,publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
+      sessionContinuation: Boolean(this.#taker),
       fundingContinuation: Boolean(this.#taker && this.#authorizedFollower === this.#taker),
-      continuationPaused: this.#authorizedFollower === this.#taker && this.#continuationPaused,
+      continuationPaused: Boolean(this.#taker && this.#continuationPaused),
       maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms:this.#taker&&this.#takerTerms?.coordinator===this.#taker?this.#takerTerms.terms:null,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
       ...(this.#privateRetainedHistoryAvailable()?{privateRetainedHistory:Object.freeze({result:!this.#busy&&this.#privateRetainedHistory?.revision===this.#revision?this.#privateRetainedHistory.result:null})}:{}),
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
@@ -1024,7 +1026,7 @@ export class NativeSwapSession {
           try{const metadata=child.observe() as unknown as Record<string,unknown>,fields=Object.getOwnPropertyDescriptors(metadata);
             if(!fields.offerEventId32||!Object.hasOwn(fields.offerEventId32,'value')||fields.offerEventId32.value!==binding.offerEventId32
               ||!fields.peerAuthor32||!Object.hasOwn(fields.peerAuthor32,'value')||fields.peerAuthor32.value!==binding.peerAuthor32)return refuse('changed');
-            io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:binding.peerAuthor32,offerEventId:binding.offerEventId32,
+            io=nativeFollowerTransport({pair:this.pair,signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:binding.peerAuthor32,offerEventId:binding.offerEventId32,
               assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},this.#relays);
             taker=NativeFollowerCoordinator.fromReverseMakerHandoff(child,io,parent.view());this.#check();
             const after=owner.transportBinding();if(this.#reverseMaker!==parent||this.#reverseMakerMaxFee!==maxWowFeeAtoms||after.peerAuthor32!==binding.peerAuthor32||after.offerEventId32!==binding.offerEventId32||!this.#reverseCurrent('maker'))return refuse('changed');
@@ -1141,7 +1143,7 @@ export class NativeSwapSession {
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
         owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal,{relayUrls:relays,maxWowFeeAtoms});this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();
-        io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
+        io=nativeFollowerTransport({pair:this.pair,signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
           assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},relays);
         coordinator=new NativeFollowerCoordinator(owner,io);this.#check();let capture:ForwardTakerCapture|undefined;
         try{
@@ -1181,17 +1183,24 @@ export class NativeSwapSession {
     this.#emit();
   }
 
-  // The session owns the funded workflow. Browser file gestures stay in the visible view.
+  retryTakerContinuation(expected: NativeTakerContext): void {
+    this.#takerContext(expected);
+    if (!this.#taker || !this.#continuationPaused || this.#busy || this.#takerAvailability() !== 'available') return refuse('phase');
+    this.#continuationPaused = false;
+    this.#emit();
+  }
+
+  // Browser file gestures stay in the visible view. Funding approval stays bound to its owner.
   #scheduleContinuation(view: NativeSwapSessionView): void {
-    const owner = this.#authorizedFollower;
-    if (!owner || this.#taker !== owner || this.#continuationRunning || this.#continuationPaused ||
+    const owner = this.#taker, approved = Boolean(owner && this.#authorizedFollower === owner);
+    if (!owner || this.#continuationRunning || this.#continuationPaused ||
         this.#continuationTimer || view.closed || view.busy || !view.taker || view.taker.busy ||
         view.taker.foregroundSuspended || view.takerAvailability !== 'available') return;
-    const next = nextAutoStep(view.taker, true);
+    const next = sessionAutoStep(view.taker, approved);
     if (!next) return;
     this.#continuationTimer = setTimeout(async () => {
       this.#continuationTimer = undefined;
-      if (this.#closing || this.#taker !== owner || this.#authorizedFollower !== owner) return;
+      if (this.#closing || this.#taker !== owner || (this.#authorizedFollower === owner) !== approved) return;
       // The native owner requires physical focus before entering a recovery action.
       // Losing focus while waiting must not start an action that would retire that owner.
       if (typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !document.hasFocus())) return;
@@ -1200,18 +1209,18 @@ export class NativeSwapSession {
         const current = this.view();
         if (current.busy || !current.taker || current.taker.busy || current.taker.foregroundSuspended ||
             current.takerAvailability !== 'available') return;
-        const step = nextAutoStep(current.taker, true);
+        const step = sessionAutoStep(current.taker, approved);
         if (step?.action === next.action && step.id === next.id) {
           await this.requestTaker(step.action, {scopeKey: current.scopeKey, revision: current.revision}, step.id);
         }
       } catch {
         // Leave uncertain effects with the coordinator. Returning to the trade permits an explicit review.
-        this.#continuationPaused = true;
+        if (this.#taker === owner) this.#continuationPaused = true;
       } finally {
         this.#continuationRunning = false;
         if (!this.#closing) this.#emit();
       }
-    }, next.poll ? 20_000 : 0);
+    }, next.poll ? followerPollDelay(view.taker) : 0);
   }
   requestTaker(action:NativeTakerAction,expected:NativeTakerContext,id?:string):Promise<void>{
     this.#takerContext(expected);const taker=this.#taker,reverse=this.#reverseMaker;

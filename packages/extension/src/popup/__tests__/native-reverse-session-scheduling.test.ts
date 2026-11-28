@@ -122,12 +122,12 @@ test('queued reverse maker retains its checked proposal snapshot and refuses a d
 });
 
 test('funding continuation outlives the view and waits for the signed recovery file', async () => {
- const {nextAutoStep} = await import('../native-follower-progress');
+ const {sessionAutoStep, followerPollDelay} = await import('../native-follower-progress');
  const path = new URL('../native-swap-session.ts', import.meta.url);
  const tree = ts.createSourceFile('session.ts', await readFile(path, 'utf8'), ts.ScriptTarget.Latest, true);
  const owner = tree.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'NativeSwapSession');
  assert(owner && ts.isClassDeclaration(owner));
- const methods = ['continueFunding', '#scheduleContinuation'].map(name => {
+ const methods = ['continueFunding', 'retryTakerContinuation', '#scheduleContinuation'].map(name => {
   const method = owner.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(tree) === name);
   assert(method);
   return method.getText(tree);
@@ -145,6 +145,7 @@ test('funding continuation outlives the view and waits for the signed recovery f
    async requestTaker(action){
      this.actions.push(action);
      if(this.fail)throw Error('unknown outcome');
+     if(action==='prepare-recovery'){this.state={phase:'recovery-ready',backupVersion:'base',backupFile:{phase:'verified'}};}
      if(action==='prepare-deposit'){this.state={phase:'deposit-signed',backupVersion:'none',backupFile:{phase:'save'}};}
      this.#emit();
    }
@@ -154,8 +155,8 @@ test('funding continuation outlives the view and waits for the signed recovery f
  const timers: Array<() => Promise<void>> = [];
  let focused=false;
  const document = {visibilityState:'visible',hasFocus:()=>focused};
- const Model = new Function('nextAutoStep','setTimeout','refuse','document',js+'; return Model;')(
-  nextAutoStep, (fn: () => Promise<void>) => timers.push(fn), () => {throw Error('refused');},document);
+ const Model = new Function('sessionAutoStep','followerPollDelay','setTimeout','refuse','document',js+'; return Model;')(
+  sessionAutoStep, followerPollDelay, (fn: () => Promise<void>) => timers.push(fn), () => {throw Error('refused');},document);
  const session = new Model();
  session.continueFunding({});
  assert.equal(timers.length,1);
@@ -173,4 +174,14 @@ test('funding continuation outlives the view and waits for the signed recovery f
  session.signedFileVerified();
  assert.deepEqual(session.actions,['prepare-deposit','broadcast-deposit']);
  assert.equal(timers.length,0,'an uncertain broadcast must not retry on a passive refresh');
+ const negotiating = new Model();
+ negotiating.state.phase = 'lock-retained';
+ negotiating.refresh();
+ await timers.shift()!();
+ assert.deepEqual(negotiating.actions,['prepare-recovery'],'negotiation continues without a mounted view');
+ assert.equal(timers.length,0,'reaching recovery-ready pauses for the user to approve funding');
+ negotiating.state.phase = 'claim-ready';
+ negotiating.refresh();
+ assert.equal(timers.length,0,'an unapproved manager cannot adopt a funded phase');
+
 });

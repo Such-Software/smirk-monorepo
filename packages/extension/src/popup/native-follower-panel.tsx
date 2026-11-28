@@ -2,7 +2,7 @@ import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeCh
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, NativeSwapProgress, formatDeadline } from '@smirk/ui';
-import { fileGesture, fundsLocked, nextAutoStep, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
+import { followerPollDelay, fileGesture, fundsLocked, lockedFunds, nextAutoStep, takerFundsMayHaveLeft, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
 import { explorerUrlForPendingOutgoing } from './explorer';
@@ -15,6 +15,7 @@ export interface NativeFollowerPanelProps {
   readonly canTake:boolean;
   readonly onScan:()=>void; readonly onStopScan:()=>void; readonly onTake:(digest32:string)=>void;
   readonly onBackupFolder?: (enable: boolean) => void;
+  readonly onRetryContinuation?: () => void;
   readonly onContinueFunding?: () => void;
   readonly onAction:(action:NativeTakerAction,id?:string)=>void;
   readonly onFile:(action:'save'|'reopen')=>void;
@@ -22,6 +23,8 @@ export interface NativeFollowerPanelProps {
   readonly onSettings:()=>void;readonly onUnlock:()=>void;readonly onPersistent:()=>void;
   /** Leave the swap screen. Offered instead of Try again when a retry cannot work. */
   readonly onBack?:()=>void;
+  /** Open Saved swaps, where a closed swap with a lock on-chain continues from its recovery record or file. */
+  readonly onOpenSaved?:()=>void;
 }
 /** Local clock time such as "11:15 PM". */
 export const clockTime=(ms:number)=>new Date(ms).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
@@ -51,7 +54,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   onClick={()=>{if(active&&allowed)run(name,id);}}>{label(labelText)}</Button>;
  const phase=taker?.phase;
  const managed = view?.fundingContinuation === true;
- const step=taker&&active&&!managed&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
+ const step=taker&&active&&!managed&&!view?.sessionContinuation&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
  const gesture=taker&&active&&(managed||consent)&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
  useEffect(()=>{
   if(!view||!taker)return;
@@ -59,7 +62,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   if(taker.foregroundSuspended&&props.autoAdvance!==false&&!busy&&!closed&&typeof document!=='undefined'&&document.visibilityState==='visible'){const key=`${view.revision}:resume:${retry}`;if(fired.current!==key){fired.current=key;logStep('resume');run('resume');}return;}
   if(gesture){const key=`${view.revision}:file:${gesture}:${retry}`;if(fired.current!==key){fired.current=key;logStep(`file-${gesture}`);file(gesture);}return;}
   if(!step)return;
-  if(step.poll){const t=setTimeout(()=>{logStep(step.action);run(step.action,step.id);setTick(n=>n+1);},tick===0?1500:20000);return()=>clearTimeout(t);}
+  if(step.poll){const t=setTimeout(()=>{logStep(step.action);run(step.action,step.id);setTick(n=>n+1);},followerPollDelay(taker!, tick === 0));return()=>clearTimeout(t);}
   const key=`${view.revision}:${step.action}:${step.id??''}:${retry}`;if(fired.current===key)return;fired.current=key;logStep(step.action);run(step.action,step.id);
  },[view?.revision,step?.action,step?.id,step?.poll,gesture,retry,tick,active,taker?.foregroundSuspended]);
  // The header, funding review and receipt show the selected trade's own terms, never the live discovery list.
@@ -74,12 +77,13 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   const failed=last.current;if(failed&&failed.phase===phase)failed.run();
  };
  const back=props.onBack?{label:'Back to Swap',onClick:props.onBack}:undefined;
- const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:back)
+ const saved=props.onOpenSaved?{label:'Continue in Saved swaps',onClick:props.onOpenSaved}:back;
+ const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:outcome!.kind==='monitoring-paused'?saved:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;if(props.onContinueFunding){props.onContinueFunding();return;}setConsent(true);setRetry(n=>n+1);}}
-  :view?.continuationPaused&&props.onContinueFunding?{label:'Resume swap',disabled:!active,onClick:props.onContinueFunding}
+  :view?.continuationPaused&&props.onRetryContinuation?{label:'Resume swap',disabled:!active,onClick:props.onRetryContinuation}
   :props.message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
- const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:outcome!.detail??'',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
+ const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
   :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
  const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;

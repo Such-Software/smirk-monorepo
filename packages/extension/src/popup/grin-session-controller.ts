@@ -38,6 +38,12 @@ export interface GrinInvoiceQuote extends GrinSessionSummary { quoteId: string }
 export interface GrinAnswerInvoice { sessionRef: GrinSessionRef; quoteId: string; approvedFee: number }
 export interface GrinFinalizeExchange { sessionRef: GrinSessionRef; response: string }
 const controllers = new WeakSet<object>();
+/** The node accepted the transaction: a 2xx from POST /wallet/grin/broadcast whose
+ *  body is the backend's GrinBroadcastResponse `{ ok: true }`. Anything else stays
+ *  submission_unknown, which keeps the exact transaction and its input hold. */
+export function grinBroadcastAccepted(posted: { error?: unknown; status?: number; data?: { ok?: unknown } | null }): boolean {
+  return !posted.error && posted.data?.ok === true && posted.status !== undefined && posted.status >= 200 && posted.status < 300;
+}
 export function assertGrinController(value: GrinSessionController): void {
   if (!controllers.has(value)) throw new GrinSessionRefusal('wallet_identity');
   value.assertCurrent();
@@ -600,7 +606,7 @@ export class GrinSessionController {
       try { posted = await posting; }
       finally { this.tasks.delete(posting); }
       this.assertCurrent();
-      if (!posted.error && posted.data?.success === true && posted.status !== undefined && posted.status >= 200 && posted.status < 300) result = 'submitted';
+      if (grinBroadcastAccepted(posted)) result = 'submitted';
     } catch { /* The durable intent remains uncertain if dispatch or observation failed. */ }
     this.assertCurrent();
     const settled = await this.store.recordSubmissionResult(ref, record.submission.attemptId, result); this.assertCurrent();

@@ -1,11 +1,15 @@
 /** Fixed selected-relay transport under one captured wallet and backend. */
 import { api } from '@smirk/core';
 import { readSettlementLtcEvidence } from '../../../core/dist/swaps/basicswap/settlement-transport.js';
+import { probePrivacyEvidence, type ProbeOutcome } from './native-evidence-probe';
+import type { NativeChainPair } from '@smirk/core';
 import { NATIVE_PEER_LISTEN_SECONDS, NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-relay';
 import { NativeSwapForeground } from './native-swap-foreground';
 import type { NativeFollowerIo } from './native-follower-coordinator';
 export interface NativeFollowerTransportScope {
   readonly signal:AbortSignal; readonly historyStart:number; readonly author32:string|null; readonly offerEventId:string;
+  /** The selected pair, for the UTXO lock evidence read and the privacy-coin evidence probe. */
+  readonly pair?:Readonly<NativeChainPair>;
   assertCurrent():void;
   trackTerminal(terminal:Promise<void>):void;
 }
@@ -36,10 +40,15 @@ export function nativeFollowerTransport(scope:NativeFollowerTransportScope,urls:
       void owned.done.then(close,close).catch(()=>{});return Object.freeze({done:owned.done,close});
     },
     async readLtc(request){const captured=capture(),owned=new Set<Promise<void>>();let result,primary:unknown,failed=false;
-      try{result=await readSettlementLtcEvidence({client:api,signal:captured.signal,assertCurrent:captured.assertCurrent,trackTerminal(terminal){owned.add(terminal);track(terminal);}},request);captured.assertCurrent();}
+      try{result=await readSettlementLtcEvidence({client:api,...(scope.pair?{pair:scope.pair}:{}),signal:captured.signal,assertCurrent:captured.assertCurrent,trackTerminal(terminal){owned.add(terminal);track(terminal);}},request);captured.assertCurrent();}
       catch(error){failed=true;primary=error;}
       const end=await Promise.allSettled([...owned]);if(!owned.size||end.some(row=>row.status==='rejected'))throw Error('Native taker evidence terminal is unknown.');
       if(failed)throw primary;captured.assertCurrent();if(!result?.data||result.error)throw Error('Native taker evidence is unavailable.');return JSON.stringify(result.data);
+    },
+    async probePrivacyEvidence(transaction32:string):Promise<ProbeOutcome>{
+      const captured=capture(),owned=new Set<Promise<void>>();
+      const result=await probePrivacyEvidence({client:api,...(scope.pair?{pair:scope.pair}:{}),signal:captured.signal,assertCurrent:captured.assertCurrent,trackTerminal(terminal){owned.add(terminal);track(terminal);}},transaction32);
+      await Promise.allSettled([...owned]);captured.assertCurrent();return result;
     },
     suspendForeground(){if(closing)return closing;if(suspending)return suspending;let resolve!:()=>void,reject!:(error:unknown)=>void;
       suspending=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});foreground.suspend();void retire().then(()=>{retired=true;resolve();},reject);return suspending;},

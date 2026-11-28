@@ -270,7 +270,7 @@ function recordingGrinProvider(tip: number): ScanParams[] {
       sent.push({ ...p });
       return { data: { outputs: [], total_balance: 0, last_pmmr_index: 0 }, status: 200 };
     },
-    broadcast: async () => ({ data: { success: true }, status: 200 }),
+    broadcast: async () => ({ data: { ok: true }, status: 200 }),
     getHeight: async () => ({ data: { height: tip }, status: 200 }),
     estimateFee: async () => ({ data: { model: 'formula' }, status: 200 }),
   } as never);

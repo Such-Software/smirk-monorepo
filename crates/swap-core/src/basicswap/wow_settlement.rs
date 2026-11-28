@@ -61,7 +61,10 @@ fn derive(master: &[u8; 32], domain: &[u8], context: &[u8; 32]) -> Zeroizing<[u8
     mac.update(context);
     Zeroizing::new(mac.finalize().into_bytes().into())
 }
-fn parse_destination_for(asset: PrivacyAsset, value: &str) -> Result<MoneroAddress> {
+pub(in crate::basicswap::protocol_vault_async) fn parse_destination_for(
+    asset: PrivacyAsset,
+    value: &str,
+) -> Result<MoneroAddress> {
     if value.len() > 256 {
         return Err(EvidenceError::Bounds);
     }

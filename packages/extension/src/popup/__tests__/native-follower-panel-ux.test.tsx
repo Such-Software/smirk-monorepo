@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {h,render} from 'preact';
 import {nativePairFromAssets} from '@smirk/core';
 import {NativeFollowerPanel,clockTime,type NativeFollowerPanelProps} from '../native-follower-panel';
-import {takerStages} from '../native-follower-progress';
+import {followerPollDelay, takerStages} from '../native-follower-progress';
 import {byTestId,buttonsByText,click,installMiniDom,miniDocument} from '../../../../ui/src/components/__tests__/mini-dom';
 
 const pair=nativePairFromAssets('ltc','wow'),NOW=1_900_000_000;
@@ -96,7 +96,7 @@ test('the waiting screen is quiet, reports reconnects, and switches to confirmat
   const text=m.root.textContent;
   assert.match(text,/Waiting for the other wallet to accept/);
   assert.match(text,/Your request was sent\. Your WOW is still in your wallet\./);
-  assert.match(text,/You can switch apps\. Keep this swap window open\./);
+  assert.match(text,/Swap steps pause in the background and resume when you return\./);
   assert.match(byTestId(m.root,'swap-last-checked')!.textContent,new RegExp(`^Last checked at ${clockTime(checked)} · View details`));
   const step=byTestId(m.root,'swap-step')!;assert.equal(step.getAttribute('aria-live'),'polite');
   assert.equal(byTestId(m.root,'swap-last-checked')!.getAttribute('aria-live'),null);
@@ -116,4 +116,40 @@ test('an accepted refund broadcast reads Refund sent, never Refunded',()=>{
   assert.equal(byTestId(m.root,'swap-outcome')!.getAttribute('data-outcome'),'refund-sent');
   assert.match(m.root.textContent,/Refund sent/);assert.doesNotMatch(m.root.textContent,/Refunded/);
  }finally{m.done();}
+});
+
+test('after the deposit broadcast the funds line says the WOW is locked, even once the session closed, and routes to Saved swaps',()=>{
+ const m=mount();let saved=0;
+ try{
+  const signedDeposit={operation32:'aa'.repeat(32),txid32:'bb'.repeat(32),feeAtoms:'50'};
+  const live={...baseTaker,phase:'deposit-unknown',depositOutcome:'unknown',signedDeposit,depositWait:{attempts:2},lastCheckedAt:(NOW-20)*1000};
+  m.draw(props({view:{...baseView,taker:live,takerTerms:terms},message:'The backend did not answer.'}));
+  assert.match(m.root.textContent,/Your WOW is locked in the swap\. Your recovery file can claim or refund it\./);
+  assert.doesNotMatch(m.root.textContent,/Nothing has left your wallet/);
+  m.draw(props({view:{...baseView,taker:live,takerTerms:terms}}));
+  assert.match(m.root.textContent,/Waiting for your WOW lock to confirm/);
+  assert.match(m.root.textContent,/The network has not mined your WOW lock yet\./);
+  const closed={...live,phase:'closed',closedFrom:'deposit-unknown'};
+  m.draw(props({view:{...baseView,closed:true,taker:closed,takerTerms:terms},message:'Protocol journal refused: artifact',onOpenSaved:()=>{saved++;}}));
+  assert.equal(byTestId(m.root,'swap-outcome')!.getAttribute('data-outcome'),'monitoring-paused');
+  assert.match(byTestId(m.root,'swap-notice')!.textContent,/Your funds: Your WOW is locked in the swap\. Your recovery file can claim or refund it\./);
+  assert.doesNotMatch(m.root.textContent,/Nothing has left your wallet|Try again/);
+  const primary=byTestId(m.root,'swap-primary')!;assert.equal(primary.textContent,'Continue in Saved swaps');click(primary);assert.equal(saved,1);
+ }finally{m.done();}
+});
+
+test('the deposit wait shows the observed confirmation count',()=>{
+ const m=mount();
+ try{
+  const taker={...baseTaker,phase:'deposit-submitted',depositOutcome:'submitted',signedDeposit:{operation32:'aa'.repeat(32),txid32:'bb'.repeat(32),feeAtoms:'50'},depositWait:{attempts:3,confirmations:4,reason:'pending'}};
+  m.draw(props({view:{...baseView,taker,takerTerms:terms}}));
+  assert.match(m.root.textContent,/Your WOW lock has 4 of 10 confirmations\./);
+ }finally{m.done();}
+});
+
+test('pending deposits back off to a minute and unreachable backends wait the full minute', () => {
+  assert.equal(followerPollDelay({}, true), 1500);
+  assert.equal(followerPollDelay({}), 20000);
+  assert.deepEqual([1,2,3,4,5].map(attempts => followerPollDelay({depositWait:{attempts,reason:'pending',confirmations:2}})), [30000,40000,50000,60000,60000]);
+  assert.equal(followerPollDelay({depositWait:{attempts:1,reason:'unreachable',confirmations:null}}, true), 60000);
 });

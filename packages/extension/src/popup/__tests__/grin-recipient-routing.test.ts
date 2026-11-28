@@ -55,8 +55,17 @@ test('Actual send callback preserves a bare destination and never upgrades regis
   assert.deepEqual(f.calls, ['authorize']);
 });
 
+test('Actual send callback builds a "Slatepack only" send (toAddress exactly empty) with no recipient', async () => {
+  // SendWizard emits '' for the Slatepack only toggle; refusing it broke every manual Grin send.
+  const f = await sendHandler();
+  assert.ok((await f.handler({ amountAtomic: 100, toAddress: '' })).ok);
+  assert.equal(f.sent()?.recipientSlatepackAddress, undefined);
+  assert.equal(f.sent()?.recipientPubkeyHex, undefined);
+  assert.deepEqual(f.calls, ['authorize']);
+});
+
 test('Actual send callback refuses malformed supplied addresses before operation authorization', async () => {
-  for (const address of ['', ' ', 'grin1invalid', 'not-an-address']) {
+  for (const address of [' ', 'grin1invalid', 'not-an-address']) {
     const f = await sendHandler();
     assert.equal((await f.handler({ amountAtomic: 100, toAddress: address })).ok, false);
     assert.deepEqual(f.calls, []); assert.equal(f.sent(), undefined);

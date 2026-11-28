@@ -421,8 +421,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
    onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
+   onRetryContinuation={()=>{if(view)report(invoke(manager=>manager.retryTakerContinuation({scopeKey:view.scopeKey,revision:view.revision})));}}
    onContinueFunding={()=>{if(view)report(invoke(manager=>manager.continueFunding({scopeKey:view.scopeKey,revision:view.revision})));}}
-   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView}
+   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView} onOpenSaved={()=>{cancelScan();void navigate('swap/native/saved');}}
   /><Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : section === 'saved' ? <div class="native-swap-stack">
    {props.eigenRecovery && <EigenRecoveryPanel key={props.eigenRecovery.walletId} reader={props.eigenRecovery} />}
@@ -501,8 +502,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.reverseMaker&&view.taker&&<NativeFollowerPanel onBackupFolder={setBackupFolder} message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
-    onContinueFunding={()=>{if(view)report(invoke(manager=>manager.continueFunding({scopeKey:view.scopeKey,revision:view.revision})));}}
-   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView} />}
+    onRetryContinuation={()=>{if(view)report(invoke(manager=>manager.retryTakerContinuation({scopeKey:view.scopeKey,revision:view.revision})));}}
+   onContinueFunding={()=>{if(view)report(invoke(manager=>manager.continueFunding({scopeKey:view.scopeKey,revision:view.revision})));}}
+   onSettings={startExtend} onUnlock={startUnlock} onPersistent={()=>report(props.onOpenPersistent)} onBack={closeView} onOpenSaved={()=>{cancelScan();void navigate('swap/native/saved');}} />}
    {view?.reverseMaker&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
   : <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>

@@ -440,6 +440,23 @@ pub(super) fn test_graph(
     }
 }
 #[cfg(test)]
+pub(super) fn test_public_target(address: String, amount: u64, fee_rate_ceiling: u64) -> Target {
+    Target {
+        address,
+        amount,
+        fee_rate_ceiling,
+        lock_txid: String::new(),
+        lock_index: 0,
+        lock_value: 0,
+        lock_script: String::new(),
+        refund_txid: String::new(),
+        refund_index: 0,
+        refund_script: String::new(),
+        claim_txid: String::new(),
+        sequence: 0,
+    }
+}
+#[cfg(test)]
 pub(super) fn test_stock_public_address() -> String {
     let point = ED25519_BASEPOINT_POINT.compress().to_bytes();
     standard_address(point, point).unwrap()

@@ -937,7 +937,7 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
             let StateEngine::FollowerRefundV4(v)=&e.flavor else{return Err(Failure::Reserved);};
             let until=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until;
             if now.checked_add(ltc_evidence::completion_budget_seconds(e.session.direction.pair())).ok_or(Failure::Clock)?>=until || policy.wallet!=self.binding.wallet(){return Err(Failure::Clock);}
-            let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;
+            let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target,v.original.admission.chain_pair().privacy)?;
             let preparation=policy.preparation(e.session.digest(),v.state.bound.graph,e.revision.ok_or(Failure::Readback)?)?;
             Ok(json!({"schema":1,"preparationDigest32":hex::encode(preparation),"address":target.address,"amountAtoms":target.amount.to_string(),"restoreOrigin":policy.restore_origin.to_string()}))
         })
@@ -985,7 +985,7 @@ impl<O:CheckpointStore+'static,P:AsyncFencedStore+Clone+'static,C:Context+'stati
             actor.vault.follower_inspection(|e,now|{let parent=e.revision.ok_or(Failure::Readback)?;let session=e.session.digest();let v=e.v4_mut()?;
                 let cutoff=v.state.lock_spend.as_ref().ok_or(Failure::Reserved)?.valid_until.checked_sub(ltc_evidence::completion_budget_seconds(v.original.admission.chain_pair())).ok_or(Failure::Clock)?;
                 if now>=cutoff || policy.wallet!=self.binding.wallet(){return Err(Failure::Clock);}
-                let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target)?;let custody=v.state.own.recovery_joint(&v.state.bound)?;
+                let target=follower_funding::target(&v.state,&v.original.admission)?;policy.check(&target,v.original.admission.chain_pair().privacy)?;let custody=v.state.own.recovery_joint(&v.state.bound)?;
                 let request=follower_recovery::RecoveryWatchRequest{preparation:policy.preparation(session,v.state.bound.graph,parent)?,address:target.address,joint_view:custody.view,restore_origin:policy.restore_origin};
                 Ok(((request,cutoff),cutoff))
             })

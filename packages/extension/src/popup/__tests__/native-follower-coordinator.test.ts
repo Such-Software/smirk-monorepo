@@ -210,3 +210,41 @@ test('a selected folder removes both file gestures but both verifications still 
  await next.coordinator.verifyFile();assert.equal(next.coordinator.view().backupFolder,'off');await next.coordinator.prepareDeposit();
  await next.coordinator.close();
 });
+
+test('a mempool deposit (evidence 503 five times) keeps polling and then progresses, without ending the session',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
+ const script=['pending','pending','unreachable','pending','pending','ready'] as const,probes:string[]=[];
+ f.io.probePrivacyEvidence=async txid=>{probes.push(txid);const next=script[probes.length-1];if(!next)throw Error('script exhausted');return next;};
+ for(let i=0;i<5;i++){
+  await f.coordinator.observeDeposit();
+  const view=f.coordinator.view();
+  assert.equal(view.phase,'deposit-unknown');assert.equal(view.depositWait?.attempts,i+1);
+  assert.equal(f.calls.observe,undefined,'the native owner never sees a not-yet answer');
+ }
+ assert.ok(f.coordinator.view().lastCheckedAt,'a backend that answered not yet still counts as checked');
+ await f.coordinator.observeDeposit();
+ assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.coordinator.view().depositWait,null);
+ assert.equal(f.calls.observe,1);assert.equal(f.calls.close,undefined);
+ assert.deepEqual(new Set(probes),new Set([f.coordinator.view().signedDeposit!.txid32]));
+});
+
+test('a mined deposit below ten confirmations and a throttled read keep the session waiting; only ten confirmations reach the owner',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
+ const answers:unknown[]=[{state:'pending',confirmations:3},'throw-throttled',{state:'unreachable',confirmations:null},{state:'pending',confirmations:9},{state:'ready',confirmations:10}];
+ f.io.probePrivacyEvidence=async()=>{const next=answers.shift();if(next==='throw-throttled')throw new TypeError('Failed to fetch: Request throttled');return next as never;};
+ let ownerCalls=0;const real=(f.owner as any).observeDeposit;
+ (f.owner as any).observeDeposit=async()=>{ownerCalls++;return real();};
+ await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().depositWait?.confirmations,3);assert.equal(ownerCalls,0);
+ await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().depositWait?.reason,'unreachable');assert.equal(f.coordinator.view().depositWait?.confirmations,3);
+ await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().phase,'deposit-unknown');
+ await f.coordinator.observeDeposit();assert.equal(ownerCalls,0,'nine confirmations never reach native verification');assert.equal(f.coordinator.view().depositWait?.confirmations,9);
+ assert.notEqual(f.coordinator.view().phase,'closed');assert.equal(f.calls.close,undefined);
+ await f.coordinator.observeDeposit();assert.equal(ownerCalls,1);assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.coordinator.view().depositWait,null);
+});
+
+test('a native refusal closes the owner, so the session ends honestly instead of pretending to wait',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
+ f.io.probePrivacyEvidence=async()=>({state:'ready',confirmations:12});
+ (f.owner as any).observeDeposit=async()=>{throw Object.assign(new Error('Protocol journal refused: artifact.'),{diagnosticCause:'WOW deposit confirmations insufficient'});};
+ await assert.rejects(f.coordinator.observeDeposit());assert.equal(f.coordinator.view().phase,'closed');
+});
