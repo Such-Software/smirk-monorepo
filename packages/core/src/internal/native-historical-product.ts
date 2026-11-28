@@ -34,3 +34,35 @@ export class NativeHistoricalProductRefusal extends Error {
 export function assertNativeHistoricalProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,expected:unknown,loaded:unknown,pair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR):void {
  if(!sameNativeHistoricalTuple(expected,loaded)||!currentNativeHistoricalProduct(role,surface,loaded,pair))throw new NativeHistoricalProductRefusal();
 }
+
+// The signed c598 Chrome package was built from 13f72c64. Its native source
+// identity is authenticated inside the saved checkpoint and must stay intact.
+const v032ChromeFollower = Object.freeze({
+ sourceCommit40:'13f72c649bad450c39eaf4d6d85ca734296cf2f6',
+ nativeInputsDigest32:'9651aa7bbe1c58aace0ded07b81e2fdc17b644aca46e52ab11fca46e8d4e8a6d',
+ productWasmDigest32:'e046b6418de8d6b8547bc3d0e81ff9eaa6e8827d594a1b5a4a32c6ee21af7d1b',
+ productGlueDigest32:'d732baa3f230bd922a4c6627e8714f5a373ab4120a566ebc9a61288a8dda2ab1',
+ walletWasmDigest32:'d986cbcc324aed244b948ef28f9b5ae78429f8baf61aab72ace26e952c8f310f',
+});
+// Exact native and wallet products from the 43603426 Chrome candidate.
+const v033ChromeFollower = Object.freeze({
+ nativeInputsDigest32:'087ecaed66d9558a7b0a3021f3dbb9d9a27fa34b360a3756ea71aceb4d0a23e3',
+ productWasmDigest32:'4e876d82b3778e584b41be04a20400abda713c6a39c170fdaa7490fce422e038',
+ productGlueDigest32:'7a749645d76a9eb20d293f466e8715ea910ccf1323782eeafc4f105c004d0bcb',
+ walletWasmDigest32:'0338277d290498ffb87c85abd0f3631b0c4ff498ef94a20bc63e1b904c84457b',
+});
+export function matchesV032FundedFollowerCandidate(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
+ const algorithm='BasicSwap/LTC-WOW/follower-recovery/v1';
+ if(role!=='follower'||surface!=='browser'||pair!==LEGACY_NATIVE_CHAIN_PAIR
+  ||!sameNativeHistoricalTuple(expected,v032ChromeFollower)||!sameNativeHistoricalTuple(loaded,v033ChromeFollower))return false;
+ const archived=Object.getOwnPropertyDescriptors(expected as Record<string,unknown>),current=Object.getOwnPropertyDescriptors(loaded as Record<string,unknown>);
+ return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40
+  &&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
+}
+export function assertNativeSavedFollowerProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair,fundedSameProfile:boolean):void {
+ if(fundedSameProfile&&(import.meta as ImportMeta & {__SMIRK_QUALIFY_V032_FUNDED_FOLLOWER__?:boolean}).__SMIRK_QUALIFY_V032_FUNDED_FOLLOWER__===true
+  &&matchesV032FundedFollowerCandidate(role,surface,expected,loaded,pair)&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
+ assertNativeHistoricalProduct(role,surface,expected,loaded,pair);
+}

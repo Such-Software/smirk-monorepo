@@ -5,7 +5,7 @@ import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../..
 import {nativeChainPair,nativePairFromAssets,nativePairFromDirection,nativePairFromAlgorithm,nativePairAlgorithm,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair,type NativeUtxoAsset} from './chain-pair';
 import {validateLtcLedgerEnvelope,utxoAssetHeader} from '../../payments/utxo-spend-ledger';
 import {currentSyntheticHistoricalSettlementQualification,assertSyntheticHistoricalSettlementBinding} from '../../internal/native-leader-funding-qualification';
-import {assertNativeHistoricalProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal,sameNativeHistoricalTuple} from '../../internal/native-historical-product';
+import {assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,currentNativeHistoricalProduct,NativeHistoricalProductRefusal,sameNativeHistoricalTuple} from '../../internal/native-historical-product';
 import { encodeSpendLedgerBackup, decodeSpendLedgerBackup, spendLedgerEnvelopeBytes } from '../../payments/spend-ledger-backup';
 import {walletWasmArtifactDigest} from '@smirk/wasm';
 import {consumeReverseFollowerOriginal,assertReverseFollowerOriginal,consumeReverseLeaderOriginal,reverseLeaderOriginalFacts,reverseLeaderOriginalOfferDigest,bindReverseLeaderContinuity,type ReverseFollowerOriginalBinding,type ReverseLeaderOriginalBinding} from './protocol-reverse-owner';
@@ -3879,7 +3879,11 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   // Wallet sessions start at zero; native recovery epochs are positive and remain session-bound.
   const generation=BigInt(rawGeneration)+1n;if(generation>MAX_U64)throw refused();
   const bundle=codec.open(archive),locator=nativeFollowerRecoveryLocator(followerJson(bundle.native.locatorJson)),base=nativeFollowerRecoveryMetadata(followerJson(bundle.native.metadataJson));
-  const historicalCurrent=()=>assertNativeHistoricalProduct(locator.reverseOrigin==='reverse-maker-follower-v1'?'reverse-maker':'follower',nativeProductSurface(),bundle.source,followerProductSource(nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery')),nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery'));
+  const archivedPair=nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery');
+  const historicalCurrent=()=>assertNativeSavedFollowerProduct(
+    locator.reverseOrigin==='reverse-maker-follower-v1'?'reverse-maker':'follower',nativeProductSurface(),
+    bundle.source,followerProductSource(archivedPair),archivedPair,
+    base.signedDeposit!==null&&!WalletKeystore.isPortableFollowerOnly(wallet));
   historicalCurrent();
   const product=await import('@smirk/internal/protocol-owner-wasm');
   await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();historicalCurrent();
@@ -3892,7 +3896,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   if(!Number.isSafeInteger(epoch)||!Number.isFinite(mono)||!Number.isSafeInteger(deadline)||deadline<=Math.floor(epoch/1000))throw refused();
   const backend={generation:api.getBackendGeneration(),url:api.getBaseUrl(),style:api.getWalletApiStyle(),request:api.request},factory=nativeFactory.restore;
   const callerTransport=scope.transport,assertScope=scope.assertCurrent,actionScope=scope.action,assertTransport=callerTransport.assertCurrent,trackTerminal=callerTransport.trackTerminal,signal=scope.signal;
-  const pair=nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery'),declaredPair=callerTransport.pair;
+  const pair=archivedPair,declaredPair=callerTransport.pair;
   if(declaredPair!==undefined&&declaredPair.id!==pair.id)throw refused();
   const sameScope=()=>{if(scope.transport!==callerTransport||scope.signal!==signal||scope.assertCurrent!==assertScope||scope.action!==actionScope
     ||callerTransport.client!==api||callerTransport.signal!==signal||callerTransport.pair!==declaredPair||callerTransport.assertCurrent!==assertTransport||callerTransport.trackTerminal!==trackTerminal
