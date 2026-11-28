@@ -90,11 +90,11 @@ export function fileGesture(phase: string): 'save' | 'reopen' | null { return ph
 
 export interface TakerNotice { readonly tone: 'info' | 'warn' | 'error'; readonly what: string; readonly funds: string; readonly next: string }
 /** Every message says what happened, whether funds are safe, and what happens next. */
-export function takerNotice(taker: Taker, u: string, q: string, message: string | null, now: Date, _formatTime?: (s: number) => string): TakerNotice | undefined {
+export function takerNotice(taker: Taker, u: string, q: string, message: string | null, now: Date, _formatTime?: (s: number) => string, canRetry = true): TakerNotice | undefined {
   // Funds wording follows the session's broadcast state, including after the session closed.
   const locked = takerFundsMayHaveLeft(taker);
   const funds = locked ? lockedFunds(q) : `Nothing has left your wallet yet.`;
-  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. If this swap stops, open it from Saved swaps with your recovery file.' : 'Tap Try again. Nothing is lost by retrying.' };
+  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. If this swap stops, open it from Saved swaps with your recovery file.' : canRetry ? 'Tap Try again. Nothing is lost by retrying.' : 'Go back to Swap and start again. Nothing is lost.' };
   if (taker.phase === 'deposit-unknown') return { tone: 'warn', what: `We could not confirm that the ${q} lock was broadcast.`, funds, next: 'The wallet is checking the chain. Do not send it again.' };
   void now; void u;
   return undefined;

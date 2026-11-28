@@ -165,6 +165,24 @@ test('the deposit wait shows the observed confirmation count',()=>{
  }finally{m.done();}
 });
 
+test('Try again is never a no-op: it restarts the session autopilot, or the screen offers Back to Swap instead',()=>{
+ const m=mount();let retries=0,back=0;
+ try{
+  const pilot={funding:'approved',paused:null,failedAction:null,message:null};
+  const view={...baseView,taker:baseTaker,takerTerms:terms,takerAutopilot:pilot};
+  // A screen-level failure with an autopilot has no step recorded on this screen. It used to do nothing.
+  m.draw(props({view,message:'The backend did not answer.',onRetryAuto:()=>{retries++;},onBack:()=>{back++;}}));
+  const retry=buttonsByText(m.root,/^Try again$/);assert.equal(retry.length,1);click(retry[0]!);assert.equal(retries,1);
+  // With nothing to re-run, the button is not offered and the notice says what to do.
+  m.draw(props({view:{...baseView,taker:baseTaker,takerTerms:terms},message:'The backend did not answer.',onBack:()=>{back++;}}));
+  assert.equal(buttonsByText(m.root,/^Try again$/).length,0);
+  assert.match(byTestId(m.root,'swap-notice')!.textContent,/Next: Go back to Swap and start again\. Nothing is lost\./);
+  const primary=byTestId(m.root,'swap-primary')!;assert.equal(primary.textContent,'Back to Swap');click(primary);assert.equal(back,1);
+  // Once the lock may be on-chain there is no button that leads away from the swap.
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'deposit-observed',depositOutcome:'submitted',listening:true},takerTerms:terms},message:'The backend did not answer.',onBack:()=>{back++;}}));
+  assert.equal(byTestId(m.root,'swap-primary'),null);assert.match(byTestId(m.root,'swap-notice')!.textContent,/Next: Keep this window open\./);
+ }finally{m.done();}
+});
 test('a paused automatic step shows plain words with the cause as a code, never the raw refusal',()=>{
  const m=mount();
  try{

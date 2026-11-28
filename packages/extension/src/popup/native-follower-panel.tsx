@@ -82,17 +82,22 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   if(pilot&&props.onRetryAuto&&!props.message){props.onRetryAuto();return;}
   if(step?.poll){run(step.action,step.id);return;}
   if(step||gesture){fired.current='';setRetry(n=>n+1);return;}
-  const failed=last.current;if(failed&&failed.phase===phase)failed.run();
+  const failed=last.current;if(failed&&failed.phase===phase){failed.run();return;}
+  // A screen-level failure with a session autopilot has no recorded step here: restart the autopilot instead of doing nothing.
+  if(pilot&&props.onRetryAuto)props.onRetryAuto();
  };
+ // Try again is offered only when pressing it does something.
+ const canRetry=Boolean(pilot&&props.onRetryAuto||step||gesture||last.current&&last.current.phase===phase);
  const back=props.onBack?{label:'Back to Swap',onClick:props.onBack}:undefined;
  const saved=props.onOpenSaved?{label:'Continue in Saved swaps',onClick:props.onOpenSaved}:back;
  const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:outcome!.kind==='monitoring-paused'?saved:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
   :fundStage?{label:feePause?`Approve the ${atomicToText(feePause,pair.privacy)} ${q} fee and lock`:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:approve}
-  :message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
+  // With nothing to re-run: offer the way out before funds are locked, and no button that could pull the user off a locked swap.
+  :message?(canRetry?{label:'Try again',disabled:!active,onClick:retryNow}:takerFundsMayHaveLeft(taker)?undefined:back):undefined;
  const notice=terminal?(message?{tone:'error' as const,what:message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
   :feePause?{tone:'warn' as const,what:`The signed ${q} fee, ${atomicToText(feePause,pair.privacy)} ${q}, is above the cap you approved.`,funds:'Nothing has left your wallet yet.',next:'Approve this fee to lock, or go back to Swap.'}
-  :taker?takerNotice(taker,u,q,message,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
+  :taker?takerNotice(taker,u,q,message,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures'),canRetry||Boolean(fundStage)):undefined;
  const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
