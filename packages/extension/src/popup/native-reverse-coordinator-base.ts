@@ -1,3 +1,4 @@
+import {makerOfferListenUntil} from './native-maker-relay';
 import {nativeChainPair,type NativeChainPair,type NativePairDirection,type NativePrivacyAsset,type NativeUtxoAsset} from '@smirk/core';
 import {consumeReversePreentryCancel} from './native-reverse-preentry-cancel';
 /** Shared lifetime and bounded relay mechanics. No relay callback performs a native transition. */
@@ -10,7 +11,7 @@ export interface ReverseRelayIo {
  readonly signal:AbortSignal;
  assertCurrent():number;
  publish(frames:readonly NativeMakerCachedFrame[]):Promise<readonly NativeMakerRelayDelivery[]>;
- listen(receive:(wire:Uint8Array)=>void,onSubscriptions?:(count:number)=>void):NativeMakerRelayListener;
+ listen(receive:(wire:Uint8Array)=>void,onSubscriptions?:(count:number)=>void,until?:number):NativeMakerRelayListener;
  subscribeForegroundSuspension(listener:()=>void):()=>void;
  suspendForeground():Promise<void>;
  resumeForeground():void;
@@ -68,6 +69,8 @@ export abstract class ReverseCoordinatorBase<H extends ReverseCloseable>{
  readonly #owner:ReverseCloseable;readonly #listeners=new Set<()=>void>();readonly #jobs=new Set<Promise<void>>();readonly #retirements=new Set<Promise<void>>();
  readonly #queued:Uint8Array[]=[];#queuedBytes=0;
  protected subscribedRelays=0;
+ protected listenUntil:number|undefined;
+ protected offerExpiresAt:number|undefined;
  #listener:NativeMakerRelayListener|undefined;#acquiring=false;#cleanupFailed=false;#inboxLimited=false;#listenOutcome:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit'='idle';#closing:Promise<void>|undefined;#suspension:Promise<void>|undefined;#lastNow=0;
  readonly #removeForeground:()=>void;readonly #abort=()=>{void this.close().catch(()=>{});};
  protected constructor(owner:ReverseCloseable,io:ReverseRelayIo,presentation:ReversePresentation){
@@ -103,12 +106,14 @@ export abstract class ReverseCoordinatorBase<H extends ReverseCloseable>{
  protected receiveFrame(_wire:Uint8Array):void{reverseRefuse('phase');}
  listen():void{
   this.check();if(this.#inboxLimited)return reverseRefuse('bounds');if(this.busy||this.receiving||this.emitting||this.#listener||this.#acquiring)return reverseRefuse('busy');
+  const until=this.phase==='awaiting-connect'?makerOfferListenUntil(this.offerExpiresAt,this.check()):undefined;
   this.#acquiring=true;let done!:()=>void;const acquisition=new Promise<void>(yes=>{done=yes;});this.track(acquisition);let listener:NativeMakerRelayListener|undefined;
   this.subscribedRelays=0;
   try{listener=this.io.listen(wire=>{
     if(this.suspended||this.#closing||this.#inboxLimited||!(wire instanceof Uint8Array)||!wire.length||wire.length>72*1024)return;
     if(this.busy||this.receiving||this.emitting||this.#acquiring){if(this.#queued.length<16&&this.#queuedBytes+wire.length<=1024*1024){const copy=new Uint8Array(wire);this.#queued.push(copy);this.#queuedBytes+=copy.length;}else this.markLimited();return;}
-    this.#deliver(wire);this.#drain();},count=>{if(listener&&this.#listener===listener){this.subscribedRelays=count;this.emit();}});
+    this.#deliver(wire);this.#drain();},count=>{if(listener&&this.#listener===listener){this.subscribedRelays=count;this.emit();}},until);
+   this.listenUntil=until;
    const owned=listener;this.check();this.#listener=owned;this.#listenOutcome='listening';const terminal=owned.done.then(outcome=>{this.#listenOutcome=['elapsed','closed','unknown','limit'].includes(outcome)?outcome:'unknown';if(this.#listenOutcome==='limit')this.markLimited();},()=>{this.#listenOutcome='unknown';}).then(()=>owned.close()).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.emit();}).catch(()=>{this.#listenOutcome='unknown';this.#cleanupFailed=true;}).finally(done);
    this.#retirements.add(terminal);void terminal.then(()=>this.#retirements.delete(terminal));this.emit();
   }catch(error){if(listener)void listener.close().then(done,()=>{this.#cleanupFailed=true;done();});else done();throw error;}finally{this.#acquiring=false;this.#drain();}

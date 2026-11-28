@@ -34,6 +34,11 @@ const hash = (value: unknown): value is string => typeof value === 'string' && /
 /** Real peers answer in minutes, not seconds. Protocol listens use the long window; offer scans keep 30 s. */
 export const NATIVE_PEER_LISTEN_SECONDS = 300;
 export const NATIVE_PEER_LISTEN_MAX_SECONDS = 900;
+export function makerOfferListenUntil(expiresAt: number | undefined, now: number): number {
+  if (expiresAt === undefined || !Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(now) || expiresAt <= now)
+    throw new NativeMakerRelayRefusal('bounds');
+  return Math.min(expiresAt, now + NATIVE_PEER_LISTEN_MAX_SECONDS);
+}
 export class NativeMakerRelayRefusal extends Error {
   constructor(readonly cause: 'selection' | 'scope' | 'event' | 'busy' | 'closed' | 'bounds') {
     super(`Native swap relay refused: ${cause}.`);
@@ -186,10 +191,12 @@ export class NativeMakerRelay {
       } catch { finish(false); }
     });
   }
-  listen(onMessage: (message: NativeMakerRelayMessage) => void, seconds = 30, author?: string, onSubscriptions?: (count: number) => void): NativeMakerRelayListener {
+  listen(onMessage: (message: NativeMakerRelayMessage) => void, seconds = 30, author?: string, onSubscriptions?: (count: number) => void, until?: number): NativeMakerRelayListener {
     if (this.#listening) return refuse('busy');
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > NATIVE_PEER_LISTEN_MAX_SECONDS || author !== undefined && !hash(author)) return refuse('bounds');
-    this.#check();
+    const now = this.#check();
+    const duration = until === undefined ? seconds * 1000 : Math.min(seconds * 1000, until * 1000 - now);
+    if (until !== undefined && (!Number.isSafeInteger(until) || duration <= 0)) return refuse('bounds');
     let subscription: string;
     try { subscription = 'smirk-native-' + globalThis.crypto.randomUUID(); } catch { return refuse('scope'); }
     this.#listening = true;
@@ -212,7 +219,7 @@ export class NativeMakerRelay {
       resolve(outcome);
     };
     const canceled = () => finish('closed');
-    const timer = setTimeout(() => finish('elapsed'), seconds * 1000);
+    const timer = setTimeout(() => finish('elapsed'), duration);
     this.#controller.signal.addEventListener('abort', canceled, { once: true });
     this.#track(done);
     try {
@@ -227,7 +234,8 @@ export class NativeMakerRelay {
         socket.addEventListener('open', () => {
           if (stopped) { owned.close(); return; }
           try {
-            this.#check();
+            const openedAt = this.#check();
+            if (until !== undefined && openedAt >= until * 1000) { finish('elapsed'); return; }
             socket.send(JSON.stringify(['REQ', subscription, { kinds: [4859], '#t': ['bsx'], since, limit: 32, ...(author ? { authors: [author] } : {}) }]));
           } catch { finish('unknown'); }
         }, { once: true });
@@ -238,7 +246,9 @@ export class NativeMakerRelay {
           bytes += encoder.encode(event.data).length;
           if (bytes > MAX_INGRESS_BYTES) { finish('limit'); return; }
           try {
-            this.#check(); const frame: unknown = JSON.parse(event.data);
+            const receivedAt = this.#check();
+            if (until !== undefined && receivedAt >= until * 1000) { finish('elapsed'); return; }
+            const frame: unknown = JSON.parse(event.data);
             if (!Array.isArray(frame) || frame[1] !== subscription) return;
             if (frame.length === 2 && frame[0] === 'EOSE') { confirm(socket); return; }
             if (frame.length === 3 && frame[0] === 'CLOSED') {

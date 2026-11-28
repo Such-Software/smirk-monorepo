@@ -41,7 +41,7 @@ interface Intent extends Candidate {readonly bidId28:string}
 interface Part extends Candidate {readonly parentId28:string;readonly part:0|1|2|3|4}
 interface Group {readonly parts:Map<number,Part>;conflict:boolean}
 export interface NativeReverseMakerView extends ReversePresentation {
- readonly offerExpiresAt?: number; readonly subscribedRelays?: number;
+ readonly offerExpiresAt?: number; readonly listenUntil?:number; readonly subscribedRelays?: number;
  readonly phase:string;readonly busy:boolean;readonly listening:boolean;readonly foregroundSuspended:boolean;readonly inboxLimited:boolean;readonly listenOutcome:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
  readonly connects:readonly Readonly<{digest32:string;validUntil:number}>[];
  readonly intents:readonly Readonly<{digest32:string;bidId28:string;validUntil:number}>[];
@@ -86,7 +86,7 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
   if(!methodsPresent(owner,['observe','transportBinding','authorizePublication','prepareOfferOnce','configureRecovery','inspectConnect','answerConnectOnce','inspectIntent','acceptIntentOnce','close']))throw new NativeReverseRefusal('owner');
   super(owner,io,reversePresentation(owner.observe(),'reverse-maker-follower-v1','follower'));this.#owner=owner;
  }
- view():NativeReverseMakerView{const offer=this.frames.get('offer');return Object.freeze({...(offer?{offerExpiresAt:Math.min(offer.expires,offer.semanticDeadline)}:{}),subscribedRelays:this.listening?this.subscribedRelays:0,...this.presentation,phase:this.phase,busy:this.busy,listening:this.listening,foregroundSuspended:this.suspended,inboxLimited:this.inboxLimited,listenOutcome:this.listenOutcome,
+ view():NativeReverseMakerView{return Object.freeze({...(this.offerExpiresAt?{offerExpiresAt:this.offerExpiresAt}:{}),...(this.listening&&this.listenUntil?{listenUntil:this.listenUntil}:{}),subscribedRelays:this.listening?this.subscribedRelays:0,...this.presentation,phase:this.phase,busy:this.busy,listening:this.listening,foregroundSuspended:this.suspended,inboxLimited:this.inboxLimited,listenOutcome:this.listenOutcome,
   connects:Object.freeze([...this.#connects.values()].map(({digest32,validUntil})=>Object.freeze({digest32,validUntil}))),
   intents:Object.freeze([...this.#intents.values()].map(({digest32,bidId28,validUntil})=>Object.freeze({digest32,bidId28,validUntil}))),deliveries:Object.freeze([...this.deliveries.values()])});}
  /** Read back the exact owner-produced, submitted public offer, without exposing its wire. */
@@ -102,7 +102,7 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
   }finally{wire.fill(0);}
  }
  prepareOffer(recipient:string):Promise<void>{this.require('local');if(typeof recipient!=='string'||!/^[0-9a-f]{66}$/.test(recipient))return Promise.reject(new NativeReverseRefusal('bounds'));
-  return this.run(async()=>{const frame=await this.#owner.prepareOfferOnce(recipient);try{this.check();this.cache('offer',copyReverseFrame(frame,'offer',this.check()));this.phase='offer-prepared';}finally{frame.wire.fill(0);}});}
+  return this.run(async()=>{const frame=await this.#owner.prepareOfferOnce(recipient);try{this.check();this.cache('offer',copyReverseFrame(frame,'offer',this.check()));this.offerExpiresAt=Math.min(frame.semanticDeadline,frame.transportExpiresAt);this.phase='offer-prepared';}finally{frame.wire.fill(0);}});}
  publishOffer():Promise<void>{this.require('offer-prepared','awaiting-connect');return this.publishFrame('offer','awaiting-connect');}
  override listen():void{this.require('awaiting-connect','awaiting-intent');super.listen();}
  protected override receiveFrame(raw:Uint8Array):void{

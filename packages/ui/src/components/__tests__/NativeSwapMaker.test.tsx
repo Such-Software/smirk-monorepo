@@ -95,3 +95,11 @@ test('publication, live subscriptions, peer discovery and expiry have independen
  show({view:view('awaiting-connect',{listening:true,subscribedRelays:2,foregroundSuspended:true})});assert.match(status(),/Messaging paused/);
  show({view:view('awaiting-connect',{offerExpiresAt:Math.floor(Date.now()/1000)-1,deliveries:[offer]})});assert.match(status(),/Offer expired/);
 });
+
+test('long offers show the bound for the current listen and avoid a redundant deadline for shorter offers', () => {
+ const now=Math.floor(Date.now()/1000), listenUntil=now+900;
+ show({view:view('awaiting-connect',{listening:true,subscribedRelays:1,offerExpiresAt:now+1800,listenUntil})});
+ assert.match(root.textContent,/Listening ends at/);
+ show({view:view('awaiting-connect',{listening:true,subscribedRelays:1,offerExpiresAt:now+600,listenUntil:now+600})});
+ assert.doesNotMatch(root.textContent,/Listening ends at/);
+});

@@ -2,6 +2,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { NativeMakerInbox, type NativeMakerInboxSummary } from './native-maker-inbox';
+import {makerOfferListenUntil} from './native-maker-relay';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
 import type { NativePeerCandidate, OwnedJournalHandle, OwnedMessagingFrame, OwnedSettlementHandle } from './protocol-owner';
 
@@ -18,7 +19,7 @@ export interface NativeMakerIo {
   readonly relays: readonly string[];
   assertCurrent(): number;
   publish(stage: NativeMakerPublication, frames: readonly NativeMakerCachedFrame[]): Promise<readonly NativeMakerRelayDelivery[]>;
-  listen(onMessage: (wire: Uint8Array) => void, onSubscriptions?: (count:number) => void): NativeMakerRelayListener;
+  listen(onMessage: (wire: Uint8Array) => void, onSubscriptions?: (count:number) => void, until?: number): NativeMakerRelayListener;
   subscribeForegroundSuspension(listener: () => void): () => void;
   suspendForeground(): Promise<void>;
   resumeForeground(): void;
@@ -34,6 +35,7 @@ export interface NativeMakerView {
   readonly foregroundSuspended: boolean;
   readonly offerEvent: string | null;
   readonly offerExpiresAt?: number;
+  readonly listenUntil?: number;
   readonly subscribedRelays?: number;
   readonly connects: readonly NativePeerCandidate[];
   readonly bids: readonly NativeMakerInboxSummary[];
@@ -86,6 +88,7 @@ export class NativeMakerCoordinator {
   #phase: NativeMakerPhase = 'local';
   #offerEvent: string | null = null;
   #offerExpiresAt: number | undefined;
+  #listenUntil: number | undefined;
   #subscribedRelays = 0;
   #peerDeadline: number | undefined;
   #busy = false;
@@ -190,7 +193,7 @@ export class NativeMakerCoordinator {
   /** Public progress only. Encrypted frames and native handles remain private. */
   view(): NativeMakerView {
     return Object.freeze({ phase: this.#phase, busy: this.#busy, listening: Boolean(this.#listener), foregroundSuspended: this.#foregroundSuspended, offerEvent: this.#offerEvent,
-      ...(this.#offerExpiresAt ? {offerExpiresAt:this.#offerExpiresAt} : {}), subscribedRelays:this.#listener ? this.#subscribedRelays : 0,
+      ...(this.#offerExpiresAt ? {offerExpiresAt:this.#offerExpiresAt} : {}), ...(this.#listener && this.#listenUntil ? {listenUntil:this.#listenUntil} : {}), subscribedRelays:this.#listener ? this.#subscribedRelays : 0,
       connects: Object.freeze([...this.#connects.values()].map(value => value.receipt)),
       bids: this.#closing ? Object.freeze([]) : this.#inbox.summaries(),
       recoveryReplies: Object.freeze([...this.#replies.values()].map(value => value.receipt)),
@@ -204,7 +207,7 @@ export class NativeMakerCoordinator {
     return this.#run(async producerStarted => {
       producerStarted();
       const frame = await this.#owner.prepareOfferOnce!(this.#discovery); this.#check();
-      try { this.#remember('offer', [this.#message(frame)]); this.#offerEvent = frame.offerEvent; this.#offerExpiresAt = Math.min(frame.semanticDeadline, frame.transportExpiresAt, frame.validUntil); this.#phase = 'offer-prepared'; }
+      try { this.#remember('offer', [this.#message(frame)]); this.#offerEvent = frame.offerEvent; this.#offerExpiresAt = Math.min(frame.semanticDeadline, frame.transportExpiresAt); this.#phase = 'offer-prepared'; }
       finally { frame.wire.fill(0); }
       return this.view();
     });
@@ -241,6 +244,7 @@ export class NativeMakerCoordinator {
   listen(): NativeMakerView {
     this.#require('awaiting-connect', 'awaiting-bid', 'awaiting-msg3');
     if (this.#listener || this.#acquiringListener || this.#busy || this.#receiving || this.#emitting) return refuse('busy');
+    const until = this.#phase === 'awaiting-connect' ? makerOfferListenUntil(this.#offerExpiresAt, this.#check()) : undefined;
     this.#acquiringListener = true;
     let finish!: () => void;
     const acquisition = new Promise<void>(resolve => { finish = resolve; });
@@ -251,7 +255,8 @@ export class NativeMakerCoordinator {
       this.#check(); this.#subscribedRelays = 0;
       listener = this.#io.listen(wire => this.#receive(wire), count => {
         if (listener && this.#listener === listener) { this.#subscribedRelays = count; this.#emit(); }
-      });
+      }, until);
+      this.#listenUntil = until;
       this.#liveListeners.add(listener); this.#check(); this.#listener = listener;
       const owned = listener;
       void owned.done.then(() => {}, () => {}).then(() => this.#retireListener(owned)).then(finish, () => { this.#cleanupFailed = true; finish(); });

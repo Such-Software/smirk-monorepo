@@ -4,6 +4,7 @@ import {formatClock} from './swap-time';
 interface Props {
   phase: string;
   offerExpiresAt?: number | undefined;
+  listenUntil?: number | undefined;
   offerDelivery?: 'submitted' | 'unknown' | undefined;
   listening: boolean;
   subscribedRelays?: number | undefined;
@@ -25,7 +26,7 @@ export function useMakerOfferExpired(offerExpiresAt: number | undefined): boolea
   return expiresAt > 0 && Date.now() >= expiresAt;
 }
 
-export function MakerOfferStatus({phase, offerExpiresAt, offerDelivery, listening, subscribedRelays, suspended, expired}: Props) {
+export function MakerOfferStatus({phase, offerExpiresAt, listenUntil, offerDelivery, listening, subscribedRelays, suspended, expired}: Props) {
   const foreground = () => typeof document === 'undefined' || typeof document.hasFocus !== 'function'
     || (document.visibilityState === 'visible' && document.hasFocus());
   const [focused, setFocused] = useState(foreground);
@@ -56,6 +57,8 @@ export function MakerOfferStatus({phase, offerExpiresAt, offerDelivery, listenin
       {showingOffer && offerExpiresAt && !expired && `Expires at ${formatClock(offerExpiresAt)}. `}
       {showingOffer && expired ? 'Close this offer to create a new one.' : waiting && listener}
     </p>
+    {phase === 'awaiting-connect' && listening && !expired && listenUntil && offerExpiresAt && listenUntil < offerExpiresAt &&
+      <p>Listening ends at {formatClock(listenUntil)}. Select Listen again to keep receiving requests until the offer expires.</p>}
     {waiting && !expired && focused && !suspended && <small>Keep this wallet window open and focused to receive requests.</small>}
     {phase === 'awaiting-connect' && <details><summary>Offer visibility</summary>
       <p>Peers need a shared BasicSwap Nostr relay to find this offer. A wallet using only SMSG needs a bridge. A relay receipt cannot tell you who saw the offer.</p>

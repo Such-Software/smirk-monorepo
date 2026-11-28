@@ -11,7 +11,7 @@ export interface NativeSwapMakerBid {readonly parentId28:string;readonly state:'
 /** Public projection only. These fields do not confer owner or funding authority. */
 export interface NativeSwapMakerView {
  readonly phase:NativeSwapMakerPhase;readonly busy:boolean;readonly listening:boolean;readonly foregroundSuspended:boolean;readonly offerEvent:string|null;
- readonly offerExpiresAt?:number; readonly subscribedRelays?:number;
+ readonly offerExpiresAt?:number; readonly listenUntil?:number; readonly subscribedRelays?:number;
  readonly connects:readonly NativeSwapMakerCandidate[];readonly bids:readonly NativeSwapMakerBid[];readonly recoveryReplies:readonly NativeSwapMakerCandidate[];
  readonly deliveries:readonly Readonly<{stage:'offer'|'ack'|'accept';eventId:string;outcome:'submitted'|'unknown'}>[];
  readonly recoveryCatalogEnrolled:boolean;readonly settlementStoreEnrolled:boolean;
@@ -100,7 +100,7 @@ export function NativeSwapMaker(props:NativeSwapMakerProps) {
   {props.notice&&<p role="alert">{notices[props.notice]}</p>}
   {localFailure&&!props.notice&&<p role="alert">That step did not finish. Check the current status before trying again.</p>}
   {view&&phase!=='offer-prepared'&&phase!=='awaiting-connect'&&<h3>{titles[view.phase]}</h3>}
-  {view&&<MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
+  {view&&<MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} listenUntil={view.listenUntil} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
     listening={view.listening} subscribedRelays={view.subscribedRelays} suspended={view.foregroundSuspended} expired={offerExpired}/>}
   {view?.foregroundSuspended&&<div><p role="status">Swap messaging paused. Resume when this window is focused.</p>{button('resume','Resume swap messaging',a.onResumeForeground,available,false,true)}</div>}
   {busy&&<p role="status">Working…</p>}

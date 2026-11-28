@@ -22,7 +22,7 @@ export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandof
  return <section data-testid="native-reverse-maker-panel"><h2>Offer {pair.privacy.toUpperCase()} for {pair.utxo.toUpperCase()}</h2>
   <p>Give {atomicToText(view.economicAmounts.wowAtoms,pair.privacy)} {pair.privacy.toUpperCase()} and receive {atomicToText(view.economicAmounts.ltcAtoms,pair.utxo)} {pair.utxo.toUpperCase()}.</p>
   <details><summary>Protocol details</summary><p>Your protocol role is follower.</p></details>
-  <MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
+  <MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} listenUntil={view.listenUntil} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
    listening={view.listening} subscribedRelays={view.subscribedRelays} suspended={view.foregroundSuspended} expired={offerExpired}/>
   {!sourceAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
   {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}

@@ -302,3 +302,19 @@ test('failure projection does not inspect getters, messages or unrecognized payl
   assert.deepEqual(nativeMakerFailureDetail({ cause: 'private canary', storage: { kind: 'private canary' } }), { sourceCause: null, storageKind: null });
   assert.deepEqual(nativeMakerFailureDetail({ cause: 'clock' }), { sourceCause: 'clock', storageKind: null });
 });
+
+test('maker listens use the signed deadline, cap a long offer and restore the default after connection', async () => {
+  const f = fixture(), start = f.io.assertCurrent(), deadlines: (number | undefined)[] = [];
+  const listen = f.io.listen;
+  f.io.listen = (receive, status, until) => { deadlines.push(until); return listen(receive, status, until); };
+  await connected(f);
+  assert.equal(f.coordinator.view().offerExpiresAt, start + 3600);
+  assert.deepEqual(deadlines, [start + 900, undefined]);
+  await f.coordinator.close();
+
+  const g = fixture(), end = g.io.assertCurrent() + 3600;
+  await g.coordinator.prepareOffer(); await g.coordinator.publish('offer'); g.advance(3000);
+  assert.equal(g.coordinator.listen().listenUntil, end);
+  await g.coordinator.stopListening(); g.advance(600); assert.throws(() => g.coordinator.listen());
+  assert.equal(g.calls.listen, 1); await g.coordinator.close();
+});

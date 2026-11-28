@@ -152,3 +152,12 @@ test('a consumed pre-entry marker cannot preserve a second failed transition',as
  for(let n=0;n<2;n++){const f=setup(),c=await requesterReady(f);for(const i of [0,1,2,3,4])f.deliver(f.addPart(i));f.setRequesterHandoff(async()=>{throw marker;});
   await assert.rejects(c.acceptReverse('ef'.repeat(28)));if(n===0){assert.equal(f.counts().requesterClosed,0);await c.close();}else{await c.close();assert.equal(f.counts().requesterClosed,1);await assert.rejects(c.resumeForeground());}}
 });
+
+test('reverse maker acquisition follows the signed deadline and expired offers cannot start another socket', async () => {
+ const f=setup(), c=new NativeReverseMakerCoordinator(f.maker,f.io), deadlines:(number|undefined)[]=[];
+ const listen=f.io.listen;
+ f.io.listen=(receive,status,until)=>{deadlines.push(until);return listen(receive,status,until);};
+ await c.prepareOffer('02'+'11'.repeat(32));await c.publishOffer();f.advance(200);c.listen();
+ assert.equal(c.view().listenUntil,800);assert.equal(c.view().offerExpiresAt,800);assert.deepEqual(deadlines,[800]);
+ await c.stopListening();f.advance(800);assert.throws(()=>c.listen());assert.equal(deadlines.length,1);await c.close();
+});

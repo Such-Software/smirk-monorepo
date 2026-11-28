@@ -96,3 +96,12 @@ test('only the current relay subscription confirms listening and CLOSED removes 
   socket.message(['CLOSED',id,'restricted']);assert.equal(await listener.done,'unknown');assert.deepEqual(counts,[1,0]);
   await listener.close();await relay.close();
 });
+
+test('the signed deadline clips the relay timer and an expired offer opens no sockets', async t => {
+  fake(t);const s=scope(),relay=new NativeMakerRelay(s.value,['wss://relay.example']);
+  const until=Math.floor(Date.now()/1000)+1;
+  const listener=relay.listen(()=>{},900,undefined,undefined,until);
+  assert.equal(await listener.done,'elapsed');await listener.close();
+  assert.throws(()=>relay.listen(()=>{},900,undefined,undefined,until),NativeMakerRelayRefusal);
+  assert.equal(Socket.all.length,1);await relay.close();
+});
