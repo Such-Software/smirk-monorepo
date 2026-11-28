@@ -67,6 +67,13 @@ export type SwapStatus =
   | { state: 'refunded'; refundTxId: string; reason: string }
   | { state: 'failed'; reason: string };
 
+/** Provider observation for an already-started order. The accepted terms stay in the wallet. */
+export interface SwapStatusObservation {
+  readonly id: SwapId;
+  readonly state: SwapStatus;
+  readonly depositTxid?: string;
+}
+
 /**
  * Params for `Swap.start()`. Field set is the union across swap
  * families; each implementation enforces what it actually requires:

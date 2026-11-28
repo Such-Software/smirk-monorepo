@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { getAsset, mustGetAsset } from '@smirk/assets';
+import type { SwapStatus, SwapStatusObservation } from '@smirk/swap';
 import type { WizardState } from '@smirk/core';
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
@@ -96,11 +97,7 @@ export interface SwapInFlight {
   /** The provider's private status page for this swap (NonLogs). A bearer
    *  link: shown to the user only, never shared or logged. */
   statusUrl?: string;
-  state:
-    | { state: 'pending'; reason: 'awaiting_deposit' | 'awaiting_confirmations' | 'in_progress' }
-    | { state: 'completed'; outboundTxId: string; toAmount: string }
-    | { state: 'refunded'; refundTxId: string; reason: string }
-    | { state: 'failed'; reason: string };
+  state: SwapStatus;
 }
 
 /**
@@ -175,7 +172,7 @@ export interface SwapTabProps {
    *  on the Status step. Optional: consumers that haven't wired the
    *  backend's GET /api/v1/swaps/:id can omit and the user gets a
    *  static last-known-status display. */
-  onTrocadorFetchStatus?: (id: string) => Promise<SwapInFlight>;
+  onTrocadorFetchStatus?: (id: string) => Promise<SwapStatusObservation>;
   /** Resolve the wallet's own address for `assetId`. Used to
    *  pre-fill the refund address (which is almost always the user's
    *  own from-asset address) and to surface a one-click "Use my
@@ -247,7 +244,7 @@ export interface ThorchainHandlers {
   };
   onQuote: (req: { fromAsset: string; toAsset: string; fromAmountAtomic: string }) => Promise<SwapQuoteSummary>;
   onConfirm: (args: { quote: SwapQuoteSummary; toAddress: string; refundAddress: string }) => Promise<SwapInFlight>;
-  onFetchStatus?: (id: string) => Promise<SwapInFlight>;
+  onFetchStatus?: (id: string) => Promise<SwapStatusObservation>;
 }
 
 // ============================================================================
@@ -842,7 +839,7 @@ interface TrocadorWizardProps {
     viewStartedAt?: number | undefined;
   }) => Promise<SwapInFlight>;
   onOpenSend: OpenSendHandler;
-  onFetchStatus?: (id: string) => Promise<SwapInFlight>;
+  onFetchStatus?: (id: string) => Promise<SwapStatusObservation>;
   resolveAddress?: (assetId: string) => string | null;
   validateAddress?: (assetId: string, address: string) => string | null;
   resolveIcon?: (iconKey: string) => string | undefined;
@@ -974,25 +971,12 @@ function TrocadorWizard(props: TrocadorWizardProps) {
           provider={props.provider}
           {...(props.onFetchStatus ? { onFetchStatus: props.onFetchStatus } : {})}
           onUpdate={(next) => {
-            // Merge: `next` from the direct-Trocador fallback path
-            // carries empty fromAsset/toAsset/etc. (Trocador's /trade
-            // response doesn't echo them in a stable shape). Without
-            // merging, the empty strings overwrite the persisted
-            // values; `mustGetAsset('')` then throws on next render
-            // and the whole wizard crashes. The state field is the
-            // only thing that should change per poll; everything else
-            // is immutable post-start.
             const prev = fields.inFlight!;
+            if (next.id !== prev.id) return;
             void props.patchFields({
               inFlight: {
                 ...prev,
-                ...next,
-                fromAsset: next.fromAsset || prev.fromAsset,
-                toAsset: next.toAsset || prev.toAsset,
-                fromAmountAtomic: next.fromAmountAtomic || prev.fromAmountAtomic,
-                toAmountEstimateAtomic:
-                  next.toAmountEstimateAtomic || prev.toAmountEstimateAtomic,
-                depositAddress: next.depositAddress || prev.depositAddress,
+                ...(next.depositTxid && !prev.depositTxid ? { depositTxid: next.depositTxid } : {}),
                 state: next.state,
               },
             });
@@ -1790,8 +1774,8 @@ function StatusStep({
   /** The active provider's card: used to pull support contacts +
    *  public trade URL into the status display. */
   provider: ProviderCard;
-  onFetchStatus?: (id: string) => Promise<SwapInFlight>;
-  onUpdate: (next: SwapInFlight) => void;
+  onFetchStatus?: (id: string) => Promise<SwapStatusObservation>;
+  onUpdate: (next: SwapStatusObservation) => void;
   onReset: () => void;
 }) {
   // Ref-based polling so the interval doesn't restart on every
@@ -1814,14 +1798,18 @@ function StatusStep({
     if (!onFetchStatusRef.current) return;
     if (swap.state.state !== 'pending') return;
     let alive = true;
+    let inFlight = false;
     const tick = async () => {
       const fetcher = onFetchStatusRef.current;
-      if (!fetcher) return;
+      if (!fetcher || inFlight || !alive) return;
+      inFlight = true;
       try {
         const next = await fetcher(swap.id);
         if (alive) onUpdateRef.current(next);
       } catch {
         // Transient: retry next tick.
+      } finally {
+        inFlight = false;
       }
     };
     const handle = window.setInterval(() => void tick(), 10_000);

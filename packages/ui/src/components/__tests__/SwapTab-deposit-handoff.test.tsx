@@ -371,13 +371,19 @@ test('pending trade polling keeps saved amounts through failure, reset and a lat
   let late!: (state: SwapInFlight['state']) => void;
   const delayed = new Promise<SwapInFlight['state']>(resolve => { late = resolve; });
   let calls = 0;
-  const fetch = (id: string) => fetchTrocadorSwapStatus({
-    api: { getBaseUrl: () => 'https://other.example', getSwap: notInThisTest },
-    trocador: { status: async () => ++calls === 1 ? delayed : { state: 'failed', reason: 'Provider expired' } },
-  }, id, undefined);
+  const fetch = async (id: string) => {
+    const observation = await fetchTrocadorSwapStatus({
+      api: { getBaseUrl: () => 'https://other.example', getSwap: notInThisTest },
+      trocador: { status: async () => ++calls === 1 ? delayed : { state: 'failed', reason: 'Provider expired' } },
+    }, id, undefined);
+    return { ...observation, toAmountEstimateAtomic: '0' };
+  };
   const m = await mountOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, () => false, undefined, undefined, fetch);
   await m.store.update(s => { s.wizards[TROCADOR_WIZARD_ID]!.fields.step = 3; });
   await settle();
+  assert.ok(tick);
+  tick(); tick(); await settle();
+  assert.equal(calls, 1, 'a slow status read has no overlapping requests in the same view');
   await m.reopen();
   assert.ok(tick, 'pending restored trade starts polling');
   tick(); tick(); await settle();

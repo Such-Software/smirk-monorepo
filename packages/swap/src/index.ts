@@ -42,6 +42,7 @@ export type {
   SwapStartParams,
   SwapStarted,
   SwapStatus,
+  SwapStatusObservation,
 } from './types';
 
 export {
