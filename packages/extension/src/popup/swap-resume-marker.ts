@@ -65,3 +65,32 @@ export function readSwapReminder(storage: Storage, scope: string, now: number): 
   }
   return result;
 }
+
+// v0.3.2 kept one wallet-level hint in extension storage. It has no backend or trade ID.
+export const LEGACY_SWAP_RESUME_KEY = 'smirk.swap-resume.v1';
+export interface LegacySwapReminder { fingerprint: string; pair: string; supportedPair: NativePairId | null; funded: boolean; savedAt: number }
+
+export function legacySwapReminder(value: unknown, fingerprint: string): LegacySwapReminder | null {
+  if (!value || typeof value !== 'object' || !/^[a-zA-Z0-9_-]{1,128}$/.test(fingerprint)) return null;
+  const row = value as Record<string, unknown>;
+  if (row.schema !== 1 || row.fingerprint !== fingerprint || typeof row.pair !== 'string' || !/^[a-z]{3}-[a-z]{3}$/.test(row.pair)
+      || typeof row.fundsMayHaveLeft !== 'boolean' || !Number.isSafeInteger(row.savedAt)) return null;
+  const pair = row.pair;
+  return { fingerprint, pair, supportedPair: /^(btc|ltc)-(wow|xmr)$/.test(pair) ? pair as NativePairId : null,
+    funded: row.fundsMayHaveLeft, savedAt: row.savedAt as number };
+}
+
+function dismissalKey(marker: LegacySwapReminder) { return 'smirk.swap-reminder.legacy-dismissed.' + marker.fingerprint; }
+function dismissalValue(marker: LegacySwapReminder) { return JSON.stringify([marker.pair, marker.savedAt, marker.funded]); }
+
+export function dismissLegacySwapReminder(storage: Storage, marker: LegacySwapReminder): void {
+  storage.setItem(dismissalKey(marker), dismissalValue(marker));
+}
+
+export async function readLegacySwapReminder(local: Pick<chrome.storage.StorageArea, 'get'>, fingerprint: string, dismissals: Storage): Promise<LegacySwapReminder | null> {
+  const rows = await local.get(LEGACY_SWAP_RESUME_KEY);
+  const marker = legacySwapReminder(rows[LEGACY_SWAP_RESUME_KEY], fingerprint);
+  if (!marker) return null;
+  try { if (dismissals.getItem(dismissalKey(marker)) === dismissalValue(marker)) return null; } catch { /* Keep the hint visible. */ }
+  return marker;
+}

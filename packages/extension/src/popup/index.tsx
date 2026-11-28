@@ -274,7 +274,7 @@ import { NativeSwapSession, type NativeSwapSessionView } from './native-swap-ses
 import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
-import { clearRecoveredReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
+import { clearRecoveredReminder, dismissLegacySwapReminder, LEGACY_SWAP_RESUME_KEY, readLegacySwapReminder, type LegacySwapReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
 import { activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
@@ -1009,6 +1009,31 @@ function App() {
     window.addEventListener('focus', refresh);
     return () => { window.removeEventListener('storage', refresh); window.removeEventListener('focus', refresh); };
   }, [activeWindowScope, nativeManager]);
+  const [legacyMarker, setLegacyMarker] = useState<LegacySwapReminder | null>(null);
+  useEffect(() => {
+    const fingerprint = nativeWallet?.fingerprint, storage = globalThis.chrome?.storage;
+    if (!fingerprint || !storage?.local) { setLegacyMarker(null); return; }
+    let generation = 0;
+    const refresh = () => {
+      const attempt = ++generation;
+      void readLegacySwapReminder(storage.local, fingerprint, localStorage).then(marker => {
+        if (attempt === generation) setLegacyMarker(marker);
+      }).catch(() => { if (attempt === generation) setLegacyMarker(null); });
+    };
+    const changed = (changes: Record<string, unknown>, area: string) => {
+      if (area === 'local' && Object.hasOwn(changes, LEGACY_SWAP_RESUME_KEY)) refresh();
+    };
+    refresh();
+    storage.onChanged?.addListener(changed);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('storage', refresh);
+    return () => {
+      ++generation;
+      storage.onChanged?.removeListener(changed);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('storage', refresh);
+    };
+  }, [nativeWallet?.fingerprint]);
   const [activeWindowError, setActiveWindowError] = useState('');
   useLayoutEffect(() => {
     setActiveWindowError('');
@@ -2915,7 +2940,8 @@ function App() {
     fullUnlock: walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64,
     hasRetainedSession: nativeManager !== null, draft: nativeDraft });
   const resume = !activeWindow && !nativeManager && savedReminder?.scope === activeWindowScope ? savedReminder?.marker : null;
-  const activeSwapLink = (activeWindow || activeWindowError || resume) && <div>
+  const legacy = !activeWindow && !nativeManager && scope && legacyMarker?.fingerprint === scope.fingerprint ? legacyMarker : null;
+  const activeSwapLink = (activeWindow || activeWindowError || resume || legacy) && <div>
     {activeWindow && <button data-testid="view-active-swap" onClick={() => {
       setActiveWindowError('');
       void openActiveWindow().catch(() => setActiveWindowError('Could not open the active swap. Review Saved swaps to continue.'));
@@ -2924,6 +2950,21 @@ function App() {
       patchNativeDraft(scope, {field:'pair', value:resume.pair});
       void router.navigate(resume.recoverable ? 'swap/native/saved' : 'swap/native/browse');
     }}>{resume.recoverable ? 'Resume swap' : 'Return to swap offers'}</button>{resume.funded && <p>Your coin may still be locked in this swap.</p>}</>}
+    {legacy && <div data-testid="legacy-swap-reminder">
+      <p>Your previous wallet version recorded an unfinished {legacy.pair.toUpperCase().replace('-', '/')} swap.
+        {legacy.funded ? ' Your coin may still be locked.' : ''} Select the backend you used for this swap.</p>
+      {legacy.supportedPair && <button data-testid="review-legacy-swap" onClick={() => {
+        const current = nativeScopeNow();
+        if (!legacy.supportedPair || !scope || !current || !sameNativeDraftScope(scope, current) ||
+            walletStateRef.current?.kind !== 'unlocked' || current.fingerprint !== legacy.fingerprint) return;
+        patchNativeDraft(scope, {field:'pair', value:legacy.supportedPair});
+        void router.navigate('swap/native/saved');
+      }}>Review saved swaps</button>}
+      <button data-testid="dismiss-legacy-swap" onClick={() => {
+        try { dismissLegacySwapReminder(localStorage, legacy); setLegacyMarker(null); }
+        catch { setActiveWindowError('Could not save your reminder preference.'); }
+      }}>Dismiss reminder</button>
+    </div>}
     {activeWindowError && <p role="status">{activeWindowError}</p>}
   </div>;
   return (
