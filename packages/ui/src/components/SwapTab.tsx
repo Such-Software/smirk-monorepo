@@ -1786,6 +1786,7 @@ function StatusStep({
   // fresh one, perpetually delaying the first poll. Reading the
   // latest callbacks from refs lets the timer survive renders and
   // still pick up the freshest closures.
+  const [unavailableOrder, setUnavailableOrder] = useState<string | null>(null);
   const onUpdateRef = useRef(onUpdate);
   const onFetchStatusRef = useRef(onFetchStatus);
   useEffect(() => {
@@ -1805,9 +1806,12 @@ function StatusStep({
       inFlight = true;
       try {
         const next = await fetcher(swap.id);
-        if (alive) onUpdateRef.current(next);
+        if (alive && next.id === swap.id) {
+          setUnavailableOrder(null);
+          onUpdateRef.current(next);
+        }
       } catch {
-        // Transient: retry next tick.
+        if (alive) setUnavailableOrder(swap.id);
       } finally {
         inFlight = false;
       }
@@ -1852,6 +1856,9 @@ function StatusStep({
         <Row label="Status">
           <span data-testid="swap-status-state">{statusLabel(swap.state, swap.toAsset)}</span>
         </Row>
+        {!terminal && unavailableOrder === swap.id && <span role="status" data-testid="swap-status-unavailable">
+          Live update unavailable. Showing the saved status and checking again.
+        </span>}
         <Row label="From">
           {(() => {
             const a = safeAtomicBigInt(swap.fromAmountAtomic, 'fromAmountAtomic');

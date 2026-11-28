@@ -54,6 +54,17 @@ test('a trade recorded at another backend is not looked up at this one', async (
   assert.equal(status.toAmountEstimateAtomic, '');
 });
 
+test('a stale nonterminal mirror cannot report a successful live status check', async () => {
+  const {d} = deps(A);
+  const get = d.api.getSwap;
+  d.api.getSwap = async id => {
+    const response = await get(id);
+    return {...response, data: {...response.data!, status:'new'}};
+  };
+  d.trocador.status = async () => {throw Error('provider unavailable');};
+  await assert.rejects(fetchTrocadorSwapStatus(d, TRADE, A), /provider unavailable/);
+});
+
 test('the recording backend can report an actual zero amount', async () => {
   const { d } = deps(A);
   d.api.getSwap = (async () => ({ status: 200, data: { from_asset: 'btc', to_asset: 'ltc',

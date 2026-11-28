@@ -45,8 +45,7 @@ export async function fetchTrocadorSwapStatus(
   // non-terminal, ALSO query Trocador direct and prefer the
   // direct state. Terminal backend statuses (finished /
   // refunded / expired / error) are trusted as-is because the
-  // backend mirror won't regress past those. If both calls
-  // fail, fall through to whichever returned data.
+  // backend mirror won't regress past those. A nonterminal mirror may be stale.
   // A trade recorded at another backend is not looked up here: asking this
   // backend would tell its operator about a trade made while on another one,
   // with this backend's session, and that record is not here anyway.
@@ -70,18 +69,9 @@ export async function fetchTrocadorSwapStatus(
       ...(r.refund_address ? { refundAddress: r.refund_address } : {}),
     });
     if (!backendTerminal) {
-      // Augment with Trocador direct. Best-effort: a Trocador
-      // outage shouldn't tank the polling loop; keep the
-      // backend's state as a fallback.
-      try {
-        const live = await deps.trocador.status(id);
-        state = live;
-      } catch (e) {
-        console.warn(
-          '[swap] Trocador direct status fallback failed; using backend state',
-          e,
-        );
-      }
+      // A missed webhook can leave the mirror saying "awaiting deposit" after
+      // funds moved. Preserve the wallet's last observation if the live read fails.
+      state = await deps.trocador.status(id);
     }
     return {
       id,

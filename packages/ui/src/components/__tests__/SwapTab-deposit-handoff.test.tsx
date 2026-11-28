@@ -363,6 +363,28 @@ async function mountTrocadorStatus(trade: SwapInFlight): Promise<Mounted> {
   return current;
 }
 
+test('a failed provider refresh preserves the order and clears its warning after reconnection', async () => {
+  let tick: (() => void) | undefined;
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+    setInterval: (fn: () => void) => { tick = fn; return 1; }, clearInterval: () => {},
+  } });
+  let offline = true;
+  const fetch = async () => {
+    if (offline) throw Error('offline');
+    return TROCADOR_DEPOSIT;
+  };
+  const m = await mountOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, () => false, undefined, undefined, fetch);
+  await m.store.update(s => { s.wizards[TROCADOR_WIZARD_ID]!.fields.step = 3; });
+  await settle();
+  assert.ok(tick);
+  tick(); await settle();
+  assert.ok(byTestId(m.root, 'swap-status-unavailable'));
+  assert.equal(((await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields.inFlight as SwapInFlight).id, TROCADOR_DEPOSIT.id);
+  offline = false;
+  tick(); await settle();
+  assert.equal(byTestId(m.root, 'swap-status-unavailable'), null);
+});
+
 test('pending trade polling keeps saved amounts through failure, reset and a late response', async () => {
   let tick: (() => void) | undefined;
   Object.defineProperty(globalThis, 'window', { configurable: true, value: {
