@@ -73,3 +73,14 @@ test('a reopened recovery re-checks the chain before any payment action is offer
   assert.equal(byTestId(root,'native-saved-check-first'),null);assert.ok(!isDisabled(byTestId(root,'native-saved-retry-claim')!));
  }finally{render(null,root as never);restore();}
 });
+
+test('Saved swaps says how many other-swap releases were skipped and warns when several candidates remain',()=>{
+ const restore=installMiniDom(),root=miniDocument.createElement('div');
+ const view={closed:false,busy:false,foregroundSuspended:false,mode:'same-profile',phase:'deposit-verified',metadata:{signedDeposit:{transaction32:'bb'.repeat(32)}},effect:null,claimCredit:null,
+  messages:[{digest32:'01'.repeat(32)},{digest32:'02'.repeat(32)}],listening:false,messageScan:'elapsed',skippedForeign:2};
+ try{
+  render(h(NativeFollowerRecoveryPanel,{available:true,busy:false,activeSession:false,view,relays:['wss://r'],onOpen(){},onAction(){},onMessage(){},onScan(){},onResume(){},onClose(){}} as never),root as never);
+  assert.match(byTestId(root,'native-saved-skipped-foreign')!.textContent,/Skipped 2 release messages from other swaps/);
+  assert.ok(byTestId(root,'native-saved-release-hint'));
+ }finally{render(null,root as never);restore();}
+});

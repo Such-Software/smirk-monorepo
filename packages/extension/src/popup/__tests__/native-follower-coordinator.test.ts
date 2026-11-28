@@ -202,16 +202,23 @@ test('a mempool deposit (evidence 503 five times) keeps polling and then progres
  assert.deepEqual(new Set(probes),new Set([f.coordinator.view().signedDeposit!.txid32]));
 });
 
-test('a mined deposit below ten confirmations, a throttled read and the owner refusing too few confirmations all keep the session waiting',async()=>{
+test('a mined deposit below ten confirmations and a throttled read keep the session waiting; only ten confirmations reach the owner',async()=>{
  const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
- const answers:unknown[]=[{state:'pending',confirmations:3},'throw-throttled',{state:'unreachable',confirmations:null},{state:'ready',confirmations:10},{state:'ready',confirmations:10}];
+ const answers:unknown[]=[{state:'pending',confirmations:3},'throw-throttled',{state:'unreachable',confirmations:null},{state:'pending',confirmations:9},{state:'ready',confirmations:10}];
  f.io.probePrivacyEvidence=async()=>{const next=answers.shift();if(next==='throw-throttled')throw new TypeError('Failed to fetch: Request throttled');return next as never;};
  let ownerCalls=0;const real=(f.owner as any).observeDeposit;
- (f.owner as any).observeDeposit=async()=>{ownerCalls++;if(ownerCalls===1)throw {kind:'Refused',cause:'WOW deposit confirmations insufficient'};return real();};
+ (f.owner as any).observeDeposit=async()=>{ownerCalls++;return real();};
  await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().depositWait?.confirmations,3);assert.equal(ownerCalls,0);
  await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().depositWait?.reason,'unreachable');assert.equal(f.coordinator.view().depositWait?.confirmations,3);
  await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().phase,'deposit-unknown');
- await f.coordinator.observeDeposit();assert.equal(ownerCalls,1);assert.equal(f.coordinator.view().depositWait?.reason,'pending');
+ await f.coordinator.observeDeposit();assert.equal(ownerCalls,0,'nine confirmations never reach native verification');assert.equal(f.coordinator.view().depositWait?.confirmations,9);
  assert.notEqual(f.coordinator.view().phase,'closed');assert.equal(f.calls.close,undefined);
- await f.coordinator.observeDeposit();assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.coordinator.view().depositWait,null);
+ await f.coordinator.observeDeposit();assert.equal(ownerCalls,1);assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.coordinator.view().depositWait,null);
+});
+
+test('a native refusal closes the owner, so the session ends honestly instead of pretending to wait',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
+ f.io.probePrivacyEvidence=async()=>({state:'ready',confirmations:12});
+ (f.owner as any).observeDeposit=async()=>{throw Object.assign(new Error('Protocol journal refused: artifact.'),{diagnosticCause:'WOW deposit confirmations insufficient'});};
+ await assert.rejects(f.coordinator.observeDeposit());assert.equal(f.coordinator.view().phase,'closed');
 });

@@ -40,7 +40,9 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
    {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='pending'?'The WOW lock is not mined yet. This is normal for a few minutes. Check again shortly.':'The backend did not answer. Nothing changed. Check again shortly.'}{view.depositWait.checkedAt?` Last checked at ${new Date(view.depositWait.checkedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}.`:''}</p>}
    <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
-    <p role="status">Release scan: {view.messageScan}.</p><p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 5 minutes.</p>
+    <p role="status">Release scan: {view.messageScan}.</p>
+    {Boolean(view.skippedForeign)&&<p role="status" data-testid="native-saved-skipped-foreign">Skipped {view.skippedForeign} release {view.skippedForeign===1?'message':'messages'} from other swaps on this relay.</p>}
+    {view.messages.length>1&&<p data-testid="native-saved-release-hint">The relay may hold release messages from other swaps. Only the one for this swap verifies; a message from another swap closes recovery, and reopening it skips that message.</p>}<p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 5 minutes.</p>
     <Button testid="native-saved-scan" disabled={!live||view.listening||!props.relays.length} onClick={()=>{if(live&&!view.listening&&props.relays.length)props.onScan();}}>Scan selected relays for release messages</Button>
     <label>Paste an encrypted maker release event<textarea data-testid="native-saved-message" maxLength={73728} value={text} disabled={!live}
      onInput={event=>{if(live)setText(event.currentTarget.value);}} style={{display:'block',width:'100%',boxSizing:'border-box'}}/></label>

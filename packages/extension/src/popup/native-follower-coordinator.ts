@@ -3,7 +3,8 @@ import {nativeChainPair} from '@smirk/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
-import { depositNotYet, transientEvidenceError, type EvidenceProbe, type ProbeOutcome } from './native-evidence-probe';
+import { transientEvidenceError, type EvidenceProbe, type ProbeOutcome } from './native-evidence-probe';
+import { rememberForeignRelease, releaseNotForThisSwap } from './native-foreign-releases';
 /** A probe answers a bare state or a state with the observed confirmation count. */
 export type EvidenceProbeAnswer=EvidenceProbe|ProbeOutcome;
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
@@ -273,12 +274,18 @@ export class NativeFollowerCoordinator {
       this.#check();
       if(answer.state==='pending'||answer.state==='unreachable'){waiting(answer.state,answer.confirmations);return;}
     }
-    // The owner's own "confirmations insufficient" is the same not-yet, should the floors ever disagree.
-    try{this.#economic=await this.#owner.observeDeposit();}
-    catch(error){this.#check();if(depositNotYet(error)){waiting('pending',null);return;}throw error;}
+    // Any native refusal, including its own "confirmations insufficient", stops and closes the native owner, so it
+    // cannot be treated as not yet here: the session ends honestly and the probe floor above keeps it from happening.
+    this.#economic=await this.#owner.observeDeposit();
     this.#check();this.#checked();this.#depositWait=null;this.#phase='deposit-observed';});}
   prepareClaim(digest32:string):Promise<void>{this.#require('deposit-observed');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='claim')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
-    return this.#run(async()=>{this.#economic=await this.#owner.prepareClaim(selected.wire);this.#check();this.#phase='claim-ready';});}
+    let session32:string|null=null;try{session32=this.#owner.observe().session32;}catch{/* diagnostics only */}
+    return this.#run(async()=>{
+      try{this.#economic=await this.#owner.prepareClaim(selected.wire);}
+      // A release from another swap fails authentication and closes the native owner. Remember it so the recovery
+      // reopened from the file does not offer it again.
+      catch(error){if(session32&&releaseNotForThisSwap(error))rememberForeignRelease(session32,digest32);throw error;}
+      this.#check();this.#phase='claim-ready';});}
   prepareSwipe():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSwipe();this.#check();this.#phase='swipe-ready';});}
   prepareSweep():Promise<void>{this.#require('deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSweep();this.#check();this.#phase='sweep-prepared';});}
   signSweep():Promise<void>{this.#require('sweep-prepared');return this.#run(async()=>{this.#economic=await this.#owner.signSweep();this.#check();this.#phase='sweep-signed';});}

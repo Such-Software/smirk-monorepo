@@ -3583,7 +3583,10 @@ const followerFailures=new WeakMap<object,Readonly<{primary:unknown;cleanup:read
 function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]):never {
   try{const e=primary as {name?:string;message?:unknown;stack?:unknown;cause?:unknown};console.error('[swap-owner] follower owner failure',{name:e?.name,cause:e?.cause,message:String(e?.message??primary).slice(0,500),stack:String(e?.stack??'').slice(0,2500),cleanup:cleanup.length});}catch{/* diagnostics only */}
   let error:ProtocolOwnerRefusal;try{error=followerRefusal(primary);}catch{error=new ProtocolOwnerRefusal('artifact');}
-  followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));throw error;
+  followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));
+  // Diagnostic only: the native cause string, so presentation can tell another swap's release from a real failure.
+  try{const cause=(primary as {cause?:unknown})?.cause;if(typeof cause==='string'&&cause.length<=128)Object.defineProperty(error,'diagnosticCause',{value:cause,enumerable:false});}catch{/* diagnostics only */}
+  throw error;
 }
 /** The reverse leader tail reuses the native leader engine and its fixed catalog diagnostics. */
 function throwReverseLeaderFailure(primary:unknown,cleanup:readonly unknown[]):never {

@@ -69,7 +69,8 @@ export function nextAutoStep(taker: Taker, fundConsented: boolean): AutoStep | n
     }
     case 'deposit-submitted': case 'deposit-unknown': return { action: 'observe-deposit', poll: true };
     case 'deposit-observed': {
-      const claim = taker.messages.find(m => m.stage === 'claim');
+      // The newest release is this swap's; an older one on the relay may belong to another swap.
+      const claim = [...taker.messages].reverse().find(m => m.stage === 'claim');
       return claim ? { action: 'prepare-claim', id: claim.digest32 } : taker.listening ? { action: 'observe-deposit', poll: true } : { action: 'listen' };
     }
     case 'claim-ready': return { action: 'dispatch-claim' };

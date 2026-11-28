@@ -15,7 +15,7 @@ import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/com
 import type {NativeFollowerRecoveryController} from '../native-follower-recovery-controller';
 const flush=()=>new Promise<void>(yes=>setImmediate(yes));
 function deferred(){let resolve!:()=>void,reject!:(error:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
-let probeResult:"ready"|"pending"|"unreachable"|"refused"="ready";let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
+let probeResult:"ready"|"pending"|"unreachable"|"refused"="ready";const foreign=new Set<string>();let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
 beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body');Object.defineProperty(document,'body',{configurable:true,value:body});Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>true});});
 afterEach(()=>{render(null,body as unknown as Element);restore();});
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
@@ -39,7 +39,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),depositNotYet:(error:any)=>error?.cause==="WOW deposit confirmations insufficient",
+ const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -159,12 +159,7 @@ test('reverse authenticated restore uses historical support without new funding 
  for(const state of ['pending','unreachable'] as const){probeResult=state;await controller.request('observe-deposit');
   assert(!f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,state);}
  probeResult='ready';
- // Native verification refusing too few confirmations is the same not-yet: recovery stays open.
- f.failExecution({kind:'Refused',cause:'WOW deposit confirmations insufficient'});
- await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));
- assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,'pending');assert(!f.calls.includes('native-close'));
- f.failExecution(false);
- await controller.request('observe-deposit');assert.equal(controller.view().depositWait,null);
+ await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().depositWait,null);
  f.revokeReverse();const before=f.calls.slice();assert.throws(()=>controller.request('observe-deposit'));assert.deepEqual(f.calls,before);
  await controller.close();assert(f.calls.includes('native-close'));
 });
@@ -177,4 +172,23 @@ test('reverse source refusal after native restore joins the retained child and c
 
 test('reverse recovery uses the authenticated restored pair for historical source selection',async()=>{
  for(const utxo of ['btc','ltc'] as const)for(const privacy of ['xmr','wow'] as const){const f=await fixture(true,nativePairFromAssets(utxo,privacy));const controller=await f.open();assert(f.calls.includes('reverse-support'));assert(!f.calls.some(call=>call.startsWith('execute-')));await controller.close();assert(f.calls.includes('native-close'));}
+});
+
+test('a scan keeps the newest releases, lists them newest first, and a reopened recovery skips one that failed for this swap',async()=>{
+ const f=await fixture(),controller=await f.open();
+ const text=(n:number)=>JSON.stringify({id:hash(60+n),created_at:1_000+n});
+ for(let n=0;n<12;n++)controller.addMessage(text(n));
+ const listed=controller.view().messages.map(row=>row.digest32);
+ assert.equal(listed.length,8,'the oldest are evicted, not the newest');
+ assert.deepEqual(listed,[11,10,9,8,7,6,5,4].map(n=>bytesToHex(sha256(new TextEncoder().encode(text(n))))),'newest first');
+ // The newest is another swap's release: authentication fails, native recovery closes.
+ f.failExecution({kind:'Refused',cause:'SMSG authentication failed'});
+ const pending=controller.request('prepare-claim',listed[0]),rejected=assert.rejects(pending);await approve();await rejected;
+ assert.equal(controller.view().closed,true);
+ f.failExecution(false);
+ const reopened=await f.open();
+ for(let n=0;n<12;n++)reopened.addMessage(text(n));
+ assert.equal(reopened.view().skippedForeign,1);
+ assert(!reopened.view().messages.some(row=>row.digest32===listed[0]),'the failed release is not offered again');
+ await reopened.close();
 });
