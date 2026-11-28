@@ -14,7 +14,6 @@ import {
   api,
   deriveNostrIdentity,
   buildProfileEvent,
-  resolvePublishRelays,
   loadCapabilities,
   NostrClient,
   PROFILE_KIND,
@@ -24,6 +23,9 @@ import {
   requireNostrKeySource,
 } from '@smirk/core';
 
+import { readRelaySnapshot } from './feed-sources';
+import { verifyEvent } from 'nostr-tools/pure';
+import { backendScope } from './backend-generation';
 import { nip05HomeDomain } from './nip05';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 
@@ -38,6 +40,25 @@ export type PublishNip05Result =
   | { ok: true; nip05: string }
   | { ok: false; reason: 'no-handle' | 'no-relays' | 'failed'; detail?: string };
 
+export async function profileTarget(assertSession: () => void) {
+  const scope = backendScope(api),
+    style = api.getWalletApiStyle();
+  const current = () => {
+    assertSession();
+    if (!scope.current() || api.getWalletApiStyle() !== style)
+      throw Error('The profile publishing backend changed.');
+  };
+  current();
+  const caps = await loadCapabilities(api);
+  current();
+  const relay = caps?.messaging?.relay_url || null;
+  return {
+    relay,
+    current,
+    description: relay ? ' and publish your primary profile to ' + relay : '',
+  };
+}
+
 /**
  * Publish an account-0 kind-0 profile advertising `nip05 = <username>@<homeDomain>`.
  * Fetches any existing kind-0 on our relays and MERGES (never clobbers a user's
@@ -46,35 +67,51 @@ export type PublishNip05Result =
  */
 export async function publishNip05Profile(
   identity: NostrIdentity,
-  assertSession: () => void,
+  target: Awaited<ReturnType<typeof profileTarget>>,
 ): Promise<PublishNip05Result> {
   try {
-    const username = (await api.getMySmirkUsername()).data;
+    target.current();
+    if (!target.relay) return { ok: false, reason: 'no-relays' };
+    const relays = [target.relay];
+    const response = await api.getMySmirkUsername();
+    target.current();
+    if (response.error) throw Error('Could not read the handle from this backend.');
+    const username = response.data;
     if (!username) return { ok: false, reason: 'no-handle' };
-    const caps = await loadCapabilities(api);
-    const relays = resolvePublishRelays(
-      caps?.messaging?.relay_url,
-      caps?.feed?.extra_relays ? { publicFallback: caps.feed.extra_relays } : {},
-    );
-    if (!relays.length) return { ok: false, reason: 'no-relays' };
     const nip05 = `${username}@${nip05HomeDomain()}`;
     const client = new NostrClient();
     try {
       let base: NostrProfile = {};
-      const existing = await client.querySync(relays, [
+      const existing: { id: string; created_at: number; content: string }[] = [];
+      await readRelaySnapshot(
+        target.relay,
         { kinds: [PROFILE_KIND], authors: [identity.pubkeyHex], limit: 1 },
-      ]);
-      const prev = existing[0];
-      if (prev?.content) {
-        try {
-          base = JSON.parse(prev.content) as NostrProfile;
-        } catch {
-          /* unparseable prior profile → start clean */
-        }
+        new AbortController().signal,
+        (event) => {
+          if (
+            event.kind === PROFILE_KIND &&
+            event.pubkey === identity.pubkeyHex &&
+            verifyEvent(event)
+          )
+            existing.push(event);
+        },
+      );
+      target.current();
+      const prev = existing.sort(
+        (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
+      )[0];
+      if (prev) {
+        if (prev.created_at >= Math.floor(Date.now() / 1000))
+          throw Error('The current profile is newer. Check your clock and try again.');
+        const parsed: unknown = JSON.parse(prev.content);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+          throw Error('The current profile could not be merged.');
+        base = parsed as NostrProfile;
       }
-      assertSession();
+      target.current();
       const event = buildProfileEvent(identity, { ...base, name: base.name ?? username, nip05 });
       await client.publish(relays, event);
+      target.current();
     } finally {
       client.close();
     }
@@ -94,11 +131,12 @@ export async function publishNip05Profile(
  */
 export async function linkPrimaryNostrIdentity(wallet: UnlockedWallet): Promise<void> {
   try {
-    await authorizeOperation('sign', wallet, 'Link your identity and publish your profile');
-    assertOperationSession(wallet);
+    const target = await profileTarget(() => assertOperationSession(wallet));
+    await authorizeOperation('sign', wallet, 'Link your primary identity' + target.description);
+    target.current();
     const primary = deriveNostrIdentity(requireNostrKeySource(wallet), 0);
     const r = await api.linkNostr(primary);
-    if (r.data?.nostrPubkey) await publishNip05Profile(primary, () => assertOperationSession(wallet));
+    if (r.data?.nostrPubkey === primary.pubkeyHex) await publishNip05Profile(primary, target);
   } catch {
     /* non-fatal: claiming the handle already succeeded */
   }

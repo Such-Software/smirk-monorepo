@@ -1,4 +1,6 @@
-import { uiDrafts } from '../singletons';
+import { storage, uiDrafts } from '../singletons';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex } from '@noble/hashes/utils';
 import { useDraft } from '../ui-drafts-hook';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
@@ -13,6 +15,21 @@ import {
   type PostingRequirement,
   type UnlockedWallet,
 } from '@smirk/core';
+import { backendScope } from '../backend-generation';
+import {
+  feedScopeKey,
+  fetchReadFeed,
+  homeFeed,
+  parseFeeds,
+  persistFeedChoice,
+  readFeed,
+  sourceId,
+  type FeedChoice,
+  type FeedPreferences,
+  type ReadFeed,
+} from '../feed-sources';
+import { PublicRoom } from './public-room';
+import { publishReviewedNote } from '../feed-publish';
 import { IdentityPicker, type PickerIdentity } from '@smirk/ui';
 import { feedTimeAgo } from '../format';
 import { PremiumPurchase } from './premium-purchase';
@@ -44,34 +61,222 @@ export function FeedNote({ note, nowMs }: { note: DisplayNote; nowMs: number }) 
         <span style={{ fontFamily: 'var(--smirk-font-family-mono, monospace)' }}>{who}</span>
         <span>{feedTimeAgo(note.createdAt, nowMs)}</span>
       </div>
-      <div style={{ fontSize: 13, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+      <div
+        style={{ fontSize: 13, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+      >
         {note.content}
       </div>
     </div>
   );
 }
 
-/**
- * Feed tab: the operator-curated public Nostr feed (kind-1 notes by the owner +
- * allowlist over the relay) plus compose. Opt-in: this route only mounts when the
- * backend advertises a `feed` capability, so the whole surface is absent on a
- * feed-less instance. Reading is always available; POSTING is capability-gated by
- * the relay's write policy via {@link postingRequirement} (open / needs-premium).
- */
-export function FeedRoute({
-  wallet,
-  caps,
-}: {
-  wallet: UnlockedWallet;
-  caps: BackendCapabilities | null;
-}) {
+type FeedProps = { wallet: UnlockedWallet; caps: BackendCapabilities | null };
+
+export function FeedRoute(props: FeedProps) {
+  const key = feedScopeKey(props.wallet.fingerprint, api.getBaseUrl(), api.getWalletApiStyle());
+  return <FeedHome key={key} {...props} preferenceKey={key} />;
+}
+
+function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: string }) {
+  const [prefs, setPrefs] = useState<FeedPreferences | null>(null),
+    [error, setError] = useState('');
+  const [relay, setRelay] = useState(''),
+    [filter, setFilter] = useState(''),
+    [editing, setEditing] = useState(false),
+    [room, setRoom] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    let revision = 0;
+    const load = async () => {
+      const request = ++revision;
+      try {
+        const data = parseFeeds(await storage.get(preferenceKey));
+        if (alive.current && request === revision) {
+          setPrefs(data);
+          setError('');
+        }
+      } catch {
+        if (alive.current && request === revision) setError('Saved feeds could not be loaded.');
+      }
+    };
+    const off = storage.subscribe((key) => {
+      if (key === preferenceKey) void load();
+    });
+    void load();
+    return () => {
+      alive.current = false;
+      off();
+    };
+  }, [preferenceKey]);
+  async function change(action: FeedChoice) {
+    const updated = await persistFeedChoice(storage, preferenceKey, action);
+    if (alive.current) {
+      setPrefs(updated);
+      setError('');
+    }
+  }
+  function report(operation: () => Promise<void>) {
+    void Promise.resolve()
+      .then(operation)
+      .catch((e) => {
+        if (alive.current)
+          setError(e instanceof Error ? e.message : 'Feed preferences could not be saved.');
+      });
+  }
+  const source = prefs?.sources.find((entry) => sourceId(entry) === prefs.selected);
+  if (room) return <PublicRoom wallet={wallet} caps={caps} onBack={() => setRoom(false)} />;
+  return (
+    <section style={{ display: 'grid', gap: 12, padding: 12, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>Feed</h2>
+        <button type="button" onClick={() => setRoom(true)}>
+          Public room
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {prefs && (
+        <>
+          {prefs.sources.length > 0 && (
+            <label>
+              Read feed{' '}
+              <select
+                style={{ maxWidth: '100%' }}
+                value={prefs.selected}
+                onChange={(e) => {
+                  const id = e.currentTarget.value;
+                  report(() => change({ select: id }));
+                }}
+              >
+                <option value={homeFeed}>Community</option>
+                {prefs.sources.map((entry) => (
+                  <option key={sourceId(entry)} value={sourceId(entry)}>
+                    {entry.filter ? entry.filter + ' · ' : ''}
+                    {entry.relay}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button type="button" onClick={() => setEditing(!editing)} aria-expanded={editing}>
+            {editing ? 'Close feed settings' : 'Manage read feeds'}
+          </button>
+          {editing && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <label>
+                Relay URL{' '}
+                <input
+                  type="url"
+                  style={{ width: '100%', boxSizing: 'border-box' }}
+                  value={relay}
+                  maxLength={2048}
+                  placeholder="wss://relay.example"
+                  onInput={(e) => setRelay(e.currentTarget.value)}
+                />
+              </label>
+              <label>
+                Author or hashtag (optional){' '}
+                <input
+                  style={{ width: '100%', boxSizing: 'border-box' }}
+                  value={filter}
+                  maxLength={72}
+                  placeholder="npub… or #topic"
+                  onInput={(e) => setFilter(e.currentTarget.value)}
+                />
+              </label>
+              <p style={{ margin: 0, fontSize: 12 }}>
+                Adding a feed connects this device to that relay to read public notes.
+              </p>
+              <button
+                type="button"
+                disabled={!relay.trim()}
+                onClick={() =>
+                  report(async () => {
+                    await change({ add: readFeed(relay, filter) });
+                    if (alive.current) {
+                      setRelay('');
+                      setFilter('');
+                      setEditing(false);
+                    }
+                  })
+                }
+              >
+                Add and read
+              </button>
+              {source && (
+                <button
+                  type="button"
+                  onClick={() => report(() => change({ remove: sourceId(source) }))}
+                >
+                  Remove selected feed
+                </button>
+              )}
+            </div>
+          )}
+          {source ? (
+            <PersonalFeed key={sourceId(source)} source={source} />
+          ) : caps?.feed ? (
+            <CommunityFeed wallet={wallet} caps={caps} />
+          ) : (
+            <p>This backend has no community feed. Add a relay to read public notes.</p>
+          )}
+        </>
+      )}
+      {!prefs && !error && <p role="status">Loading saved feeds…</p>}
+    </section>
+  );
+}
+
+function PersonalFeed({ source }: { source: ReadFeed }) {
+  const [notes, setNotes] = useState<DisplayNote[]>([]),
+    [error, setError] = useState(''),
+    [loading, setLoading] = useState(true),
+    [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    void fetchReadFeed(source, controller.signal)
+      .then(
+        (rows) => {
+          if (!controller.signal.aborted) setNotes(rows);
+        },
+        (e) => {
+          if (!controller.signal.aborted)
+            setError(e instanceof Error ? e.message : 'Feed unavailable.');
+        },
+      )
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [source.relay, source.filter, refresh]);
+  return (
+    <div style={{ display: 'grid', gap: 8 }}>
+      <div>
+        <button type="button" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
+          Refresh feed
+        </button>
+      </div>
+      {error && (
+        <p role="alert">
+          {error}
+          {notes.length ? ' Showing the last loaded posts.' : ''}
+        </p>
+      )}
+      {loading && <p role="status">Reading public notes…</p>}
+      {!error && !loading && !notes.length && <p>No matching public notes.</p>}
+      {notes.map((note) => (
+        <FeedNote key={note.id} note={note} nowMs={Date.now()} />
+      ))}
+    </div>
+  );
+}
+
+function CommunityFeed({ wallet, caps }: FeedProps) {
   const [notes, setNotes] = useState<DisplayNote[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
-  // The post composer survives the popup closing on blur; cleared on lock and wallet switch (ui-drafts.ts).
-  const composeDraft = useDraft(uiDrafts, 'feed-compose', wallet.fingerprint, '');
-  const text = composeDraft.value;
-  const setText = (value: string) => composeDraft.set(value);
   const [sending, setSending] = useState(false);
   // A single tick source so every note's relative time stays fresh without a
   // per-note timer.
@@ -87,6 +292,18 @@ export function FeedRoute({
   // warm resume for the cached default; a non-cached one asks for a re-unlock).
   const [identities, setIdentities] = useState<PickerIdentity[]>([]);
   const [selectedPubkey, setSelectedPubkey] = useState<string>('');
+  const draftScope = JSON.stringify([
+    wallet.fingerprint,
+    api.getBaseUrl(),
+    api.getWalletApiStyle(),
+    caps?.feed?.relay_url,
+    selectedPubkey,
+  ]);
+  const draftName =
+    'feed-compose:' + bytesToHex(sha256(new TextEncoder().encode(draftScope))).slice(0, 48);
+  const composeDraft = useDraft(uiDrafts, draftName, selectedPubkey ? draftScope : null, '');
+  const text = composeDraft.value;
+  const setText = (value: string) => composeDraft.set(value);
   const [identity, setIdentity] = useState<NostrIdentity | null>(null);
   const [identityLockedLabel, setIdentityLockedLabel] = useState<string | null>(null);
 
@@ -110,6 +327,7 @@ export function FeedRoute({
   }, [wallet.mnemonic, wallet.fingerprint]);
 
   useEffect(() => {
+    setIdentity(null);
     if (!selectedPubkey) return;
     let cancelled = false;
     void resolveNostrIdentityForOrigin(wallet, '', selectedPubkey).then((id) => {
@@ -126,27 +344,46 @@ export function FeedRoute({
   // own decision and is preferred, because only the server knows the operator
   // write-allowlist; `hasPremium` is kept for the legacy fallback path against
   // an older backend that does not send it. Failures read as non-premium.
+  const [entitlement, setEntitlement] = useState<'loading' | 'known' | 'unknown'>('loading');
+  const [linkedKey, setLinkedKey] = useState<string | null>(null);
   const [hasPremium, setHasPremium] = useState(false);
   const [canPostGeneral, setCanPostGeneral] = useState<boolean | undefined>(undefined);
   // Bumped after a purchase so posting rights are re-read from the server.
   const [premiumEpoch, setPremiumEpoch] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    void api
-      .getPremiumStatus()
-      .then((r) => {
-        if (cancelled) return;
-        setHasPremium(r.data?.active ?? false);
-        setCanPostGeneral(r.data?.can_post_general);
-      })
-      .catch(() => {});
+    setEntitlement('loading');
+    setCanPostGeneral(undefined);
+    setHasPremium(false);
+    setLinkedKey(null);
+    if (caps?.messaging?.write_policy === 'premium-post') {
+      void Promise.all([api.getPremiumStatus(), api.getMe()])
+        .then(([status, me]) => {
+          if (cancelled) return;
+          if (!status.data || !me.data) {
+            setEntitlement('unknown');
+            return;
+          }
+          setLinkedKey(me.data.nostrPubkey ?? null);
+          setHasPremium(status.data.active === true);
+          setCanPostGeneral(status.data.can_post_general);
+          setEntitlement('known');
+        })
+        .catch(() => {
+          if (!cancelled) setEntitlement('unknown');
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [premiumEpoch]);
+  }, [premiumEpoch, caps?.messaging?.write_policy, wallet.fingerprint]);
 
   const feed = caps?.feed ?? null;
   const writePolicy = caps?.messaging?.write_policy;
+  const premiumPolicy = writePolicy === 'premium-post';
+  const rightsUnavailable = premiumPolicy && entitlement !== 'known';
+  const otherIdentity =
+    premiumPolicy && entitlement === 'known' && !!selectedPubkey && selectedPubkey !== linkedKey;
   const posting: PostingRequirement = feed
     ? postingRequirement({
         relayUrl: feed.relay_url,
@@ -162,43 +399,101 @@ export function FeedRoute({
   const notesApiRef = useRef<NostrNotes | null>(null);
   if (!notesApiRef.current) notesApiRef.current = new NostrNotes(clientRef.current);
 
+  const mounted = useRef(true),
+    readEpoch = useRef(0),
+    publishing = useRef(false);
+  const selection = useRef({
+    selectedPubkey,
+    identity,
+    relay: feed?.relay_url,
+    text,
+    allowed: false,
+  });
+  selection.current = {
+    selectedPubkey,
+    identity,
+    relay: feed?.relay_url,
+    text,
+    allowed: posting.kind === 'allowed' && !rightsUnavailable && !otherIdentity,
+  };
   const refresh = async () => {
     if (!feed) return;
+    const request = ++readEpoch.current;
     setLoading(true);
     setError(undefined);
     try {
       const { sources, relayUrl } = feedSourcesFromCapability(feed);
       const list = await notesApiRef.current!.fetchFeed(sources, relayUrl, { limit: 50 });
-      setNotes(list);
+      if (mounted.current && request === readEpoch.current) setNotes(list);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load the feed');
+      if (mounted.current && request === readEpoch.current)
+        setError(e instanceof Error ? e.message : 'Failed to load the feed');
     }
-    setLoading(false);
+    if (mounted.current && request === readEpoch.current) setLoading(false);
   };
 
   useEffect(() => {
+    mounted.current = true;
     void refresh();
     const client = clientRef.current;
-    return () => client?.close();
+    return () => {
+      mounted.current = false;
+      readEpoch.current++;
+      client?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feed?.relay_url]);
+  }, [JSON.stringify(feed)]);
 
   const publish = async () => {
     const body = text.trim();
-    if (!identity || !body || posting.kind !== 'allowed' || !feed) return;
+    if (
+      !composeDraft.ready ||
+      !identity ||
+      identity.pubkeyHex !== selectedPubkey ||
+      !body ||
+      !selection.current.allowed ||
+      !feed ||
+      publishing.current
+    )
+      return;
+    const scope = backendScope(api);
+    const apiStyle = api.getWalletApiStyle();
+    const destination = feed.relay_url;
+    function current() {
+      const latest = selection.current;
+      assertOperationSession(wallet);
+      if (
+        !scope.current() ||
+        api.getWalletApiStyle() !== apiStyle ||
+        !mounted.current ||
+        latest.selectedPubkey !== selectedPubkey ||
+        latest.identity !== identity ||
+        latest.relay !== destination ||
+        !latest.allowed ||
+        latest.text.trim() !== body
+      )
+        throw Error('The post, identity or destination changed. Review the post again.');
+    }
+    publishing.current = true;
     setSending(true);
     setError(undefined);
     try {
-      await authorizeOperation('sign', wallet, 'Sign and publish this post');
-      assertOperationSession(wallet);
-      const relays = [feed.relay_url, ...feed.extra_relays];
-      const note = await notesApiRef.current!.publishNote(body, identity, relays);
+      const note = await publishReviewedNote({
+        body,
+        identity,
+        destination,
+        notes: notesApiRef.current!,
+        authorize: (description) => authorizeOperation('sign', wallet, description),
+        current,
+      });
       setNotes((prev) => [note, ...prev.filter((n) => n.id !== note.id)]);
       setText('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to post');
+      if (mounted.current) setError(e instanceof Error ? e.message : 'Failed to post');
+    } finally {
+      publishing.current = false;
+      if (mounted.current) setSending(false);
     }
-    setSending(false);
   };
 
   const muted = { fontSize: 12, opacity: 0.65, lineHeight: 1.5 } as const;
@@ -209,7 +504,7 @@ export function FeedRoute({
       style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: 12 }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2 style={{ fontSize: 16, margin: 0 }}>Feed</h2>
+        <h3 style={{ fontSize: 16, margin: 0 }}>Community</h3>
         <button
           data-testid="feed-refresh"
           onClick={() => void refresh()}
@@ -228,19 +523,38 @@ export function FeedRoute({
         </button>
       </div>
 
-      {posting.kind === 'allowed' ? (
+      {rightsUnavailable && (
+        <div role="status">
+          {entitlement === 'loading'
+            ? 'Checking posting access…'
+            : 'Posting access is unavailable.'}
+          {entitlement === 'unknown' && (
+            <button onClick={() => setPremiumEpoch((n) => n + 1)}>Check again</button>
+          )}
+        </div>
+      )}
+      {posting.kind === 'allowed' && !rightsUnavailable ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {identities.length > 0 && (
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <IdentityPicker
                 identities={identities}
                 selectedPubkey={selectedPubkey}
-                onSelect={setSelectedPubkey}
+                onSelect={(key) => {
+                  selection.current = { ...selection.current, selectedPubkey: key };
+                  setSelectedPubkey(key);
+                }}
                 label="Posting as"
                 compact
                 testid="feed-identity-picker"
               />
             </div>
+          )}
+          <small style={{ overflowWrap: 'anywhere' }}>Publish to {feed?.relay_url}</small>
+          {otherIdentity && (
+            <small>
+              Choose the identity linked to your backend account to use its posting access.
+            </small>
           )}
           <textarea
             data-testid="feed-compose"
@@ -253,7 +567,12 @@ export function FeedRoute({
                   ? `Re-unlock to post as ${identityLockedLabel}`
                   : 'Unlock the wallet to post'
             }
-            disabled={!identity || sending}
+            disabled={
+              !composeDraft.ready ||
+              identity?.pubkeyHex !== selectedPubkey ||
+              otherIdentity ||
+              sending
+            }
             rows={3}
             style={{
               width: '100%',
@@ -271,7 +590,13 @@ export function FeedRoute({
           <button
             data-testid="feed-post"
             onClick={() => void publish()}
-            disabled={sending || !text.trim() || !identity}
+            disabled={
+              sending ||
+              !text.trim() ||
+              !composeDraft.ready ||
+              otherIdentity ||
+              identity?.pubkeyHex !== selectedPubkey
+            }
             style={{
               alignSelf: 'flex-end',
               padding: '6px 14px',
@@ -288,7 +613,7 @@ export function FeedRoute({
             {sending ? 'Posting…' : 'Post'}
           </button>
         </div>
-      ) : posting.kind === 'needs-premium' ? (
+      ) : posting.kind === 'needs-premium' && !rightsUnavailable ? (
         <div
           data-testid="feed-needs-premium"
           style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
@@ -310,13 +635,11 @@ export function FeedRoute({
         </div>
       ) : null}
 
-      {error && (
-        <p style={{ ...muted, color: 'var(--smirk-negative)', opacity: 1 }}>{error}</p>
-      )}
+      {error && <p style={{ ...muted, color: 'var(--smirk-negative)', opacity: 1 }}>{error}</p>}
 
       {loading && notes.length === 0 ? (
         <p style={muted}>Loading the feed…</p>
-      ) : notes.length === 0 ? (
+      ) : notes.length === 0 && !error ? (
         <p data-testid="feed-empty" style={muted}>
           No posts in this feed yet.
         </p>

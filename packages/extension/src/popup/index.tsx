@@ -104,7 +104,6 @@ import {
   capAllowsPrices,
   capHasTips,
   capAllowsGrin,
-  capHasFeed,
   createNostrChannelIO,
   deliverNpubTip,
   readNpubTips,
@@ -1364,8 +1363,6 @@ function App() {
       if (cancelled || adopted.stale) return;
       const c = adopted.caps;
       setCaps(c);
-      // Reflect feed availability into the nav (BottomNav reads this flag).
-      (globalThis as { __smirk_feed__?: boolean }).__smirk_feed__ = capHasFeed(c);
     });
     return () => {
       cancelled = true;
@@ -3088,11 +3085,7 @@ function App() {
               onClaimTip={async (item) => { await onClaimTipHandler(item); }}
             />
           ),
-          // Feed is opt-in: present only when the backend advertises an operator
-          // feed. BottomNav shows the tab off the same capability (globalThis flag).
-          ...(capHasFeed(caps)
-            ? { feed: <FeedRoute wallet={walletState.wallet} caps={caps} /> }
-            : {}),
+          feed: <FeedRoute wallet={walletState.wallet} caps={caps} />,
           settings: (
             <SettingsRouter
               wallet={walletState.wallet}

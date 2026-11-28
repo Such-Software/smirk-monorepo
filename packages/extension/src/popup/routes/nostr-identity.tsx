@@ -28,7 +28,7 @@ import {
   restoreVaultBackup,
   isForeignVaultBackup,
 } from '../nostr-vault';
-import { publishNip05Profile } from '../nostr-link';
+import { profileTarget, publishNip05Profile } from '../nostr-link';
 import { nip05HomeDomain } from '../nip05';
 import { walletKeystore, store } from '../singletons';
 import { writeSessionCache } from '../session-cache';
@@ -303,14 +303,16 @@ export function NostrIdentityRoute({
       // Backend "Sign in with Nostr" binds the STABLE primary (account-0), the same
       // key the auth bootstrap signs with, NOT the switchable active identity, so
       // compartmentalizing with a burner never changes or breaks your Smirk account.
-      await authorizeOperation('sign', activeWallet, 'Link your identity and publish your profile');
-      assertOperationSession(activeWallet);
+      const target=await profileTarget(assertIdentityCurrent);
+      await authorizeOperation('sign', activeWallet, 'Link your primary identity'+target.description);
+      target.current();
       const primary = deriveNostrIdentity(keySource, 0);
       const r = await api.linkNostr(primary);
-      if (r.data?.nostrPubkey) {
+      target.current();
+      if (r.data?.nostrPubkey === primary.pubkeyHex) {
         setLinkedPubkey(r.data.nostrPubkey);
         // Advertise the now-linked handle on Nostr so external clients verify it.
-        await publishNip05Profile(primary, () => assertOperationSession(activeWallet));
+        await publishNip05Profile(primary,target);
       }
       else if (r.status === 409) setError('This identity is already linked to a different Smirk account.');
       else if (r.status === 401) setError('Your session expired. unlock and try again.');
@@ -352,9 +354,12 @@ export function NostrIdentityRoute({
     setClaiming(true);
     setClaimErr(null);
     try {
-      if (keySource) await authorizeOperation('sign', activeWallet, 'Claim your handle and publish your profile');
+      const target=keySource?await profileTarget(assertIdentityCurrent):null;
+      if (target) {await authorizeOperation('sign', activeWallet, 'Claim your handle'+target.description);target.current();}
       assertOperationSession(activeWallet);
       const res = await api.setMySmirkUsername(wanted);
+      assertIdentityCurrent();
+      target?.current();
       if (res.status === 409) {
         // The single most likely outcome when reclaiming a name you used on an
         // older wallet: it is still held by THAT account, which is a different
@@ -372,7 +377,7 @@ export function NostrIdentityRoute({
       setHandle(res.data.username);
       setClaimInput('');
       // A claimed handle is not discoverable until a kind-0 advertises it.
-      if (keySource) await publishNip05Profile(deriveNostrIdentity(keySource, 0), () => assertOperationSession(activeWallet));
+      if (keySource&&target) await publishNip05Profile(deriveNostrIdentity(keySource,0),target);
     } catch (e) {
       setClaimErr(e instanceof Error ? e.message : 'Could not claim that handle.');
     } finally {
@@ -388,11 +393,13 @@ export function NostrIdentityRoute({
     setPublishingProfile(true);
     setPublishMsg(null);
     try {
-      await authorizeOperation('sign', activeWallet, 'Sign and publish your profile');
-      assertOperationSession(activeWallet);
+      const target=await profileTarget(assertIdentityCurrent);
+      if(target.relay) await authorizeOperation('sign', activeWallet, 'Publish your primary profile to '+target.relay);
+      target.current();
       const res = await publishNip05Profile(
-        deriveNostrIdentity(keySource, 0), () => assertOperationSession(activeWallet),
+        deriveNostrIdentity(keySource, 0), target,
       );
+      target.current();
       if (res.ok) setPublishMsg(`Published ${res.nip05} to Nostr.`);
       else if (res.reason === 'no-handle') setPublishMsg('Claim a Smirk handle before publishing it.');
       else if (res.reason === 'no-relays') setPublishMsg('No Nostr relays are configured on this backend.');
