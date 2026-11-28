@@ -17,6 +17,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
 import {promptOperationPassword} from './operation-password-dialog';
 import {operationCanceled,isOperationCanceled} from './operation-cancellation';
+import {probePrivacyEvidence} from './native-evidence-probe';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
  readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
@@ -26,6 +27,8 @@ export interface NativeFollowerRecoveryView {
  readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
+ /** Set when the deposit evidence endpoint said "not yet" (mempool 503) or did not answer. Check again later. */
+ readonly depositWait?:Readonly<{state:'pending'|'unreachable';checkedAt:number|null}>|null;
 }
 const labels:Readonly<Record<FollowerEconomicAction,string>>=Object.freeze({
  'observe-deposit':'Verify the original WOW payment','prepare-claim':'Verify the maker release and prepare the Litecoin claim',
@@ -48,7 +51,7 @@ export class NativeFollowerRecoveryController {
  #codec:NativeFollowerBackupCodec|undefined;#handle:Awaited<ReturnType<typeof restoreFollowerRecovery>>|undefined;
  #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;#claimCredit:FollowerClaimCredit|null=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
- #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
+ #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#depositWait:Readonly<{state:'pending'|'unreachable';checkedAt:number|null}>|null=null;#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
  #checkingHistorical=false;
  #reverseSource:Awaited<ReturnType<typeof captureReverseHistoricalSource>>|undefined;
  #lastWall:number;#lastMono:number;#actionTimer:ReturnType<typeof setTimeout>|undefined;readonly #abort=()=>{void this.close().catch(()=>{});};
@@ -116,7 +119,7 @@ export class NativeFollowerRecoveryController {
  #trackTerminal(terminal:Promise<void>):void{this.#terminals.add(terminal);this.#scope.trackTerminal(terminal);void terminal.then(()=>this.#terminals.delete(terminal),()=>{void this.close().catch(()=>{});});}
  #emit():void{if(this.#emitting||!this.#metadata)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation cannot authorize recovery. */}}finally{this.#emitting=false;}}
  view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,mode:this.#historical?'historical-only':'same-profile',
-  phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,listening:this.#listening,messageScan:this.#messageScan,messages:Object.freeze([...this.#messages.keys()].map(digest32=>Object.freeze({digest32})))});}
+  phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,listening:this.#listening,messageScan:this.#messageScan,depositWait:this.#depositWait,messages:Object.freeze([...this.#messages.keys()].map(digest32=>Object.freeze({digest32})))});}
  subscribe(listener:(view:NativeFollowerRecoveryView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
   this.#check();epoch.assertCurrent();const host=document.createElement('div');document.body.appendChild(host);
@@ -158,6 +161,16 @@ export class NativeFollowerRecoveryController {
   this.#busy=true;
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture();
+   if(action==='observe-deposit'){
+    // A mempool deposit reads as 503 NODE_UNAVAILABLE; native verification would refuse it and end recovery. Ask first.
+    const txid=this.#metadata?.signedDeposit?.transaction32;
+    if(typeof txid==='string'){
+     const probe=await probePrivacyEvidence({client:api,signal:epoch.signal,assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:(terminal:Promise<void>)=>this.#trackTerminal(terminal)},txid);
+     epoch.assertCurrent();this.#check();
+     if(probe==='pending'||probe==='unreachable'){this.#depositWait=Object.freeze({state:probe,checkedAt:probe==='pending'?Date.now():this.#depositWait?.checkedAt??null});return;}
+    }
+    this.#depositWait=null;
+   }
    if(action!=='observe-deposit'){await this.#confirm(action,epoch);epoch.assertCurrent();if(this.#wallet)await authorizeOperation('send',this.#wallet,labels[action],epoch.signal);epoch.assertCurrent();}
    this.#check();
    const startAction=():FollowerFundingActionScope=>{

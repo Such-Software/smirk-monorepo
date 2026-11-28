@@ -3,6 +3,7 @@ import {nativeChainPair} from '@smirk/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
+import { transientEvidenceError } from './native-evidence-probe';
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
 import type { FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -22,6 +23,8 @@ export interface NativeFollowerIo {
   publish(frames:readonly NativeMakerCachedFrame[]):Promise<readonly NativeMakerRelayDelivery[]>;
   listen(receive:(wire:Uint8Array)=>void):NativeMakerRelayListener;
   readLtc(request:NativeFollowerLtcRequest):Promise<string>;
+  /** Optional preflight: is the privacy-coin deposit evidence readable yet? 'pending' never ends the session. */
+  probePrivacyEvidence?(transaction32:string):Promise<'ready'|'pending'|'unreachable'|'refused'>;
   subscribeForegroundSuspension(listener:()=>void):()=>void;
   suspendForeground():Promise<void>;
   resumeForeground():void;
@@ -50,6 +53,14 @@ export interface NativeFollowerView {
   readonly economic:NativeFollowerEconomicResult|null; readonly claimCredit:FollowerClaimCredit|null;
   /** Set while the peer's lock is not yet confirmed enough to verify. Verification keeps waiting; it never fails on a timer. */
   readonly lockWait:Readonly<{confirmations:number;required:number;attempts:number}>|null;
+  /** The phase the session was in when it closed, so presentation can tell an expired request from paused monitoring. */
+  readonly closedFrom?:NativeFollowerPhase|null;
+  /** Wall-clock ms of the last successful relay or chain check. Presentation only. */
+  readonly lastCheckedAt?:number|null;
+  /** 'reconnecting' after a relay listener ended without its normal window elapsing. */
+  readonly relay?:'idle'|'listening'|'reconnecting';
+  /** Set while the deposit evidence endpoint says "not yet" (mempool 503, network error). Never a failure. */
+  readonly depositWait?:Readonly<{attempts:number}>|null;
 }
 export class NativeFollowerCoordinatorRefusal extends Error {
   constructor(readonly cause:'owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement'){
@@ -75,6 +86,7 @@ export class NativeFollowerCoordinator {
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
   #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null; #lockWait:NativeFollowerView['lockWait']=null; #claimObservedAt:number|null=null;
+  #closedFrom:NativeFollowerPhase|null=null; #depositWait:Readonly<{attempts:number}>|null=null; #lastCheckedAt:number|null=null; #relayEnded:'elapsed'|'closed'|'unknown'|'limit'|null=null;
   readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
   constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
     if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
@@ -123,7 +135,8 @@ export class NativeFollowerCoordinator {
       acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
       accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
       deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
-      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit,lockWait:this.#lockWait});
+      signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit,lockWait:this.#lockWait,
+      closedFrom:this.#closedFrom,depositWait:this.#depositWait,lastCheckedAt:this.#lastCheckedAt,relay:this.#listener?'listening':this.#relayEnded==='closed'||this.#relayEnded==='unknown'?'reconnecting':'idle'});
   }
   subscribe(listener:(view:NativeFollowerView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
   /** Public capture identity only, bound to this retained native owner and selected offer transport. */
@@ -175,13 +188,14 @@ export class NativeFollowerCoordinator {
     if(!['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(this.#phase))return refuse('phase');
     this.#acquiring=true;let finish!:()=>void;const acquisition=new Promise<void>(yes=>{finish=yes;});this.#track(acquisition);
     let listener:NativeMakerRelayListener|undefined;
-    try{listener=this.#io.listen(wire=>this.#receive(wire));const owned=listener;this.#check();this.#listener=owned;
-      const retirement=owned.done.then(()=>owned.close(),()=>owned.close()).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.#emit();}).catch(()=>{this.#cleanupFailed=true;}).finally(finish);
+    try{listener=this.#io.listen(wire=>this.#receive(wire));const owned=listener;this.#check();this.#listener=owned;this.#relayEnded=null;this.#checked();
+      const retirement=owned.done.then(end=>{if(this.#listener===owned){this.#relayEnded=end;if(end==='elapsed')this.#checked();}return owned.close();},()=>{if(this.#listener===owned)this.#relayEnded='unknown';return owned.close();}).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.#emit();}).catch(()=>{this.#cleanupFailed=true;}).finally(finish);
       this.#retirements.add(retirement);void retirement.finally(()=>this.#retirements.delete(retirement));this.#emit();
     }catch(error){if(listener)void listener.close().then(finish,()=>{this.#cleanupFailed=true;finish();});else finish();throw error;}
     finally{this.#acquiring=false;this.#drain();}
   }
-  async stopListening():Promise<void>{const listener=this.#listener;if(listener)await listener.close();if(this.#listener===listener)this.#listener=undefined;this.#emit();}
+  async stopListening():Promise<void>{const listener=this.#listener;if(listener)await listener.close();if(this.#listener===listener){this.#listener=undefined;this.#relayEnded=null;}this.#emit();}
+  #checked():void{this.#lastCheckedAt=Date.now();}
   #drain():void{while(!this.#busy&&!this.#closing&&!this.#suspended&&this.#queued.length){const wire=this.#queued.shift()!;this.#queuedBytes-=wire.length;try{this.#receive(wire);}finally{wire.fill(0);}}}
   #receive(input:Uint8Array):void{
     if(this.#closing||this.#suspended||this.#receiving||this.#emitting)return;
@@ -198,6 +212,7 @@ export class NativeFollowerCoordinator {
         if(this.#messages.has(digest32)||this.#messages.size>=8)return;
         this.#messages.set(digest32,{wire:owned,stage:this.#phase==='awaiting-msg4'?'lock':'claim'});retained=true;
       }
+      if(retained)this.#checked();
     }catch{try{this.#check();}catch{void this.close().catch(()=>{});}}
     finally{if(!retained)owned?.fill(0);this.#receiving=false;this.#emit();}
   }
@@ -212,7 +227,7 @@ export class NativeFollowerCoordinator {
       let raw:string|undefined;
       try{raw=await this.#io.readLtc(request);}
       catch(error){if(!(error instanceof Error)||error.message!=='Native taker evidence is unavailable.')throw error;}
-      const confirmations=raw===undefined?0:lockConfirmations(raw);
+      const confirmations=raw===undefined?0:lockConfirmations(raw);if(raw!==undefined)this.#checked();
       if(raw!==undefined&&confirmations>=REQUIRED_LOCK_CONFIRMATIONS){this.#lockWait=null;this.#emit();return raw;}
       this.#lockWait=Object.freeze({confirmations,required:REQUIRED_LOCK_CONFIRMATIONS,attempts:attempt});this.#emit();
       await new Promise<void>(resolve=>{const timer=setTimeout(resolve,attempt<4?3000:10000);this.#io.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});
@@ -238,7 +253,16 @@ export class NativeFollowerCoordinator {
   broadcastDeposit():Promise<void>{this.#require('deposit-signed');if(this.#backupVersion!=='signed'||this.#owner.recoveryBackupFileView().phase!=='verified'||this.#dispatched.has('deposit'))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{this.#dispatched.add('deposit');const result=await this.#owner.broadcastWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';});}
   reconcileDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown');return this.#run(async()=>{const result=await this.#owner.reconcileWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';},false);}
-  observeDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.observeDeposit();this.#check();this.#phase='deposit-observed';});}
+  observeDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{
+    // A mempool deposit reads as 503 NODE_UNAVAILABLE. Ask first, so "not yet" never reaches the native owner, which
+    // would journal it as a refusal and end the session. Only a readable report goes on to native verification.
+    const txid=this.#signedDeposit?.txid32;
+    if(txid&&this.#io.probePrivacyEvidence){
+      let probe:'ready'|'pending'|'unreachable'|'refused';try{probe=await this.#io.probePrivacyEvidence(txid);}catch(error){this.#check();if(!transientEvidenceError(error))throw error;probe='unreachable';}
+      this.#check();
+      if(probe==='pending'||probe==='unreachable'){this.#depositWait=Object.freeze({attempts:(this.#depositWait?.attempts??0)+1});if(probe==='pending')this.#checked();this.#emit();return;}
+    }
+    this.#economic=await this.#owner.observeDeposit();this.#check();this.#checked();this.#depositWait=null;this.#phase='deposit-observed';});}
   prepareClaim(digest32:string):Promise<void>{this.#require('deposit-observed');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='claim')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
     return this.#run(async()=>{this.#economic=await this.#owner.prepareClaim(selected.wire);this.#check();this.#phase='claim-ready';});}
   prepareSwipe():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSwipe();this.#check();this.#phase='swipe-ready';});}
@@ -246,7 +270,7 @@ export class NativeFollowerCoordinator {
   signSweep():Promise<void>{this.#require('sweep-prepared');return this.#run(async()=>{this.#economic=await this.#owner.signSweep();this.#check();this.#phase='sweep-signed';});}
   dispatch(kind:'claim'|'swipe'|'wow-sweep'):Promise<void>{this.#require(kind==='claim'?'claim-ready':kind==='swipe'?'swipe-ready':'sweep-signed');if(this.#dispatched.has(kind))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{this.#dispatched.add(kind);const result=kind==='claim'?await this.#owner.dispatchClaim():kind==='swipe'?await this.#owner.dispatchSwipe():await this.#owner.dispatchWowSweep();this.#check();if(!result.effect||result.effect.kind!==kind)return refuse('operation');this.#economic=result;this.#phase=kind==='claim'?'claim-submitted':'recovery-submitted';});}
-  observeClaimCredit():Promise<void>{this.#require('claim-submitted','completed');return this.#run(async()=>{this.#claimCredit=null;this.#claimObservedAt=null;this.#phase='claim-submitted';this.#emit();this.#check();this.#claimCredit=await this.#owner.observeClaimCredit();const observed=this.#check();this.#phase=this.#claimCredit.state==='verified'?'completed':'claim-submitted';if(this.#claimCredit.state==='verified')this.#claimObservedAt=observed;},false);}
+  observeClaimCredit():Promise<void>{this.#require('claim-submitted','completed');return this.#run(async()=>{this.#claimCredit=null;this.#claimObservedAt=null;this.#phase='claim-submitted';this.#emit();this.#check();this.#claimCredit=await this.#owner.observeClaimCredit();const observed=this.#check();this.#checked();this.#phase=this.#claimCredit.state==='verified'?'completed':'claim-submitted';if(this.#claimCredit.state==='verified')this.#claimObservedAt=observed;},false);}
   /** Recent public claim facts only. They cannot grant stock custody or funding. */
   publicForwardClaimObservation(){
     const now=this.#check();if(this.#busy||this.#receiving||this.#emitting||this.#acquiring||this.#phase!=='completed')return refuse('phase');
@@ -273,7 +297,7 @@ export class NativeFollowerCoordinator {
   }
   async resumeForeground():Promise<void>{if(this.#closing)return refuse('closed');if(!this.#suspended)return refuse('phase');await this.#suspension;if(this.#busy||this.#jobs.size)return refuse('busy');this.#io.resumeForeground();this.#suspended=false;this.#suspension=undefined;this.#check();this.#emit();}
   close():Promise<void>{if(this.#closing)return this.#closing;let resolve!:()=>void,reject!:(error:unknown)=>void;
-    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
+    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#closedFrom=this.#phase;this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
     this.#inbox.close();for(const frame of this.#queued)frame.fill(0);this.#queued.length=0;
     for(const value of this.#acks.values())value.wire.fill(0);for(const value of this.#messages.values())value.wire.fill(0);for(const frames of this.#frames.values())for(const frame of frames)frame.wire.fill(0);
     this.#acks.clear();this.#messages.clear();this.#frames.clear();this.#emit();

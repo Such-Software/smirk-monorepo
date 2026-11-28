@@ -34,6 +34,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
+   {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='pending'?'The WOW lock is not mined yet. This is normal for a few minutes. Check again shortly.':'The backend did not answer. Nothing changed. Check again shortly.'}{view.depositWait.checkedAt?` Last checked at ${new Date(view.depositWait.checkedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}.`:''}</p>}
    <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
     <p role="status">Release scan: {view.messageScan}.</p><p>Selected relays: {props.relays.join(', ')||'none'}. Scanning lasts at most 5 minutes.</p>
     <Button testid="native-saved-scan" disabled={!live||view.listening||!props.relays.length} onClick={()=>{if(live&&!view.listening&&props.relays.length)props.onScan();}}>Scan selected relays for release messages</Button>

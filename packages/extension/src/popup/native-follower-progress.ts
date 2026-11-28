@@ -3,7 +3,8 @@ import type { NativeTakerAction } from './native-swap-session';
 
 /** Plain-language progress for the taker. Pure: no I/O, no authority. */
 export interface ProgressStage { readonly id: string; readonly label: string; readonly state: 'done' | 'active' | 'pending' | 'failed'; readonly detail?: string | undefined }
-type Taker = Pick<NativeFollowerView, 'phase' | 'listening' | 'acks' | 'accepts' | 'messages' | 'backupFile' | 'backupVersion' | 'depositOutcome' | 'claimCredit' | 'tradeDeadline'>;
+type Taker = Pick<NativeFollowerView, 'phase' | 'listening' | 'acks' | 'accepts' | 'messages' | 'backupFile' | 'backupVersion' | 'depositOutcome' | 'claimCredit' | 'tradeDeadline'>
+  & Partial<Pick<NativeFollowerView, 'closedFrom' | 'economic' | 'lockWait' | 'lastCheckedAt' | 'relay' | 'deliveries' | 'signedDeposit' | 'depositWait'>>;
 
 const stageOf: Record<string, number> = {
   selected: 0, 'connect-prepared': 0, 'awaiting-ack': 0,
@@ -11,26 +12,30 @@ const stageOf: Record<string, number> = {
   'msg3-prepared': 2, 'awaiting-msg4': 2,
   'lock-retained': 3, 'recovery-ready': 3, 'deposit-signed': 3, 'deposit-submitted': 3, 'deposit-unknown': 3,
   'deposit-observed': 4, 'claim-ready': 4, 'swipe-ready': 4, 'sweep-prepared': 4, 'sweep-signed': 4,
-  'claim-submitted': 5, completed: 6, closed: 6,
+  'claim-submitted': 5, 'recovery-submitted': 4, completed: 6,
 };
 /** True once our coins are (or may be) on-chain and a refund path matters. */
 export function fundsLocked(phase: string): boolean { return ['deposit-submitted','deposit-unknown','deposit-observed','claim-ready','swipe-ready','sweep-prepared','sweep-signed'].includes(phase); }
 export function takerStageIndex(phase: string): number { return stageOf[phase] ?? 0; }
 
+/** The phase that describes where the trade stands, looking through a closed session to the phase it closed in. */
+export function takerEffectivePhase(taker: Pick<Taker, 'phase' | 'closedFrom'>): string { return taker.phase === 'closed' ? taker.closedFrom ?? 'selected' : taker.phase; }
 export function takerStages(taker: Taker, u: string, q: string): ProgressStage[] {
-  const at = takerStageIndex(taker.phase);
-  const complete = taker.phase === 'completed';
-  const recovering = ['swipe-ready', 'sweep-prepared', 'sweep-signed'].includes(taker.phase);
+  const phase = takerEffectivePhase(taker), stopped = taker.phase === 'closed';
+  const at = takerStageIndex(phase);
+  const complete = phase === 'completed' && taker.claimCredit?.state === 'verified' || phase === 'completed' && !stopped;
+  const recovering = ['swipe-ready', 'sweep-prepared', 'sweep-signed', 'recovery-submitted'].includes(phase);
   const labels: [string, string, string?][] = [
     ['connect', 'Contact the other side'],
     ['terms', 'Agree on terms'],
     ['their-lock', `Wait for their ${u} lock`, 'Usually a few minutes while their transaction confirms.'],
-    ['fund', `Lock your ${q}`, 'Your recovery file is saved first, then the lock is signed and sent.'],
+    ['fund', `Lock your ${q}`, 'The recovery file is saved, the lock is signed, then the file is saved again with the signed lock before it is sent.'],
     ['confirm', 'Wait for confirmations and release', 'Both chains need confirmations; this is the longest step.'],
     ['claim', `Receive your ${u}`],
   ];
   return labels.map(([id, label, detail], i) => {
-    const state: ProgressStage['state'] = complete || i < at ? 'done' : i === at ? (recovering ? 'failed' : 'active') : 'pending';
+    // A closed session marks the step it stopped in, never the remaining steps, as finished.
+    const state: ProgressStage['state'] = complete || i < at ? 'done' : i === at ? (recovering || stopped ? 'failed' : 'active') : 'pending';
     return { id, label: id === 'confirm' && recovering ? 'Refund in progress' : label, state, detail: state === 'active' || state === 'failed' ? detail : undefined };
   });
 }
@@ -85,12 +90,57 @@ export function fileGesture(phase: string): 'save' | 'reopen' | null { return ph
 export interface TakerNotice { readonly tone: 'info' | 'warn' | 'error'; readonly what: string; readonly funds: string; readonly next: string }
 /** Every message says what happened, whether funds are safe, and what happens next. */
 export function takerNotice(taker: Taker, u: string, q: string, message: string | null, now: Date, _formatTime?: (s: number) => string): TakerNotice | undefined {
-  const locked = fundsLocked(taker.phase);
-  const funds = locked
-    ? `Your ${q} is locked on-chain. If the swap does not finish you can refund it once the lock expires. The refund time is not known yet; the wallet will not guess it.`
-    : `Nothing has left your wallet yet.`;
-  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. The wallet retries and refunds on its own.' : 'Tap Try again. Nothing is lost by retrying.' };
+  // Funds wording follows the session's broadcast state, including after the session closed.
+  const locked = takerFundsMayHaveLeft(taker);
+  const funds = locked ? lockedFunds(q) : `Nothing has left your wallet yet.`;
+  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. If this swap stops, open it from Saved swaps with your recovery file.' : 'Tap Try again. Nothing is lost by retrying.' };
   if (taker.phase === 'deposit-unknown') return { tone: 'warn', what: `We could not confirm that the ${q} lock was broadcast.`, funds, next: 'The wallet is checking the chain. Do not send it again.' };
   void now; void u;
   return undefined;
+}
+
+/** 'refunded' needs a confirmed refund; the follower owner has no refund confirmation observer yet, so only 'refund-sent' is produced. */
+/** The one sentence for funds once our lock may be on-chain. */
+export const lockedFunds = (q: string) => `Your ${q} is locked in the swap. Your recovery file can claim or refund it.`;
+export type TakerOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refund-sent' | 'refunded' | 'complete' | 'failed';
+export interface TakerOutcome { readonly kind: TakerOutcomeKind; readonly label: string; readonly detail?: string; readonly retryable: boolean }
+/** True once our deposit was broadcast, or may have been. Before that, nothing has left the wallet. */
+export function takerFundsMayHaveLeft(taker: Pick<Taker, 'phase' | 'closedFrom' | 'depositOutcome'>): boolean {
+  return taker.depositOutcome !== 'none' || fundsLocked(takerEffectivePhase(taker)) || ['claim-submitted', 'completed', 'recovery-submitted'].includes(takerEffectivePhase(taker));
+}
+/**
+ * One structured outcome for the screen and for recorders. `closed` is the session closure; `deadlineSec` is the
+ * last moment the wallet would still lock our coin. Presentation only.
+ */
+export function takerOutcome(taker: Taker, q: string, closed: boolean, nowSec: number, deadlineSec: number | null): TakerOutcome {
+  const phase = takerEffectivePhase(taker), stopped = closed || taker.phase === 'closed';
+  if (taker.claimCredit?.state === 'verified') return { kind: 'complete', label: 'Swap complete', retryable: false };
+  const effect = taker.economic?.effect;
+  if (phase === 'recovery-submitted' && effect && effect.kind !== 'claim' && effect.outcome === 'submitted')
+    return { kind: 'refund-sent', label: 'Refund sent', detail: 'The network accepted the refund. It is not confirmed yet; check the transaction on the explorer.', retryable: false };
+  const moved = takerFundsMayHaveLeft(taker), expired = deadlineSec !== null && nowSec >= deadlineSec;
+  if (stopped && moved) return { kind: 'monitoring-paused', label: 'Monitoring paused', detail: `This window stopped watching the swap. ${lockedFunds(q)} Open it from Saved swaps to continue.`, retryable: false };
+  if (!moved && expired) return { kind: 'expired', label: 'Swap expired', detail: `This swap expired before your ${q} was locked. Nothing left your wallet.`, retryable: false };
+  if (stopped) return { kind: 'failed', label: 'Swap stopped', detail: `This swap stopped before your ${q} was locked. Nothing left your wallet.`, retryable: false };
+  return { kind: 'in-progress', label: 'Swap in progress', retryable: true };
+}
+export interface TakerWaiting { readonly headline: string; readonly lines: readonly string[]; readonly checked?: string }
+const WAITING_FOR_ACCEPT = ['awaiting-accept', 'msg3-prepared', 'awaiting-msg4'];
+/**
+ * Quiet copy for the long waits after our request is published. `clock` formats a wall-clock ms value.
+ * "Your coin is still in your wallet" appears only when the session shows nothing was broadcast.
+ */
+export function takerWaiting(taker: Taker, u: string, q: string, clock: (ms: number) => string): TakerWaiting | undefined {
+  const phase = taker.phase;
+  const checked = taker.lastCheckedAt ? `Last checked at ${clock(taker.lastCheckedAt)}` : undefined;
+  const line = (base: string | undefined) => taker.relay === 'reconnecting' ? `Reconnecting.${base ? ` ${base}` : ''}` : base;
+  const safe = !takerFundsMayHaveLeft(taker) && !taker.signedDeposit;
+  if (phase === 'awaiting-msg4' && taker.lockWait)
+    return { headline: `Waiting for ${u} confirmations`, lines: [`Their ${u} lock is on-chain: ${taker.lockWait.confirmations} of ${taker.lockWait.required} confirmations.`, ...(safe ? [`Your ${q} is still in your wallet.`] : []), 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
+  if (['deposit-submitted', 'deposit-unknown'].includes(phase) || phase === 'deposit-observed' && !taker.messages.some(m => m.stage === 'claim'))
+    return { headline: phase === 'deposit-observed' ? 'Waiting for the other wallet to release' : `Waiting for your ${q} lock to confirm`,
+      lines: [lockedFunds(q), ...(taker.depositWait && phase !== 'deposit-observed' ? [`The network has not mined your ${q} lock yet. This is normal for a few minutes.`] : []), 'You can switch apps. Keep this swap window open.'],
+      ...(line(checked) ? { checked: line(checked)! } : {}) };
+  if (!WAITING_FOR_ACCEPT.includes(phase)) return undefined;
+  return { headline: 'Waiting for the other wallet to accept', lines: [safe ? `Your request was sent. Your ${q} is still in your wallet.` : 'Your request was sent.', 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
 }

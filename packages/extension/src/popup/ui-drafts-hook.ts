@@ -10,9 +10,16 @@ export function useDraft<T>(store: UiDraftStore | null, name: string, scope: str
   const [value, setValue] = useState<T>(initial);
   const [ready, setReady] = useState(false), [restored, setRestored] = useState(false);
   const latest = useRef(value); latest.current = value;
-  const dirty = useRef(false), timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirty = useRef(false), timer = useRef<ReturnType<typeof setTimeout> | null>(null), loadedScope = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     let live = true; setReady(false); setRestored(false);
+    // A new scope (wallet switch) starts empty: the previous scope's text was already flushed under its own scope,
+    // and a load still pending for it is dropped by `live`.
+    if (loadedScope.current !== undefined && loadedScope.current !== scope) {
+      dirty.current = false; if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      latest.current = initial; setValue(initial);
+    }
+    loadedScope.current = scope;
     if (!store || !scope) { setReady(true); return; }
     void store.load<T>(name, scope).then(saved => { if (!live) return; if (saved !== null && !dirty.current) { setValue(saved); setRestored(true); } setReady(true); });
     return () => { live = false; };

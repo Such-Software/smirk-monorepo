@@ -184,3 +184,20 @@ test('a fifteen-minute wait for the peer lock (simulated clock) keeps the sessio
  assert.equal(f.coordinator.view().phase,'lock-retained');
  assert.equal(f.coordinator.view().lockWait,null);
 });
+
+test('a mempool deposit (evidence 503 five times) keeps polling and then progresses, without ending the session',async()=>{
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();
+ const script=['pending','pending','unreachable','pending','pending','ready'] as const,probes:string[]=[];
+ f.io.probePrivacyEvidence=async txid=>{probes.push(txid);const next=script[probes.length-1];if(!next)throw Error('script exhausted');return next;};
+ for(let i=0;i<5;i++){
+  await f.coordinator.observeDeposit();
+  const view=f.coordinator.view();
+  assert.equal(view.phase,'deposit-unknown');assert.equal(view.depositWait?.attempts,i+1);
+  assert.equal(f.calls.observe,undefined,'the native owner never sees a not-yet answer');
+ }
+ assert.ok(f.coordinator.view().lastCheckedAt,'a backend that answered not yet still counts as checked');
+ await f.coordinator.observeDeposit();
+ assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.coordinator.view().depositWait,null);
+ assert.equal(f.calls.observe,1);assert.equal(f.calls.close,undefined);
+ assert.deepEqual(new Set(probes),new Set([f.coordinator.view().signedDeposit!.txid32]));
+});

@@ -5,14 +5,17 @@ import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
 import { NATIVE_SWAP_DEFAULTS, NATIVE_DEFAULT_RELAYS } from './native-swap-defaults';
 /** Legacy field names remain stable in handoffs; pair supplies their asset units. */
+/** Which coin the user means to pay. Persisted so changing views cannot silently reverse the trade. */
+export type NativeSwapPay = 'utxo' | 'privacy';
 export interface NativeSwapDraft {
  readonly pair?: NativePairId;
+ readonly pay?: NativeSwapPay;
  readonly sendLtc: string; readonly receiveWow: string; readonly offerSeconds: string;
  readonly lockSeconds: string; readonly feeLtc: string; readonly feeWow: string; readonly relays: readonly string[];
 }
 export interface NativeSwapIntent {
  readonly schema: 1; readonly fingerprint: string; readonly backendUrl: string; readonly apiStyle: 'flat' | 'namespaced';
- readonly backendChosenAt: number | null; readonly expiresAtMs: number; readonly action: 'draft' | 'saved'; readonly savedId: string | null; readonly draft: NativeSwapDraft;
+ readonly backendChosenAt: number | null; readonly expiresAtMs: number; readonly action: 'draft' | 'browse' | 'saved'; readonly savedId: string | null; readonly draft: NativeSwapDraft;
 }
 const draftKeys = ['sendLtc', 'receiveWow', 'offerSeconds', 'lockSeconds', 'feeLtc', 'feeWow', 'relays'];
 const intentKeys = ['schema', 'fingerprint', 'backendUrl', 'apiStyle', 'backendChosenAt', 'expiresAtMs', 'action', 'savedId', 'draft'];
@@ -32,7 +35,9 @@ export function nativeDraftPair(draft: Pick<NativeSwapDraft, 'pair'>): Readonly<
 }
 export function nativeSwapDraft(value: unknown): NativeSwapDraft {
  const hasPair = Boolean(value && typeof value === 'object' && Object.hasOwn(value, 'pair'));
- const row = record(value, hasPair ? [...draftKeys, 'pair'] : draftKeys), copy: Record<string, unknown> = {};
+ const hasPay = Boolean(value && typeof value === 'object' && Object.hasOwn(value, 'pay'));
+ const row = record(value, [...draftKeys, ...(hasPair ? ['pair'] : []), ...(hasPay ? ['pay'] : [])]), copy: Record<string, unknown> = {};
+ if (hasPay) { if (row.pay !== 'utxo' && row.pay !== 'privacy') throw Error('Invalid public swap direction.'); copy.pay = row.pay; }
  if (hasPair) {
   if (typeof row.pair !== 'string') throw Error('Invalid public swap pair.');
   const pair = nativeDraftPair({ pair: row.pair as NativePairId });
@@ -53,7 +58,7 @@ export function nativeSwapIntent(value: unknown, now: number): NativeSwapIntent 
   || typeof row.backendUrl !== 'string' || row.backendUrl.length > 2048 || !['flat', 'namespaced'].includes(row.apiStyle as string)
   || row.backendChosenAt !== null && (!Number.isSafeInteger(row.backendChosenAt) || (row.backendChosenAt as number) < 0)
   || !Number.isSafeInteger(row.expiresAtMs) || (row.expiresAtMs as number) <= now || (row.expiresAtMs as number) > now + 300000
-  || !['draft', 'saved'].includes(row.action as string) || (row.action === 'draft' ? row.savedId !== null : row.savedId !== null && (typeof row.savedId !== 'string' || !/^[0-9a-f]{64}$/.test(row.savedId)))) throw Error('Public swap intent expired or malformed.');
+  || !['draft', 'browse', 'saved'].includes(row.action as string) || (row.action !== 'saved' ? row.savedId !== null : row.savedId !== null && (typeof row.savedId !== 'string' || !/^[0-9a-f]{64}$/.test(row.savedId)))) throw Error('Public swap intent expired or malformed.');
  const url = new URL(row.backendUrl); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.href !== row.backendUrl) throw Error('Public swap backend is invalid.');
  return Object.freeze({ schema: 1, fingerprint: row.fingerprint, backendUrl: row.backendUrl, apiStyle: row.apiStyle,
   backendChosenAt: row.backendChosenAt, expiresAtMs: row.expiresAtMs, action: row.action, savedId: row.savedId, draft: nativeSwapDraft(row.draft) }) as NativeSwapIntent;
