@@ -11,7 +11,7 @@ test('saved entry and authoring entry only navigate, without acquiring a native 
 });
 async function transferFixture(options:{active?:boolean;changeRoute?:boolean;changeWallet?:boolean;changeBackend?:boolean;lateActor?:boolean;lateRoute?:boolean}={}){
  const events:string[]=[],wallet={fingerprint:'synthetic'},other={fingerprint:'other'};let route='swap/native/saved',currentWallet=wallet,epoch=1,stored:any;
- const deps={ACTION_POPUP:true,nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
+ const deps={ACTION_POPUP:true,chromeActiveSwapPresence:()=>null,readActiveSwap:async()=>null,focusActiveSwap:async()=>false,nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
  const fn=new Function(...Object.keys(deps),callback('openNativePersistent'))(...Object.values(deps));return {fn,events,get stored(){return stored;}};
 }
 test('cold saved handoff transfers only a saved-index intent after explicit click',async()=>{
@@ -36,4 +36,16 @@ test('saved handoff opens the saved index without adopting a draft or an actor',
 
 test('route change during tab creation never closes the original surface',async()=>{
  const f=await transferFixture({lateRoute:true});await assert.rejects(f.fn());assert.deepEqual(f.events,['write','tab']);
+});
+test('reopening the popup focuses a running swap window instead of opening a second surface',async()=>{
+ const events:string[]=[],record={schema:1,tabId:41,windowId:7,fingerprint:'synthetic',updatedAt:1};
+ const base={ACTION_POPUP:true,nativeCurrentWallet:()=>({fingerprint:'synthetic'}),window:{close(){events.push('close');}},chrome:{tabs:{async create(){events.push('tab');}}},
+  nativeManagerRef:{current:null},captureNativeDraft:()=>{events.push('capture');throw Error('should not transfer a draft');}};
+ for(const focused of [true,false]){events.length=0;
+  const deps={...base,chromeActiveSwapPresence:()=>({}),readActiveSwap:async(_:unknown,fingerprint:string)=>fingerprint==='synthetic'?record:null,
+   focusActiveSwap:async(_:unknown,value:unknown)=>{assert.equal(value,record);events.push('focus');return focused;}};
+  const fn=new Function(...Object.keys(deps),callback('openNativePersistent'))(...Object.values(deps));
+  if(focused){await fn();assert.deepEqual(events,['focus','close']);}
+  else{await assert.rejects(fn());assert.deepEqual(events,['focus'],'a vanished window falls through to the normal transfer, not a close');}
+ }
 });

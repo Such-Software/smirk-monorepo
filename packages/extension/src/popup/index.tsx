@@ -271,6 +271,10 @@ import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
 import { NativeSwapSession } from './native-swap-session';
+import { ACTIVE_SWAP_HEARTBEAT_MS, chromeActiveSwapPresence, clearActiveSwap, focusActiveSwap, publishActiveSwap, readActiveSwap, type ActiveSwapRecord } from './active-swap-presence';
+import { chromeSwapResumeStorage, clearSwapResume, readSwapResume, resumeDecision, writeSwapResume, type SwapResumeMarker } from './swap-resume-marker';
+import { takerFundsMayHaveLeft } from './native-follower-progress';
+import { SwapContinuityBanner } from './swap-continuity-banner';
 import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
@@ -895,6 +899,40 @@ function App() {
     return () => { nativeAppAlive.current = false; cancelNativeUnlock(); window.removeEventListener('blur', cancelNativeUnlock); document.removeEventListener('visibilitychange', hidden); };
   }, []);
   const nativeWallet = walletState?.kind === 'unlocked' ? walletState.wallet : null;
+  // Continuity: the swap window advertises itself so a reopened popup can focus it, and an unfinished taker swap
+  // leaves a reminder that survives a lock or a restart. Neither record grants anything.
+  const [activeSwapElsewhere, setActiveSwapElsewhere] = useState<ActiveSwapRecord | null>(null);
+  const [resumeMarker, setResumeMarker] = useState<SwapResumeMarker | null>(null);
+  useEffect(() => {
+    if (!nativeWallet) { setActiveSwapElsewhere(null); setResumeMarker(null); return; }
+    const fingerprint = nativeWallet.fingerprint, presence = chromeActiveSwapPresence(), resume = chromeSwapResumeStorage();
+    let live = true;
+    const refresh = () => {
+      if (presence && ACTION_POPUP) void readActiveSwap(presence, fingerprint).then(record => { if (live) setActiveSwapElsewhere(record); }).catch(() => {});
+      if (resume) void readSwapResume(resume, fingerprint).then(marker => { if (live) setResumeMarker(marker); }).catch(() => {});
+    };
+    refresh(); const timer = setInterval(refresh, ACTIVE_SWAP_HEARTBEAT_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [nativeWallet?.fingerprint]);
+  useEffect(() => {
+    if (ACTION_POPUP || !nativeManager || !nativeWallet) return;
+    const fingerprint = nativeWallet.fingerprint, presence = chromeActiveSwapPresence(), resume = chromeSwapResumeStorage(), q = nativeManager.pair.privacy.toUpperCase();
+    let published = false, heartbeat: ReturnType<typeof setInterval> | undefined, written = '';
+    const update = (view: ReturnType<NativeSwapSession['view']>) => {
+      const running = !view.closed && Boolean(view.taker && view.taker.phase !== 'closed' || view.maker || view.reverseMaker || view.reverseRequester || view.reverseLeader);
+      if (presence && running && !published) { published = true; void publishActiveSwap(presence, fingerprint).catch(() => {}); heartbeat = setInterval(() => { void publishActiveSwap(presence, fingerprint).catch(() => {}); }, ACTIVE_SWAP_HEARTBEAT_MS); }
+      if (presence && !running && published) { published = false; clearInterval(heartbeat); void clearActiveSwap(presence).catch(() => {}); }
+      if (!resume || !view.taker) return;
+      const decision = resumeDecision(view.taker, q, view.closed, Math.floor(Date.now() / 1000), view.takerTerms?.fundingDeadline ?? view.taker.tradeDeadline);
+      const key = `${decision}:${takerFundsMayHaveLeft(view.taker)}`;
+      if (key === written) return; written = key;
+      if (decision === 'keep') void writeSwapResume(resume, fingerprint, nativeManager.pair.id, takerFundsMayHaveLeft(view.taker)).catch(() => {});
+      if (decision === 'clear') void clearSwapResume(resume, fingerprint).then(() => setResumeMarker(null)).catch(() => {});
+    };
+    const remove = nativeManager.subscribe(update);
+    try { update(nativeManager.view()); } catch { /* a closed session publishes nothing */ }
+    return () => { remove(); clearInterval(heartbeat); if (presence && published) void clearActiveSwap(presence).catch(() => {}); };
+  }, [nativeManager, nativeWallet?.fingerprint]);
   const detachNativeManager = (manager: NativeSwapSession, owner: NativeSwapContextOwner) => {
     if (nativeManagerRef.current !== manager || !nativeManagerOwner.current || !sameNativeContextOwner(nativeManagerOwner.current, owner)) return;
     nativeManagerRef.current = null; nativeManagerOwner.current = null; setNativeManager(null);
@@ -1060,8 +1098,16 @@ function App() {
     if (api.getBaseUrl() !== DEFAULT_BACKEND.url || api.getWalletApiStyle() !== DEFAULT_BACKEND.apiStyle) throw new Error('The selected backend has no matching saved choice.');
     return null;
   };
+  const continuityBanner = <SwapContinuityBanner
+    onViewActive={activeSwapElsewhere ? () => { const presence = chromeActiveSwapPresence(), record = activeSwapElsewhere;
+      if (presence) void focusActiveSwap(presence, record).then(ok => { if (ok) window.close(); else setActiveSwapElsewhere(null); }); } : undefined}
+    resume={resumeMarker && !activeSwapElsewhere && !nativeManager?.view().taker ? { fundsMayHaveLeft: resumeMarker.fundsMayHaveLeft,
+      onResume: () => { void router.navigate('swap/native/saved'); } } : null} />;
   const openNativePersistent = async () => {
     if (!ACTION_POPUP) return;
+    // A swap already running in its own window is brought forward rather than starting a second surface.
+    const presence = chromeActiveSwapPresence(), running = presence && nativeCurrentWallet() ? await readActiveSwap(presence, nativeCurrentWallet().fingerprint) : null;
+    if (presence && running && await focusActiveSwap(presence, running)) { window.close(); return; }
     const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     if (nativeManagerRef.current) throw new Error('Close the current swap view before opening another surface.');
     const captured = captureNativeDraft(), route = await router.get(), saved = route.current === 'swap/native/saved';
@@ -2882,7 +2928,7 @@ function App() {
           ) : null
         }
         routes={{
-          home: (
+          home: (<>{continuityBanner}
             <HomeRouter
               onLock={lockHandler}
               wallet={walletState.wallet}
@@ -2917,9 +2963,9 @@ function App() {
                   };
                 }
               }}
-            />
+            /></>
           ),
-          swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
+          swap: <>{continuityBanner}<SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
             {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
             nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
               onLoadDefaults: async signal => {
@@ -3000,7 +3046,7 @@ function App() {
                 await manager.openFollowerRecoveryFile(file,signal);
               },
               onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },
-            }} />,
+            }} /></>,
           inbox: (
             <InboxRouter
               wallet={walletState.wallet}

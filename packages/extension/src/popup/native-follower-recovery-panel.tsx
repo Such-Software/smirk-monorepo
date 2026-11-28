@@ -16,8 +16,11 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
  const [text,setText]=useState('');const view=props.view;
  const timing=(view?.metadata as (NativeFollowerRecoveryView['metadata']&Pick<NativeSwapSettlementMetadata,'deadlines'>)|undefined)?.deadlines??null;
  const live=props.available&&props.ready!==false&&!props.busy&&!view?.busy&&!view?.closed&&!view?.foregroundSuspended;
- const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled}
-  onClick={()=>{if(live&&enabled&&view)props.onAction(name,digest32);}}>{label}</Button>;
+ // A reopened swap re-checks chain evidence first: payment actions stay off until a check ran in this opening.
+ const checked=Boolean(view&&view.phase!=='restored');
+ const money=(name:FollowerEconomicAction)=>name.startsWith('dispatch-')||name.startsWith('retry-')||name==='sign-sweep';
+ const action=(name:FollowerEconomicAction,label:string,enabled=true,digest32?:string)=><Button testid={`native-saved-${name}`} disabled={!live||!enabled||money(name)&&!checked}
+  onClick={()=>{if(live&&enabled&&(!money(name)||checked)&&view)props.onAction(name,digest32);}}>{label}</Button>;
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
   <h2>WOW for LTC recovery</h2>
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
@@ -33,6 +36,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    <NativeSwapReminderPanel metadata={view.metadata} busy={props.busy||view.busy}/>
    <p>WOW deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
+   {!checked&&<p role="status" data-testid="native-saved-check-first">Check the swap against the chain first. Payment actions open after a check: verify the deposit, or prepare a claim or refund.</p>}
    {action('observe-deposit','Verify original WOW deposit',Boolean(view.metadata.signedDeposit))}
    {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='pending'?'The WOW lock is not mined yet. This is normal for a few minutes. Check again shortly.':'The backend did not answer. Nothing changed. Check again shortly.'}{view.depositWait.checkedAt?` Last checked at ${new Date(view.depositWait.checkedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}.`:''}</p>}
    <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
