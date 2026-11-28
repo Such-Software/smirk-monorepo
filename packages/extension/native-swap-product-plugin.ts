@@ -27,6 +27,7 @@ const ALICE_CREATED_EVIDENCE_SHA256='0c38cf95cf000d97d3ab4c25e119c74b01e5399a94d
 const PRIVATE_LTC_HISTORY_DEFINE = 'import.meta.__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__';
 const ORDINARY_PRODUCT_DEFINE = 'import.meta.__SMIRK_ORDINARY_LEADER_NATIVE_PRODUCT__';
 /** Admission rows derived from the product this build actually compiled; see core native-build-admission. */
+const FUNDED_RECOVERY_QA_DEFINE = 'import.meta.__SMIRK_QUALIFY_V032_FUNDED_FOLLOWER__';
 const BUILD_ADMISSION_DEFINE = 'import.meta.__SMIRK_NATIVE_BUILD_ADMISSION__';
 const CHROME_EXTENSION_ID = 'gcloijobmhcjmacnogighdjaphmimhbl';
 function buildAdmissionDefine(metadata:NativeProductMetadata,walletWasmSha256:string,surface:'browser'|'desktop'):string {
@@ -347,6 +348,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
   need(publicRelease === undefined || publicRelease === '1', 'Public release mode is invalid.');
   need(!publicRelease || !process.env.SMIRK_PRIVATE_DESKTOP_CANDIDATE, 'Public release refuses a private desktop selector.');
   need(!publicRelease || !process.env.SMIRK_PRIVATE_CHROME_CANDIDATE, 'Public release refuses a private Chrome selector.');
+  let fundedRecoveryQA = false;
   let publicRoles = publicRelease ? publicNativeReleaseRoles(undefined,surface) : undefined;
   let runtimeWalletSha256:string|undefined;
   const releaseTuple=()=>admitted&&runtimeWalletSha256?{nativeInputsDigest32:admitted.metadata.sourceManifestSha256,productWasmDigest32:admitted.metadata.wasmSha256,productGlueDigest32:admitted.metadata.moduleSha256,walletWasmDigest32:runtimeWalletSha256}:undefined;
@@ -360,6 +362,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
   let chromeDefine='null',privateHistoryDefine='null',chromeEvidenceSha256:string|undefined;
   let candidateDefine:string='null', candidateEvidenceSha256:string|undefined, candidateWalletSha256:string|undefined, publicWalletSha256:string|undefined, publicWalletJavascriptSha256:string|undefined;
   const checkCandidate=()=>{
+    need(resolvedConfiguration?.define?.[FUNDED_RECOVERY_QA_DEFINE] === (fundedRecoveryQA ? 'true' : undefined), 'Funded recovery QA selector changed.');
     if(publicWalletSha256)need(digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm'),32*1024*1024))===publicWalletSha256,'Public wallet input changed.');
     if(publicWalletJavascriptSha256)need(digest(read(resolve(ROOT,'crates/smirk-wasm/pkg/smirk_wasm.js'),4*1024*1024))===publicWalletJavascriptSha256,'Public wallet JavaScript input changed.');
     const selected=resolvedConfiguration?.define?.[PRIVATE_DESKTOP_DEFINE];
@@ -386,8 +389,13 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
   return {
     name: 'native-swap-product',
     config(config, environment) {
-      need(![CLIENT_SOURCE_DEFINE,ORDINARY_PRODUCT_DEFINE,PRIVATE_DESKTOP_DEFINE,PRIVATE_CHROME_DEFINE,PRIVATE_LTC_HISTORY_DEFINE]
+      need(![FUNDED_RECOVERY_QA_DEFINE,CLIENT_SOURCE_DEFINE,ORDINARY_PRODUCT_DEFINE,PRIVATE_DESKTOP_DEFINE,PRIVATE_CHROME_DEFINE,PRIVATE_LTC_HISTORY_DEFINE]
         .some(key=>Object.hasOwn(config.define??{},key)), 'Client source define is owned by the fixed producer.');
+      fundedRecoveryQA = environment.mode === 'v032-funded-follower-qa';
+      if (fundedRecoveryQA) {
+        need(surface === 'browser' && environment.command === 'build' && admissionPath && !publicRelease &&
+          !privateAliceCold && !candidatePath && !chromePath, 'Funded recovery QA requires an isolated Chromium build with a native product.');
+      }
       need(!chromePath||(surface==='browser'&&environment.mode==='private-chrome-p8'&&environment.command==='build'&&admissionPath),'Private Chrome requires its fixed normal Chrome build.');
       need(isPrivateAliceCreatedRecoveryMode(environment.mode)===(privateAliceCold!==undefined)
         &&(privateAliceCold===undefined||privateAliceCold.mode===environment.mode
@@ -422,7 +430,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
       }
       if(publicRelease)publicRoles=publicNativeReleaseRoles(releaseTuple(),surface);
       clientSource = captureNativeClientSource(ROOT);
-      return { define: { [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),
+      return { define: { ...(fundedRecoveryQA ? { [FUNDED_RECOVERY_QA_DEFINE]: 'true' } : {}), [CLIENT_SOURCE_DEFINE]: JSON.stringify(clientSource.sourceCommit40),[ORDINARY_PRODUCT_DEFINE]:ordinaryProductIdentity(admitted.metadata,surface),
         [PRIVATE_DESKTOP_DEFINE]:candidateDefine,[PRIVATE_CHROME_DEFINE]:chromeDefine,[PRIVATE_LTC_HISTORY_DEFINE]:privateHistoryDefine } };
     },
     configResolved(config) {
@@ -499,7 +507,7 @@ export function nativeSwapProductPlugin(surface:'browser'|'desktop'='browser',pr
         ...(publicRelease ? {publicRelease:true, publicRoles,walletWasmSha256:publicWalletSha256,walletJavascriptSha256:publicWalletJavascriptSha256} : {}),
         bundledModuleSha256: digest(Buffer.from(output.code)), bundledModuleBytes: Buffer.byteLength(output.code),
         bundledJavaScript: Object.values(bundle).filter(value => value.type === 'chunk').map(value => ({fileName:value.fileName,sha256:digest(Buffer.from(value.code))})).sort((a,b)=>a.fileName.localeCompare(b.fileName)), ...(candidateEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256}),
-        ...(chromeEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256:chromeEvidenceSha256,privateChrome:true,privateWalletFingerprint:chromePin!.walletFingerprint,privateExtensionId:chromePin!.initial.extensionId,walletWasmSha256:runtimeWalletSha256,releaseQualified:false}), financialActivation: false }, null, 2) + '\n' });
+        ...(chromeEvidenceSha256===undefined?{}:{candidateEnabled:true,selectedRoles:['ordinary-reverse-requester','historical-reverse-requester'],candidateEvidenceSha256:chromeEvidenceSha256,privateChrome:true,privateWalletFingerprint:chromePin!.walletFingerprint,privateExtensionId:chromePin!.initial.extensionId,walletWasmSha256:runtimeWalletSha256,releaseQualified:false}), ...(fundedRecoveryQA ? { fundedFollowerRecoveryQA:true, releaseQualified:false } : {}), financialActivation: false }, null, 2) + '\n' });
     } },
   };
 }
