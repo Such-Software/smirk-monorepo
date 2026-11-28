@@ -3352,7 +3352,7 @@ export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   retainLtcLockEvidenceOnce(raw:string):Promise<NativeFollowerLtcSnapshot>;
   configureRecovery(maxFeeAtoms:string):Promise<void>;
   prepareRecovery():Promise<void>;
-  prepareWowDeposit():Promise<WowSpendOperationSummary>;
+  prepareWowDeposit(continueThroughClaim?:boolean):Promise<WowSpendOperationSummary>;
   broadcastWowDeposit():Promise<WowSignedBroadcastSummary>;
   reconcileWowDeposit():Promise<WowSignedBroadcastSummary>;
   observeDeposit():Promise<NativeFollowerEconomicResult>;
@@ -3376,6 +3376,7 @@ interface FollowerStage {
   readonly foreground:NativeSwapForegroundScope;claimed:boolean;
 }
 interface FollowerOwner {
+  approvedFunding?: Readonly<{terms:CreatedFollowerTerms;operation32:string;receiveAddress:string}>;
   readonly session:Session;readonly ownerSession32:string;readonly descriptor:FollowerDescriptor;readonly intent32?:string;
   readonly reverse?:Readonly<{proposal:OwnedJournalProposal;offerEventId32:string;peerAuthor32:string;stageCapability(inner:object):object}>;
   bindRecoveryTerms?:(native:FollowerActor)=>CreatedFollowerTerms;
@@ -3793,8 +3794,19 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
         if(authorization==='spend'){
-          await confirmTradeStage(label,s,description,scope);scope.assertCurrent();
+          const approved = current.approvedFunding;
+          const coveredAction = (kind === 'broadcast-wow' && newBroadcast)
+            || kind === 'prepare-claim' || kind === 'dispatch-claim';
+          const checkApproval = () => {
+            if (approved && coveredAction && (approved.terms !== current.recoveryTerms
+              || approved.operation32 !== current.wowDepositOperation32
+              || approved.receiveAddress !== s.wallet.addresses[s.pair.utxo])) return fail('capability');
+          };
+          checkApproval();
+          if (!approved || !coveredAction) await confirmTradeStage(label,s,description,scope);
+          scope.assertCurrent();
           await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();
+          checkApproval();
         }
         s.checkOwner();
         const wall=clock(),mono=performance.now();
@@ -3859,9 +3871,16 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
       // Original controller close owns a late acquisition and its complete retirement.
       s.trackTerminal(task);return task;
     }
-    function prepareWowDeposit():Promise<WowSpendOperationSummary>{
+    function prepareWowDeposit(continueThroughClaim = false):Promise<WowSpendOperationSummary>{
       if(!current.initialActive||!current.sibling||!current.recoveryHost||current.wowDepositOperation32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
-      return recoveryAction('fund-wow',`Prepare the exact ${s.pair.privacy.toUpperCase()} swap deposit`,async()=>{
+      const terms = current.recoveryTerms;
+      const receiveAddress = continueThroughClaim ? s.wallet.addresses[s.pair.utxo] : undefined;
+      if (continueThroughClaim && (!terms || !receiveAddress)) return Promise.reject(new ProtocolOwnerRefusal('wallet'));
+      const privacy = s.pair.privacy.toUpperCase(), utxo = s.pair.utxo.toUpperCase();
+      const description = continueThroughClaim && terms
+        ? `Pay ${amount(current.reverse ? p.amount_from : p.amount_to,s.pair.privacyDecimals)} ${privacy}. Maximum deposit fee ${amount(terms.maxFee,s.pair.privacyDecimals)} ${privacy}. After the signed recovery file is verified, broadcast this deposit and claim the agreed ${amount(current.reverse ? p.amount_to : p.amount_from,s.pair.utxoDecimals)} ${utxo} to ${receiveAddress}. Your wallet password settings still apply.`
+        : undefined;
+      return recoveryAction('fund-wow',continueThroughClaim ? 'Approve funding and claim' : `Prepare the exact ${privacy} swap deposit`,async()=>{
         const sibling=current.sibling!;await refreshFollowerFunding(sibling);
         return withFollowerWowAdmission(async admission=>{
           const gate=WalletKeystore.privacySpendGateFor(s.wallet,s.pair.privacy),binding=createNativeFollowerWowFundingBinding(sibling,admission);
@@ -3870,9 +3889,12 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           await completeFollowerC1Reservation(sibling,admission,reserved.reference);
           const signed=await gate.prepareFollowerAndSignExact(admission,reserved.reference,binding);
           await completeFollowerSignedDeposit(sibling,admission,reserved.reference);
+          if (continueThroughClaim && terms && receiveAddress && signed.operation32 === current.wowDepositOperation32) {
+            current.approvedFunding = Object.freeze({terms, operation32:signed.operation32, receiveAddress});
+          }
           return signed;
         });
-      });
+      },description);
     }
     function broadcastWowDeposit():Promise<WowSignedBroadcastSummary>{
       if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32||current.wowDepositBroadcastStarted)return Promise.reject(new ProtocolOwnerRefusal('capability'));

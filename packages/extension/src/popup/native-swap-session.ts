@@ -1216,7 +1216,7 @@ export class NativeSwapSession {
         case 'verify-accept':taker.verifyAccept(id!);break;case 'prepare-msg3':await taker.prepareMsg3(id!);break;case 'publish-msg3':await taker.publish('msg3');break;
         case 'listen':taker.listen();break;case 'stop-listening':await taker.stopListening();break;case 'retain-lock':await taker.retainLock(id!);break;
         case 'prepare-recovery':await taker.prepareRecovery();break;case 'prepare-file':await taker.prepareFile();break;case 'verify-file':await taker.verifyFile();break;
-        case 'prepare-deposit':await taker.prepareDeposit();break;case 'broadcast-deposit':await taker.broadcastDeposit();break;case 'reconcile-deposit':await taker.reconcileDeposit();break;
+        case 'prepare-deposit':await taker.prepareDeposit(this.#authorizedFollower === taker);break;case 'broadcast-deposit':await taker.broadcastDeposit();break;case 'reconcile-deposit':await taker.reconcileDeposit();break;
         case 'observe-deposit':await taker.observeDeposit();break;case 'prepare-claim':await taker.prepareClaim(id!);break;case 'dispatch-claim':await taker.dispatch('claim');break;case 'observe-claim-credit':await taker.observeClaimCredit();break;
         case 'prepare-swipe':await taker.prepareSwipe();break;case 'dispatch-swipe':await taker.dispatch('swipe');break;
         case 'prepare-sweep':await taker.prepareSweep();break;case 'sign-sweep':await taker.signSweep();break;case 'dispatch-wow-sweep':await taker.dispatch('wow-sweep');break;

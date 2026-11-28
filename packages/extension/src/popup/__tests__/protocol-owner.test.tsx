@@ -1227,16 +1227,35 @@ async function followerWowControllerModel(){
  const visit=(node:ts.Node)=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text??''))selected.push(node);ts.forEachChild(node,visit)};visit(source);
  for(const name of names)assert(selected.some(node=>node.name?.text===name));
  const text=selected.map(node=>node.getText(source)).join('\n'),js=ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const prompts:string[]=[],passwordChecks:string[]=[];
  const events:string[]=[],failures:Array<{primary:unknown;cleanup:readonly unknown[]}>=[],abort=new AbortController(),tracked=new Set<Promise<unknown>>();let wall=900000;
  const scope={signal:abort.signal,assertCurrent(){if(abort.signal.aborted)throw new ProtocolOwnerRefusal('canceled')}};
- const current:any={initialActive:true,sibling:{},recoveryHost:{},recoveryTerms:{},busy:false},s:any={pair:{utxo:'ltc',privacy:'wow'},wallet:{},deadline:100000,controller:abort,foregroundEpoch:{resume(){},capture:()=>scope},drain:async()=>{},trackTerminal(task:Promise<unknown>){tracked.add(task);void task.finally(()=>tracked.delete(task)).catch(()=>{})},checkOwner(){scope.assertCurrent()},endStage(){}};
+ const current:any={initialActive:true,sibling:{},recoveryHost:{},recoveryTerms:{maxFee:'100'},busy:false},s:any={pair:{utxo:'ltc',privacy:'wow',utxoDecimals:8,privacyDecimals:11},wallet:{addresses:{ltc:'fixture-recipient'}},deadline:100000,controller:abort,foregroundEpoch:{resume(){},capture:()=>scope},drain:async()=>{},trackTerminal(task:Promise<unknown>){tracked.add(task);void task.finally(()=>tracked.delete(task)).catch(()=>{})},checkOwner(){scope.assertCurrent()},endStage(){}};
  const admission:any={async close(){events.push('close')}},reference={},summary={operation32:'11'.repeat(32),planDigest32:'22'.repeat(32),phase:'Signed'};
  const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
  const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
- const deps={current,s,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async()=>{},authorizeOperation:async()=>{},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal('artifact')}};
+ const deps={current,s,p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal('artifact')}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit}`)(deps);
- return {api,current,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
+ return {api,current,prompts,passwordChecks,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
 }
+test('approved funding covers the exact signed broadcast and preserves the wallet password policy',async()=>{
+ const f=await followerWowControllerModel();
+ await f.api.prepareWowDeposit(true);
+ await f.api.broadcastWowDeposit();
+ assert.deepEqual(f.prompts,['Approve funding and claim']);
+ assert.equal(f.passwordChecks.length,2);
+ assert.equal(f.current.approvedFunding.operation32,f.current.wowDepositOperation32);
+ const changed=await followerWowControllerModel();
+ await changed.api.prepareWowDeposit(true);
+ changed.current.recoveryTerms = {...changed.current.recoveryTerms,maxFee:'200'};
+ await assert.rejects(changed.api.broadcastWowDeposit());
+ assert.equal(changed.events.includes('broadcast'),false);
+ const g=await followerWowControllerModel();
+ await g.api.prepareWowDeposit();
+ await g.api.broadcastWowDeposit();
+ assert.equal(g.prompts.length,2,'manual signing grants no later action');
+});
+
 test('fixed follower controller prepares Signed only after native reservation and Signed ACK, then closes admission',async()=>{
  const f=await followerWowControllerModel();const signed=await f.api.prepareWowDeposit();assert.equal(signed.phase,'Signed');
  assert.deepEqual(f.events,['refresh','enter','binding','reserve','native-reserved','sign','native-signed','close']);
