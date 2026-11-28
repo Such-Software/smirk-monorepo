@@ -44,8 +44,24 @@ export function PublicRoom(props: Props) {
 
 function RoomEntry({ wallet, caps, onBack }: Props) {
   const { result, error: readError } = useRoomDirectory(wallet);
+  if (!result)
+    return (
+      <section class="card" aria-label="Join public room">
+        <button type="button" onClick={onBack}>
+          Back to feed
+        </button>
+        <p role="status">{readError || 'Opening your room list…'}</p>
+      </section>
+    );
+  return <JoinRoomForm key={result.store.key} store={result.store} caps={caps} onBack={onBack} />;
+}
+function JoinRoomForm({
+  store,
+  caps,
+  onBack,
+}: Pick<Props, 'caps' | 'onBack'> & { store: JoinedRoomStore }) {
   const [saveError, setSaveError] = useState('');
-  const linkDraft = useDraft(uiDrafts, 'public-room-link', result?.store.key ?? null, '');
+  const linkDraft = useDraft(uiDrafts, 'public-room-link', store.key, '');
   const input = linkDraft.value;
   const [selected, setSelected] = useState('');
   const link = parsePublicRoomLink(input);
@@ -90,10 +106,10 @@ function RoomEntry({ wallet, caps, onBack }: Props) {
         ))}
       <button
         type="button"
-        disabled={!link || !relay || !result || !linkDraft.ready}
+        disabled={!link || !relay || !linkDraft.ready}
         onClick={() => {
-          if (link && relay && result)
-            void result.store
+          if (link && relay)
+            void store
               .join(link, relay)
               .then(() => router.navigate('inbox/messages'))
               .catch(() =>
@@ -103,7 +119,7 @@ function RoomEntry({ wallet, caps, onBack }: Props) {
       >
         Join room
       </button>
-      {(saveError || readError) && <p role="alert">{saveError || readError}</p>}
+      {saveError && <p role="alert">{saveError}</p>}
     </section>
   );
 }
@@ -242,7 +258,8 @@ export function RoomConversation({
       }
     const ids = visibleMessages.map((e) => e.id).join();
     if (
-      !force && seen.current.name === view.name &&
+      !force &&
+      seen.current.name === view.name &&
       seen.current.timestamp === timestamp &&
       seen.current.ids === ids
     )

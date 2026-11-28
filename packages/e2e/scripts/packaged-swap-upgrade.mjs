@@ -5,19 +5,20 @@ import { randomBytes } from 'node:crypto';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools/pure';
 import { neventEncode } from 'nostr-tools/nip19';
 import { generateMnemonicPhrase } from '../../core/dist/hd.js';
 import { createKeystore } from '../../core/dist/keystore.js';
 import { DEFAULT_SESSION_STATE } from '../../core/dist/state/session-state.js';
-import { assertPrivateCapture } from '../capture-policy.mjs';
+import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
 import { privacyBrowserArgs, startPrivacyProxy } from '../fixtures/startup-privacy-proxy.ts';
 
 assertPrivateCapture();
 const packages = process.argv.slice(2);
 if (packages.length !== 2) throw new Error('Provide the previous and candidate unpacked extension directories.');
 
+const roomDraft = 'Unsent local room reply';
 const base = 'https://127.0.0.1:18443/api/v1';
 const relay = 'wss://room.invalid/';
 const trade = {
@@ -28,29 +29,39 @@ const trade = {
 
 function relayFixture() {
   const key = generateSecretKey();
+  const timestamp = Math.floor(Date.now() / 1000);
   const sign = (kind, content, tags = []) => finalizeEvent({
-    kind, content, tags, created_at: Math.floor(Date.now() / 1000),
+    kind, content, tags, created_at: timestamp,
   }, key);
   const note = sign(1, 'Synthetic read-feed note');
   const room = sign(40, JSON.stringify({ name: 'Local release room' }));
   const message = sign(42, 'Synthetic room message', [['e', room.id, relay, 'root']]);
   const link = neventEncode({ id: room.id, relays: [relay], kind: 40, author: room.pubkey });
-  let writes = 0;
+  const later = sign(42, 'Synthetic unread message', [['e', room.id, relay, 'root']]);
+  let published = false, writes = 0;
+  const observed = { roomMetadata: 0, roomHistory: 0, roomChecks: 0, checkedUpdate: 0 };
   function accept(socket) {
     if (socket.url() !== relay) return socket.close();
     socket.onMessage(raw => {
       const [command, subscription, ...filters] = JSON.parse(String(raw));
       if (command === 'EVENT') writes++;
       if (command !== 'REQ') return;
-      for (const item of [note, room, message]) {
-        if (filters.some(filter => filter.kinds?.includes(item.kind))) {
+      const check = filters.some(f => f.kinds?.includes(42) && f['#e']?.includes(room.id) && f.limit === 16);
+      if (filters.some(f => f.kinds?.includes(40))) observed.roomMetadata++;
+      if (filters.some(f => f.kinds?.includes(42))) observed.roomHistory++;
+      if (check) observed.roomChecks++;
+      for (const item of published ? [note, room, message, later] : [note, room, message]) {
+        if (filters.some(f => f.kinds?.includes(item.kind) && (!f.ids || f.ids.includes(item.id)) &&
+            (!f['#e'] || item.tags.some(([tag,id]) => tag === 'e' && f['#e'].includes(id))) &&
+            (f.since === undefined || item.created_at >= f.since))) {
           socket.send(JSON.stringify(['EVENT', subscription, item]));
+          if (check && item === later) observed.checkedUpdate++;
         }
       }
       socket.send(JSON.stringify(['EOSE', subscription]));
     });
   }
-  return { note, message, link, accept, writes: () => writes };
+  return { observed, note, message, link, accept, publishFixture: () => { published = true; }, writes: () => writes };
 }
 
 async function checkFeedAndRoom(page, fixture) {
@@ -67,6 +78,18 @@ async function checkFeedAndRoom(page, fixture) {
   await page.getByRole('button', { name: 'Join room', exact: true }).click();
   await page.getByRole('heading', { name: 'Local release room' }).waitFor();
   await page.getByText(fixture.message.content, { exact: true }).waitFor();
+  await page.getByLabel('Public message').fill(roomDraft);
+  await page.getByRole('button', {name: 'Back to messages'}).click();
+  const rooms = page.getByRole('region', {name: 'Joined public rooms'});
+  const savedRoom = rooms.getByRole('button', {name: /Local release room/});
+  await expect(savedRoom).toBeVisible();
+  fixture.publishFixture();
+  await rooms.getByRole('button', {name: 'Check for updates'}).click();
+  await expect(savedRoom).toContainText('Unread activity');
+  assert.equal(fixture.observed.roomChecks, 1);
+  assert.equal(fixture.observed.checkedUpdate, 1);
+  await savedRoom.click();
+  await expect(page.getByLabel('Public message')).toHaveValue(roomDraft);
   assert.equal(fixture.writes(), 0);
 }
 
@@ -79,11 +102,12 @@ async function qualify() {
   const extension = join(dir, 'extension'), profile = join(dir, 'profile');
   let context, extensionId, stage = 'install';
   try {
-    for (const [index, source] of packages.entries()) {
+    for (const [index, source] of [...packages, packages[1]].entries()) {
       const upgraded = index === 1;
       stage = upgraded ? 'install candidate' : 'install baseline';
+      const restarted = index === 2;
       if (upgraded) await rm(extension, { recursive: true });
-      await cp(source, extension, { recursive: true });
+      if (!restarted) await cp(source, extension, { recursive: true });
       context = await chromium.launchPersistentContext(profile, {
         headless: true, channel: 'chromium', ignoreDefaultArgs: ['--disable-extensions'],
         args: privacyBrowserArgs(proxy, extension),
@@ -98,9 +122,9 @@ async function qualify() {
       await context.routeWebSocket(/.*/, fixture.accept);
       const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
       const id = new URL(worker.url()).host;
-      if (upgraded) assert.equal(id, extensionId);
+      if (upgraded || restarted) assert.equal(id, extensionId);
       extensionId = id;
-      if (!upgraded) {
+      if (index === 0) {
         await worker.evaluate(async ({ key, base, trade, state }) => {
           state.wizards['swap-trocador'] = { step: 2, startedAt: Date.now(), fields: { step: 2, inFlight: trade } };
           await chrome.storage.local.set({
@@ -121,6 +145,17 @@ async function qualify() {
       await page.goto('chrome-extension://' + id + '/popup.html?ctx=tab');
       await page.getByTestId('lockscreen-password-input').fill(password);
       await page.getByTestId('lockscreen-unlock-btn').click();
+      if (restarted) {
+        stage = 'reopen joined room after browser restart';
+        await page.getByTestId('nav-tab-inbox').click();
+        await page.getByRole('button', { name: 'Messages', exact: true }).click();
+        await expect(page.getByRole('heading', {name: 'Local release room'})).toBeVisible();
+        await expect(page.getByLabel('Public message')).toHaveValue(roomDraft);
+        assert.equal(fixture.writes(), 0);
+        await context.close();
+        context = undefined;
+        continue;
+      }
       await page.getByTestId('nav-tab-swap').click();
       const displayed = async id => (await page.getByTestId(id).innerText()).trim();
       assert.equal(await displayed('swap-deposit-amount'), '1 LTC');
@@ -128,15 +163,23 @@ async function qualify() {
       assert.equal(await displayed('swap-deposit-address'), trade.depositAddress);
       await page.getByTestId('swap-deposit-open-send').waitFor();
       if (upgraded) {
+        stage = 'resume retained Trocador trade from Active swaps';
+        await page.getByTestId('swap-wizard-cancel').click();
+        const active = page.getByRole('region', {name: 'Active swaps'});
+        await active.getByTestId('swap-retained-0-0').click();
+        assert.equal(await displayed('swap-deposit-amount'), '1 LTC');
+        assert.equal(await displayed('swap-deposit-address'), trade.depositAddress);
         stage = 'read saved feed and public room';
         await checkFeedAndRoom(page, fixture);
       }
       await context.close();
       context = undefined;
     }
-    console.log('Package upgrade passed: same wallet and saved Trocador terms, restored read feed, signed public room, zero relay writes.');
-  } catch {
-    throw new Error('Offline package upgrade failed at ' + stage + '. Wallet details withheld.');
+    console.log('Package upgrade passed: same wallet and saved Trocador terms, Active swaps, restored read feed, signed room update sharing the prior message timestamp, unsent draft after restart, zero relay writes.');
+  } catch (error) {
+    // Counts refer only to the offline fixture. Keep browser text, URLs and storage out of reports.
+    console.error('Synthetic relay observations', fixture.observed);
+    throw new Error('Offline package upgrade failed at ' + stage + ' (' + failureSite(error) + '). Wallet details withheld.');
   } finally {
     try { await context?.close(); } finally {
       try { await proxy.close(); } finally { await rm(dir, { recursive: true, force: true }); }
