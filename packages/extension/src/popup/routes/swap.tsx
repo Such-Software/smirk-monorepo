@@ -27,6 +27,7 @@ import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
 import { confirmAction, showMessage, useActionDialogScope } from '../action-dialog';
 import { assertOperationSession } from '../operation-auth';
+import { readProviderStatus } from '../provider-status-observation';
 import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } from '../swap-status';
 
 /**
@@ -205,7 +206,10 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
             }
             return base;
           }
-          const state = await thor.status(txid);
+          const state = await readProviderStatus({
+            wallet: wallet.fingerprint, backend: backendBase, apiStyle: api.getWalletApiStyle(),
+            provider: 'thorchain', order: id, source: txid,
+          }, () => thor.status(txid));
           if (journal?.swap && journalKey) {
             void recordSend({
               ...journal,
@@ -488,7 +492,11 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
           | Partial<{ inFlight: { id?: string }; [SWAP_TRACKED_AT]: string }>
           | undefined;
         const trackedAt = fields?.inFlight?.id === id ? fields[SWAP_TRACKED_AT] : undefined;
-        return fetchTrocadorSwapStatus({ api, trocador }, id, trackedAt);
+        const state = await readProviderStatus({
+          wallet: wallet.fingerprint, backend: backendBase, apiStyle: api.getWalletApiStyle(),
+          provider: 'trocador', order: id, source: trackedAt ?? null,
+        }, async () => (await fetchTrocadorSwapStatus({ api, trocador }, id, trackedAt)).state);
+        return { id, state };
       }}
     />
   );

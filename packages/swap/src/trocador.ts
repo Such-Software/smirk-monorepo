@@ -20,6 +20,7 @@
  * directly during integration.
  */
 
+import { readBeforeAbort, STATUS_READ_TIMEOUT_MS } from './status-read';
 import type { AssetId } from '@smirk/assets';
 import type {
   AtomicAmount,
@@ -377,21 +378,23 @@ export class TrocadorSwap implements Swap {
 
   async status(id: SwapId): Promise<SwapStatus> {
     const params = new URLSearchParams({ id });
-    const arr = await this.get<TrocadorTradeResponse[]>('/trade', params);
-    const trade = Array.isArray(arr) ? arr[0] : null;
-    if (!trade) {
-      throw asSwapError('network_error', `Trocador /trade returned no body for ${id}`);
+    const signal = AbortSignal.timeout(STATUS_READ_TIMEOUT_MS);
+    const arr = await readBeforeAbort(signal, () => this.get<TrocadorTradeResponse[]>('/trade', params, signal));
+    const matches = Array.isArray(arr) ? arr.filter(trade => trade?.trade_id === id) : [];
+    if (matches.length !== 1) {
+      throw asSwapError('network_error', 'Trocador could not identify this trade in its status response.');
     }
-    return mapStatus(trade);
+    return mapStatus(matches[0]!);
   }
 
   // --- internals -----------------------------------------------------
 
-  private async get<T>(path: string, params: URLSearchParams): Promise<T> {
+  private async get<T>(path: string, params: URLSearchParams, signal?: AbortSignal): Promise<T> {
     const url = `${this.baseUrl}${path}?${params.toString()}`;
     const res = await this.fetchImpl(url, {
       method: 'GET',
       headers: { 'API-Key': this.opts.apiKey },
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) {
       const body = await res.text().catch(() => '');

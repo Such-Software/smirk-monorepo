@@ -78,9 +78,11 @@ export function createSwapMethods(client: ApiClient): SwapMethods {
     async getSwap(tradeId) {
       // No data -> the caller falls through to live Trocador status.
       if (swapsUnsupported()) return { error: SWAPS_UNSUPPORTED };
-      return client.retryableRequest<SwapRecord>(
+      return client.request<SwapRecord>(
         `/swaps/${encodeURIComponent(tradeId)}`,
-        { method: 'GET' },
+        { method: 'GET', boundedRead: {
+          timeoutMs: 10_000, maxResponseBytes: 64 * 1024, signal: new AbortController().signal,
+        } },
       );
     },
     async listSwaps() {

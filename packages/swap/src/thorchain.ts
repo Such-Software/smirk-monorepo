@@ -52,6 +52,7 @@
  * https://dev.thorchain.org/chain-clients/monero-design.html
  */
 
+import { readBeforeAbort, STATUS_READ_TIMEOUT_MS } from './status-read';
 import type { AssetId } from '@smirk/assets';
 import type {
   QuoteRequest,
@@ -530,7 +531,8 @@ export class ThorchainSwap implements Swap {
     if (!/^[0-9a-fA-F]{64}$/.test(txid)) {
       return { state: 'pending', reason: 'awaiting_deposit' };
     }
-    return mapStatus(await this.get<ThorTxStatus>(`/thorchain/tx/status/${txid.toUpperCase()}`));
+    const signal = AbortSignal.timeout(STATUS_READ_TIMEOUT_MS);
+    return mapStatus(await this.get<ThorTxStatus>(`/thorchain/tx/status/${txid.toUpperCase()}`, signal));
   }
 
   /**
@@ -586,14 +588,15 @@ export class ThorchainSwap implements Swap {
     return kept;
   }
 
-  private async get<T>(path: string): Promise<T> {
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const run = async (): Promise<T> => {
       const wait = this.lastRequestAt + MIN_REQUEST_SPACING_MS - this.now();
       if (wait > 0) await this.sleep(wait);
+      signal?.throwIfAborted();
       this.lastRequestAt = this.now();
       let res: Response;
       try {
-        res = await this.fetchImpl(`${this.base}${path}`, { headers: { accept: 'application/json' } });
+        res = await this.fetchImpl(`${this.base}${path}`, { headers: { accept: 'application/json' }, ...(signal ? { signal } : {}) });
       } catch (e) {
         throw swapError('network_error', `THORChain is unreachable: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -610,9 +613,11 @@ export class ThorchainSwap implements Swap {
       }
       return body as T;
     };
-    const next = this.queue.then(run, run);
+    const dispatch = signal ? () => readBeforeAbort(signal, run) : run;
+    const next = this.queue.then(dispatch, dispatch);
     this.queue = next.catch(() => undefined);
-    return next;
+    // A stalled earlier quote can also hold the queue beyond the status deadline.
+    return signal ? readBeforeAbort(signal, () => next) : next;
   }
 }
 
