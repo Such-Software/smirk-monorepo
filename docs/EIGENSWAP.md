@@ -1,9 +1,9 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: regtest taker and desktop checkpoint inspection; live wallet execution pending · Updated 2026-11-27 · Applies to: Smirk desktop and extension clients
+> Status: regtest taker, loopback maker discovery and desktop checkpoint inspection · Updated 2026-11-27 · Applies to: Smirk desktop and extension clients
 
-This document owns the plan for taking XMR/BTC offers from eigenwallet makers
-(the network formerly called UnstoppableSwap). The behavioral specification
+This document covers taking XMR/BTC offers from eigenwallet makers and making
+Smirk discoverable to eigenwallet takers on the same network. The behavioral specification
 lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
 [Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
 [Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
@@ -15,8 +15,11 @@ contract. The taker runs in the regtest harness. Production funding and desktop 
   repository is MIT. We do not link or copy its code. We extract a behavioral
   specification from it, implement from the specification alone, then compare
   the two for mismatches and for weaknesses on either side.
-- **Taker role only.** The taker pays BTC and receives XMR. Selling XMR for
-  BTC on this network means running a maker, which is out of scope.
+- **Taker and maker roles.** The Smirk taker pays BTC and receives XMR. The
+  maker direction pays XMR and receives BTC. Its first implementation
+  registers an identity and serves zero-capacity quotes on loopback. A
+  funded maker still needs inventory reservation, setup, settlement and
+  deadline recovery.
 - **Desktop first.** Swaps, the Tor client and the timelock watcher live in
   the desktop app. The extension reaches them in connected mode. An
   extension-only mode through a backend stream gateway is a later, additive
@@ -150,16 +153,41 @@ loopback source per chain and lacks an external rollback anchor. Recovery
 from coordinated rollback, physical disk failure, or mainnet reorganization
 is outside this regtest evidence.
 
+## Smirk maker discovery on loopback
+
+Run `cargo run --locked --manifest-path crates/eigenswap-maker-regtest/Cargo.toml -- trace`
+to start an isolated registrar, Smirk advertiser and independent consumer.
+The registrar and consumer use rust-libp2p 0.54.1 and its unmodified
+rendezvous 0.15.0 implementation. The maker signs its loopback address with
+an ephemeral identity and registers it under `xmr-btc-swap-testnet`. The
+consumer discovers that signature-verified record, pins the maker identity,
+requests the bid quote, then tests setup negotiation. The JSON result
+contains the discovered address, granted TTL, zero price and quantities,
+full-refund policy, and the setup refusal. No wallet, balance or chain
+service participates.
+
+For a private registrar with a known peer ID, the same binary accepts
+`serve /ip4/127.0.0.1/tcp/PORT/p2p/RENDEZVOUS_PEER`. The maker stays up
+for 60 seconds, then requests deregistration. A killed process can leave a
+stale record until the registrar expires it. Both modes bind only loopback.
+The maker advertises no inventory and a stock UI may hide zero-capacity
+makers.
+
+The reference target for this trace is 5.0.4. The private 5.0.4 reference
+CLI has no seller-list or quote command. Stock wallet UI visibility remains
+unverified. Release 5.0.5 changed rendezvous policy; TTL, address and onion
+acceptance require a separate stock 5.0.5 interoperability check.
+
 ## Sequence
 
 1. Specification extracted from upstream 5.0.4. Done.
 2. Vectors captured: seven swaps between the reference maker and taker on
-   regtest. Done; discovery records, reserve proofs and reorganization
+   regtest. Done; stock eigenwallet discovery captures, reserve proofs and reorganization
    behavior are still unverified.
 3. Taker implemented from the specification by a session that has not read
    upstream source. Done for the offline core (`crates/eigenswap-core`),
    desktop networking (`crates/eigenswap-net`) and a regtest-only harness
-   (`crates/eigenswap-regtest`). Not built: discovery, wormholes, Hermes,
+   (`crates/eigenswap-regtest`). Not built: taker wallet discovery, wormholes, Hermes,
    reserve proof checks, the spend that invalidates an unbroadcast lock, and
    any wallet or live wallet execution.
 4. Live runs against a reference 5.0.4 maker on regtest. Status:
