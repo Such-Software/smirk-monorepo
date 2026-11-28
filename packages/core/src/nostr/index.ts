@@ -18,3 +18,4 @@ export * from './nip07';
 export * from './payments';
 export * from './giftwrap';
 export * from './session-roots';
+export * from './public-room';

@@ -63,10 +63,12 @@ export class NostrClient {
     relays: string[],
     filter: NostrFilter,
     onEvent: (event: NostrWireEvent) => void,
+    options?: { onClose?: () => void },
   ): NostrSubscription {
     relays.forEach((r) => this.relaysSeen.add(r));
     const sub = this.pool.subscribeMany(relays, filter as never, {
       onevent: (evt: unknown) => onEvent(evt as NostrWireEvent),
+      ...(options?.onClose ? { onclose: options.onClose } : {}),
     });
     return { close: () => sub.close() };
   }
