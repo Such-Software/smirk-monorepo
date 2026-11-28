@@ -184,7 +184,7 @@ test('without consent, subscribing and publishing the inbox list stay on our rel
   initSmirkMessaging({ relayUrl: HOME });
   await withWorld({}, async (trace) => {
     subscribeDms(alice(), () => {});
-    assert.deepEqual(await publishDmInbox(alice()), [HOME]);
+    assert.deepEqual((await publishDmInbox(alice())).inboxRelays, [HOME]);
     assert.deepEqual(trace.subscribed, [[HOME]]);
     assert.deepEqual(trace.published, [{ relays: [HOME], inboxRelays: [HOME] }]);
     assert.deepEqual(touchedPublic(trace), []);
@@ -270,7 +270,7 @@ test('opting in subscribes on the public relays and advertises them in kind 1005
   const all = [HOME, ...DEFAULT_PUBLIC_RELAYS];
   await withWorld({}, async (trace) => {
     subscribeDms(alice(), () => {}, { includePublicRelays: true });
-    assert.deepEqual(await publishDmInbox(alice(), { includePublicRelays: true }), all);
+    assert.deepEqual((await publishDmInbox(alice(), { includePublicRelays: true })).inboxRelays, all);
     assert.deepEqual(trace.subscribed, [all]);
     assert.deepEqual(trace.published, [{ relays: all, inboxRelays: all }]);
   });
@@ -279,12 +279,12 @@ test('opting in subscribes on the public relays and advertises them in kind 1005
 test('publishing the inbox list keeps relays the identity already advertises', async () => {
   initSmirkMessaging({ relayUrl: HOME });
   await withWorld({ inboxOn: { [HOME]: [INBOX] } }, async (trace) => {
-    assert.deepEqual(await publishDmInbox(alice()), [HOME, INBOX]);
+    assert.deepEqual((await publishDmInbox(alice())).inboxRelays, [HOME, INBOX]);
     assert.deepEqual(trace.published[0]?.inboxRelays, [HOME, INBOX]);
   });
   // Already covered: nothing is signed or published.
   await withWorld({ inboxOn: { [HOME]: [INBOX, HOME] } }, async (trace) => {
-    await publishDmInbox(alice());
+    assert.equal((await publishDmInbox(alice())).published, false);
     assert.deepEqual(trace.published, []);
   });
 });
@@ -293,7 +293,7 @@ test('opting out withdraws the public relays from the advertised inbox list', as
   initSmirkMessaging({ relayUrl: HOME });
   const all = [HOME, ...DEFAULT_PUBLIC_RELAYS];
   await withWorld({ inboxOn: { [HOME]: [...all, INBOX] } }, async (trace) => {
-    assert.deepEqual(await publishDmInbox(alice(), { withdrawPublicRelays: true }), [HOME, INBOX]);
+    assert.deepEqual((await publishDmInbox(alice(), { withdrawPublicRelays: true })).inboxRelays, [HOME, INBOX]);
     assert.deepEqual(trace.published, [{ relays: all, inboxRelays: [HOME, INBOX] }]);
   });
 });

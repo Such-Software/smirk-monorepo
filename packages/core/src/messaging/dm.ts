@@ -295,7 +295,7 @@ export function subscribeDms(
 /**
  * Advertise where we read DMs (kind 10050): our relay, plus the public relays
  * under the user's opt-in, published to that same set so a sender outside this
- * server can find it. Returns the list now advertised.
+ * server can find it. Returns the list now advertised and which relays took it.
  *
  * Kind 10050 is replaceable, and the identity may be in use in another client,
  * so relays it already advertises are kept, and nothing is signed when the
@@ -303,10 +303,21 @@ export function subscribeDms(
  * removes the public candidates from the list, so senders stop delivering to
  * relays this wallet no longer reads.
  */
+export interface DmInboxPublication {
+  /** The relay list now advertised. */
+  inboxRelays: string[];
+  /** False when the published list already matched and nothing was signed. */
+  published: boolean;
+  /** Relays the list was offered to (empty when nothing was published). */
+  attemptedRelays: string[];
+  /** Relays that acknowledged it, when the provider reports them. */
+  acceptedRelays?: string[];
+}
+
 export async function publishDmInbox(
   identity: NostrIdentity,
   options: { includePublicRelays?: boolean; withdrawPublicRelays?: boolean } = {},
-): Promise<string[]> {
+): Promise<DmInboxPublication> {
   const include = options.includePublicRelays === true;
   const relays = receiveRelays(include);
   if (!relays.length) throw new Error('No relay is configured for messaging');
@@ -319,10 +330,13 @@ export async function publishDmInbox(
     existing = dedup(await provider.queryDmRelayList({ pubkeyHex: identity.pubkeyHex, relays: reach }));
   } catch { /* nothing published yet, or unreachable: publish ours */ }
   const kept = existing.filter((r) => !withdrawn.includes(r));
-  if (kept.length === existing.length && relays.every((r) => existing.includes(r))) return existing;
+  if (kept.length === existing.length && relays.every((r) => existing.includes(r))) {
+    return { inboxRelays: existing, published: false, attemptedRelays: [] };
+  }
   const inboxRelays = dedup([...relays, ...kept]).slice(0, relays.length + MAX_FOREIGN_RELAYS);
-  await provider.publishDmRelayList({ identity, relays: reach, inboxRelays });
-  return inboxRelays;
+  const result = await provider.publishDmRelayList({ identity, relays: reach, inboxRelays });
+  return { inboxRelays, published: true, attemptedRelays: reach,
+    ...(result ? { acceptedRelays: result.acceptedRelays } : {}) };
 }
 
 /**

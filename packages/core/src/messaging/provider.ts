@@ -97,7 +97,7 @@ export interface MessagingProvider {
     identity: NostrIdentity;
     relays: string[];
     inboxRelays: string[];
-  }): Promise<void>;
+  }): Promise<{ acceptedRelays: string[] } | void>;
 
   /** Signed kind-0 name hint for this exact author, on already configured relays. */
   querySenderNip05?(params: { pubkeyHex: string; relays: string[] }): Promise<string | undefined>;

@@ -96,18 +96,55 @@ export function wrapToDirectMessage(
 /** Gift wraps with NIP-13 proof-of-work live in ../nostr/pow-wrap, shared with payments. */
 const wrapWithPow = wrapSealWithPow;
 
+/**
+ * How long one relay gets to answer a DM publish or a relay-list lookup. A
+ * relay that never completes its connection would otherwise hold the whole
+ * operation for the socket's own timeout (30 s and more), with the answers of
+ * the relays that did respond already in hand.
+ */
+export const DM_RELAY_DEADLINE_MS = 7000;
+
 export class NostrMessagingProvider implements MessagingProvider {
   readonly kind = 'nostr';
-  constructor(private pool: Pick<SimplePool, 'publish' | 'querySync' | 'subscribeMany' | 'close'> & Partial<Pick<SimplePool, 'ensureRelay'>> = new SimplePool()) {}
+  constructor(
+    private pool: Pick<SimplePool, 'publish' | 'querySync' | 'subscribeMany' | 'close'> & Partial<Pick<SimplePool, 'ensureRelay'>> = new SimplePool(),
+    private readonly relayDeadlineMs = DM_RELAY_DEADLINE_MS,
+  ) {}
+
+  /** Give up on one relay after the deadline. The others are not held back. */
+  private bounded<T>(work: Promise<T>): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`relay: no answer within ${Math.round(this.relayDeadlineMs / 1000)} s`)), this.relayDeadlineMs);
+    });
+    // A late settlement of `work` is ignored, never unhandled.
+    work.catch(() => {});
+    return Promise.race([work, late]).finally(() => clearTimeout(timer));
+  }
+
+  /** One bounded query per relay, so a dead relay costs its own deadline and nothing else. */
+  private async queryEach(relays: string[], filter: Parameters<SimplePool['querySync']>[1]) {
+    const unique = [...new Set(relays)];
+    unique.forEach((r) => this.relaysSeen.add(r));
+    const results = await Promise.allSettled(unique.map((r) => this.bounded(this.pool.querySync([r], filter))));
+    return results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  }
   /** Relays we've touched, so `close()` can release them. */
   private relaysSeen = new Set<string>();
 
   /** Resolves with how many relays acknowledged; throws when none did. */
-  private async publish(relays: string[], event: Parameters<SimplePool['publish']>[1]): Promise<number> {
+  private async publish(relays: string[], event: Parameters<SimplePool['publish']>[1], bounded = true): Promise<number> {
+    return (await this.publishTo(relays, event, bounded)).length;
+  }
+
+  /** Resolves with the relays that acknowledged; throws when none did. */
+  private async publishTo(relays: string[], event: Parameters<SimplePool['publish']>[1], bounded = true): Promise<string[]> {
     relays.forEach((r) => this.relaysSeen.add(r));
-    const results = await Promise.allSettled(this.pool.publish(relays, event));
-    const accepted = results.filter((r) => r.status === 'fulfilled').length;
-    if (accepted > 0) return accepted;
+    const attempts = this.pool.publish(relays, event);
+    const results = await Promise.allSettled(bounded ? attempts.map((a) => this.bounded(a)) : attempts);
+    // nostr-tools answers in the order of the relays it was given.
+    const accepted = relays.filter((_relay, i) => results[i]?.status === 'fulfilled');
+    if (accepted.length > 0) return accepted;
 
     // Relays say WHY they refused, in the OK message, and nostr-tools rejects
     // with it. Throwing a bare "failed to publish to any relay" discarded the
@@ -177,7 +214,8 @@ export class NostrMessagingProvider implements MessagingProvider {
   }
 
   async publishWrap({ wrap, relays, options }: { wrap: GiftWrapEvent; relays: string[]; options?: BoundedReadOptions }): Promise<void> {
-    if (!options) { await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1]); return; }
+    // Payment envelopes keep their own timing (see `options`); the DM deadline is not applied here.
+    if (!options) { await this.publish(relays, wrap as unknown as Parameters<SimplePool['publish']>[1], false); return; }
     if (!this.pool.ensureRelay || !Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0 || options.timeoutMs > 10_000)
       throw new Error('Scoped relay publishing is unavailable');
     const ensureRelay = this.pool.ensureRelay.bind(this.pool);
@@ -269,9 +307,8 @@ export class NostrMessagingProvider implements MessagingProvider {
     pubkeyHex: string;
     relays: string[];
   }): Promise<string[]> {
-    relays.forEach((r) => this.relaysSeen.add(r));
     // The recipient's most recent kind-10050; its `relay` tags are their inbox.
-    const events = await this.pool.querySync(relays, {
+    const events = await this.queryEach(relays, {
       kinds: [DM_RELAY_LIST_KIND],
       authors: [pubkeyHex],
     });
@@ -286,8 +323,7 @@ export class NostrMessagingProvider implements MessagingProvider {
   }
 
   async queryRelayList({ pubkeyHex, relays }: { pubkeyHex: string; relays: string[] }): Promise<{ read: string[]; write: string[] }> {
-    relays.forEach((r) => this.relaysSeen.add(r));
-    const events = await this.pool.querySync(relays, { kinds: [RELAY_LIST_KIND], authors: [pubkeyHex], limit: 5 });
+    const events = await this.queryEach(relays, { kinds: [RELAY_LIST_KIND], authors: [pubkeyHex], limit: 5 });
     const latest = events.filter((e) => e.kind === RELAY_LIST_KIND && e.pubkey === pubkeyHex && verifyEvent(e))
       .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0];
     const read: string[] = [], write: string[] = [];
@@ -308,7 +344,7 @@ export class NostrMessagingProvider implements MessagingProvider {
     identity: NostrIdentity;
     relays: string[];
     inboxRelays: string[];
-  }): Promise<void> {
+  }): Promise<{ acceptedRelays: string[] }> {
     const event = finalizeEvent(
       {
         kind: DM_RELAY_LIST_KIND,
@@ -318,7 +354,7 @@ export class NostrMessagingProvider implements MessagingProvider {
       },
       identity.privateKey,
     );
-    await this.publish(relays, event);
+    return { acceptedRelays: await this.publishTo(relays, event) };
   }
 
   close(): void {
