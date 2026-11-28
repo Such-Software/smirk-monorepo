@@ -117,7 +117,16 @@ async function boot(): Promise<void> {
           ? 'A different checkpoint is already saved for this swap.'
           : 'The checkpoint could not be verified for this wallet. Reopen the wallet and check the file.');
       }
-    });
+    }, /Mac/i.test(navigator.platform) ? async (action, fingerprint) => {
+      try { return await invoke('smirk_eigenswap_backup_folder', { action, fingerprint }); }
+      catch (error) {
+        if (action === 'choose' && error && typeof error === 'object' &&
+            'cause' in error && error.cause === 'backup-folder-canceled') {
+          return invoke('smirk_eigenswap_backup_folder', { action: 'status', fingerprint });
+        }
+        throw Error('Could not access the backup folder. Check its permissions or choose another folder.');
+      }
+    } : undefined);
     stage = 'browser services';
     await installBrowserController();
     await installDesktopLocalSwaps();

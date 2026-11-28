@@ -12,17 +12,28 @@ export interface SavedEigenTrade {
   terminal: boolean;
 }
 
+export interface VerifiedEigenFile {
+  trade: SavedEigenTrade;
+  restore(): Promise<SavedEigenTrade>;
+}
+
 type Invoke = (request: Uint8Array) => Promise<unknown>;
+export type FolderAction = 'choose' | 'status' | 'disconnect' | 'retry';
+export interface EigenFolderStatus { enabled: boolean; needsAttention: boolean }
+type FolderInvoke = (action: FolderAction, fingerprint: string) => Promise<unknown>;
+let desktopFolder: FolderInvoke | undefined;
 let desktopInvoke: Invoke | undefined;
 
-export function installEigenCheckpointReader(invoke: Invoke): void {
+export function installEigenCheckpointReader(invoke: Invoke, folder?: FolderInvoke): void {
   desktopInvoke = invoke;
+  desktopFolder = folder;
 }
 
 /** Bound to the current, fully unlocked wallet. Only a per-swap recovery key
  * enters native IPC. Browser builds never install the desktop command. */
 export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWallet) {
   const invoke = desktopInvoke;
+  const folder = desktopFolder;
   if (!invoke || !wallet.seed || wallet.seed.length !== 64) return undefined;
   const fp = wallet.fingerprint;
   const check = () => {
@@ -34,12 +45,12 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   const limit = 8 + 32 + 16 + 24 + 16 + 4 + 4 * 1024 * 1024;
   const idPattern = /^[0-9a-f]{32}$/;
   const call = invoke;
-  async function read(id: string, archive?: Uint8Array): Promise<SavedEigenTrade> {
+  async function inspect(id: string, operation: 1 | 2 | 3, archive?: Uint8Array): Promise<SavedEigenTrade> {
     if (!idPattern.test(id)) throw Error('Invalid swap ID.');
     const walletId = hexToBytes(fp), swap = hexToBytes(id);
     const domain = new TextEncoder().encode('Smirk/eigenswap/checkpoint/v1\0');
     const key = hkdf(sha256, check(), walletId, concatBytes(domain, swap), 32);
-    const request = concatBytes(Uint8Array.of(archive ? 2 : 1), walletId, swap, key, archive ?? new Uint8Array());
+    const request = concatBytes(Uint8Array.of(operation), walletId, swap, key, archive ?? new Uint8Array());
     key.fill(0);
     try {
       const result = await call(request); check();
@@ -53,22 +64,35 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       return trade as SavedEigenTrade;
     } finally { request.fill(0); }
   }
+  async function verify(file: File): Promise<VerifiedEigenFile> {
+    check();
+    if (file.size > limit || file.size < 100) throw Error('Choose a Smirk encrypted eigenswap checkpoint.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (new TextDecoder().decode(bytes.subarray(0, 8)) !== 'SMIRKEI1' || bytesToHex(bytes.subarray(8, 40)) !== fp) {
+      throw Error('This checkpoint does not belong to the current wallet.');
+    }
+    const id = bytesToHex(bytes.subarray(40, 56));
+    const trade = await inspect(id, 3, bytes);
+    return { trade, restore: () => inspect(id, 2, bytes) };
+  }
   return {
     walletId: fp,
-    read,
+    folder: folder && (async (action: FolderAction): Promise<EigenFolderStatus> => {
+      check();
+      const result = await folder(action, fp); check();
+      const status = result as Partial<EigenFolderStatus> | null;
+      if (typeof status?.enabled !== 'boolean' || typeof status.needsAttention !== 'boolean') {
+        throw Error('The backup folder status could not be checked.');
+      }
+      return { enabled: status.enabled, needsAttention: status.needsAttention };
+    }),
+    read: (id: string) => inspect(id, 1),
+    verify,
     async list(): Promise<string[]> {
       check();
       const result = await invoke(concatBytes(Uint8Array.of(0), hexToBytes(fp))); check();
       if (!Array.isArray(result) || !result.every(x => typeof x === 'string' && idPattern.test(x))) throw Error('Saved swaps could not be read.');
       return result as string[];
-    },
-    async restore(file: File): Promise<SavedEigenTrade> {
-      if (file.size > limit || file.size < 100) throw Error('Choose a Smirk encrypted eigenswap checkpoint.');
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (new TextDecoder().decode(bytes.subarray(0, 8)) !== 'SMIRKEI1' || bytesToHex(bytes.subarray(8, 40)) !== fp) {
-        throw Error('This checkpoint does not belong to the current wallet.');
-      }
-      return read(bytesToHex(bytes.subarray(40, 56)), bytes);
     },
   };
 }

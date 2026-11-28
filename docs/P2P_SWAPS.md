@@ -215,6 +215,37 @@ presigned recovery transaction while locked requires explicit, bounded prior
 authorization and durable material; it grants no general signing authority.
 Restoration must prevent duplicate signing and concurrent use of old backups.
 
+### User-selected recovery copies
+
+The target experience is one optional **Choose backup folder** action plus a
+manual export. Users can pick a local folder, removable storage, or a folder
+managed by their sync provider. The wallet can then work offline and the
+provider handles its own account credentials. On mobile, use the OS document
+picker and keep the primary checkpoint in app-private storage. Folder access
+and background runtime can expire. Resume pending copies when the wallet runs
+again and request renewed access in response to a user action.
+
+Copy each new recoverable revision after the local commit. Examples include
+a completed refund transaction and the exact bytes prepared for broadcast.
+Screen navigation, provider polling and additional confirmations only need a
+new copy when they change the protocol's recovery information. A provider order
+receipt can recover the user's tracking reference. It cannot substitute for a
+BasicSwap or eigenswap recovery archive.
+
+A verified local file earns **Saved to folder**. A sync client may still be
+offline. A future direct provider integration can report **Uploaded** after a
+remote acknowledgement. Show the last verified copy and make a failed write
+retryable. Preserve the protocol's mandatory pre-funding backup check. Once
+funded, a failed optional cloud copy must not strand time-sensitive recovery.
+
+Before offering direct cloud upload, protect identifying headers as well as
+the recovery payload and document the key needed on a replacement device.
+The current eigenswap envelope authenticates a visible wallet fingerprint and
+swap ID. A synced directory gives its provider access to file headers, sizes
+and timing. Checking a file with the restored wallet proves it can be opened.
+Resuming execution also requires current chain evidence and a single active
+signer, particularly when the same backup reaches two devices.
+
 ## Integration boundaries
 
 | Existing owner | Required integration |

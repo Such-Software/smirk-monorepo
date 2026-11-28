@@ -8,6 +8,7 @@ pub(super) const PREFIX: &str = "smirk.eigenswap.recovered.v1.";
 const LIST: u8 = 0;
 const READ: u8 = 1;
 const RESTORE: u8 = 2;
+const VERIFY: u8 = 3;
 
 fn refused() -> Failure {
     fail("eigenswap-checkpoint-invalid")
@@ -15,7 +16,7 @@ fn refused() -> Failure {
 
 /// The renderer supplies neither a filesystem path nor a storage key name.
 /// A wallet recovered with a different derived key has a disjoint slot.
-fn checkpoint_command(store: &WalletStore, request: &[u8]) -> Result<Value> {
+pub(super) fn checkpoint_command(store: &WalletStore, request: &[u8]) -> Result<Value> {
     let (op, bytes) = request.split_first().ok_or_else(refused)?;
     let wallet: &[u8; 32] = bytes
         .get(..32)
@@ -44,7 +45,7 @@ fn checkpoint_command(store: &WalletStore, request: &[u8]) -> Result<Value> {
         return serde_json::to_value(ids).map_err(|_| refused());
     }
 
-    if !matches!(*op, READ | RESTORE)
+    if !matches!(*op, READ | RESTORE | VERIFY)
         || bytes.len() < 80
         || bytes.len() > 80 + checkpoint::MAX_ARCHIVE
     {
@@ -94,6 +95,14 @@ fn checkpoint_command(store: &WalletStore, request: &[u8]) -> Result<Value> {
                 )?;
                 state.current()?;
             }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if *op == RESTORE {
+        let folder = state.folder.clone();
+        drop(state);
+        if let Some(folder) = folder {
+            folder.copy_one(archive);
         }
     }
     Ok(public)
@@ -148,6 +157,12 @@ mod tests {
                 items: Map::from_iter([(HEADER_KEY.into(), serde_json::json!({"fingerprint":fp}))]),
             })
             .unwrap();
+        let generation = store.locked().unwrap().generation;
+        let preview = checkpoint_command(&store, &request(VERIFY, SYNTHETIC)).unwrap();
+        assert_eq!(preview["stage"], "awaiting-maker-payment");
+        assert!(checkpoint_command(&store, &request(VERIFY, &SYNTHETIC[..100])).is_err());
+        assert_eq!(store.locked().unwrap().generation, generation);
+        assert!(checkpoint_command(&store, &request(READ, &[])).is_err());
         let first = request(RESTORE, SYNTHETIC);
         let id = SwapId::from_bytes(SYNTHETIC[40..56].try_into().unwrap());
         let (wallet, key) = checkpoint::wallet_key(&[0x38; 64], &id);

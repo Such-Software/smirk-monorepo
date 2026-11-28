@@ -17,6 +17,8 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ### v0.3.3 development
 
+- Chromium extension users taking a BasicSwap offer can choose a recovery folder for the active swap. The wallet writes and verifies separate recovery files before deposit signing and before broadcast. Manual save and reopen remain available.
+- Desktop Saved eigenswaps can check a backup before importing it. On macOS, a folder selected for the current wallet receives a verified copy of existing and newly restored checkpoints for this desktop session. Upload status belongs to the user's sync client.
 - Home and Swap can return to the existing peer-to-peer swap window for the selected wallet and backend. The follower session retains the agreed amounts and continues approved steps when you navigate to another wallet screen. Keep the wallet window open. Protected steps wait for focus, verified recovery files, and any password your wallet requires.
 - Multiple wallet views can share a Trocador or THORChain status check for the same order. A provider outage leaves the agreed amounts and last known status on screen. The wallet retries expired checks.
 - Desktop private-transport builds route Trocador and THORChain requests over Tor when you select it. A failed private connection pauses those requests until the route recovers or you turn it off.

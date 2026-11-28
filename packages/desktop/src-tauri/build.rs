@@ -14,6 +14,7 @@ fn main() {
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "smirk_eigenswap_checkpoint",
+                "smirk_eigenswap_backup_folder",
                 "smirk_wallet_store_read",
                 "smirk_wallet_store_mutate",
                 "smirk_browser_open",

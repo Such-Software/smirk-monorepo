@@ -1,5 +1,6 @@
 //! The sole owner of the compiled profile's wallet snapshot. No caller supplies a path.
 pub mod eigenswap;
+pub mod backup_folder;
 use rand_core::{OsRng, RngCore};
 use serde::{
     de::{self, MapAccess, Visitor},
@@ -145,6 +146,10 @@ struct State {
     values: Map<String, Value>,
     generation: u64,
     header_epoch: u64,
+    #[cfg(target_os = "macos")]
+    folder: Option<Arc<backup_folder::Folder>>,
+    #[cfg(target_os = "macos")]
+    folder_revision: u64,
     poisoned: bool,
 }
 pub struct WalletStore {
@@ -213,6 +218,10 @@ impl WalletStore {
                 values,
                 generation: 0,
                 header_epoch: 0,
+                #[cfg(target_os = "macos")]
+                folder: None,
+                #[cfg(target_os = "macos")]
+                folder_revision: 0,
                 poisoned: false,
             }),
         }))
@@ -314,6 +323,10 @@ impl WalletStore {
         s.expected = Some(committed);
         s.values = next;
         s.generation = generation;
+        #[cfg(target_os = "macos")]
+        if header_touched {
+            backup_folder::disconnect(s);
+        }
         s.header_epoch = epoch;
         Ok(changes)
     }
