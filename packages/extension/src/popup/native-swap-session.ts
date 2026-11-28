@@ -205,6 +205,9 @@ export class NativeSwapSession {
   #backupPreparationFailure: Readonly<{handle:OwnedSettlementHandle;case32:string;refusal:BackupPreparationRefusal}> | undefined;
   #closing: Promise<void> | undefined;
   readonly #revoked = () => { void this.close().catch(() => {}); };
+  readonly #resumeContinuation = () => {
+    if (this.#authorizedFollower && !this.#closing) this.#scheduleContinuation(this.view());
+  };
   readonly #blur = () => { if (!swapSuspendsOnBlur()) return; void this.suspendForeground().catch(() => { this.#notice = 'outcome-unknown'; this.#revoked(); }); };
   readonly #hidden = () => { if (document.visibilityState !== 'visible') this.#blur(); };
 
@@ -221,7 +224,7 @@ export class NativeSwapSession {
     this.#backend = backendScope(api); this.#backendGeneration = api.getBackendGeneration(); this.#style = api.getWalletApiStyle();
     this.#removeBackendListener = storage.subscribe(key => { if (key === BACKEND_CONFIG_KEY) this.#revoked(); });
     this.#walletSignal.addEventListener('abort', this.#revoked, { once: true });
-    if (typeof window !== 'undefined') window.addEventListener('blur', this.#blur);
+    if (typeof window !== 'undefined') { window.addEventListener('blur', this.#blur); window.addEventListener('focus', this.#resumeContinuation); }
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.#hidden);
     this.#check();
   }
@@ -1177,6 +1180,9 @@ export class NativeSwapSession {
     this.#continuationTimer = setTimeout(async () => {
       this.#continuationTimer = undefined;
       if (this.#closing || this.#taker !== owner || this.#authorizedFollower !== owner) return;
+      // The native owner requires physical focus before entering a recovery action.
+      // Losing focus while waiting must not start an action that would retire that owner.
+      if (typeof document !== 'undefined' && (document.visibilityState !== 'visible' || !document.hasFocus())) return;
       this.#continuationRunning = true;
       try {
         const current = this.view();
@@ -1340,7 +1346,7 @@ export class NativeSwapSession {
     this.#controller.abort();this.#scannerAbort?.abort();this.#removeTakerListener?.();this.#removeFollowerRecoveryListener?.();this.#removeReverseMakerListener?.();this.#removeReverseRequesterListener?.();this.#removeReverseLeaderListener?.(); this.#removeMakerListener?.(); this.#removeBackendListener();
     for(const row of this.#offers.values())row.wire.fill(0);this.#offers.clear();for(const row of this.#reverseOffers.values())row.wire.fill(0);this.#reverseOffers.clear();this.#offerScan='closed';
     this.#walletSignal.removeEventListener('abort', this.#revoked);
-    if (typeof window !== 'undefined') window.removeEventListener('blur', this.#blur);
+    if (typeof window !== 'undefined') { window.removeEventListener('blur', this.#blur); window.removeEventListener('focus', this.#resumeContinuation); }
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#hidden);
     this.#emit();
     void (async () => {

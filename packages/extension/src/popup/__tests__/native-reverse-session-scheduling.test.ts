@@ -140,6 +140,7 @@ test('funding continuation outlives the view and waits for the signed recovery f
    #takerContext(){} #takerAvailability(){return 'available'}
    view(){return {taker:this.state,takerAvailability:'available',scopeKey:'fixture',revision:1};}
    #emit(){this.#scheduleContinuation(this.view())}
+   refresh(){this.#emit()}
    signedFileVerified(){this.state.backupVersion='signed';this.#emit()}
    async requestTaker(action){
      this.actions.push(action);
@@ -151,11 +152,16 @@ test('funding continuation outlives the view and waits for the signed recovery f
  }`;
  const js = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const timers: Array<() => Promise<void>> = [];
- const Model = new Function('nextAutoStep','setTimeout','refuse',js+'; return Model;')(
-  nextAutoStep, (fn: () => Promise<void>) => timers.push(fn), () => {throw Error('refused');});
+ let focused=false;
+ const document = {visibilityState:'visible',hasFocus:()=>focused};
+ const Model = new Function('nextAutoStep','setTimeout','refuse','document',js+'; return Model;')(
+  nextAutoStep, (fn: () => Promise<void>) => timers.push(fn), () => {throw Error('refused');},document);
  const session = new Model();
  session.continueFunding({});
  assert.equal(timers.length,1);
+ await timers.shift()!();
+ assert.deepEqual(session.actions,[],'background focus cannot retire the native owner');
+ focused=true;session.refresh();
  await timers.shift()!();
  assert.deepEqual(session.actions,['prepare-deposit']);
  assert.equal(timers.length,0);
