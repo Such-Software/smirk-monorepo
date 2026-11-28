@@ -2,6 +2,7 @@
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import { assertNativeEvidenceSupport, type NativeEvidenceBackendRefusal } from './native-evidence-backend';
+import { TakerAutopilot, type TakerAutopilotState } from './native-taker-autopilot';
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativeChainPair, nativePairCompletionBudgetSeconds, type NativeChainPair, type NativeUtxoAsset, type NativePrivacyAsset, api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
@@ -83,6 +84,8 @@ export interface NativeSwapSessionView {
   readonly offers:readonly NativeFollowerOffer[];
   /** The active taker's own agreed terms, copied when the trade started. Discovery expiry never changes them. */
   readonly takerTerms:NativeTakerTerms|null;
+  /** Session-owned progression for the taker, when enabled. Null otherwise. */
+  readonly takerAutopilot?:TakerAutopilotState|null;
   readonly offerScan:'idle'|'scanning'|'elapsed'|'closed'|'unknown'|'limit';
   readonly settlement: NativeSwapSettlementResult;
   readonly wowDepositCandidates:readonly string[];
@@ -119,6 +122,8 @@ export class NativeSwapSessionRefusal extends Error {
   }
 }
 const refuse = (cause: ConstructorParameters<typeof NativeSwapSessionRefusal>[0]): never => { throw new NativeSwapSessionRefusal(cause); };
+/** The same foreground rule the taker transport enforces, checked before scheduling so the autopilot never trips it. */
+const foregroundNow=():boolean=>typeof document==='undefined'||document.visibilityState==='visible'&&(typeof document.hasFocus!=='function'||document.hasFocus());
 
 const syntheticHistoricalSessions=new WeakMap<NativeSwapSession,Readonly<{id:string;check():void}>>();
 /** Fixed synthetic controller only; the normal constructor never auto-detects a qualification. */
@@ -194,6 +199,16 @@ export class NativeSwapSession {
   #relays: readonly string[] = Object.freeze([]);
   #proposal: OwnedJournalProposal | null = null;
   #takerTerms:Readonly<{coordinator:NativeFollowerCoordinator;terms:NativeTakerTerms}>|undefined;
+  #takerFeeCap:Readonly<{coordinator:NativeFollowerCoordinator;atoms:string}>|undefined;
+  #autopilotTaker:NativeFollowerCoordinator|undefined; #autopilotQueued=false;
+  /** Created only by enableTakerAutopilot, so a session without it behaves exactly as before. */
+  #autopilot:TakerAutopilot|undefined;
+  #createAutopilot():TakerAutopilot{return new TakerAutopilot({
+    current:()=>{const taker=this.#taker;if(!taker||!foregroundNow())return null;let view;try{view=taker.view();}catch{return null;}
+      return {identity:taker,view,sessionBusy:this.#busy||this.#foregroundJobs>0,closed:Boolean(this.#closing)};},
+    request:(action,id)=>this.requestTaker(action,{scopeKey:this.#scopeKey,revision:this.#revision},id),
+    changed:()=>{if(!this.#closing)this.#emit();},
+  });}
   #notice: NativeSwapNotice | null = null;
   #backupPreparationFailure: Readonly<{handle:OwnedSettlementHandle;case32:string;refusal:BackupPreparationRefusal}> | undefined;
   #closing: Promise<void> | undefined;
@@ -354,7 +369,7 @@ export class NativeSwapSession {
       reverseAvailability:Object.freeze({maker:this.#reverseMaker?(this.#taker?readNativeReverseSourcePolicy(this.pair).historicalMaker:this.#reverseCurrent('maker')):this.#reverseReady('maker'),
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy(this.pair).historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
       captureCase32,publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
-      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms:this.#taker&&this.#takerTerms?.coordinator===this.#taker?this.#takerTerms.terms:null,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
+      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms:this.#taker&&this.#takerTerms?.coordinator===this.#taker?this.#takerTerms.terms:null,takerAutopilot:this.#autopilot&&this.#taker?this.#autopilot.state():null,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
       ...(this.#privateRetainedHistoryAvailable()?{privateRetainedHistory:Object.freeze({result:!this.#busy&&this.#privateRetainedHistory?.revision===this.#revision?this.#privateRetainedHistory.result:null})}:{}),
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
       privateDepositObservation:this.#closing||this.#busy||!this.#privateAliceAvailable()?null:this.#privateDepositObservation,backupFile: this.#backupFile, recoveries: this.#recoveries,
@@ -363,6 +378,7 @@ export class NativeSwapSession {
   }
   #emit(): number {
     this.#revision++;
+    if(this.#autopilot)this.#syncAutopilot();
     const view = this.#snapshot();
     for (const listener of [...this.#listeners]) {
       if (view.closed !== Boolean(this.#closing)) break;
@@ -371,6 +387,30 @@ export class NativeSwapSession {
     }
     return view.revision;
   }
+  /** Turn on session-owned taker progression. The app enables it; it stays off for isolated presentation tests. */
+  enableTakerAutopilot():void{this.#check();if(this.#autopilot)return;this.#autopilot=this.#createAutopilot();
+    // Taker I/O requires the focused, visible wallet. Progression waits while it is in the background and resumes on focus.
+    if(typeof window!=='undefined')window.addEventListener('focus',this.#autopilotFocus);
+    if(typeof document!=='undefined')document.addEventListener('visibilitychange',this.#autopilotFocus);
+    this.#emit();}
+  readonly #autopilotFocus=()=>{if(!this.#closing&&this.#autopilot&&foregroundNow())this.#syncAutopilot();};
+  /** Bind the autopilot to the current taker and re-evaluate after this change settles, outside the emit. */
+  #syncAutopilot():void{
+    const autopilot=this.#autopilot;if(!autopilot)return;
+    if(this.#closing){autopilot.close();return;}
+    if(this.#autopilotTaker!==this.#taker){this.#autopilotTaker=this.#taker;
+      if(this.#taker){const cap=this.#takerFeeCap?.coordinator===this.#taker?this.#takerFeeCap.atoms:this.#reverseMaker?this.#reverseMakerMaxFee??null:null;autopilot.attach(this.#taker,cap);}
+      else autopilot.detach();}
+    if(this.#autopilotQueued)return;this.#autopilotQueued=true;
+    queueMicrotask(()=>{this.#autopilotQueued=false;if(!this.#closing)autopilot.kick();});
+  }
+  /** The user's explicit funding approval for the current taker. Later steps run within the reviewed fee cap. */
+  approveTakerFunding(expected:NativeTakerContext,acceptFeeAtoms?:string):void{
+    this.#takerContext(expected);if(!this.#autopilot||!this.#taker)return refuse('unavailable');
+    if(acceptFeeAtoms!==undefined&&this.#taker.view().signedDeposit?.feeAtoms!==acceptFeeAtoms)return refuse('changed');
+    this.#autopilot.approveFunding(this.#taker,acceptFeeAtoms);
+  }
+  retryTakerAutopilot(expected:NativeTakerContext):void{this.#takerContext(expected);if(!this.#autopilot||!this.#taker)return refuse('unavailable');this.#autopilot.retry();}
   subscribe(listener: (view: NativeSwapSessionView) => void): () => void {
     this.#check(); this.#listeners.add(listener); return () => { this.#listeners.delete(listener); };
   }
@@ -1128,6 +1168,7 @@ export class NativeSwapSession {
         }catch{/* Capture is optional and grants no trade authority. */}
         this.#check();if(this.#takerAvailability()!=='available')return refuse('changed');this.#taker=coordinator;this.#forwardTakerCapture=capture;
         this.#proposal=Object.freeze({...current.proposal,deadline:owner.observe().validUntil});
+        this.#takerFeeCap=Object.freeze({coordinator,atoms:maxWowFeeAtoms});
         this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:current.proposal.amount_from,offerValidUntil:Number(current.validUntil),fundingDeadline:Number(owner.observe().validUntil)||null})});
         this.#removeTakerListener=coordinator.subscribe(()=>{this.#emit();});
       }catch(primary){if(this.#taker===coordinator){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;this.#forwardTakerCapture=undefined;}
@@ -1281,6 +1322,9 @@ export class NativeSwapSession {
     for(const row of this.#offers.values())row.wire.fill(0);this.#offers.clear();for(const row of this.#reverseOffers.values())row.wire.fill(0);this.#reverseOffers.clear();this.#offerScan='closed';
     this.#walletSignal.removeEventListener('abort', this.#revoked);
     if (typeof window !== 'undefined') window.removeEventListener('blur', this.#blur);
+    if (typeof window !== 'undefined') window.removeEventListener('focus', this.#autopilotFocus);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#autopilotFocus);
+    this.#autopilot?.close();
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.#hidden);
     this.#emit();
     void (async () => {

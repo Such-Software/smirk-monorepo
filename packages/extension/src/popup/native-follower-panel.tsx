@@ -22,6 +22,9 @@ export interface NativeFollowerPanelProps {
   readonly onBack?:()=>void;
   /** Open Saved swaps, where a closed swap with a lock on-chain continues from its recovery record or file. */
   readonly onOpenSaved?:()=>void;
+  /** Session-driven mode: the session owner runs the steps; the panel only records consent and file gestures. */
+  readonly onApproveFunding?:(acceptFeeAtoms?:string)=>void;
+  readonly onRetryAuto?:()=>void;
 }
 /** Local clock time such as "11:15 PM". */
 export const clockTime=(ms:number)=>new Date(ms).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
@@ -50,8 +53,11 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const action=(name:NativeTakerAction,labelText:string,allowed=true,id?:string)=><Button testid={`native-taker-${name}`} disabled={!active||!allowed}
   onClick={()=>{if(active&&allowed)run(name,id);}}>{label(labelText)}</Button>;
  const phase=taker?.phase;
- const step=taker&&active&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
- const gesture=taker&&active&&consent&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
+ // With a session autopilot the session owner runs every step, so leaving this screen never stops the swap.
+ // The panel keeps only what needs this screen: funding consent and the recovery file save and reopen gestures.
+ const pilot=view?.takerAutopilot??null,approved=pilot?pilot.funding==='approved':consent;
+ const step=taker&&active&&!pilot&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
+ const gesture=taker&&active&&approved&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
  useEffect(()=>{
   if(!view||!taker)return;
   // Blur suspends the live session; coming back resumes it without a tap.
@@ -65,9 +71,13 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const terms=view?.takerTerms??null,send=terms?`${atomicToText(terms.payPrivacyAtoms,pair.privacy)} ${q}`:q,get=terms?`${atomicToText(terms.receiveUtxoAtoms,pair.utxo)} ${u}`:u;
  const nowMs=props.nowMs??Date.now(),deadline=terms?.fundingDeadline??taker?.tradeDeadline??null;
  const outcome=taker?takerOutcome(taker,q,closed,Math.floor(nowMs/1000),deadline):null,terminal=Boolean(outcome&&outcome.kind!=='in-progress');
- const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent;
+ const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!approved;
+ const feePause=pilot?.paused==='fee-above-cap'?taker?.signedDeposit?.feeAtoms??null:null;
+ const approve=()=>{if(!active)return;if(pilot&&props.onApproveFunding){props.onApproveFunding(feePause??undefined);return;}setConsent(true);setRetry(n=>n+1);};
+ const message=props.message??(pilot?.paused==='failed'?pilot.message:null);
  const retryNow=()=>{
   if(!active)return;
+  if(pilot&&props.onRetryAuto&&!props.message){props.onRetryAuto();return;}
   if(step?.poll){run(step.action,step.id);return;}
   if(step||gesture){fired.current='';setRetry(n=>n+1);return;}
   const failed=last.current;if(failed&&failed.phase===phase)failed.run();
@@ -76,10 +86,11 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const saved=props.onOpenSaved?{label:'Continue in Saved swaps',onClick:props.onOpenSaved}:back;
  const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:outcome!.kind==='monitoring-paused'?saved:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
-  :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
-  :props.message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
- const notice=terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
-  :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
+  :fundStage?{label:feePause?`Approve the ${atomicToText(feePause,pair.privacy)} ${q} fee and lock`:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:approve}
+  :message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
+ const notice=terminal?(message?{tone:'error' as const,what:message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
+  :feePause?{tone:'warn' as const,what:`The signed ${q} fee, ${atomicToText(feePause,pair.privacy)} ${q}, is above the cap you approved.`,funds:'Nothing has left your wallet yet.',next:'Approve this fee to lock, or go back to Swap.'}
+  :taker?takerNotice(taker,u,q,message,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
  const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);

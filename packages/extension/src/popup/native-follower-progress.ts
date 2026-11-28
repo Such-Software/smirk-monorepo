@@ -136,11 +136,11 @@ export function takerWaiting(taker: Taker, u: string, q: string, clock: (ms: num
   const line = (base: string | undefined) => taker.relay === 'reconnecting' ? `Reconnecting.${base ? ` ${base}` : ''}` : base;
   const safe = !takerFundsMayHaveLeft(taker) && !taker.signedDeposit;
   if (phase === 'awaiting-msg4' && taker.lockWait)
-    return { headline: `Waiting for ${u} confirmations`, lines: [`Their ${u} lock is on-chain: ${taker.lockWait.confirmations} of ${taker.lockWait.required} confirmations.`, ...(safe ? [`Your ${q} is still in your wallet.`] : []), 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
+    return { headline: `Waiting for ${u} confirmations`, lines: [`Their ${u} lock is on-chain: ${taker.lockWait.confirmations} of ${taker.lockWait.required} confirmations.`, ...(safe ? [`Your ${q} is still in your wallet.`] : []), "Keep this swap window open. Steps pause while it's in the background and continue when you return; nothing is lost."], ...(line(checked) ? { checked: line(checked)! } : {}) };
   if (['deposit-submitted', 'deposit-unknown'].includes(phase) || phase === 'deposit-observed' && !taker.messages.some(m => m.stage === 'claim'))
     return { headline: phase === 'deposit-observed' ? 'Waiting for the other wallet to release' : `Waiting for your ${q} lock to confirm`,
-      lines: [lockedFunds(q), ...(taker.depositWait && phase !== 'deposit-observed' ? [`The network has not mined your ${q} lock yet. This is normal for a few minutes.`] : []), 'You can switch apps. Keep this swap window open.'],
+      lines: [lockedFunds(q), ...(taker.depositWait && phase !== 'deposit-observed' ? [`The network has not mined your ${q} lock yet. This is normal for a few minutes.`] : []), "Keep this swap window open. Steps pause while it's in the background and continue when you return; nothing is lost."],
       ...(line(checked) ? { checked: line(checked)! } : {}) };
   if (!WAITING_FOR_ACCEPT.includes(phase)) return undefined;
-  return { headline: 'Waiting for the other wallet to accept', lines: [safe ? `Your request was sent. Your ${q} is still in your wallet.` : 'Your request was sent.', 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
+  return { headline: 'Waiting for the other wallet to accept', lines: [safe ? `Your request was sent. Your ${q} is still in your wallet.` : 'Your request was sent.', "Keep this swap window open. Steps pause while it's in the background and continue when you return; nothing is lost."], ...(line(checked) ? { checked: line(checked)! } : {}) };
 }
