@@ -46,6 +46,62 @@ only after that host owns the offer and confirms its listener. Losing that
 host pauses the offer locally. A separate monitoring arrangement is needed
 once funds are locked.
 
+### Standing offers on Desktop
+
+Desktop is the planned host for standing offers on every integration that
+supports an individual maker. A BasicSwap host would renew expiring advertisements;
+an eigenwallet maker must stay reachable and answer quotes. Trocador and
+THORChain remain quote-taking flows in Smirk. Extension-only, one-time offers
+retain their own availability rules.
+
+Use **One-time offer** by default. When someone chooses **Standing offer**,
+show the host and the availability requirement before they approve:
+“Keep Smirk Desktop running and your computer awake and online to receive bids.
+You can close the browser once Desktop is listening.” Enable this option only
+when the desktop runtime can own the offer independently of window focus.
+
+Bind authorization to the protocol, pay and receive assets, rate or rate
+limits, per-fill amount, total inventory and an explicit stop condition.
+A fill consumes the authorized inventory across all enabled protocols.
+Turning off a standing offer stops new fills while accepted swaps retain
+their recovery and monitoring state.
+
+If Desktop loses connectivity, sleeps or quits, reachability becomes unknown
+to other devices. Old advertisements can remain visible until expiry. On
+wake or restart, reconcile fills and pending requests, check the remaining
+inventory and terms, then renew the listing or resume serving quotes.
+Display **Desktop listening** only after registration or subscription and
+a current host acknowledgement. The existing availability-only desktop link
+does not satisfy this condition.
+
+### Mobile watcher and in-app response
+
+Mobile should work with a chosen watcher and the phone’s own wallet.
+Desktop pairing is optional. Start with BasicSwap requests that can wait
+for a human reply until their expiry. Show **Waiting for your review** when
+a request is queued. On open or reconnect, fetch pending messages even when
+push permission was declined. Authenticate the peer, check expiry, terms,
+inventory and current chain evidence, and show the receive and pay amounts
+before the user approves and signs on the phone.
+
+The watcher retains the minimum routing data for the offer, coalesces
+duplicate events, and expires the subscription with the offer. A push can
+say **Swap request ready to review**. Keep addresses, amounts and peer
+identifiers out of the notification. Direct signing and recovery keys stay
+on the phone. A notification cannot meet an on-chain deadline. Enable a
+funded mobile role only once its recovery path works through suspension
+and missed alerts. An eigenwallet maker needs an immediate quote and setup
+exchange; keep that listing unavailable when no capable host can respond.
+
+For iOS, test foreground review first with notifications disabled, delayed
+and duplicated. For App Review, supply a reproducible demo with test funds,
+describe exactly who controls keys and executes each route, and identify the
+territories and permissions for the swap features being submitted. The review
+guidelines distinguish wallet storage and exchange functionality. They do
+not explicitly resolve noncustodial peer-to-peer swap eligibility.
+See [Apple’s background push guidance](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app)
+and [App Review Guidelines, sections 3.1.5 and 4.5.4](https://developer.apple.com/app-store/review/guidelines/).
+
 For BasicSwap, test both directions through an SMSG route, either native or
 through a user-approved compatible bridge. For eigenwallet, prioritize a
 reachable desktop maker. Later, an extension-only maker can use a reachable

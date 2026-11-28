@@ -59,6 +59,7 @@ export function MakerOfferStatus({phase, offerExpiresAt, listenUntil, offerDeliv
     </p>
     {phase === 'awaiting-connect' && listening && !expired && listenUntil && offerExpiresAt && listenUntil < offerExpiresAt &&
       <p>Listening ends at {formatClock(listenUntil)}. Select Listen again to keep receiving requests until the offer expires.</p>}
+    {phase === 'offer-prepared' && !expired && <small>After publishing, keep this wallet window open and focused to receive bids.</small>}
     {waiting && !expired && focused && !suspended && <small>Keep this wallet window open and focused to receive requests.</small>}
     {phase === 'awaiting-connect' && <details><summary>Offer visibility</summary>
       <p>Peers need a shared BasicSwap Nostr relay to find this offer. A wallet using only SMSG needs a bridge. A relay receipt cannot tell you who saw the offer.</p>
