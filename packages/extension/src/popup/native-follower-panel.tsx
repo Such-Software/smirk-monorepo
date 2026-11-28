@@ -14,6 +14,7 @@ export interface NativeFollowerPanelProps {
   readonly onRelays:(value:readonly string[])=>void;readonly onMaxFee:(value:string)=>void;
   readonly canTake:boolean;
   readonly onScan:()=>void; readonly onStopScan:()=>void; readonly onTake:(digest32:string)=>void;
+  readonly onContinueFunding?: () => void;
   readonly onAction:(action:NativeTakerAction,id?:string)=>void;
   readonly onFile:(action:'save'|'reopen')=>void;
   readonly message?:string|null;readonly autoAdvance?:boolean;readonly nowMs?:number;
@@ -48,8 +49,9 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const action=(name:NativeTakerAction,labelText:string,allowed=true,id?:string)=><Button testid={`native-taker-${name}`} disabled={!active||!allowed}
   onClick={()=>{if(active&&allowed)run(name,id);}}>{label(labelText)}</Button>;
  const phase=taker?.phase;
- const step=taker&&active&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
- const gesture=taker&&active&&consent&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
+ const managed = view?.fundingContinuation === true;
+ const step=taker&&active&&!managed&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
+ const gesture=taker&&active&&(managed||consent)&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
  useEffect(()=>{
   if(!view||!taker)return;
   // Blur suspends the live session; coming back resumes it without a tap.
@@ -63,7 +65,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const terms=view?.takerTerms??null,send=terms?`${atomicToText(terms.payPrivacyAtoms,pair.privacy)} ${q}`:q,get=terms?`${atomicToText(terms.receiveUtxoAtoms,pair.utxo)} ${u}`:u;
  const nowMs=props.nowMs??Date.now(),deadline=terms?.fundingDeadline??taker?.tradeDeadline??null;
  const outcome=taker?takerOutcome(taker,q,closed,Math.floor(nowMs/1000),deadline):null,terminal=Boolean(outcome&&outcome.kind!=='in-progress');
- const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent;
+ const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent&&!managed;
  const retryNow=()=>{
   if(!active)return;
   if(step?.poll){run(step.action,step.id);return;}
@@ -73,9 +75,10 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const back=props.onBack?{label:'Back to Swap',onClick:props.onBack}:undefined;
  const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
-  :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
+  :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;if(props.onContinueFunding){props.onContinueFunding();return;}setConsent(true);setRetry(n=>n+1);}}
+  :view?.continuationPaused&&props.onContinueFunding?{label:'Resume swap',disabled:!active,onClick:props.onContinueFunding}
   :props.message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
- const notice=terminal?(props.message?{tone:'error' as const,what:props.message,funds:outcome!.detail??'',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
+ const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:outcome!.detail??'',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
   :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
  const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;

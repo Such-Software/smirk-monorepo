@@ -120,3 +120,51 @@ test('queued reverse maker retains its checked proposal snapshot and refuses a d
  const wrong=await model(async()=>{opens++;throw Error('Unexpected owner');});
  await assert.rejects(wrong.initializeReverseMaker({coin_from:'6',coin_to:'2'},['wss://selected.invalid/'],{}));assert.equal(opens,1);
 });
+
+test('funding continuation outlives the view and waits for the signed recovery file', async () => {
+ const {nextAutoStep} = await import('../native-follower-progress');
+ const path = new URL('../native-swap-session.ts', import.meta.url);
+ const tree = ts.createSourceFile('session.ts', await readFile(path, 'utf8'), ts.ScriptTarget.Latest, true);
+ const owner = tree.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'NativeSwapSession');
+ assert(owner && ts.isClassDeclaration(owner));
+ const methods = ['continueFunding', '#scheduleContinuation'].map(name => {
+  const method = owner.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(tree) === name);
+  assert(method);
+  return method.getText(tree);
+ });
+ const source = `class Model {
+   #taker = {view: () => this.state}; #authorizedFollower; #continuationTimer;
+   #continuationRunning=false; #continuationPaused=false; #closing=false; #busy=false;
+   state = {phase:'recovery-ready', backupVersion:'base', backupFile:{phase:'verified'}};
+   actions=[]; fail=false;
+   #takerContext(){} #takerAvailability(){return 'available'}
+   view(){return {taker:this.state,takerAvailability:'available',scopeKey:'fixture',revision:1};}
+   #emit(){this.#scheduleContinuation(this.view())}
+   signedFileVerified(){this.state.backupVersion='signed';this.#emit()}
+   async requestTaker(action){
+     this.actions.push(action);
+     if(this.fail)throw Error('unknown outcome');
+     if(action==='prepare-deposit'){this.state={phase:'deposit-signed',backupVersion:'none',backupFile:{phase:'save'}};}
+     this.#emit();
+   }
+   ${methods.join('\n')}
+ }`;
+ const js = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const timers: Array<() => Promise<void>> = [];
+ const Model = new Function('nextAutoStep','setTimeout','refuse',js+'; return Model;')(
+  nextAutoStep, (fn: () => Promise<void>) => timers.push(fn), () => {throw Error('refused');});
+ const session = new Model();
+ session.continueFunding({});
+ assert.equal(timers.length,1);
+ await timers.shift()!();
+ assert.deepEqual(session.actions,['prepare-deposit']);
+ assert.equal(timers.length,0);
+ session.signedFileVerified();
+ session.signedFileVerified();
+ assert.equal(timers.length,1);
+ session.fail=true;
+ await timers.shift()!();
+ session.signedFileVerified();
+ assert.deepEqual(session.actions,['prepare-deposit','broadcast-deposit']);
+ assert.equal(timers.length,0,'an uncertain broadcast must not retry on a passive refresh');
+});
