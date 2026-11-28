@@ -299,22 +299,29 @@ export function subscribeDms(
  *
  * Kind 10050 is replaceable, and the identity may be in use in another client,
  * so relays it already advertises are kept, and nothing is signed when the
- * existing list already covers ours.
+ * existing list already matches. `withdrawPublicRelays` is the opt-out: it
+ * removes the public candidates from the list, so senders stop delivering to
+ * relays this wallet no longer reads.
  */
 export async function publishDmInbox(
   identity: NostrIdentity,
-  options: { includePublicRelays?: boolean } = {},
+  options: { includePublicRelays?: boolean; withdrawPublicRelays?: boolean } = {},
 ): Promise<string[]> {
-  const relays = receiveRelays(options.includePublicRelays);
+  const include = options.includePublicRelays === true;
+  const relays = receiveRelays(include);
   if (!relays.length) throw new Error('No relay is configured for messaging');
+  const withdrawn = !include && options.withdrawPublicRelays === true ? publicDmRelays() : [];
+  // Read (and rewrite) on the withdrawn relays too: that is where the stale list lives.
+  const reach = dedup([...relays, ...withdrawn]);
   const provider = messagingProvider();
   let existing: string[] = [];
   try {
-    existing = dedup(await provider.queryDmRelayList({ pubkeyHex: identity.pubkeyHex, relays }));
+    existing = dedup(await provider.queryDmRelayList({ pubkeyHex: identity.pubkeyHex, relays: reach }));
   } catch { /* nothing published yet, or unreachable: publish ours */ }
-  if (relays.every((r) => existing.includes(r))) return existing;
-  const inboxRelays = dedup([...relays, ...existing]).slice(0, relays.length + MAX_FOREIGN_RELAYS);
-  await provider.publishDmRelayList({ identity, relays, inboxRelays });
+  const kept = existing.filter((r) => !withdrawn.includes(r));
+  if (kept.length === existing.length && relays.every((r) => existing.includes(r))) return existing;
+  const inboxRelays = dedup([...relays, ...kept]).slice(0, relays.length + MAX_FOREIGN_RELAYS);
+  await provider.publishDmRelayList({ identity, relays: reach, inboxRelays });
   return inboxRelays;
 }
 

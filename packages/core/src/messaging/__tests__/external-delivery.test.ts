@@ -289,6 +289,15 @@ test('publishing the inbox list keeps relays the identity already advertises', a
   });
 });
 
+test('opting out withdraws the public relays from the advertised inbox list', async () => {
+  initSmirkMessaging({ relayUrl: HOME });
+  const all = [HOME, ...DEFAULT_PUBLIC_RELAYS];
+  await withWorld({ inboxOn: { [HOME]: [...all, INBOX] } }, async (trace) => {
+    assert.deepEqual(await publishDmInbox(alice(), { withdrawPublicRelays: true }), [HOME, INBOX]);
+    assert.deepEqual(trace.published, [{ relays: all, inboxRelays: [HOME, INBOX] }]);
+  });
+});
+
 // -- Operator list and backward compatibility --------------------------------
 
 test('a backend with no public_relays field yields the built-in candidates, behind consent', () => {
