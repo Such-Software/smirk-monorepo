@@ -182,7 +182,7 @@ async function publicCaseSessionModel(exporter:(maker:object)=>Promise<unknown>)
  const owner=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='NativeSwapSession');assert(owner&&ts.isClassDeclaration(owner));
  const methods=['publicStockCase','#run','#emit','subscribe'].map(name=>{const method=owner.members.find(n=>ts.isMethodDeclaration(n)&&n.name.getText(source)===name);assert(method);return method.getText(source);});
  const code=ts.transpileModule(`class ActualPublicSession{#maker;#revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#closed=false;#closing=false;#listeners=new Set();#finishQueued;
- constructor(maker){this.#maker=maker;}#check(){if(this.#closed)throw false;}#owner(){this.#check();if(!this.#maker)throw undefined;return this.#maker;}#snapshot(){return{closed:this.#closed,busy:this.#busy,revision:this.#revision};}#recordFailure(){}
+ constructor(maker){this.#maker=maker;}#check(){if(this.#closed)throw false;}#owner(){this.#check();if(!this.#maker)throw undefined;return this.#maker;}#snapshot(){return{closed:this.#closed,busy:this.#busy,revision:this.#revision};}#recordFailure(){} #scheduleContinuation(){}
  changeMaker(maker){this.#maker=maker;this.#revision++;}changeRevision(){this.#revision++;}pending(){return this.#jobs.size;}close(){this.#closed=true;this.#closing=true;}
  queueSameMakerWork(){return this.#run(async()=>{this.#maker.phase='changed';await new Promise(resolve=>{this.#finishQueued=resolve;});});}finishQueuedWork(){this.#finishQueued?.();}
  ${methods.join('\n')}}`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
