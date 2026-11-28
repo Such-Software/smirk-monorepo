@@ -164,3 +164,15 @@ test('the deposit wait shows the observed confirmation count',()=>{
   assert.match(m.root.textContent,/Your WOW lock has 4 of 10 confirmations\./);
  }finally{m.done();}
 });
+
+test('a paused automatic step shows plain words with the cause as a code, never the raw refusal',()=>{
+ const m=mount();
+ try{
+  const pilot={funding:'approved',paused:'failed',failedAction:'observe-deposit',message:'Protocol journal refused: artifact.'};
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'deposit-submitted',depositOutcome:'submitted'},takerTerms:terms,takerAutopilot:pilot},onRetryAuto:noop}));
+  const notice=byTestId(m.root,'swap-notice')!.textContent;
+  assert.match(notice,/What happened: The swap engine could not verify the data for this step\./);assert.match(notice,/\(Code: artifact\)/);
+  assert.doesNotMatch(notice,/Protocol journal refused/);
+  assert.match(notice,/Your funds: Your WOW is locked in the swap\./);
+ }finally{m.done();}
+});

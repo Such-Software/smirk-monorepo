@@ -6,6 +6,7 @@ import { fileGesture, fundsLocked, lockedFunds, nextAutoStep, takerFundsMayHaveL
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
 import { explorerUrlForPendingOutgoing } from './explorer';
+import { swapErrorText } from './native-swap-error-copy';
 export interface NativeFollowerPanelProps {
   readonly pair?:Readonly<NativeChainPair>;
   readonly reverseMaker?:boolean;
@@ -74,7 +75,8 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!approved;
  const feePause=pilot?.paused==='fee-above-cap'?taker?.signedDeposit?.feeAtoms??null:null;
  const approve=()=>{if(!active)return;if(pilot&&props.onApproveFunding){props.onApproveFunding(feePause??undefined);return;}setConsent(true);setRetry(n=>n+1);};
- const message=props.message??(pilot?.paused==='failed'?pilot.message:null);
+ // The session reports raw refusal causes; the screen shows plain words and keeps the cause as a code.
+ const message=props.message??(pilot?.paused==='failed'&&pilot.message?swapErrorText(pilot.message):null);
  const retryNow=()=>{
   if(!active)return;
   if(pilot&&props.onRetryAuto&&!props.message){props.onRetryAuto();return;}
