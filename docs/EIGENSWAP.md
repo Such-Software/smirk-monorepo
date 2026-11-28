@@ -105,21 +105,50 @@ observes on the wire.
 
 ## Desktop checkpoint inspection
 
-With the wallet fully unlocked, **Saved swaps → Saved eigenswaps** can import
-a version 1 encrypted checkpoint produced by the Smirk eigenswap engine and
-reopen its saved stage and agreed amounts. The legacy regtest directory and
-eigenwallet backups have different formats. The wallet has no live eigenswap
-writer or watcher yet. Importing a file performs an offline inspection.
+With the wallet fully unlocked, select **Saved swaps → Saved eigenswaps** to
+verify an encrypted engine checkpoint and preview its saved stage and agreed
+amounts. **Restore this swap** writes the verified archive to the wallet
+store. On macOS, choosing a folder enables checkpoint copies for that desktop
+session. These operations work offline. Live wallet execution and monitoring
+remain pending.
 
 A native producer uses `eigenswap_core::checkpoint::wallet_key` and
 `checkpoint::seal` with the same wallet and the swap's durable record, state
-and progress. The encrypted envelope authenticates its format version,
-wallet fingerprint and swap ID. Desktop validates the record and state,
-then atomically inserts the ciphertext in the local wallet store. A
-second import of identical bytes succeeds. A different archive for the
-same slot is refused to preserve the saved copy. Freshness requires
-independent chain observations before an execution owner could resume
-the swap.
+and progress. The encrypted envelope authenticates its version, wallet
+fingerprint and swap ID. A second restore of identical bytes succeeds. A
+different archive for the same slot is refused to preserve the saved copy.
+Freshness requires independent chain observations before an execution owner
+could resume the swap.
+
+## Regtest execution checkpoints
+
+The loopback harness seals the full swap record, state and progress in one of
+two alternating files before committing the corresponding state log entry.
+It syncs and reads back the ciphertext before releasing the transition's
+effects. On restart the number of intact frames selects the committed slot.
+A crash during preparation leaves the previous slot readable. Resume and
+status authenticate the selected slot and compare it with the stored record
+and progress. Status is read-only. The first drive of a legacy v2 log seals
+its current state before atomically upgrading the log to v3.
+
+Before funding or retrying a signed Bitcoin lock, the driver reconciles its
+txid with Electrum history and verifies the raw transaction for a match.
+When history lacks the lock, all original funding inputs must still appear
+unspent before submission. A missing input pauses funding with an explanation.
+Refund and sweep progression continue to follow the existing chain and
+deadline rules.
+
+The harness derives checkpoint keys from its own single-key regtest wallet
+under a separate domain. Desktop wallet seeds and regtest keys have distinct
+identities. Regtest still keeps its wallet key, legacy record, journal and
+auxiliary data locally in owner-only files. The planned Monero sweep destination
+and libp2p identity remain auxiliary inputs outside the encrypted record. A
+production execution owner must authenticate the reviewed destination before
+signing. An encrypted slot alone cannot
+restore these auxiliary files or a lost wallet key. The harness trusts one
+loopback source per chain and lacks an external rollback anchor. Recovery
+from coordinated rollback, physical disk failure, or mainnet reorganization
+is outside this regtest evidence.
 
 ## Sequence
 

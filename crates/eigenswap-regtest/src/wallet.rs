@@ -283,6 +283,14 @@ impl Wallet {
             .collect())
     }
 
+    /// The single-key harness signs every P2WPKH input with this wallet.
+    pub(crate) fn owns_lock_inputs(&self, lock: &Transaction) -> bool {
+        let key = self.public.to_bytes();
+        !lock.inputs.is_empty() && lock.inputs.iter().all(|input| {
+            matches!(input.witness.as_slice(), [_, public] if public.as_slice() == key.as_slice())
+        })
+    }
+
     /// Signs every input of the lock transaction (BIP 143, SIGHASH_ALL).
     pub fn sign(&self, draft: &LockDraft) -> Result<Transaction, WalletRefusal> {
         let mut script_code = vec![0x76, 0xa9, 0x14];

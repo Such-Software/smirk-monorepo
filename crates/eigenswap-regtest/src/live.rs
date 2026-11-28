@@ -48,7 +48,7 @@ use crate::{
     guard::Environment,
     hex,
     log::{now_secs, Log},
-    store::{read_json, write_json, StoreError, SwapDir},
+    store::{read_json, write_json, CheckpointJournal, StoreError, SwapDir},
     sweep::{self, SweepError},
 };
 
@@ -821,7 +821,11 @@ impl Live {
     /// only sources, which a real wallet must not rely on; and the chain
     /// scan of FSM-26 is not done, so the maker's transfer proof is the only
     /// way the Monero lock is found. See QUESTIONS.md, round four, H3.
-    async fn observe(&mut self, position: &Position) -> Result<Observation, String> {
+    async fn observe(
+        &mut self,
+        position: &Position,
+        funding_script: Option<&[u8]>,
+    ) -> Result<Observation, String> {
         // RVW-19: only the swap's own script is watched. The lock output,
         // the cancel output, the deposit output and the withheld output all
         // pay the one shared 2-of-2 script (BTC-4), so its history holds
@@ -856,6 +860,31 @@ impl Live {
         };
         let mut transactions = BTreeMap::new();
         let lock_txid = self.record.signed_lock().txid();
+        if matches!(position.state, State::LockSigned { .. }) {
+            if seen.contains_key(&lock_txid) {
+                // History alone cannot establish acceptance. The RPC client
+                // recomputes the txid from the returned transaction bytes.
+                self.env.electrum.transaction(&lock_txid).await.map_err(|_| {
+                    "funding paused: the lock appears in history but its transaction could not be verified".to_owned()
+                })?;
+            } else if let Some(script) =
+                funding_script.filter(|_| now_secs() <= self.record.publish_deadline_secs())
+            {
+                let coins = self
+                    .env
+                    .electrum
+                    .unspent(script)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !self.record.signed_lock().inputs.iter().all(|input| {
+                    coins
+                        .iter()
+                        .any(|coin| coin.outpoint == input.previous_output)
+                }) {
+                    return Err("funding paused: a lock input is missing or spent and the signed lock is absent from history".into());
+                }
+            }
+        }
         if status(&lock_txid).is_seen() {
             transactions.insert("lock", (lock_txid, status(&lock_txid)));
         }
@@ -1257,17 +1286,29 @@ impl Live {
         policy: &TakerPolicy,
         position: &mut Position,
     ) -> Result<(), StoreError> {
+        let record = self.record.clone();
+        let dir = self.dir.clone();
+        let mut journal =
+            CheckpointJournal::open(&dir, &record, &position.state, &position.progress, true)?;
+        self.tick_with_journal(&mut journal, policy, position).await
+    }
+
+    async fn tick_with_journal(
+        &mut self,
+        journal: &mut CheckpointJournal<'_>,
+        policy: &TakerPolicy,
+        position: &mut Position,
+    ) -> Result<(), StoreError> {
         if self.crashed {
             return Ok(());
         }
         let record = self.record.clone();
-        let mut dir = self.dir.clone();
         self.connect(&position.state).await;
         if let Some(event) = Box::pin(self.intake()).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         if let Some(event) = Box::pin(self.verify()).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         // Observe again for as long as an observation moved the state or
         // caused a broadcast: one run goes as far as the chain allows.
@@ -1282,12 +1323,12 @@ impl Live {
             // RVW-3: a transmission is pending only while the machine asks
             // for it in the latest observation.
             self.pending_encsig = None;
-            match Box::pin(self.observe(position)).await {
+            match Box::pin(self.observe(position, Some(&journal.funding_script))).await {
                 Ok(observation) => {
                     advance(
                         &record,
                         policy,
-                        &mut dir,
+                        journal,
                         self,
                         position,
                         Event::Observed(observation),
@@ -1325,7 +1366,7 @@ impl Live {
             Box::pin(advance(
                 &record,
                 policy,
-                &mut dir,
+                journal,
                 self,
                 position,
                 Event::Resumed,
@@ -1335,16 +1376,16 @@ impl Live {
         self.connect(&position.state).await;
         Box::pin(self.keep_alive(&position.state)).await;
         if let Some(event) = Box::pin(self.talk(position)).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         if let Some(event) = Box::pin(self.build_sweep(position)).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         if let Some(event) = Box::pin(self.publish_sweep(position)).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         if let Some(event) = Box::pin(self.sweep_evidence(position)).await {
-            Box::pin(advance(&record, policy, &mut dir, self, position, event)).await?;
+            Box::pin(advance(&record, policy, journal, self, position, event)).await?;
         }
         Ok(())
     }
@@ -1409,7 +1450,7 @@ impl Live {
 
     /// Observes the chains for `status` without stepping the machine.
     pub async fn observe_only(&mut self, position: &Position) -> Result<(), String> {
-        let observed = Box::pin(self.observe(position)).await.map(|_| ());
+        let observed = Box::pin(self.observe(position, None)).await.map(|_| ());
         if let Err(error) = &observed {
             self.observation_error = Some(error.clone());
         }
@@ -1752,12 +1793,14 @@ pub async fn run(
     options: &RunOptions,
 ) -> Result<Outcome, StoreError> {
     let record = live.record.clone();
-    let mut dir = live.dir.clone();
+    let dir = live.dir.clone();
+    let mut journal =
+        CheckpointJournal::open(&dir, &record, &position.state, &position.progress, true)?;
     // FSM-55: every run starts by resuming.
     Box::pin(advance(
         &record,
         policy,
-        &mut dir,
+        &mut journal,
         live,
         position,
         Event::Resumed,
@@ -1766,7 +1809,7 @@ pub async fn run(
     let deadline = Instant::now() + options.wait;
     let mut last_state = String::new();
     let outcome = loop {
-        Box::pin(live.tick(policy, position)).await?;
+        Box::pin(live.tick_with_journal(&mut journal, policy, position)).await?;
         // Test hook: a killed process does nothing more.
         if live.crashed {
             break Outcome::Waiting;

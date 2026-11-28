@@ -331,12 +331,17 @@ impl Electrum {
 
     /// Hands a transaction to the network.
     pub async fn broadcast(&mut self, transaction: &Transaction) -> Result<(), ElectrumError> {
-        self.call(
-            "blockchain.transaction.broadcast",
-            json!([hex::encode(&transaction.serialize())]),
-        )
-        .await
-        .map(|_| ())
+        let method = "blockchain.transaction.broadcast";
+        let answer = self
+            .call(method, json!([hex::encode(&transaction.serialize())]))
+            .await?;
+        if answer.as_str() != Some(transaction.txid().to_string().as_str()) {
+            return Err(ElectrumError::Malformed {
+                method,
+                reason: "the server acknowledged a different transaction identifier".into(),
+            });
+        }
+        Ok(())
     }
 
     /// The server's fee estimate for confirmation within `blocks`, in
@@ -549,6 +554,7 @@ mod tests {
             answer,
             r#"{"id":ID,"result":"zz"}"#,
             r#"{"id":ID,"error":{"code":1,"message":"bad-txns-inputs-missingorspent"}}"#,
+            r#"{"id":ID,"result":"some-other-txid"}"#,
             r#"{"id":ID,"result":0.00001}"#,
             r#"{"id":ID,"result":-1}"#,
             r#"{"id":ID,"result":"soon"}"#,
@@ -581,6 +587,10 @@ mod tests {
             seen.lock().expect("not poisoned")[3]["params"],
             json!([raw])
         );
+        assert!(matches!(
+            client.broadcast(&transaction).await,
+            Err(ElectrumError::Malformed { .. })
+        ));
         // Fee rates: BTC per kvB to satoshi per kvB; "no estimate" is none.
         assert_eq!(
             client.estimate_fee_per_kvb(2).await.expect("answers"),

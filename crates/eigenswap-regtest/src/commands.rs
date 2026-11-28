@@ -175,12 +175,12 @@ fn endpoints(arguments: &Arguments, data_dir: &Path) -> Result<Endpoints, Harnes
 /// Loads the wallet key from the data directory.
 pub fn load_wallet(data_dir: &Path) -> Result<Wallet, HarnessError> {
     let path = data_dir.join("wallet.key");
-    let text = std::fs::read_to_string(&path).map_err(|_| {
+    let text = zeroize::Zeroizing::new(std::fs::read_to_string(&path).map_err(|_| {
         HarnessError::Store(StoreError::Unexpected(format!(
             "{} does not exist: run init first",
             path.display()
         )))
-    })?;
+    })?);
     let bytes =
         hex::decode_array::<32>(text.trim()).ok_or(crate::wallet::WalletRefusal::InvalidKey)?;
     Ok(Wallet::from_secret_bytes(bytes)?)
@@ -517,6 +517,7 @@ pub fn load(
     let (state, progress) = dir
         .last_state(&record)?
         .ok_or_else(|| HarnessError::Refused("the stored swap has no state entry".into()))?;
+    crate::store::CheckpointJournal::open(dir, &record, &state, &progress, false)?;
     let identity_path = dir.path("identity.key");
     let identity = std::fs::read_to_string(&identity_path)
         .ok()

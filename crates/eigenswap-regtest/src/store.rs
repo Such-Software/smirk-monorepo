@@ -28,10 +28,13 @@ use eigenswap_core::{
     persist::{decode_record, decode_state, encode_record, encode_state, PersistError},
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The first bytes of a state log in the format this build writes.
 const LOG_HEADER: &[u8; 8] = b"ESWLOG\x00\x02";
+/// The same frame layout, with the committed checkpoint selected by frame count.
+const SEALED_HEADER: &[u8; 8] = b"ESWLOG\x00\x03";
 /// Length, length check and entry checksum.
 const FRAME_HEAD: usize = 4 + 4 + 8;
 /// The largest state entry accepted. The largest real one, a signed sweep
@@ -74,6 +77,7 @@ fn frame(entry: &[u8]) -> Result<Vec<u8>, StoreError> {
 /// The state log as read: its complete entries, and how many bytes of the
 /// file they and the header take up. Bytes after that are a torn last frame.
 struct ParsedLog {
+    sealed: bool,
     entries: Vec<Vec<u8>>,
     valid_len: usize,
 }
@@ -84,6 +88,7 @@ fn parse_log(bytes: &[u8]) -> Result<ParsedLog, String> {
         // An empty log, or a header whose write was torn.
         return if LOG_HEADER.starts_with(bytes) {
             Ok(ParsedLog {
+                sealed: false,
                 entries: Vec::new(),
                 valid_len: 0,
             })
@@ -91,7 +96,7 @@ fn parse_log(bytes: &[u8]) -> Result<ParsedLog, String> {
             Err("the file does not start with a state log header".into())
         };
     }
-    if bytes[..LOG_HEADER.len()] != LOG_HEADER[..] {
+    if !bytes.starts_with(LOG_HEADER) && !bytes.starts_with(SEALED_HEADER) {
         return Err(
             "the header is not this build's state log format (an earlier build wrote it, or it is damaged)"
                 .into(),
@@ -134,6 +139,7 @@ fn parse_log(bytes: &[u8]) -> Result<ParsedLog, String> {
         at += FRAME_HEAD + size;
     }
     Ok(ParsedLog {
+        sealed: bytes.starts_with(SEALED_HEADER),
         entries,
         valid_len: at.min(bytes.len()),
     })
@@ -241,12 +247,14 @@ pub fn append_private(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
-fn sync_dir(path: &Path) {
+fn sync_dir(path: &Path) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
-        }
+        #[cfg(unix)]
+        File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(io(parent))?;
     }
+    Ok(())
 }
 
 /// Writes `bytes` to `path` atomically, then reads the file back and
@@ -261,7 +269,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     file.sync_all().map_err(io(&temporary))?;
     drop(file);
     fs::rename(&temporary, path).map_err(io(path))?;
-    sync_dir(path);
+    sync_dir(path)?;
     if fs::read(path).map_err(io(path))? != bytes {
         return Err(StoreError::ReadBackMismatch(path.to_owned()));
     }
@@ -364,13 +372,18 @@ impl SwapDir {
         Ok(self.read_log()?.0.entries)
     }
 
-    /// Whether the record file exists, readable or not. A directory without
-    /// one never committed a setup (SET-72); one with it holds a swap.
+    /// Any committed record, journal or checkpoint precludes automatic
+    /// replacement, including when one component has been lost or damaged.
     #[must_use]
     pub fn has_record(&self) -> bool {
-        // A record that cannot even be looked at counts as present, so that
-        // loading it fails loudly instead of the swap being archived.
-        !matches!(self.path("record.bin").try_exists(), Ok(false))
+        [
+            "record.bin",
+            "state.log",
+            "checkpoint-a.bin",
+            "checkpoint-b.bin",
+        ]
+        .iter()
+        .any(|name| !matches!(self.path(name).try_exists(), Ok(false)))
     }
 
     /// Appends a state entry, syncs it and reads it back (FSM-10). An entry
@@ -379,8 +392,22 @@ impl SwapDir {
     /// RVW-21: a torn last frame is cut off first, so the new entry never
     /// lands behind a partial one.
     pub fn append_state(&self, state: &State, progress: &Progress) -> Result<bool, StoreError> {
+        self.append_frame(state, progress, false)
+    }
+
+    fn append_frame(
+        &self,
+        state: &State,
+        progress: &Progress,
+        sealed: bool,
+    ) -> Result<bool, StoreError> {
         let entry = encode_state(state, progress);
         let (parsed, file_len) = self.read_log()?;
+        if parsed.sealed != sealed {
+            return Err(StoreError::Unexpected(
+                "state log format does not match its checkpoint writer".into(),
+            ));
+        }
         if parsed.entries.last().map(Vec::as_slice) == Some(entry.as_slice()) {
             return Ok(false);
         }
@@ -410,7 +437,7 @@ impl SwapDir {
         file.write_all(&bytes).map_err(io(&path))?;
         file.sync_all().map_err(io(&path))?;
         drop(file);
-        sync_dir(&path);
+        sync_dir(&path)?;
         if self.log_entries()?.last().map(Vec::as_slice) != Some(entry.as_slice()) {
             return Err(StoreError::ReadBackMismatch(path));
         }
@@ -434,6 +461,177 @@ impl SwapDir {
     }
 }
 
+/// The log commits one of two encrypted slots by its durable frame count.
+/// Preparing the other slot cannot overwrite the current committed position.
+pub(crate) struct CheckpointJournal<'a> {
+    dir: &'a SwapDir,
+    record: &'a SwapRecord,
+    wallet: [u8; 32],
+    pub(crate) funding_script: Vec<u8>,
+    key: Zeroizing<[u8; 32]>,
+    entries: usize,
+    last: Zeroizing<Vec<u8>>,
+    archive: Vec<u8>,
+}
+
+impl<'a> CheckpointJournal<'a> {
+    pub(crate) fn open(
+        dir: &'a SwapDir,
+        record: &'a SwapRecord,
+        state: &State,
+        progress: &Progress,
+        enroll: bool,
+    ) -> Result<Self, StoreError> {
+        let log = dir.path("state.log");
+        let bytes = Zeroizing::new(fs::read(&log).map_err(io(&log))?);
+        let parsed = parse_log(&bytes).map_err(|reason| StoreError::Damaged {
+            path: log.clone(),
+            reason,
+        })?;
+        let current = encode_state(state, progress);
+        if parsed.entries.last().map(Vec::as_slice) != Some(current.as_slice()) {
+            return Err(StoreError::ReadBackMismatch(log));
+        }
+        // The harness has a single regtest Bitcoin key, not a BIP39 seed.
+        // Domain-separate its material before using the shared checkpoint KDF.
+        let data_dir = dir
+            .root
+            .parent()
+            .ok_or_else(|| StoreError::Unexpected("swap directory has no parent".into()))?;
+        let wallet = crate::commands::load_wallet(data_dir)
+            .map_err(|e| StoreError::Unexpected(e.to_string()))?;
+        if !wallet.owns_lock_inputs(record.signed_lock()) {
+            return Err(StoreError::Unexpected(
+                "the recorded lock inputs belong to a different wallet".into(),
+            ));
+        }
+        let funding_script = wallet.script().to_vec();
+        let mut digest = Sha512::new()
+            .chain_update(b"Smirk/regtest/checkpoint-seed/v1")
+            .chain_update(wallet.secret_bytes().as_slice())
+            .finalize();
+        let (wallet, key) =
+            eigenswap_core::checkpoint::wallet_key(digest.as_ref(), record.swap_id());
+        digest[..].zeroize();
+        let mut journal = Self {
+            dir,
+            record,
+            wallet,
+            key,
+            funding_script,
+            entries: parsed.entries.len(),
+            last: current,
+            archive: Vec::new(),
+        };
+        let sealed = parsed.sealed;
+        let path = journal.slot(journal.entries);
+        // One prepared slot alongside v2 is possible if the process stopped
+        // while enrolling. Two slots mean v3 had already committed.
+        if !sealed
+            && journal
+                .slot(journal.entries + 1)
+                .try_exists()
+                .map_err(io(&log))?
+        {
+            return Err(StoreError::Damaged {
+                path: log,
+                reason: "legacy header conflicts with the stored encrypted checkpoints".into(),
+            });
+        }
+        if sealed || path.try_exists().map_err(io(&path))? {
+            let archive = Self::read_slot(&path)?;
+            let (restored, s, p) =
+                eigenswap_core::checkpoint::open(&wallet, record.swap_id(), &journal.key, &archive)
+                    .map_err(|e| StoreError::Damaged {
+                        path: path.clone(),
+                        reason: e.to_string(),
+                    })?;
+            if encode_record(&restored) != encode_record(record)
+                || encode_state(&s, &p) != journal.last
+            {
+                return Err(StoreError::ReadBackMismatch(path));
+            }
+            journal.archive = archive;
+        } else if enroll {
+            journal.archive = journal.write_slot(journal.entries, state, progress)?;
+        }
+        if !sealed && enroll {
+            // Enroll a pre-checkpoint log only after the current slot is durable.
+            let mut upgraded = bytes;
+            upgraded[..SEALED_HEADER.len()].copy_from_slice(SEALED_HEADER);
+            write_atomic(&log, &upgraded)?;
+        }
+        Ok(journal)
+    }
+
+    fn slot(&self, entries: usize) -> PathBuf {
+        self.dir.path(if entries % 2 == 0 {
+            "checkpoint-a.bin"
+        } else {
+            "checkpoint-b.bin"
+        })
+    }
+
+    fn read_slot(path: &Path) -> Result<Vec<u8>, StoreError> {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .map_err(io(path))?
+            .take(eigenswap_core::checkpoint::MAX_ARCHIVE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io(path))?;
+        Ok(bytes)
+    }
+
+    fn write_slot(
+        &self,
+        entries: usize,
+        state: &State,
+        progress: &Progress,
+    ) -> Result<Vec<u8>, StoreError> {
+        let archive = eigenswap_core::checkpoint::seal(
+            &self.wallet,
+            &self.key,
+            self.record,
+            state,
+            progress,
+            &mut rand_core::OsRng,
+        )
+        .map_err(|e| StoreError::Unexpected(e.to_string()))?;
+        write_atomic(&self.slot(entries), &archive)?;
+        Ok(archive)
+    }
+}
+
+impl crate::driver::Journal for CheckpointJournal<'_> {
+    fn persist(&mut self, state: &State, progress: &Progress) -> Result<(), StoreError> {
+        // Repeated observations can release an effect without changing state.
+        // Refuse if the committed files disappeared or changed while waiting.
+        let (log, _) = self.dir.read_log()?;
+        if !log.sealed
+            || log.entries.len() != self.entries
+            || log.entries.last().map(Vec::as_slice) != Some(self.last.as_slice())
+        {
+            return Err(StoreError::ReadBackMismatch(self.dir.path("state.log")));
+        }
+        let slot = self.slot(self.entries);
+        if Self::read_slot(&slot)? != self.archive {
+            return Err(StoreError::ReadBackMismatch(slot));
+        }
+        let next = encode_state(state, progress);
+        if next != self.last {
+            let count = self.entries + 1;
+            let archive = self.write_slot(count, state, progress)?;
+            if !self.dir.append_frame(state, progress, true)? {
+                return Err(StoreError::ReadBackMismatch(self.dir.path("state.log")));
+            }
+            self.entries = count;
+            self.last = next;
+            self.archive = archive;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +645,44 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("creates");
         path
+    }
+
+    #[test]
+    fn an_open_journal_rechecks_unchanged_state_before_releasing_effects() {
+        use crate::driver::Journal;
+        use eigenswap_core::{checkpoint, keys::SwapId};
+        let archive =
+            include_bytes!("../../eigenswap-core/tests/vectors/_codec/taker-checkpoint-v1.bin");
+        let swap = SwapId::from_bytes(archive[40..56].try_into().unwrap());
+        let (wallet, key) = checkpoint::wallet_key(&[0x38; 64], &swap);
+        let (record, state, progress) = checkpoint::open(&wallet, &swap, &key, archive).unwrap();
+        let root = scratch("unchanged-checkpoint");
+        let dir = SwapDir::in_data_dir(&root);
+        dir.create().unwrap();
+        let last = encode_state(&state, &progress);
+        let mut bytes = Zeroizing::new(SEALED_HEADER.to_vec());
+        bytes.extend_from_slice(&frame(&last).unwrap());
+        write_atomic(&dir.path("state.log"), &bytes).unwrap();
+        let mut journal = CheckpointJournal {
+            dir: &dir,
+            record: &record,
+            wallet,
+            key,
+            entries: 1,
+            last,
+            archive: archive.to_vec(),
+            funding_script: Vec::new(),
+        };
+        let slot = journal.slot(1);
+        write_atomic(&slot, archive).unwrap();
+        journal.persist(&state, &progress).unwrap();
+        assert_eq!(dir.state_count().unwrap(), 1);
+        fs::write(&slot, &archive[..archive.len() - 1]).unwrap();
+        assert!(journal.persist(&state, &progress).is_err());
+        write_atomic(&slot, archive).unwrap();
+        fs::write(dir.path("state.log"), SEALED_HEADER).unwrap();
+        assert!(journal.persist(&state, &progress).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -2058,6 +2058,150 @@ impl Captured {
     }
 }
 
+// Child of the following test. Exit skips destructors, including the data
+// directory lock, after the real driver's pre-effect crash hook has fired.
+#[tokio::test]
+#[ignore = "launched by encrypted_funding_checkpoint_survives_process_exit"]
+async fn exit_before_lock_broadcast() {
+    let path =
+        PathBuf::from(std::env::var_os("SMIRK_REGTEST_CRASH_DIR").expect("fixture directory"));
+    let _lock = eigenswap_regtest::store::DataDirLock::acquire(&path).unwrap();
+    let config = eigenswap_regtest::store::read_json(&path.join("config.json")).unwrap();
+    let local = |name| {
+        Loopback::parse(
+            "test endpoint",
+            config.get(name).and_then(Value::as_str).unwrap(),
+        )
+        .unwrap()
+    };
+    let endpoints = Endpoints {
+        electrum: local("electrum"),
+        monerod: local("monerod"),
+        maker: local("maker"),
+        maker_peer: config["maker_peer_id"].as_str().unwrap().parse().unwrap(),
+    };
+    let env = Environment::open(endpoints).await.unwrap();
+    let dir = SwapDir::in_data_dir(&path);
+    let (record, identity, mut position) = eigenswap_regtest::commands::load(&dir).unwrap();
+    let mut live = Live::new(
+        env,
+        record,
+        dir,
+        Arc::new(Log::new(Some(&path), false)),
+        identity,
+        true,
+    )
+    .with_crash_before_effect(Some(1));
+    run_for(&mut live, &mut position, 0).await;
+    assert!(
+        live.crashed()
+            && matches!(
+                position.state,
+                State::LockSigned {
+                    broadcast_started: true
+                }
+            )
+    );
+    std::process::exit(73);
+}
+
+#[tokio::test]
+async fn encrypted_funding_checkpoint_survives_process_exit() {
+    for conflict in [false, true] {
+        let capture = captured(
+            if conflict {
+                "checkpoint-conflict"
+            } else {
+                "checkpoint-replay"
+            },
+            |_| {},
+        )
+        .await;
+        let (live, _, record) = capture.start().await;
+        drop(live);
+        let path = capture.rig.data_dir.clone();
+        let child = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "exit_before_lock_broadcast", "--ignored"])
+                .env("SMIRK_REGTEST_CRASH_DIR", path)
+                .status()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(child.code(), Some(73));
+        let dir = SwapDir::in_data_dir(&capture.rig.data_dir);
+        assert_eq!(dir.state_count().unwrap(), 2);
+        assert!(capture.rig.chain.lock().unwrap().submissions.is_empty());
+        let (_, _, position) = eigenswap_regtest::commands::load(&dir).unwrap();
+        assert!(matches!(
+            position.state,
+            State::LockSigned {
+                broadcast_started: true
+            }
+        ));
+        assert!(dir
+            .append_state(&position.state, &position.progress)
+            .is_err());
+
+        // The active slot cannot be replaced by the valid prior slot, and
+        // truncation must never turn into reconstruction from the plaintext.
+        let active = dir.path("checkpoint-a.bin");
+        let sealed = std::fs::read(&active).unwrap();
+        let prior = std::fs::read(dir.path("checkpoint-b.bin")).unwrap();
+        for invalid in [&prior[..], &sealed[..sealed.len() - 1]] {
+            std::fs::write(&active, invalid).unwrap();
+            let (code, _) = capture
+                .rig
+                .cli("resume", &["--cancel-refund", "--wait-secs", "0"])
+                .await;
+            assert_ne!(code, 0);
+            assert!(eigenswap_regtest::commands::load(&dir).is_err());
+            assert!(capture.rig.chain.lock().unwrap().submissions.is_empty());
+        }
+        std::fs::write(&active, &sealed).unwrap();
+        let log = dir.path("state.log");
+        let mut downgraded = zeroize::Zeroizing::new(std::fs::read(&log).unwrap());
+        assert_eq!(downgraded[7], 3);
+        downgraded[7] = 2;
+        std::fs::write(&log, &*downgraded).unwrap();
+        assert!(eigenswap_regtest::commands::load(&dir).is_err());
+        downgraded[7] = 3;
+        std::fs::write(&log, &*downgraded).unwrap();
+        // A killed process can leave the other slot only partly prepared.
+        // Restart still selects the complete committed slot.
+        std::fs::write(dir.path("checkpoint-b.bin"), b"torn next slot").unwrap();
+        assert!(eigenswap_regtest::commands::load(&dir).is_ok());
+        let mut observed = record.signed_lock().clone();
+        if conflict {
+            // The fake node models spent outpoints. No real funds or keys
+            // are used, and the fake deliberately does not check witnesses.
+            observed.outputs[0].value -= 1;
+        }
+        capture.rig.chain.lock().unwrap().accept(observed).unwrap();
+        for _ in 0..2 {
+            let (mut live, mut position) = capture.restart().await;
+            run_for(&mut live, &mut position, 0).await;
+            if conflict {
+                assert!(matches!(
+                    position.state,
+                    State::LockSigned {
+                        broadcast_started: true
+                    }
+                ));
+                assert!(live.report(&position)["observation_error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("missing or spent"));
+                assert_eq!(std::fs::read(&active).unwrap(), sealed);
+            } else {
+                assert!(!matches!(position.state, State::LockSigned { .. }));
+            }
+            assert_eq!(capture.rig.chain.lock().unwrap().submissions.len(), 1);
+        }
+    }
+}
+
 async fn run_for(live: &mut Live, position: &mut Position, millis: u64) -> Outcome {
     let options = RunOptions {
         stop_after: None,
