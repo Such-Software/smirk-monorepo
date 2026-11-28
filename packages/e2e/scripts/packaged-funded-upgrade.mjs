@@ -8,7 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium, expect } from '@playwright/test';
-import { createKeystore } from '../../core/dist/keystore.js';
+import { InMemoryStorage } from '../../core/dist/state/platform.js';
+import { WalletKeystore, createKeystore } from '../../core/dist/keystore.js';
 import { generateMnemonicPhrase } from '../../core/dist/hd.js';
 import { privacyBrowserArgs, startPrivacyProxy } from '../fixtures/startup-privacy-proxy.ts';
 import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
@@ -22,6 +23,36 @@ async function seedForRefusal({ worker, password }) {
   const key = await createKeystore(generateMnemonicPhrase(), password);
   await worker.evaluate((key) => chrome.storage.local.set({ smirk_keystore_v1: key }), key);
   return { fingerprint: key.fingerprint, archive: randomBytes(128) };
+}
+
+// Derive the two public tip-encryption keys independently from the disposable donor,
+// before launching either candidate. Never use a value supplied by a request as its oracle.
+async function expectedStartupRegistrationKeys(worker, password) {
+  const encrypted = await worker.evaluate(
+    async () => (await chrome.storage.local.get('smirk_keystore_v1')).smirk_keystore_v1,
+  );
+  const storage = new InMemoryStorage();
+  await storage.set('smirk_keystore_v1', encrypted);
+  const owner = new WalletKeystore(storage);
+  try {
+    const wallet = await owner.unlock(password);
+    return Object.fromEntries(
+      ['xmr', 'wow'].map((asset) => [
+        asset,
+        Buffer.from(wallet.keys.enc[asset].publicKey).toString('hex'),
+      ]),
+    );
+  } finally {
+    await owner.lock();
+  }
+}
+
+function jsonBody(request) {
+  try {
+    return request.postDataJSON();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -63,7 +94,8 @@ async function run({
     context,
     fixture,
     id,
-    broadcasts = 0;
+    broadcasts = 0,
+    startupKeys;
   try {
     stage = 'verify original v0.3.2 package artifacts';
     for (const [file, digest] of [
@@ -100,9 +132,12 @@ async function run({
         args: privacyBrowserArgs(proxy, extension),
       });
       context.setDefaultTimeout(15000);
+      const token = randomBytes(32).toString('hex');
+      const abortedProvisioning = { xmr: 0, wow: 0 },
+        duringVerification = { xmr: 0, wow: 0 };
       let observing = false,
         exactReads = 0,
-        unexpectedWrites = 0;
+        unexpectedRequests = 0;
       await context.route(/^https?:/, (route) => {
         const request = route.request(),
           url = new URL(request.url());
@@ -112,15 +147,45 @@ async function run({
           )
         )
           broadcasts++;
-        if (observing && request.method() !== 'GET') {
+        const method = request.method();
+        // Unlock independently provisions recipient encryption subkeys. Always block this write,
+        // including outside the deposit observation. It never produces a successful response.
+        if (
+          url.origin === endpoint &&
+          url.pathname === '/api/v1/keys' &&
+          !url.search &&
+          method === 'POST' &&
+          startupKeys
+        ) {
+          const body = jsonBody(request);
+          if (
+            body &&
+            Object.keys(body).sort().join(',') === 'asset,key_type,public_key' &&
+            (body.asset === 'xmr' || body.asset === 'wow') &&
+            body.key_type === 'enc' &&
+            body.public_key === startupKeys[body.asset] &&
+            request.headers().authorization === 'Bearer ' + token
+          ) {
+            abortedProvisioning[body.asset]++;
+            if (observing) duringVerification[body.asset]++;
+            return route.abort();
+          }
+          if (observing) unexpectedRequests++;
+          return route.abort();
+        }
+        if (observing) {
           const isDepositRead =
             url.origin === endpoint &&
             url.pathname === '/api/v1/wallet/lws/wow_evidence' &&
+            !url.search &&
+            request.headers().authorization === 'Bearer ' + token &&
             request.method() === 'POST';
           if (isDepositRead) {
-            const body = request.postDataJSON();
+            const body = jsonBody(request);
             if (
-              body?.transaction === fixture.transactionId &&
+              body &&
+              Object.keys(body).sort().join(',') === 'ring_indices,transaction' &&
+              body.transaction === fixture.transactionId &&
               Array.isArray(body.ring_indices) &&
               !body.ring_indices.length
             ) {
@@ -135,7 +200,7 @@ async function run({
               });
             }
           }
-          if (request.method() !== 'OPTIONS') unexpectedWrites++;
+          unexpectedRequests++;
           return route.abort();
         }
         if (url.origin !== endpoint || request.method() !== 'GET') return route.abort();
@@ -164,6 +229,8 @@ async function run({
         );
         if (positive)
           assert.ok(fixture.sourceCommit === baselineCommit && hex.test(fixture.transactionId));
+        stage = 'independently identify synthetic startup keys';
+        startupKeys = await expectedStartupRegistrationKeys(worker, password);
         stage = 'baseline wallet identity';
         await worker.evaluate(
           async ({ fingerprint, backend }) => {
@@ -199,7 +266,7 @@ async function run({
             },
           });
         },
-        { fingerprint: fixture.fingerprint, backend, token: randomBytes(32).toString('hex') },
+        { fingerprint: fixture.fingerprint, backend, token },
       );
       await page.reload();
       await page.getByTestId('lockscreen-password-input').fill(password);
@@ -275,7 +342,7 @@ async function run({
           /not mined yet|waiting for confirmation/i,
         );
         assert.equal(exactReads, 1);
-        assert.equal(unexpectedWrites, 0);
+        assert.equal(unexpectedRequests, 0);
         await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
         await expect(
           section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
@@ -291,7 +358,7 @@ async function run({
         ]) {
           await expect(section.getByTestId('native-saved-' + control)).toBeDisabled();
         }
-        assert.equal(unexpectedWrites, 0);
+        assert.equal(unexpectedRequests, 0);
         observing = false;
       } else {
         await expect(alerts).toBeVisible();
@@ -299,6 +366,18 @@ async function run({
         await expect(section.getByTestId('native-saved-dispatch-claim')).toHaveCount(0);
       }
       stage = build + ' network boundary';
+      // Only aggregate counts leave the fixture. Never output a key or an authorization header.
+      console.log(
+        build +
+          ' blocked startup encryption-key registrations: XMR ' +
+          abortedProvisioning.xmr +
+          ', WOW ' +
+          abortedProvisioning.wow +
+          '. Concurrent with verification: ' +
+          (duringVerification.xmr + duringVerification.wow) +
+          '.',
+      );
+
       assert.equal(broadcasts, 0);
       proxy.assertBounded();
       await context.close();
