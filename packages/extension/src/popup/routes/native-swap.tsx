@@ -155,6 +155,12 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   current(manager, view.revision); await operation(manager);
   if (latest.current.manager !== manager) throw Error('The wallet changed while the action was pending.');
  };
+ const setBackupFolder = (enable: boolean) => {
+  if (!view || !props.manager) return;
+  const manager = props.manager;
+  void invoke(owner => owner.setFollowerBackupFolder(enable, {scopeKey:view.scopeKey,revision:view.revision}))()
+    .catch(() => { if (alive.current && latest.current.manager === manager) setMessage('Could not select the recovery folder. Choose it again or save the file manually.'); });
+ };
  const report = (work: () => void | Promise<void>) => {
   setMessage(null); const captured = props;
   void Promise.resolve().then(() => { if (alive.current && latest.current === captured) return work(); }).catch(error => {
@@ -406,7 +412,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel message={message} pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div><NativeFollowerPanel onBackupFolder={setBackupFolder} message={message} pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount(pair.privacy,takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
@@ -490,7 +496,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     if((action==='accept-intent'||action==='take-handoff')&&(!fee||!/^[1-9][0-9]{0,19}$/.test(fee)||BigInt(fee)>0xffffffffffffffffn))return;
     report(invoke(manager=>manager.requestReverseMaker(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee??undefined)));}} />
    </>}
-   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
+   {view?.reverseMaker&&view.taker&&<NativeFollowerPanel onBackupFolder={setBackupFolder} message={message} pair={props.manager?.pair??pair} reverseMaker initialFundingAvailable={Boolean(props.reverseMakerAvailable)} view={view} sourceAvailable={view.takerAvailability==='available'} availability={props.availability} relays={view.relays} maxFee={takerFee} canTake={false}
     onRelays={()=>{}} onMaxFee={setTakerFee} onScan={()=>{}} onStopScan={()=>{}} onTake={()=>{}} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
     onFile={action=>{if(!view)return;void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
     onContinueFunding={()=>{if(view)report(invoke(manager=>manager.continueFunding({scopeKey:view.scopeKey,revision:view.revision})));}}

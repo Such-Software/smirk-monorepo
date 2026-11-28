@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import type {FollowerBackupFolder} from '../../../core/dist/swaps/basicswap/follower-backup-folder.js';
 import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import {readNativeSwapRecoverySourcePolicy} from './native-swap-policy';
 import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
@@ -3364,7 +3365,7 @@ export interface OwnedInitialActiveFollowerHandle extends OwnedFollowerHandle {
   dispatchClaim():Promise<NativeFollowerEconomicResult>;
   dispatchSwipe():Promise<NativeFollowerEconomicResult>;
   dispatchWowSweep():Promise<NativeFollowerEconomicResult>;
-  prepareRecoveryBackupFile():Promise<void>;
+  prepareRecoveryBackupFile(folder?: FollowerBackupFolder):Promise<void>;
   saveRecoveryBackupFile():Promise<void>;
   reopenRecoveryBackupFile():Promise<void>;
   verifyRecoveryBackupFile():Promise<void>;
@@ -3970,10 +3971,10 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         if(!current.sibling||current.recoveryHost)return fail('capability');
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
       },"Your selected backend will receive this swap's joint view key to scan its deposit. Spending keys stay on this device. Funding requires separate approval.");},
-      prepareRecoveryBackupFile(){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
+      prepareRecoveryBackupFile(folder?: FollowerBackupFolder){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
         if(!current.sibling||!current.recoveryHost)return fail('capability');
         if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
-        current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling);
+        current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling,folder);
       });},
       async saveRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await saveFollowerRecoveryBackupFile(current.recoveryFile);},
       async reopenRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await reopenFollowerRecoveryBackupFile(current.recoveryFile);},

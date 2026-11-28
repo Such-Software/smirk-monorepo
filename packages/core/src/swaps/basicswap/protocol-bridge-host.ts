@@ -26,6 +26,7 @@ import { type OriginalLtcInputIdentity, leaderSettlementFundingPhase, historical
 import { MAX_NATIVE_SETTLEMENT_BACKUP_BYTES } from './settlement-backup-format';
 import {claimCreatedColdRestartCase,type NativeSettlementRestartRef} from './settlement-restore';
 import { NativeSettlementBackupRefusal, backupFail, backupMetadata, backupComponents, assertBackupComponentsUnchanged, serializeBackupEnvelope, validateNativeSettlementBackupBundle, validateNativeSettlementBackupBundleV2, validateNativeSettlementBackupBundleV3, validateNativeSettlementBackupBundleV4, validateNativeSettlementCreatedArchive,type NativeSettlementCreatedArchive,type NativeRetainedHistory, type NativeSettlementBackupBundle, type NativeSettlementMultiBackupBundle, type NativeSettlementBackupBundleV3, type NativeSettlementBackupMetadata, type NativeSettlementBackupComponents } from './settlement-backup';
+import { writeFollowerBackupFolder, type FollowerBackupFolder } from './follower-backup-folder';
 import { createReadyBackupFileFlow, saveReadyBackupFile, reopenReadyBackupFile, consumeReadyBackupFileReadback, closeReadyBackupFileFlow, readyBackupFilePlatform, type ReadyBackupFileFlow, type ReadyBackupFileProof } from './settlement-backup-file-flow';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
@@ -3596,6 +3597,7 @@ interface FollowerBackupFileState {
   readonly recovery: FollowerRecoveryState; readonly bundle: NativeFollowerBackupBundle; readonly controller: AbortController;
   readonly signal: AbortSignal; readonly abort: () => void;
   setup?: Promise<void>;
+  folderReadback?: Uint8Array;
   flow?: ReadyBackupFileFlow; proof?: ReadyBackupFileProof; phase: 'preparing' | 'save' | 'reopen' | 'verify' | 'verified' | 'closed';
   pending?: Promise<unknown>; closing?: Promise<void>;
 }
@@ -3656,12 +3658,13 @@ function closeFollowerFileState(file: FollowerBackupFileState): Promise<void> {
     await file.setup;
     await file.pending?.catch(() => {});
     if (file.flow) try { await closeReadyBackupFileFlow(file.flow); } catch (error) { failures.push(error); }
+    file.folderReadback?.fill(0); delete file.folderReadback;
     delete file.proof;
     if (failures.length) throw new AggregateError(failures, 'Follower file retirement failed');
     file.recovery.resources.delete(file);
   })().then(yes,no); return file.closing;
 }
-async function prepareFollowerRecoveryBackupFileWork(host: ProtocolBridgeHost): Promise<FollowerRecoveryBackupFile> {
+async function prepareFollowerRecoveryBackupFileWork(host: ProtocolBridgeHost, folder?: FollowerBackupFolder): Promise<FollowerRecoveryBackupFile> {
   const recovery = actualRecovery(host), terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
   if (action.kind !== 'export-recovery-backup' || recovery.busy || recovery.resources.size) throw refused();
   recovery.busy = true;
@@ -3676,8 +3679,15 @@ async function prepareFollowerRecoveryBackupFileWork(host: ProtocolBridgeHost): 
     const signal = recovery.original.admission.signal;
     file = { recovery, bundle, controller, signal, setup: new Promise<void>(resolve => { setupDone = resolve; }), phase: 'preparing', abort: () => { if (file) void closeFollowerFileState(file).catch(() => {}); } };
     recovery.resources.add(file); followerBackupFiles.set(reference, file); signal.addEventListener('abort', file.abort, { once: true });
-    file.flow = await createReadyBackupFileFlow(bytes, AbortSignal.any([signal,controller.signal]));
-    followerAction(recovery.original, action); followerFile(reference); file.phase = 'save';
+    const fileSignal = AbortSignal.any([signal, controller.signal]);
+    file.flow = await createReadyBackupFileFlow(bytes, fileSignal);
+    followerAction(recovery.original, action); followerFile(reference);
+    if (folder && readyBackupFilePlatform(file.flow) === 'browser') {
+      try { file.folderReadback = await writeFollowerBackupFolder(folder, bytes, fileSignal); }
+      catch { fileSignal.throwIfAborted(); } // Manual save and reopen remain available on a folder error.
+    }
+    followerAction(recovery.original, action); followerFile(reference);
+    file.phase = file.folderReadback ? 'verify' : 'save';
   } catch (error) { failed = true; primary = error; }
   finally {
     setupDone?.(); bytes?.fill(0); try { codec?.close(); } catch (error) { cleanup.push(error); }
@@ -3705,15 +3715,15 @@ export function reopenFollowerRecoveryBackupFile(reference: FollowerRecoveryBack
 }
 export function verifyFollowerRecoveryBackupFile(host: ProtocolBridgeHost, reference: FollowerRecoveryBackupFile): Promise<void> {
   const file = followerFile(reference), recovery = actualRecovery(host);
-  if (file.recovery !== recovery || file.phase !== 'verify' || !file.proof || !file.flow) throw refused();
+  if (file.recovery !== recovery || file.phase !== 'verify' || (!file.proof && !file.folderReadback) || !file.flow) throw refused();
   const terms = followerTerms(recovery.original), action = terms.action(); followerAction(recovery.original, action);
   if (action.kind !== 'verify-recovery-backup') throw refused();
   return followerFileJob(file, async () => {
     let bytes: Uint8Array | undefined, codec: NativeFollowerBackupCodec | undefined, failed = false, primary: unknown;
     const cleanup: unknown[] = [];
     try {
-      const proof = file.proof!; delete file.proof;
-      bytes = consumeReadyBackupFileReadback(file.flow!, proof);
+      bytes = file.folderReadback ?? consumeReadyBackupFileReadback(file.flow!, file.proof!);
+      delete file.folderReadback; delete file.proof;
       codec = await terms.captureBackupCodec(); followerAction(recovery.original, action);
       WalletKeystore.assertNativeFollowerBackupCodec(codec, terms.wallet);
       const opened = codec.open(bytes); followerAction(recovery.original, action);
@@ -3760,8 +3770,8 @@ export function completeFollowerSignedDeposit(host: ProtocolBridgeHost, admissio
 export function refreshFollowerFunding(host: ProtocolBridgeHost): Promise<void> {
   return ownedFollowerJob(owner(host), () => refreshFollowerFundingWork(host));
 }
-export function prepareFollowerRecoveryBackupFile(host: ProtocolBridgeHost): Promise<FollowerRecoveryBackupFile> {
-  return ownedFollowerJob(owner(host), () => prepareFollowerRecoveryBackupFileWork(host));
+export function prepareFollowerRecoveryBackupFile(host: ProtocolBridgeHost, folder?: FollowerBackupFolder): Promise<FollowerRecoveryBackupFile> {
+  return ownedFollowerJob(owner(host), () => prepareFollowerRecoveryBackupFileWork(host, folder));
 }
 
 

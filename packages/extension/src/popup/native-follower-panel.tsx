@@ -14,6 +14,7 @@ export interface NativeFollowerPanelProps {
   readonly onRelays:(value:readonly string[])=>void;readonly onMaxFee:(value:string)=>void;
   readonly canTake:boolean;
   readonly onScan:()=>void; readonly onStopScan:()=>void; readonly onTake:(digest32:string)=>void;
+  readonly onBackupFolder?: (enable: boolean) => void;
   readonly onContinueFunding?: () => void;
   readonly onAction:(action:NativeTakerAction,id?:string)=>void;
   readonly onFile:(action:'save'|'reopen')=>void;
@@ -124,6 +125,14 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     recovery={fundsLocked(phase!)?{auto:AUTO_REFUND_SHIPPED,summary:AUTO_REFUND_SHIPPED?`Keep this window open. If the other side stops, your ${q} is refunded without any action from you.`:`If the other side stops, you can refund your ${q} after the lock expires. The exact refund time is not known yet. Keep your recovery file and this window open.`}:undefined}
     txids={[...(taker.signedDeposit?.txid32?[{label:`${q} lock transaction`,id:taker.signedDeposit.txid32,explorerUrl:explorerFor(pair.privacy,taker.signedDeposit.txid32)}]:[]),...(taker.economic?.effect?.localId?[{label:`${u} claim transaction`,id:String(taker.economic.effect.localId),explorerUrl:explorerFor(pair.utxo,String(taker.economic.effect.localId))}]:[])]}
     primary={primary}/>
+   {taker.backupFolder && props.onBackupFolder && !closed && !terminal && <details class="native-swap-card">
+     <summary>Recovery folder{taker.backupFolder === 'enabled' ? ' enabled' : ''}</summary>
+     <p>Choose a private local folder to save separate encrypted files before signing and before broadcasting your deposit. Access lasts for this swap.</p>
+     <p>Each file contains your wallet fingerprint and password-encrypted wallet. Someone with a copy can try your wallet password offline.</p>
+     <Button variant="secondary" disabled={!active || taker.backupFolder === 'choosing'}
+       onClick={() => props.onBackupFolder?.(taker.backupFolder !== 'enabled')}>{taker.backupFolder === 'enabled' ? 'Stop folder saves' : 'Choose local folder'}</Button>
+   </details>}
+   {taker.backupFolder === 'failed' && <p role="status">Could not verify the folder copy. Save and reopen the recovery file manually.</p>}
    <details class="native-swap-card"><summary>Advanced: manual steps</summary>
    <h3>{props.reverseMaker&&taker.phase==='ack-accepted'?'Requester accepted':props.reverseMaker&&taker.phase==='bid-prepared'?'Maker response ready':label(labels[taker.phase]??'Swap progress')}</h3>
    <p>The wallet must remain open to monitor deadlines. Closing this session stops its live monitor; retain the verified recovery file.</p>

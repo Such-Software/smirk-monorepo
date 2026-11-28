@@ -1225,6 +1225,12 @@ export class NativeSwapSession {
       this.#check();if(this.#taker!==taker||this.#reverseMaker!==reverse||!allowed())return refuse('changed');
     });
   }
+  setFollowerBackupFolder(enable: boolean, expected: NativeTakerContext): Promise<void> {
+    this.#takerContext(expected);
+    if (!this.#taker || this.#busy || this.#takerAvailability() !== 'available') return refuse('unavailable');
+    return this.#taker.setBackupFolder(enable);
+  }
+
   takerFileGesture(action:'save'|'reopen',expected:NativeTakerContext):Promise<void>{
     this.#takerContext(expected);const taker=this.#taker,reverse=this.#reverseMaker;
     const allowed=()=>reverse?readNativeReverseSourcePolicy(this.pair).historicalMaker:readNativeSwapSourcePolicy(this.pair).takerAuthoring==='available'||Boolean(taker&&this.#forwardFollowerHistorical(taker));

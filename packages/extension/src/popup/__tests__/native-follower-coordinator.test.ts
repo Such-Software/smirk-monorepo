@@ -25,7 +25,7 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
   inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]){count('verifyAccept');return{schema:1,kind:'accept',digest32:acceptDigest(session,[accept,...splits]),graphDigest32:h('graph'),validUntil:String(now+20000)};},
   async prepareRefundOnce(){count('msg3');return frame('msg3');},async retainLockSpend(wire:Uint8Array){count('msg4');if(JSON.parse(new TextDecoder().decode(wire)).kind!=='msg4')throw Error('Wrong maker lock');},
   ltcLockEvidenceRequest:()=>({}),async retainLtcLockEvidenceOnce(){count('ltc');},async configureRecovery(){count('configure');},async prepareRecovery(){count('recovery');},
-  recoveryBackupFileView:()=>({phase:file,platform:file==='not-prepared'?null:'browser'}),async prepareRecoveryBackupFile(){count('file');file='save';},
+  recoveryBackupFileView:()=>({phase:file,platform:file==='not-prepared'?null:'browser'}),async prepareRecoveryBackupFile(folder?:object){count('file');file=folder?'verify':'save';},
   async saveRecoveryBackupFile(){count('save');file='reopen';},async reopenRecoveryBackupFile(){count('reopen');file='verify';},async verifyRecoveryBackupFile(){count('verifyFile');file='verified';},
   async prepareWowDeposit(){count('signDeposit');await holdDeposit?.promise;return{operation32:h('operation'),phase:'Signed',txid32:h('deposit'),feeAtoms:'50'};},
   async broadcastWowDeposit(){count('postDeposit');return {operation32:h('operation'),state:'unknown'};},async reconcileWowDeposit(){count('reconcile');return{operation32:h('operation'),state:'unknown'};},
@@ -183,4 +183,30 @@ test('a fifteen-minute wait for the peer lock (simulated clock) keeps the sessio
  assert.ok(reads>40,'many reads, none fatal');
  assert.equal(f.coordinator.view().phase,'lock-retained');
  assert.equal(f.coordinator.view().lockWait,null);
+});
+
+test('a selected folder removes both file gestures but both verifications still gate funding', async t => {
+ const initialWindow = Object.getOwnPropertyDescriptor(globalThis,'window');
+ const initialActivation = Object.getOwnPropertyDescriptor(navigator,'userActivation');
+ Object.defineProperty(globalThis,'window',{configurable:true,value:{location:{protocol:'chrome-extension:'},showDirectoryPicker:async()=>({})}});
+ Object.defineProperty(navigator,'userActivation',{configurable:true,value:{isActive:true}});
+ t.after(()=>{
+   if(initialWindow)Object.defineProperty(globalThis,'window',initialWindow);else Reflect.deleteProperty(globalThis,'window');
+   if(initialActivation)Object.defineProperty(navigator,'userActivation',initialActivation);else Reflect.deleteProperty(navigator,'userActivation');
+ });
+ const f=fixture();await ready(f);await f.coordinator.setBackupFolder(true);
+ assert.equal(f.coordinator.view().backupFolder,'enabled');
+ await f.coordinator.prepareFile();await assert.rejects(f.coordinator.prepareDeposit());
+ await f.coordinator.verifyFile();await f.coordinator.prepareDeposit();await f.coordinator.prepareFile();
+ await assert.rejects(f.coordinator.broadcastDeposit());await f.coordinator.verifyFile();await f.coordinator.broadcastDeposit();
+ assert.equal(f.calls.save,undefined);assert.equal(f.calls.reopen,undefined);assert.equal(f.calls.verifyFile,2);
+ await f.coordinator.close();assert.equal(f.coordinator.view().backupFolder,'off');
+ const next=fixture();assert.equal(next.coordinator.view().backupFolder,'off');
+ await ready(next);await next.coordinator.setBackupFolder(true);
+ const manual=next.owner.prepareRecoveryBackupFile;
+ next.owner.prepareRecoveryBackupFile=()=>manual();
+ await next.coordinator.prepareFile();assert.equal(next.coordinator.view().backupFolder,'failed');
+ await assert.rejects(next.coordinator.prepareDeposit());await next.coordinator.fileGesture('save');await next.coordinator.fileGesture('reopen');
+ await next.coordinator.verifyFile();assert.equal(next.coordinator.view().backupFolder,'off');await next.coordinator.prepareDeposit();
+ await next.coordinator.close();
 });

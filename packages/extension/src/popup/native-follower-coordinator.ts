@@ -1,3 +1,4 @@
+import {chooseFollowerBackupFolder, supportsFollowerBackupFolder, type FollowerBackupFolder} from '../../../core/dist/swaps/basicswap/follower-backup-folder.js';
 import {nativeChainPair} from '@smirk/core';
 /** Selected-offer taker flow. Relay input never authorizes a protocol or funding transition. */
 import { sha256 } from '@noble/hashes/sha256';
@@ -45,6 +46,7 @@ export interface NativeFollowerView {
   readonly deliveries:readonly Readonly<{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>[];
   readonly backupFile:Readonly<{phase:string;platform:'browser'|'desktop'|null}>;
   readonly backupVersion:'none'|'base'|'signed';
+  readonly backupFolder?: 'off' | 'choosing' | 'enabled' | 'failed';
   readonly signedDeposit:Readonly<{operation32:string;txid32:string|null;feeAtoms:string|null}>|null;
   readonly depositOutcome:'none'|'submitted'|'unknown';
   readonly economic:NativeFollowerEconomicResult|null; readonly claimCredit:FollowerClaimCredit|null;
@@ -69,6 +71,8 @@ const future=(v:string,now:number)=>/^[1-9][0-9]{0,15}$/.test(v)&&Number.isSafeI
 
 export class NativeFollowerCoordinator {
   readonly #owner:OwnedInitialActiveFollowerHandle; readonly #io:NativeFollowerIo; readonly #inbox:NativeFollowerInbox;
+  #folder: FollowerBackupFolder | undefined;
+  #folderStatus: NonNullable<NativeFollowerView['backupFolder']> = 'off';
   readonly #frames=new Map<NativeFollowerPublication,readonly NativeMakerCachedFrame[]>();
   #publicBid:Readonly<{id28:string;eventId32:string;frameDigest32:string}>|undefined;
   readonly #acks=new Map<string,{wire:Uint8Array;validUntil:string}>();
@@ -130,6 +134,7 @@ export class NativeFollowerCoordinator {
       acks:Object.freeze([...this.#acks].map(([digest32,value])=>Object.freeze({digest32,validUntil:value.validUntil}))),
       accepts:this.#closing?Object.freeze([]):this.#inbox.summaries(),messages:Object.freeze([...this.#messages].map(([digest32,value])=>Object.freeze({digest32,stage:value.stage}))),
       deliveries:Object.freeze([...this.#deliveries.values()].map(value=>Object.freeze({...value}))),backupFile:file,backupVersion:this.#backupVersion,
+      ...(supportsFollowerBackupFolder()?{backupFolder:this.#folderStatus}:{}),
       signedDeposit:this.#signedDeposit,depositOutcome:this.#depositOutcome,economic:this.#economic,claimCredit:this.#claimCredit,lockWait:this.#lockWait,
       closedFrom:this.#closedFrom,lastCheckedAt:this.#lastCheckedAt,relay:this.#listener?'listening':this.#relayEnded==='closed'||this.#relayEnded==='unknown'?'reconnecting':'idle'});
   }
@@ -231,8 +236,28 @@ export class NativeFollowerCoordinator {
   retainLock(digest32:string):Promise<void>{this.#require('awaiting-msg4');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='lock')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
     return this.#run(async()=>{await this.#owner.retainLockSpend(selected.wire);this.#check();const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);const raw=await this.#awaitLockEvidence(this.#owner.ltcLockEvidenceRequest());this.#check();await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();for(const value of this.#messages.values())value.wire.fill(0);this.#messages.clear();this.#phase='lock-retained';});}
   prepareRecovery():Promise<void>{this.#require('lock-retained');return this.#run(async()=>{await this.#owner.prepareRecovery();this.#check();this.#phase='recovery-ready';});}
+  async setBackupFolder(enable: boolean): Promise<void> {
+    this.#check();
+    if (this.#busy || this.#folderStatus === 'choosing') return refuse('busy');
+    if (!enable) { this.#folder = undefined; this.#folderStatus = 'off'; this.#emit(); return; }
+    const previous = this.#folderStatus;
+    this.#folderStatus = 'choosing';
+    try {
+      const selection = chooseFollowerBackupFolder();
+      this.#emit();
+      const folder = await selection;
+      // The operating system's folder dialog can move focus away from the window.
+      if (this.#closing || this.#io.signal.aborted) return refuse('closed');
+      this.#folder = folder;
+      this.#folderStatus = 'enabled';
+    } catch (error) {
+      this.#folderStatus = this.#closing ? 'off' : previous;
+      if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
+    } finally { this.#emit(); }
+  }
   prepareFile():Promise<void>{this.#check();if(!['recovery-ready','deposit-signed','deposit-submitted','deposit-unknown','deposit-observed','claim-ready','swipe-ready','sweep-prepared','sweep-signed'].includes(this.#phase))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
-    return this.#run(async()=>{await this.#owner.prepareRecoveryBackupFile();this.#check();this.#backupVersion='none';});}
+    return this.#run(async()=>{await this.#owner.prepareRecoveryBackupFile(this.#folder);this.#check();this.#backupVersion='none';
+      if(this.#folder && this.#owner.recoveryBackupFileView().phase==='save'){this.#folder=undefined;this.#folderStatus='failed';}});}
   /** Preserve the browser gesture until the actual file owner has entered its platform method. */
   fileGesture(action:'save'|'reopen'):Promise<void>{
     this.#check();if(this.#busy||this.#emitting)return Promise.reject(new NativeFollowerCoordinatorRefusal('busy'));
@@ -242,7 +267,7 @@ export class NativeFollowerCoordinator {
     try{const actual=action==='save'?this.#owner.saveRecoveryBackupFile():this.#owner.reopenRecoveryBackupFile();void actual.then(resolve,reject);}catch(error){reject(error);}
     this.#emit();return pending;
   }
-  verifyFile():Promise<void>{this.#check();return this.#run(async()=>{await this.#owner.verifyRecoveryBackupFile();this.#check();if(this.#owner.recoveryBackupFileView().phase!=='verified')return refuse('operation');this.#backupVersion=this.#signedDeposit?'signed':'base';});}
+  verifyFile():Promise<void>{this.#check();return this.#run(async()=>{await this.#owner.verifyRecoveryBackupFile();this.#check();if(this.#owner.recoveryBackupFileView().phase!=='verified')return refuse('operation');this.#backupVersion=this.#signedDeposit?'signed':'base';if(this.#folderStatus==='failed')this.#folderStatus='off';});}
   prepareDeposit(continueThroughClaim = false):Promise<void>{this.#require('recovery-ready');if(this.#backupVersion!=='base'||this.#owner.recoveryBackupFileView().phase!=='verified')return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{const row=await this.#owner.prepareWowDeposit(continueThroughClaim);this.#check();if(row.phase!=='Signed')return refuse('operation');this.#signedDeposit=Object.freeze({operation32:row.operation32,txid32:row.txid32??null,feeAtoms:row.feeAtoms??null});this.#backupVersion='none';this.#phase='deposit-signed';});}
   broadcastDeposit():Promise<void>{this.#require('deposit-signed');if(this.#backupVersion!=='signed'||this.#owner.recoveryBackupFileView().phase!=='verified'||this.#dispatched.has('deposit'))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
@@ -283,7 +308,7 @@ export class NativeFollowerCoordinator {
   }
   async resumeForeground():Promise<void>{if(this.#closing)return refuse('closed');if(!this.#suspended)return refuse('phase');await this.#suspension;if(this.#busy||this.#jobs.size)return refuse('busy');this.#io.resumeForeground();this.#suspended=false;this.#suspension=undefined;this.#check();this.#emit();}
   close():Promise<void>{if(this.#closing)return this.#closing;let resolve!:()=>void,reject!:(error:unknown)=>void;
-    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#closedFrom=this.#phase;this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
+    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#folder=undefined;this.#folderStatus='off';this.#closedFrom=this.#phase;this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
     this.#inbox.close();for(const frame of this.#queued)frame.fill(0);this.#queued.length=0;
     for(const value of this.#acks.values())value.wire.fill(0);for(const value of this.#messages.values())value.wire.fill(0);for(const frames of this.#frames.values())for(const frame of frames)frame.wire.fill(0);
     this.#acks.clear();this.#messages.clear();this.#frames.clear();this.#emit();
