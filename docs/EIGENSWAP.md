@@ -173,10 +173,19 @@ stale record until the registrar expires it. Both modes bind only loopback.
 The maker advertises no inventory and a stock UI may hide zero-capacity
 makers.
 
-The reference target for this trace is 5.0.4. The private 5.0.4 reference
-CLI has no seller-list or quote command. Stock wallet UI visibility remains
-unverified. Release 5.0.5 changed rendezvous policy; TTL, address and onion
-acceptance require a separate stock 5.0.5 interoperability check.
+The official 5.0.4 Linux registrar also accepted the signed Smirk maker
+registration in an isolated network namespace. The official desktop GUI opened
+on a private display with only that registrar configured, Tor disabled and an
+unfunded testnet wallet. Its initial Bitcoin wallet scan stopped when its node
+address could not resolve, and the Monero daemon was unreachable. The GUI
+reported that it could not initialize its wallet. Its libp2p log contained no
+private registrar ID, Smirk maker ID or bid-quote negotiation. A stock GUI
+listing and a quote received by the GUI still require an isolated testnet
+wallet backend that can finish initialization. Both stock executables came
+from the [official 5.0.4 release](https://github.com/eigenwallet/core/releases/tag/5.0.4).
+
+Release 5.0.5 changed rendezvous policy. TTL, address and onion acceptance
+require a separate interoperability check against that release.
 
 ## Sequence
 
