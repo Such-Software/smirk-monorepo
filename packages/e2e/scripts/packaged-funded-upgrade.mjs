@@ -3,7 +3,7 @@
 // A synthetic producer calls qualifyFundedUpgrade directly; profile secrets stay in memory.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -29,18 +29,35 @@ async function seedForRefusal({ worker, password }) {
  * It returns {sourceCommit, fingerprint, archive: Uint8Array, transactionId} from a synthetic,
  * native-produced funded follower. The original archive must open in BOTH packaged clients.
  */
-export async function qualifyFundedUpgrade({ baseline, candidate, prepareOriginal }) {
+export async function qualifyFundedUpgrade({
+  baseline,
+  candidate,
+  closedControl,
+  prepareOriginal,
+  password,
+}) {
   if (typeof prepareOriginal !== 'function')
     throw Error('A synthetic v0.3.2 funded-checkpoint producer is required.');
-  return run({ baseline, candidate, prepareOriginal, positive: true });
+  if (!closedControl || resolve(closedControl) === resolve(candidate))
+    throw Error('Provide separate eligible candidate and closed control packages.');
+  if (password !== undefined && (typeof password !== 'string' || !password.length))
+    throw Error('Invalid disposable fixture password.');
+  return run({ baseline, candidate, closedControl, prepareOriginal, positive: true, password });
 }
 
-async function run({ baseline, candidate, prepareOriginal, positive }) {
+async function run({
+  baseline,
+  candidate,
+  closedControl,
+  prepareOriginal,
+  positive,
+  password = randomBytes(32).toString('base64url'),
+}) {
   assertPrivateCapture();
   const dir = await mkdtemp(join(tmpdir(), 'smirk-funded-upgrade-'));
   const extension = join(dir, 'extension'),
     profile = join(dir, 'profile');
-  const password = randomBytes(32).toString('base64url');
+  const snapshot = join(dir, 'baseline-snapshot');
   let stage = 'start private recorder',
     proxy,
     context,
@@ -64,8 +81,15 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
       );
     stage = 'start private recorder';
     proxy = await startPrivacyProxy();
-    for (const [i, source] of [baseline, candidate].entries()) {
-      const build = i ? 'candidate' : 'baseline';
+    const packages = closedControl ? [baseline, candidate, closedControl] : [baseline, candidate];
+    for (const [i, source] of packages.entries()) {
+      const closedMode = i === 2;
+      const build = ['baseline', 'eligible candidate', 'closed control'][i];
+      if (closedMode) {
+        stage = 'restore untouched baseline profile';
+        await rm(profile, { recursive: true });
+        await rename(snapshot, profile);
+      }
       stage = build + ' package install';
       if (i) await rm(extension, { recursive: true });
       await cp(source, extension, { recursive: true });
@@ -196,14 +220,47 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
         .filter({ visible: true })
         .first()
         .getByRole('alert');
-      if (!positive) await expect(alerts).toHaveCount(0);
+      if (!positive || closedMode) await expect(alerts).toHaveCount(0);
+      if (positive && i === 1) {
+        stage = build + ' refusal of tampered original archive';
+        await expect(alerts).toHaveCount(0);
+        const corrupt = Buffer.from(fixture.archive);
+        corrupt[corrupt.length - 1] ^= 1;
+        try {
+          await input.setInputFiles({
+            name: 'synthetic-tampered.encrypted',
+            mimeType: 'application/octet-stream',
+            buffer: corrupt,
+          });
+          await expect(alerts).toBeVisible();
+          await expect(section.getByTestId('native-saved-observe-deposit')).toHaveCount(0);
+          await expect(section.getByTestId('native-saved-dispatch-claim')).toHaveCount(0);
+          await expect(input).toBeEnabled();
+        } finally {
+          corrupt.fill(0);
+        }
+      }
       stage = build + ' native recovery file import';
       await input.setInputFiles({
         name: 'synthetic-follower.encrypted',
         mimeType: 'application/octet-stream',
         buffer: Buffer.from(fixture.archive),
       });
-      if (positive) {
+      if (closedMode) {
+        stage = build + ' incompatible native-generation refusal';
+        await expect(alerts).toContainText('This build cannot resume this swap generation');
+        await expect(section.getByText(/^Recovery: restored\./)).toHaveCount(0);
+        await expect(section.getByTestId('native-saved-observe-deposit')).toHaveCount(0);
+        await expect(section.getByTestId('native-saved-dispatch-claim')).toHaveCount(0);
+        await expect(input).toBeEnabled();
+        for (const control of [
+          'native-taker-prepare-deposit',
+          'native-taker-broadcast-deposit',
+          'settlement-approve',
+        ]) {
+          await expect(page.getByTestId(control)).toHaveCount(0);
+        }
+      } else if (positive) {
         await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
         await expect(
           section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
@@ -246,10 +303,14 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
       proxy.assertBounded();
       await context.close();
       context = undefined;
+      if (closedControl && !i) {
+        stage = 'snapshot closed baseline profile';
+        await cp(profile, snapshot, { recursive: true });
+      }
     }
     console.log(
       positive
-        ? 'Both installed packages restored the same authenticated synthetic funded LTC/WOW checkpoint after Chrome restart; payment actions remained gated.'
+        ? 'The old and eligible packages restored the same synthetic signed deposit and kept payment actions gated after unavailable evidence. The eligible candidate rejected the tampered copy. The closed control refused that same archive as an incompatible generation.'
         : 'Both installed packages refused the untrusted recovery file for the same synthetic wallet after Chrome restart. No funded checkpoint was tested.',
     );
   } catch (error) {
@@ -276,9 +337,28 @@ async function run({ baseline, candidate, prepareOriginal, positive }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [mode, baseline, candidate, ...extra] = process.argv.slice(2);
-  if (mode !== '--check-refusal' || !baseline || !candidate || extra.length)
+  if (mode === '--check-refusal' && baseline && candidate && !extra.length) {
+    await run({ baseline, candidate, prepareOriginal: seedForRefusal, positive: false });
+  } else if (mode === '--check-original' && baseline && candidate && extra.length === 3) {
+    const [closedControl, donorDirectory, disposablePasswordFile] = extra;
+    const { originalFundedProfile } = await import('./v032-funded-profile.mjs');
+    const passwordBytes = await readFile(disposablePasswordFile);
+    try {
+      if (!passwordBytes.length || passwordBytes.length > 4096)
+        throw Error('Invalid disposable fixture password file.');
+      await qualifyFundedUpgrade({
+        baseline,
+        candidate,
+        closedControl,
+        prepareOriginal: originalFundedProfile(donorDirectory),
+        password: passwordBytes.toString('hex'),
+      });
+    } finally {
+      passwordBytes.fill(0);
+    }
+  } else {
     throw Error(
-      'Expected --check-refusal followed by previous and candidate unpacked packages. Funded checks require the synthetic producer API.',
+      'Use --check-refusal OLD NEW or --check-original OLD ELIGIBLE CLOSED_CONTROL SYNTHETIC_ROWS DISPOSABLE_PASSWORD_FILE.',
     );
-  await run({ baseline, candidate, prepareOriginal: seedForRefusal, positive: false });
+  }
 }
