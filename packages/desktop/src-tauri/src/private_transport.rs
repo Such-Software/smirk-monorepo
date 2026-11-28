@@ -511,7 +511,7 @@ async fn fetch(
     let mut response = builder
         .send()
         .await
-        .map_err(|error| fail(format!("fetch-failed: {error}")))?;
+        .map_err(|error| fail(format!("fetch-failed: {}", error.without_url())))?;
     let status = response.status().as_u16();
     let headers = response
         .headers()
@@ -524,7 +524,7 @@ async fn fetch(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| fail(format!("fetch-body-failed: {error}")))?
+        .map_err(|error| fail(format!("fetch-body-failed: {}", error.without_url())))?
     {
         if body.len() + chunk.len() > MAX_BODY {
             return Err(fail("fetch-response-too-large"));

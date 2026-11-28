@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { installDesktopHttp } from '../native-http';
+import { nativeFetch } from '../../../extension/src/popup/native-fetch';
 import { installPrivateTransport, routeUrl, torTransport, torCommands, type TorChoice } from '../private-transport';
 
 const ONION = 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/api/v1';
@@ -149,6 +151,18 @@ test('without the native plugin nothing is installed', async () => {
   assert.equal(target.transport, null);
 });
 
+test('a remembered choice with a missing plugin stays closed until the user disables it', async () => {
+  const store = fakeStore({ mode: 'managed' }), target = fakeTarget();
+  assert.equal(await installPrivateTransport(target, store, fakePlugin({ absent: true }).invoke), 'failed');
+  await assert.rejects(target.transport!('https://api.example.org/test', {}), /not sent/);
+  const controller = (globalThis as unknown as { __smirk_private_transport__: {
+    disable(): Promise<unknown>
+  } }).__smirk_private_transport__;
+  await controller.disable();
+  assert.equal(target.transport, null);
+  assert.equal(store.now(), null);
+});
+
 test('a remembered choice is back on before the first request, which waits for Tor', async () => {
   const target = fakeTarget();
   const plugin = fakePlugin();
@@ -206,4 +220,45 @@ test('switching backends re-registers the route for the new one', async () => {
   // The new transport carries the new backend.
   const response = await target.transport!('https://api.moon.vote/api/v1/prices', {});
   assert.equal(response.status, 200);
+});
+
+test('existing desktop clients use isolated Tor routes for provider requests and refuse unknown destinations', async () => {
+  const platform = globalThis as { __TAURI_INTERNALS__?: unknown };
+  const previous = platform.__TAURI_INTERNALS__;
+  platform.__TAURI_INTERNALS__ = { invoke: () => { throw Error('unexpected direct HTTP'); } };
+  const requests: Array<{ url: string; isolation: string }> = [];
+  const plugin = fakePlugin();
+  const invoke = async <T,>(cmd: string, args?: Record<string, unknown>) => {
+    if (cmd.endsWith('|fetch')) requests.push(args!.request as typeof requests[number]);
+    return plugin.invoke<T>(cmd, args);
+  };
+  try {
+    installDesktopHttp();
+    const retained = nativeFetch()!;
+    await installPrivateTransport(fakeTarget(), fakeStore(), invoke);
+    const controller = (globalThis as unknown as { __smirk_private_transport__: {
+      enable(c: TorChoice): Promise<unknown>; disable(): Promise<unknown>
+    } }).__smirk_private_transport__;
+    const enabling = controller.enable({ mode: 'managed' });
+    const first = retained('https://api.trocador.app/new_rate');
+    await Promise.resolve();
+    assert.equal(requests.length, 0);
+    plugin.release();
+    await enabling;
+    await first;
+    await retained(new Request('https://gateway.liquify.com/chain/thorchain_api/thorchain/quote/swap'));
+    await retained('https://backend.smirk.cash/api/v1/tips');
+    assert.deepEqual(requests.map(r => r.isolation), ['provider-trocador', 'provider-thorchain', 'legacy-tips']);
+    await assert.rejects(retained('https://gateway.liquify.com/other'), /unregistered provider/);
+    await assert.rejects(retained('https://unknown.example'), /unregistered provider/);
+    const failure = fakePlugin({ startFails: true });
+    failure.release();
+    await installPrivateTransport(fakeTarget(), fakeStore({ mode: 'managed' }), failure.invoke);
+    await assert.rejects(retained('https://api.trocador.app/trade'), /not sent/);
+    assert.equal(requests.length, 3);
+    await controller.disable();
+  } finally {
+    if (previous === undefined) delete platform.__TAURI_INTERNALS__;
+    else platform.__TAURI_INTERNALS__ = previous;
+  }
 });

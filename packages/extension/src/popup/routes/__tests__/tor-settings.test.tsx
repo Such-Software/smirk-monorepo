@@ -22,5 +22,5 @@ test('with the desktop controller the section explains itself before it acts', a
   const html = render(h(TorSettings, { controller }));
   assert.match(html, /data-testid="settings-tor"/);
   // The scope of what goes over Tor is said up front, including what does not.
-  assert.match(html, /swap providers still connect directly/);
+  assert.match(html, /Trocador and THORChain requests/);
 });

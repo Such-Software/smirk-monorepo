@@ -15,6 +15,7 @@
  */
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { isolationFor, refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private-transport-ws';
+import { setPrivateHttpRoute } from './native-http';
 import { setWebSocketRoute } from './websocket-switch';
 
 export type TorStatus =
@@ -146,6 +147,29 @@ export function torTransport(
   };
 }
 
+// Match the desktop native HTTP capability. Keep each service on its own circuit.
+const providerRoutes = [
+  { origin: 'https://api.trocador.app', path: '/', isolation: 'provider-trocador' },
+  { origin: 'https://gateway.liquify.com', path: '/chain/thorchain_api/thorchain/', isolation: 'provider-thorchain' },
+  { origin: 'https://backend.smirk.cash', path: '/api/v1/', isolation: 'legacy-tips' },
+];
+
+function providerTransport(ready: Promise<unknown>, invoke: Invoke): typeof fetch {
+  return async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    const route = providerRoutes.find(r => r.origin === url.origin && url.pathname.startsWith(r.path));
+    if (!route) throw new Error('private-transport: unregistered provider route');
+    await ready;
+    return torTransport({ canonical: route.origin }, route.isolation, invoke)(request.url, {
+      method: request.method,
+      headers: request.headers,
+      body: request.body ? await request.arrayBuffer() : null,
+      signal: request.signal,
+    });
+  };
+}
+
 /** What the user chose. Mirrors the popup's `TorChoice`. */
 export type TorChoice = { mode: 'managed' } | { mode: 'adopt'; port: number };
 
@@ -181,25 +205,48 @@ export async function installPrivateTransport(
   try {
     await commands.status();
   } catch {
-    return 'absent';
+    if (!(await store.get())) return 'absent';
+    // A saved private route survives a missing plugin (for example after a
+    // downgrade). Keep the wallet accessible so the owner can turn it off.
+    target.setTransport(refuseAll);
+    setPrivateHttpRoute(refuseAll);
+    setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
+    let status: TorStatus = { state: 'failed', reason: 'Private transport is unavailable in this desktop build.' };
+    (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = {
+      status: async () => status,
+      choice: () => store.get(),
+      probeLocal: async () => [],
+      enable: async () => { throw new Error('Private transport is unavailable in this desktop build.'); },
+      async disable() {
+        await store.set(null);
+        target.setTransport(null);
+        setPrivateHttpRoute(null);
+        setWebSocketRoute(null);
+        status = { state: 'off' };
+        return status;
+      },
+    };
+    return 'failed';
   }
 
   let unsubscribe: (() => void) | null = null;
   // The backend's routes, and the transport, follow the selected backend.
   const route = async () => {
     const canonical = target.getBaseUrl();
-    await commands.setRoutes([new URL(canonical).origin]);
+    await commands.setRoutes([new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]);
     target.setTransport(torTransport({ canonical }, 'backend', invoke));
   };
   /** Starts Tor. Requests made meanwhile wait for it, then go over Tor;
    *  if it fails they fail. None goes out directly. */
-  const start = async (choice: TorChoice): Promise<TorStatus> => {
+  const start = async (choice: TorChoice, remember = false): Promise<TorStatus> => {
     const startup = (async () => {
+      if (remember) await store.set(choice);
       const status =
         choice.mode === 'managed' ? await commands.enableManaged() : await commands.adopt(choice.port);
       await route();
       return status;
     })();
+    setPrivateHttpRoute(providerTransport(startup, invoke));
     target.setTransport(async (url, init) => {
       await startup;
       return torTransport({ canonical: target.getBaseUrl() }, 'backend', invoke)(url, init);
@@ -220,6 +267,7 @@ export async function installPrivateTransport(
       });
       return status;
     } catch (error) {
+      setPrivateHttpRoute(refuseAll);
       target.setTransport(refuseAll);
       setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
       throw error;
@@ -231,30 +279,22 @@ export async function installPrivateTransport(
     probeLocal: () => commands.probeLocal(),
     choice: () => store.get(),
     async enable(choice: TorChoice) {
-      try {
-        const status = await start(choice);
-        await store.set(choice);
-        return status;
-      } catch (error) {
-        // Turning Tor on failed and nothing was remembered: the wallet is
-        // back where it was, on direct connections.
-        target.setTransport(null);
-        setWebSocketRoute(null);
-        throw error;
-      }
+      return start(choice, true);
     },
     async disable() {
       unsubscribe?.();
       unsubscribe = null;
+      const status = await commands.disable();
+      await store.set(null);
+      setPrivateHttpRoute(null);
       target.setTransport(null);
       setWebSocketRoute(null);
-      await store.set(null);
-      return commands.disable();
+      return status;
     },
   };
   (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = controller;
 
-  const remembered = await store.get().catch(() => null);
+  const remembered = await store.get();
   if (!remembered) return 'off';
   // The user chose Tor before: if it does not start now, requests stay
   // refused (start leaves refuseAll in place) and the wallet shows why.

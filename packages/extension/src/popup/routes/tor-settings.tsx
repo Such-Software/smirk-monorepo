@@ -12,7 +12,7 @@ const muted = 'var(--smirk-fg-muted)';
 function describe(status: TorStatusView, choice: TorChoice | null): string {
   switch (status.state) {
     case 'off':
-      return 'Off. The backend sees your IP address.';
+      return choice ? 'Tor is unavailable. Requests are paused.' : 'Off. The backend sees your IP address.';
     case 'starting':
       return `Starting Tor… ${Math.round(status.fraction * 100)}%${status.blocked ? ` (${status.blocked})` : ''}`;
     case 'ready':
@@ -44,7 +44,7 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
       setStatus(next);
       setChoice(remembered);
     };
-    void refresh();
+    void refresh().catch(() => {});
     void controller.probeLocal().then((ports) => !stale && setLocal(ports), () => {});
     // Bootstrap progress: poll while it moves.
     const timer = setInterval(() => void refresh().catch(() => {}), 1500);
@@ -63,20 +63,19 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
       setStatus(await action());
       setChoice(await controller.choice());
     } catch (cause) {
+      setChoice(await controller.choice().catch(() => null));
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
   };
 
-  const on = status !== null && status.state !== 'off';
+  const on = choice !== null || (status !== null && status.state !== 'off');
   return (
     <section data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
       <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: 0 }}>
-        Send this wallet’s backend requests and its connections to Nostr and swap relays through Tor, so they see a Tor
-        exit or an onion instead of your IP address. Nothing falls back to a direct connection while Tor is on. Price
-        quotes from outside swap providers still connect directly for now.
+        Route wallet backend requests, Trocador and THORChain requests, and connections to Nostr and swap relays through Tor.
       </p>
       <p data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
         {status ? describe(status, choice) : 'Checking…'}
