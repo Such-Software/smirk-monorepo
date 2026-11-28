@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {finalizeEvent,generateSecretKey} from 'nostr-tools';
+import {api,nativePairFromAssets} from '@smirk/core';
 import {nativeFollowerTransport} from '../native-follower-transport';
 const turn=()=>new Promise<void>(yes=>setImmediate(yes));
 test('construction is local and suspension waits for actual socket close before explicit resume',async()=>{
@@ -43,4 +44,23 @@ test('pre-ACK relay accepts signed candidates and the same live listener enforce
   const second=io.listen(()=>{});sockets[1]!.open();assert.deepEqual(JSON.parse(sockets[1]!.sent[0]!)[2].authors,[accepted.pubkey]);
   const closing=io.close();sockets[1]!.finish();await second.close();await closing;await Promise.all(terminals);
  }finally{for(const socket of sockets)socket.finish();await io.close();if(oldSocket)Object.defineProperty(globalThis,'WebSocket',oldSocket);else Reflect.deleteProperty(globalThis,'WebSocket');if(oldDocument)Object.defineProperty(globalThis,'document',oldDocument);else Reflect.deleteProperty(globalThis,'document');}
+});
+
+test('peer lock evidence is read from the selected pair\'s UTXO chain, not the legacy LTC route',async()=>{
+ const oldDocument=Object.getOwnPropertyDescriptor(globalThis,'document'),oldRequest=Object.getOwnPropertyDescriptor(api,'request'),oldStyle=api.getWalletApiStyle(),paths:string[]=[];
+ Object.defineProperty(globalThis,'document',{configurable:true,value:{visibilityState:'visible',hasFocus:()=>true}});
+ Object.defineProperty(api,'request',{configurable:true,writable:true,value:async(path:string,options:{boundedRead:{trackTerminal(terminal:Promise<void>):void}})=>{paths.push(path);options.boundedRead.trackTerminal(Promise.resolve());return {error:'synthetic unavailable'};}});
+ api.setWalletApiStyle('namespaced');
+ const hex=(c:string)=>c.repeat(64),request={lock_txid:hex('1'),refund_txid:hex('2'),claim_txid:hex('3'),lock_script_pubkey:'0020'+hex('4'),refund_script_pubkey:'0020'+hex('5')};
+ try{
+  for(const [pair,path] of [[nativePairFromAssets('btc','xmr'),'/wallet/utxo/btc_evidence'],[nativePairFromAssets('ltc','wow'),'/wallet/utxo/ltc_evidence'],[undefined,'/wallet/utxo/ltc_evidence']] as const){
+   const abort=new AbortController(),terminals:Promise<void>[]=[];
+   const io=nativeFollowerTransport({...(pair?{pair}:{}),signal:abort.signal,historyStart:0,author32:'11'.repeat(32),offerEventId:'22'.repeat(32),assertCurrent(){},trackTerminal(p:Promise<void>){terminals.push(p);}},['wss://selected.invalid/']);
+   await assert.rejects(io.readLtc(request),/Native taker evidence is unavailable\./);
+   assert.equal(paths.at(-1),path);await io.close();await Promise.all(terminals);
+  }
+ }finally{
+  if(oldRequest)Object.defineProperty(api,'request',oldRequest);else Reflect.deleteProperty(api,'request');api.setWalletApiStyle(oldStyle);
+  if(oldDocument)Object.defineProperty(globalThis,'document',oldDocument);else Reflect.deleteProperty(globalThis,'document');
+ }
 });

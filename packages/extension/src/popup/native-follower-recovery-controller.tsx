@@ -171,7 +171,7 @@ export class NativeFollowerRecoveryController {
     // A mempool deposit reads as 503 NODE_UNAVAILABLE; native verification would refuse it and end recovery. Ask first.
     const txid=this.#metadata?.signedDeposit?.transaction32;
     if(typeof txid==='string'){
-     const probe=await probePrivacyEvidence({client:api,signal:epoch.signal,assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:(terminal:Promise<void>)=>this.#trackTerminal(terminal)},txid);
+     const probe=await probePrivacyEvidence({client:api,...(this.#handle?{pair:restoredFollowerPair(this.#handle.host)}:{}),signal:epoch.signal,assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:(terminal:Promise<void>)=>this.#trackTerminal(terminal)},txid);
      epoch.assertCurrent();this.#check();
      if(probe.state==='pending'||probe.state==='unreachable'){this.#waitDeposit(probe.state,probe.confirmations);return;}
     }
