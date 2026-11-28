@@ -297,7 +297,7 @@ export type {NativeSwapReceivedWowProps,NativeSwapReceivedWowResult} from './com
 
 export {NativeSwapDeadlines} from './components/NativeSwapDeadlines';
 export {NativeSwapProgress} from './components/NativeSwapProgress';
-export type {NativeSwapProgressProps,SwapStage,SwapStageState,SwapNotice,SwapConfirmations,SwapTxid,SwapRecoveryInfo} from './components/NativeSwapProgress';
+export type {NativeSwapProgressProps,SwapStage,SwapStageState,SwapNotice,SwapConfirmations,SwapTxid,SwapRecoveryInfo,SwapOutcome,SwapOutcomeKind,SwapWaiting} from './components/NativeSwapProgress';
 export {NativeSwapQuote} from './components/NativeSwapQuote';
 export type {NativeSwapQuoteProps} from './components/NativeSwapQuote';
 export {formatDuration,formatRelative,formatClock,formatDeadline} from './components/swap-time';

@@ -69,3 +69,13 @@ test('changing a pair clears coin-denominated amounts and rates while retaining 
  const adopted=replaceNativeDraftState(state,a,state.draft);assert.equal(adopted.draft.pair,'btc-xmr');
  const restored=patchNativeDraftState(adopted,a,{field:'pair',value:'ltc-wow'});assert(Number(restored.draft.feeWow)>0);
 });
+test('the paid coin persists with the draft, survives a pair change and a restore, and resets with the scope', () => {
+ let state = patchNativeDraftState(initialNativeDraftState(a), a, { field: 'pay', value: 'privacy' });
+ assert.equal(state.draft.pay, 'privacy'); assert.ok(state.editedFields.includes('pay'));
+ state = patchNativeDraftState(state, a, { field: 'pair', value: 'btc-xmr' });
+ assert.equal(state.draft.pay, 'privacy'); assert.equal(state.draft.pair, 'btc-xmr');
+ const restored = replaceNativeDraftState(initialNativeDraftState(a), a, JSON.parse(JSON.stringify(state.draft)));
+ assert.equal(restored.draft.pay, 'privacy');
+ assert.throws(() => patchNativeDraftState(state, a, { field: 'pay', value: 'both' }));
+ assert.equal(reconcileNativeDraftState(state, b).draft.pay, undefined);
+});

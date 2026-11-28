@@ -92,7 +92,7 @@ test('reverse request selection validates its candidate before configuring the e
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
-  #reverseMaker;#reverseMakerOwner;#reverseMakerMaxFee;#taker;#removeTakerListener;#relays=[];
+  #reverseMaker;#reverseMakerOwner;#reverseMakerMaxFee;#taker;#removeTakerListener;#takerTerms;#relays=[];
   constructor(parent,owner){this.#reverseMaker=parent;this.#reverseMakerOwner=owner;}
   #check(){} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){} #reverseCurrent(){return true;}
   async #retire(value){await value.close();}

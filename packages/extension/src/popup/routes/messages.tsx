@@ -31,6 +31,9 @@ import {
 } from '../nostr-vault';
 import { backendScope } from '../backend-generation';
 import { DmComposer } from '../dm-composer';
+import { useDraft } from '../ui-drafts-hook';
+
+const DM_EMPTY: Readonly<{ recipient: string; text: string }> = Object.freeze({ recipient: '', text: '' });
 import { nip05HomeDomain } from '../nip05';
 
 /**
@@ -49,22 +52,14 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   const [senderNames, setSenderNames] = useState<Record<string, { hint?: string; verified?: string; error?: string }>>({});
   const nameTasks = useRef(new Map<string, { hint?: string; at: number }>());
   const selection = useRef({ pubkey: '', generation: 0 });
-  const [recipient, setRecipient] = useState('');
-  const [text, setText] = useState('');
   // The composer survives the popup closing on blur (ui-drafts.ts). Cleared on lock and wallet switch.
-  const dmLoaded = useRef(false);
-  useEffect(() => {
-    dmLoaded.current = false;
-    void uiDrafts.load<{ recipient: string; text: string }>('dm-compose', wallet.fingerprint).then(saved => {
-      if (saved && typeof saved.recipient === 'string' && typeof saved.text === 'string') { setRecipient(saved.recipient); setText(saved.text); }
-      dmLoaded.current = true;
-    });
-  }, [wallet.fingerprint]);
-  useEffect(() => {
-    if (!dmLoaded.current) return;
-    if (!recipient && !text) void uiDrafts.remove('dm-compose');
-    else void uiDrafts.save('dm-compose', wallet.fingerprint, { recipient, text });
-  }, [recipient, text]);
+  // The shared hook never lets a late restore overwrite text already typed, and drops a load from the previous wallet.
+  const dmDraft = useDraft<{ recipient: string; text: string }>(uiDrafts, 'dm-compose', wallet.fingerprint, DM_EMPTY);
+  const draftValue = dmDraft.value && typeof dmDraft.value.recipient === 'string' && typeof dmDraft.value.text === 'string' ? dmDraft.value : DM_EMPTY;
+  const recipient = draftValue.recipient, text = draftValue.text;
+  const setRecipient = (value: string) => dmDraft.set(prev => ({ ...prev, recipient: value }));
+  const setText = (value: string) => dmDraft.set(prev => ({ ...prev, text: value }));
+  const composerPubkey = useRef('');
   const draftAttempt = useRef<{ binding: string; attempt: DmSendAttempt } | null>(null);
   const [cooldownMs, setCooldownMs] = useState(0);
   const [status, setStatus] = useState<'idle' | 'sending'>('idle');
@@ -146,8 +141,9 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     let cancelled = false;
     setMessages([]);
     setReply(null);
-    setRecipient('');
-    setText('');
+    // Switching identities starts a fresh conversation; the first selection keeps a restored or typed draft.
+    if (composerPubkey.current && composerPubkey.current !== selectedPubkey) { setRecipient(''); setText(''); }
+    composerPubkey.current = selectedPubkey;
     setIdentity(null);
     setReady('loading');
     setStatus('idle');

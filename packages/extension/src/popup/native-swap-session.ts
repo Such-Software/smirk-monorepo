@@ -1,6 +1,7 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
+import { assertNativeEvidenceSupport, type NativeEvidenceBackendRefusal } from './native-evidence-backend';
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativeChainPair, nativePairCompletionBudgetSeconds, type NativeChainPair, type NativeUtxoAsset, type NativePrivacyAsset, api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
 import type { NativeSwapAvailability, NativeSwapNotice, NativeSwapBackupFileView, NativeSwapSettlementResult, NativeSwapSettlementRequest, NativeSwapSettlementActionName } from '@smirk/ui';
@@ -80,6 +81,8 @@ export interface NativeSwapSessionView {
   readonly followerRecovery:NativeFollowerRecoveryView|null;
   readonly takerAvailability:'available'|'unavailable'|'needs-full-unlock'|'needs-persistent-window'|'needs-duration';
   readonly offers:readonly NativeFollowerOffer[];
+  /** The active taker's own agreed terms, copied when the trade started. Discovery expiry never changes them. */
+  readonly takerTerms:NativeTakerTerms|null;
   readonly offerScan:'idle'|'scanning'|'elapsed'|'closed'|'unknown'|'limit';
   readonly settlement: NativeSwapSettlementResult;
   readonly wowDepositCandidates:readonly string[];
@@ -94,6 +97,15 @@ export interface NativeSwapSessionView {
   readonly relays: readonly string[];
   readonly proposal: OwnedJournalProposal | null;
   readonly notice: NativeSwapNotice | null;
+}
+/** Display copy of the trade the taker entered. Grants no authority. */
+export interface NativeTakerTerms {
+  readonly digest32:string|null;
+  /** The taker pays the privacy coin and receives the UTXO coin in both forward and reverse-maker flows. */
+  readonly payPrivacyAtoms:string; readonly receiveUtxoAtoms:string;
+  readonly offerValidUntil:number|null;
+  /** Unix seconds. The session refuses every step, funding included, at or after this time. */
+  readonly fundingDeadline:number|null;
 }
 export interface NativeTakerContext {readonly scopeKey:string;readonly revision:number}
 export type NativeTakerAction='prepare-connect'|'publish-connect'|'accept-ack'|'prepare-bid'|'publish-bid'|'verify-accept'|'prepare-msg3'|'publish-msg3'
@@ -181,6 +193,7 @@ export class NativeSwapSession {
   #backupFile: NativeSwapBackupFileView = Object.freeze({ phase: 'unavailable', platform: null });
   #relays: readonly string[] = Object.freeze([]);
   #proposal: OwnedJournalProposal | null = null;
+  #takerTerms:Readonly<{coordinator:NativeFollowerCoordinator;terms:NativeTakerTerms}>|undefined;
   #notice: NativeSwapNotice | null = null;
   #backupPreparationFailure: Readonly<{handle:OwnedSettlementHandle;case32:string;refusal:BackupPreparationRefusal}> | undefined;
   #closing: Promise<void> | undefined;
@@ -341,7 +354,7 @@ export class NativeSwapSession {
       reverseAvailability:Object.freeze({maker:this.#reverseMaker?(this.#taker?readNativeReverseSourcePolicy(this.pair).historicalMaker:this.#reverseCurrent('maker')):this.#reverseReady('maker'),
         requester:this.#reverseRequester?(this.#reverseLeader?readNativeReverseSourcePolicy(this.pair).historicalRequester:this.#reverseCurrent('requester')):this.#reverseReady('requester')}),
       captureCase32,publicFollowerClaimAvailable:this.#canPublicFollowerClaim(),
-      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
+      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms:this.#taker&&this.#takerTerms?.coordinator===this.#taker?this.#takerTerms.terms:null,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
       ...(this.#privateRetainedHistoryAvailable()?{privateRetainedHistory:Object.freeze({result:!this.#busy&&this.#privateRetainedHistory?.revision===this.#revision?this.#privateRetainedHistory.result:null})}:{}),
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
       privateDepositObservation:this.#closing||this.#busy||!this.#privateAliceAvailable()?null:this.#privateDepositObservation,backupFile: this.#backupFile, recoveries: this.#recoveries,
@@ -990,6 +1003,8 @@ export class NativeSwapSession {
               assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},this.#relays);
             taker=NativeFollowerCoordinator.fromReverseMakerHandoff(child,io,parent.view());this.#check();
             const after=owner.transportBinding();if(this.#reverseMaker!==parent||this.#reverseMakerMaxFee!==maxWowFeeAtoms||after.peerAuthor32!==binding.peerAuthor32||after.offerEventId32!==binding.offerEventId32||!this.#reverseCurrent('maker'))return refuse('changed');
+            const amounts=parent.view().economicAmounts;
+            this.#takerTerms=Object.freeze({coordinator:taker,terms:Object.freeze({digest32:null,payPrivacyAtoms:amounts.wowAtoms,receiveUtxoAtoms:amounts.ltcAtoms,offerValidUntil:null,fundingDeadline:taker.view().tradeDeadline})});
             this.#taker=taker;this.#removeTakerListener=taker.subscribe(()=>this.#emit());
           }catch(error){if(this.#taker===taker){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;}
             const closed=await Promise.allSettled([taker?taker.close():io?io.close():Promise.resolve(),parent.close()]);if(closed.some(row=>row.status==='rejected'))this.#cleanupFailed=true;throw error;}break;
@@ -1085,14 +1100,10 @@ export class NativeSwapSession {
    * none would make the peer lock real coins that this wallet could never confirm, so refuse before any message is sent.
    * Only an explicit "false" refuses: an unreachable or older backend is left to the in-swap wait, which explains itself.
    */
+  /** A new bid needs affirmative native evidence support for both chains. */
   async #assertNativeEvidenceBackend():Promise<void>{
-    let features:Record<string,unknown>|undefined;
-    try{const response=await api.getCapabilities();features=response.data?.features as unknown as Record<string,unknown>|undefined;}catch{return;}
-    const missing=[this.pair.utxo,this.pair.privacy].filter(asset=>features?.[`native_${asset}_evidence`]===false);
-    if(missing.length){
-      try{console.error('[swap-owner] backend lacks native chain evidence',{missing});}catch{/* diagnostics only */}
-      throw new Error(`The selected backend does not provide native ${missing.map(asset=>asset.toUpperCase()).join(' and ')} chain evidence, so a peer-to-peer swap could not be verified. Choose a backend that does under Settings, then try again. Nothing was sent.`);
-    }
+    try{await assertNativeEvidenceSupport(this.pair,()=>api.getCapabilities());}
+    catch(error){try{console.error('[swap-owner] backend lacks affirmed native chain evidence',{reason:(error as NativeEvidenceBackendRefusal).reason,missing:(error as NativeEvidenceBackendRefusal).missing});}catch{/* diagnostics only */}throw error;}
   }
   takeOffer(digest32:string,maxWowFeeAtoms:string,expected:NativeTakerContext):Promise<void>{
     this.#takerContext(expected);if(this.#takerAvailability()!=='available'||this.#maker||this.#taker||this.#followerRecovery||this.#fundedRecovery||this.#settlement||this.#hasReverse())return Promise.reject(new NativeSwapSessionRefusal('unavailable'));
@@ -1117,6 +1128,7 @@ export class NativeSwapSession {
         }catch{/* Capture is optional and grants no trade authority. */}
         this.#check();if(this.#takerAvailability()!=='available')return refuse('changed');this.#taker=coordinator;this.#forwardTakerCapture=capture;
         this.#proposal=Object.freeze({...current.proposal,deadline:owner.observe().validUntil});
+        this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:current.proposal.amount_from,offerValidUntil:Number(current.validUntil),fundingDeadline:Number(owner.observe().validUntil)||null})});
         this.#removeTakerListener=coordinator.subscribe(()=>{this.#emit();});
       }catch(primary){if(this.#taker===coordinator){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;this.#forwardTakerCapture=undefined;}
         const results=await Promise.allSettled([coordinator?coordinator.close():owner?owner.close():Promise.resolve(),io?io.close():Promise.resolve()]);

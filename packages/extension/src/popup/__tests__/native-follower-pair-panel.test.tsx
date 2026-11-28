@@ -20,7 +20,7 @@ for(const utxo of ['btc','ltc']as const)for(const privacy of ['xmr','wow']as con
    const other = {...view.offers[0], proposal: {...selected, amount_to: '1', amount_from: '2'}};
    for (const offers of [[other, view.offers[0]], []]) {
     for (const reverseMaker of [false, true]) {
-     const activeView = {...view, taker, offers, proposal: reverseMaker ? null : selected,
+     const activeView = {...view, taker, offers, takerTerms: {payPrivacyAtoms: selected.amount_to, receiveUtxoAtoms: selected.amount_from},
       reverseMaker: reverseMaker ? {offerAmounts: {amountFrom: selected.amount_to, amountTo: selected.amount_from}} : null};
      render(h(NativeFollowerPanel, {...props, reverseMaker, view: activeView} as unknown as NativeFollowerPanelProps), root as never);
      assert.ok(root.textContent.includes(`You send 0.11 ${q}, you get 0.0011 ${u}.`));

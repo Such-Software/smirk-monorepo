@@ -109,3 +109,9 @@ test('recovery authoring reserves the selected chain confirmation budget without
   assert.equal(Number(nativeReverseMakerProposal(selected,now,now+86400*1000).deadline),Number(valid.deadline));
  }
 });
+test('a Browse handoff carries the paid coin and lands on Browse; a browse intent may not name a saved record', () => {
+ const browse = nativeSwapIntent({ ...intent(), action: 'browse', draft: { ...draft(), pay: 'privacy' } }, now);
+ assert.equal(browse.action, 'browse'); assert.equal(browse.draft.pay, 'privacy');
+ assert.throws(() => nativeSwapIntent({ ...intent(), action: 'browse', savedId: 'f'.repeat(64) }, now));
+ assert.throws(() => nativeSwapIntent({ ...intent(), draft: { ...draft(), pay: 'both' } }, now));
+});
