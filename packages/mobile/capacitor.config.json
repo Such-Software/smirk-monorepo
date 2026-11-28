@@ -1,0 +1,9 @@
+{
+  "appId": "cash.smirk.prototype",
+  "appName": "Smirk Preview",
+  "webDir": "dist",
+  "server": {
+    "hostname": "localhost",
+    "iosScheme": "capacitor"
+  }
+}

@@ -27,7 +27,7 @@ Start with [the documentation map](docs/README.md), [build instructions](docs/BU
 | `packages/keymap/` | Working: `@smirk/keymap` cross-platform keyboard-shortcut registry (per-platform bindings, action enum, runtime dispatcher). |
 | `packages/swap/` | Working: `@smirk/swap` swap orchestration. `TrocadorSwap` quote/start/status implementation; `ThorchainSwap` and native atomic swaps remain unimplemented. |
 | `packages/desktop/` | Working: `@smirk/desktop` Tauri 2.x wallet shell + embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by the fixed native snapshot owner). Each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot. |
-| `packages/mobile/` | Not yet populated: Capacitor planned v0.4 |
+| `packages/mobile/` | v0.3.3 internal swap-review prototype with synthetic requests. The public mobile wallet remains a v0.4 target. |
 
 The legacy browser extension at [Such-Software/smirk-extension](https://github.com/Such-Software/smirk-extension) is frozen at v0.2.x; `packages/extension/` here is the canonical v0.3+ client.
 

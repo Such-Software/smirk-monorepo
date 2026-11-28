@@ -20,7 +20,7 @@ Smirk ships to three surfaces over the v0.3 → v0.5 arc:
   and Windows, composited over the wallet UI; an in-process iframe
   controller on Linux, where WebKitGTK loses its compositor surface
   on parent-window resize
-- **Mobile** (Capacitor bundled WebView): v0.4
+- **Mobile** uses a bundled web UI. v0.3.3 starts the internal swap-review prototype. v0.4 remains the public mobile wallet target.
 
 All three are essentially "Preact app in a WebView." They differ on
 storage backends, background process model, platform permissions
@@ -48,7 +48,7 @@ smirk-monorepo/
 │   ├── dapp-browser/  @smirk/dapp-browser : `DappBrowserController` plus tab/navigation types
 │   ├── keymap/        @smirk/keymap       : cross-platform shortcut registry
 │   ├── extension/     @smirk/extension    : Chrome MV3 / Firefox MV3 shell
-│   ├── mobile/        @smirk/mobile       : (future) Capacitor shell
+│   ├── mobile/        @smirk/mobile       : internal swap-review prototype
 │   ├── desktop/       @smirk/desktop      : Tauri shell
 │   ├── e2e/           @smirk/e2e          : Playwright end-to-end suite
 │   └── smoke-tests/   @smirk/smoke-tests  : two-wallet mainnet harness

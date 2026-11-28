@@ -130,6 +130,49 @@ For iterative development (hot-reload, no bundle):
 npm run tauri:dev -w @smirk/desktop
 ```
 
+## Internal mobile prototype
+
+From the repository root, run the mobile checks and build its bundled UI.
+
+```sh
+npm run test -w @smirk/mobile
+npm run typecheck -w @smirk/mobile
+npm run build -w @smirk/mobile
+```
+
+On macOS with Xcode and CocoaPods installed, run
+`npm run ios:prepare -w @smirk/mobile`. Open
+`packages/mobile/ios/App/App.xcworkspace` in Xcode and run the App scheme
+on an iPhone simulator. The command generates or synchronizes the native shell
+from the pinned Capacitor template. Make changes in the package source and
+rerun preparation. The inbox uses synthetic local data and needs no wallet,
+account, notification permission or backend.
+
+### Android browser verification
+
+Use a disposable Android Virtual Device named `SmirkReleaseMobile` with Chrome.
+The verified image was Android 16 (API 36), Google APIs, ARM64. To create it
+with Android's command-line tools on Apple silicon:
+
+```sh
+avdmanager create avd -n SmirkReleaseMobile -d pixel_6 -k 'system-images;android-36;google_apis;arm64-v8a'
+emulator -avd SmirkReleaseMobile -port 5580 -no-snapshot
+```
+
+After boot, complete Chrome's welcome screen on that emulator. From the
+repository root, run the smoke against the built mobile assets:
+
+```sh
+npm run build -w @smirk/mobile
+ANDROID_SERIAL=emulator-5580 node packages/e2e/scripts/mobile-android-browser.mjs
+```
+
+The smoke serves the bundled app from loopback through ADB, opens a synthetic
+request, restarts Chrome, declines it, and restarts Chrome again. It checks
+the original amounts, the saved decision and its history entry after a new
+sample is opened. This exercises web storage in Android Chrome. Native Android
+packaging and Android Keystore integration require separate checks.
+
 ## Verify
 
 ```bash

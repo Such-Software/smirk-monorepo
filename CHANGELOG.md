@@ -17,6 +17,8 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ### v0.3.3 development
 
+- The internal mobile preview lets testers review a sample BasicSwap request, accept or decline it on the phone, and return to the saved decision after reopening the app. It uses local test data and requires no desktop connection.
+
 - Opening Peer-to-peer prioritizes the active swap, an unfinished maker draft, or available offers for the selected pay coin. A new trade from the extension popup opens in a persistent wallet tab.
 - Publishing a BasicSwap offer starts listening until the signed offer expires, up to 15 minutes at a time. For longer offers, My offers shows when to select Listen again. My offers shows the expiry and whether a relay acknowledged the offer and confirmed its subscription. Keep the wallet window open and focused to receive bids.
 - Chromium extension users taking a BasicSwap offer can choose a recovery folder for the active swap. The wallet writes and verifies separate recovery files before deposit signing and before broadcast. Manual save and reopen remain available.

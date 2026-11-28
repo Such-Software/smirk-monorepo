@@ -93,6 +93,16 @@ funded mobile role only once its recovery path works through suspension
 and missed alerts. An eigenwallet maker needs an immediate quote and setup
 exchange; keep that listing unavailable when no capable host can respond.
 
+The v0.3.3 internal mobile milestone is a test request that can be opened,
+reviewed and answered on the phone. The decision and its expiry must survive
+closing and reopening the app. Use synthetic amounts and a local response so
+testers can explore both outcomes without putting money at risk. The first
+device beta should replace that fixture with an authenticated request from a
+test watcher and show whether the server acknowledged the response. Exercise
+that round trip on a physical phone with alerts disabled, delayed and
+duplicated before inviting external testers. Production signing, funded
+recovery and public distribution remain later milestones.
+
 For iOS, test foreground review first with notifications disabled, delayed
 and duplicated. For App Review, supply a reproducible demo with test funds,
 describe exactly who controls keys and executes each route, and identify the
