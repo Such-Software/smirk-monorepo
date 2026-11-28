@@ -100,7 +100,8 @@ export function takerNotice(taker: Taker, u: string, q: string, message: string 
   return undefined;
 }
 
-export type TakerOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refunded' | 'complete' | 'failed';
+/** 'refunded' needs a confirmed refund; the follower owner has no refund confirmation observer yet, so only 'refund-sent' is produced. */
+export type TakerOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refund-sent' | 'refunded' | 'complete' | 'failed';
 export interface TakerOutcome { readonly kind: TakerOutcomeKind; readonly label: string; readonly detail?: string; readonly retryable: boolean }
 /** True once our deposit was broadcast, or may have been. Before that, nothing has left the wallet. */
 export function takerFundsMayHaveLeft(taker: Pick<Taker, 'phase' | 'closedFrom' | 'depositOutcome'>): boolean {
@@ -115,7 +116,7 @@ export function takerOutcome(taker: Taker, q: string, closed: boolean, nowSec: n
   if (taker.claimCredit?.state === 'verified') return { kind: 'complete', label: 'Swap complete', retryable: false };
   const effect = taker.economic?.effect;
   if (phase === 'recovery-submitted' && effect && effect.kind !== 'claim' && effect.outcome === 'submitted')
-    return { kind: 'refunded', label: 'Refunded', detail: 'The refund was broadcast. Check the transaction on the explorer for confirmations.', retryable: false };
+    return { kind: 'refund-sent', label: 'Refund sent', detail: 'The network accepted the refund. It is not confirmed yet; check the transaction on the explorer.', retryable: false };
   const moved = takerFundsMayHaveLeft(taker), expired = deadlineSec !== null && nowSec >= deadlineSec;
   if (stopped && moved) return { kind: 'monitoring-paused', label: 'Monitoring paused', detail: `This window stopped watching the swap. Your ${q} may be locked on-chain. Open it again from Saved swaps with your recovery file to continue or refund.`, retryable: false };
   if (!moved && expired) return { kind: 'expired', label: 'Swap expired', detail: `This swap expired before your ${q} was locked. Nothing left your wallet.`, retryable: false };

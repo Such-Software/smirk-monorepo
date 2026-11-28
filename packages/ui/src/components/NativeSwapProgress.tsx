@@ -21,7 +21,8 @@ export interface SwapTxid { readonly label: string; readonly id: string; readonl
 /** What happened, whether funds are safe, and what happens next. Required for every warning or error. */
 export interface SwapNotice { readonly tone: 'info' | 'warn' | 'error'; readonly what: string; readonly funds: string; readonly next: string }
 /** Structured result of a swap. Recorders read it from data-testid="swap-outcome" data-outcome. */
-export type SwapOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refunded' | 'complete' | 'failed';
+/** 'refund-sent' means the refund broadcast was accepted; 'refunded' is reserved for a confirmed refund. */
+export type SwapOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refund-sent' | 'refunded' | 'complete' | 'failed';
 export interface SwapOutcome { readonly kind: SwapOutcomeKind; readonly label: string; readonly detail?: string | undefined }
 /** Quiet waiting copy. Only `headline` changes are announced; routine check times stay silent. */
 export interface SwapWaiting { readonly headline: string; readonly lines: readonly string[]; readonly checked?: string | undefined }
