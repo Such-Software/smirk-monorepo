@@ -51,7 +51,7 @@ import { assertFirstMakerConstraints, assertFirstMakerFundingCaps, makerWowTip, 
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
 import { bytesToHex, hexToBytes, concatBytes } from '@noble/hashes/utils';
-import { LEGACY_NATIVE_CHAIN_PAIR, nativePairAlgorithm, nativePairCompletionBudgetSeconds, nativeChainPair, nativePairFromDirection, type NativeChainPair, type NativePairDirection, type NativePrivacyAsset, type NativeUtxoAsset, api, chainProviders, ChromeLocalStorage, readEffectiveBackendConfig, BACKEND_CONFIG_KEY, createUtxoSpendPlan, estimateP2wpkhVsize, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
+import { LEGACY_NATIVE_CHAIN_PAIR, nativeOfferAmountsAccepted, nativePairAlgorithm, nativePairCompletionBudgetSeconds, nativeChainPair, nativePairFromDirection, type NativeChainPair, type NativePairDirection, type NativePrivacyAsset, type NativeUtxoAsset, api, chainProviders, ChromeLocalStorage, readEffectiveBackendConfig, BACKEND_CONFIG_KEY, createUtxoSpendPlan, estimateP2wpkhVsize, deriveBip84AccountXpub, deriveBip84KeyAt, type LtcSpendPlan, type LtcSpendLease, type LtcSpendOperation, type UnlockedWallet } from '@smirk/core';
 import { Address, OutScript, Transaction, p2wpkh } from '@scure/btc-signer';
 import { storage, walletKeystore } from './singletons';
 import { ensureSessionSecrets } from './session-signing';
@@ -152,8 +152,8 @@ function proposal(value: unknown): OwnedJournalProposal {
   if (v.message_nets !== 'nostr') return fail('arguments'); copy.message_nets = 'nostr';
   const n = (key: typeof digits[number]) => uint(copy[key]);
   const selected = nativeChainPair(copy.coin_from,copy.coin_to);
-  if (![7n,8n].includes(n('protocol_version')) || !selected.utxoFirst || (selected.pair.id!=='ltc-wow' && n('protocol_version')!==8n) || n('amount_from')<=100000n || n('amount_from')>=1000000000000000n
-    || n('amount_to')<=100000000n || n('amount_to')>=1000000000000000000n || n('min_bid_amount')!==n('amount_from')
+  if (![7n,8n].includes(n('protocol_version')) || !selected.utxoFirst || (selected.pair.id!=='ltc-wow' && n('protocol_version')!==8n) || !nativeOfferAmountsAccepted(selected.pair,n('amount_from'),n('amount_to'))
+    || n('min_bid_amount')!==n('amount_from')
     || n('time_valid')<600n || n('time_valid')>172800n || n('lock_type')!==2n || n('lock_value')<7200n || n('lock_value')>345600n
     || n('swap_type')!==5n || n('fee_from')===0n || n('fee_to')===0n || n('deadline')>8640000000000n) return fail('arguments');
   return Object.freeze(copy) as OwnedJournalProposal;
@@ -3993,7 +3993,7 @@ function reverseProposal(input:unknown):NativeReverseMakerProposal {
  for(const key of digits)uint(copy[key]);
  const selected=nativeChainPair(copy.coin_from,copy.coin_to);
  if(copy.protocol_version!=='8'||selected.utxoFirst||copy.swap_type!=='5'||copy.lock_type!=='2'||copy.message_nets!=='nostr'
-  ||uint(copy.amount_to)<=100000n||uint(copy.amount_to)>=1000000000000000n||uint(copy.amount_from)<=100000000n||uint(copy.amount_from)>=1000000000000000000n
+  ||!nativeOfferAmountsAccepted(selected.pair,uint(copy.amount_to),uint(copy.amount_from))
   ||copy.min_bid_amount!==copy.amount_from||uint(copy.time_valid)<600n||uint(copy.time_valid)>172800n||uint(copy.lock_value)<7200n||uint(copy.lock_value)>345600n
   ||uint(copy.fee_from)===0n||uint(copy.fee_to)===0n||uint(copy.deadline)>8640000000000n)return fail('arguments');
  return Object.freeze(copy) as NativeReverseMakerProposal;
