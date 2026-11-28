@@ -8,7 +8,7 @@ import { SmirkApi } from '@smirk/core';
 import { createChainProviders } from '@smirk/core';
 import { SmirkGrinProvider } from '@smirk/core';
 import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
-import { GrinSessionController } from '../grin-session-controller';
+import { GrinSessionController, grinBroadcastAccepted } from '../grin-session-controller';
 
 async function fixture() {
   const owner = new WalletKeystore(new InMemoryStorage());
@@ -132,4 +132,15 @@ test('named observation remains closed without real selection coordination resou
     await assert.rejects(controller.observeReservation({ namespace: codec.namespace, slateId: crypto.randomUUID() }),
       error => error instanceof GrinSessionRefusal && error.cause === 'unsupported');
   } finally { await controller.close(); await f.owner.lock(); }
+});
+
+test('A 200 with the backend broadcast reply { ok: true } counts as submitted; anything else stays unknown', () => {
+  // smirk-backend-core GrinBroadcastResponse is { ok: bool }. Checking a `success`
+  // field marked every accepted Grin broadcast "Submission is unknown".
+  assert.equal(grinBroadcastAccepted({ status: 200, data: { ok: true } }), true);
+  assert.equal(grinBroadcastAccepted({ status: 200, data: { success: true } as never }), false);
+  assert.equal(grinBroadcastAccepted({ status: 200, data: { ok: false } }), false);
+  assert.equal(grinBroadcastAccepted({ status: 503, data: { ok: true } }), false);
+  assert.equal(grinBroadcastAccepted({ status: 200, data: { ok: true }, error: 'x' }), false);
+  assert.equal(grinBroadcastAccepted({ data: { ok: true } }), false);
 });

@@ -108,7 +108,7 @@ export interface GrinMethods {
   /** Relay a finalized tx to the node. Backend reads only `{ tx }`. */
   broadcastGrinTransaction(params: {
     tx: object;
-  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ success: boolean }>>;
+  }, readOptions?: import('./client').BoundedReadOptions): Promise<ApiResponse<{ ok: boolean }>>; // schema GrinBroadcastResponse
 
   // ----- Slatepack relay -----
   createGrinRelay(params: {

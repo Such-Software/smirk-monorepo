@@ -1,5 +1,5 @@
 import { grinOverlay } from './grin-flows';
-import { GrinSessionController } from './grin-session-controller';
+import { GrinSessionController, grinBroadcastAccepted } from './grin-session-controller';
 import { walletKeystore } from './singletons';
 /**
  * Tip-handler: orchestrates the per-asset funding tx + backend POST
@@ -955,7 +955,7 @@ async function createGrinTip(
   controller.assertCurrent();
   const broadcast = await controller.broadcastVoucher(voucherResult.tx_json as object);
   controller.assertCurrent();
-  if (broadcast.error || !broadcast.data?.success) {
+  if (!grinBroadcastAccepted(broadcast)) {
 
     return { ok: false, error: 'Grin submission is uncertain. The input hold and encrypted voucher backup were preserved.' };
   }
