@@ -10,7 +10,7 @@ import {
 } from '@smirk/ui';
 import { store } from '../singletons';
 import { cancelInboxItem } from '../inbox-actions';
-import { MessagesRoute } from './messages';
+import { JoinedMessages } from './joined-messages';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
 import { showMessage, useActionDialogScope } from '../action-dialog';
 
@@ -507,7 +507,7 @@ export function InboxRouter({
   // Inbox nav highlighted. The paste family still lives in HomeRouter (they are
   // complex sub-routers); those keep the `home/inbox/*` prefix.
   if (route.current === 'inbox/messages') {
-    return <MessagesRoute wallet={wallet} onBack={() => navigate('inbox')} />;
+    return <JoinedMessages key={wallet.fingerprint+api.getBaseUrl()} wallet={wallet} onBack={() => navigate('inbox')} />;
   }
 
   return (

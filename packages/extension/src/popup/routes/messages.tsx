@@ -54,12 +54,12 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   const selection = useRef({ pubkey: '', generation: 0 });
   // The composer survives the popup closing on blur (ui-drafts.ts). Cleared on lock and wallet switch.
   // The shared hook never lets a late restore overwrite text already typed, and drops a load from the previous wallet.
-  const dmDraft = useDraft<{ recipient: string; text: string }>(uiDrafts, 'dm-compose', wallet.fingerprint, DM_EMPTY);
+  const [selectedPubkey, setSelectedPubkey] = useState<string>('');
+  const dmDraft = useDraft<{ recipient: string; text: string }>(uiDrafts, 'dm-compose', selectedPubkey ? JSON.stringify([wallet.fingerprint,api.getBaseUrl(),selectedPubkey]) : null, DM_EMPTY);
   const draftValue = dmDraft.value && typeof dmDraft.value.recipient === 'string' && typeof dmDraft.value.text === 'string' ? dmDraft.value : DM_EMPTY;
   const recipient = draftValue.recipient, text = draftValue.text;
   const setRecipient = (value: string) => dmDraft.set(prev => ({ ...prev, recipient: value }));
   const setText = (value: string) => dmDraft.set(prev => ({ ...prev, text: value }));
-  const composerPubkey = useRef('');
   const draftAttempt = useRef<{ binding: string; attempt: DmSendAttempt } | null>(null);
   const [cooldownMs, setCooldownMs] = useState(0);
   const [status, setStatus] = useState<'idle' | 'sending'>('idle');
@@ -69,7 +69,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   const [deliveryStatus, setDeliveryStatus] = useState<string | undefined>(undefined);
   // Per-conversation identity: which of the wallet's identities you send/receive as.
   const [identities, setIdentities] = useState<PickerIdentity[]>([]);
-  const [selectedPubkey, setSelectedPubkey] = useState<string>('');
+
   useEffect(() => {
     setCooldownMs(selectedPubkey ? dmChatStatus(selectedPubkey).retryAfterMs : 0);
   }, [selectedPubkey]);
@@ -141,9 +141,6 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     let cancelled = false;
     setMessages([]);
     setReply(null);
-    // Switching identities starts a fresh conversation; the first selection keeps a restored or typed draft.
-    if (composerPubkey.current && composerPubkey.current !== selectedPubkey) { setRecipient(''); setText(''); }
-    composerPubkey.current = selectedPubkey;
     setIdentity(null);
     setReady('loading');
     setStatus('idle');
@@ -306,7 +303,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       >
         ‹ Back
       </button>
-      <h2 style={{ fontSize: 16, marginTop: 4 }}>Messages</h2>
+      <h2 style={{ fontSize: 16, marginTop: 4 }}>Direct messages</h2>
 
       {ready === 'off' ? (
         <p data-testid="messages-relay-off" style={{ fontSize: 12, opacity: 0.7, lineHeight: 1.4 }}>

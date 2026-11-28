@@ -7,6 +7,8 @@ import {
   publicRoomRelay,
   watchPublicRoom,
   PUBLIC_ROOM_MESSAGE_LIMIT,
+  joinedRoomKey,
+  type JoinedRoomStore,
   type BackendCapabilities,
   type PublicRoomLink,
   type PublicRoomView,
@@ -14,7 +16,8 @@ import {
 } from '@smirk/core';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
 import { getActiveNostrIdentityFromWallet } from '../nostr-vault';
-import { uiDrafts } from '../singletons';
+import { useRoomDirectory } from '../joined-room-state';
+import { router, uiDrafts } from '../singletons';
 import { useDraft } from '../ui-drafts-hook';
 
 interface Props {
@@ -40,24 +43,15 @@ export function PublicRoom(props: Props) {
 }
 
 function RoomEntry({ wallet, caps, onBack }: Props) {
-  const linkDraft = useDraft(uiDrafts, 'public-room-link', wallet.fingerprint, '');
-  const [edited, setEdited] = useState<string | null>(null);
-  const input = edited ?? linkDraft.value;
+  const { result, error: readError } = useRoomDirectory(wallet);
+  const [saveError, setSaveError] = useState('');
+  const linkDraft = useDraft(uiDrafts, 'public-room-link', result?.store.key ?? null, '');
+  const input = linkDraft.value;
   const [selected, setSelected] = useState('');
-  const [joined, setJoined] = useState<Joined | null>(null);
   const link = parsePublicRoomLink(input);
   const configured = publicRoomRelay(caps?.feed?.relay_url || caps?.messaging?.relay_url || '', true);
   const choices = [...new Set([...(link?.relays ?? []), ...(configured ? [configured] : [])])];
   const relay = choices.includes(selected) ? selected : choices[0];
-  if (joined)
-    return (
-      <RoomConversation
-        key={joined.link.id + joined.relay}
-        wallet={wallet}
-        joined={joined}
-        leave={() => setJoined(null)}
-      />
-    );
   return (
     <section class="card" aria-label="Join public room">
       <button type="button" onClick={onBack}>
@@ -73,10 +67,8 @@ function RoomEntry({ wallet, caps, onBack }: Props) {
           placeholder="nostr:nevent1…, note1…, or channel ID"
           onInput={(e) => {
             const next = e.currentTarget.value;
-            setEdited(next);
             setSelected('');
-            if (parsePublicRoomLink(next)) linkDraft.set(next);
-            else linkDraft.clear();
+            linkDraft.set(next);
           }}
         />
       </label>
@@ -98,19 +90,20 @@ function RoomEntry({ wallet, caps, onBack }: Props) {
         ))}
       <button
         type="button"
-        disabled={!link || !relay || !linkDraft.ready}
+        disabled={!link || !relay || !result || !linkDraft.ready}
         onClick={() => {
-          if (link && relay)
-            setJoined({
-              link,
-              relay,
-              backend: api.getBaseUrl(),
-              generation: api.getBackendGeneration(),
-            });
+          if (link && relay && result)
+            void result.store
+              .join(link, relay)
+              .then(() => router.navigate('inbox/messages'))
+              .catch(() =>
+                setSaveError('Could not save this room. Check your room list and try again.'),
+              );
         }}
       >
         Join room
       </button>
+      {(saveError || readError) && <p role="alert">{saveError || readError}</p>}
     </section>
   );
 }
@@ -119,14 +112,22 @@ interface ReplyDraft {
   body: string;
   replyId: string;
 }
-function RoomConversation({
+export function RoomConversation({
   wallet,
   joined: { link, relay, backend, generation },
   leave,
+  back,
+  store,
+  pubkey,
+  lastRead,
 }: {
   wallet: UnlockedWallet;
   joined: Joined;
   leave(): void;
+  back(): void;
+  store: JoinedRoomStore;
+  pubkey: string;
+  lastRead: number;
 }) {
   const [view, setView] = useState<PublicRoomView | null>(null);
   const [status, setStatus] = useState('');
@@ -140,16 +141,45 @@ function RoomConversation({
     sending: boolean;
     room: ReturnType<typeof watchPublicRoom>;
   } | null>(null);
-  const draft = useDraft<ReplyDraft>(
-    uiDrafts,
-    'public-room-compose',
-    wallet.fingerprint ? JSON.stringify([wallet.fingerprint, backend, link.id, relay]) : null,
-    { body: '', replyId: '' },
-  );
+  const recordKey = joinedRoomKey({ id: link.id, relay });
+  const [value, setValue] = useState<ReplyDraft>({ body: '', replyId: '' }),
+    [ready, setReady] = useState(false);
+  const pending = useRef(Promise.resolve());
+  useEffect(() => {
+    let live = true;
+    void store.draft(recordKey).then(
+      (saved) => {
+        if (live) {
+          setValue(saved);
+          setReady(true);
+        }
+      },
+      () => {
+        if (live) setError('Your saved draft could not be opened.');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [store, recordKey]);
+  const save = (next: ReplyDraft) => {
+    setValue(next);
+    pending.current = pending.current
+      .then(() => store.saveDraft(recordKey, next))
+      .catch(() => setError('Your draft could not be saved on this device.'));
+  };
+  const draft = { ready, value, set: save, clear: () => save({ body: '', replyId: '' }) };
+  const [visible, setVisible] = useState(document.visibilityState === 'visible');
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
   const { body, replyId } = draft.value;
   const target = view?.messages.find((message) => message.id === replyId);
 
   useEffect(() => {
+    if (!visible) return;
     const client = new NostrClient(),
       controller = new AbortController();
     setStatus('');
@@ -166,7 +196,9 @@ function RoomConversation({
       .then((result) => {
         if (!controller.signal.aborted)
           setIdentity(
-            result.identity ? { pubkey: result.identity.pubkeyHex, npub: result.identity.npub } : null,
+            result.identity?.pubkeyHex === pubkey
+              ? { pubkey: result.identity.pubkeyHex, npub: result.identity.npub }
+              : null,
           );
       })
       .catch(() => {
@@ -178,7 +210,55 @@ function RoomConversation({
       room.close();
       client.close();
     };
-  }, [wallet, link, relay, retry]);
+  }, [wallet, link.id, link.author, relay, retry, visible, pubkey]);
+  const list = useRef<HTMLUListElement>(null);
+  const initialRead = useRef(lastRead);
+  const positioned = useRef(false);
+  const seen = useRef({ name: '', timestamp: lastRead });
+  useEffect(() => {
+    if (!view || !visible) return;
+    const element = list.current;
+    if (!positioned.current && element?.childElementCount) {
+      const rows = Array.from(element.children) as HTMLElement[];
+      const next = rows.find((row) => Number(row.dataset.time) > initialRead.current) ?? rows.at(-1);
+      if (next && initialRead.current)
+        element.scrollTop += next.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      positioned.current = true;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const mark = () => {
+      if (document.visibilityState !== 'visible') return;
+      const bounds = element?.getBoundingClientRect();
+      let timestamp = seen.current.timestamp;
+      if (bounds && element)
+        for (const child of Array.from(element.children)) {
+          const row = child as HTMLElement,
+            rect = row.getBoundingClientRect();
+          if (
+            rect.bottom > Math.max(0, bounds.top) &&
+            rect.top < Math.min(window.innerHeight, bounds.bottom)
+          )
+            timestamp = Math.max(timestamp, Number(row.dataset.time));
+        }
+      if (seen.current.name === view.name && seen.current.timestamp === timestamp) return;
+      seen.current = { name: view.name, timestamp };
+      void store
+        .readThrough(recordKey, view.name, timestamp)
+        .catch(() => setError('Could not save your reading position.'));
+    };
+    const schedule = () => {
+      clearTimeout(timer);
+      timer = setTimeout(mark, 150);
+    };
+    schedule();
+    element?.addEventListener('scroll', schedule);
+    window.addEventListener('scroll', schedule, true);
+    return () => {
+      clearTimeout(timer);
+      element?.removeEventListener('scroll', schedule);
+      window.removeEventListener('scroll', schedule, true);
+    };
+  }, [store, recordKey, view, visible]);
 
   async function send() {
     const session = active.current;
@@ -231,7 +311,15 @@ function RoomConversation({
 
   return (
     <section class="card" aria-label="Public room">
-      <button type="button" onClick={leave}>
+      <button type="button" onClick={back}>
+        Back to messages
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void pending.current.then(leave);
+        }}
+      >
         Leave room
       </button>
       <h2>{view?.name || 'Public room'}</h2>
@@ -246,12 +334,14 @@ function RoomConversation({
         <>
           {view.messages.length ? (
             <ul
+              ref={list}
               aria-label="Room messages"
               style={{ padding: 0, listStyle: 'none', maxHeight: '45vh', overflowY: 'auto' }}
             >
               {view.messages.map((message) => (
                 <li
                   key={message.id}
+                  data-time={message.createdAt}
                   style={{ padding: '8px 0', borderBottom: '1px solid var(--smirk-border)' }}
                 >
                   <small>
