@@ -65,9 +65,17 @@ test('a stale nonterminal mirror cannot report a successful live status check', 
   await assert.rejects(fetchTrocadorSwapStatus(d, TRADE, A), /provider unavailable/);
 });
 
+test('a terminal mirror record for another trade falls through to the requested provider order', async () => {
+  const { d } = deps(A);
+  const get = d.api.getSwap;
+  d.api.getSwap = () => get('other');
+  const status = await fetchTrocadorSwapStatus(d, TRADE, A);
+  assert.deepEqual(status.state, {state:'pending', reason:'in_progress'});
+});
+
 test('the recording backend can report an actual zero amount', async () => {
   const { d } = deps(A);
-  d.api.getSwap = (async () => ({ status: 200, data: { from_asset: 'btc', to_asset: 'ltc',
+  d.api.getSwap = (async () => ({ status: 200, data: { trade_id: TRADE, from_asset: 'btc', to_asset: 'ltc',
     amount_from_atomic: '0', amount_to_atomic: '0', deposit_address: 'synthetic', status: 'finished' } })) as unknown as SwapStatusDeps['api']['getSwap'];
   const status = await fetchTrocadorSwapStatus(d, TRADE, A);
   assert.equal(status.fromAmountAtomic, '0');

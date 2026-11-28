@@ -53,7 +53,7 @@ export async function fetchTrocadorSwapStatus(
     trackedAt !== undefined && trackedAt === deps.api.getBaseUrl()
       ? await deps.api.getSwap(id).catch(() => null)
       : null;
-  if (backend && backend.data) {
+  if (backend?.data?.trade_id === id) {
     const r = backend.data;
     const backendTerminal =
       r.status === 'finished' ||
