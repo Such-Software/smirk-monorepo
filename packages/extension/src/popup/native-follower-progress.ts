@@ -29,7 +29,7 @@ export function takerStages(taker: Taker, u: string, q: string): ProgressStage[]
     ['connect', 'Contact the other side'],
     ['terms', 'Agree on terms'],
     ['their-lock', `Wait for their ${u} lock`, 'Usually a few minutes while their transaction confirms.'],
-    ['fund', `Lock your ${q}`, 'Your recovery file is saved first, then the lock is signed and sent.'],
+    ['fund', `Lock your ${q}`, 'The recovery file is saved, the lock is signed, then the file is saved again with the signed lock before it is sent.'],
     ['confirm', 'Wait for confirmations and release', 'Both chains need confirmations; this is the longest step.'],
     ['claim', `Receive your ${u}`],
   ];

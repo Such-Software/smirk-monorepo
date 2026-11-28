@@ -2694,6 +2694,8 @@ export async function listNativeSettlementSummaries(cancelSignal?:AbortSignal):P
     if(cancelSignal?.aborted)return fail('canceled');
     try{if(walletKeystore.getUnlocked()!==wallet||codec?.signal.aborted)return Object.freeze({state:'unknown',reason:'locked'});}
     catch{return Object.freeze({state:'unknown',reason:'locked'});}
+    // Diagnostics only: the refusal class and cause say why local records could not be listed. No record content.
+    try{console.error('[swap-owner] recovery summaries unavailable',{name:(error as Error)?.name,cause:(error as {cause?:unknown})?.cause,message:String((error as Error)?.message??error).slice(0,300)});}catch{/* diagnostics only */}
     return Object.freeze({state:'unknown',reason:'unavailable'});
   }
   if(cancelSignal?.aborted)return fail('canceled');foreground();
@@ -3948,11 +3950,12 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         if(!current.sibling||current.recoveryHost)return fail('capability');
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
       },"Your selected backend will receive this swap's joint view key to scan its deposit. Spending keys stay on this device. Funding requires separate approval.");},
-      prepareRecoveryBackupFile(){return recoveryAction('export-recovery-backup','Save encrypted swap recovery',async()=>{
+      // The second save is intentional: after signing, the file must also hold the signed deposit so it can claim or refund.
+      prepareRecoveryBackupFile(){const updated=Boolean(current.wowDepositOperation32);return recoveryAction('export-recovery-backup',updated?'Save the updated swap recovery':'Save encrypted swap recovery',async()=>{
         if(!current.sibling||!current.recoveryHost)return fail('capability');
         if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
         current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling);
-      });},
+      },updated?`This second copy adds your signed ${s.pair.privacy.toUpperCase()} deposit, so the file can claim or refund once the lock is sent. Keep this one; it replaces the first.`:undefined);},
       async saveRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await saveFollowerRecoveryBackupFile(current.recoveryFile);},
       async reopenRecoveryBackupFile(){if(!current.recoveryFile)return fail('capability');await reopenFollowerRecoveryBackupFile(current.recoveryFile);},
       verifyRecoveryBackupFile(){return recoveryAction('verify-recovery-backup','Verify encrypted swap recovery',async()=>{
