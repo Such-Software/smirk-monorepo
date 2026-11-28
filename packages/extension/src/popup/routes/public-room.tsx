@@ -145,6 +145,7 @@ export function RoomConversation({
   const [value, setValue] = useState<ReplyDraft>({ body: '', replyId: '' }),
     [ready, setReady] = useState(false);
   const pending = useRef(Promise.resolve());
+  const unsaved = useRef<ReplyDraft | null>(null);
   useEffect(() => {
     let live = true;
     void store.draft(recordKey).then(
@@ -164,8 +165,12 @@ export function RoomConversation({
   }, [store, recordKey]);
   const save = (next: ReplyDraft) => {
     setValue(next);
+    unsaved.current = next;
     pending.current = pending.current
-      .then(() => store.saveDraft(recordKey, next))
+      .then(async () => {
+        await store.saveDraft(recordKey, next);
+        if (unsaved.current === next) unsaved.current = null;
+      })
       .catch(() => setError('Your draft could not be saved on this device.'));
   };
   const draft = { ready, value, set: save, clear: () => save({ body: '', replyId: '' }) };
@@ -215,6 +220,36 @@ export function RoomConversation({
   const initialRead = useRef(lastRead);
   const positioned = useRef(false);
   const seen = useRef({ name: '', timestamp: lastRead, ids: '' });
+  async function markVisible(force = false) {
+    const element = list.current;
+    if (!view) return;
+    if (document.visibilityState !== 'visible') return;
+    const bounds = element?.getBoundingClientRect();
+    let timestamp = seen.current.timestamp;
+    const visibleMessages: { id: string; createdAt: number }[] = [];
+    if (bounds && element)
+      for (const child of Array.from(element.children)) {
+        const row = child as HTMLElement,
+          rect = row.getBoundingClientRect();
+        if (
+          rect.bottom > Math.max(0, bounds.top) &&
+          rect.top < Math.min(window.innerHeight, bounds.bottom)
+        ) {
+          const createdAt = Number(row.dataset.time);
+          timestamp = Math.max(timestamp, createdAt);
+          visibleMessages.push({ id: row.dataset.eventId!, createdAt });
+        }
+      }
+    const ids = visibleMessages.map((e) => e.id).join();
+    if (
+      !force && seen.current.name === view.name &&
+      seen.current.timestamp === timestamp &&
+      seen.current.ids === ids
+    )
+      return;
+    seen.current = { name: view.name, timestamp, ids };
+    await store.readThrough(recordKey, view.name, timestamp, visibleMessages);
+  }
   useEffect(() => {
     if (!view || !visible) return;
     const element = list.current;
@@ -226,41 +261,13 @@ export function RoomConversation({
       positioned.current = true;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const mark = () => {
-      if (document.visibilityState !== 'visible') return;
-      const bounds = element?.getBoundingClientRect();
-      let timestamp = seen.current.timestamp;
-      const visibleMessages: { id: string; createdAt: number }[] = [];
-      if (bounds && element)
-        for (const child of Array.from(element.children)) {
-          const row = child as HTMLElement,
-            rect = row.getBoundingClientRect();
-          if (
-            rect.bottom > Math.max(0, bounds.top) &&
-            rect.top < Math.min(window.innerHeight, bounds.bottom)
-          ) {
-            const createdAt = Number(row.dataset.time);
-            timestamp = Math.max(timestamp, createdAt);
-            visibleMessages.push({ id: row.dataset.eventId!, createdAt });
-          }
-        }
-      const ids = visibleMessages.map((e) => e.id).join();
-      if (
-        seen.current.name === view.name &&
-        seen.current.timestamp === timestamp &&
-        seen.current.ids === ids
-      )
-        return;
-      seen.current = { name: view.name, timestamp, ids };
-      void store
-        .readThrough(recordKey, view.name, timestamp, visibleMessages)
-        .catch(() => setError('Could not save your reading position.'));
-    };
     const schedule = () => {
       clearTimeout(timer);
-      timer = setTimeout(mark, 150);
+      timer = setTimeout(() => {
+        void markVisible().catch(() => setError('Could not save your reading position.'));
+      }, 150);
     };
-    schedule();
+    void markVisible().catch(() => setError('Could not save your reading position.'));
     element?.addEventListener('scroll', schedule);
     window.addEventListener('scroll', schedule, true);
     return () => {
@@ -321,7 +328,17 @@ export function RoomConversation({
 
   return (
     <section class="card" aria-label="Public room">
-      <button type="button" onClick={back}>
+      <button
+        type="button"
+        onClick={() => {
+          void (async () => {
+            await pending.current;
+            if (unsaved.current) await store.saveDraft(recordKey, unsaved.current);
+            await markVisible(true);
+            back();
+          })().catch(() => setError('Your room could not be saved. Try again before closing.'));
+        }}
+      >
         Back to messages
       </button>
       <button
