@@ -4,7 +4,7 @@ import type { NativeTakerAction } from './native-swap-session';
 /** Plain-language progress for the taker. Pure: no I/O, no authority. */
 export interface ProgressStage { readonly id: string; readonly label: string; readonly state: 'done' | 'active' | 'pending' | 'failed'; readonly detail?: string | undefined }
 type Taker = Pick<NativeFollowerView, 'phase' | 'listening' | 'acks' | 'accepts' | 'messages' | 'backupFile' | 'backupVersion' | 'depositOutcome' | 'claimCredit' | 'tradeDeadline'>
-  & Partial<Pick<NativeFollowerView, 'closedFrom' | 'economic' | 'lockWait' | 'lastCheckedAt' | 'relay' | 'deliveries' | 'signedDeposit'>>;
+  & Partial<Pick<NativeFollowerView, 'closedFrom' | 'economic' | 'lockWait' | 'lastCheckedAt' | 'relay' | 'deliveries' | 'signedDeposit' | 'depositWait'>>;
 
 const stageOf: Record<string, number> = {
   selected: 0, 'connect-prepared': 0, 'awaiting-ack': 0,
@@ -90,17 +90,18 @@ export function fileGesture(phase: string): 'save' | 'reopen' | null { return ph
 export interface TakerNotice { readonly tone: 'info' | 'warn' | 'error'; readonly what: string; readonly funds: string; readonly next: string }
 /** Every message says what happened, whether funds are safe, and what happens next. */
 export function takerNotice(taker: Taker, u: string, q: string, message: string | null, now: Date, _formatTime?: (s: number) => string): TakerNotice | undefined {
-  const locked = fundsLocked(taker.phase);
-  const funds = locked
-    ? `Your ${q} is locked on-chain. If the swap does not finish you can refund it once the lock expires. The refund time is not known yet; the wallet will not guess it.`
-    : `Nothing has left your wallet yet.`;
-  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. The wallet retries and refunds on its own.' : 'Tap Try again. Nothing is lost by retrying.' };
+  // Funds wording follows the session's broadcast state, including after the session closed.
+  const locked = takerFundsMayHaveLeft(taker);
+  const funds = locked ? lockedFunds(q) : `Nothing has left your wallet yet.`;
+  if (message) return { tone: 'error', what: message, funds, next: locked ? 'Keep this window open. If this swap stops, open it from Saved swaps with your recovery file.' : 'Tap Try again. Nothing is lost by retrying.' };
   if (taker.phase === 'deposit-unknown') return { tone: 'warn', what: `We could not confirm that the ${q} lock was broadcast.`, funds, next: 'The wallet is checking the chain. Do not send it again.' };
   void now; void u;
   return undefined;
 }
 
 /** 'refunded' needs a confirmed refund; the follower owner has no refund confirmation observer yet, so only 'refund-sent' is produced. */
+/** The one sentence for funds once our lock may be on-chain. */
+export const lockedFunds = (q: string) => `Your ${q} is locked in the swap. Your recovery file can claim or refund it.`;
 export type TakerOutcomeKind = 'in-progress' | 'monitoring-paused' | 'expired' | 'refund-sent' | 'refunded' | 'complete' | 'failed';
 export interface TakerOutcome { readonly kind: TakerOutcomeKind; readonly label: string; readonly detail?: string; readonly retryable: boolean }
 /** True once our deposit was broadcast, or may have been. Before that, nothing has left the wallet. */
@@ -118,7 +119,7 @@ export function takerOutcome(taker: Taker, q: string, closed: boolean, nowSec: n
   if (phase === 'recovery-submitted' && effect && effect.kind !== 'claim' && effect.outcome === 'submitted')
     return { kind: 'refund-sent', label: 'Refund sent', detail: 'The network accepted the refund. It is not confirmed yet; check the transaction on the explorer.', retryable: false };
   const moved = takerFundsMayHaveLeft(taker), expired = deadlineSec !== null && nowSec >= deadlineSec;
-  if (stopped && moved) return { kind: 'monitoring-paused', label: 'Monitoring paused', detail: `This window stopped watching the swap. Your ${q} may be locked on-chain. Open it again from Saved swaps with your recovery file to continue or refund.`, retryable: false };
+  if (stopped && moved) return { kind: 'monitoring-paused', label: 'Monitoring paused', detail: `This window stopped watching the swap. ${lockedFunds(q)} Open it from Saved swaps to continue.`, retryable: false };
   if (!moved && expired) return { kind: 'expired', label: 'Swap expired', detail: `This swap expired before your ${q} was locked. Nothing left your wallet.`, retryable: false };
   if (stopped) return { kind: 'failed', label: 'Swap stopped', detail: `This swap stopped before your ${q} was locked. Nothing left your wallet.`, retryable: false };
   return { kind: 'in-progress', label: 'Swap in progress', retryable: true };
@@ -136,6 +137,10 @@ export function takerWaiting(taker: Taker, u: string, q: string, clock: (ms: num
   const safe = !takerFundsMayHaveLeft(taker) && !taker.signedDeposit;
   if (phase === 'awaiting-msg4' && taker.lockWait)
     return { headline: `Waiting for ${u} confirmations`, lines: [`Their ${u} lock is on-chain: ${taker.lockWait.confirmations} of ${taker.lockWait.required} confirmations.`, ...(safe ? [`Your ${q} is still in your wallet.`] : []), 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
+  if (['deposit-submitted', 'deposit-unknown'].includes(phase) || phase === 'deposit-observed' && !taker.messages.some(m => m.stage === 'claim'))
+    return { headline: phase === 'deposit-observed' ? 'Waiting for the other wallet to release' : `Waiting for your ${q} lock to confirm`,
+      lines: [lockedFunds(q), ...(taker.depositWait && phase !== 'deposit-observed' ? [`The network has not mined your ${q} lock yet. This is normal for a few minutes.`] : []), 'You can switch apps. Keep this swap window open.'],
+      ...(line(checked) ? { checked: line(checked)! } : {}) };
   if (!WAITING_FOR_ACCEPT.includes(phase)) return undefined;
   return { headline: 'Waiting for the other wallet to accept', lines: [safe ? `Your request was sent. Your ${q} is still in your wallet.` : 'Your request was sent.', 'You can switch apps. Keep this swap window open.'], ...(line(checked) ? { checked: line(checked)! } : {}) };
 }

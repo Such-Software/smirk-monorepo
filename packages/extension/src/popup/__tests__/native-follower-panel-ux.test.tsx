@@ -117,3 +117,23 @@ test('an accepted refund broadcast reads Refund sent, never Refunded',()=>{
   assert.match(m.root.textContent,/Refund sent/);assert.doesNotMatch(m.root.textContent,/Refunded/);
  }finally{m.done();}
 });
+
+test('after the deposit broadcast the funds line says the WOW is locked, even once the session closed, and routes to Saved swaps',()=>{
+ const m=mount();let saved=0;
+ try{
+  const signedDeposit={operation32:'aa'.repeat(32),txid32:'bb'.repeat(32),feeAtoms:'50'};
+  const live={...baseTaker,phase:'deposit-unknown',depositOutcome:'unknown',signedDeposit,depositWait:{attempts:2},lastCheckedAt:(NOW-20)*1000};
+  m.draw(props({view:{...baseView,taker:live,takerTerms:terms},message:'The backend did not answer.'}));
+  assert.match(m.root.textContent,/Your WOW is locked in the swap\. Your recovery file can claim or refund it\./);
+  assert.doesNotMatch(m.root.textContent,/Nothing has left your wallet/);
+  m.draw(props({view:{...baseView,taker:live,takerTerms:terms}}));
+  assert.match(m.root.textContent,/Waiting for your WOW lock to confirm/);
+  assert.match(m.root.textContent,/The network has not mined your WOW lock yet\./);
+  const closed={...live,phase:'closed',closedFrom:'deposit-unknown'};
+  m.draw(props({view:{...baseView,closed:true,taker:closed,takerTerms:terms},message:'Protocol journal refused: artifact',onOpenSaved:()=>{saved++;}}));
+  assert.equal(byTestId(m.root,'swap-outcome')!.getAttribute('data-outcome'),'monitoring-paused');
+  assert.match(byTestId(m.root,'swap-notice')!.textContent,/Your funds: Your WOW is locked in the swap\. Your recovery file can claim or refund it\./);
+  assert.doesNotMatch(m.root.textContent,/Nothing has left your wallet|Try again/);
+  const primary=byTestId(m.root,'swap-primary')!;assert.equal(primary.textContent,'Continue in Saved swaps');click(primary);assert.equal(saved,1);
+ }finally{m.done();}
+});

@@ -2,7 +2,7 @@ import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeCh
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, NativeSwapProgress, formatDeadline } from '@smirk/ui';
-import { fileGesture, fundsLocked, nextAutoStep, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
+import { fileGesture, fundsLocked, lockedFunds, nextAutoStep, takerFundsMayHaveLeft, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
 import { explorerUrlForPendingOutgoing } from './explorer';
@@ -20,6 +20,8 @@ export interface NativeFollowerPanelProps {
   readonly onSettings:()=>void;readonly onUnlock:()=>void;readonly onPersistent:()=>void;
   /** Leave the swap screen. Offered instead of Try again when a retry cannot work. */
   readonly onBack?:()=>void;
+  /** Open Saved swaps, where a closed swap with a lock on-chain continues from its recovery record or file. */
+  readonly onOpenSaved?:()=>void;
 }
 /** Local clock time such as "11:15 PM". */
 export const clockTime=(ms:number)=>new Date(ms).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'});
@@ -71,11 +73,12 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   const failed=last.current;if(failed&&failed.phase===phase)failed.run();
  };
  const back=props.onBack?{label:'Back to Swap',onClick:props.onBack}:undefined;
- const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:back)
+ const saved=props.onOpenSaved?{label:'Continue in Saved swaps',onClick:props.onOpenSaved}:back;
+ const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:outcome!.kind==='monitoring-paused'?saved:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;setConsent(true);setRetry(n=>n+1);}}
   :props.message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
- const notice=terminal?(props.message?{tone:'error' as const,what:props.message,funds:outcome!.detail??'',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
+ const notice=terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
   :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
  const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;

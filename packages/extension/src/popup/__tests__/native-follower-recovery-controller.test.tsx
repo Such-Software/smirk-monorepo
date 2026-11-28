@@ -15,7 +15,7 @@ import {installMiniDom,miniDocument,byTestId,click} from '../../../../ui/src/com
 import type {NativeFollowerRecoveryController} from '../native-follower-recovery-controller';
 const flush=()=>new Promise<void>(yes=>setImmediate(yes));
 function deferred(){let resolve!:()=>void,reject!:(error:unknown)=>void;const promise=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
-let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
+let probeResult:"ready"|"pending"|"unreachable"|"refused"="ready";let restore:()=>void;let body:ReturnType<typeof miniDocument.createElement>;
 beforeEach(()=>{restore=installMiniDom();body=miniDocument.createElement('body');Object.defineProperty(document,'body',{configurable:true,value:body});Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});Object.defineProperty(document,'hasFocus',{configurable:true,value:()=>true});});
 afterEach(()=>{render(null,body as unknown as Element);restore();});
 const hash=(n:number)=>n.toString(16).padStart(64,'0');
@@ -39,7 +39,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,
+ const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>probeResult,
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -155,7 +155,11 @@ test('cold claim observation suppresses late results and retires on failure',asy
 test('reverse authenticated restore uses historical support without new funding and rechecks it before actions',async()=>{
  const f=await fixture(true),controller=await f.open();assert(f.calls.includes('reverse-support'));
  assert.equal((controller as any).fund,undefined);assert.equal(controller.view().phase,'restored');
- await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));
+ // A mempool deposit (503) or no answer defers the check: no native call, recovery stays open.
+ for(const state of ['pending','unreachable'] as const){probeResult=state;await controller.request('observe-deposit');
+  assert(!f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,state);}
+ probeResult='ready';
+ await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().depositWait,null);
  f.revokeReverse();const before=f.calls.slice();assert.throws(()=>controller.request('observe-deposit'));assert.deepEqual(f.calls,before);
  await controller.close();assert(f.calls.includes('native-close'));
 });

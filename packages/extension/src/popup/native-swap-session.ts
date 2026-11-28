@@ -999,7 +999,7 @@ export class NativeSwapSession {
           try{const metadata=child.observe() as unknown as Record<string,unknown>,fields=Object.getOwnPropertyDescriptors(metadata);
             if(!fields.offerEventId32||!Object.hasOwn(fields.offerEventId32,'value')||fields.offerEventId32.value!==binding.offerEventId32
               ||!fields.peerAuthor32||!Object.hasOwn(fields.peerAuthor32,'value')||fields.peerAuthor32.value!==binding.peerAuthor32)return refuse('changed');
-            io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:binding.peerAuthor32,offerEventId:binding.offerEventId32,
+            io=nativeFollowerTransport({pair:this.pair,signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:binding.peerAuthor32,offerEventId:binding.offerEventId32,
               assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},this.#relays);
             taker=NativeFollowerCoordinator.fromReverseMakerHandoff(child,io,parent.view());this.#check();
             const after=owner.transportBinding();if(this.#reverseMaker!==parent||this.#reverseMakerMaxFee!==maxWowFeeAtoms||after.peerAuthor32!==binding.peerAuthor32||after.offerEventId32!==binding.offerEventId32||!this.#reverseCurrent('maker'))return refuse('changed');
@@ -1115,7 +1115,7 @@ export class NativeSwapSession {
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
         owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal,{relayUrls:relays,maxWowFeeAtoms});this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();
-        io=nativeFollowerTransport({signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
+        io=nativeFollowerTransport({pair:this.pair,signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
           assertCurrent:()=>this.#check(),trackTerminal:terminal=>{this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},relays);
         coordinator=new NativeFollowerCoordinator(owner,io);this.#check();let capture:ForwardTakerCapture|undefined;
         try{
