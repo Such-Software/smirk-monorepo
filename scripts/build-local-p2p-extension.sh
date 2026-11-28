@@ -22,7 +22,7 @@ export CC_wasm32_unknown_unknown="$LLVM/bin/clang" AR_wasm32_unknown_unknown="$L
 # 1. Asset registry (source admission reads it) and the wallet wasm.
 npm run build -w @smirk/assets
 npm run build -w @smirk/wasm
-make wasm
+make wasm WASM_WOW_SPEND_PREPARATION=1  # the release workflow sets this; without it the wallet cannot build a WOW swap deposit
 
 # 2. Prior product (reproducible-path remap) and the fixed reverse-settlement product.
 export CARGO_TARGET_DIR="$WORK/target"
