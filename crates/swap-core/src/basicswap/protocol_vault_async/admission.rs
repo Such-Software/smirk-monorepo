@@ -84,8 +84,11 @@ impl LocalTradeIntent {
             || destination == [0; 20]
             || !matches!(terms.protocol_version, 7 | 8)
             || terms.swap_type != 5
-            || terms.amount_from <= 100_000
-            || terms.amount_to <= 100_000_000
+            || terms.amount_from <= direction.pair().utxo.min_offer_atoms()
+            || terms.amount_to <= direction.pair().privacy.min_offer_atoms()
+            // Full-fill only: the bid is the whole offer, which any minimum at or below it admits.
+            || terms.min_bid_amount == 0
+            || terms.min_bid_amount > terms.amount_from
             || terms.amount_from >= 1_000_000_000_000_000
             || terms.amount_to >= 1_000_000_000_000_000_000
             || deadline == 0
@@ -489,4 +492,36 @@ fn delayed_reverse_admission_restores_actual_receive_time_without_moving_origina
     let restored=saved.restore().unwrap();assert_eq!(restored.session,original.session);
     let mut value=serde_json::to_value(&saved).unwrap();value["checked"]=100.into();
     let changed:RecoveryAdmission=serde_json::from_value(value).unwrap();assert!(changed.restore().is_err());
+}
+
+#[cfg(test)]
+mod follower_minimum_bid_tests {
+    use super::*;
+    fn intent(from: u64, to: u64, amount_from: u64, amount_to: u64, min_bid_amount: u64) -> Result<LocalTradeIntent> {
+        let terms = Offer { protocol_version: 8, coin_from: from, coin_to: to, amount_from, amount_to, min_bid_amount, time_valid: 3600,
+            lock_type: 2, lock_value: 172800, swap_type: 5, message_nets: "nostr".into() };
+        LocalTradeIntent::new([1; 32], [2; 32], terms, [5; 20], 5000, SignerRole::Follower, Direction::from_offer_ids(from, to)?)
+    }
+    #[test]
+    fn a_stock_offer_with_minimum_bid_0_001_and_amount_0_005_is_taken_whole() {
+        let taken = intent(3, 9, 500_000, 25_000_000_000_000, 100_000).unwrap();
+        // The approval binds the offer's own terms: the bid is the full 0.005 LTC, never the minimum.
+        assert_eq!(taken.terms.amount_from, 500_000);
+        assert_eq!(taken.terms.min_bid_amount, 100_000);
+        assert_ne!(taken.commitment(), intent(3, 9, 500_000, 25_000_000_000_000, 500_000).unwrap().commitment());
+        assert!(intent(3, 9, 500_000, 25_000_000_000_000, 500_000).is_ok());
+    }
+    #[test]
+    fn a_minimum_bid_of_zero_or_above_the_amount_is_refused() {
+        assert!(intent(3, 9, 500_000, 25_000_000_000_000, 500_001).is_err());
+        assert!(intent(3, 9, 500_000, 25_000_000_000_000, 0).is_err());
+    }
+    #[test]
+    fn each_coin_uses_its_own_stock_floor() {
+        assert!(intent(3, 9, 100_000, 25_000_000_000_000, 100_000).is_err());
+        assert!(intent(3, 9, 500_000, 100_000_000, 100_000).is_err());
+        assert!(intent(2, 6, 500_000, 500_000_000, 100_000).is_err());
+        assert!(intent(2, 6, 500_000, 1_000_000_000, 100_000).is_err());
+        assert!(intent(2, 6, 500_000, 1_000_000_001, 100_000).is_ok());
+    }
 }
