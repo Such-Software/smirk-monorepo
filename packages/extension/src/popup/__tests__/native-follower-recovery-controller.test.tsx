@@ -30,7 +30,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let authCanceled=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
- let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
+ let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure:unknown=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
  const historical={addresses:wallet.addresses,metadata:metadata(),validUntil:Math.floor(Date.now()/1000)+120,
   assertCurrent(){if(!live)throw Error('Historical custody revoked');portableScope?.assertCurrent();},
@@ -39,7 +39,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>probeResult,
+ const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),depositNotYet:(error:any)=>error?.cause==="WOW deposit confirmations insufficient",
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -53,7 +53,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   async observeFollowerClaimCredit(actualHost:any){assert.equal(actualHost,host);calls.push('observe-claim-credit');const action=scope.action();action.assertCurrent();await executing?.promise;action.assertCurrent();if(executionFailure)throw Error('Synthetic observation failure');return {state:'verified',transaction32:hash(22),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false};},
   captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
-  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw Error('Synthetic native refusal');
+  async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw executionFailure===true?Error('Synthetic native refusal'):executionFailure;
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },
   async authorizeOperation(){calls.push('authorize');await auth?.promise;if(authCanceled)throw operationCanceled('Password canceled');},
@@ -64,7 +64,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
   cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
-  revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(){executionFailure=true;}};
+  revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(error?:unknown){executionFailure=error===undefined?true:error;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
 test('opening uses the fixed wallet codec and restore host without network, signing or funding',async()=>{const f=await fixture(),controller=await f.open();assert.deepEqual(f.calls,['codec','restore']);assert.equal(controller.view().phase,'restored');assert.equal((controller as any).fund,undefined);await assert.rejects(controller.request('fund-wow' as any));await controller.close();assert.deepEqual(f.calls.slice(-2),['native-close','codec-close']);});
@@ -159,7 +159,12 @@ test('reverse authenticated restore uses historical support without new funding 
  for(const state of ['pending','unreachable'] as const){probeResult=state;await controller.request('observe-deposit');
   assert(!f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,state);}
  probeResult='ready';
- await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));assert.equal(controller.view().depositWait,null);
+ // Native verification refusing too few confirmations is the same not-yet: recovery stays open.
+ f.failExecution({kind:'Refused',cause:'WOW deposit confirmations insufficient'});
+ await controller.request('observe-deposit');assert(f.calls.includes('execute-observe-deposit'));
+ assert.equal(controller.view().closed,false);assert.equal(controller.view().depositWait?.state,'pending');assert(!f.calls.includes('native-close'));
+ f.failExecution(false);
+ await controller.request('observe-deposit');assert.equal(controller.view().depositWait,null);
  f.revokeReverse();const before=f.calls.slice();assert.throws(()=>controller.request('observe-deposit'));assert.deepEqual(f.calls,before);
  await controller.close();assert(f.calls.includes('native-close'));
 });

@@ -75,3 +75,13 @@ test('a different taker or a detached session receives nothing',async()=>{
  assert.throws(()=>s.pilot.approveFunding(s.identity));
  s.view.phase='selected';s.pilot.attach(s.identity,'100');s.pilot.detach();s.view.phase='connect-prepared';s.pilot.kick();await drain();assert.deepEqual(s.calls,[]);
 });
+
+test('deposit polls back off after not-yet answers so the browser does not throttle the extension',async()=>{
+ const { pollDelayMs } = await import('../native-taker-autopilot');
+ assert.equal(pollDelayMs({depositWait:null},0),1500);
+ assert.equal(pollDelayMs({depositWait:null},3),20000);
+ assert.equal(pollDelayMs({depositWait:{attempts:1,confirmations:null,reason:'pending'}},1),30000);
+ assert.equal(pollDelayMs({depositWait:{attempts:3,confirmations:2,reason:'pending'}},3),50000);
+ assert.equal(pollDelayMs({depositWait:{attempts:9,confirmations:8,reason:'pending'}},9),60000);
+ assert.equal(pollDelayMs({depositWait:{attempts:1,confirmations:null,reason:'unreachable'}},1),60000);
+});

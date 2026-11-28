@@ -17,7 +17,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
 import {promptOperationPassword} from './operation-password-dialog';
 import {operationCanceled,isOperationCanceled} from './operation-cancellation';
-import {probePrivacyEvidence} from './native-evidence-probe';
+import {depositNotYet,probePrivacyEvidence} from './native-evidence-probe';
 export interface NativeFollowerRecoveryScope {readonly signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}
 export interface NativeFollowerRecoveryView {
  readonly closed:boolean;readonly busy:boolean;readonly foregroundSuspended:boolean;readonly mode:'same-profile'|'historical-only';
@@ -28,7 +28,7 @@ export interface NativeFollowerRecoveryView {
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
  /** Set when the deposit evidence endpoint said "not yet" (mempool 503) or did not answer. Check again later. */
- readonly depositWait?:Readonly<{state:'pending'|'unreachable';checkedAt:number|null}>|null;
+ readonly depositWait?:Readonly<{state:'pending'|'unreachable';checkedAt:number|null;confirmations?:number|null}>|null;
 }
 const labels:Readonly<Record<FollowerEconomicAction,string>>=Object.freeze({
  'observe-deposit':'Verify the original WOW payment','prepare-claim':'Verify the maker release and prepare the Litecoin claim',
@@ -51,7 +51,7 @@ export class NativeFollowerRecoveryController {
  #codec:NativeFollowerBackupCodec|undefined;#handle:Awaited<ReturnType<typeof restoreFollowerRecovery>>|undefined;
  #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;#claimCredit:FollowerClaimCredit|null=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
- #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#depositWait:Readonly<{state:'pending'|'unreachable';checkedAt:number|null}>|null=null;#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
+ #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#depositWait:Readonly<{state:'pending'|'unreachable';checkedAt:number|null;confirmations:number|null}>|null=null;#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
  #checkingHistorical=false;
  #reverseSource:Awaited<ReturnType<typeof captureReverseHistoricalSource>>|undefined;
  #lastWall:number;#lastMono:number;#actionTimer:ReturnType<typeof setTimeout>|undefined;readonly #abort=()=>{void this.close().catch(()=>{});};
@@ -149,6 +149,9 @@ export class NativeFollowerRecoveryController {
   this.#metadata=metadata;this.#effect=effect;
   this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-refund'?'refund-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
  }
+ #waitDeposit(state:'pending'|'unreachable',confirmations:number|null):void{
+  this.#depositWait=Object.freeze({state,checkedAt:state==='pending'?Date.now():this.#depositWait?.checkedAt??null,confirmations:confirmations??this.#depositWait?.confirmations??null});
+ }
  request(action:FollowerEconomicAction,digest32?:string):Promise<void>{
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));
   if(!Object.hasOwn(labels,action)||(action==='prepare-claim'?typeof digest32!=='string'||!this.#messages.has(digest32):digest32!==undefined))return Promise.reject(new Error('Native recovery action is unavailable.'));
@@ -167,7 +170,7 @@ export class NativeFollowerRecoveryController {
     if(typeof txid==='string'){
      const probe=await probePrivacyEvidence({client:api,signal:epoch.signal,assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:(terminal:Promise<void>)=>this.#trackTerminal(terminal)},txid);
      epoch.assertCurrent();this.#check();
-     if(probe==='pending'||probe==='unreachable'){this.#depositWait=Object.freeze({state:probe,checkedAt:probe==='pending'?Date.now():this.#depositWait?.checkedAt??null});return;}
+     if(probe.state==='pending'||probe.state==='unreachable'){this.#waitDeposit(probe.state,probe.confirmations);return;}
     }
     this.#depositWait=null;
    }
@@ -196,6 +199,8 @@ export class NativeFollowerRecoveryController {
   });
   this.#track(work);
   const result=work.catch(async primary=>{
+   // Native verification's "confirmations insufficient" is not yet, not a failure: recovery stays open.
+   if(action==='observe-deposit'&&depositNotYet(primary)){let current=false;try{this.#check();current=true;}catch{/* a stale owner must retire */}if(current){this.#waitDeposit('pending',null);return;}}
    if(action.startsWith('dispatch-')&&!entered&&isOperationCanceled(primary)){
     let current=false;try{this.#check();this.#foreground.assertCurrent();current=true;}catch{/* A stale owner must retire. */}
     if(current)throw primary;

@@ -3,7 +3,9 @@ import {nativeChainPair} from '@smirk/core';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
-import { transientEvidenceError } from './native-evidence-probe';
+import { depositNotYet, transientEvidenceError, type EvidenceProbe, type ProbeOutcome } from './native-evidence-probe';
+/** A probe answers a bare state or a state with the observed confirmation count. */
+export type EvidenceProbeAnswer=EvidenceProbe|ProbeOutcome;
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
 import type { FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -24,7 +26,7 @@ export interface NativeFollowerIo {
   listen(receive:(wire:Uint8Array)=>void):NativeMakerRelayListener;
   readLtc(request:NativeFollowerLtcRequest):Promise<string>;
   /** Optional preflight: is the privacy-coin deposit evidence readable yet? 'pending' never ends the session. */
-  probePrivacyEvidence?(transaction32:string):Promise<'ready'|'pending'|'unreachable'|'refused'>;
+  probePrivacyEvidence?(transaction32:string):Promise<EvidenceProbeAnswer>;
   subscribeForegroundSuspension(listener:()=>void):()=>void;
   suspendForeground():Promise<void>;
   resumeForeground():void;
@@ -59,8 +61,11 @@ export interface NativeFollowerView {
   readonly lastCheckedAt?:number|null;
   /** 'reconnecting' after a relay listener ended without its normal window elapsing. */
   readonly relay?:'idle'|'listening'|'reconnecting';
-  /** Set while the deposit evidence endpoint says "not yet" (mempool 503, network error). Never a failure. */
-  readonly depositWait?:Readonly<{attempts:number}>|null;
+  /**
+   * Set while the deposit is not verifiable yet: mempool 503, a throttled or failed request, or fewer confirmations
+   * than native verification needs. Never a failure. `confirmations` is the last observed count, when known.
+   */
+  readonly depositWait?:Readonly<{attempts:number;confirmations:number|null;reason:'pending'|'unreachable'}>|null;
 }
 export class NativeFollowerCoordinatorRefusal extends Error {
   constructor(readonly cause:'owner'|'closed'|'phase'|'busy'|'candidate'|'bounds'|'foreground'|'operation'|'retirement'){
@@ -86,7 +91,7 @@ export class NativeFollowerCoordinator {
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
   #depositOutcome:NativeFollowerView['depositOutcome']='none'; #economic:NativeFollowerEconomicResult|null=null; #claimCredit:FollowerClaimCredit|null=null; #lockWait:NativeFollowerView['lockWait']=null; #claimObservedAt:number|null=null;
-  #closedFrom:NativeFollowerPhase|null=null; #depositWait:Readonly<{attempts:number}>|null=null; #lastCheckedAt:number|null=null; #relayEnded:'elapsed'|'closed'|'unknown'|'limit'|null=null;
+  #closedFrom:NativeFollowerPhase|null=null; #depositWait:Readonly<{attempts:number;confirmations:number|null;reason:'pending'|'unreachable'}>|null=null; #lastCheckedAt:number|null=null; #relayEnded:'elapsed'|'closed'|'unknown'|'limit'|null=null;
   readonly #removeForeground:()=>void; readonly #abort=()=>{void this.close().catch(()=>{});};
   constructor(owner:OwnedInitialActiveFollowerHandle,io:NativeFollowerIo){
     if(!owner||typeof owner.prepareConnectOnce!=='function'||typeof owner.prepareClaim!=='function'||typeof owner.prepareWowDeposit!=='function')throw new NativeFollowerCoordinatorRefusal('owner');
@@ -254,15 +259,24 @@ export class NativeFollowerCoordinator {
     return this.#run(async()=>{this.#dispatched.add('deposit');const result=await this.#owner.broadcastWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';});}
   reconcileDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown');return this.#run(async()=>{const result=await this.#owner.reconcileWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';},false);}
   observeDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{
-    // A mempool deposit reads as 503 NODE_UNAVAILABLE. Ask first, so "not yet" never reaches the native owner, which
-    // would journal it as a refusal and end the session. Only a readable report goes on to native verification.
+    // A mempool deposit reads as 503 NODE_UNAVAILABLE, and a mined one with fewer than ten confirmations is refused
+    // by native verification. Ask first, so "not yet" never reaches the native owner, which would journal it as a
+    // refusal and end the session. Only a report with enough confirmations goes on to native verification.
+    const waiting=(reason:'pending'|'unreachable',confirmations:number|null)=>{
+      this.#depositWait=Object.freeze({attempts:(this.#depositWait?.attempts??0)+1,confirmations:confirmations??this.#depositWait?.confirmations??null,reason});
+      if(reason==='pending')this.#checked();this.#emit();};
     const txid=this.#signedDeposit?.txid32;
     if(txid&&this.#io.probePrivacyEvidence){
-      let probe:'ready'|'pending'|'unreachable'|'refused';try{probe=await this.#io.probePrivacyEvidence(txid);}catch(error){this.#check();if(!transientEvidenceError(error))throw error;probe='unreachable';}
+      let answer:ProbeOutcome;
+      try{const raw=await this.#io.probePrivacyEvidence(txid);answer=typeof raw==='string'?{state:raw,confirmations:null}:raw;}
+      catch(error){this.#check();if(!transientEvidenceError(error))throw error;answer={state:'unreachable',confirmations:null};}
       this.#check();
-      if(probe==='pending'||probe==='unreachable'){this.#depositWait=Object.freeze({attempts:(this.#depositWait?.attempts??0)+1});if(probe==='pending')this.#checked();this.#emit();return;}
+      if(answer.state==='pending'||answer.state==='unreachable'){waiting(answer.state,answer.confirmations);return;}
     }
-    this.#economic=await this.#owner.observeDeposit();this.#check();this.#checked();this.#depositWait=null;this.#phase='deposit-observed';});}
+    // The owner's own "confirmations insufficient" is the same not-yet, should the floors ever disagree.
+    try{this.#economic=await this.#owner.observeDeposit();}
+    catch(error){this.#check();if(depositNotYet(error)){waiting('pending',null);return;}throw error;}
+    this.#check();this.#checked();this.#depositWait=null;this.#phase='deposit-observed';});}
   prepareClaim(digest32:string):Promise<void>{this.#require('deposit-observed');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='claim')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
     return this.#run(async()=>{this.#economic=await this.#owner.prepareClaim(selected.wire);this.#check();this.#phase='claim-ready';});}
   prepareSwipe():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSwipe();this.#check();this.#phase='swipe-ready';});}

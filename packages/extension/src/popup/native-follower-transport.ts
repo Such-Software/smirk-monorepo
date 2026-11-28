@@ -1,7 +1,7 @@
 /** Fixed selected-relay transport under one captured wallet and backend. */
 import { api } from '@smirk/core';
 import { readSettlementLtcEvidence } from '../../../core/dist/swaps/basicswap/settlement-transport.js';
-import { probePrivacyEvidence, type EvidenceProbe } from './native-evidence-probe';
+import { probePrivacyEvidence, type ProbeOutcome } from './native-evidence-probe';
 import type { NativeChainPair } from '@smirk/core';
 import { NATIVE_PEER_LISTEN_SECONDS, NativeMakerRelay, nativeMakerRelaySelection } from './native-maker-relay';
 import { NativeSwapForeground } from './native-swap-foreground';
@@ -45,7 +45,7 @@ export function nativeFollowerTransport(scope:NativeFollowerTransportScope,urls:
       const end=await Promise.allSettled([...owned]);if(!owned.size||end.some(row=>row.status==='rejected'))throw Error('Native taker evidence terminal is unknown.');
       if(failed)throw primary;captured.assertCurrent();if(!result?.data||result.error)throw Error('Native taker evidence is unavailable.');return JSON.stringify(result.data);
     },
-    async probePrivacyEvidence(transaction32:string):Promise<EvidenceProbe>{
+    async probePrivacyEvidence(transaction32:string):Promise<ProbeOutcome>{
       const captured=capture(),owned=new Set<Promise<void>>();
       const result=await probePrivacyEvidence({client:api,...(scope.pair?{pair:scope.pair}:{}),signal:captured.signal,assertCurrent:captured.assertCurrent,trackTerminal(terminal){owned.add(terminal);track(terminal);}},transaction32);
       await Promise.allSettled([...owned]);captured.assertCurrent();return result;

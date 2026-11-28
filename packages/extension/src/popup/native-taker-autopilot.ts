@@ -32,6 +32,17 @@ export interface TakerAutopilotHost {
   readonly clearTimeout?: (handle: unknown) => void;
 }
 const POLL_FIRST_MS = 1500, POLL_NEXT_MS = 20000;
+/**
+ * After the evidence endpoint says not yet, wait longer: repeated 5xx answers make Chrome throttle the extension's
+ * requests ("Request throttled"). 30 s, then 40 s and 50 s, capped at 60 s; a failed or throttled request waits 60 s.
+ */
+export function pollDelayMs(view: Pick<NativeFollowerView, 'depositWait'>, polls: number): number {
+  if (polls === 0) return POLL_FIRST_MS;
+  const wait = view.depositWait;
+  if (!wait) return POLL_NEXT_MS;
+  if (wait.reason === 'unreachable') return 60000;
+  return Math.min(60000, 30000 + 10000 * Math.max(0, wait.attempts - 1));
+}
 const keyOf = (view: NativeFollowerView, step: AutoStep) => `${view.phase}:${step.action}:${step.id ?? ''}:${view.listening}:${view.backupFile.phase}:${view.backupVersion}`;
 
 export class TakerAutopilot {
@@ -82,7 +93,7 @@ export class TakerAutopilot {
       if (this.#timer !== undefined && this.#timerKey === key) return;
       this.#clearTimer(); this.#timerKey = key;
       const set = this.#host.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
-      this.#timer = set(() => { this.#timer = undefined; this.#timerKey = ''; this.#polls++; this.#fire(step, null); }, this.#polls === 0 ? POLL_FIRST_MS : POLL_NEXT_MS);
+      this.#timer = set(() => { this.#timer = undefined; this.#timerKey = ''; this.#polls++; this.#fire(step, null); }, pollDelayMs(view, this.#polls));
       return;
     }
     if (key === this.#lastKey) return;

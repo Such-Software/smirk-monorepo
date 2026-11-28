@@ -155,3 +155,12 @@ test('with a session autopilot the panel only records consent and leaves the ste
   click(primary);assert.deepEqual(approvals,[undefined,'500000000']);
  }finally{m.done();}
 });
+
+test('the deposit wait shows the observed confirmation count',()=>{
+ const m=mount();
+ try{
+  const taker={...baseTaker,phase:'deposit-submitted',depositOutcome:'submitted',signedDeposit:{operation32:'aa'.repeat(32),txid32:'bb'.repeat(32),feeAtoms:'50'},depositWait:{attempts:3,confirmations:4,reason:'pending'}};
+  m.draw(props({view:{...baseView,taker,takerTerms:terms}}));
+  assert.match(m.root.textContent,/Your WOW lock has 4 of 10 confirmations\./);
+ }finally{m.done();}
+});
