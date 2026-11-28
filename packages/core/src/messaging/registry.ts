@@ -21,10 +21,40 @@ import type { MessagingProvider } from './provider';
  * damus/nos.lol. A self-hoster could not prevent it. Callers must now opt in
  * explicitly by passing this (or their own list) to `initSmirkMessaging`.
  */
-export const DEFAULT_PUBLIC_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol'];
+export const DEFAULT_PUBLIC_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
+
+/** Upper bound on a relay list we did not write (operator or recipient). */
+export const MAX_FOREIGN_RELAYS = 8;
+
+const relayKey = (url: string): string => {
+  try { return new URL(url).toString().toLowerCase(); } catch { return url; }
+};
+
+/**
+ * Keep the usable entries of a relay list from an untrusted document: `wss:`
+ * URLs (plus `ws:` for a loopback development relay) with no credentials,
+ * deduplicated and bounded. Anything else is dropped, never repaired.
+ */
+export function sanitizeRelayList(value: unknown, max = MAX_FOREIGN_RELAYS): string[] {
+  if (!Array.isArray(value)) return [];
+  const out = new Map<string, string>();
+  for (const entry of value) {
+    if (typeof entry !== 'string' || entry.length > 256) continue;
+    let url: URL;
+    try { url = new URL(entry.trim()); } catch { continue; }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) continue;
+    if (url.username || url.password || !url.hostname) continue;
+    if (!out.has(relayKey(entry.trim()))) out.set(relayKey(entry.trim()), entry.trim());
+    if (out.size >= max) break;
+  }
+  return [...out.values()];
+}
 
 let provider: MessagingProvider = new NostrMessagingProvider();
 let activeRelays: string[] = [];
+/** Public relays a user MAY consent to. Never contacted without that consent. */
+let interopRelays: string[] = [];
 /** Whether `initSmirkMessaging` has run. Distinguishes "configured to none"
  *  from "not configured yet"; both must stay silent. */
 let configured = false;
@@ -38,6 +68,15 @@ export interface MessagingInit {
    * {@link DEFAULT_PUBLIC_RELAYS} to opt into cross-wallet reachability.
    */
   publicRelays?: string[] | undefined;
+  /**
+   * The operator's choice of public relays for reaching people outside this
+   * server (capabilities `messaging.public_relays`). Unlike `publicRelays`,
+   * these never join the active set: they are only candidates, and nothing
+   * contacts them until the user consents (see {@link publicDmRelays}). Omitted
+   * or empty, as on a backend that predates the field, the candidates are
+   * {@link DEFAULT_PUBLIC_RELAYS}.
+   */
+  interopRelays?: unknown;
 }
 
 /** Configure the active relay set: the operator's relay plus any opted-in interop. */
@@ -47,7 +86,41 @@ export function initSmirkMessaging(config: MessagingInit): void {
   // No `?? DEFAULT_PUBLIC_RELAYS`: silence is the safe default, not damus.
   for (const r of config.publicRelays ?? []) relays.add(r);
   activeRelays = [...relays];
+  // No home relay means messaging is off here, so there is nothing to consent
+  // to. This also makes the bare "clear" call on a backend switch drop the
+  // previous operator's list.
+  const sanctioned = sanitizeRelayList(config.interopRelays);
+  const active = new Set(activeRelays.map(relayKey));
+  interopRelays = config.relayUrl
+    ? (sanctioned.length ? sanctioned : DEFAULT_PUBLIC_RELAYS).filter((r) => !active.has(relayKey(r)))
+    : [];
   configured = true;
+}
+
+/**
+ * The messaging init for a backend's advertised `messaging` capability. Every
+ * shell surface goes through this, so they cannot disagree about the relay
+ * set. A backend that predates `public_relays`, or advertises no relay at all,
+ * yields an init with no operator list.
+ */
+export function messagingInitFromCapabilities(
+  messaging: { relay_url?: string | undefined; public_relays?: unknown } | null | undefined,
+): MessagingInit {
+  return {
+    ...(messaging?.relay_url ? { relayUrl: messaging.relay_url } : {}),
+    publicRelays: [],
+    interopRelays: sanitizeRelayList(messaging?.public_relays),
+  };
+}
+
+/**
+ * The public relays the user may be asked to use for someone outside this
+ * server. A CANDIDATE list: callers pass it to the network only behind an
+ * explicit `allowPublicRelays` / `includePublicRelays`, which a shell sets from
+ * the user's consent and never by default.
+ */
+export function publicDmRelays(): string[] {
+  return [...interopRelays];
 }
 
 /**
