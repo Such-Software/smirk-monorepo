@@ -541,7 +541,14 @@ export class NativeSwapSession {
     });
   }
   prepareOffer(): Promise<void> { return this.#run(async () => { await this.#owner().prepareOffer(); }); }
-  publishOffer(): Promise<void> { return this.#run(async () => { await this.#owner().publish('offer'); }); }
+  publishOffer(): Promise<void> {
+    return this.#run(async () => {
+      const maker = this.#owner(), startListening = maker.view().phase === 'offer-prepared';
+      await maker.publish('offer');
+      this.#check();
+      if (startListening && this.#maker === maker && !maker.view().foregroundSuspended) maker.listen();
+    });
+  }
   async publicStockCase():Promise<FirstNativeLeaderPublicCase> {
     const maker=this.#owner();let value:FirstNativeLeaderPublicCase|undefined,verifiedRevision:number|undefined;
     await this.#run(async revision=>{
@@ -991,7 +998,12 @@ export class NativeSwapSession {
     if(action==='take-handoff'&&maxWowFeeAtoms!==this.#reverseMakerMaxFee)return Promise.reject(new NativeSwapSessionRefusal('changed'));
     return this.#run(async revision=>{if(this.#revision!==revision||this.#reverseMaker!==parent||this.#reverseMakerOwner!==owner||!this.#reverseCurrent('maker'))return refuse('changed');
       switch(action){
-        case 'prepare-offer':await parent.prepareOffer(NATIVE_SWAP_DISCOVERY_RECIPIENT);break;case 'publish-offer':await parent.publishOffer();break;
+        case 'prepare-offer':await parent.prepareOffer(NATIVE_SWAP_DISCOVERY_RECIPIENT);break;case 'publish-offer':{
+          const startListening=parent.view().phase==='offer-prepared';
+          await parent.publishOffer();this.#check();
+          if(startListening&&this.#reverseMaker===parent&&this.#reverseCurrent('maker')&&!parent.view().foregroundSuspended)parent.listen();
+          break;
+        }
         case 'listen':parent.listen();break;case 'stop-listening':await parent.stopListening();break;case 'answer-connect':await parent.answerConnect(id!);break;
         case 'publish-ack':await parent.publishAck();break;
         case 'accept-intent':{

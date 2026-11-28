@@ -50,9 +50,9 @@ function reverseTransport(scope:NativeReverseTransportScope,urls:readonly string
    }catch(error){failed=true;primary=error;}
    try{leaseClose?.();}catch(cleanup){if(failed)throw new AggregateError([primary,cleanup],'Reverse publication and lease retirement failed.');throw cleanup;}
    if(failed)throw primary;if(!result)throw Error('Reverse publication outcome is unavailable.');return result;},
-  listen(receive){check();if(suspending)throw Error('Reverse transport suspended.');const author=scope.peerAuthor();if(author!==null&&(!/^[0-9a-f]{64}$/.test(author)||!/[1-9a-f]/.test(author)))throw Error('Reverse peer identity is unavailable.');
+  listen(receive,onSubscriptions){check();if(suspending)throw Error('Reverse transport suspended.');const author=scope.peerAuthor();if(author!==null&&(!/^[0-9a-f]{64}$/.test(author)||!/[1-9a-f]/.test(author)))throw Error('Reverse peer identity is unavailable.');
    const relay=new NativeMakerRelay(capture(),relays);active.add(relay);let listener;
-   try{listener=relay.listen(message=>{check();receive(message.wire);},NATIVE_PEER_LISTEN_SECONDS,author??undefined);}catch(error){void release(relay).catch(()=>{});throw error;}
+   try{listener=relay.listen(message=>{check();receive(message.wire);},NATIVE_PEER_LISTEN_SECONDS,author??undefined,onSubscriptions);}catch(error){void release(relay).catch(()=>{});throw error;}
    const owned=listener;let ending:Promise<void>|undefined;const close=()=>ending??=(async()=>{await owned.close();await release(relay);})();
    void owned.done.then(close,close).catch(()=>{});return Object.freeze({done:owned.done,close});},
   suspendForeground(){if(closing)return closing;if(suspending)return suspending;let yes!:()=>void,no!:(error:unknown)=>void;

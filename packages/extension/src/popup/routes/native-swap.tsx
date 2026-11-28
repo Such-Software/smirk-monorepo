@@ -316,7 +316,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   }:{})};
  const section = route.current.split('/')[2] ?? 'my-offers';
  // The draft keeps which coin the user pays; each view maps it to its own protocol direction.
- const pays:'utxo'|'privacy'=props.draft.pay??(section==='browse'?'privacy':'utxo');
+ const defaultBrowsePay = !props.takerAuthoringAvailable && props.reverseRequesterAvailable ? 'utxo' : 'privacy';
+ const defaultMakerPay = props.availability.state === 'unavailable' && props.reverseMakerAvailable ? 'privacy' : 'utxo';
+ const pays = props.draft.pay ?? (section === 'browse' ? defaultBrowsePay : defaultMakerPay);
  const direction=(section==='browse'?pays==='privacy':pays==='utxo')?'ltc-for-wow' as const:'wow-for-ltc' as const;
  const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
  const tradeFixed=Boolean(view?.maker||view?.taker||reverseActive||view?.settlement.state==='ready');
@@ -478,9 +480,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
-   {!view?.reverseMaker&&<><h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
+   {!view?.reverseMaker&&<><h2>Create an offer</h2>
     {field('receiveWow',`${privacySymbol} to give`)}{field('sendLtc',`${utxoSymbol} to receive`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
-    <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
+    <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
@@ -527,10 +529,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {firstMaker.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet surface</Button>}
    </div>}
    {!view?.maker && !firstMaker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
-    <h2>Create an offer</h2><p>Choose how much to exchange. Drafting does not reserve funds.</p>
+    <h2>Create an offer</h2>
     {field('sendLtc', `You give · ${utxoSymbol}`)}{field('receiveWow', `You receive · ${privacySymbol}`)}<p data-testid="native-draft-rate">Indicative rate: {rateText}</p>
-    <details class="native-swap-card"><summary>Advanced settings · fees and offer duration</summary><div class="native-swap-stack">
-    <p>Starting fee suggestions are editable. Exact transaction fees require a later review.</p>
+    <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to 3)
      <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}

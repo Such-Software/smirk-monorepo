@@ -86,3 +86,13 @@ test('explicit later listens retain the phase history floor and collect a still-
   const s=scope(),relay=new NativeMakerRelay(s.value,[`ws://127.0.0.1:${(server.address() as {port:number}).port}`]);
   try{for(let index=0;index<2;index++){let deliver!:()=>void;const incoming=new Promise<void>(resolve=>{deliver=resolve;}),listener=relay.listen(message=>{assert.equal(message.eventId,old.id);deliver();});await incoming;await listener.close();}assert.deepEqual(requests,[s.value.historyStart,s.value.historyStart]);assert(requests.every(since=>since<now-60));}finally{await relay.close();}
 });
+
+test('only the current relay subscription confirms listening and CLOSED removes it',async t=>{
+  fake(t); const s=scope(),relay=new NativeMakerRelay(s.value,['wss://relay.example']);
+  const counts:number[]=[];const listener=relay.listen(()=>{},30,undefined,count=>counts.push(count));
+  await tick(); const socket=Socket.all[0]!,id=JSON.parse(socket.sent[0]!)[1];
+  assert.deepEqual(counts,[]);socket.message(['EOSE','another']);assert.deepEqual(counts,[]);
+  socket.message(['EOSE',id]);socket.message(['EOSE',id]);assert.deepEqual(counts,[1]);
+  socket.message(['CLOSED',id,'restricted']);assert.equal(await listener.done,'unknown');assert.deepEqual(counts,[1,0]);
+  await listener.close();await relay.close();
+});

@@ -1026,7 +1026,10 @@ function App() {
   const openNativeView = async () => {
     const target = findActiveSwapWindow(activeWindowScope);
     if (target) { await target.open(); return; }
-    await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers');
+    if (ACTION_POPUP && (nativeEntry === 'browse' || nativeEntry === 'my-offers')) {
+      await openNativePersistent(nativeEntry); return;
+    }
+    await router.navigate(nativeEntry === 'browse' ? 'swap/native/browse' : nativeEntry === 'my-offers' ? 'swap/native/my-offers' : 'swap/native/saved');
   };
   const unlockNativeWallet = async (password: string, extendForMs?: number) => {
     const origin = walletStateRef.current;
@@ -1096,13 +1099,14 @@ function App() {
     if (api.getBaseUrl() !== DEFAULT_BACKEND.url || api.getWalletApiStyle() !== DEFAULT_BACKEND.apiStyle) throw new Error('The selected backend has no matching saved choice.');
     return null;
   };
-  const openNativePersistent = async () => {
+  const openNativePersistent = async (destination?: 'browse' | 'my-offers') => {
     if (!ACTION_POPUP) return;
     const target = findActiveSwapWindow(activeWindowScope);
     if (target) { await target.open(); return; }
     const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     if (nativeManagerRef.current) throw new Error('Close the current swap view before opening another surface.');
-    const captured = captureNativeDraft(), route = await router.get(), saved = route.current === 'swap/native/saved';
+    const captured = captureNativeDraft(), route = await router.get();
+    const saved = destination === undefined && route.current === 'swap/native/saved';
     const currentTransfer = async () => {
       assertNativeDraft(captured); const next = await router.get(); assertNativeDraft(captured);
       if (nativeManagerRef.current || next.current !== route.current || nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style)
@@ -1113,7 +1117,7 @@ function App() {
     const chosenAt = await readNativeBackendChoice(); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
     const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
-      backendChosenAt: chosenAt, expiresAtMs, action: saved ? 'saved' : route.current === 'swap/native/browse' ? 'browse' : 'draft', savedId: null, draft }, Date.now());
+      backendChosenAt: chosenAt, expiresAtMs, action: saved ? 'saved' : (destination === 'browse' || route.current === 'swap/native/browse') ? 'browse' : 'draft', savedId: null, draft }, Date.now());
     const id = crypto.randomUUID();
     await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The wallet or backend changed before opening the persistent surface.'); }
@@ -2888,9 +2892,10 @@ function App() {
     );
   }
 
-  const nativeEntry = readNativeSwapEntry({ persistent: !ACTION_POPUP,
+  // New trades opened from the action popup hand off to a persistent wallet tab.
+  const nativeEntry = readNativeSwapEntry({ persistent: true,
     fullUnlock: walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64,
-    hasRetainedSession: nativeManager !== null });
+    hasRetainedSession: nativeManager !== null, draft: nativeDraft });
   const activeSwapLink = (activeWindow || activeWindowError) && <div>
     {activeWindow && <button data-testid="view-active-swap" onClick={() => {
       setActiveWindowError('');
@@ -2965,7 +2970,7 @@ function App() {
             /></>
           ),
           swap: <SwapRouter activeSwapLink={activeSwapLink} wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
-            {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
+            {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry === 'saved' ? 'saved' as const : 'authoring' as const } : {})}
             nativeSwap={{ eigenRecovery: eigenCheckpointReader(walletKeystore, walletState.wallet), manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
               onLoadDefaults: async signal => {
                 reconcileNativeContext();
@@ -3019,7 +3024,7 @@ function App() {
                 const manager=await ensureNativeManager();
                 if(nativeCurrentWallet()!==wallet||!sameNativeContextOwner(owner,nativeOwnerNow())||!selected.current()||api.getBackendGeneration()!==epoch||api.getWalletApiStyle()!==style)throw Error('The wallet or backend changed before reviewed initialization.');
                 if(FIRST_ORIGINAL_LEADER_SURFACE==='desktop')await manager.initializeFirstDesktopMaker();else await manager.initializeFirstMaker();
-              }, onFullUnlock: (password: string) => unlockNativeWallet(password), onExtendUnlock: (password: string) => unlockNativeWallet(password, (nativePairCompletionBudgetSeconds(nativeDraftPair(nativeDraftRef.current.draft)) + 1800) * 1000), onCancelUnlock: cancelNativeUnlock, onOpenPersistent: openNativePersistent,
+              }, onFullUnlock: (password: string) => unlockNativeWallet(password), onExtendUnlock: (password: string) => unlockNativeWallet(password, (nativePairCompletionBudgetSeconds(nativeDraftPair(nativeDraftRef.current.draft)) + 1800) * 1000), onCancelUnlock: cancelNativeUnlock, onOpenPersistent: () => openNativePersistent(),
               takerAuthoringAvailable:readNativeSwapSourcePolicy(nativeDraftPair(nativeDraftRef.current.draft)).takerAuthoring==='available',
               onScanOffers:async(relays,signal)=>{
                 signal.throwIfAborted();

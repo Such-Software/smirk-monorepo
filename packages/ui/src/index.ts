@@ -285,6 +285,7 @@ export type { LocalSwapHandlers, LocalSwapView, LocalSwapOperation, LocalSwapBin
 export { ImportRestore, ImportRestoreSummary } from './components/ImportRestore';
 export type { ImportRestorePolicy } from './components/ImportRestore';
 
+export {MakerOfferStatus,useMakerOfferExpired} from './components/MakerOfferStatus';
 export {NativeSwapMaker} from './components/NativeSwapMaker';
 export type {NativeSwapMakerProps,NativeSwapMakerView,NativeSwapMakerPhase,NativeSwapMakerCandidate,NativeSwapMakerBid,NativeSwapMakerActions,NativeSwapAvailability,NativeSwapNotice} from './components/NativeSwapMaker';
 export {NativeSwapSettlement} from './components/NativeSwapSettlement';

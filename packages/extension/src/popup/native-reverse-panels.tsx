@@ -1,6 +1,6 @@
 import {nativeChainPair} from '@smirk/core';
 /** Public reverse negotiation presentation. Every transition returns to the captured coordinator. */
-import {Button} from '@smirk/ui';
+import {MakerOfferStatus,useMakerOfferExpired,Button} from '@smirk/ui';
 import {useEffect,useRef} from 'preact/hooks';
 import {atomicToText} from './format';
 import type {NativeReverseMakerView,NativeReverseRequesterView} from './native-reverse-coordinators';
@@ -16,21 +16,24 @@ function useCurrentView<T extends {readonly phase:string;readonly busy:boolean;r
 }
 export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandoff=false,canAcceptIntent=false}:NativeReverseMakerPanelProps){
  const pair=nativeChainPair(view.offerAmounts.coinFrom,view.offerAmounts.coinTo).pair;
+ const offerExpired=useMakerOfferExpired(view.phase==='offer-prepared'||view.phase==='awaiting-connect'?view.offerExpiresAt:undefined);
  const current=useCurrentView(sourceAvailable,view,onAction),currentResume=useCurrentView(sourceAvailable,view,onAction,true),active=sourceAvailable&&!view.busy&&!view.foregroundSuspended&&view.phase!=='closed';
  const button=(action:ReverseMakerAction,label:string,enabled=true,id?:string)=><Button testid={`reverse-maker-${action}`} disabled={!active||!enabled} onClick={()=>{if(current()&&enabled)onAction(action,id);}}>{label}</Button>;
  return <section data-testid="native-reverse-maker-panel"><h2>Offer {pair.privacy.toUpperCase()} for {pair.utxo.toUpperCase()}</h2>
   <p>Give {atomicToText(view.economicAmounts.wowAtoms,pair.privacy)} {pair.privacy.toUpperCase()} and receive {atomicToText(view.economicAmounts.ltcAtoms,pair.utxo)} {pair.utxo.toUpperCase()}.</p>
-  <p>Offer order: {pair.privacy.toUpperCase()} to {pair.utxo.toUpperCase()}. Your protocol role is follower.</p>
+  <details><summary>Protocol details</summary><p>Your protocol role is follower.</p></details>
+  <MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
+   listening={view.listening} subscribedRelays={view.subscribedRelays} suspended={view.foregroundSuspended} expired={offerExpired}/>
   {!sourceAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
   {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
   {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}
   {view.foregroundSuspended&&<Button testid="reverse-maker-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(currentResume())onAction('resume');}}>Resume swap</Button>}
   {view.phase==='local'&&button('prepare-offer','Prepare offer')}
-  {view.phase==='offer-prepared'&&button('publish-offer','Publish offer')}
-  {view.phase==='awaiting-connect'&&<>{button('publish-offer','Resend cached offer')}{view.connects.map(row=><div key={row.digest32}>{button('answer-connect','Review and answer connection',!view.inboxLimited,row.digest32)}</div>)}</>}
+  {view.phase==='offer-prepared'&&button('publish-offer','Publish offer and listen',!offerExpired)}
+  {view.phase==='awaiting-connect'&&<>{button('publish-offer','Resend cached offer',!offerExpired)}{view.connects.map(row=><div key={row.digest32}>{button('answer-connect','Review and answer connection',!offerExpired&&!view.inboxLimited,row.digest32)}</div>)}</>}
   {view.phase==='ack-prepared'&&button('publish-ack','Send connection reply')}
   {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited&&canAcceptIntent,row.digest32)}</div>)}</>}
-  {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{button('listen','Listen for peer',!view.listening&&!view.inboxLimited)}{button('stop-listening','Stop listening',view.listening)}</div>}
+  {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{view.listening?button('stop-listening','Stop listening'):button('listen','Listen for peer',!offerExpired&&!view.inboxLimited)}</div>}
   {view.phase==='handoff-ready'&&button('take-handoff',`Continue as ${pair.privacy.toUpperCase()}-paying follower`,canHandoff)}
  </section>;
 }

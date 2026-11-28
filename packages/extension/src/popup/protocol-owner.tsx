@@ -710,9 +710,9 @@ function makerIo(s:Session,cache:MakerFrames,relays:readonly string[]):NativeMak
       });
       track(task);return task;
     },
-    listen(onMessage){
+    listen(onMessage,onSubscriptions){
       current();if(suspension)return fail('foreground');receiver??=new NativeMakerRelay(scope(),relays);
-      const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();},NATIVE_PEER_LISTEN_SECONDS);
+      const listener=receiver.listen(message=>{current();onMessage(new Uint8Array(message.wire));current();},NATIVE_PEER_LISTEN_SECONDS,undefined,onSubscriptions);
       listeners.add(listener);
       void listener.done.finally(()=>{const terminal=listener.close();track(terminal);void terminal.finally(()=>listeners.delete(listener)).catch(()=>{});}).catch(()=>{});
       current();return listener;

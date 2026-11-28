@@ -13,6 +13,49 @@ release authority. Compiled settlement WASM does not activate a role.
 The initial design supports both taking and publishing offers. Browse offers
 and My offers share the same settlement, progress and recovery contract.
 
+## Compatibility and the default offer experience
+
+The release target includes making and taking offers with unmodified BasicSwap
+and eigenwallet peers. Record evidence separately for each protocol version,
+network configuration, asset direction and role. A peer appearing in discovery,
+receiving a bid, completing settlement and recovering after interruption are
+four different observations. Each needs a named client on the other end.
+
+Fresh entry should open **Browse** when the wallet can take in the selected
+direction. An in-progress swap, an existing maker draft, or a recovery-only
+installation takes precedence. **My offers** is one step away. For a new offer,
+ask what the user pays, what they receive, and how long the offer lasts. Show
+the runtime that will answer bids and the expiry before publishing. Keep
+protocol and network controls in Advanced. Opening Browse alone does not scan
+relays, reserve funds or start a trade.
+
+| Peer | What qualifies default discovery |
+| --- | --- |
+| BasicSwap | A clean, unmodified client using the installation's default messaging network lists the exact offer on its active order book and returns a bid to Smirk. Also test Nostr-enabled peers directly. Current BasicSwap installations start with SMSG. An acknowledgement from a Nostr relay establishes publication on that relay. |
+| eigenwallet | A stock GUI using ordinary rendezvous discovery finds Smirk without a manually pasted address. Its quote identifies the expected maker, network, price, usable amount range and refund policy. The maker answers through an address reachable by that taker. |
+
+Use one reviewed inventory budget per wallet. Initially publish one offer on
+one qualified protocol. Publishing overlapping offers on both protocols needs
+shared reservations and a way to withdraw remaining capacity before another
+fill can commit. Discovery services may relay announcements or coalesce wake-up
+notifications until expiry. The wallet must independently authenticate a bid,
+check the current offer and reserve its inventory before it can advance.
+Keep spend keys, maker identity keys and settlement authority in the selected
+wallet runtime. For a future linked desktop host, show **Desktop listening**
+only after that host owns the offer and confirms its listener. Losing that
+host pauses the offer locally. A separate monitoring arrangement is needed
+once funds are locked.
+
+For BasicSwap, test both directions through an SMSG route, either native or
+through a user-approved compatible bridge. For eigenwallet, prioritize a
+reachable desktop maker. Later, an extension-only maker can use a reachable
+transport service if it can relay inbound sessions to the wallet while the
+wallet is online. A backend wake-up alone cannot answer a synchronous quote
+or a setup exchange while the browser is closed.
+
+See the upstream [BasicSwap message networks](https://basicswapdex.com/docs/user-guides/message-networks)
+and [eigenwallet maker discovery](https://docs.eigenwallet.org/usage/market_maker_discovery).
+
 ## Chain-view dependency
 
 Keys and signing remain in the wallet. Native swap safety also relies on the

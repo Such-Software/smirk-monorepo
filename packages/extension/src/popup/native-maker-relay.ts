@@ -186,7 +186,7 @@ export class NativeMakerRelay {
       } catch { finish(false); }
     });
   }
-  listen(onMessage: (message: NativeMakerRelayMessage) => void, seconds = 30, author?: string): NativeMakerRelayListener {
+  listen(onMessage: (message: NativeMakerRelayMessage) => void, seconds = 30, author?: string, onSubscriptions?: (count: number) => void): NativeMakerRelayListener {
     if (this.#listening) return refuse('busy');
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > NATIVE_PEER_LISTEN_MAX_SECONDS || author !== undefined && !hash(author)) return refuse('bounds');
     this.#check();
@@ -197,9 +197,15 @@ export class NativeMakerRelay {
     const sockets: OwnedSocket[] = [];
     let resolve!: (outcome: 'elapsed' | 'closed' | 'unknown' | 'limit') => void;
     const done = new Promise<'elapsed' | 'closed' | 'unknown' | 'limit'>(yes => { resolve = yes; });
+    const subscribed = new Set<WebSocket>();
+    const report = () => { try { onSubscriptions?.(subscribed.size); } catch { /* UI health reporting is optional. */ } };
+    const confirm = (socket: WebSocket) => {
+      if (!subscribed.has(socket)) { subscribed.add(socket); report(); }
+    };
     let stopped = false, messages = 0, bytes = 0, closedCount = 0;
     const finish = (outcome: 'elapsed' | 'closed' | 'unknown' | 'limit') => {
       if (stopped) return; stopped = true; clearTimeout(timer); controller.abort();
+      if (subscribed.size) { subscribed.clear(); report(); }
       this.#controller.signal.removeEventListener('abort', canceled);
       sockets.forEach(owned => owned.close());
       void Promise.all(sockets.map(owned => owned.terminal)).then(() => { this.#listening = false; });
@@ -217,6 +223,7 @@ export class NativeMakerRelay {
         const owned = this.#socket(url); sockets.push(owned);
         this.#scope.trackTerminal(owned.terminal);
         const socket = owned.socket;
+        let refused = false;
         socket.addEventListener('open', () => {
           if (stopped) { owned.close(); return; }
           try {
@@ -225,17 +232,25 @@ export class NativeMakerRelay {
           } catch { finish('unknown'); }
         }, { once: true });
         socket.addEventListener('message', event => {
-          if (stopped) return;
+          if (stopped || refused) return;
           messages++;
           if (typeof event.data !== 'string' || event.data.length > MAX_EVENT + 512 || messages > MAX_INGRESS_MESSAGES) { finish('limit'); return; }
           bytes += encoder.encode(event.data).length;
           if (bytes > MAX_INGRESS_BYTES) { finish('limit'); return; }
           try {
             this.#check(); const frame: unknown = JSON.parse(event.data);
-            if (!Array.isArray(frame) || frame.length !== 3 || frame[0] !== 'EVENT' || frame[1] !== subscription) return;
+            if (!Array.isArray(frame) || frame[1] !== subscription) return;
+            if (frame.length === 2 && frame[0] === 'EOSE') { confirm(socket); return; }
+            if (frame.length === 3 && frame[0] === 'CLOSED') {
+              refused = true;
+              if (subscribed.delete(socket)) report();
+              owned.close(); return;
+            }
+            if (frame.length !== 3 || frame[0] !== 'EVENT') return;
             const wire = encoder.encode(JSON.stringify(frame[2]));
             const parsed = parseEvent(wire); this.#live(parsed.expiration);
             if (author !== undefined && parsed.event.pubkey !== author) return;
+            confirm(socket);
             // Recipient, protocol phase and split authentication belong to the
             // same native owner. Do not deduplicate unauthenticated payloads here.
             onMessage(Object.freeze({ wire, frameDigest32: bytesToHex(sha256(wire)), eventId: parsed.event.id, relay: url }));
@@ -243,7 +258,7 @@ export class NativeMakerRelay {
             if (!(error instanceof NativeMakerRelayRefusal) || error.cause !== 'event') finish('unknown');
           }
         });
-        socket.addEventListener('close', () => { closedCount++; if (closedCount === sockets.length) finish('unknown'); }, { once: true });
+        socket.addEventListener('close', () => { if (subscribed.delete(socket)) report(); closedCount++; if (closedCount === sockets.length) finish('unknown'); }, { once: true });
         socket.addEventListener('error', () => finish('unknown'), { once: true });
       }
       if (this.#controller.signal.aborted) finish('closed');

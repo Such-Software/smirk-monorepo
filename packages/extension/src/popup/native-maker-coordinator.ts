@@ -18,7 +18,7 @@ export interface NativeMakerIo {
   readonly relays: readonly string[];
   assertCurrent(): number;
   publish(stage: NativeMakerPublication, frames: readonly NativeMakerCachedFrame[]): Promise<readonly NativeMakerRelayDelivery[]>;
-  listen(onMessage: (wire: Uint8Array) => void): NativeMakerRelayListener;
+  listen(onMessage: (wire: Uint8Array) => void, onSubscriptions?: (count:number) => void): NativeMakerRelayListener;
   subscribeForegroundSuspension(listener: () => void): () => void;
   suspendForeground(): Promise<void>;
   resumeForeground(): void;
@@ -33,6 +33,8 @@ export interface NativeMakerView {
   readonly listening: boolean;
   readonly foregroundSuspended: boolean;
   readonly offerEvent: string | null;
+  readonly offerExpiresAt?: number;
+  readonly subscribedRelays?: number;
   readonly connects: readonly NativePeerCandidate[];
   readonly bids: readonly NativeMakerInboxSummary[];
   readonly recoveryReplies: readonly NativePeerCandidate[];
@@ -83,6 +85,8 @@ export class NativeMakerCoordinator {
   readonly #operations = new Set<Promise<unknown>>();
   #phase: NativeMakerPhase = 'local';
   #offerEvent: string | null = null;
+  #offerExpiresAt: number | undefined;
+  #subscribedRelays = 0;
   #peerDeadline: number | undefined;
   #busy = false;
   #receiving = false;
@@ -186,6 +190,7 @@ export class NativeMakerCoordinator {
   /** Public progress only. Encrypted frames and native handles remain private. */
   view(): NativeMakerView {
     return Object.freeze({ phase: this.#phase, busy: this.#busy, listening: Boolean(this.#listener), foregroundSuspended: this.#foregroundSuspended, offerEvent: this.#offerEvent,
+      ...(this.#offerExpiresAt ? {offerExpiresAt:this.#offerExpiresAt} : {}), subscribedRelays:this.#listener ? this.#subscribedRelays : 0,
       connects: Object.freeze([...this.#connects.values()].map(value => value.receipt)),
       bids: this.#closing ? Object.freeze([]) : this.#inbox.summaries(),
       recoveryReplies: Object.freeze([...this.#replies.values()].map(value => value.receipt)),
@@ -199,7 +204,7 @@ export class NativeMakerCoordinator {
     return this.#run(async producerStarted => {
       producerStarted();
       const frame = await this.#owner.prepareOfferOnce!(this.#discovery); this.#check();
-      try { this.#remember('offer', [this.#message(frame)]); this.#offerEvent = frame.offerEvent; this.#phase = 'offer-prepared'; }
+      try { this.#remember('offer', [this.#message(frame)]); this.#offerEvent = frame.offerEvent; this.#offerExpiresAt = Math.min(frame.semanticDeadline, frame.transportExpiresAt, frame.validUntil); this.#phase = 'offer-prepared'; }
       finally { frame.wire.fill(0); }
       return this.view();
     });
@@ -243,7 +248,10 @@ export class NativeMakerCoordinator {
     void acquisition.then(() => { this.#operations.delete(acquisition); });
     let listener: NativeMakerRelayListener | undefined;
     try {
-      this.#check(); listener = this.#io.listen(wire => this.#receive(wire));
+      this.#check(); this.#subscribedRelays = 0;
+      listener = this.#io.listen(wire => this.#receive(wire), count => {
+        if (listener && this.#listener === listener) { this.#subscribedRelays = count; this.#emit(); }
+      });
       this.#liveListeners.add(listener); this.#check(); this.#listener = listener;
       const owned = listener;
       void owned.done.then(() => {}, () => {}).then(() => this.#retireListener(owned)).then(finish, () => { this.#cleanupFailed = true; finish(); });

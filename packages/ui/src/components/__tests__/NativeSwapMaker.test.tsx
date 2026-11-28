@@ -83,3 +83,15 @@ test('long public identifiers wrap inside the surface and retain full technical 
  const surface=byTestId(root,'native-swap-maker')!;assert.equal(surface.style.overflowWrap,'anywhere');assert.equal(Number.parseFloat(surface.style.minWidth),0);assert.equal(surface.style.maxWidth,'100%');
  assert.ok(root.textContent.includes(row.parentId28));assert.match(root.textContent,/Bid ID:/);
 });
+
+test('publication, live subscriptions, peer discovery and expiry have independent evidence',()=>{
+ const offer={stage:'offer' as const,eventId:hash(1),outcome:'submitted' as const};
+ const status=()=>byTestId(root,'maker-offer-status')!.textContent;
+ show({view:view('awaiting-connect',{deliveries:[offer]})});
+ assert.match(status(),/relay acknowledged/i);assert.match(status(),/Listening is off/);assert.match(root.textContent,/Peers need a shared BasicSwap Nostr relay/);
+ show({view:view('awaiting-connect',{listening:true,subscribedRelays:0})});
+ assert.match(status(),/publication unconfirmed/);assert.match(status(),/confirm the subscription/);
+ show({view:view('awaiting-connect',{listening:true,subscribedRelays:2,deliveries:[offer]})});assert.match(status(),/Listening on 2 relays/);
+ show({view:view('awaiting-connect',{listening:true,subscribedRelays:2,foregroundSuspended:true})});assert.match(status(),/Messaging paused/);
+ show({view:view('awaiting-connect',{offerExpiresAt:Math.floor(Date.now()/1000)-1,deliveries:[offer]})});assert.match(status(),/Offer expired/);
+});

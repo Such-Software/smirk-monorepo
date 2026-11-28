@@ -7,15 +7,31 @@ const source=await readFile(new URL('../index.tsx',import.meta.url),'utf8');
 const tree=ts.createSourceFile('index.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 function callback(name:string){let found:ts.VariableDeclaration|undefined;const visit=(n:ts.Node)=>{if(ts.isVariableDeclaration(n)&&n.name.getText(tree)===name)found=n;ts.forEachChild(n,visit);};visit(tree);assert.ok(found?.initializer);return ts.transpileModule('return ('+found.initializer.getText(tree)+');',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;}
 test('saved entry and authoring entry only navigate, without acquiring a native owner',async()=>{
- for(const [entry,expected] of [['saved','swap/native/saved'],['authoring','swap/native/my-offers']] as const){const paths:string[]=[];const run=new Function('nativeEntry','router',callback('openNativeView'))(entry,{async navigate(v:string){paths.push(v);}});await run();assert.deepEqual(paths,[expected]);}
+ for(const [entry,expected] of [['saved','swap/native/saved'],['browse','swap/native/browse'],['my-offers','swap/native/my-offers']] as const){const paths:string[]=[];const run=new Function('ACTION_POPUP','nativeEntry','findActiveSwapWindow','activeWindowScope','router',callback('openNativeView'))(false,entry,()=>null,'test',{async navigate(v:string){paths.push(v);}});await run();assert.deepEqual(paths,[expected]);}
+});
+test('an active swap takes priority over fresh discovery', async () => {
+ const events:string[]=[];
+ const open=new Function('ACTION_POPUP','nativeEntry','findActiveSwapWindow','activeWindowScope','router',callback('openNativeView'))(
+  false,'browse',()=>({open:async()=>events.push('focused')}),'test',{navigate:async()=>events.push('navigated')});
+ await open(); assert.deepEqual(events,['focused']);
 });
 async function transferFixture(options:{active?:boolean;changeRoute?:boolean;changeWallet?:boolean;changeBackend?:boolean;lateActor?:boolean;lateRoute?:boolean}={}){
  const events:string[]=[],wallet={fingerprint:'synthetic'},other={fingerprint:'other'};let route='swap/native/saved',currentWallet=wallet,epoch=1,stored:any;
- const deps={ACTION_POPUP:true,nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
+ const deps={ACTION_POPUP:true,findActiveSwapWindow:()=>null,activeWindowScope:'test',nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
  const fn=new Function(...Object.keys(deps),callback('openNativePersistent'))(...Object.values(deps));return {fn,events,get stored(){return stored;}};
 }
 test('cold saved handoff transfers only a saved-index intent after explicit click',async()=>{
  const f=await transferFixture();assert.deepEqual(f.events,[]);await f.fn();assert.equal(f.stored.action,'saved');assert.equal(f.stored.savedId,null);assert.deepEqual(f.events,['write','tab','close']);
+});
+test('fresh popup entry hands the selected role to a persistent wallet with one click', async () => {
+ for(const role of ['browse','my-offers'] as const) {
+  const f=await transferFixture();
+  const open=new Function('ACTION_POPUP','nativeEntry','findActiveSwapWindow','activeWindowScope','openNativePersistent',callback('openNativeView'))(
+   true,role,()=>null,'test',f.fn);
+  await open();
+  assert.equal(f.stored.action, role==='browse'?'browse':'draft');
+  assert.deepEqual(f.events,['write','tab','close']);
+ }
 });
 test('retained session, changed route and changed wallet never open or close another surface',async()=>{
  for(const options of [{active:true},{changeRoute:true},{changeWallet:true},{changeBackend:true}]){const f=await transferFixture(options);await assert.rejects(f.fn());assert.deepEqual(f.events,[]);}
