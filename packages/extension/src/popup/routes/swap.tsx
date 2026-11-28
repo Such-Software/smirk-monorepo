@@ -41,13 +41,16 @@ import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } 
  * status mirror webhook has somewhere to write.
  */
 interface SwapRouterProps {
+ activeSwapLink?: import('preact').ComponentChildren;
  wallet: UnlockedWallet; session: WalletSession | null; restoreContext?: RestoreContext | null;
  nativeSwap?: NativeSwapRouteProps; onOpenPeerToPeer?: () => Promise<void>; peerToPeerMode?: 'authoring' | 'saved';
 }
 export function SwapRouter(props: SwapRouterProps) {
  const { route } = useRoute();
- if (route.current.startsWith('swap/native') && props.nativeSwap) return <NativeSwapRoute {...props.nativeSwap} />;
- return <ProviderSwapRouter {...props} />;
+ if (route.current.startsWith('swap/native') && props.nativeSwap) {
+   return <>{!props.nativeSwap.manager && props.activeSwapLink}<NativeSwapRoute {...props.nativeSwap} /></>;
+ }
+ return <>{props.activeSwapLink}<ProviderSwapRouter {...props} /></>;
 }
 function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
   const { route } = useRoute();

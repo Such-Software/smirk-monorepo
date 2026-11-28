@@ -270,10 +270,11 @@ import { ApprovalApp } from './routes/approval';
 import { AssetDetailRoute } from './routes/asset-detail';
 import { SwapRouter } from './routes/swap';
 import { FIRST_ORIGINAL_LEADER_SURFACE } from '@smirk/internal/native-first-leader-platform';
-import { NativeSwapSession } from './native-swap-session';
+import { NativeSwapSession, type NativeSwapSessionView } from './native-swap-session';
 import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from './native-swap-policy';
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
+import { activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { nativeSwapBackendRelays, nativeSwapLtcFeeSuggestion } from './native-swap-defaults';
@@ -991,7 +992,41 @@ function App() {
     const manager = new NativeSwapSession(wallet,pair); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
   };
   // Entry only navigates. Recovery or authoring acquires an owner after its explicit action.
-  const openNativeView = async () => { await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers'); };
+  const scope = nativeScopeNow();
+  const activeWindowScope = nativeWallet && scope ? JSON.stringify([scope.fingerprint, scope.backendUrl, scope.apiStyle]) : null;
+  const [activeWindow, setActiveWindow] = useState(false);
+  const [activeWindowError, setActiveWindowError] = useState('');
+  useLayoutEffect(() => {
+    setActiveWindowError('');
+    return watchActiveSwapWindow(() => setActiveWindow(Boolean(findActiveSwapWindow(activeWindowScope))));
+  }, [activeWindowScope]);
+  useLayoutEffect(() => {
+    if (ACTION_POPUP || !nativeManager || !activeWindowScope) return;
+    let unregister: (() => void) | undefined;
+    const current = () => nativeManagerRef.current === nativeManager && nativeManagerOwner.current &&
+      sameNativeContextOwner(nativeManagerOwner.current, nativeOwnerNow());
+    const update = (view: NativeSwapSessionView) => {
+      if (!activeSwapRoute(view) || !current()) { unregister?.(); unregister = undefined; return; }
+      if (unregister) return;
+      unregister = registerActiveSwapWindow({ scope: activeWindowScope, open: () =>
+        focusSwapOwner(() => current() ? activeSwapRoute(nativeManager.view()) : null, IS_DESKTOP, route => router.navigate(route)) });
+    };
+    const initialView = nativeManager.view();
+    if (initialView.closed || !current()) return;
+    const unsubscribe = nativeManager.subscribe(update);
+    update(initialView);
+    return () => { unsubscribe(); unregister?.(); };
+  }, [nativeManager, activeWindowScope]);
+  const openActiveWindow = async () => {
+    const target = findActiveSwapWindow(activeWindowScope);
+    if (!target) throw Error('The swap window has closed. Open Saved swaps to review recovery.');
+    await target.open();
+  };
+  const openNativeView = async () => {
+    const target = findActiveSwapWindow(activeWindowScope);
+    if (target) { await target.open(); return; }
+    await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers');
+  };
   const unlockNativeWallet = async (password: string, extendForMs?: number) => {
     const origin = walletStateRef.current;
     if (!backendSelectionResolved || !origin || origin.kind === 'empty') throw new Error('Resolve this wallet and saved backend before the native full unlock.');
@@ -1062,6 +1097,8 @@ function App() {
   };
   const openNativePersistent = async () => {
     if (!ACTION_POPUP) return;
+    const target = findActiveSwapWindow(activeWindowScope);
+    if (target) { await target.open(); return; }
     const wallet = nativeCurrentWallet(), selected = backendScope(api), epoch = api.getBackendGeneration(), style = api.getWalletApiStyle();
     if (nativeManagerRef.current) throw new Error('Close the current swap view before opening another surface.');
     const captured = captureNativeDraft(), route = await router.get(), saved = route.current === 'swap/native/saved';
@@ -2853,6 +2890,13 @@ function App() {
   const nativeEntry = readNativeSwapEntry({ persistent: !ACTION_POPUP,
     fullUnlock: walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64,
     hasRetainedSession: nativeManager !== null });
+  const activeSwapLink = (activeWindow || activeWindowError) && <div>
+    {activeWindow && <button data-testid="view-active-swap" onClick={() => {
+      setActiveWindowError('');
+      void openActiveWindow().catch(() => setActiveWindowError('Could not open the active swap. Review Saved swaps to continue.'));
+    }}>View active swap</button>}
+    {activeWindowError && <p role="status">{activeWindowError}</p>}
+  </div>;
   return (
     <StateProvider store={store} router={router}>
       <AppShell
@@ -2883,7 +2927,7 @@ function App() {
         }
         routes={{
           home: (
-            <HomeRouter
+            <>{activeSwapLink}<HomeRouter
               onLock={lockHandler}
               wallet={walletState.wallet}
               session={session}
@@ -2917,9 +2961,9 @@ function App() {
                   };
                 }
               }}
-            />
+            /></>
           ),
-          swap: <SwapRouter wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
+          swap: <SwapRouter activeSwapLink={activeSwapLink} wallet={walletState.wallet} session={session} restoreContext={restoreContextRef.current}
             {...(nativeEntry ? { onOpenPeerToPeer: openNativeView, peerToPeerMode: nativeEntry } : {})}
             nativeSwap={{ manager: nativeManager, recoveryOpeningAvailable: !ACTION_POPUP && walletState.wallet.seed instanceof Uint8Array && walletState.wallet.seed.length === 64 && readNativeSwapRecoverySourcePolicy().historicalRecovery === 'available',
               onLoadDefaults: async signal => {
