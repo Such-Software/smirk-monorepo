@@ -939,14 +939,16 @@ function App() {
   useEffect(() => {
     if (!renderedNativeScope || !nativeDraftScopeKey || nativeDraftRestored.current === nativeDraftScopeKey) return;
     nativeDraftRestored.current = nativeDraftScopeKey;
-    void uiDrafts.load<Parameters<typeof replaceNativeDraftState>[2]>('native-swap-draft', nativeDraftScopeKey).then(saved => {
+    void uiDrafts.load<{ scope: NativeSwapDraftScope; draft: Parameters<typeof replaceNativeDraftState>[2] }>('native-swap-draft', nativeDraftScopeKey).then(saved => {
       const scope = nativeScopeNow();
-      if (!saved || !scope || !sameNativeDraftScope(scope, renderedNativeScope) || nativeDraftRef.current.editedFields.length) return;
-      try { writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, saved)); } catch { /* a stale or malformed draft is dropped */ }
+      // A draft carries its wallet and backend scope; one saved for another backend is not restored here.
+      if (!saved || typeof saved !== 'object' || !saved.scope || !saved.draft || !scope || !sameNativeDraftScope(scope, renderedNativeScope)
+        || !sameNativeDraftScope(saved.scope, scope) || nativeDraftRef.current.editedFields.length) return;
+      try { writeNativeDraft(replaceNativeDraftState(nativeDraftRef.current, scope, saved.draft)); } catch { /* a stale or malformed draft is dropped */ }
     });
   }, [nativeDraftScopeKey]);
   useEffect(() => {
-    if (nativeDraftScopeKey && nativeDraftState.editedFields.length && sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope)) void uiDrafts.save('native-swap-draft', nativeDraftScopeKey, nativeDraftState.draft);
+    if (nativeDraftScopeKey && nativeDraftState.editedFields.length && sameNativeDraftScope(nativeDraftState.scope, renderedNativeScope)) void uiDrafts.save('native-swap-draft', nativeDraftScopeKey, { scope: nativeDraftState.scope, draft: nativeDraftState.draft });
   }, [nativeDraftState]);
   const patchNativeDraft = (scope: NativeSwapDraftScope | null, patch: NativeSwapDraftPatch) => {
     reconcileNativeContext();
@@ -1073,7 +1075,7 @@ function App() {
     const chosenAt = await readNativeBackendChoice(); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) throw new Error('The backend changed while reading the public draft scope.');
     const intent = nativeSwapIntent({ schema: 1, fingerprint: wallet.fingerprint, backendUrl: selected.url, apiStyle: style,
-      backendChosenAt: chosenAt, expiresAtMs, action: saved ? 'saved' : 'draft', savedId: null, draft }, Date.now());
+      backendChosenAt: chosenAt, expiresAtMs, action: saved ? 'saved' : route.current === 'swap/native/browse' ? 'browse' : 'draft', savedId: null, draft }, Date.now());
     const id = crypto.randomUUID();
     await writeNativeSwapIntent(sessionStorage, id, intent, Date.now()); await currentTransfer();
     if (nativeCurrentWallet() !== wallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) { throw new Error('The wallet or backend changed before opening the persistent surface.'); }
@@ -1103,9 +1105,9 @@ function App() {
       const intent = readNativeSwapIntent(text, { fingerprint: nativeWallet.fingerprint, backendUrl: selected.url, apiStyle: style, backendChosenAt: chosenAt }, Date.now());
       const confirmedChoice = await readNativeBackendChoice();
       if (canceled || !currentDraft() || confirmedChoice !== chosenAt || nativeCurrentWallet() !== nativeWallet || !selected.current() || api.getBackendGeneration() !== epoch || api.getWalletApiStyle() !== style) return;
-      const adopted = intent.action === 'draft' ? replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft) : nativeDraftRef.current;
-      if (intent.action === 'draft') writeNativeDraft(adopted);
-      await router.navigate(intent.action === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers');
+      const adopted = intent.action !== 'saved' ? replaceNativeDraftState(nativeDraftRef.current, targetScope, intent.draft) : nativeDraftRef.current;
+      if (intent.action !== 'saved') writeNativeDraft(adopted);
+      await router.navigate(intent.action === 'saved' ? 'swap/native/saved' : intent.action === 'browse' ? 'swap/native/browse' : 'swap/native/my-offers');
       const scope = nativeScopeNow();
       if (canceled || !scope || !nativeDraftSnapshotCurrent(nativeDraftRef.current, adopted, scope) || nativeCurrentWallet() !== nativeWallet || !selected.current()) return;
       if (new URL(window.location.href).searchParams.get('nativeIntent') !== id) return;

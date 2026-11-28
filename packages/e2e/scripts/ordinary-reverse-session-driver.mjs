@@ -41,11 +41,11 @@ export function createOrdinaryReverseSessionDriver({raw,relay,association}){
    await click(page,'native-maker-publish-offer',value=>value.maker?.phase==='awaiting-connect');},
   async forwardMakerStockFacts(page){checkpoint='forward-maker-stock-facts';await resume(page);const before=await raw(page,'ledgerFacts'),value=await copyRenderedOrdinaryStockFacts(page),after=await raw(page,'ledgerFacts');
    assert.deepEqual(after,before,'Read-only maker facts changed ledger state');assert.ok(value.relayUrls.length===1&&value.relayUrls[0]===relay,'Session relay differs from signed loopback relay');checkOrdinaryStockFacts(value,'forward-maker-leader',undefined,association);return value;},
-  async makerOffer(page){checkpoint='maker-offer';await page.getByRole('button',{name:'WOW for LTC',exact:true}).click();
+  async makerOffer(page){checkpoint='maker-offer';await page.getByTestId('native-direction-pay-privacy').click();
    for(const [name,value]of [['receiveWow','0.5'],['sendLtc','0.00101'],['feeWow','0.0026'],['feeLtc','1'],['offerSeconds','3600']])await page.getByTestId('native-draft-'+name).fill(value);
    assert.equal(await page.getByTestId('reverse-maker-relays').inputValue(),relay);await click(page,'reverse-maker-initialize',reverseMaker('local'));
    await click(page,'reverse-maker-prepare-offer',reverseMaker('offer-prepared'));await click(page,'reverse-maker-publish-offer',reverseMaker('awaiting-connect'));},
-  async requesterConnect(page){checkpoint='requester-connect';await page.getByRole('button',{name:'WOW for LTC',exact:true}).click();assert.equal(await page.getByTestId('reverse-browse-relays').inputValue(),relay);
+  async requesterConnect(page){checkpoint='requester-connect';await page.getByTestId('native-direction-pay-utxo').click();assert.equal(await page.getByTestId('reverse-browse-relays').inputValue(),relay);
    await click(page,'reverse-browse-scan',value=>value.reverseOffers.length===1);const stop=page.getByRole('button',{name:'Stop scan',exact:true});if(await stop.isEnabled())await stop.click();await settle(page,value=>!value.busy&&value.reverseOffers.length===1);
    const take=page.getByRole('button',{name:'Review and take offer',exact:true});await take.click();await settle(page,value=>!value.busy&&value.reverseRequester?.phase==='local');
    await click(page,'reverse-requester-prepare-connect',reverseRequester('connect-prepared'));await click(page,'reverse-requester-publish-connect',reverseRequester('awaiting-ack'));},

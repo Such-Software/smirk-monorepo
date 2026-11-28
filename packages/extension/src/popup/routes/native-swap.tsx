@@ -117,7 +117,6 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
  const [sweepFee,setSweepFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');
  useEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
- const [direction,setDirection]=useState<'ltc-for-wow'|'wow-for-ltc'>('ltc-for-wow');
  const validWowFee=(text:string)=>{try{const value=parseAmount(pair.privacy,text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
  const reverseWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
   &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>nativePairCompletionBudgetSeconds(pair)*1000;
@@ -142,7 +141,6 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const view = snapshot.manager === props.manager ? snapshot.view : null;
  const privatePin=activePrivateBrowserCandidate();
  const pairQualified=pair.id==='ltc-wow'||pair.id==='btc-xmr';
- const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
  const reverseActive=Boolean(view?.reverseMaker||view?.reverseRequester||view?.reverseLeader);
  const current = (captured: NativeSwapSession, revision: number) => {
   const state = captured.view();
@@ -307,6 +305,13 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     onSelectColdResponse:(file:File)=>invoke(manager=>manager.acceptCreatedRecoveryFile(file))(),
   }:{})};
  const section = route.current.split('/')[2] ?? 'my-offers';
+ // The draft keeps which coin the user pays; each view maps it to its own protocol direction.
+ const pays:'utxo'|'privacy'=props.draft.pay??(section==='browse'?'privacy':'utxo');
+ const direction=(section==='browse'?pays==='privacy':pays==='utxo')?'ltc-for-wow' as const:'wow-for-ltc' as const;
+ const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
+ const tradeFixed=Boolean(view?.maker||view?.taker||reverseActive||view?.settlement.state==='ready');
+ const payReceive=(key:'ltc-for-wow'|'wow-for-ltc')=>(section==='browse')===(key==='ltc-for-wow')?[privacySymbol,utxoSymbol] as const:[utxoSymbol,privacySymbol] as const;
+ const takerTerms=view?.takerTerms,fixedPay=takerTerms?`${atomicToText(takerTerms.payPrivacyAtoms,pair.privacy)} ${privacySymbol}`:payReceive(effectiveDirection)[0],fixedReceive=takerTerms?`${atomicToText(takerTerms.receiveUtxoAtoms,pair.utxo)} ${utxoSymbol}`:payReceive(effectiveDirection)[1];
  const historyScope = useMemo(() => ({ manager: props.manager, key: view?.scopeKey }), [
   props.manager, view?.scopeKey, route.current, unlocking, props.walletExpiryMs,
   props.draftScope?.fingerprint, props.draftScope?.backendUrl, props.draftScope?.apiStyle, props.draftScope?.apiEpoch,
@@ -354,14 +359,17 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
    {([['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']] as const).map(([key, label]) => <button key={key} type="button" aria-current={section===key?'page':undefined} style={choiceStyle(section===key)} onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</button>)}
   </nav>
-  {section!=='saved'&&<div class="native-swap-card native-swap-pair" role="group" aria-label="Swap assets" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:12}}>
+  {section!=='saved'&&!tradeFixed&&<div class="native-swap-card native-swap-pair" role="group" aria-label="Swap assets" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:12}}>
    <label>Bitcoin or Litecoin<select data-testid="native-pair-utxo" style={inputStyle} value={pair.utxo} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${event.currentTarget.value}-${pair.privacy}`});}}>
     <option value="btc">Bitcoin (BTC)</option><option value="ltc">Litecoin (LTC)</option></select></label>
    <label>Privacy asset<select data-testid="native-pair-privacy" style={inputStyle} value={pair.privacy} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${pair.utxo}-${event.currentTarget.value}`});}}>
     <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option></select></label>
   </div>}
   {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
-  {section!=='saved'&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{([['ltc-for-wow',`${utxoSymbol} for ${privacySymbol}`],['wow-for-ltc',`${privacySymbol} for ${utxoSymbol}`]] as const).map(([key,label])=><button type="button" key={key} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.maker||view?.taker||view?.reverseMaker||view?.reverseRequester||view?.settlement.state==='ready'||view?.busy)} onClick={()=>{cancelScan();setDirection(key);}}>{label}</button>)}</div>}
+  {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
+  {section!=='saved'&&!tradeFixed&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{(['ltc-for-wow','wow-for-ltc'] as const).map(key=>{const [give,get]=payReceive(key),pay=give===utxoSymbol?'utxo':'privacy';
+   return <button type="button" key={key} data-testid={`native-direction-pay-${pay}`} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.busy)}
+    onClick={()=>{cancelScan();if(props.draft.pay!==pay||effectiveDirection!==key)props.onDraftPatch(props.draftScope,{field:'pay',value:pay});}}>You pay {give}, you receive {get}</button>;})}</div>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
   {unlocking ? <div data-testid="native-full-unlock"><p>{extendMode?`Enter your password to keep the wallet unlocked while this swap runs (about ${Math.ceil((nativePairCompletionBudgetSeconds(pair)+1800)/3600)} hours). It locks again after that.`:'A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.'}</p>

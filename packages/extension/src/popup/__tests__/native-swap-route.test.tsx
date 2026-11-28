@@ -185,13 +185,15 @@ test('Saved history names only bounded native leader refusals from their origina
 test('reverse direction presents WOW-first terms and closed controls do not invoke initialization or discovery',async()=>{
  const actual=presentation();Object.assign(actual.view,{maker:null});let initializes=0,scans=0;
  const props={...base(),manager:actual.manager,reverseMakerAvailable:false,reverseRequesterAvailable:false,onInitializeReverse:async()=>{initializes++;},onScanReverseOffers:async()=>{scans++;}};
- show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert.match(root.textContent,/WOW to give/);assert.match(root.textContent,/LTC to receive/);
+ const patches:unknown[]=[];show({...props,onDraftPatch:(_scope:unknown,patch:unknown)=>{patches.push(patch);}});await flush();click(byTestId(root,'native-direction-pay-privacy')!);await flush();assert.deepEqual(patches,[{field:'pay',value:'privacy'}]);
+ show({...props,draft:{...props.draft,pay:'privacy'}});await flush();assert.match(root.textContent,/WOW to give/);assert.match(root.textContent,/LTC to receive/);
  const initialize=byTestId(root,'reverse-maker-initialize')!;assert(isDisabled(initialize));initialize.removeAttribute('disabled');click(initialize);await flush();assert.equal(initializes,0);
- click(buttonsByText(root,/^Browse$/)[0]!);await flush();const scan=byTestId(root,'reverse-browse-scan')!;assert(isDisabled(scan));scan.removeAttribute('disabled');click(scan);await flush();assert.equal(scans,0);
+ // Paying LTC on Browse is the reverse requester; the persisted choice is what the user pays, not a view-local toggle.
+ show({...props,draft:{...props.draft,pay:'utxo'}});click(buttonsByText(root,/^Browse$/)[0]!);await flush();const scan=byTestId(root,'reverse-browse-scan')!;assert(isDisabled(scan));scan.removeAttribute('disabled');click(scan);await flush();assert.equal(scans,0);
 });
 test('reverse draft initialization requires a finite wallet window and an explicit current click',async()=>{
- const actual=presentation();Object.assign(actual.view,{maker:null});let calls=0;const props={...base(),manager:actual.manager,reverseMakerAvailable:true,onInitializeReverse:async()=>{calls++;}};
- show(props);await flush();click(buttonsByText(root,/^WOW for LTC$/)[0]!);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/190 minutes remaining/);
+ const actual=presentation();Object.assign(actual.view,{maker:null});let calls=0;const props={...base(),draft:{...base().draft,pay:'privacy' as const},manager:actual.manager,reverseMakerAvailable:true,onInitializeReverse:async()=>{calls++;}};
+ show(props);await flush();assert(isDisabled(byTestId(root,'reverse-maker-initialize')!));assert.match(root.textContent,/190 minutes remaining/);
  show({...props,walletExpiryMs:Date.now()+4*60*60*1000});await flush();const initialize=byTestId(root,'reverse-maker-initialize')!;assert(!isDisabled(initialize));click(initialize);await flush();assert.equal(calls,1);
 });
 test('a remounted route displays the retained reverse owner instead of stranding it behind the default direction',async()=>{
@@ -524,11 +526,14 @@ test('view and direction choices show their current state and preserve explicit 
  let patches=0;show({...base(),onDraftPatch:()=>{patches++;}});await flush();
  const my=buttonsByText(root,/^My offers$/)[0]!,browse=buttonsByText(root,/^Browse$/)[0]!;
  assert.equal(my.getAttribute('aria-current'),'page');assert.equal(browse.getAttribute('aria-current'),null);
- const forward=buttonsByText(root,/^LTC for WOW$/)[0]!,reverse=buttonsByText(root,/^WOW for LTC$/)[0]!;
+ const forward=buttonsByText(root,/^You pay LTC, you receive WOW$/)[0]!,reverse=buttonsByText(root,/^You pay WOW, you receive LTC$/)[0]!;
  assert.equal(forward.getAttribute('aria-pressed'),'true');assert.equal(reverse.getAttribute('aria-pressed'),'false');
- click(reverse);await flush();assert.equal(buttonsByText(root,/^WOW for LTC$/)[0]!.getAttribute('aria-pressed'),'true');assert.equal(patches,0);
- click(browse);await flush();assert.equal(buttonsByText(root,/^Browse$/)[0]!.getAttribute('aria-current'),'page');
- const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/WS for loopback/);assert.equal(patches,0);
+ // The direction is part of the persisted draft, so choosing it patches the draft.
+ click(reverse);await flush();assert.equal(patches,1);
+ show({...base(),draft:{...base().draft,pay:'utxo'},onDraftPatch:()=>{patches++;}});await flush();
+ click(buttonsByText(root,/^Browse$/)[0]!);await flush();assert.equal(buttonsByText(root,/^Browse$/)[0]!.getAttribute('aria-current'),'page');
+ assert.equal(buttonsByText(root,/^You pay LTC, you receive WOW$/)[0]!.getAttribute('aria-pressed'),'true');
+ const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/WS for loopback/);assert.equal(patches,1);
 });
 
 test('cold popup and grace-unlocked saved views guide without reading a catalog',async()=>{
@@ -547,4 +552,13 @@ test('public draft suggestions load once per view scope and are retired before S
  show({...props,draft:{...props.draft,sendLtc:'0.5'}});await flush();assert.equal(signals.length,1);
  click(buttonsByText(root,/^Saved swaps$/)[0]!);await flush();assert(signals[0]!.aborted);assert.equal(signals.length,1);
  render(null,root as unknown as Element);show(props);await flush();assert.equal(signals.length,1);
+});
+
+test('an active trade replaces the pair and direction selectors with its fixed terms',async()=>{
+ await router.navigate('swap/native/browse');const actual=presentation();
+ Object.assign(actual.view,{maker:null,takerAvailability:'available',takerTerms:{digest32:hash(9),payPrivacyAtoms:'22000000000',receiveUtxoAtoms:'220000',offerValidUntil:null,fundingDeadline:null},
+  taker:{phase:'awaiting-accept',busy:false,listening:true,foregroundSuspended:false,tradeDeadline:null,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'not-prepared',platform:null},backupVersion:'none',signedDeposit:null,depositOutcome:'none',economic:null,claimCredit:null,lockWait:null}});
+ show({...base(),manager:actual.manager,availability:{state:'ready'}});await flush();
+ assert.equal(byTestId(root,'native-pair-utxo'),null);assert.equal(byTestId(root,'native-direction-pay-utxo'),null);
+ assert.match(byTestId(root,'native-trade-summary')!.textContent,/^You pay 0\.22 WOW · You receive 0\.0022 LTC$/);
 });
