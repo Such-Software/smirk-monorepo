@@ -27,7 +27,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const statements=tree.statements.filter(node=>!ts.isImportDeclaration(node)&&!ts.isInterfaceDeclaration(node));
  const source=statements.map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
- const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
+ const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow',btc:'SyntheticBtc',xmr:'SyntheticXmr'}};
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let authCanceled=false,foreignPreview=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
@@ -43,7 +43,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const env={UnrelatedFollowerRelease,NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
-  currentPortableFollowerImportSource:()=>({selected:true}),
+  currentPortableFollowerImportSource:()=>({algorithmId:"fixture"}), nativePairFromAlgorithm:()=>pair,
   restoredFollowerOrigin(value:unknown){assert.equal(value,host);return reverse?'reverse-maker-follower-v1':'forward-requester';},
   restoredFollowerPair(value:unknown){assert.equal(value,host);return pair;},
   async captureReverseHistoricalSource(value:unknown,participant:string,actualPair:unknown){assert.equal(actualPair,pair);assert.equal(value,wallet);assert.equal(participant,'maker');calls.push('reverse-support');if(!reverseAvailable)throw Error('Historical reverse source unavailable');return {initial:null,check(initial:boolean){assert.equal(initial,false);if(!reverseAvailable)throw Error('Historical reverse source changed');}};},
@@ -207,6 +207,22 @@ test('same-profile and portable recovery skip an unrelated preview before approv
   f.foreignPreview(false);controller.addMessage(text(143));
   const action=controller.request('prepare-claim',controller.view().messages[0]!.digest32);
   await approve();await action;assert.equal(controller.view().phase,'claim-ready');
+  await controller.close();
+ }
+});
+
+test('the consent dialog names the chains and wallet addresses authenticated by the restored owner', async () => {
+ const f = await fixture(false,nativePairFromAssets('btc','xmr'));
+ const controller = await f.open();
+ const decision = controller.request('prepare-swipe');
+ await flush();
+ try {
+  assert.match(body.textContent,/Wallet BTC address: SyntheticBtc/);
+  assert.match(body.textContent,/Wallet XMR address: SyntheticXmr/);
+  assert.doesNotMatch(body.textContent,/SyntheticLtc|SyntheticWow/);
+ } finally {
+  click(byTestId(body,'native-recovery-cancel')!);
+  await decision.catch(()=>{});
   await controller.close();
  }
 });
