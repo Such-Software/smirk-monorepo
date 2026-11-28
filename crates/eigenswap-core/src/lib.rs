@@ -24,6 +24,7 @@ pub mod monero;
 pub mod params;
 pub mod persist;
 pub mod setup;
+pub mod trade_view;
 pub mod wire;
 
 #[cfg(test)]

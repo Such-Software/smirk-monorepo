@@ -30,13 +30,21 @@ use crate::{
     address::{dial_target, AddressRefusal},
     identity::NetworkIdentity,
     limits::{MUXER_HARD_STREAM_LIMIT, ONION_UPGRADE_TIMEOUT, UPGRADE_TIMEOUT},
-    provider::{ByteStream, DialError, Requirement, StreamProvider},
+    provider::{
+        bound_route, ByteStream, DialError, OperatorLearns, PeerLearns, Requirement, StreamProvider,
+    },
     target::AddressSource,
 };
 
 /// A refusal or failure to establish a connection to a maker.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    /// The resume route changed before a network request.
+    #[error("refused: the selected maker or transport differs from the saved swap")]
+    SavedRouteChanged,
+    /// A planned endpoint could not be recorded.
+    #[error(transparent)]
+    Endpoint(#[from] eigenswap_core::machine::RecordRefusal),
     /// The provider does not satisfy what the caller requires. Nothing was dialed.
     #[error("refused: the selected provider ({provider}) does not satisfy {missing:?}; no other provider is tried")]
     RequirementsNotMet {
@@ -259,10 +267,28 @@ pub async fn establish(
     plan: &DialPlan,
     identity: &NetworkIdentity,
 ) -> Result<StreamMuxerBox, ConnectError> {
-    if !plan.provider.satisfies(&plan.requirements) {
+    bound_route(plan.provider.as_ref())?;
+    let disclosure = plan.provider.disclosure();
+    let missing: Vec<_> = plan
+        .requirements
+        .iter()
+        .copied()
+        .filter(|r| {
+            let exposes = match r {
+                Requirement::HideAddressFromPeer => {
+                    disclosure.peer_learns == PeerLearns::UserAddress
+                }
+                Requirement::HidePeerFromOperator => {
+                    disclosure.operator_learns == OperatorLearns::UserAddressAndDestination
+                }
+            };
+            exposes || !plan.provider.satisfies(std::slice::from_ref(r))
+        })
+        .collect();
+    if !missing.is_empty() || !plan.provider.satisfies(&plan.requirements) {
         return Err(ConnectError::RequirementsNotMet {
             provider: plan.provider.id(),
-            missing: plan.requirements.clone(),
+            missing,
         });
     }
     let target = dial_target(&plan.address, &plan.expected_peer, plan.source)?;

@@ -840,6 +840,83 @@ async fn the_direct_provider_needs_the_explicit_allowance() {
 }
 
 #[tokio::test]
+async fn gateway_policy_and_saved_operator_are_checked_before_dial() {
+    use eigenswap_net::provider::{
+        BoxFuture, ByteStream, Disclosure, GatewayBinding, ProviderStatus,
+        BACKEND_STREAM_DISCLOSURE,
+    };
+    use eigenswap_net::target::DialTarget;
+
+    // In-memory streams only. The stand-in deliberately claims to accept
+    // every policy; the dialer still enforces the gateway's disclosure.
+    struct Gateway {
+        binding: GatewayBinding,
+        pipe: Arc<common::MemoryProvider>,
+    }
+    impl StreamProvider for Gateway {
+        fn id(&self) -> &'static str {
+            "backend-stream"
+        }
+        fn gateway_binding(&self) -> Option<&GatewayBinding> {
+            Some(&self.binding)
+        }
+        fn disclosure(&self) -> Disclosure {
+            BACKEND_STREAM_DISCLOSURE
+        }
+        fn satisfies(&self, _: &[Requirement]) -> bool {
+            true
+        }
+        fn status(&self) -> BoxFuture<'_, ProviderStatus> {
+            self.pipe.status()
+        }
+        fn dial(&self, target: DialTarget) -> BoxFuture<'_, Result<ByteStream, DialError>> {
+            self.pipe.dial(target)
+        }
+    }
+
+    let (stub, pipe) = MakerStub::with_memory(Behavior::default(), true);
+    let gateway = |origin: &str, instance| {
+        Arc::new(Gateway {
+            binding: GatewayBinding::new(&origin.parse().unwrap(), instance).unwrap(),
+            pipe: Arc::clone(&pipe),
+        })
+    };
+    let origin = "https://gateway.example";
+    let mut selected = plan(gateway(origin, "a"), stub.peer_id);
+    selected.requirements = vec![
+        Requirement::HideAddressFromPeer,
+        Requirement::HidePeerFromOperator,
+    ];
+    let identity = NetworkIdentity::generate();
+    assert!(matches!(
+        MakerClient::connect(&selected, &identity).await,
+        Err(ConnectError::RequirementsNotMet { .. })
+    ));
+    assert_eq!(pipe.dials(), 0);
+    selected.requirements.pop();
+    let client = MakerClient::connect(&selected, &identity).await.unwrap();
+    let saved = client.endpoint().unwrap();
+    client.close().await;
+    for other in [gateway(origin, "b"), gateway("https://other.example", "a")] {
+        let changed = DialPlan {
+            provider: other,
+            ..selected.clone()
+        };
+        assert!(matches!(
+            MakerClient::reconnect(&changed, &identity, &saved).await,
+            Err(ConnectError::SavedRouteChanged)
+        ));
+    }
+    assert_eq!(pipe.dials(), 1);
+    let resumed = MakerClient::reconnect(&selected, &identity, &saved)
+        .await
+        .unwrap();
+    assert_eq!(resumed.endpoint().unwrap(), saved);
+    assert_eq!(pipe.dials(), 2);
+    resumed.close().await;
+}
+
+#[tokio::test]
 async fn the_stored_identity_is_the_same_peer_on_a_later_connection() {
     // NET-21 first rule, FSM-60.
     let (stub, provider) = MakerStub::with_memory(Behavior::default(), true);

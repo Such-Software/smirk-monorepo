@@ -43,6 +43,8 @@ pub enum OperatorLearns {
     NoOperator,
     /// A server is involved and learns neither the user nor the destination.
     Nothing,
+    /// The Tor gateway sees both the incoming connection and the selected maker.
+    UserAddressAndDestination,
 }
 
 /// Who learns what when this provider carries a stream. Shown to the user.
@@ -55,6 +57,46 @@ pub struct Disclosure {
     /// One sentence for the user.
     pub summary: &'static str,
 }
+
+/// A configured backend operator and origin, pinned before dialing. The hash fits
+/// the existing 64-byte provider field and keeps backend names out of swap logs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GatewayBinding(String);
+
+impl GatewayBinding {
+    /// Binds the selected HTTPS origin and its operator-supplied instance ID.
+    /// The capability read supplying that ID must use this same authenticated origin.
+    pub fn new(origin: &url::Url, instance: &str) -> Result<Self, DialError> {
+        if origin.scheme() != "https"
+            || origin.host_str().is_none()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || instance.is_empty()
+            || instance.len() > 128
+            || instance.chars().any(char::is_control)
+        {
+            return Err(DialError::GatewayIdentity);
+        }
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"smirk/backend-stream/v1\0");
+        hash.update(origin.origin().ascii_serialization().as_bytes());
+        hash.update([0]);
+        hash.update(instance.as_bytes());
+        Ok(Self(format!("{:x}", hash.finalize())))
+    }
+}
+
+/// Disclosure for the extension-only maker gateway, independent of its availability.
+pub const BACKEND_STREAM_DISCLOSURE: Disclosure = Disclosure {
+    peer_learns: PeerLearns::AnonymizingCircuit,
+    operator_learns: OperatorLearns::UserAddressAndDestination,
+    summary:
+        "Your gateway sees your address and the maker you select. The maker sees a Tor connection.",
+};
 
 /// Whether a provider can dial right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +112,9 @@ pub enum ProviderStatus {
 /// A refusal or failure to open a byte stream.
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
+    /// Routing through an operator requires a stable, configured identity.
+    #[error("refused: the gateway needs an HTTPS origin and a valid instance identity")]
+    GatewayIdentity,
     /// The direct provider was not explicitly allowed to expose the user's address.
     #[error("refused (NET-8): a direct connection shows the user's network address to the peer and was not explicitly allowed")]
     DirectNotAllowed,
@@ -117,6 +162,11 @@ pub trait StreamProvider: Send + Sync + 'static {
     /// A stable name for logs and for the swap record ("sticky per swap").
     fn id(&self) -> &'static str;
 
+    /// Configured identity for an operator-routed stream. Immutable for this provider.
+    fn gateway_binding(&self) -> Option<&GatewayBinding> {
+        None
+    }
+
     /// Who learns what. Shown to the user before first use.
     fn disclosure(&self) -> Disclosure;
 
@@ -128,6 +178,19 @@ pub trait StreamProvider: Send + Sync + 'static {
 
     /// Opens a stream. Fails closed: an error is final for this provider.
     fn dial(&self, target: DialTarget) -> BoxFuture<'_, Result<ByteStream, DialError>>;
+}
+
+pub(crate) fn bound_route(provider: &dyn StreamProvider) -> Result<&str, DialError> {
+    match (
+        provider.disclosure().operator_learns,
+        provider.gateway_binding(),
+    ) {
+        (OperatorLearns::UserAddressAndDestination, Some(binding)) => Ok(&binding.0),
+        (OperatorLearns::UserAddressAndDestination, None) | (_, Some(_)) => {
+            Err(DialError::GatewayIdentity)
+        }
+        (_, None) => Ok(provider.id()),
+    }
 }
 
 /// The explicit allowance a caller must construct to use [`DirectTcp`].

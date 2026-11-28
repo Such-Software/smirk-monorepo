@@ -78,6 +78,14 @@ pub async fn dial(
     env: &Environment,
     identity: &NetworkIdentity,
 ) -> Result<MakerClient, HarnessError> {
+    dial_saved(env, identity, None).await
+}
+
+pub(crate) async fn dial_saved(
+    env: &Environment,
+    identity: &NetworkIdentity,
+    saved: Option<&machine::MakerEndpoint>,
+) -> Result<MakerClient, HarnessError> {
     let maker = env.endpoints.maker.address();
     let address = match maker.ip() {
         std::net::IpAddr::V4(ip) => format!("/ip4/{ip}/tcp/{}", maker.port()),
@@ -93,7 +101,10 @@ pub async fn dial(
         source: AddressSource::User,
         upgrade_timeout: None,
     };
-    Ok(MakerClient::connect(&plan, identity).await?)
+    Ok(match saved {
+        Some(endpoint) => MakerClient::reconnect(&plan, identity, endpoint).await?,
+        None => MakerClient::connect(&plan, identity).await?,
+    })
 }
 
 /// The taker's own fee estimate (SET-34): the operator's value, else the

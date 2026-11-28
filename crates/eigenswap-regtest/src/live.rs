@@ -49,7 +49,6 @@ use crate::{
     hex,
     log::{now_secs, Log},
     store::{read_json, write_json, StoreError, SwapDir},
-    swap::dial,
     sweep::{self, SweepError},
 };
 
@@ -695,16 +694,7 @@ impl Live {
         }
         self.last_dial = Some(Instant::now());
         // NET-21, FSM-60: the identity of the setup, on every connection.
-        match dial(&self.env, &self.identity).await {
-            // RVW-16, RVW-24: nothing of this swap goes to a peer other than
-            // the stored maker, whatever endpoint this run was given.
-            Ok(client) if peer_identity(client.peer()) != *self.record.maker().peer() => {
-                self.log.warn(format!(
-                    "the peer at the maker endpoint is {}, not the maker stored with this swap; nothing is sent to it",
-                    client.peer()
-                ));
-                client.close().await;
-            }
+        match crate::swap::dial_saved(&self.env, &self.identity, Some(self.record.maker())).await {
             Ok(client) => {
                 let mut client = match self.request_timeout {
                     Some(timeout) => client.with_request_timeout(timeout),
@@ -1449,9 +1439,26 @@ impl Live {
             });
             sweep
         });
+        let mut trade =
+            eigenswap_core::trade_view::TradeView::from_record(&self.record, &position.state);
+        let refund_kind = match position.state {
+            State::FullRefundPublished => Some("full_refund"),
+            State::PartialRefundPublished => Some("partial_refund"),
+            _ => None,
+        };
+        if let Some(name) = refund_kind {
+            let accepted = self
+                .broadcasts
+                .get("refund")
+                .is_some_and(|tx| self.sent_at.contains_key(&tx.txid()));
+            if accepted || (self.observed() && self.snapshot.status(name).is_seen()) {
+                trade.observe_refund_submission();
+            }
+        }
         json!({
             "swap_id": format!("{:?}", self.record.swap_id()),
             "state": state_name(&position.state),
+            "trade": trade,
             "terminal": position.state.is_terminal(),
             "signature_released": position.progress.signature_released,
             "monero_lock_verified": position.progress.verified_lock.map(|lock| hex::encode(&lock.txid)),

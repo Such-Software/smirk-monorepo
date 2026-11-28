@@ -346,12 +346,30 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         (5, Some("stopped"), Some("BtcLocked")),
         "{out}"
     );
+    let started = out["trade"].clone();
+    assert_eq!(started["version"], 1);
+    assert_eq!(started["btc_lock_sat"], "1000000");
+    assert_eq!(started["stage"], "awaiting-maker-payment");
     let lock_txid = out["broadcast_this_run"]["lock"]["txid"]
         .as_str()
         .expect("the lock was broadcast")
         .to_owned();
     assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 1);
     assert_eq!(rig.stub.log().decisions.len(), 1);
+    // Reopening the trade from two screens must only read the funded record.
+    let dir = SwapDir::in_data_dir(&rig.data_dir);
+    let entries = dir.state_count().expect("funded checkpoint");
+    let submissions = rig.chain.lock().expect("not poisoned").submissions.len();
+    for _ in 0..2 {
+        let (code, observed) = rig.cli("status", &[]).await;
+        assert_eq!(code, 0);
+        assert_eq!(observed["swap"]["trade"], started);
+        assert_eq!(dir.state_count().expect("same checkpoint"), entries);
+        assert_eq!(
+            rig.chain.lock().expect("not poisoned").submissions.len(),
+            submissions
+        );
+    }
     // The record and the first states are on disk; a second swap is refused.
     let (code, out) = rig
         .cli(
@@ -481,6 +499,9 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         "one resume must go from a confirmed cancel to a broadcast refund: {out}"
     );
     assert_eq!(out["state"], "FullRefundPublished", "{out}");
+    let refund_sent = out["trade"].clone();
+    assert_eq!(refund_sent["stage"], "refund-sent");
+    assert_eq!(refund_sent["terminal"], false);
     let waiting = out["waiting_for"].as_str().expect("text");
     assert!(
         waiting.contains("refund")
@@ -516,6 +537,12 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
     );
     assert_eq!(out["outcome"], "completed", "{out}");
     assert_eq!(out["terminal"], true, "{out}");
+    assert_eq!(out["trade"]["stage"], "refunded");
+    assert_eq!(out["trade"]["terminal"], true);
+    for key in ["swap_id", "btc_lock_sat", "xmr_lock_piconero"] {
+        assert!(out["trade"][key].is_string());
+        assert_eq!(out["trade"][key], refund_sent[key]);
+    }
     // Lock, cancel, refund: three broadcasts, each once.
     assert_eq!(rig.chain.lock().expect("not poisoned").broadcasts.len(), 3);
     // Two transactions at the base fee of the stub's rate came off the amount.
@@ -547,16 +574,38 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         (0, Some("Refunded"), Some(true)),
         "{out}"
     );
+    assert_eq!(out["swap"]["trade"]["stage"], "refunded");
+    assert_eq!(out["swap"]["trade"]["swap_id"], started["swap_id"]);
+    assert_eq!(
+        out["swap"]["trade"]["xmr_lock_piconero"],
+        out["swap"]["meta"]["xmr_amount_piconero"]
+            .as_u64()
+            .unwrap()
+            .to_string()
+    );
     assert!(
         out["wallet"]["confirmed_sat"].as_u64().expect("a balance") > 4_990_000,
         "{out}"
     );
-    let (code, out) = rig.cli("resume", &["--wait-secs", "0"]).await;
-    assert_eq!(
-        (code, out["outcome"].as_str()),
-        (0, Some("completed")),
-        "{out}"
-    );
+    let terminal_entries = dir.state_count().expect("refund checkpoint");
+    let terminal_submissions = rig.chain.lock().expect("not poisoned").submissions.len();
+    for _ in 0..2 {
+        let (code, out) = rig.cli("resume", &["--wait-secs", "0"]).await;
+        assert_eq!(
+            (code, out["outcome"].as_str()),
+            (0, Some("completed")),
+            "{out}"
+        );
+        assert_eq!(out["trade"]["stage"], "refunded");
+        assert_eq!(
+            dir.state_count().expect("same checkpoint"),
+            terminal_entries
+        );
+        assert_eq!(
+            rig.chain.lock().expect("not poisoned").submissions.len(),
+            terminal_submissions
+        );
+    }
 }
 
 #[tokio::test]
@@ -1639,7 +1688,10 @@ async fn cancel_path_with_crash(crash: Option<u32>) -> (String, u32, usize) {
     .with_crash_before_effect(crash);
     let mut reached = None;
     for _ in 0..60 {
-        run_for(&mut live, &mut position, 120).await;
+        // Keep the clean run and every interrupted run on the same sequence
+        // of chain observations. A timed poll can issue a different number
+        // of effects at a given height depending on host load.
+        run_for(&mut live, &mut position, 0).await;
         if live.crashed() {
             // The process is gone; a new one starts from what is on disk.
             reached = Some(live.effects_reached());
@@ -2681,6 +2733,7 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
         "{out}"
     );
     assert_eq!(out["swap"]["standing"], "done", "{out}");
+    assert_eq!(out["swap"]["trade"]["stage"], "complete", "{out}");
     let (code, out) = captured.rig.cli("resume", &["--wait-secs", "0"]).await;
     assert_eq!(
         (code, out["outcome"].as_str(), out["refund"].is_null()),

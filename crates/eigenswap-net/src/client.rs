@@ -72,8 +72,7 @@ pub fn peer_identity(peer: &PeerId) -> PeerIdentity {
 /// keeping the connection from idling out (NET-32) are the caller's.
 pub struct MakerClient {
     connection: Connection,
-    address: String,
-    provider: &'static str,
+    endpoint: MakerEndpoint,
     clock: Arc<dyn Clock>,
     quote_limit: usize,
     request_timeout: std::time::Duration,
@@ -107,11 +106,36 @@ impl MakerClient {
         plan: &DialPlan,
         identity: &NetworkIdentity,
     ) -> Result<Self, ConnectError> {
+        Self::connect_bound(plan, identity, None).await
+    }
+
+    /// Redials an existing swap. Refuse any change in peer, address, provider
+    /// or gateway operator before sending bytes, including a Noise handshake.
+    pub async fn reconnect(
+        plan: &DialPlan,
+        identity: &NetworkIdentity,
+        saved: &MakerEndpoint,
+    ) -> Result<Self, ConnectError> {
+        Self::connect_bound(plan, identity, Some(saved)).await
+    }
+
+    async fn connect_bound(
+        plan: &DialPlan,
+        identity: &NetworkIdentity,
+        saved: Option<&MakerEndpoint>,
+    ) -> Result<Self, ConnectError> {
+        let endpoint = MakerEndpoint::new(
+            peer_identity(&plan.expected_peer),
+            &plan.address.to_string(),
+            crate::provider::bound_route(plan.provider.as_ref())?,
+        )?;
+        if saved.is_some_and(|previous| previous != &endpoint) {
+            return Err(ConnectError::SavedRouteChanged);
+        }
         let muxer = establish(plan, identity).await?;
         Ok(Self {
             connection: Connection::start(plan.expected_peer, muxer),
-            address: plan.address.to_string(),
-            provider: plan.provider.id(),
+            endpoint,
             clock: Arc::new(SystemClock),
             quote_limit: DEFAULT_QUOTE_LIMIT,
             request_timeout: REQUEST_TIMEOUT,
@@ -155,11 +179,7 @@ impl MakerClient {
     /// the stream provider. Later connections for the same swap use the
     /// stored values (NET-21, FSM-60).
     pub fn endpoint(&self) -> Result<MakerEndpoint, RecordRefusal> {
-        MakerEndpoint::new(
-            peer_identity(self.connection.peer()),
-            &self.address,
-            self.provider,
-        )
+        Ok(self.endpoint.clone())
     }
 
     /// The underlying connection, for its counters and state.

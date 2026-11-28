@@ -330,6 +330,15 @@ another source: `ER swap ... --fee-estimate-sat-per-kvb 8000`.
 
 ## 9. Other commands
 
+The `trade` object in `swap` and `resume` output, also available at
+`swap.trade` in `status`, carries the durable swap ID, agreed BTC and XMR
+lock amounts as decimal strings in atomic units, stage, and finality.
+The XMR lock amount is before the sweep fee. A full refund passes through
+`refund-pending` until the node acknowledges it or sees the transaction,
+then `refund-sent` until it reaches the required confirmation depth. Read
+`observed_this_run`, `chain.monero_error`, and `return_by` alongside the
+stage for current chain availability and the time to return.
+
 - `ER status --data-dir D`: the stored swap, the chain as the harness sees it,
   `waiting_for`, the stored control proof and sweep. Changes nothing.
 - `ER archive --data-dir D`: moves a finished swap, or a setup that never
