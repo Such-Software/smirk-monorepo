@@ -107,3 +107,13 @@ test('the waiting screen is quiet, reports reconnects, and switches to confirmat
   assert.match(m.root.textContent,/2 of 6 confirmations/);
  }finally{m.done();}
 });
+
+test('an accepted refund broadcast reads Refund sent, never Refunded',()=>{
+ const m=mount();
+ try{
+  const taker={...baseTaker,phase:'recovery-submitted',depositOutcome:'submitted',listening:false,economic:{metadata:{},effect:{kind:'wow-sweep',wireDigest32:'cc'.repeat(32),localId:'dd'.repeat(32),outcome:'submitted'}}};
+  m.draw(props({view:{...baseView,taker,takerTerms:terms}}));
+  assert.equal(byTestId(m.root,'swap-outcome')!.getAttribute('data-outcome'),'refund-sent');
+  assert.match(m.root.textContent,/Refund sent/);assert.doesNotMatch(m.root.textContent,/Refunded/);
+ }finally{m.done();}
+});
