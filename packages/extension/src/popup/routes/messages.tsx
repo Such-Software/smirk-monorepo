@@ -30,7 +30,7 @@ import {
   listNostrIdentitiesForPicker,
 } from '../nostr-vault';
 import { backendScope } from '../backend-generation';
-import { DmComposer } from '../dm-composer';
+import { afterDmAccepted, DmComposer } from '../dm-composer';
 import { useDraft } from '../ui-drafts-hook';
 
 const DM_EMPTY: Readonly<{ recipient: string; text: string }> = Object.freeze({ recipient: '', text: '' });
@@ -260,8 +260,8 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
           ...(ownName ? { senderNip05: ownName } : {}) });
       assertCurrent();
       draftAttempt.current = null;
-      setText('');
-      setReply(null);
+      dmDraft.set(current => afterDmAccepted(current, { recipient, text }));
+      setReply(active => active === reply ? null : active);
       if (!sent.inboxFound) {
         setReachNotice('Accepted by this server’s relay. The recipient’s inbox could not be found. For another server, use their name@domain address.');
       } else if (sent.senderCopyStored === false) {
@@ -315,9 +315,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       ) : (
         <>
           <p style={{ fontSize: 11, opacity: 0.6, lineHeight: 1.4, marginTop: 4 }}>
-            End-to-end encrypted (NIP-17). Send to an npub, or to name@domain for
-            someone on another server; incoming messages appear below while this
-            screen is open.
+            End-to-end encrypted. Use name@domain to reach someone on another server.
           </p>
 
           {identities.length > 0 && (
@@ -360,6 +358,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
             <input
               data-testid="dm-recipient-input"
+              aria-label="Recipient"
               placeholder="npub1… or name@domain"
               value={recipient}
               readOnly={!!reply}

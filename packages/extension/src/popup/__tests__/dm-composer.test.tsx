@@ -1,7 +1,7 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { h, render } from 'preact';
-import { DmComposer } from '../dm-composer';
+import { afterDmAccepted, DmComposer } from '../dm-composer';
 import { byTestId, click, installMiniDom, isDisabled, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 
 let root: MiniElement | undefined;
@@ -19,7 +19,7 @@ test('visible counter counts Unicode code points rather than UTF16 units', () =>
   const f = mount('😀'.repeat(480));
   assert.equal(f.count.textContent, '480/480'); assert.equal(isDisabled(f.button), false);
   click(f.button); assert.equal(f.sends(), 1);
-  assert.match(f.root.textContent, /combining marks/);
+  assert.equal(f.input.getAttribute('aria-describedby'), 'dm-text-count');
 });
 
 test('overlong paste stays intact and cannot send', () => {
@@ -51,4 +51,12 @@ test('cooldown visibly blocks sends, then releases without discarding the draft'
 test('host disabled and in-flight sending cannot be bypassed by clicking', () => {
   assert.equal(click(mount('draft', 0, true).button), false);
   assert.equal(click(mount('draft', 0, false, true).button), false);
+});
+
+test('a delayed relay acknowledgement leaves newer text or a new recipient intact', () => {
+  const sent = { recipient: 'alice', text: 'First message' };
+  assert.deepEqual(afterDmAccepted({ ...sent }, sent), { recipient: 'alice', text: '' });
+  for (const current of [{ ...sent, text: 'Next message' }, { ...sent, recipient: 'bob' }]) {
+    assert.equal(afterDmAccepted(current, sent), current);
+  }
 });
