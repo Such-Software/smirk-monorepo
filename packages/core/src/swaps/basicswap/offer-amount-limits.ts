@@ -85,8 +85,8 @@ function sideIssue(side: SwapAmountSide, asset: string, atoms: bigint, maximum: 
 }
 /**
  * Every side of an offer that a stock peer would refuse. Empty means both totals pass.
- * Smirk offers are full-fill only (`min_bid_amount == amount_from`), so a bid always equals
- * the offered total and this same check covers the bid floor.
+ * Smirk authors and takes full fills only: a bid always equals the offered total, whatever minimum
+ * bid a peer's offer allows, so this same check covers the bid floor.
  */
 export function nativeOfferAmountIssues(pair: Pick<NativeChainPair, 'utxo' | 'privacy'>, utxoAtoms: bigint, privacyAtoms: bigint): readonly SwapAmountIssue[] {
   return Object.freeze([sideIssue('utxo', pair.utxo, utxoAtoms, NATIVE_MAX_UTXO_ATOMS), sideIssue('privacy', pair.privacy, privacyAtoms, NATIVE_MAX_PRIVACY_ATOMS)]

@@ -146,14 +146,19 @@ function h32(value: unknown): Uint8Array {
   if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) return fail('arguments');
   const b = hexToBytes(value); if (!b.some(v => v !== 0)) return fail('arguments'); return b;
 }
-function proposal(value: unknown): OwnedJournalProposal {
+/**
+ * `peer` marks an offer another wallet published. Smirk authors and takes full fills only, so its own offers keep
+ * `min_bid_amount == amount_from`, while a peer's offer may carry any minimum bid up to the amount: stock BasicSwap's
+ * form defaults it to 0.001, and a full-amount bid satisfies it (`validateBidAmount`, basicswap.py:4299).
+ */
+function proposal(value: unknown, peer = false): OwnedJournalProposal {
   const v = plain(value,proposalKeys); const copy = Object.create(null) as Record<string,string>;
   for (const key of digits) { uint(v[key]); copy[key] = v[key] as string; }
   if (v.message_nets !== 'nostr') return fail('arguments'); copy.message_nets = 'nostr';
   const n = (key: typeof digits[number]) => uint(copy[key]);
   const selected = nativeChainPair(copy.coin_from,copy.coin_to);
   if (![7n,8n].includes(n('protocol_version')) || !selected.utxoFirst || (selected.pair.id!=='ltc-wow' && n('protocol_version')!==8n) || !nativeOfferAmountsAccepted(selected.pair,n('amount_from'),n('amount_to'))
-    || n('min_bid_amount')!==n('amount_from')
+    || (peer ? n('min_bid_amount')===0n || n('min_bid_amount')>n('amount_from') : n('min_bid_amount')!==n('amount_from'))
     || n('time_valid')<600n || n('time_valid')>172800n || n('lock_type')!==2n || n('lock_value')<7200n || n('lock_value')>345600n
     || n('swap_type')!==5n || n('fee_from')===0n || n('fee_to')===0n || n('deadline')>8640000000000n) return fail('arguments');
   return Object.freeze(copy) as OwnedJournalProposal;
@@ -3483,7 +3488,7 @@ function parseFollowerOffer(value:unknown,wire:Uint8Array):NativeFollowerOffer {
   if(v.schema!==1||v.kind!=='offer'||v.digest32!==bytesToHex(sha256(wire)))return fail('artifact');
   for(const key of ['digest32','eventId32','route32'])h32(v[key]);followerHex(v.offerId28,28);followerHex(v.sender33,33);
   const until=followerDeadline(v.validUntil),decoded=plain(v.proposal,proposalKeys.filter(key=>key!=='deadline'));
-  const p=proposal({...decoded,deadline:String(until)}),first=clock();
+  const p=proposal({...decoded,deadline:String(until)},true),first=clock();
   if(!Number.isSafeInteger(first)||first<0||until<=Math.floor(first/1000))return fail('clock');
   const {deadline:_deadline,...publicTerms}=p;
   const copy:NativeFollowerOffer=Object.freeze({schema:1,kind:'offer',digest32:v.digest32,eventId32:v.eventId32 as string,offerId28:v.offerId28 as string,
@@ -3689,7 +3694,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     const key=deriveBip84KeyAt(deriveBip84AccountXpub(wallet.seed,s.pair.utxo==='btc'?0:2),0,0);if(key.privateKey!==undefined)return fail('wallet');
     const target=p2wpkh(key.publicKey,utxoLedgerNetwork(s.pair.utxo));
     if(target.address!==wallet.addresses[s.pair.utxo]||target.script.length!==22||target.script[0]!==0||target.script[1]!==20)return fail('wallet');
-    const p=proposal({...offer.proposal,deadline:String(cutoff)});
+    const p=proposal({...offer.proposal,deadline:String(cutoff)},true);
     if(initialActive&&(s.walletExpiryMs!==capturedExpiry||s.deadline-s.checkOwner()<=budget))return fail('clock');
     const details=`Receive ${amount(p.amount_from,pair.utxoDecimals)} ${pair.utxo.toUpperCase()} and give ${amount(p.amount_to,pair.privacyDecimals)} ${pair.privacy.toUpperCase()}. ${pair.utxo.toUpperCase()} fee ${p.fee_from} sat/kvB; ${pair.privacy.toUpperCase()} fee ${p.fee_to} atoms/kvB. Return address `+target.address+(initialActive?'. This approval ends ':'. Initial authoring ends ')+new Date(cutoff*1000).toISOString()+
       (initialActive?'. Recovery preparation and deposit approval are separate steps.':'. Only local CONNECT, BID and MSG3 preparation is enabled.')+
@@ -3988,13 +3993,13 @@ export interface OwnedReverseMakerHandle {
  acceptIntentOnce(wire:Uint8Array):Promise<OwnedInitialActiveFollowerHandle>;close():Promise<void>;
 }
 export interface NativeReverseOffer extends Omit<NativeFollowerOffer,'proposal'> {readonly proposal:Omit<NativeReverseMakerProposal,'deadline'>}
-function reverseProposal(input:unknown):NativeReverseMakerProposal {
+function reverseProposal(input:unknown,peer=false):NativeReverseMakerProposal {
  const row=plain(input,proposalKeys),copy=Object.fromEntries(proposalKeys.map(key=>[key,row[key]]));
  for(const key of digits)uint(copy[key]);
  const selected=nativeChainPair(copy.coin_from,copy.coin_to);
  if(copy.protocol_version!=='8'||selected.utxoFirst||copy.swap_type!=='5'||copy.lock_type!=='2'||copy.message_nets!=='nostr'
   ||!nativeOfferAmountsAccepted(selected.pair,uint(copy.amount_to),uint(copy.amount_from))
-  ||copy.min_bid_amount!==copy.amount_from||uint(copy.time_valid)<600n||uint(copy.time_valid)>172800n||uint(copy.lock_value)<7200n||uint(copy.lock_value)>345600n
+  ||(peer?uint(copy.min_bid_amount)===0n||uint(copy.min_bid_amount)>uint(copy.amount_from):copy.min_bid_amount!==copy.amount_from)||uint(copy.time_valid)<600n||uint(copy.time_valid)>172800n||uint(copy.lock_value)<7200n||uint(copy.lock_value)>345600n
   ||uint(copy.fee_from)===0n||uint(copy.fee_to)===0n||uint(copy.deadline)>8640000000000n)return fail('arguments');
  return Object.freeze(copy) as NativeReverseMakerProposal;
 }
@@ -4019,7 +4024,7 @@ export async function inspectNativeReverseOffer(input:Uint8Array):Promise<Native
  if(row.schema!==1||row.kind!=='offer'||row.digest32!==bytesToHex(sha256(wire)))return fail('artifact');
  for(const key of ['digest32','eventId32','route32'])h32(row[key]);followerHex(row.offerId28,28);followerHex(row.sender33,33);
  const until=followerDeadline(row.validUntil),decoded=plain(row.proposal,proposalKeys.filter(key=>key!=='deadline'));
- const p=reverseProposal({...decoded,deadline:String(until)}),{deadline:_deadline,...proposal}=p;
+ const p=reverseProposal({...decoded,deadline:String(until)},true),{deadline:_deadline,...proposal}=p;
  const now=clock();if(!Number.isSafeInteger(now)||now<0||Math.floor(now/1000)>=until)return fail('clock');
  return Object.freeze({...row,proposal:Object.freeze(proposal)}) as unknown as NativeReverseOffer;
 }
@@ -4228,7 +4233,7 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
  const wallet=walletKeystore.getUnlocked();walletKeystore.assertUnlockedWallet(wallet);
  if(ORDINARY_LEADER_BUILD_SURFACE==='browser')assertPrivateBrowserRequesterWallet(wallet.fingerprint);
  const source=await reverseSource('requester',selected,wallet);source.current();
- const cutoff=initialActiveFollowerCutoff(wallet,clock(),nativePairCompletionBudgetSeconds(selected.pair)),p=reverseProposal({...offer.proposal,deadline:String(cutoff)});
+ const cutoff=initialActiveFollowerCutoff(wallet,clock(),nativePairCompletionBudgetSeconds(selected.pair)),p=reverseProposal({...offer.proposal,deadline:String(cutoff)},true);
  assertOrdinaryReverseRequesterTerms(selected.initial,p,selected.initial.limits.ltcFundingFeeAtoms);
  const s=await capture(cutoff,true,nativeChainPair(p.coin_from,p.coin_to).pair);let cap:ReverseOwnerCapability|undefined,native:import('@smirk/internal/protocol-owner-wasm').PlatformReverseRequester|undefined;
  let managed:ReturnType<typeof manage>|undefined,childManaged:ReturnType<typeof manage>|undefined,root:Uint8Array|undefined,child:OwnedReverseLeaderContinuation|undefined,childNative:import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeader|undefined;
