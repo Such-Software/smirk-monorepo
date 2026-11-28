@@ -1,3 +1,4 @@
+import { ActiveSwaps, orderEvidence, swapAmount } from './ActiveSwaps';
 /**
  * Available swap routes and retained trade status. Consumers own provider
  * readiness, persistence, confirmation, and the wallet's Send handoff.
@@ -74,6 +75,8 @@ export interface BookAnalysisView {
 /** A started swap. Persisted so popup-close mid-deposit recovers and
  *  the Status step has somewhere to resume from. */
 export interface SwapInFlight {
+  /** Wallet, backend and API style at the time this trade was opened. */
+  ownerScope?: string;
   /** Trocador trade_id. */
   id: string;
   fromAsset: string;
@@ -135,6 +138,8 @@ export type SwapKindBadge = 'CEX' | 'DEX';
 export type SwapProviderStatus = 'active' | 'unavailable' | 'coming_soon' | 'paused';
 
 export interface SwapTabProps {
+  ownerScope?: string;
+  peerActivity?: preact.ComponentChildren;
   /** Root cause when no configured swap route is available. */
   unavailableReason?: string;
   /** Opens the native wallet-scoped presentation only; never initializes an actor. */
@@ -416,6 +421,12 @@ export function swapSettled(state: WizardState): boolean {
   return outcome === 'completed' || outcome === 'refunded';
 }
 
+/** A reviewed local deposit can be reopened until broadcast or its known deadline. */
+export function retainedSwapStep(step: unknown, trade?: SwapInFlight): 2 | 3 {
+  return step === 2 && trade?.state.state === 'pending' && trade.state.reason === 'awaiting_deposit'
+    && !trade.depositTxid && (!trade.depositBeforeMs || Date.now() < trade.depositBeforeMs) ? 2 : 3;
+}
+
 function retainedSwapView(fields: Partial<TrocadorFields>): TrocadorFields {
   const { retainedViews: _history, ...view } = fields;
   return { ...view, step: view.step ?? 0 };
@@ -448,7 +459,8 @@ export function SwapTab(props: SwapTabProps) {
   const [localOpen, setLocalOpen] = useState(false);
   const cards = swapProviderCards(thor, nl, !!props.localSwaps, !!props.onOpenPeerToPeer,
     props.fromAssets.some(from => props.toAssets.some(to => to !== from)), props.peerToPeerMode === 'saved');
-  const retainedProviderOpen = nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed
+  const visible = (saved: typeof trocador) => !saved.fields.inFlight?.ownerScope || saved.fields.inFlight.ownerScope === props.ownerScope;
+  const retainedProviderOpen = visible(nonlogsWizard) && nonlogsWizard.active && !nonlogsWizard.fields.viewDismissed
     && !!nonlogsWizard.fields.inFlight && !!nl;
   const [peerEntryFailure, setPeerEntryFailure] = useState(false);
   const peerEntry = useRef({ alive: true, pending: false });
@@ -469,37 +481,70 @@ export function SwapTab(props: SwapTabProps) {
 
   // Provider list when no active wizard; otherwise the active
   // provider's wizard takes the whole tab.
-  if ((!trocador.active || trocador.fields.viewDismissed) && (!thorchain.active || thorchain.fields.viewDismissed) && !retainedProviderOpen) {
+  if ((!visible(trocador) || !trocador.active || trocador.fields.viewDismissed) && (!visible(thorchain) || !thorchain.active || thorchain.fields.viewDismissed) && !retainedProviderOpen) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SwapHeader />
         {peerEntryFailure && <p role="alert">The peer-to-peer view could not be opened. Review the wallet and selected backend.</p>}
-        {[trocador, thorchain, nonlogsWizard].flatMap((saved, providerIndex) => {
-          const trades = [...(saved.fields.retainedViews ?? []), ...(saved.fields.inFlight ? [retainedSwapView(saved.fields)] : [])];
-          return trades.map((view, index) => <button data-testid={`swap-retained-${providerIndex}-${index}`} onClick={() => void saved.start(current => {
-            const fields = current.fields as Partial<TrocadorFields>;
-            const latest = [...(fields.retainedViews ?? []), ...(fields.inFlight ? [retainedSwapView(fields)] : [])];
-            const selected = latest.find(item => item.inFlight?.id === view.inFlight?.id && item.trackedAt === view.trackedAt);
-            if (!selected) return current;
-            return { ...current, startedAt: Math.max(Date.now(), current.startedAt + 1), fields: {
-              ...selected, step: 3, viewDismissed: false,
-              retainedViews: latest.filter(item => item !== selected),
-            } };
-          })}>Return to swap {view.inFlight!.id}</button>);
-        })}
-        {/* Recent swaps surface: surfaces any swap whose wizard
-            state was destroyed but whose backend row is still
-            non-terminal (or recently completed). The user can
-            re-enter the StatusStep from here. Pre-2026-06-13 the
-            wallet had zero consumer for listSwaps, so cancelling
-            the wizard mid-flight orphaned the user. */}
-        {props.onListRecentSwaps && props.onResumeSwap && (
-          <RecentSwaps
-            onList={props.onListRecentSwaps}
-            onResume={props.onResumeSwap}
-            {...(props.resolveIcon ? { resolveIcon: props.resolveIcon } : {})}
-          />
-        )}
+        <ActiveSwaps
+          key={props.ownerScope}
+          peer={props.peerActivity}
+          {...(props.onListRecentSwaps ? { load: props.onListRecentSwaps } : {})}
+          {...(props.onResumeSwap ? { resume: props.onResumeSwap } : {})}
+          local={[trocador, thorchain, nonlogsWizard].flatMap((saved, providerIndex) => {
+            const trades = [
+              ...(saved.fields.retainedViews ?? []),
+              ...(saved.fields.inFlight ? [retainedSwapView(saved.fields)] : []),
+            ];
+            return trades.flatMap((view, index) => {
+              const trade = view.inFlight;
+              if (!trade || (trade.ownerScope && trade.ownerScope !== props.ownerScope)) return [];
+              // Older unscoped wizard views stay recoverable without attributing their terms to this wallet.
+              const scoped = !props.ownerScope || trade.ownerScope === props.ownerScope;
+              return [
+                {
+                  id: trade.id,
+                  provider: ['Trocador', 'THORChain', 'NonLogs'][providerIndex]!,
+                  settled: ['completed', 'refunded'].includes(trade.state.state),
+                  ...(scoped ? { evidence: orderEvidence(trade) } : {}),
+                  pay: scoped ? swapAmount(trade.fromAmountAtomic, trade.fromAsset) : 'unknown',
+                  receive: scoped ? swapAmount(trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
+                  status: scoped
+                    ? 'Saved status: ' + statusLabel(trade.state, trade.toAsset)
+                    : 'Older saved trade · wallet and backend unverified',
+                  ...(scoped && trade.depositBeforeMs ? { deadline: trade.depositBeforeMs } : {}),
+                  testId: 'swap-retained-' + providerIndex + '-' + index,
+                  resume: () =>
+                    saved.start((current) => {
+                      const fields = current.fields as Partial<TrocadorFields>;
+                      const latest = [
+                        ...(fields.retainedViews ?? []),
+                        ...(fields.inFlight ? [retainedSwapView(fields)] : []),
+                      ];
+                      const selected = latest.find(
+                        (item) =>
+                          item.inFlight &&
+                          orderEvidence(item.inFlight) === orderEvidence(trade) &&
+                          item.inFlight.ownerScope === trade.ownerScope &&
+                          item.trackedAt === view.trackedAt,
+                      );
+                      if (!selected) return current;
+                      return {
+                        ...current,
+                        startedAt: Math.max(Date.now(), current.startedAt + 1),
+                        fields: {
+                          ...selected,
+                          step: retainedSwapStep(selected.step, selected.inFlight),
+                          viewDismissed: false,
+                          retainedViews: latest.filter((item) => item !== selected),
+                        },
+                      };
+                    }),
+                },
+              ];
+            });
+          })}
+        />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {cards.map((p) => {
             const activate =
@@ -530,7 +575,7 @@ export function SwapTab(props: SwapTabProps) {
     );
   }
 
-  const usingThor = thorchain.active && !thorchain.fields.viewDismissed && !!thor;
+  const usingThor = visible(thorchain) && thorchain.active && !thorchain.fields.viewDismissed && !!thor;
   const usingNonlogs = !usingThor && retainedProviderOpen;
   const wizard = usingThor ? thorchain : usingNonlogs ? nonlogsWizard : trocador;
   const card = usingNonlogs ? RETAINED_PROVIDER : PROVIDERS.find(p => p.id === (usingThor ? 'thorchain' : 'trocador'))!;
@@ -607,94 +652,6 @@ export function SwapTab(props: SwapTabProps) {
     />
   );
 }
-
-// ----- Recent swaps surface ----------------------------------------
-
-function RecentSwaps({
-  onList,
-  onResume,
-}: {
-  onList: () => Promise<SwapSummary[]>;
-  onResume: (swap: SwapSummary) => Promise<void> | void;
-  resolveIcon?: (iconKey: string) => string | undefined;
-}) {
-  const [rows, setRows] = useState<SwapSummary[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    onList().then(
-      (xs) => {
-        if (!alive) return;
-        // Only surface non-terminal swaps. Terminal rows belong on a
-        // future swaps-history page; pinning them here would crowd
-        // the provider list and add noise the user can't act on.
-        const live = xs.filter((s) => {
-          return !TERMINAL_STATUS_STRINGS.includes(s.status);
-        });
-        live.sort((a, b) => (a.createdAt > b.createdAt ? -1 : 1));
-        setRows(live);
-      },
-      (e: unknown) => {
-        if (alive) setErr(e instanceof Error ? e.message : String(e));
-      },
-    );
-    return () => {
-      alive = false;
-    };
-  }, [onList]);
-  if (err) {
-    // Don't block the provider list on a backend hiccup: silently
-    // hide the section and log. The user can still create a fresh
-    // swap; the resume affordance is best-effort.
-    console.warn('[swap] RecentSwaps fetch failed', err);
-    return null;
-  }
-  if (rows === null || rows.length === 0) return null;
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--smirk-fg-muted)' }}>
-        Resume in-flight swap
-      </div>
-      {rows.map((s) => (
-        <button
-          key={s.id}
-          onClick={() => void onResume(s)}
-          data-testid={`swap-recent-resume-${s.fromAsset.toLowerCase()}-${s.toAsset.toLowerCase()}`}
-          style={{
-            textAlign: 'left',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 8,
-            padding: '8px 10px',
-            background: 'var(--smirk-bg-elevated, rgba(255,255,255,0.03))',
-            border: '1px solid var(--smirk-border)',
-            borderRadius: 'var(--smirk-radius, 8px)',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-            color: 'inherit',
-            fontSize: 12,
-          }}
-        >
-          <span>
-            {s.fromAsset.toUpperCase()} → {s.toAsset.toUpperCase()}{' '}
-            <span style={{ color: 'var(--smirk-fg-muted)' }}>· {s.status}</span>
-          </span>
-          <span style={{ color: 'var(--smirk-accent)' }}>Resume ›</span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** Mirrors backend `TERMINAL_STATUSES`. Kept inline so the UI doesn't
- *  reach into @smirk/core for a 4-entry array. */
-const TERMINAL_STATUS_STRINGS: ReadonlyArray<string> = [
-  'finished',
-  'refunded',
-  'expired',
-  'error',
-];
 
 function SwapHeader() {
   return (

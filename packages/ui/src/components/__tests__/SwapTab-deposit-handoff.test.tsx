@@ -143,6 +143,7 @@ async function mountOnDepositStep(
       StateProvider,
       { store, router: new RouteController(store) },
       h(SwapTab, {
+        ...(deposit.ownerScope ? {ownerScope:deposit.ownerScope} : {}),
         fromAssets: ['btc'],
         toAssets: ['ltc'],
         resolveBalance: () => null,
@@ -517,3 +518,15 @@ test('retired provider saved quotes cannot confirm or open a deposit handoff', a
   assert.equal(confirms, 0);
   assert.deepEqual(m.handedOff, []);
 });
+
+for (const scope of [undefined, 'selected wallet/backend']) {
+  test('Resume restores the reviewed pending deposit for ' + (scope ? 'a scoped order' : 'a legacy order'), async () => {
+    const trade = {...TROCADOR_DEPOSIT, ...(scope ? {ownerScope:scope} : {})};
+    const m = await mountOnDepositStep(TROCADOR_WIZARD_ID, trade, () => false);
+    click(byTestId(m.root, 'swap-wizard-cancel')!); await settle();
+    click(byTestId(m.root, 'swap-retained-0-0')!); await settle();
+    assert.equal(await swapStep(m, TROCADOR_WIZARD_ID), 2);
+    assert.ok(byTestId(m.root, 'swap-deposit-open-send'));
+    assert.equal(byTestId(m.root, 'swap-deposit-address')?.textContent, trade.depositAddress);
+  });
+}

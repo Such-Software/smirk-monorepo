@@ -275,7 +275,8 @@ import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from '.
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { clearRecoveredReminder, dismissLegacySwapReminder, LEGACY_SWAP_RESUME_KEY, readLegacySwapReminder, type LegacySwapReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
-import { activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
+import { nativeSwapActivity, type NativeActivity } from './native-swap-activity';
+import { notifyActiveSwapWindows, activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { nativeSwapBackendRelays, nativeSwapLtcFeeSuggestion } from './native-swap-defaults';
@@ -996,6 +997,7 @@ function App() {
   const scope = nativeScopeNow();
   const activeWindowScope = nativeWallet && scope ? JSON.stringify([scope.fingerprint, scope.backendUrl, scope.apiStyle]) : null;
   const [activeWindow, setActiveWindow] = useState(false);
+  const [peerActivity, setPeerActivity] = useState<{scope:string;summary:NativeActivity}|null>(null);
   const [savedReminder, setSavedReminder] = useState<{scope: string; marker: SwapReminder} | null>(null);
   useLayoutEffect(() => {
     const refresh = () => {
@@ -1037,7 +1039,12 @@ function App() {
   const [activeWindowError, setActiveWindowError] = useState('');
   useLayoutEffect(() => {
     setActiveWindowError('');
-    return watchActiveSwapWindow(() => setActiveWindow(Boolean(findActiveSwapWindow(activeWindowScope))));
+    return watchActiveSwapWindow(() => {
+      const owner = findActiveSwapWindow(activeWindowScope);
+      setActiveWindow(Boolean(owner));
+      const summary = owner?.summary?.();
+      setPeerActivity(activeWindowScope && summary ? {scope:activeWindowScope,summary} : null);
+    });
   }, [activeWindowScope]);
   useLayoutEffect(() => {
     if (ACTION_POPUP || !nativeManager || !activeWindowScope) return;
@@ -1053,8 +1060,10 @@ function App() {
         catch { /* Recovery files remain available when browser storage is unavailable. */ }
       }
       if (!activeSwapRoute(view) || !current()) { unregister?.(); unregister = undefined; return; }
-      if (unregister) return;
-      unregister = registerActiveSwapWindow({ scope: activeWindowScope, open: () =>
+      if (unregister) { notifyActiveSwapWindows(); return; }
+      unregister = registerActiveSwapWindow({ scope: activeWindowScope,
+        summary: () => current() ? nativeSwapActivity(nativeManager.view(), nativeManager.pair.id, Math.floor(Date.now()/1000)) : null,
+        open: () =>
         focusSwapOwner(() => current() ? activeSwapRoute(nativeManager.view()) : null, IS_DESKTOP, route => router.navigate(route)) });
     };
     const initialView = nativeManager.view();
@@ -2941,7 +2950,14 @@ function App() {
     hasRetainedSession: nativeManager !== null, draft: nativeDraft });
   const resume = !activeWindow && !nativeManager && savedReminder?.scope === activeWindowScope ? savedReminder?.marker : null;
   const legacy = !activeWindow && !nativeManager && scope && legacyMarker?.fingerprint === scope.fingerprint ? legacyMarker : null;
+  const activity = peerActivity?.scope === activeWindowScope ? peerActivity?.summary : null;
   const activeSwapLink = (activeWindow || activeWindowError || resume || legacy) && <div>
+    {(activity || resume) && <div><strong>BasicSwap · {activity?.pair ?? resume?.pair.toUpperCase().replace('-', '/')}</strong>
+      {activity?.terms && <div>{activity.terms}</div>}
+      <div>{activity?.status ?? (resume?.recoverable ? 'Saved recovery available' : 'Previous offer session')}</div>
+      {activity?.deadline && <div>{activity.deadline.label}: {new Date(activity.deadline.seconds * 1000).toLocaleString()}</div>}
+      {!activity && resume?.expires && <div>Recorded deadline: {new Date(resume.expires * 1000).toLocaleString()}</div>}
+    </div>}
     {activeWindow && <button data-testid="view-active-swap" onClick={() => {
       setActiveWindowError('');
       void openActiveWindow().catch(() => setActiveWindowError('Could not open the active swap. Review Saved swaps to continue.'));

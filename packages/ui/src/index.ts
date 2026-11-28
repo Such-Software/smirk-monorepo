@@ -94,11 +94,13 @@ export {
   swapProviderCards,
   swapSettled,
   openSendFromDeposit,
+  retainedSwapStep,
 } from './components/SwapTab';
 export type {
   SwapTabProps,
   SwapQuoteSummary,
   SwapInFlight,
+  SwapSummary,
   OpenSendHandler,
   SwapKindBadge,
   SwapProviderStatus,

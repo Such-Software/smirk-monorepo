@@ -1,3 +1,4 @@
+import type { NativeActivity } from './native-swap-activity';
 import type { NativeSwapSessionView } from './native-swap-session';
 
 type TradeView = Pick<NativeSwapSessionView, 'closed' | 'maker' | 'taker' | 'reverseMaker' | 'reverseRequester' | 'reverseLeader' | 'followerRecovery' | 'fundedRecovery' | 'settlement'>;
@@ -15,6 +16,7 @@ export function activeSwapRoute(view: TradeView): string | null {
 export interface ActiveSwapWindow {
   scope: string;
   open: () => Promise<void>;
+  summary?: () => NativeActivity | null;
 }
 type WalletWindow = Window & { smirkActiveSwapWindow?: ActiveSwapWindow };
 const changed = 'smirk-active-swap-window-changed';
@@ -31,11 +33,13 @@ export function findActiveSwapWindow(scope: string | null): ActiveSwapWindow | u
   }
 }
 
+export function notifyActiveSwapWindows(): void {
+  for (const view of walletWindows()) view.dispatchEvent(new Event(changed));
+}
+
 export function registerActiveSwapWindow(owner: ActiveSwapWindow): () => void {
   const self = window as WalletWindow;
-  const notify = () => {
-    for (const view of walletWindows()) view.dispatchEvent(new Event(changed));
-  };
+  const notify = notifyActiveSwapWindows;
   self.smirkActiveSwapWindow = owner;
   const remove = () => {
     if (self.smirkActiveSwapWindow !== owner) return;

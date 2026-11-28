@@ -27,7 +27,9 @@ import { findSwapDeposit, journalKeyFor, recordSend } from '../send-journal';
 import { swapOpenSendHandler } from '../swap-handoff';
 import { confirmAction, showMessage, useActionDialogScope } from '../action-dialog';
 import { assertOperationSession } from '../operation-auth';
+import { backendScope } from '../backend-generation';
 import { readProviderStatus } from '../provider-status-observation';
+import { resumeTrocadorOrder } from '../swap-overview-resume';
 import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT } from '../swap-status';
 
 /**
@@ -51,9 +53,9 @@ export function SwapRouter(props: SwapRouterProps) {
  if (route.current.startsWith('swap/native') && props.nativeSwap) {
    return <>{!props.nativeSwap.manager && props.activeSwapLink}<NativeSwapRoute {...props.nativeSwap} /></>;
  }
- return <>{props.activeSwapLink}<ProviderSwapRouter {...props} /></>;
+ return <ProviderSwapRouter {...props} />;
 }
-function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
+function ProviderSwapRouter({ activeSwapLink, wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
   const { route } = useRoute();
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertDialogCurrent = () => {
@@ -80,6 +82,13 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
   // while the webhook path below is absolute from the server root. Strip the
   // suffix before appending, or we emit `/api/v1/api/v1/webhook/trocador`.
   const backendBase = api.getBaseUrl();
+  const apiStyle = api.getWalletApiStyle();
+  const ownerScope = JSON.stringify([wallet.fingerprint, backendBase, apiStyle]);
+  const source = backendScope(api);
+  const assertSource = () => {
+    if (!source.current() || api.getWalletApiStyle() !== apiStyle) throw Error('The selected backend changed.');
+    assertOperationSession(wallet);
+  };
   const localSwaps = useMemo(() => desktopLocalSwapHandlers({ backend: backendBase, walletFingerprint: wallet.fingerprint }),
     [backendBase, wallet.fingerprint]);
   const webhookBase = backendBase.replace(/\/api\/v1\/?$/, '');
@@ -172,14 +181,14 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
           const q = await thor.quote({ fromAsset: req.fromAsset, toAsset: req.toAsset, fromAmount: req.fromAmountAtomic });
           return thorchainQuoteSummary(q);
         },
-        onConfirm: ({ quote, toAddress }) => {
+        onConfirm: async ({ quote, toAddress }) => {
           requirePair(quote);
-          return confirmThorchainSwap({
+          return { ...await confirmThorchainSwap({
             swap: thor,
             quote,
             toAddress,
             ownAddress: (asset) => addresses[asset],
-          });
+          }), ownerScope };
         },
         onFetchStatus: async (id) => {
           const st = await store.load();
@@ -276,7 +285,7 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
   };
 
   return (
-    <SwapTab
+    <SwapTab key={ownerScope + (session?.bootstrap.userId ?? '')} ownerScope={ownerScope} peerActivity={activeSwapLink}
       {...(connectionError ? { unavailableReason: connectionError } : {})}
       {...(onOpenPeerToPeer ? { onOpenPeerToPeer } : {})}
       {...(peerToPeerMode ? { peerToPeerMode } : {})}
@@ -310,57 +319,23 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
         // (X-button cancel, popup-close during confirm, browser
         // restart). listSwaps already shipped in @smirk/core but
         // had zero consumers before today.
-        const res = await api.listSwaps().catch(() => null);
-        if (!res || res.error || !res.data) return [];
+        assertSource();
+        if (!session?.bootstrap.userId) throw Error('Waiting for the selected account.');
+        const res = await api.listSwaps();
+        assertSource();
+        if (res.error || !res.data) throw Error('The server could not provide swap history.');
         return res.data.swaps.map((r) => ({
           id: r.trade_id,
           fromAsset: r.from_asset,
           toAsset: r.to_asset,
           fromAmountAtomic: r.amount_from_atomic,
-          toAmountEstimateAtomic: r.amount_to_atomic ?? '0',
+          toAmountEstimateAtomic: r.amount_to_atomic ?? '',
           depositAddress: r.deposit_address,
           status: r.status,
           createdAt: r.created_at,
         }));
       }}
-      onResumeSwap={async (summary) => {
-        // Rehydrate the trocador wizard state in one atomic write so
-        // the user lands directly on StatusStep with live polling.
-        // The state is set from the cached backend summary; the
-        // real-time merge happens via onTrocadorFetchStatus on the
-        // first 10s tick. Step is 3 (Status), not 2 (Deposit),
-        // because resuming means "I already sent"; DepositStep
-        // would offer to re-pre-fill the Send wizard, which is
-        // wrong for a resumed swap.
-        // Listed by the backend this window is on, so recorded there.
-        const trackedAt = api.getBaseUrl();
-        await store.update((s) => {
-          const w = s.wizards[TROCADOR_WIZARD_ID];
-          const inFlight: SwapInFlight = {
-            id: summary.id,
-            fromAsset: summary.fromAsset,
-            toAsset: summary.toAsset,
-            fromAmountAtomic: summary.fromAmountAtomic,
-            toAmountEstimateAtomic: summary.toAmountEstimateAtomic,
-            depositAddress: summary.depositAddress,
-            state: { state: 'pending', reason: 'awaiting_deposit' },
-          };
-          if (w) {
-            const retained = (w.fields.retainedViews ?? []) as Record<string, unknown>[];
-            const prior = w.fields.inFlight as SwapInFlight | undefined;
-            w.startedAt = Math.max(Date.now(), w.startedAt + 1);
-            w.fields = { ...w.fields, inFlight, step: 3, viewDismissed: false,
-              retainedViews: [...retained.filter(view => (view.inFlight as SwapInFlight | undefined)?.id !== inFlight.id),
-                ...(prior && prior.id !== inFlight.id ? [{ ...w.fields, retainedViews: undefined }] : [])], [SWAP_TRACKED_AT]: trackedAt };
-          } else {
-            s.wizards[TROCADOR_WIZARD_ID] = {
-              step: 0,
-              fields: { step: 3, inFlight, [SWAP_TRACKED_AT]: trackedAt },
-              startedAt: Date.now(),
-            };
-          }
-        });
-      }}
+      onResumeSwap={summary => resumeTrocadorOrder(store, summary, ownerScope, backendBase, assertSource)}
       onTrocadorQuote={async (req) => {
         requirePair(req);
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
@@ -431,6 +406,7 @@ function ProviderSwapRouter({ wallet, session, restoreContext = null, onOpenPeer
         });
 
         return {
+          ownerScope,
           id: started.id,
           fromAsset: quote.fromAsset,
           toAsset: quote.toAsset,
