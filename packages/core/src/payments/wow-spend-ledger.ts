@@ -427,7 +427,10 @@ function ownWowBoundedIo(session: Pick<OperationSession, 'tasks'>) {
 }
 async function followerQuery(session: OperationSession, binding: NativeFollowerWowFundingBinding, kind: 'outputs' | 'decoys', viewKeyHex: string, count: number): Promise<LwsUnspent | LwsRandomOuts> {
   const facts = followerFacts(session, binding, null, 'query');
-  const timeoutMs = Math.min(10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now(), facts.deadline - Date.now(), facts.monotonicDeadline - performance.now());
+  // Monero decoy sampling (15 random outs per input plus one) routinely takes longer than 10 s on the LWS;
+  // the ordinary send path already allows 30 s for it. A swap deposit hit the 10 s cap live (499 at 10.9 s).
+  const ownedXmrDecoys = kind === 'decoys' && session.gate.asset === 'xmr';
+  const timeoutMs = Math.min(ownedXmrDecoys ? 30000 : 10000, session.deadline - Date.now(), session.monotonicDeadline - performance.now(), facts.deadline - Date.now(), facts.monotonicDeadline - performance.now());
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return fail('follower_lifetime');
   const io = ownWowBoundedIo(session); let invoked = false;
   const options: BoundedReadOptions = { signal: AbortSignal.any([session.signal, facts.signal]), timeoutMs, maxResponseBytes: 1024 * 1024,
