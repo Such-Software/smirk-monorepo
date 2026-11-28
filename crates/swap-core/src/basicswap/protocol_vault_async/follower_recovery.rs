@@ -85,12 +85,17 @@ pub(super) struct RecoveryCapsule {
     pub(super) wow_anchor: Option<WowAnchor>,
 }
 impl RecoveryPolicy {
-    pub(super) fn check(&self, target: &follower_funding::Target) -> Result<()> {
-        let bytes = monero_base58::decode_check(&self.wow_destination).ok_or(Failure::Identity)?;
-        if bytes.len() != 66
-            || !matches!(bytes[..2], [0xb2, 0x20] | [0xb0, 0x5f])
-            || monero_base58::encode_check(bytes.clone()) != self.wow_destination
-            || self.source == [0; 32]
+    /// The refund destination must be a mainnet address of the pair's privacy coin: WOW
+    /// (66 bytes, two-byte prefix) or XMR (65 bytes, one-byte prefix). Settlement parses the
+    /// same destination with the same pair-aware parser, so admission and sweep agree.
+    pub(super) fn check(
+        &self,
+        target: &follower_funding::Target,
+        privacy: crate::basicswap::chain_pair::PrivacyAsset,
+    ) -> Result<()> {
+        wow_settlement::parse_destination_for(privacy, &self.wow_destination)
+            .map_err(|_| Failure::Identity)?;
+        if self.source == [0; 32]
             || self.artifact == [0; 32]
             || self.wallet == [0; 32]
             || self.per_weight == 0
@@ -101,8 +106,6 @@ impl RecoveryPolicy {
         {
             return Err(Failure::Identity);
         }
-        wow_deposit_evidence::point(bytes[2..34].try_into().map_err(|_| Failure::Identity)?)?;
-        wow_deposit_evidence::point(bytes[34..66].try_into().map_err(|_| Failure::Identity)?)?;
         Ok(())
     }
     pub(super) fn preparation(
@@ -159,7 +162,7 @@ impl RecoveryCapsule {
             )));
         }
         let target = follower_funding::target(state, a)?;
-        policy.check(&target)?;
+        policy.check(&target, a.chain_pair().privacy)?;
         if target.digest()? != fresh.target.digest()? || state.follower_claim.is_some() {
             return Err(Failure::Identity);
         }
@@ -325,7 +328,7 @@ impl RecoveryCapsule {
     pub(super) fn validate(&self) -> Result<()> {
         let (a, state) = self.open_original()?;
         let target = follower_funding::target(&state, &a)?;
-        self.policy.check(&target)?;
+        self.policy.check(&target, a.chain_pair().privacy)?;
         let keys = state.own.recovery_joint(&state.bound)?;
         let fresh =
             follower_funding::recheck(&state, &a, &self.fresh_ltc_raw, self.fresh_ltc_checked)?;
@@ -1181,6 +1184,63 @@ pub(super) async fn capture<S: AsyncFencedStore, C: LiveContext, R: CryptoRngCor
 impl RecoveryCapsule {
     pub(super) fn test_wow_evidence(&self, ring: bool) -> Vec<u8> {
         wow_deposit_evidence::synthetic_capsule_evidence(&self.settlement_view(), ring)
+    }
+}
+
+#[cfg(test)]
+mod policy_destination_tests {
+    use super::*;
+    use crate::basicswap::chain_pair::PrivacyAsset;
+    fn address(prefix: &[u8]) -> String {
+        let spend = (ED25519_BASEPOINT_POINT * EdScalar::from(7u64)).compress().to_bytes();
+        let view = (ED25519_BASEPOINT_POINT * EdScalar::from(11u64)).compress().to_bytes();
+        let mut bytes = prefix.to_vec();
+        bytes.extend(spend);
+        bytes.extend(view);
+        monero_base58::encode_check(bytes)
+    }
+    fn policy(destination: String) -> RecoveryPolicy {
+        RecoveryPolicy {
+            source: [1; 32],
+            artifact: [2; 32],
+            wallet: [3; 32],
+            wow_destination: destination,
+            per_weight: 20,
+            mask: 10_000,
+            max_fee: 500_000_000,
+            restore_origin: 3_200_000,
+        }
+    }
+    // Live BTC/XMR run 2 (release tip 4ec61464): the XMR refund destination failed the
+    // WOW-only prefix check with Failure::Identity, which surfaced as the catch-all
+    // "follower original association differs" before any watch request was sent.
+    #[test]
+    fn recovery_policy_admits_the_pair_privacy_coin_refund_destination() {
+        // 0.0011 XMR in atoms; the stock BasicSwap XMR fee ceiling is far above 20 * 1000.
+        let target = follower_funding::test_public_target(address(&[18]), 1_100_000_000, 1_000_000);
+        for prefix in [&[18u8][..], &[42]] {
+            let p = policy(address(prefix));
+            assert!(p.check(&target, PrivacyAsset::Monero).is_ok(), "XMR prefix {prefix:?}");
+            assert!(p.check(&target, PrivacyAsset::Wownero) == Err(Failure::Identity));
+        }
+        for prefix in [&[0xb2u8, 0x20][..], &[0xb0, 0x5f]] {
+            let p = policy(address(prefix));
+            assert!(p.check(&target, PrivacyAsset::Wownero).is_ok(), "WOW prefix {prefix:?}");
+            assert!(p.check(&target, PrivacyAsset::Monero) == Err(Failure::Identity));
+        }
+        // Integrated, testnet or noncanonical encodings stay refused for both coins.
+        for prefix in [&[19u8][..], &[53], &[0x35, 0x0a]] {
+            let p = policy(address(prefix));
+            assert!(p.check(&target, PrivacyAsset::Monero).is_err());
+            assert!(p.check(&target, PrivacyAsset::Wownero).is_err());
+        }
+        // The non-address bounds are unchanged.
+        let mut p = policy(address(&[18]));
+        p.max_fee = target.amount;
+        assert!(p.check(&target, PrivacyAsset::Monero).is_err());
+        let mut p = policy(address(&[18]));
+        p.per_weight = 1_001;
+        assert!(p.check(&target, PrivacyAsset::Monero).is_err());
     }
 }
 

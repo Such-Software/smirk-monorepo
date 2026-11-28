@@ -169,8 +169,39 @@ fn failure(error: Failure) -> JsValue {
         Failure::Storage(StoreError::LeaseLost) => refused("follower storage lease lost"),
         Failure::Reserved => refused("follower phase refused"),
         Failure::Readback => refused("follower readback differs"),
-        _ => refused("follower original association differs"),
+        // The public cause stays in the closed catalog the wallet admits; the variant that
+        // actually refused goes to the console so a live run names the failing check.
+        other => {
+            warn(&format!(
+                "[native-follower] follower original association differs: {}",
+                catch_all_detail(other)
+            ));
+            refused("follower original association differs")
+        }
     }
+}
+/// Variant name only. No field of a catch-all variant carries key material, but the
+/// diagnostic is kept to fixed names so it never becomes a channel for one.
+fn catch_all_detail(error: Failure) -> &'static str {
+    match error {
+        Failure::NotInitialized => "not initialized",
+        Failure::AlreadyInitialized => "already initialized",
+        Failure::Identity => "identity",
+        Failure::Statement => "statement",
+        Failure::Revision => "revision",
+        Failure::Encoding => "encoding",
+        Failure::Entropy => "entropy",
+        Failure::RoleAlias => "role alias",
+        Failure::Ack => "ack",
+        Failure::OperationFinished => "operation finished",
+        Failure::Storage(_) => "storage",
+        _ => "other",
+    }
+}
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console)]
+    fn warn(message: &str);
 }
 fn json(v: &serde_json::Value) -> std::result::Result<JsValue, JsValue> {
     serde_json::to_string(v)
