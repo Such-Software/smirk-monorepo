@@ -988,7 +988,7 @@ function App() {
       if (nativeManagerOwner.current && sameNativeContextOwner(nativeManagerOwner.current, owner) && !acquired.view().closed&&acquired.pair.id===pair.id) return acquired;
       throw new Error('A replacement native session closed while acquisition was pending. Review the current state.');
     }
-    const manager = new NativeSwapSession(wallet,pair); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
+    const manager = new NativeSwapSession(wallet,pair); manager.enableTakerAutopilot(); nativeManagerRef.current = manager; nativeManagerOwner.current = owner; setNativeManager(manager); return manager;
   };
   // Entry only navigates. Recovery or authoring acquires an owner after its explicit action.
   const openNativeView = async () => { await router.navigate(nativeEntry === 'saved' ? 'swap/native/saved' : 'swap/native/my-offers'); };

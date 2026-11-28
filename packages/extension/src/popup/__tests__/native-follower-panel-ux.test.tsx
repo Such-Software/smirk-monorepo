@@ -137,3 +137,21 @@ test('after the deposit broadcast the funds line says the WOW is locked, even on
   const primary=byTestId(m.root,'swap-primary')!;assert.equal(primary.textContent,'Continue in Saved swaps');click(primary);assert.equal(saved,1);
  }finally{m.done();}
 });
+
+test('with a session autopilot the panel only records consent and leaves the steps to the session owner',async()=>{
+ const m=mount();const actions:string[]=[],approvals:(string|undefined)[]=[];
+ try{
+  const pilot={funding:'not-approved',paused:null,failedAction:null,message:null};
+  const ready={...baseTaker,phase:'connect-prepared'};
+  m.draw(props({view:{...baseView,taker:ready,takerTerms:terms,takerAutopilot:pilot},autoAdvance:true,onAction:a=>actions.push(a),onApproveFunding:fee=>approvals.push(fee)}));
+  await new Promise(resolve=>setTimeout(resolve,1700));
+  assert.deepEqual(actions,[],'the panel does not drive protocol steps');
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'recovery-ready',listening:false},takerTerms:terms,takerAutopilot:pilot},onApproveFunding:fee=>approvals.push(fee)}));
+  click(byTestId(m.root,'swap-primary')!);assert.deepEqual(approvals,[undefined]);
+  const signed={...baseTaker,phase:'deposit-signed',listening:false,signedDeposit:{operation32:'aa'.repeat(32),txid32:'bb'.repeat(32),feeAtoms:'500000000'}};
+  m.draw(props({view:{...baseView,taker:signed,takerTerms:terms,takerAutopilot:{...pilot,paused:'fee-above-cap'}},onApproveFunding:fee=>approvals.push(fee)}));
+  assert.match(byTestId(m.root,'swap-notice')!.textContent,/above the cap you approved/);
+  const primary=byTestId(m.root,'swap-primary')!;assert.match(primary.textContent,/^Approve the 0\.005 WOW fee and lock$/);
+  click(primary);assert.deepEqual(approvals,[undefined,'500000000']);
+ }finally{m.done();}
+});
