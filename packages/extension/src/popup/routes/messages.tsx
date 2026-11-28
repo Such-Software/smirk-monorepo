@@ -3,6 +3,10 @@ import { uiDrafts } from '../singletons';
 import {
   api,
   initSmirkMessaging,
+  messagingInitFromCapabilities,
+  publicDmRelays,
+  publishDmInbox,
+  DmDeliveryError,
   decryptWrap,
   subscribeDms,
   sendDm,
@@ -35,6 +39,10 @@ import { useDraft } from '../ui-drafts-hook';
 
 const DM_EMPTY: Readonly<{ recipient: string; text: string }> = Object.freeze({ recipient: '', text: '' });
 import { nip05HomeDomain } from '../nip05';
+import {
+  describeDelivery, publicRelayAlwaysNote, publicRelayQuestion, readDmPublicRelayPref, relayHosts,
+  writeDmPublicRelayPref, type DmPublicRelayPref,
+} from '../dm-public-relays';
 
 /**
  * Settings → Messages (Identity/messaging plane). Basic NIP-17 encrypted DMs over
@@ -42,6 +50,10 @@ import { nip05HomeDomain } from '../nip05';
  * Reads the relay URL from /capabilities and self-disables when the instance runs
  * no relay. The subscription lives for the screen's lifetime (a basic surface;
  * background delivery + notifications are future work).
+ *
+ * Someone outside this server is reached through public relays, and only with
+ * the user's say-so: asked per send, or remembered per wallet (the checkbox
+ * under the composer). Nothing here contacts a public relay otherwise.
  */
 
 export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBack: () => void }) {
@@ -67,6 +79,15 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   // Relay acceptance and history-copy status are distinct from a read receipt.
   const [reachNotice, setReachNotice] = useState<string | undefined>(undefined);
   const [deliveryStatus, setDeliveryStatus] = useState<string | undefined>(undefined);
+  // What the relays said about a failed send: a second line, never the message.
+  const [errorDetail, setErrorDetail] = useState<string | undefined>(undefined);
+  // Public relays: the operator's (or built-in) candidates, the remembered
+  // choice, and the open question for a send that needs them.
+  const [publicCandidates, setPublicCandidates] = useState<string[]>([]);
+  const [publicPref, setPublicPref] = useState<DmPublicRelayPref>({ enabled: false, advertised: [] });
+  const [consent, setConsent] = useState<{ relays: string[]; detail?: string } | null>(null);
+  const [publicBusy, setPublicBusy] = useState(false);
+  const [publicNote, setPublicNote] = useState<string | undefined>(undefined);
   // Per-conversation identity: which of the wallet's identities you send/receive as.
   const [identities, setIdentities] = useState<PickerIdentity[]>([]);
   const [selectedPubkey, setSelectedPubkey] = useState<string>('');
@@ -78,6 +99,25 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     const timer = setTimeout(() => setCooldownMs(dmChatStatus(selectedPubkey).retryAfterMs), 250);
     return () => clearTimeout(timer);
   }, [selectedPubkey, cooldownMs]);
+
+  useEffect(() => {
+    let alive = true;
+    setPublicPref({ enabled: false, advertised: [] });
+    void readDmPublicRelayPref(wallet.fingerprint).then((pref) => { if (alive) setPublicPref(pref); });
+    return () => { alive = false; };
+  }, [wallet.fingerprint]);
+
+  const addMessage = (dm: DirectMessage) => setMessages((prev) =>
+    prev.some((m) => m.id === dm.id) ? prev : [dm, ...prev].sort((a, b) => b.createdAt - a.createdAt));
+
+  // Replies from outside this server arrive on the public relays. Read them
+  // only under the remembered opt-in, and only while this screen is open.
+  useEffect(() => {
+    if (ready !== 'on' || !identity || !publicPref.enabled || identity.pubkeyHex !== selectedPubkey) return;
+    const scope = backendScope(api);
+    const sub = subscribeDms(identity, (dm) => { if (scope.current()) addMessage(dm); }, { includePublicRelays: true });
+    return () => sub.close();
+  }, [ready, identity, publicPref.enabled, selectedPubkey]);
 
   if (selection.current.pubkey !== selectedPubkey) {
     selection.current = { pubkey: selectedPubkey, generation: selection.current.generation + 1 };
@@ -150,6 +190,10 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     setError(undefined);
     setReachNotice(undefined);
     setDeliveryStatus(undefined);
+    setErrorDetail(undefined);
+    setConsent(null);
+    setPublicNote(undefined);
+    setPublicCandidates([]);
     setSenderNames({});
     nameTasks.current.clear();
     void (async () => {
@@ -166,9 +210,11 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
         setReady('off');
         return;
       }
-      // Local-only for now: the Smirk relay is the inbox; public interop relays
-      // are added when we resolve a recipient's kind-10050 (future).
-      initSmirkMessaging({ relayUrl, publicRelays: [] });
+      // The Smirk relay is the inbox. The operator's public relays (or the
+      // built-in list, on a backend that names none) are candidates only:
+      // nothing contacts them until the user says so.
+      initSmirkMessaging(messagingInitFromCapabilities(caps.data.messaging));
+      setPublicCandidates(publicDmRelays());
       // Resolve the SELECTED identity (message/receive AS it). Works on a warm
       // resume for the cached default; a non-cached identity asks for a re-unlock.
       const id = await resolveNostrIdentityForOrigin(wallet, '', selectedPubkey);
@@ -208,11 +254,7 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
 
       sub = subscribeDms(id, (dm) => {
         if (cancelled || !scope.current()) return;
-        setMessages((prev) =>
-          prev.some((m) => m.id === dm.id)
-            ? prev
-            : [dm, ...prev].sort((a, b) => b.createdAt - a.createdAt),
-        );
+        addMessage(dm);
       });
       setReady('on');
     })().catch((e) => {
@@ -228,7 +270,67 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     };
   }, [wallet.mnemonic, wallet.fingerprint, selectedPubkey]);
 
-  const send = async () => {
+  /**
+   * Publish this identity's inbox relay list (kind 10050) including the public
+   * relays, so someone outside this server can reply. Signs an event, so it
+   * runs only from a user action. Returns the updated choice, or null when the
+   * list could not be published (the caller says so; the choice still stands).
+   */
+  const advertiseInbox = async (pref: DmPublicRelayPref, id: NostrIdentity): Promise<DmPublicRelayPref | null> => {
+    if (pref.advertised.includes(id.pubkeyHex)) return pref;
+    try {
+      await authorizeOperation('sign', wallet, 'Publish your message inbox relay list');
+      assertOperationSession(wallet);
+      await publishDmInbox(id, { includePublicRelays: true });
+      return await writeDmPublicRelayPref(wallet.fingerprint, { enabled: true, advertised: [...pref.advertised, id.pubkeyHex] });
+    } catch {
+      return null;
+    }
+  };
+  const INBOX_NOT_PUBLISHED = 'Your inbox relay list could not be published, so a reply from outside this server may not reach you. Turn the setting off and on to retry.';
+
+  /** The remembered choice, changed from the checkbox. Never a silent default. */
+  const setPublicRelaysAlways = async (enabled: boolean) => {
+    if (publicBusy || !identity) return;
+    const scope = backendScope(api);
+    const currentSelection = selection.current;
+    setPublicBusy(true);
+    setPublicNote(undefined);
+    try {
+      if (enabled) {
+        const saved = await writeDmPublicRelayPref(wallet.fingerprint, { enabled: true, advertised: [] });
+        if (!scope.current() || selection.current !== currentSelection) return;
+        setPublicPref(saved);
+        const advertised = await advertiseInbox(saved, identity);
+        if (!scope.current() || selection.current !== currentSelection) return;
+        if (advertised) setPublicPref(advertised); else setPublicNote(INBOX_NOT_PUBLISHED);
+      } else {
+        const previous = publicPref;
+        const saved = await writeDmPublicRelayPref(wallet.fingerprint, { enabled: false, advertised: [] });
+        if (!scope.current() || selection.current !== currentSelection) return;
+        setPublicPref(saved);
+        if (previous.advertised.includes(identity.pubkeyHex)) {
+          // Senders must stop delivering to relays we no longer read.
+          try {
+            await authorizeOperation('sign', wallet, 'Remove public relays from your message inbox relay list');
+            assertOperationSession(wallet);
+            await publishDmInbox(identity, { withdrawPublicRelays: true });
+          } catch {
+            if (scope.current() && selection.current === currentSelection) {
+              setPublicNote('Public relays are off, but your published inbox relay list still names them. Messages sent there will not be seen.');
+            }
+          }
+        }
+      }
+    } catch {
+      if (scope.current() && selection.current === currentSelection) setPublicNote('Could not save this setting.');
+    } finally {
+      setPublicBusy(false);
+    }
+  };
+
+  /** `consentChoice` is the answer to the public-relay question for THIS send. */
+  const send = async (consentChoice?: 'once' | 'always') => {
     if (!identity || !recipient.trim() || !text.trim() || status === 'sending') return;
     const scope = backendScope(api);
     const currentSelection = selection.current;
@@ -238,8 +340,11 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     };
     setStatus('sending');
     setError(undefined);
+    setErrorDetail(undefined);
     setReachNotice(undefined);
     setDeliveryStatus(undefined);
+    setConsent(null);
+    setPublicNote(undefined);
     try {
       assertOutgoingChatText(text.trim());
       const binding = JSON.stringify([wallet.fingerprint, selectedPubkey, scope.url, recipient.trim(), text.trim(), reply?.rumorId]);
@@ -247,6 +352,14 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       const attempt = draftAttempt.current.attempt;
       await authorizeOperation('sign', wallet, 'Encrypt, sign, and send this message');
       assertCurrent();
+      let pref = publicPref;
+      if (consentChoice === 'always' && !pref.enabled) {
+        pref = await writeDmPublicRelayPref(wallet.fingerprint, { enabled: true, advertised: [] });
+        assertCurrent();
+        setPublicPref(pref);
+      }
+      // Public relays are used only on the remembered choice or this answer.
+      const allowPublicRelays = pref.enabled || consentChoice !== undefined;
       const [caps, me] = await Promise.all([api.getCapabilities(), api.getMe()]);
       assertCurrent();
       const ownName = me.data?.nostrPubkey === identity.pubkeyHex && me.data.username
@@ -257,21 +370,31 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       const sent = await sendDm(identity, target, text.trim(), caps.data?.messaging?.inbound_pow_bits ?? 0,
         assertCurrent, { attempt, ...(reply?.rumorId ? { replyToId: reply.rumorId } : {}),
           ...(peerKey ? { expectedRecipientPubkeyHex: peerKey } : {}),
-          ...(ownName ? { senderNip05: ownName } : {}) });
+          ...(ownName ? { senderNip05: ownName } : {}),
+          ...(allowPublicRelays ? { allowPublicRelays: true } : {}) });
       assertCurrent();
       draftAttempt.current = null;
       setText('');
       setReply(null);
-      if (!sent.inboxFound) {
-        setReachNotice('Accepted by this server’s relay. The recipient’s inbox could not be found. For another server, use their name@domain address.');
-      } else if (sent.senderCopyStored === false) {
-        setDeliveryStatus('Accepted by the recipient’s relay. The sent-history copy could not be stored. Do not resend.');
-      } else {
-        setDeliveryStatus('Accepted by the recipient’s relay. This is not a read receipt.');
+      const delivery = describeDelivery(sent, { publicRelays: publicDmRelays(), repliesArrive: pref.enabled });
+      if (delivery.kind === 'notice') setReachNotice(delivery.text); else setDeliveryStatus(delivery.text);
+      // The message is out. Make sure a reply can find its way back.
+      if (pref.enabled && !pref.advertised.includes(identity.pubkeyHex)) {
+        const advertised = await advertiseInbox(pref, identity);
+        if (scope.current() && selection.current === currentSelection) {
+          if (advertised) setPublicPref(advertised); else setPublicNote(INBOX_NOT_PUBLISHED);
+        }
       }
     } catch (e) {
       if (scope.current() && selection.current === currentSelection) {
-        setError(e instanceof Error ? e.message : 'Send failed');
+        if (e instanceof DmDeliveryError && e.code === 'public-relays-consent') {
+          // Not an error yet: nothing was delivered, and the user decides whether
+          // the remaining route is acceptable. The draft stays in the composer.
+          setConsent({ relays: e.publicRelays, ...(e.detail ? { detail: e.detail } : {}) });
+        } else {
+          setError(e instanceof Error ? e.message : 'Send failed');
+          setErrorDetail(e instanceof DmDeliveryError ? e.detail : undefined);
+        }
         setCooldownMs(dmChatStatus(identity.pubkeyHex).retryAfterMs);
       }
     } finally {
@@ -285,6 +408,8 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
     setReply(message);
     setRecipient(encodeNpub(Uint8Array.from(key.match(/../g)!, (x) => parseInt(x, 16))));
     setError(undefined);
+    setErrorDetail(undefined);
+    setConsent(null);
     setReachNotice(undefined);
     setDeliveryStatus(undefined);
     document.querySelector<HTMLTextAreaElement>('[data-testid="dm-text-input"]')?.focus();
@@ -377,9 +502,28 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
               disabled={ready !== 'on' || !recipient.trim()} sending={status === 'sending'} cooldownMs={cooldownMs} />
           </div>
 
+          {consent && !error && (
+            <div data-testid="messages-public-consent" role="group" aria-label="Deliver through public relays"
+              style={{ fontSize: 12, marginTop: 8, lineHeight: 1.4, padding: '8px 10px', borderRadius: 6,
+                border: '1px solid var(--smirk-accent, #6366f1)' }}>
+              <div style={{ fontWeight: 600 }}>Not delivered yet.</div>
+              <div style={{ marginTop: 4 }}>{publicRelayQuestion(consent.relays)}</div>
+              <div style={{ marginTop: 4, opacity: 0.75 }}>{publicRelayAlwaysNote(consent.relays)}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                <button type="button" data-testid="messages-public-once" disabled={status === 'sending'}
+                  onClick={() => void send('once')}>Send this message</button>
+                <button type="button" data-testid="messages-public-always" disabled={status === 'sending'}
+                  onClick={() => void send('always')}>Always use public relays</button>
+                <button type="button" data-testid="messages-public-cancel" disabled={status === 'sending'}
+                  onClick={() => setConsent(null)}>Don’t send</button>
+              </div>
+              {consent.detail && <div data-testid="messages-public-consent-detail" style={{ marginTop: 6, fontSize: 11, opacity: 0.6, overflowWrap: 'anywhere' }}>{consent.detail}</div>}
+            </div>
+          )}
           {error && (
             <div data-testid="messages-error" style={{ color: '#ef4444', fontSize: 12, marginTop: 8 }}>
               {error}
+              {errorDetail && <div data-testid="messages-error-detail" style={{ fontSize: 11, opacity: 0.8, marginTop: 2, overflowWrap: 'anywhere' }}>{errorDetail}</div>}
             </div>
           )}
           {deliveryStatus && !error && <div data-testid="messages-delivery-status" role="status" style={{ fontSize: 12, marginTop: 8 }}>{deliveryStatus}</div>}
@@ -389,6 +533,23 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
               style={{ fontSize: 12, marginTop: 8, opacity: 0.8, lineHeight: 1.4 }}
             >
               {reachNotice}
+            </div>
+          )}
+
+          {ready === 'on' && publicCandidates.length > 0 && (
+            <div style={{ fontSize: 11, marginTop: 12, lineHeight: 1.4 }}>
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input type="checkbox" data-testid="messages-public-relays-toggle" checked={publicPref.enabled}
+                  disabled={publicBusy || status === 'sending' || !identity}
+                  onChange={(event) => void setPublicRelaysAlways(event.currentTarget.checked)} />
+                Use public relays for people outside this server
+              </label>
+              <div style={{ opacity: 0.6, marginTop: 2 }}>
+                {publicPref.enabled
+                  ? `On: messages to people outside this server may go through ${relayHosts(publicCandidates)}, replies are read from them while this screen is open, and your inbox relay list is published there.`
+                  : `Off: the wallet talks only to this server’s relay and relays a recipient names, and asks before using ${relayHosts(publicCandidates)}.`}
+              </div>
+              {publicNote && <div data-testid="messages-public-note" role="status" style={{ marginTop: 2 }}>{publicNote}</div>}
             </div>
           )}
 
