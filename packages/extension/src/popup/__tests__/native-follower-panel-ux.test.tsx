@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {h,render} from 'preact';
 import {nativePairFromAssets} from '@smirk/core';
-import {NativeFollowerPanel,clockTime,type NativeFollowerPanelProps} from '../native-follower-panel';
+import {NativeFollowerPanel,clockTime,satPerVb,type NativeFollowerPanelProps} from '../native-follower-panel';
 import {takerStages} from '../native-follower-progress';
 import {byTestId,buttonsByText,click,installMiniDom,miniDocument} from '../../../../ui/src/components/__tests__/mini-dom';
 
@@ -192,5 +192,15 @@ test('a paused automatic step shows plain words with the cause as a code, never 
   assert.match(notice,/What happened: The swap engine could not verify the data for this step\./);assert.match(notice,/\(Code: artifact\)/);
   assert.doesNotMatch(notice,/Protocol journal refused/);
   assert.match(notice,/Your funds: Your WOW is locked in the swap\./);
+ }finally{m.done();}
+});
+test('offer rows show fee rates in sat/vB and a maker key short enough for a narrow screen',()=>{
+ assert.equal(satPerVb('1000'),'1');assert.equal(satPerVb('1234'),'1.234');assert.equal(satPerVb('500'),'0.5');assert.equal(satPerVb('25000'),'25');
+ const m=mount();
+ try{
+  m.draw(props({view:baseView}));
+  assert.match(m.root.textContent,/Network fee rates: 1 sat\/vB for LTC, 0\.001 WOW per kB for WOW\./);
+  assert.doesNotMatch(m.root.textContent,/satoshis per 1000 virtual bytes/);
+  assert.match(m.root.textContent,/Maker 02222222…222222/);
  }finally{m.done();}
 });

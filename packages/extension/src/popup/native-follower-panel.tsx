@@ -40,6 +40,8 @@ const labels:Record<string,string>={selected:'Offer selected','connect-prepared'
 /** Flip to true when swap-engine ships scheduled auto-refund; until then the copy says the user can refund. */
 const AUTO_REFUND_SHIPPED=false;
 const explorerFor=(asset:string,id:string)=>explorerUrlForPendingOutgoing(asset,id);
+/** Offers carry satoshis per 1000 virtual bytes; people read sat/vB. */
+export const satPerVb=(perKvb:string)=>{const n=BigInt(perKvb),frac=(n%1000n).toString().padStart(3,'0').replace(/0+$/,'');return frac?`${n/1000n}.${frac}`:`${n/1000n}`;};
 export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const [consent,setConsent]=useState(false),[retry,setRetry]=useState(0),[tick,setTick]=useState(0),fired=useRef(''),timing=useRef<{start:number;last:number}|null>(null);
  const logStep=(name:string)=>{const now=Date.now(),t=timing.current??(timing.current={start:now,last:now});console.info(`[swap-timing] step=${name} sinceLastStepMs=${now-t.last} sinceStartMs=${now-t.start}`);t.last=now;};
@@ -125,8 +127,8 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    </div></details>
    {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
     <p>Receive {atomicToText(offer.proposal.amount_from,pair.utxo)} {u} for {atomicToText(offer.proposal.amount_to,pair.privacy)} {q}.</p>
-    <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker key {offer.sender33.slice(0,12)}…</p>
-    <p>{u} fee: {offer.proposal.fee_from} satoshis per 1000 virtual bytes. {q} fee: {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per 1000 bytes.</p>
+    <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker <code title={offer.sender33}>{offer.sender33.slice(0,8)}…{offer.sender33.slice(-6)}</code></p>
+    <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p>
     <Button testid="native-taker-select" disabled={!active||!props.canTake} onClick={()=>{if(active&&props.canTake){lastTake.current=offer.digest32;props.onTake(offer.digest32);}}}>Review and take offer</Button>
    </article>)}
    {!view?.offers.length&&view?.offerScan==='elapsed'&&<p>No compatible offers were returned by the selected relays.</p>}
