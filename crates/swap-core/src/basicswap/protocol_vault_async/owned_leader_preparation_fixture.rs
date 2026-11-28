@@ -2297,13 +2297,13 @@ mod funded_tests {
 
 // Synthetic MSG5 source uses the actual retained original V6 adaptor and messaging owner.
 #[cfg(all(test,feature="basicswap-funded-leader"))]
-pub(in crate::basicswap) struct ReleaseFixture {session:[u8;32],sent:u64,deadline:u64,message:b::release_messages::LockReleaseMessage}
+pub(in crate::basicswap) struct ReleaseFixture {pub(in crate::basicswap) other_recipient:bool,session:[u8;32],sent:u64,deadline:u64,message:b::release_messages::LockReleaseMessage}
 #[cfg(all(test,feature="basicswap-funded-leader"))]
 impl ReleaseFixture {
     pub(super) fn original(binding:&super::super::leader_lock_spend::Binding,prepared:&super::super::leader_lock_spend::Prepared,variant:u8)->Self{
         let mut message=b::release_messages::LockReleaseMessage{bid:binding.bid,adaptor:Zeroizing::new(prepared.adaptor.to_vec())};
         if variant==1{message.bid[0]^=1;}if variant==2{message.adaptor[0]^=1;}
-        Self{session:binding.session,sent:binding.sent,deadline:binding.deadline,message}
+        Self{other_recipient:variant==3,session:binding.session,sent:binding.sent,deadline:binding.deadline,message}
     }
     pub(in crate::basicswap) fn session(&self)->[u8;32]{self.session}
     pub(in crate::basicswap) fn sent(&self)->u64{self.sent}

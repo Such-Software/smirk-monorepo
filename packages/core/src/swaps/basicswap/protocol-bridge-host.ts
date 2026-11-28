@@ -4012,6 +4012,8 @@ function wowEconomicRequest(raw:string):Readonly<{transaction32:string;realGloba
     typeof row[name]!=='string'||! /^(0|[1-9][0-9]{0,15})$/.test(row[name] as string)||BigInt(row[name] as string)>BigInt(Number.MAX_SAFE_INTEGER)))throw refused();
   return Object.freeze(row) as unknown as Readonly<{transaction32:string;realGlobalIndex:string|null;priorHeight:string|null}>;
 }
+/** Only a read-only native preview can mark an unrelated claim frame before a capability exists. */
+export class UnrelatedFollowerRelease extends Error {}
 export function captureFollowerRecoveryAction(host:ProtocolBridgeHost,action:FollowerEconomicAction,frame?:Uint8Array):Readonly<{reference:FollowerRecoveryPreparedAction;preview:FollowerEconomicPreview}> {
   if(!followerEconomicActions.has(action)||((action==='prepare-claim')!==(frame!==undefined)))throw refused();
   const recovery=economicRecoveryForAction(host), native=recovery.native;
@@ -4020,7 +4022,12 @@ export function captureFollowerRecoveryAction(host:ProtocolBridgeHost,action:Fol
   try{
     const metadata=native.metadata(), current=nativeFollowerRecoveryMetadata(followerJson(metadata));
     if(!current.c1||!current.signedDeposit||current.signedDeposit.wireDigest32!==recovery.signed)throw refused();
-    const raw=settlementObject(followerJson(native.previewAction(action,owned??undefined)),['schema','action','bindingDigest32','metadataDigest32','frameDigest32','wowRequestJson','wireDigest32','localId']);
+    const result=native.previewAction(action,owned??undefined);
+    if(action==='prepare-claim' && result==='unrelated-release') {
+      if(native.metadata()!==metadata || economicRecoveryForAction(host)!==recovery)throw refused();
+      throw new UnrelatedFollowerRelease('Release does not match this swap.');
+    }
+    const raw=settlementObject(followerJson(result),['schema','action','bindingDigest32','metadataDigest32','frameDigest32','wowRequestJson','wireDigest32','localId']);
     if(raw.schema!==1||raw.action!==action||raw.metadataDigest32!==bytesToHex(sha256(new TextEncoder().encode(metadata)))
       ||raw.frameDigest32!==(owned?bytesToHex(sha256(owned)):null)||typeof raw.wowRequestJson!=='string')throw refused();
     followerHash(raw.bindingDigest32);

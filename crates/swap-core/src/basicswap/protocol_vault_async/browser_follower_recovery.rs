@@ -1137,6 +1137,11 @@ impl PlatformFollowerRecovery {
         frame: &JsValue,
     ) -> std::result::Result<String, JsValue> {
         let op = economic_operation(action, frame)?;
+        if let EconomicMutation::Claim(frame) = &op {
+            if !self.control.read(|owner| owner.release_for_trade(frame))? {
+                return Ok("unrelated-release".into());
+            }
+        }
         let (metadata, request, identity) = self.control.read(|owner| {
             let identity = match &op {
                 EconomicMutation::Dispatch(kind) => Some(owner.effect_identity(*kind)?),

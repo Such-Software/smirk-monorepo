@@ -171,6 +171,11 @@ fn v8_follower_observed_refund_spend_selectors() {
     original_follower_chain_version(71, true, 8);
 }
 
+#[test]
+fn funded_follower_skips_unrelated_releases_before_and_after_restore() {
+    original_follower_chain(77, true);
+}
+
 pub(super) fn exercise(
     setup: &Setup,
     release: &[u8],
@@ -178,6 +183,7 @@ pub(super) fn exercise(
     refund_spend: &[u8],
     mode: u8,
     peer_variants: &[(Vec<u8>, Vec<u8>)],
+    unrelated: &[Vec<u8>],
 ) {
     let graph = setup.owner.test_ltc_graph();
     let initial = chain(&graph, None, None, 105, None, false);
@@ -653,6 +659,16 @@ pub(super) fn exercise(
     let repeated = advance(&backend, original.observe_deposit(&nonring)).unwrap();
     assert_eq!(observed, repeated);
     assert!(backend.borrow().record == saved);
+    if mode == 77 {
+        let before = backend.borrow().record.clone();
+        let computations = follower_claim::recovery_completions().len();
+        assert_eq!(unrelated.len(), 2);
+        for frame in unrelated { assert!(!original.release_for_trade(frame).unwrap()); }
+        assert!(original.release_for_trade(release).unwrap());
+        assert!(original.release_for_trade(b"malformed").is_err());
+        assert!(backend.borrow().record == before);
+        assert_eq!(computations, follower_claim::recovery_completions().len());
+    }
     let archived = original.archive().unwrap();
     assert_eq!(archived.schema, 1);
     assert_eq!(original.metadata().unwrap(), archived.metadata_json);
@@ -744,6 +760,22 @@ pub(super) fn exercise(
         return;
     }
     let mut recovered = restored.unwrap();
+    if mode == 77 {
+        let before = backend.borrow().record.clone();
+        let computations = follower_claim::recovery_completions().len();
+        for frame in unrelated.iter().cycle().take(4) { assert!(!recovered.release_for_trade(frame).unwrap()); }
+        assert!(recovered.release_for_trade(release).unwrap());
+        assert!(backend.borrow().record == before);
+        assert_eq!(computations, follower_claim::recovery_completions().len());
+        // Matching the encrypted release cannot bypass the deposit evidence requirement.
+        assert!(advance(&backend, recovered.prepare_claim(release, fresh.to_string().as_bytes(), b"{}")).is_err());
+        assert!(backend.borrow().record == before);
+        assert_eq!(computations, follower_claim::recovery_completions().len());
+        advance(&backend, recovered.prepare_claim(release, fresh.to_string().as_bytes(), &wow)).unwrap();
+        assert!(follower_claim::recovery_completions().len() > computations);
+        drive_all(&backends, recovered.close()).unwrap();
+        return;
+    }
     // Each final projection callback revokes a different actual held namespace.
     for index in 0..3 {
         let calls = Rc::new(Cell::new(0));

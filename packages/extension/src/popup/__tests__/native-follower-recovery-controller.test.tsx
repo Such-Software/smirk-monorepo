@@ -1,4 +1,5 @@
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,type NativeChainPair} from '../../../../core/src/swaps/basicswap/chain-pair';
+import {UnrelatedFollowerRelease} from '../../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 /** Actual controller body with modeled wallet/native ports. This does not prove native cryptography. */
 import {beforeEach,afterEach,test} from 'node:test';
@@ -28,18 +29,18 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow'}};
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
- let authCanceled=false;
+ let authCanceled=false,foreignPreview=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
  let scope:any,portableScope:any,actionScope:any,resultOverride:any,dispatchOutcome='unknown',executionFailure:unknown=false,relayDone:ReturnType<typeof deferred>|undefined;const terminals:Promise<void>[]=[];
  const codec={close(){calls.push('codec-close');}},handle={host,metadata:metadata(),async close(){calls.push('native-close');}};
  const historical={addresses:wallet.addresses,metadata:metadata(),validUntil:Math.floor(Date.now()/1000)+120,
   assertCurrent(){if(!live)throw Error('Historical custody revoked');portableScope?.assertCurrent();},
-  prepare(action:string,frame?:Uint8Array){calls.push('historical-prepare-'+action);return {reference:{action,frame},preview:{wireDigest32:hash(21),localId:hash(22)}};},
+  prepare(action:string,frame?:Uint8Array){calls.push('historical-prepare-'+action);if(foreignPreview)throw new UnrelatedFollowerRelease();return {reference:{action,frame},preview:{wireDigest32:hash(21),localId:hash(22)}};},
   async execute(reference:any,password:string){calls.push('historical-execute-'+reference.action);assert.equal(password,'synthetic-password');actionScope=portableScope.action();actionScope.assertCurrent();await executing?.promise;
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
+ const env={UnrelatedFollowerRelease,NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({selected:true}),
@@ -52,7 +53,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
   async promptOperationPassword(_label:string,verify:(password:string)=>Promise<void>){calls.push('historical-password');await portablePasswordGate?.promise;if(portableCanceled)throw operationCanceled('Password canceled');await verify(portablePassword);},
   async restoreFollowerRecovery(value:any,actualCodec:any,bytes:Uint8Array,actualScope:any){assert.equal(value,wallet);assert.equal(actualCodec,codec);assert.equal(bytes.length,40);scope=actualScope;calls.push('restore');await opening?.promise;return handle;},
   async observeFollowerClaimCredit(actualHost:any){assert.equal(actualHost,host);calls.push('observe-claim-credit');const action=scope.action();action.assertCurrent();await executing?.promise;action.assertCurrent();if(executionFailure)throw Error('Synthetic observation failure');return {state:'verified',transaction32:hash(22),receivedAtoms:'100',feeAtoms:'1',confirmations:6,minimumConfirmations:6,chainTrust:'selected-backend-node',chainworkVerified:false,financialAuthority:false};},
-  captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
+  captureFollowerRecoveryAction(actualHost:any,action:string,frame?:Uint8Array){assert.equal(actualHost,host);calls.push('capture-'+action);if(foreignPreview)throw new UnrelatedFollowerRelease();return {reference:{action,frame:frame?new Uint8Array(frame):undefined},preview:{wireDigest32:hash(21),localId:hash(22)}};},
   async executeFollowerRecoveryAction(actualHost:any,reference:any){assert.equal(actualHost,host);actionScope=scope.action();actionScope.assertCurrent();assert.equal(actionScope.kind,reference.action);calls.push('execute-'+reference.action);await executing?.promise;actionScope.assertCurrent();if(executionFailure)throw executionFailure===true?Error('Synthetic native refusal'):executionFailure;
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23),...resultOverride};return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:dispatchOutcome,metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },
@@ -63,7 +64,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const Constructor=new Function(...Object.keys(env),code+';return NativeFollowerRecoveryController;')(...Object.values(env)) as typeof NativeFollowerRecoveryController;
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
-  cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
+  foreignPreview(value:boolean){foreignPreview=value;},cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
   revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(error?:unknown){executionFailure=error===undefined?true:error;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
@@ -191,4 +192,21 @@ test('a scan keeps the newest releases, lists them newest first, and a reopened 
  assert.equal(reopened.view().skippedForeign,1);
  assert(!reopened.view().messages.some(row=>row.digest32===listed[0]),'the failed release is not offered again');
  await reopened.close();
+});
+
+test('same-profile and portable recovery skip an unrelated preview before approval and retain the funded owner',async()=>{
+ for (const portable of [false,true]) {
+  const f=await fixture(), controller=portable?await f.openPortable():await f.open();
+  const text=(n:number)=>JSON.stringify({id:hash(n),created_at:2200+n});
+  controller.addMessage(text(portable?142:141));
+  const unrelated=controller.view().messages[0]!.digest32;
+  f.foreignPreview(true);await controller.request('prepare-claim',unrelated);
+  assert.equal(controller.view().closed,false);assert.equal(controller.view().messages.length,0);
+  assert.ok(!f.calls.includes('authorize')&&!f.calls.includes('historical-password'));
+  assert.equal(byTestId(body,'native-recovery-confirm'),null);
+  f.foreignPreview(false);controller.addMessage(text(143));
+  const action=controller.request('prepare-claim',controller.view().messages[0]!.digest32);
+  await approve();await action;assert.equal(controller.view().phase,'claim-ready');
+  await controller.close();
+ }
 });

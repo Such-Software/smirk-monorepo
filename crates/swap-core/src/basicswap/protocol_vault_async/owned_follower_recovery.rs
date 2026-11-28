@@ -291,6 +291,14 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         self.current()?;
         Ok(out)
     }
+    pub(super) fn release_for_trade(&mut self, frame: &[u8]) -> Result<bool> {
+        self.current()?;
+        if self.state.signed_deposit.is_none() { return Err(Failure::Reserved); }
+        let matches = self.state.capsule.release_for_trade(frame)?;
+        self.current()?;
+        Ok(matches)
+    }
+
     pub(super) async fn prepare_claim(
         &mut self,
         frame: &[u8],

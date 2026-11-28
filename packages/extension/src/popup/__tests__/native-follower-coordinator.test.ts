@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
 import {NativeFollowerCoordinator,type NativeFollowerIo} from '../native-follower-coordinator';
+import {UnrelatedFollowerRelease} from '../../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {acceptDigest} from '../native-follower-inbox';
 import type {OwnedInitialActiveFollowerHandle} from '../protocol-owner';
 const enc=new TextEncoder(),hash=(v:Uint8Array)=>bytesToHex(sha256(v)),h=(text:string)=>hash(enc.encode(text));
@@ -247,4 +248,18 @@ test('a native refusal closes the owner, so the session ends honestly instead of
  f.io.probePrivacyEvidence=async()=>({state:'ready',confirmations:12});
  (f.owner as any).observeDeposit=async()=>{throw Object.assign(new Error('Protocol journal refused: artifact.'),{diagnosticCause:'WOW deposit confirmations insufficient'});};
  await assert.rejects(f.coordinator.observeDeposit());assert.equal(f.coordinator.view().phase,'closed');
+});
+
+test('live funded follower drops an unrelated native preview then prepares the correct release on the same owner', async () => {
+ const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);
+ await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();
+ const foreign=f.frame('foreign-release').wire, actual=f.frame('msg5').wire;
+ const prepare=f.owner.prepareClaim;
+ f.owner.prepareClaim=async(wire:Uint8Array)=>{if(hash(wire)===hash(foreign))throw new UnrelatedFollowerRelease();return prepare(wire);};
+ f.deliver(foreign);await f.coordinator.prepareClaim(hash(foreign));
+ assert.equal(f.coordinator.view().phase,'deposit-observed');assert.equal(f.calls.close,undefined);
+ f.deliver(foreign);assert.equal(f.coordinator.view().messages.length,0);
+ f.deliver(actual);await f.coordinator.prepareClaim(hash(actual));
+ assert.equal(f.coordinator.view().phase,'claim-ready');assert.equal(f.calls.dispatchClaim,undefined);
+ await f.coordinator.close();
 });

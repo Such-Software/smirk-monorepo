@@ -1,4 +1,5 @@
 //! Fixed recovery custody. Historical messages never authorize initial funding.
+use super::materializer::ProtocolMessaging;
 use super::wow_settlement::{self, wow_deposit_evidence};
 use super::*;
 use bitcoin::{
@@ -941,6 +942,22 @@ fn graph_lock_index(
 }
 
 impl RecoveryCapsule {
+    // This check reads the authenticated original but grants no economic action. The real
+    // prepare path repeats message, graph, adaptor, time and chain verification.
+    pub(super) fn release_for_trade(&self, frame: &[u8]) -> Result<bool> {
+        if frame.is_empty() || frame.len() > super::super::MAX_EVENT_BYTES { return Err(Failure::Encoding); }
+        let (admission, state) = self.open_original()?;
+        let event: super::super::envelope::Event = serde_json::from_slice(frame).map_err(|_| Failure::Encoding)?;
+        let messaging = self.messaging(&admission)?;
+        match messaging.verify_stored_release(&admission, frame, event.created_at) {
+            Ok(release) => Ok(release.metadata.sender == admission.session.leader_messaging
+                && release.metadata.recipient == admission.session.follower_messaging
+                && release.metadata.route_signer == admission.session.leader_route
+                && release.payload.bid == state.bound.bid),
+            Err(super::super::Error("SMSG authentication failed")) => Ok(false),
+            Err(error) => Err(Failure::Protocol(error)),
+        }
+    }
     pub(super) fn claim_started(&self, frame: &[u8]) -> Result<follower_claim::StoredClaim> {
         let (a, s) = self.open_original()?;
         follower_claim::recovery_start(&s, &a, &self.messaging(&a)?, frame)

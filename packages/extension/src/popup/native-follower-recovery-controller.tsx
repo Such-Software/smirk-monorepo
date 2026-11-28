@@ -2,7 +2,7 @@
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
-import {restoreFollowerRecovery,restoredFollowerOrigin,restoredFollowerPair,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
+import {restoreFollowerRecovery,restoredFollowerOrigin,restoredFollowerPair,UnrelatedFollowerRelease,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
  type FollowerClaimCredit,type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
@@ -162,7 +162,17 @@ export class NativeFollowerRecoveryController {
   if(!this.#handle&&!this.#historical)return fail('not opened');const host=this.#handle?.host;
   const frame=action==='prepare-claim'?new Uint8Array(this.#messages.get(digest32!)!):undefined;
   let prepared:ReturnType<typeof captureFollowerRecoveryAction>|undefined;
-  if(host){try{prepared=captureFollowerRecoveryAction(host,action,frame);}finally{frame?.fill(0);}}
+  let historicalPrepared:ReturnType<PortableFollowerHistoricalHandle['prepare']>|undefined;
+  try {
+    if(host) prepared=captureFollowerRecoveryAction(host,action,frame);
+    else if(this.#historical && action==='prepare-claim') historicalPrepared=this.#historical.prepare(action,frame);
+  } catch(error) {
+    if(action!=='prepare-claim'||!digest32||!(error instanceof UnrelatedFollowerRelease))throw error;
+    this.#check();this.#foreground.assertCurrent();
+    this.#messages.get(digest32)?.fill(0);this.#messages.delete(digest32);this.#messageTimes.delete(digest32);
+    if(this.#metadata)rememberForeignRelease(this.#metadata.session32,digest32);
+    this.#skippedForeign++;this.#emit();return Promise.resolve();
+  } finally {frame?.fill(0);}
   let entered=false;
   this.#busy=true;
   const work=Promise.resolve().then(async()=>{
@@ -191,9 +201,8 @@ export class NativeFollowerRecoveryController {
    };
    if(this.#historical){
     await promptOperationPassword(labels[action],async password=>{
-     const current=startAction(),held=frame?new Uint8Array(frame):undefined;
-     let historicalPrepared:ReturnType<PortableFollowerHistoricalHandle['prepare']>;
-     try{historicalPrepared=this.#historical!.prepare(action,held);}finally{held?.fill(0);}
+     const current=startAction();
+     historicalPrepared??=this.#historical!.prepare(action);
      current.assertCurrent();entered=true;if(action.startsWith('dispatch-'))this.#dispatchAttempts.add(action);
      const raw=await this.#historical!.execute(historicalPrepared.reference,password);current.assertCurrent();
      this.#decode(action,raw,historicalPrepared.preview as unknown as ReturnType<typeof captureFollowerRecoveryAction>['preview']);current.assertCurrent();

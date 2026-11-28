@@ -432,12 +432,14 @@ fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
         let frame={let e=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&e.as_ref().unwrap().flavor else{panic!("V6")};v.state.prepared.as_ref().unwrap().frame.clone()};
         #[cfg(feature="basicswap-funded-leader")]
         if active {
-            let release={let mut borrowed=leader.0.engine.borrow_mut();let engine=borrowed.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut engine.flavor else{panic!("V6")};
-                let payload=super::owned_leader_preparation::ReleaseFixture::original(&v.state.binding,v.state.prepared.as_ref().unwrap(),0);
+            let make_release=|variant|{let mut borrowed=leader.0.engine.borrow_mut();let engine=borrowed.as_mut().unwrap();let StateEngine::LeaderLockSpendV6(v)=&mut engine.flavor else{panic!("V6")};
+                let payload=super::owned_leader_preparation::ReleaseFixture::original(&v.state.binding,v.state.prepared.as_ref().unwrap(),variant);
                 assert!(payload.encode().unwrap().len()<=2048);
                 let mut draft=v.original.messaging.prepare_stock_release_fixture(&payload,&mut engine.rng).unwrap();
                 let mut ready=false;for _ in 0..245{if draft.advance_work(4096).unwrap()==b::WorkProgress::Ready{ready=true;break;}}assert!(ready);
                 v.original.messaging.finish(payload.session(),draft,payload.sent(),&mut engine.rng).unwrap().as_bytes().to_vec()};
+            let release=make_release(0);
+            let unrelated=if _claim_mode==77 {vec![make_release(1),make_release(3)]}else{Vec::new()};
             let mut now=setup.context.owner.get();now.now=4000;setup.context.owner.set(now);
             assert!(setup.owner.inspect_accept(&frames).is_err(), "expired Accept cannot be readmitted");
             let cached=advance(&setup.protocol,setup.owner.prepare_refund(&frames)).unwrap();
@@ -454,7 +456,7 @@ fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
             assert!(super::leader_settlement::check_completion_budget(4000,until,until,sequence).is_ok());
             assert!(super::leader_settlement::check_completion_budget(4000,3600,3600,sequence).is_err());
             #[cfg(feature="basicswap-owned-follower-recovery")]
-            if (60..=76).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
+            if (60..=77).contains(&_claim_mode) {let engine=leader.0.engine.borrow();let StateEngine::LeaderLockSpendV6(v)=&engine.as_ref().unwrap().flavor else{panic!("V6")};let recovery=v.state.previous.prepared.as_ref().unwrap();
                 let graph = setup.owner.test_ltc_graph();
                 let variants = if _claim_mode == 60 { [1, 2, 3, 0x81, 0x82, 0x83, 0, 0x40, 0xff].into_iter().map(|flag| {
                     let resign = |raw: &[u8], parent: &bitcoin::Transaction| {
@@ -470,7 +472,7 @@ fn original_follower_chain_version(_claim_mode:u8, active:bool,version:u64) {
                     };
                     (resign(&recovery.refund, &graph.lock), resign(&recovery.refund_spend, &graph.refund))
                 }).collect::<Vec<_>>() } else { Vec::new() };
-                recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode,&variants);return;}
+                recovery_tests::exercise(&setup,&release,&recovery.refund,&recovery.refund_spend,_claim_mode,&variants,&unrelated);return;}
             if _claim_mode>=40 {ltc_funding_tests::exercise(&setup,&release,_claim_mode);return;}
             let claim=advance(&setup.protocol,setup.owner.prepare_claim(&release)).unwrap();
             assert_eq!(claim["fundingReady"],false);

@@ -5,12 +5,12 @@ import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { NativeFollowerInbox, type NativeFollowerInboxSummary } from './native-follower-inbox';
 import { transientEvidenceError, type EvidenceProbe, type ProbeOutcome } from './native-evidence-probe';
-import { rememberForeignRelease, releaseNotForThisSwap } from './native-foreign-releases';
+import { isForeignRelease, rememberForeignRelease, releaseNotForThisSwap } from './native-foreign-releases';
 /** A probe answers a bare state or a state with the observed confirmation count. */
 export type EvidenceProbeAnswer=EvidenceProbe|ProbeOutcome;
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
-import type { FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { UnrelatedFollowerRelease, type FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import type { OwnedInitialActiveFollowerHandle, NativeFollowerFrame, NativeFollowerEconomicResult, NativeFollowerLtcRequest } from './protocol-owner';
 import type {ReversePresentation} from './native-reverse-coordinator-base';
 
@@ -89,6 +89,7 @@ export class NativeFollowerCoordinator {
   readonly #frames=new Map<NativeFollowerPublication,readonly NativeMakerCachedFrame[]>();
   #publicBid:Readonly<{id28:string;eventId32:string;frameDigest32:string}>|undefined;
   readonly #acks=new Map<string,{wire:Uint8Array;validUntil:string}>();
+  #claimSession:string|null=null;
   readonly #messages=new Map<string,{wire:Uint8Array;stage:'lock'|'claim'}>();
   readonly #deliveries=new Map<string,{stage:NativeFollowerPublication;eventId:string;outcome:'submitted'|'unknown'}>();
   readonly #listeners=new Set<(view:NativeFollowerView)=>void>(); readonly #jobs=new Set<Promise<unknown>>();
@@ -222,7 +223,7 @@ export class NativeFollowerCoordinator {
         this.#acks.set(digest32,{wire:owned,validUntil:ack.validUntil});this.#seen.add(event.id);retained=true;
       }else if(['awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(this.#phase)){
         // Only the selected author's signed transport reaches here. Native MSG4/MSG5 verification occurs on explicit action.
-        if(this.#messages.has(digest32)||this.#messages.size>=8)return;
+        if(this.#messages.has(digest32)||this.#messages.size>=8||this.#claimSession&&isForeignRelease(this.#claimSession,digest32))return;
         this.#messages.set(digest32,{wire:owned,stage:this.#phase==='awaiting-msg4'?'lock':'claim'});retained=true;
       }
       if(retained)this.#checked();
@@ -309,9 +310,16 @@ export class NativeFollowerCoordinator {
     let session32:string|null=null;try{session32=this.#owner.observe().session32;}catch{/* diagnostics only */}
     return this.#run(async()=>{
       try{this.#economic=await this.#owner.prepareClaim(selected.wire);}
-      // A release from another swap fails authentication and closes the native owner. Remember it so the recovery
-      // reopened from the file does not offer it again.
-      catch(error){if(session32&&releaseNotForThisSwap(error))rememberForeignRelease(session32,digest32);throw error;}
+      // A native preview mismatch occurs before approval or mutation. Execution failures still retire the owner.
+      catch(error){
+        if(error instanceof UnrelatedFollowerRelease){
+          this.#check();this.#messages.delete(digest32);selected.wire.fill(0);
+          if(session32){this.#claimSession=session32;rememberForeignRelease(session32,digest32);}
+          return;
+        }
+        if(session32&&releaseNotForThisSwap(error))rememberForeignRelease(session32,digest32);
+        throw error;
+      }
       this.#check();this.#phase='claim-ready';});}
   prepareSwipe():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSwipe();this.#check();this.#phase='swipe-ready';});}
   prepareSweep():Promise<void>{this.#require('deposit-observed');return this.#run(async()=>{this.#economic=await this.#owner.prepareSweep();this.#check();this.#phase='sweep-prepared';});}

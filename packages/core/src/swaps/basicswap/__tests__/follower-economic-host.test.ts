@@ -26,7 +26,8 @@ function selectedBodies(source: string): string {
     'executeFollowerRecoveryAction', 'ownFollowerWatchTerminals', 'followerWatchRefusal', 'ownedFollowerJob',
     'consumeFollowerRecoveryIssued']);
   const nodes = tree.statements.filter(node =>
-    ts.isFunctionDeclaration(node) && node.name && (functions.has(node.name.text) || node.name.text.startsWith('economic') || node.name.text.startsWith('followerEconomic'))
+    ts.isClassDeclaration(node) && node.name?.text === 'UnrelatedFollowerRelease'
+    || ts.isFunctionDeclaration(node) && node.name && (functions.has(node.name.text) || node.name.text.startsWith('economic') || node.name.text.startsWith('followerEconomic'))
     || ts.isVariableStatement(node) && node.declarationList.declarations.some(row => ts.isIdentifier(row.name)
       && (row.name.text.startsWith('followerEconomic') || row.name.text === 'followerActionPins')));
   return ts.transpileModule(nodes.map(node => node.getText(tree).replace(/^export /, '')).join('\n'), {
@@ -291,4 +292,12 @@ test('refund broadcast accepts only the fixed captured transaction',async()=>{
 test('late retry transport completion cannot start another POST or report success after owner abort',async()=>{
  const f=await model('retry-claim');f.hold('held');const pending=f.start();await Promise.race([f.entered.promise,pending.then(()=>{throw Error('early');})]);
  f.actionAbort.abort();await turn();assert.equal(f.counts().posts,1);assert.ok(f.original.followerJobs.size>0);f.terminal.resolve();await assert.rejects(pending);await turn();assert.equal(f.counts().posts,1);assert.equal(f.original.followerJobs.size,0);
+});
+
+test('an unrelated native claim preview produces no capability or chain read and leaves the owner usable',async()=>{
+ const f=await model('prepare-claim'), preview=f.native.previewAction;
+ f.native.previewAction=()=> 'unrelated-release';
+ assert.throws(f.capture,/does not match/);assert.equal(f.original.stopped,false);
+ assert.deepEqual(f.counts(),{posts:0,reads:0});assert.ok(f.copies.at(-1)!.every(byte=>byte===0));
+ f.native.previewAction=preview;await f.start();assert.equal(f.original.stopped,false);
 });

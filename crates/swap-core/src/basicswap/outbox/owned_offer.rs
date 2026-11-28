@@ -1407,6 +1407,7 @@ mod leader_owner {
             let state=self.owner.owner.owned()?;let offer=state.offer.as_ref().ok_or(Error("owned offer missing"))?;let ack=state.ack.as_ref().ok_or(Error("owned ACK missing"))?;
             let messaging=key(&offer.messaging)?;let route=key(&ack.route)?;
             let recipient=PublicKey::from_sec1_bytes(&ack.taker).map_err(|_|Error("owned taker key invalid"))?;
+            let recipient=if payload.other_recipient {messaging.public_key()} else {recipient};
             let context=MessageContext{sender:&messaging,event_signer:&route,recipient:&recipient,address_prefix:MAINNET_MESSAGING_ADDRESS_PREFIX,sent:payload.sent(),ttl_seconds:172_800};
             let mut draft=crate::basicswap::outbound::encrypt(&payload.encode()?,&context,&mut leader_materializer::BorrowedRng(rng))?;
             draft.valid_until=draft.valid_until.min(payload.deadline()).min(self.deadline);
