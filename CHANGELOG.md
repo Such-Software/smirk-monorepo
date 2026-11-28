@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-18 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-28 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -16,6 +16,10 @@ the public `smirk-backend-core` repo and aren't echoed here.
 ## [Unreleased]
 
 ### v0.3.3 development
+
+- Feed can follow a relay, an author on that relay, or a hashtag. Personal feeds are read-only. A community post goes to the selected backend's feed relay and stays in the composer if that relay declines it.
+- Open a public Nostr room from Feed, choose its relay, and read or reply using your active Nostr identity. Room messages are public.
+- A delayed direct-message acknowledgement preserves any new text or recipient entered while the previous message was sending.
 
 - The internal mobile preview lets testers review a sample BasicSwap request, accept or decline it on the phone, and return to the saved decision after reopening the app. It uses local test data and requires no desktop connection.
 
