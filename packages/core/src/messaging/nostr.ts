@@ -19,7 +19,7 @@ import { npubEncode } from 'nostr-tools/nip19';
 
 import type { NostrIdentity } from '../nostr';
 import { unwrapRumorSecurely } from '../nostr/giftwrap';
-import type { MessagingProvider } from './provider';
+import { DmRelayError, type MessagingProvider } from './provider';
 import type { DirectMessage, DmSubscription, GiftWrapEvent } from './types';
 import { assertOutgoingChatText, boundedDmCiphertext } from './chat-policy';
 import { normalizeDmNip05 } from './nip05-hint';
@@ -28,6 +28,8 @@ import { normalizeDmNip05 } from './nip05-hint';
 const GIFT_WRAP_KIND = 1059;
 /** NIP-17 DM-inbox relay list. */
 const DM_RELAY_LIST_KIND = 10050;
+/** NIP-65 general relay list. */
+const RELAY_LIST_KIND = 10002;
 
 /**
  * Securely unwrap a NIP-59 gift-wrap DM. Delegates to the shared, hardened
@@ -100,10 +102,12 @@ export class NostrMessagingProvider implements MessagingProvider {
   /** Relays we've touched, so `close()` can release them. */
   private relaysSeen = new Set<string>();
 
-  private async publish(relays: string[], event: Parameters<SimplePool['publish']>[1]): Promise<void> {
+  /** Resolves with how many relays acknowledged; throws when none did. */
+  private async publish(relays: string[], event: Parameters<SimplePool['publish']>[1]): Promise<number> {
     relays.forEach((r) => this.relaysSeen.add(r));
     const results = await Promise.allSettled(this.pool.publish(relays, event));
-    if (results.some((r) => r.status === 'fulfilled')) return;
+    const accepted = results.filter((r) => r.status === 'fulfilled').length;
+    if (accepted > 0) return accepted;
 
     // Relays say WHY they refused, in the OK message, and nostr-tools rejects
     // with it. Throwing a bare "failed to publish to any relay" discarded the
@@ -123,16 +127,18 @@ export class NostrMessagingProvider implements MessagingProvider {
           .filter((m) => m.length > 0),
       ),
     ];
-    throw new Error(
+    throw new DmRelayError(
       reasons.length > 0
         ? `relay refused this message: ${reasons.join('; ')}`
         : 'could not reach any relay to send this message',
+      reasons,
+      relays.length,
     );
   }
 
   async sendDm({ identity, recipientPubkeyHex, text, relays, powBits, replyToId,
     senderNip05, senderRelays, senderPowBits, assertSession }: Parameters<MessagingProvider['sendDm']>[0]
-  ): Promise<{ senderCopyStored: boolean }> {
+  ): Promise<{ senderCopyStored: boolean; acceptedRelays: number; attemptedRelays: number }> {
     assertOutgoingChatText(text);
     assertSession?.();
     if (replyToId && !/^[0-9a-f]{64}$/.test(replyToId)) throw new Error('Invalid reply reference');
@@ -146,18 +152,18 @@ export class NostrMessagingProvider implements MessagingProvider {
     const giftWrap = wrapWithPow(seal, recipientPubkeyHex, powBits ?? 0);
     // An acknowledgement must come from a recipient relay. A home-relay copy
     // cannot turn a rejected foreign delivery into success.
-    await this.publish(relays, giftWrap);
-    if (recipientPubkeyHex === identity.pubkeyHex) return { senderCopyStored: true };
-    if (!senderRelays?.length) return { senderCopyStored: false };
+    const delivery = { acceptedRelays: await this.publish(relays, giftWrap), attemptedRelays: new Set(relays).size };
+    if (recipientPubkeyHex === identity.pubkeyHex) return { senderCopyStored: true, ...delivery };
+    if (!senderRelays?.length) return { senderCopyStored: false, ...delivery };
     try {
       assertSession?.();
       const selfSeal = createSeal(rumor, identity.privateKey, identity.pubkeyHex);
       await this.publish(senderRelays, wrapWithPow(selfSeal, identity.pubkeyHex, senderPowBits ?? 0));
-      return { senderCopyStored: true };
+      return { senderCopyStored: true, ...delivery };
     } catch {
       // Delivery already succeeded. Report the missing history copy without
       // inviting a retry of a message the recipient may already have read.
-      return { senderCopyStored: false };
+      return { senderCopyStored: false, ...delivery };
     }
   }
 
@@ -277,6 +283,21 @@ export class NostrMessagingProvider implements MessagingProvider {
     return latest.tags
       .filter((t) => t[0] === 'relay' && typeof t[1] === 'string' && t[1])
       .map((t) => t[1] as string);
+  }
+
+  async queryRelayList({ pubkeyHex, relays }: { pubkeyHex: string; relays: string[] }): Promise<{ read: string[]; write: string[] }> {
+    relays.forEach((r) => this.relaysSeen.add(r));
+    const events = await this.pool.querySync(relays, { kinds: [RELAY_LIST_KIND], authors: [pubkeyHex], limit: 5 });
+    const latest = events.filter((e) => e.kind === RELAY_LIST_KIND && e.pubkey === pubkeyHex && verifyEvent(e))
+      .sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id))[0];
+    const read: string[] = [], write: string[] = [];
+    for (const tag of latest?.tags ?? []) {
+      if (tag[0] !== 'r' || typeof tag[1] !== 'string' || !tag[1]) continue;
+      // No marker means both directions (NIP-65).
+      if (tag[2] !== 'write') read.push(tag[1]);
+      if (tag[2] !== 'read') write.push(tag[1]);
+    }
+    return { read, write };
   }
 
   async publishDmRelayList({
