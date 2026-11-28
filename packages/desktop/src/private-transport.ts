@@ -14,7 +14,7 @@
  * Tor fails.
  */
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { isolationFor, refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private-transport-ws';
+import { refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private-transport-ws';
 import { setPrivateHttpRoute } from './native-http';
 import { setWebSocketRoute } from './websocket-switch';
 
@@ -255,7 +255,7 @@ export async function installPrivateTransport(
     // isolation group, and waits for Tor like the requests do.
     setWebSocketRoute(
       (url) =>
-        new TorWebSocket(url, isolationFor(url), { ...socketDeps, invoke, ready: startup }) as unknown as WebSocket,
+        new TorWebSocket(url, { ...socketDeps, invoke, ready: startup }) as unknown as WebSocket,
     );
     try {
       const status = await startup;

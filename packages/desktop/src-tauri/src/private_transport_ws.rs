@@ -14,6 +14,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -176,12 +177,13 @@ async fn connect(socks: SocketAddr, url: &url::Url, isolation: &str) -> Result<B
     Ok(Box::new(tls))
 }
 
-fn valid_isolation(isolation: &str) -> bool {
-    !isolation.is_empty()
-        && isolation.len() <= 64
-        && isolation
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+/// Derive the SOCKS group from the full canonical relay origin. Paths on the
+/// same origin can reuse circuits, including when multiple feeds follow it.
+fn relay_isolation(url: &url::Url) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"smirk-relay-origin-v1:");
+    hash.update(url.origin().ascii_serialization().as_bytes());
+    hex::encode(hash.finalize())
 }
 
 #[tauri::command]
@@ -190,15 +192,12 @@ pub(super) async fn ws_open(
     transport: tauri::State<'_, Owner>,
     sockets: tauri::State<'_, Sockets>,
     url: String,
-    isolation: String,
     events: Channel<WsEvent>,
 ) -> Result<u32> {
     caller(&webview)?;
     let parsed = url::Url::parse(&url).map_err(|_| fail("ws-not-a-url"))?;
     target(&parsed)?;
-    if !valid_isolation(&isolation) {
-        return Err(fail("ws-isolation-refused"));
-    }
+    let isolation = relay_isolation(&parsed);
     let socks = socks_address(&transport).await?;
     let (sender, mut outgoing) = mpsc::channel::<Outgoing>(64);
     let id = {
@@ -479,10 +478,17 @@ mod tests {
     }
 
     #[test]
-    fn isolation_groups_are_short_plain_names() {
-        assert!(valid_isolation("nostr-relay_example_org"));
-        for refused in ["", "a b", "x".repeat(65).as_str(), "ünï"] {
-            assert!(!valid_isolation(refused), "{refused}");
-        }
+    fn relay_isolation_follows_the_complete_origin() {
+        let group = |url: &str| relay_isolation(&url::Url::parse(url).unwrap());
+        let first = group("wss://chat.example.org/");
+        assert_eq!(first.len(), 64);
+        assert_eq!(first, group("wss://CHAT.example.org:443/another/feed"));
+        assert_ne!(first, group("wss://chat-example.org/"));
+        assert_ne!(first, group("wss://chat.example.org:444/"));
+        let prefix = "x".repeat(60);
+        assert_ne!(
+            group(&format!("wss://{prefix}.one.example/")),
+            group(&format!("wss://{prefix}.two.example/"))
+        );
     }
 }

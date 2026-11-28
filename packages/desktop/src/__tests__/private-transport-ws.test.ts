@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isolationFor, refusedWebSocket, TorWebSocket } from '../private-transport-ws';
+import { refusedWebSocket, TorWebSocket } from '../private-transport-ws';
 import { setWebSocketRoute } from '../websocket-switch';
 
 type Event =
@@ -31,7 +31,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test('a socket opens through the plugin and behaves like a browser WebSocket', async () => {
   const { calls, deps, push } = harness();
-  const socket = new TorWebSocket('wss://relay.example.org/', isolationFor('wss://relay.example.org/'), deps);
+  const socket = new TorWebSocket('wss://relay.example.org/', deps);
   const seen: string[] = [];
   socket.onopen = () => seen.push('open');
   socket.addEventListener('message', (event) => seen.push(`message:${(event as MessageEvent).data}`));
@@ -41,7 +41,6 @@ test('a socket opens through the plugin and behaves like a browser WebSocket', a
   await tick();
   assert.equal(calls[0].command, 'plugin:private-transport|ws_open');
   assert.equal(calls[0].args?.url, 'wss://relay.example.org/');
-  assert.equal(calls[0].args?.isolation, 'ws-relay-example-org');
 
   push({ type: 'open' });
   assert.equal(socket.readyState, TorWebSocket.OPEN);
@@ -62,7 +61,7 @@ test('a socket opens through the plugin and behaves like a browser WebSocket', a
 
 test('binary messages arrive as the binaryType asks', async () => {
   const { deps, push } = harness();
-  const socket = new TorWebSocket('wss://relay.example.org/', 'g', deps);
+  const socket = new TorWebSocket('wss://relay.example.org/', deps);
   socket.binaryType = 'arraybuffer';
   let data: unknown;
   socket.onmessage = (event) => {

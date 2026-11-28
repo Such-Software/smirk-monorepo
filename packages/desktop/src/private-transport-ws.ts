@@ -22,18 +22,6 @@ type WsEvent =
 
 const command = (name: string) => `plugin:private-transport|${name}`;
 
-/** One isolation group per host: sockets to different relays never share
- *  a circuit, so an exit cannot tie them together. */
-export function isolationFor(url: string): string {
-  let host = 'unknown';
-  try {
-    host = new URL(url).host;
-  } catch {
-    /* Refused by the plugin anyway. */
-  }
-  return `ws-${host.replace(/[^A-Za-z0-9-]/g, '-')}`.slice(0, 64);
-}
-
 function toBase64(bytes: Uint8Array): string {
   let text = '';
   for (let index = 0; index < bytes.length; index += 0x8000) {
@@ -87,7 +75,7 @@ export class TorWebSocket extends EventTarget {
   private readonly invoke: Invoke;
   private readonly id: Promise<number | null>;
 
-  constructor(url: string, isolation = isolationFor(url), deps: TorWebSocketDeps = {}) {
+  constructor(url: string, deps: TorWebSocketDeps = {}) {
     super();
     this.url = url;
     const invoke = deps.invoke ?? (tauriInvoke as Invoke);
@@ -96,7 +84,7 @@ export class TorWebSocket extends EventTarget {
     channel.onmessage = (event) => this.receive(event);
     this.id = (async () => {
       await deps.ready;
-      return invoke<number>(command('ws_open'), { url, isolation, events: channel });
+      return invoke<number>(command('ws_open'), { url, events: channel });
     })().catch(() => {
       this.fail();
       return null;
@@ -173,7 +161,7 @@ export class TorWebSocket extends EventTarget {
 /** A socket that cannot be carried: it fails at once, so its owner sees an
  *  error and never a direct connection. */
 export function refusedWebSocket(url: string): TorWebSocket {
-  return new TorWebSocket(url, isolationFor(url), {
+  return new TorWebSocket(url, {
     ready: Promise.reject(new Error('private-transport: Tor is unavailable')),
     invoke: async () => {
       throw new Error('unreachable');
