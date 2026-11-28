@@ -22,7 +22,7 @@ export CC_wasm32_unknown_unknown="$LLVM/bin/clang" AR_wasm32_unknown_unknown="$L
 # 1. Asset registry (source admission reads it) and the wallet wasm.
 npm run build -w @smirk/assets
 npm run build -w @smirk/wasm
-make wasm
+make wasm WASM_WOW_SPEND_PREPARATION=1  # the release workflow sets this; without it the wallet cannot build a WOW swap deposit
 
 # 2. Prior product (reproducible-path remap) and the fixed reverse-settlement product.
 export CARGO_TARGET_DIR="$WORK/target"
@@ -44,7 +44,19 @@ export SMIRK_NATIVE_SWAP_ADMISSION="$WORK/producer/admission.json"
 export SMIRK_NATIVE_SWAP_ADMISSION_SHA256="$ADMISSION_SHA256"
 # Public-release mode makes provenance.json list publicRoles (and refuses any private selector).
 export SMIRK_PUBLIC_RELEASE=1
-make ext-chrome
+# The wallet package from step 1 already contains spend preparation. Run the
+# frontend stage directly so a second make cannot replace it with a default build.
+node scripts/build-workspaces.mjs chrome
+node --input-type=module <<'JS'
+import { readFileSync } from 'node:fs';
+const wallet = await WebAssembly.compile(readFileSync('packages/extension/dist/wasm/smirk_wasm_bg.wasm'));
+const exports = new Set(WebAssembly.Module.exports(wallet).map(entry => entry.name));
+for (const asset of ['wow', 'xmr']) {
+  for (const name of [`prepare_wallet_${asset}_spend`, `sign_wallet_${asset}_spend_exact`]) {
+    if (!exports.has(name)) throw new Error(`Packaged wallet is missing ${name}`);
+  }
+}
+JS
 rm -rf "$OUT/chrome"; cp -R packages/extension/dist "$OUT/chrome"
 node -e 'const p=JSON.parse(require("fs").readFileSync(process.argv[1]));console.log("publicRoles:",JSON.stringify(p.publicRoles??"absent (not SMIRK_PUBLIC_RELEASE)"))' "$OUT/chrome/native-swap/provenance.json"
 echo "Unpacked extension: $OUT/chrome   (load via chrome://extensions, Developer mode, Load unpacked)"
