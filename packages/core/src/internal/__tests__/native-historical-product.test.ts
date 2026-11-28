@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {currentHistoricalFollowerSupport} from '../native-ordinary-follower-admission';
-import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV032FundedFollowerCandidate} from '../native-historical-product';
+import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV032FundedFollowerProducts} from '../native-historical-product';
 const policy=currentHistoricalFollowerSupport('browser')!;
 const old=policy.source,fresh={...old,walletWasmDigest32:'f'.repeat(64)};
 test('retained generation supports its exact tuple and surface only, with no source data rewrite',()=>{
@@ -19,7 +19,7 @@ test('copied labels and missing or accessor identity cannot advertise or authori
 });
 
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets} from '../../swaps/basicswap/chain-pair';
-test('v032 funded follower candidate binds both native products and the original role, surface, and algorithm',()=>{
+test('v032 funded follower migration binds both native products and the original role, surface, and algorithm',()=>{
  const archived={
   "sourceCommit40": "13f72c649bad450c39eaf4d6d85ca734296cf2f6",
   "nativeInputsDigest32": "9651aa7bbe1c58aace0ded07b81e2fdc17b644aca46e52ab11fca46e8d4e8a6d",
@@ -37,13 +37,13 @@ test('v032 funded follower candidate binds both native products and the original
 };
 
  const pair=LEGACY_NATIVE_CHAIN_PAIR;
- const match=(left:unknown,right:unknown)=>matchesV032FundedFollowerCandidate('follower','browser',left,right,pair);
+ const match=(left:unknown,right:unknown)=>matchesV032FundedFollowerProducts('follower','browser',left,right,pair);
  assert.ok(match(archived,successor));
  for(const key of Object.keys(archived))assert.equal(match({...archived,[key]:'f'.repeat(64)},successor),false,key);
  for(const key of Object.keys(successor))assert.equal(match(archived,{...successor,[key]:'f'.repeat(64)}),false,key);
  assert.equal(match(successor,archived),false);
- assert.equal(matchesV032FundedFollowerCandidate('reverse-maker','browser',archived,successor,pair),false);
- assert.equal(matchesV032FundedFollowerCandidate('follower','desktop',archived,successor,pair),false);
- assert.equal(matchesV032FundedFollowerCandidate('follower','browser',archived,successor,nativePairFromAssets('btc','xmr')),false);
+ assert.equal(matchesV032FundedFollowerProducts('reverse-maker','browser',archived,successor,pair),false);
+ assert.equal(matchesV032FundedFollowerProducts('follower','desktop',archived,successor,pair),false);
+ assert.equal(matchesV032FundedFollowerProducts('follower','browser',archived,successor,nativePairFromAssets('btc','xmr')),false);
  for(const funded of [true,false])assert.throws(()=>assertNativeSavedFollowerProduct('follower','browser',archived,successor,pair,funded));
 });

@@ -51,7 +51,7 @@ const v033ChromeFollower = Object.freeze({
  productGlueDigest32:'7a749645d76a9eb20d293f466e8715ea910ccf1323782eeafc4f105c004d0bcb',
  walletWasmDigest32:'0338277d290498ffb87c85abd0f3631b0c4ff498ef94a20bc63e1b904c84457b',
 });
-export function matchesV032FundedFollowerCandidate(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
  const algorithm='BasicSwap/LTC-WOW/follower-recovery/v1';
  if(role!=='follower'||surface!=='browser'||pair!==LEGACY_NATIVE_CHAIN_PAIR
@@ -60,9 +60,15 @@ export function matchesV032FundedFollowerCandidate(role:NativeHistoricalRole,sur
  return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40
   &&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
 }
+function currentChromeWalletPage():boolean {
+ const browser=(globalThis as typeof globalThis & {chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
+ return typeof location!=='undefined'&&location.protocol==='chrome-extension:'&&typeof browser?.id==='string'
+  &&/^[a-p]{32}$/.test(browser.id)&&location.hostname===browser.id&&browser.getManifest?.().manifest_version===3
+  &&typeof window!=='undefined'&&window.top===window;
+}
 export function assertNativeSavedFollowerProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair,fundedSameProfile:boolean):void {
- if(fundedSameProfile&&(import.meta as ImportMeta & {__SMIRK_QUALIFY_V032_FUNDED_FOLLOWER__?:boolean}).__SMIRK_QUALIFY_V032_FUNDED_FOLLOWER__===true
-  &&matchesV032FundedFollowerCandidate(role,surface,expected,loaded,pair)&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
+ if(fundedSameProfile&&matchesV032FundedFollowerProducts(role,surface,expected,loaded,pair)
+  &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
  assertNativeHistoricalProduct(role,surface,expected,loaded,pair);
 }
