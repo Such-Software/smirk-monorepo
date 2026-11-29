@@ -3678,7 +3678,7 @@ function HomeRouter({
           } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin finalization refused' }; }
         }}
         onGrinRetry={async (ref) => {
-          try { await authorizeOperation('send', wallet, 'Retry this exact Grin transaction');
+          try { await authorizeOperation('send', wallet, 'Submit this exact signed Grin transaction');
             const result = await (await getGrinController()).retryExact(ref);
             return { ok: true, slate_id: ref.slateId, kernel_excess_hex: result.kernelExcessHex ?? '', phase: result.phase };
           } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Grin retry refused' }; }

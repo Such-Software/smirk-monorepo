@@ -522,7 +522,7 @@ export function SendWizard(props: SendWizardProps) {
         mustGetAsset(fields.fromAssetId).family.family === 'mimblewimble' && (
           ((fields.grinLegacyPending || fields.grinLegacyPreserved) ? <div><FieldError>{fields.grinLegacyPreserved ? 'This saved exchange is preserved for inspection. Its earlier signing history is unknown.' : 'This saved exchange needs verified migration. Its original state is preserved.'}</FieldError>
             {!fields.grinLegacyPreserved && props.onGrinMigrate && <Button testid="grin-migrate" onClick={() => { void props.onGrinMigrate!().catch(() => setOpenError('The original exchange was preserved. Wallet ownership or storage could not be verified.')); }}>Preserve saved exchange</Button>}</div> : ['response_bound', 'signed', 'submission_intent', 'submission_unknown', 'submitted'].includes(fields.grinPhase ?? '') ?
-            <div data-testid="grin-status"><p>{fields.grinPhase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.grinPhase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : 'Submission is unknown. The exact transaction and input hold are preserved.'}</p>
+            <div data-testid="grin-status"><p>{fields.grinPhase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.grinPhase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : fields.grinPhase === 'signed' ? 'The transaction is signed and ready to submit. Its inputs remain reserved.' : 'Submission is unknown. The exact transaction and input hold are preserved.'}</p>
               {fields.grinSessionRef && props.onGrinContinue && fields.grinPhase === 'response_bound' && <Button testid="grin-continue" onClick={async () => {
                 const result = await props.onGrinContinue!(fields.grinSessionRef!);
                 if (result.ok) await wizard.patchFields({ grinPhase: result.phase, lastTxid: result.kernel_excess_hex });
@@ -532,7 +532,7 @@ export function SendWizard(props: SendWizardProps) {
                 const result = await props.onGrinRetry!(fields.grinSessionRef!);
                 if (result.ok) await wizard.patchFields({ grinPhase: result.phase, lastTxid: result.kernel_excess_hex });
                 else await wizard.patchFields({ grinExchangeError: result.error });
-              }}>Retry exact transaction</Button>}
+              }}>{fields.grinPhase === 'signed' ? 'Submit signed transaction' : 'Retry exact transaction'}</Button>}
               {fields.grinExchangeError && <FieldError>{fields.grinExchangeError}</FieldError>}
             </div> : <GrinExchange
             assetId={fields.fromAssetId}
