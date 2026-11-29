@@ -55,7 +55,14 @@ test('strict committed-field parser rejects forged authority and unbound destina
  await assert.rejects(observeOwnedJournal(undefined),check('arguments'));
 });
 test('unresolved backend refuses before a prompt or network access',async()=>{
- await storage.remove('smirk_backend_v1');await assert.rejects(createOwnedJournal(p()),check('backend'));assert.equal(body.childNodes.length,0);
+ const previous=api.getBaseUrl();
+ try{
+  // An unconfigured default URL is valid. A nondefault client with no saved selection is unresolved.
+  api.setBaseUrl('https://unselected.example.invalid/api/v1');
+  await storage.remove('smirk_backend_v1');
+  await assert.rejects(createOwnedJournal(p()),check('backend'));
+  assert.equal(body.childNodes.length,0);
+ }finally{api.setBaseUrl(previous);}
 });
 test('raw keystore generation zero is admitted but real confirmation cancellation creates no owner',async()=>{
  assert.equal(walletKeystore.captureSessionGeneration(),0);await select();

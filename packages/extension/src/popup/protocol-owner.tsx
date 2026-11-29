@@ -3592,7 +3592,7 @@ function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],deposit
   if(depositPreparationStopped)error=new ProtocolOwnerRefusal('deposit-preparation-stopped');
   followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));
   // Preserve only the fixed refusal needed to recognize unrelated relay traffic.
-  try{if((primary as {cause?:unknown})?.cause==='SMSG authentication failed')Object.defineProperty(error,'diagnosticCause',{value:'SMSG authentication failed',enumerable:false});
+  try{if(primary && typeof primary==='object' && Object.getOwnPropertyDescriptor(primary,'cause')?.value==='SMSG authentication failed')Object.defineProperty(error,'diagnosticCause',{value:'SMSG authentication failed',enumerable:false});
     console.warn('[swap-owner] follower owner failure',error instanceof NativeFollowerRefusal ? error.nativeCause : error.cause, cleanup.length);
   }catch{/* diagnostics only */}
   throw error;
