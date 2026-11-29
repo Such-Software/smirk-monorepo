@@ -13,7 +13,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "tauri:build": "node scripts/build-release.mjs",
     "clean": "rm -rf dist src-tauri/target",
     "test": "node --test --import tsx 'src/**/*.test.ts'"
   },

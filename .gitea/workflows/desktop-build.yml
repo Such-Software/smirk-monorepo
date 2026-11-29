@@ -140,7 +140,7 @@ jobs:
       matrix:
         include:
           - runner: macos-latest
-            args: '--features native-ready-backup-file --target universal-apple-darwin -- --locked'
+            args: '--config src-tauri/tauri.private-transport.conf.json --features native-ready-backup-file,private-transport --target universal-apple-darwin -- --locked'
             # `target` is only the Tauri bundle OUTPUT dir. `universal-apple-darwin`
             # is NOT a real rustup target (no rust-std for it) — a universal binary
             # is aarch64 + x86_64 lipo'd, so install BOTH real arches instead.
@@ -482,6 +482,11 @@ jobs:
       # This pass runs first and with --no-sign, so it never touches the shared
       # signing queue. The signed pass follows and reuses the compiled objects,
       # so the second build is mostly re-bundling.
+      - name: Build universal macOS Tor connector
+        if: matrix.os_label == 'macos'
+        shell: bash
+        run: packages/desktop/scripts/build-connector-sidecar.sh universal-apple-darwin
+
       - name: Test Windows encrypted backup ownership
         if: matrix.os_label == 'windows'
         shell: bash

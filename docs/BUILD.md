@@ -118,6 +118,8 @@ npm run build       -w @smirk/desktop       # vite frontend -> dist/
 npm run tauri:build -w @smirk/desktop        # native app + installers
 ```
 
+The macOS release bundles the Tor connector for the selected architecture. A universal build requires both macOS Rust targets and `lipo`. The owner can enable Tor in Settings after launch. Linux and Windows releases currently use the standard transport.
+
 Output: `packages/desktop/src-tauri/target/release/`, the raw binary
 (`smirk-desktop`) and, under `bundle/`, the platform artifacts as configured by
 `bundle.targets` in `src-tauri/tauri.conf.json` (Linux: AppImage and Debian package; macOS: `.app`;

@@ -95,7 +95,7 @@ unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
 
 [ -n "${SMIRK_LOCAL_SKIP_LIBS:-}" ] || make libs
 rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null
-npm run tauri -w @smirk/desktop -- build --features native-ready-backup-file --target universal-apple-darwin -- --locked
+npm run tauri:build -w @smirk/desktop -- --features native-ready-backup-file --target universal-apple-darwin -- --locked
 
 base=packages/desktop/src-tauri/target/universal-apple-darwin/release/bundle
 shopt -s nullglob

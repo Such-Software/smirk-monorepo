@@ -3,10 +3,8 @@
 # Tauri's `bundle.externalBin` looks for it: src-tauri/binaries/
 # smirk-connector-<target-triple>[.exe].
 #
-# Only builds with the private-transport feature bundle it:
-#   scripts/build-connector-sidecar.sh [TARGET]
-#   npm run tauri build -- --features private-transport \
-#     --config src-tauri/tauri.private-transport.conf.json
+# npm run tauri:build invokes this for macOS releases. A universal bundle
+# needs both native triples as well as the merged executable.
 #
 # TARGET defaults to the host's triple. --locked: the connector's own
 # Cargo.lock is the reviewed dependency set; a build that needs to change it
@@ -21,14 +19,25 @@ if [ -z "$target" ]; then
   exit 1
 fi
 
-cargo build --locked --release \
-  --manifest-path "$repo/crates/smirk-connector/Cargo.toml" \
-  --target "$target" --bin smirk-connector
-
-suffix=""
-case "$target" in *windows*) suffix=".exe" ;; esac
 out="$here/src-tauri/binaries"
 mkdir -p "$out"
-cp "$repo/crates/smirk-connector/target/$target/release/smirk-connector$suffix" \
-  "$out/smirk-connector-$target$suffix"
-echo "sidecar: $out/smirk-connector-$target$suffix"
+# Resolve relative target directories against the caller, just as Cargo does.
+cache="${SMIRK_CONNECTOR_TARGET_DIR:-${CARGO_TARGET_DIR:-$repo/crates/smirk-connector/target}}"
+mkdir -p "$cache"
+cache="$(cd "$cache" && pwd)"
+build_slice() {
+  local triple="$1" suffix=""
+  case "$triple" in *windows*) suffix=".exe" ;; esac
+  cargo build --locked --release --manifest-path "$repo/crates/smirk-connector/Cargo.toml" \
+    --target-dir "$cache" --target "$triple" --bin smirk-connector
+  cp "$cache/$triple/release/smirk-connector$suffix" "$out/smirk-connector-$triple$suffix"
+}
+if [ "$target" = universal-apple-darwin ]; then
+  build_slice aarch64-apple-darwin
+  build_slice x86_64-apple-darwin
+  lipo -create "$out/smirk-connector-aarch64-apple-darwin" "$out/smirk-connector-x86_64-apple-darwin" \
+    -output "$out/smirk-connector-$target"
+  lipo -verify_arch arm64 x86_64 "$out/smirk-connector-$target"
+else
+  build_slice "$target"
+fi
