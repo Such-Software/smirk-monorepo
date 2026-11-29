@@ -18,8 +18,8 @@ import {bytesToHex,hexToBytes,concatBytes} from '@noble/hashes/utils';
 async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismatch'|'held-native'|'unsupported-source'|'missing-identity'|'copied-labels'='success',rawGeneration?:number,reverse=false,selectedPair:NativeChainPair=LEGACY_NATIVE_CHAIN_PAIR){
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=new Set(['restoreFollowerRecovery','followerProductSource','nativeProductIdentity','nativeProductSurface','nativeProductTuple','settlementObject','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicRecoveryForAction','restoredFollowerOrigin','restoredFollowerPair']);
- const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text==='restoredFollowerClaims'));
+ const names=new Set(['restoreFollowerRecovery','followerProductSource','nativeProductIdentity','nativeProductSurface','nativeProductTuple','settlementObject','restoredFollowerNativeRetirement','claimRestoredFollowerRecovery','followerHash','followerJson','actualRecovery','economicTerms','economicAction','economicRecoveryForAction','restoredFollowerOrigin','restoredFollowerPair']);
+ const nodes=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.has(n.name.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&['restoredFollowerClaims','followerActionPins','followerEconomicActions'].includes(d.name.text)));
  const transform:ts.TransformerFactory<ts.SourceFile>=context=>root=>ts.visitNode(root,function visit(node):ts.VisitResult<ts.Node>{
   if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){assert.equal(node.arguments.length,1);assert.ok(ts.isStringLiteral(node.arguments[0]!));assert.equal(node.arguments[0]!.text,'@smirk/internal/protocol-owner-wasm');return ts.factory.createCallExpression(ts.factory.createIdentifier('__fixedNativeModule'),undefined,[]);}return ts.visitEachChild(node,visit,context);
  }) as ts.SourceFile;
@@ -58,7 +58,7 @@ async function model(mode:'success'|'missing-store'|'late-wallet'|'ledger-mismat
   stop(state:any){state.stopped=true;},async drain(state:any){drained.push(state);state.stopped=true;},refused:()=>new Error('refused'),
   sameBytes:(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b),followerTerms(){throw Error('original authoring is absent');},
  };
- api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction,economicTerms,restoredFollowerOrigin,restoredFollowerPair};')(...Object.values(deps));
+ api=new Function(...Object.keys(deps),code+';return {restoreFollowerRecovery,claimRestoredFollowerRecovery,actualRecovery,economicRecoveryForAction,economicTerms,economicAction,restoredFollowerOrigin,restoredFollowerPair};')(...Object.values(deps));
  return {api,wallet,codec,scope,factory,states,drained,transfers,abort,entered,releaseNative,releaseClose,ownerKeystore,changeWalletArtifact(){walletDigest='f'.repeat(64);},counts:()=>({closes,frees,authenticated,opened,called,moduleLoads}),archive:new Uint8Array(40),get claim(){return claimed;}};
 }
 test('fresh authenticated restore fences three stores and cannot recreate original funding custody',async()=>{
@@ -181,4 +181,19 @@ for(const utxo of ['btc','ltc']as const)for(const privacy of ['xmr','wow']as con
 test('an explicit caller transport pair cannot replace the authenticated original pair',async()=>{
  const f=await model();(f.scope.transport as any).pair=nativePairFromAssets('btc','xmr');
  await assert.rejects(f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope));assert.equal(f.states.length,0);assert.equal(f.counts().called,0);
+});
+
+
+test('restored credit checks admit only their current read scope and cannot grant deposit signing',async()=>{
+ const f=await model('success',undefined,false,nativePairFromAssets('btc','xmr'));
+ const scope={kind:'observe-claim-credit',signal:f.abort.signal,deadline:Date.now()+20000,monotonicDeadline:performance.now()+20000,assertCurrent(){}};
+ let current=scope;
+ Object.assign(f.scope,{action:()=>current});
+ const opened=await f.api.restoreFollowerRecovery(f.wallet,f.codec,f.archive,f.scope);
+ try{
+  f.api.economicAction(f.states[1],scope);
+  current={...scope,kind:'fund-wow'};
+  assert.throws(()=>f.api.economicAction(f.states[1],current));
+  assert.throws(()=>f.api.economicAction(f.states[1],scope));
+ }finally{await opened.close();}
 });

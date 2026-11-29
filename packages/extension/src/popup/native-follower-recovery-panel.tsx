@@ -88,8 +88,9 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
     {action('sign-sweep',`Review and sign retained ${privacy} recovery`)}
     {action('dispatch-wow-sweep',`Review and broadcast retained ${privacy} recovery`)}
    </details>
-   {props.onClaimCredit&&<div><Button testid="native-saved-claim-credit" disabled={!live} onClick={()=>{if(live)props.onClaimCredit?.();}}>Check received {utxo}</Button>
-    {view.claimCredit?.state==='unknown'&&<p role="status">{utxo} receipt is unknown.</p>}
+   {props.onClaimCredit&&<div><Button testid="native-saved-claim-credit" disabled={!live||!view.claimCreditAvailable} onClick={()=>{if(live&&view.claimCreditAvailable)props.onClaimCredit?.();}}>Check received {utxo}</Button>
+     {!view.claimCreditAvailable&&<p>This checkpoint has no verifiable {utxo} claim receipt yet.</p>}
+   {view.claimCredit?.state==='unknown'&&<p role="status">{utxo} receipt is unknown.</p>}
     {view.claimCredit?.state==='waiting'&&<p role="status">Waiting for {utxo} confirmation: {view.claimCredit.confirmations} of {view.claimCredit.minimumConfirmations}.</p>}
     {view.claimCredit?.state==='verified'&&<p role="status">Received {atomicToText(view.claimCredit.receivedAtoms,view.pair.utxoAsset)} {utxo}; fee {atomicToText(view.claimCredit.feeAtoms,view.pair.utxoAsset)} {utxo}. {view.claimCredit.confirmations} confirmations reported by the selected backend.</p>}
     <p>Confirmation data comes from the selected backend.</p></div>}

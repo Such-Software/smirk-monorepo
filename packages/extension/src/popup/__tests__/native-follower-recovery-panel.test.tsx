@@ -8,10 +8,15 @@ import {byTestId,click,installMiniDom,isDisabled,miniDocument} from '../../../..
 test('a reopened recovery re-checks the chain before any payment action is offered',()=>{
  const restore=installMiniDom(),root=miniDocument.createElement('div');const actions:string[]=[];
  const view={pair:{utxoAsset:"btc",privacyAsset:"xmr"},closed:false,busy:false,foregroundSuspended:false,mode:'same-profile',phase:'restored',metadata:{signedDeposit:{transaction32:'bb'.repeat(32)}},effect:null,claimCredit:null,messages:[],listening:false,messageScan:'idle'};
- const props={available:true,busy:false,activeSession:false,view,relays:['wss://r'],onOpen(){},onAction:(a:string)=>actions.push(a),onMessage(){},onScan(){},onResume(){},onClose(){}};
+ const props={available:true,busy:false,activeSession:false,onClaimCredit:()=>actions.push('credit'),view,relays:['wss://r'],onOpen(){},onAction:(a:string)=>actions.push(a),onMessage(){},onScan(){},onResume(){},onClose(){}};
  try{
   render(h(NativeFollowerRecoveryPanel,props as never),root as never);
   assert.ok(byTestId(root,'native-saved-check-first'));
+  assert.ok(isDisabled(byTestId(root,'native-saved-claim-credit')!));click(byTestId(root,'native-saved-claim-credit')!);
+  assert.match(root.textContent,/no verifiable BTC claim receipt yet/);assert.deepEqual(actions,[]);
+  render(h(NativeFollowerRecoveryPanel,{...props,view:{...view,claimCreditAvailable:true}} as never),root as never);
+  assert.ok(!isDisabled(byTestId(root,'native-saved-claim-credit')!));
+
   assert.match(root.textContent,/XMR for BTC recovery/);
   assert.match(byTestId(root,'native-saved-observe-deposit')!.textContent,/XMR/);
   assert.match(byTestId(root,'native-saved-dispatch-claim')!.textContent,/BTC/);

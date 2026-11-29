@@ -29,6 +29,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const source=statements.map(node=>node.getText(tree).replace(/^export /,'')).join('\n');
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None,jsx:ts.JsxEmit.React,jsxFactory:'h',jsxFragmentFactory:'Fragment'}}).outputText;
  const abort=new AbortController(),calls:string[]=[],host={model:true},wallet={sessionExpiresAtMs:Date.now()+120000,addresses:{ltc:'SyntheticLtc',wow:'SyntheticWow',btc:'SyntheticBtc',xmr:'SyntheticXmr'}};
+ let claimRetained=true;
  let reverseAvailable=true,available=true,live=true,opening:ReturnType<typeof deferred>|undefined,executing:ReturnType<typeof deferred>|undefined,auth:ReturnType<typeof deferred>|undefined,relayHook:(()=>void)|undefined;
  let authCanceled=false,foreignPreview=false;
  let portablePassword='synthetic-password',portableCanceled=false,portablePasswordGate:ReturnType<typeof deferred>|undefined,clock=Date.now();
@@ -46,6 +47,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({algorithmId:"fixture"}), nativePairFromAlgorithm:()=>pair,
   restoredFollowerOrigin(value:unknown){assert.equal(value,host);return reverse?'reverse-maker-follower-v1':'forward-requester';},
+  restoredFollowerClaimCreditAvailable(value:unknown){assert.equal(value,host);return claimRetained;},
   restoredFollowerPair(value:unknown){assert.equal(value,host);return pair;},
   async captureReverseHistoricalSource(value:unknown,participant:string,actualPair:unknown){assert.equal(actualPair,pair);assert.equal(value,wallet);assert.equal(participant,'maker');calls.push('reverse-support');if(!reverseAvailable)throw Error('Historical reverse source unavailable');return {initial:null,check(initial:boolean){assert.equal(initial,false);if(!reverseAvailable)throw Error('Historical reverse source changed');}};},
   walletKeystore:{assertUnlockedWallet(value:any){assert.equal(value,wallet);if(!live)throw Error('Wallet locked');},async captureNativeFollowerBackupCodec(){calls.push('codec');return codec;},
@@ -65,7 +67,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
  const Constructor=new Function(...Object.keys(env),code+';return NativeFollowerRecoveryController;')(...Object.values(env)) as typeof NativeFollowerRecoveryController;
  return {abort,calls,Constructor,wallet,terminals,handle,open:()=>Constructor.open(wallet as any,new Uint8Array(40),{signal:abort.signal,assertCurrent(){if(!live)throw Error('Wallet changed');},trackTerminal(p){terminals.push(p);}}),
   openPortable:(mode:'fresh-import'|'historical-reopen'='historical-reopen')=>Constructor.openPortable('synthetic-password',new Uint8Array(52),mode,{signal:abort.signal,assertCurrent(){if(!live)throw Error('Historical owner changed');},trackTerminal(p){terminals.push(p);}}),
-  foreignPreview(value:boolean){foreignPreview=value;},cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
+  claimRetained(value:boolean){claimRetained=value;},foreignPreview(value:boolean){foreignPreview=value;},cancelAuth(value:boolean){authCanceled=value;},cancelPortablePassword(value=true){portableCanceled=value;},badPortablePassword(){portablePassword='wrong';},holdPortablePassword(){portablePasswordGate=deferred();return portablePasswordGate;},advanceClock(ms:number){clock+=ms;},now(){return clock;},
   revokeReverse(){reverseAvailable=false;},disabled(){available=false;},lock(){live=false;abort.abort();},holdOpen(){opening=deferred();return opening;},holdExecute(){executing=deferred();return executing;},holdAuth(){auth=deferred();return auth;},relayHook(hook:()=>void){relayHook=hook;},failRelay(){relayDone!.reject(new Error('Relay outcome unavailable'));},getAction:()=>actionScope,override(value:any){resultOverride=value;},outcome(value:'submitted'|'unknown'){dispatchOutcome=value;},failExecution(error?:unknown){executionFailure=error===undefined?true:error;}};
 }
 async function approve(){await flush();const button=byTestId(body,'native-recovery-confirm');assert(button);click(button);await flush();}
@@ -246,4 +248,13 @@ test('rendered recovery approval distinguishes preparing, signing, broadcasting 
    finally{const cancel=byTestId(body,'native-recovery-cancel');if(cancel)click(cancel);await decision.catch(()=>{});await controller.close();}
   }
  }
+});
+
+test('missing claim wire keeps the restored session usable and never requests chain data',async()=>{
+ const f=await fixture(false,nativePairFromAssets('btc','xmr'));f.claimRetained(false);
+ const owner=await f.open();
+ assert.equal(owner.view().claimCreditAvailable,false);
+ await assert.rejects(owner.observeClaimCredit(),/no verifiable claim receipt/);
+ assert.equal(owner.view().closed,false);assert.ok(!f.calls.includes('observe-claim-credit'));
+ await owner.close();
 });

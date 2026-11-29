@@ -3,7 +3,7 @@ import {nativePairFromAlgorithm, type NativeChainPair} from '../../../core/dist/
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
 import {render} from 'preact';
 import {api,type UnlockedWallet} from '@smirk/core';
-import {restoreFollowerRecovery,restoredFollowerOrigin,restoredFollowerPair,UnrelatedFollowerRelease,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
+import {restoreFollowerRecovery,restoredFollowerOrigin,restoredFollowerPair,restoredFollowerClaimCreditAvailable,UnrelatedFollowerRelease,captureFollowerRecoveryAction,executeFollowerRecoveryAction,observeFollowerClaimCredit,
  type FollowerClaimCredit,type FollowerEconomicAction,type FollowerFundingActionScope,type RestoredFollowerScope} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {nativeFollowerRecoveryMetadata,type NativeFollowerRecoveryMetadata} from '../../../core/dist/swaps/basicswap/follower-backup.js';
 import type {NativeFollowerBackupCodec,PortableFollowerHistoricalHandle} from '../../../core/dist/keystore.js';
@@ -28,6 +28,7 @@ export interface NativeFollowerRecoveryView {
  readonly pair:Readonly<NativeChainPair>;
  readonly metadata:NativeFollowerRecoveryMetadata;
  readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep'|'refund';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+ readonly claimCreditAvailable?:boolean;
  readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
  readonly listening:boolean;readonly messageScan:'idle'|'listening'|'elapsed'|'closed'|'unknown'|'limit';
@@ -59,6 +60,7 @@ export class NativeFollowerRecoveryController {
  readonly #messages=new Map<string,Uint8Array>();readonly #messageTimes=new Map<string,number>();readonly #relays=new Set<NativeMakerRelay>();
  readonly #dispatchAttempts=new Set<FollowerEconomicAction>();
  #codec:NativeFollowerBackupCodec|undefined;#handle:Awaited<ReturnType<typeof restoreFollowerRecovery>>|undefined;
+ #claimCreditAvailable=false;
  #metadata:NativeFollowerRecoveryMetadata|undefined;#effect:NativeFollowerRecoveryView['effect']=null;#claimCredit:FollowerClaimCredit|null=null;
  #phase:NativeFollowerRecoveryView['phase']='restored';#active:FollowerFundingActionScope|undefined;
  #messageScan:NativeFollowerRecoveryView['messageScan']='idle';#depositWait:Readonly<{state:'pending'|'unreachable';checkedAt:number|null;confirmations:number|null}>|null=null;#skippedForeign=0;#busy=false;#suspended=false;#emitting=false;#listening=false;#closing:Promise<void>|undefined;#opening:Promise<void>|undefined;
@@ -91,6 +93,7 @@ export class NativeFollowerRecoveryController {
     controller.#reverseSource=await captureReverseHistoricalSource(wallet,'maker',restoredFollowerPair(controller.#handle.host));controller.#check();
    }
    controller.#metadata=controller.#handle.metadata;
+   controller.#claimCreditAvailable=restoredFollowerClaimCreditAvailable(controller.#handle.host);
   });
   controller.#opening=opening;controller.#track(opening);
   try{await opening;controller.#check();return controller;}
@@ -131,7 +134,7 @@ export class NativeFollowerRecoveryController {
  #trackTerminal(terminal:Promise<void>):void{this.#terminals.add(terminal);this.#scope.trackTerminal(terminal);void terminal.then(()=>this.#terminals.delete(terminal),()=>{void this.close().catch(()=>{});});}
  #emit():void{if(this.#emitting||!this.#metadata)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation cannot authorize recovery. */}}finally{this.#emitting=false;}}
  view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,mode:this.#historical?'historical-only':'same-profile',
-  pair:this.#pair,phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,listening:this.#listening,messageScan:this.#messageScan,depositWait:this.#depositWait,skippedForeign:this.#skippedForeign,messages:Object.freeze([...this.#messages.keys()].sort((a,b)=>(this.#messageTimes.get(b)??0)-(this.#messageTimes.get(a)??0)).map(digest32=>Object.freeze({digest32})))});}
+  pair:this.#pair,phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,claimCreditAvailable:this.#claimCreditAvailable,listening:this.#listening,messageScan:this.#messageScan,depositWait:this.#depositWait,skippedForeign:this.#skippedForeign,messages:Object.freeze([...this.#messages.keys()].sort((a,b)=>(this.#messageTimes.get(b)??0)-(this.#messageTimes.get(a)??0)).map(digest32=>Object.freeze({digest32})))});}
  subscribe(listener:(view:NativeFollowerRecoveryView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
   this.#check();epoch.assertCurrent();const host=document.createElement('div');document.body.appendChild(host);
@@ -159,6 +162,7 @@ export class NativeFollowerRecoveryController {
   for(const key of ['wallet32','session32','graph32','source32','artifact32','v4Digest32','v4Revision','msg4Receipt32','baseCapsuleDigest32','policyDigest32','watchReceiptDigest32','targetDigest32','originalLtcProof32'] as const)if(metadata[key]!==this.#metadata[key])return fail('metadata association');
   if(BigInt(metadata.revision)<BigInt(this.#metadata.revision)||JSON.stringify(metadata.c1)!==JSON.stringify(this.#metadata.c1)||JSON.stringify(metadata.signedDeposit)!==JSON.stringify(this.#metadata.signedDeposit))return fail('checkpoint association');
   this.#metadata=metadata;this.#effect=effect;
+  if(this.#handle&&action==='prepare-claim')this.#claimCreditAvailable=restoredFollowerClaimCreditAvailable(this.#handle.host);
   this.#phase=action==='observe-deposit'?'deposit-verified':action==='prepare-claim'?'claim-ready':action==='prepare-swipe'?'swipe-ready':action==='prepare-refund'?'refund-ready':action==='prepare-sweep'?'sweep-prepared':action==='sign-sweep'?'sweep-signed':'broadcast';
  }
  #waitDeposit(state:'pending'|'unreachable',confirmations:number|null):void{
@@ -233,7 +237,7 @@ export class NativeFollowerRecoveryController {
  }
  /** The same-profile native recovery owner remains read-only for this observation. */
  observeClaimCredit():Promise<void>{
-  this.#check();if(this.#busy||this.#suspended||this.#emitting||!this.#handle||this.#historical)return Promise.reject(new Error('Claim observation is unavailable.'));
+  this.#check();if(this.#busy||this.#suspended||this.#emitting||!this.#handle||!this.#claimCreditAvailable||this.#historical)return Promise.reject(new Error('This checkpoint has no verifiable claim receipt.'));
   const host=this.#handle.host;this.#busy=true;this.#claimCredit=null;if(this.#phase==='completed')this.#phase='broadcast';
   const work=Promise.resolve().then(async()=>{
    this.#check();this.#foreground.assertCurrent();const epoch=this.#foreground.capture(),wall=Date.now(),mono=performance.now();

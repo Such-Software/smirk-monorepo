@@ -3822,6 +3822,16 @@ export function restoredFollowerPair(host:ProtocolBridgeHost):Readonly<NativeCha
   const state=owner(host);if(!state.restoredFollower?.recovery)throw refused();
   return nativePairFromAlgorithm(economicTerms(state).source.algorithmId,'follower-recovery');
 }
+/** A signed deposit backup can predate the claim. Ask the authenticated current checkpoint
+ * whether it retains the exact claim wire before offering a read-only receipt check. */
+export function restoredFollowerClaimCreditAvailable(host:ProtocolBridgeHost):boolean {
+  const state=owner(host),saved=state.restoredFollower;
+  if(!saved?.recovery)throw refused();
+  const terms=economicTerms(state);
+  if(!saved.recovery.signed || typeof saved.recovery.native.observeClaimCredit!=='function')return false;
+  try{captureFollowerRecoveryAction(host,'dispatch-claim');return true;}
+  catch{terms.assertOwner();economicTerms(state);return false;}
+}
 function economicRecoveryForAction(host:ProtocolBridgeHost):FollowerEconomicRecoveryState {
   const state=owner(host);
   if(state.restoredFollower?.recovery){economicTerms(state);return state.restoredFollower.recovery;}
@@ -3836,7 +3846,7 @@ function economicAction(state:State,action:FollowerFundingActionScope):void {
     const terms=economicTerms(state),scope=saved.scope;
     const same=()=>{if(saved.failed||terms.action()!==action||action.kind!==scope.kind||action.signal!==scope.signal
       ||action.deadline!==scope.deadline||action.monotonicDeadline!==scope.monotonicDeadline||action.assertCurrent!==scope.assertCurrent)throw refused();};
-    same();if(!followerEconomicActions.has(action.kind as FollowerEconomicAction)||!(scope.signal instanceof AbortSignal)||scope.signal.aborted)throw refused();
+    same();if((action.kind!=='observe-claim-credit'&&!followerEconomicActions.has(action.kind as FollowerEconomicAction))||!(scope.signal instanceof AbortSignal)||scope.signal.aborted)throw refused();
     scope.assertCurrent();same();economicTerms(state);same();
     const wall=Date.now(),mono=performance.now();
     if(!Number.isSafeInteger(wall)||!Number.isFinite(mono)||wall<saved.wall||mono<saved.mono||wall>=scope.deadline||mono>=scope.monotonicDeadline||scope.signal.aborted)throw refused();
