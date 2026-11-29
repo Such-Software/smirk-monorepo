@@ -78,6 +78,9 @@ async function checkFeedAndRoom(page, fixture) {
   await page.getByRole('button', { name: 'Join room', exact: true }).click();
   await page.getByRole('heading', { name: 'Local release room' }).waitFor();
   await page.getByText(fixture.message.content, { exact: true }).waitFor();
+  // An instance can omit support for a chain. A failed Home render used to leave
+  // two shells competing for the viewport after unlocking with that response.
+  await expect(page.getByTestId('app-shell-root')).toHaveCount(1);
   await page.getByLabel('Public message').fill(roomDraft);
   await page.getByRole('button', {name: 'Back to messages'}).click();
   const rooms = page.getByRole('region', {name: 'Joined public rooms'});

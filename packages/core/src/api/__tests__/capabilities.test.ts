@@ -6,12 +6,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  capAllowsChain,
+  type BackendCapabilities,
   earliestRestoreDate,
   summarizeRegistration,
   planRegistration,
   type RestoreCapability,
   type RegistrationCapability,
 } from '../capabilities';
+
+test('partial chain capabilities keep Home usable and enable only explicitly supported chains', () => {
+  const partial = { chains: { btc: { enabled: true }, ltc: { enabled: false } } } as BackendCapabilities;
+  assert.equal(capAllowsChain(partial, 'btc'), true);
+  assert.equal(capAllowsChain(partial, 'ltc'), false);
+  assert.equal(capAllowsChain(partial, 'wow'), false);
+  assert.equal(capAllowsChain({} as BackendCapabilities, 'wow'), false);
+  assert.equal(capAllowsChain(null, 'wow'), true);
+});
 
 const NOW = new Date('2026-06-28T00:00:00Z');
 

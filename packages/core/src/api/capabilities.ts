@@ -383,7 +383,7 @@ export const capHasLegacyMergeV2 = (c: Caps): boolean => c?.features?.legacy_mer
 export const capAllowsChain = (
   c: Caps,
   chain: 'btc' | 'ltc' | 'xmr' | 'wow' | 'grin',
-): boolean => c == null || c.chains[chain].enabled;
+): boolean => c == null || c.chains?.[chain]?.enabled === true;
 
 /**
  * Earliest wallet-birthday / restore date this instance's policy permits, given
