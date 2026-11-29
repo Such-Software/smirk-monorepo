@@ -17,6 +17,7 @@ import {bytesToHex} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
 import {currentPortableFollowerImportSource} from '../../../core/dist/internal/portable-follower-import-source.js';
 import {promptOperationPassword} from './operation-password-dialog';
+import {swapApprovalDescription} from './native-swap-approval-copy';
 import {operationCanceled,isOperationCanceled} from './operation-cancellation';
 import {probePrivacyEvidence} from './native-evidence-probe';
 import {isForeignRelease,rememberForeignRelease,releaseNotForThisSwap} from './native-foreign-releases';
@@ -138,7 +139,7 @@ export class NativeFollowerRecoveryController {
    if(yes){try{this.#check();epoch.assertCurrent();resolve();}catch(error){reject(error);}}else reject(operationCanceled('Swap recovery approval canceled.'));};
    const cancel=()=>finish(false);epoch.signal.addEventListener('abort',cancel,{once:true});if(epoch.signal.aborted){cancel();return;}
    render(<section role="dialog" aria-modal="true" aria-label="Approve swap recovery" style={{position:'fixed',inset:16,zIndex:100001,background:'var(--smirk-bg)',color:'var(--smirk-fg)',padding:20,overflow:'auto'}}>
-    <h2>{recoveryLabels(this.#pair)[action]}</h2><p>Recovery uses this swap's recorded destinations and fee limits.</p>
+    <h2>{recoveryLabels(this.#pair)[action]}</h2><p>{swapApprovalDescription(action,this.#pair)}</p>
     <p>Wallet {this.#pair.utxoAsset.toUpperCase()} address: {(this.#historical?.addresses??this.#wallet?.addresses)?.[this.#pair.utxoAsset]}</p><p>Wallet {this.#pair.privacyAsset.toUpperCase()} address: {(this.#historical?.addresses??this.#wallet?.addresses)?.[this.#pair.privacyAsset]}</p>
     <details><summary>Swap details</summary><p>{this.#pair.privacyAsset.toUpperCase()} deposit: {this.#metadata?.signedDeposit?.transaction32??'not signed'}</p></details>
     <button data-testid="native-recovery-cancel" onClick={()=>finish(false)}>Cancel</button><button data-testid="native-recovery-confirm" onClick={()=>finish(true)}>Approve recovery action</button>

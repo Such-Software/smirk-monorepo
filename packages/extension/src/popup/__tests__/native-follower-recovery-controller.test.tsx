@@ -1,3 +1,4 @@
+import {swapApprovalDescription} from '../native-swap-approval-copy';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,type NativeChainPair} from '../../../../core/src/swaps/basicswap/chain-pair';
 import {UnrelatedFollowerRelease} from '../../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../../core/dist/swaps/basicswap/settlement-backup-format.js';
@@ -40,7 +41,7 @@ async function fixture(reverse=false,pair:Readonly<NativeChainPair>=LEGACY_NATIV
    const next={...metadata(),revision:'2',checkpointDigest32:hash(23)};
    return reference.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:reference.action.slice(9),wireDigest32:hash(21),localId:hash(22),outcome:'unknown',metadataJson:JSON.stringify(next)}):JSON.stringify(next);
   },async close(){calls.push('historical-close');}};
- const env={UnrelatedFollowerRelease,NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
+ const env={swapApprovalDescription,UnrelatedFollowerRelease,NATIVE_PEER_LISTEN_SECONDS:300,MAX_NATIVE_SETTLEMENT_BACKUP_BYTES,h,Fragment,render,sha256,bytesToHex,nativeFollowerRecoveryMetadata,NativeSwapForeground,operationCanceled,isOperationCanceled,probePrivacyEvidence:async()=>({state:probeResult,confirmations:null}),isForeignRelease:(session32:string,digest32:string)=>foreign.has(session32+':'+digest32),rememberForeignRelease:(session32:string,digest32:string)=>{foreign.add(session32+':'+digest32);},releaseNotForThisSwap:(error:any)=>/SMSG authentication failed/.test(String(error?.cause??error?.message??'')),
   Date:class extends Date{static override now(){return clock;}},
   readNativeSwapRecoverySourcePolicy:()=>({followerRecovery:available?'available':'unavailable'}),api:{},
   currentPortableFollowerImportSource:()=>({algorithmId:"fixture"}), nativePairFromAlgorithm:()=>pair,
@@ -224,5 +225,25 @@ test('the consent dialog names the chains and wallet addresses authenticated by 
   click(byTestId(body,'native-recovery-cancel')!);
   await decision.catch(()=>{});
   await controller.close();
+ }
+});
+
+
+test('rendered recovery approval distinguishes preparing, signing, broadcasting and retrying the recorded transaction',async()=>{
+ for(const pair of [LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets('btc','xmr')]){
+  const privacy=pair.privacy.toUpperCase(),utxo=pair.utxo.toUpperCase();
+  for(const [action,expected] of [
+   ['prepare-sweep',`Prepare the ${privacy} recovery transaction for signing`],
+   ['sign-sweep',`Sign the ${privacy} recovery transaction on this device`],
+   ['dispatch-claim',`Submit the signed claim to the ${utxo} network`],
+   ['dispatch-refund',`Submit the original refund transaction to the ${utxo} network`],
+   ['dispatch-wow-sweep',`Submit the signed recovery transaction to the ${privacy} network`],
+   ['retry-refund',`Submit the same signed transaction again to the ${utxo} network`],
+  ] as const){
+   const f=await fixture(false,pair),controller=await f.open();
+   const decision=controller.request(action);void decision.catch(()=>{});await flush();
+   try{assert.ok(body.textContent.includes(expected),body.textContent);}
+   finally{const cancel=byTestId(body,'native-recovery-cancel');if(cancel)click(cancel);await decision.catch(()=>{});await controller.close();}
+  }
  }
 });

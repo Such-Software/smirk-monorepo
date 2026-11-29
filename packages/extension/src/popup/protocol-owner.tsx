@@ -2,6 +2,7 @@
 /// <reference path="./native-swap-product-config.d.ts" />
 import type {FollowerBackupFolder} from '../../../core/dist/swaps/basicswap/follower-backup-folder.js';
 import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
+import {swapApprovalDescription} from './native-swap-approval-copy';
 import {readNativeSwapRecoverySourcePolicy} from './native-swap-policy';
 import {reversePreentryCanceled} from './native-reverse-preentry-cancel';
 import { readLeaderSettlementFundingPhase, bindHistoricalLeaderRecipient, observeHistoricalLeaderSweep, observeHistoricalLeaderFunding, observeHistoricalLeaderClaim, type NativeHistoricalRecipientBinding, clearSettlementWowDiagnostic, takeSettlementWowDiagnostic } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
@@ -1877,7 +1878,7 @@ async function confirmTradeStage(label:string,s:Session,description?:string,scop
     const abort=()=>reject(new ProtocolOwnerRefusal('canceled'));promptScope.signal.addEventListener('abort',abort,{once:true});
     const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
     render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
-      <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'Approve this one step on this device. The approval lasts up to 30 seconds. No funds move in this step.'}</p>
+      <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'Approve this one step on this device. The approval lasts up to 30 seconds.'}</p>
       {terms && <details><summary>Offer details</summary><dl>{terms.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl></details>}
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Approve</button></div></section></div>,root);
   });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
@@ -2214,7 +2215,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     if(value.session32!==expected.session32||value.graphDigest32!==expected.graphDigest32)return fail('storage');
     return value;
   };
-  const run=async(action:SettlementAction,execute:(cap:SettlementActionCapability,readScope:Readonly<{signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}>)=>Promise<string>,input?:string):Promise<string>=>{
+  const run=async(action:SettlementAction,execute:(cap:SettlementActionCapability,readScope:Readonly<{signal:AbortSignal;assertCurrent():void;trackTerminal(terminal:Promise<void>):void}>)=>Promise<string>,input?:string,retryBroadcast=false):Promise<string>=>{
     if(busy||closed)return fail('busy');if(action!=='discover-wow')discovered=undefined;busy=true;let session:Session|undefined;
     const automatic=automaticSettlementActive(action);
     try{
@@ -2229,6 +2230,10 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         'publish-wow-sweep':`Send the ${session.pair.privacy.toUpperCase()} claim`,'publish-refund':`Send the ${session.pair.utxo.toUpperCase()} refund`,'publish-refund-spend':`Complete the ${session.pair.utxo.toUpperCase()} refund`};
       if(automatic&&!(session.wallet.seed instanceof Uint8Array))return fail('wallet');
       if(!automatic)await settlementConfirmation(session,labels[action]??'Continue P2P swap',
+        retryBroadcast ? swapApprovalDescription(action==='publish-wow-sweep'?'retry-wow-sweep':'retry-refund',session.pair) :
+        action==='publish-refund' ? swapApprovalDescription('dispatch-refund',session.pair) :
+        action==='publish-refund-spend' ? `Submit the signed transaction to the ${session.pair.utxo.toUpperCase()} network to spend the refund output.` :
+        action==='publish-wow-sweep' ? `Submit the signed claim to the ${session.pair.privacy.toUpperCase()} network to collect the swap payment.` :
         action==='release-msg5'?`Authorize the counterparty claim after checking both chains. Keep this wallet available to claim the ${session.pair.privacy.toUpperCase()} payment.`:'Approve this action for the selected swap.',
         [['Swap',expected.session32],['Backend',api.getBaseUrl()]]);
       if(!automatic)await authorizeSwapSettlement(session.wallet,labels[action]??'Continue the selected P2P swap.',session.foregroundEpoch.capture().signal);session.checkOwner();
@@ -2551,7 +2556,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     prepareWowSweep:()=>own(()=>run('prepare-wow-sweep',cap=>native.observeClaimAndPrepareWowSweep(cap))),
     publishRecovery:(kind:'refund'|'refund-spend'|'wow-sweep',retry=false)=>{
       const action:Record<typeof kind,SettlementAction>={refund:'publish-refund','refund-spend':'publish-refund-spend','wow-sweep':'publish-wow-sweep'};
-      return own(()=>run(action[kind],cap=>native.dispatchPreparedRecovery(cap,kind,retry)));
+      return own(()=>run(action[kind],cap=>native.dispatchPreparedRecovery(cap,kind,retry),undefined,retry));
     },
     fundLock:()=>own(async()=>{
       if(original.makerPolicy&&!original.syntheticLeaderCreation){if(firstMakerCases.has(original))assertFirstMakerCase(original);else{
@@ -3925,7 +3930,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         }else metadata=nativeFollowerRecoveryMetadata(followerJson(raw,16*1024));
         if(metadata.wallet32!==current.descriptor.walletScope32||metadata.session32!==current.protocolSession32)return fail('artifact');
         return Object.freeze({metadata,effect});
-      },undefined,action==='observe-deposit'?'observe':'spend');
+      },swapApprovalDescription(action,s.pair),action==='observe-deposit'?'observe':'spend');
     }
     function withFollowerWowAdmission<T>(work:(admission:WowSpendAdmission)=>Promise<T>):Promise<T>{
       const action=current.recoveryAction;if(!action)return Promise.reject(new ProtocolOwnerRefusal('capability'));
@@ -3954,7 +3959,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
       const privacy = s.pair.privacy.toUpperCase(), utxo = s.pair.utxo.toUpperCase();
       const description = continueThroughClaim && terms
         ? `Pay ${amount(current.reverse ? p.amount_from : p.amount_to,s.pair.privacyDecimals)} ${privacy}. Maximum deposit fee ${amount(terms.maxFee,s.pair.privacyDecimals)} ${privacy}. After the signed recovery file is verified, broadcast this deposit and claim the agreed ${amount(current.reverse ? p.amount_to : p.amount_from,s.pair.utxoDecimals)} ${utxo} to ${receiveAddress}. Your wallet password settings still apply.`
-        : undefined;
+        : swapApprovalDescription('sign-deposit',s.pair);
       return recoveryAction('fund-wow',continueThroughClaim ? 'Approve funding and claim' : `Prepare the exact ${privacy} swap deposit`,async()=>{
         const sibling=current.sibling!;await refreshFollowerFunding(sibling);
         return withFollowerWowAdmission(async admission=>{
@@ -3982,7 +3987,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           current.wowDepositBroadcastStarted=true;
           return gate.broadcastFollowerSignedOnce(admission,reference,binding);
         });
-      },undefined,'spend',true);
+      },swapApprovalDescription('send-deposit',s.pair),'spend',true);
     }
     function reconcileWowDeposit():Promise<WowSignedBroadcastSummary>{
       if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
@@ -3993,7 +3998,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           const reference=await gate.resumeFollower(admission,binding,current.wowDepositOperation32!);
           return gate.reconcileFollowerSignedAttempt(admission,reference,binding);
         });
-      });
+      },swapApprovalDescription('check-deposit-outcome',s.pair));
     }
     const configureRecovery=(maximum:string):Promise<void>=>{
       if(current.reverse){s.checkOwner();if(current.busy||!current.recoveryTerms||current.recoveryTerms.maxFee!==maximum)return Promise.reject(new ProtocolOwnerRefusal('capability'));current.recoveryTerms.assertOwner();return Promise.resolve();}

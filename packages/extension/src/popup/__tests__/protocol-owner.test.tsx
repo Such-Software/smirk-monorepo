@@ -1,3 +1,5 @@
+import {h,render} from 'preact';
+import {swapApprovalDescription} from '../native-swap-approval-copy';
 import { TakerWatchReviewPending } from '../native-watch-consent';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,nativeChainPair,nativeOfferAmountsAccepted} from '@smirk/core';
 import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
@@ -1264,7 +1266,7 @@ test('existing scoped initializer fast path does not touch full-root or WASM inp
 
 /** Actual fixed controller orchestration with typed-port models, no native or funding grant. */
 async function followerWowControllerModel(authReview?:{
- capture():{url:string;sameDestination():boolean;current():boolean}|null;review?(label:string):void;
+ capture():{url:string;sameDestination():boolean;current():boolean}|null;review?(label:string,description?:string):void; renderDialog?:boolean;
 }){
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),selected:ts.FunctionDeclaration[]=[];
  const names=['withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit','recoveryAction'];
@@ -1278,7 +1280,12 @@ async function followerWowControllerModel(authReview?:{
  const admission:any={async close(){events.push('close')}},reference={},summary={operation32:'11'.repeat(32),planDigest32:'22'.repeat(32),phase:'Signed'};
  const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
  const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
- const deps={TakerWatchReviewPending,current,s,api:{captureAuthenticatedBackend:()=>authReview?.capture()},p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label);authReview?.review?.(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
+ const deps={swapApprovalDescription,TakerWatchReviewPending,current,s,api:{captureAuthenticatedBackend:()=>authReview?.capture()},p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string,_session:unknown,description?:string)=>{prompts.push(label);authReview?.review?.(label,description)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
+ if(authReview?.renderDialog){
+  const dialog=source.statements.find((node):node is ts.FunctionDeclaration=>ts.isFunctionDeclaration(node)&&node.name?.text==='confirmTradeStage')!;
+  const compiled=ts.transpileModule(dialog.getText(source),{fileName:'dialog.tsx',compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'h'}}).outputText;
+  deps.confirmTradeStage=new Function('h','render','foreground',`let promptOpen=false;${compiled};return confirmTradeStage;`)(h,render,()=>{});
+ }
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,recoveryAction}`)(deps);
  return {api,current,prompts,passwordChecks,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
 }
@@ -1389,6 +1396,19 @@ test('fixed follower controller awaits native reservation before signing and pre
  assert.ok(!f.events.includes('sign'));assert.ok(!f.events.includes('close'));release();await assert.rejects(pending);
  assert.equal(f.failures[0]?.primary,undefined);assert.deepEqual(f.failures[0]?.cleanup,[false]);assert.ok(f.events.includes('close'));
 });
+test('deposit dialogs distinguish local signing, network submission and a read-only outcome check',async()=>{
+ const f=await followerWowControllerModel({capture:()=>null,renderDialog:true});
+ for(const [method,expected] of [
+  ['prepareWowDeposit',/Sign the WOW swap deposit on this device/],
+  ['broadcastWowDeposit',/Send the signed deposit to the WOW network.*locks your WOW/],
+  ['reconcileWowDeposit',/Look up the existing WOW deposit.*will not submit it again/],
+ ] as const){
+  const pending=f.api[method]();await new Promise<void>(yes=>setImmediate(yes));
+  const approve=byTestId(body,'protocol-stage-confirm');assert.ok(approve);
+  assert.match(body.textContent,expected);assert.doesNotMatch(body.textContent,/No funds move/);
+  click(approve);await pending;
+ }
+});
 test('fixed follower broadcast resumes only its retained operation once and later reconciliation never calls broadcast',async()=>{
  const f=await followerWowControllerModel();f.current.wowDepositOperation32='11'.repeat(32);f.current.wowDepositSigned=true;
  const first=await f.api.broadcastWowDeposit();assert.equal(first.state,'unknown');await assert.rejects(f.api.broadcastWowDeposit());
@@ -1440,7 +1460,7 @@ async function followerEconomicControllerModel(){
  for(const field of ['graph32','source32','artifact32','v4Digest32','msg4Receipt32','baseCapsuleDigest32','checkpointDigest32','policyDigest32','watchReceiptDigest32','targetDigest32','originalLtcProof32'])metadata[field]='88'.repeat(32);
  const captures:Array<{action:string;frame:Uint8Array|undefined;retained:Uint8Array|undefined;reference:object;preview:any}>=[],executions:object[]=[];
  const ports={async confirm(){events.push('confirm')},async authorize(){events.push('authorize')},capture(host:object,action:string,frame?:Uint8Array){assert.equal(host,current.sibling);assert.equal(current.busy,false);events.push('capture:'+action);const row={action,frame,retained:frame?new Uint8Array(frame):undefined,reference:{},preview:{wireDigest32:'99'.repeat(32),localId:'aa'.repeat(32)}};captures.push(row);return row},async execute(host:object,ref:object){assert.equal(host,current.sibling);const row=captures.find(row=>row.reference===ref);assert(row);assert.equal(current.recoveryAction.kind,row.action);current.recoveryAction.assertCurrent();events.push('execute:'+row.action);executions.push(ref);return row.action.startsWith('dispatch-')?JSON.stringify({schema:1,kind:row.action.slice('dispatch-'.length),wireDigest32:row.preview.wireDigest32,localId:row.preview.localId,outcome:'unknown',metadataJson:JSON.stringify(metadata)}):JSON.stringify(metadata)}};
- const deps={current,s,managed:{async close(){events.push('close')}},foreground(){},confirmTradeStage:(..._args:unknown[])=>ports.confirm(),authorizeOperation:(..._args:unknown[])=>ports.authorize(),clock:()=>wall,performance:{now:()=>mono},recoveryClaims:new WeakMap(),followerStages:new WeakMap(),encoder:new TextEncoder(),nativeFollowerRecoveryMetadata,captureFollowerRecoveryAction:(host:object,action:string,frame?:Uint8Array)=>ports.capture(host,action,frame),executeFollowerRecoveryAction:(host:object,ref:object)=>ports.execute(host,ref),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:unknown[]){if(cleanup.length)throw new AggregateError([primary,...cleanup]);throw primary}};
+ const deps={swapApprovalDescription,current,s,managed:{async close(){events.push('close')}},foreground(){},confirmTradeStage:(..._args:unknown[])=>ports.confirm(),authorizeOperation:(..._args:unknown[])=>ports.authorize(),clock:()=>wall,performance:{now:()=>mono},recoveryClaims:new WeakMap(),followerStages:new WeakMap(),encoder:new TextEncoder(),nativeFollowerRecoveryMetadata,captureFollowerRecoveryAction:(host:object,action:string,frame?:Uint8Array)=>ports.capture(host,action,frame),executeFollowerRecoveryAction:(host:object,ref:object)=>ports.execute(host,ref),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:unknown[]){if(cleanup.length)throw new AggregateError([primary,...cleanup]);throw primary}};
  const handle=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js}`)(deps);
  return {handle,actions,current,events,ports,metadata,captures,executions,abort,revoke(){live=false},advance(){wall+=30001;mono+=30001}};
 }
