@@ -34,18 +34,35 @@ export const bitcoinArt = backdrop('bitcoin', `
 `;
 
 export const litecoinArt = backdrop('litecoin', `
-  <g stroke="#64778a" opacity=".12" stroke-linecap="square">
-    <path d="M390 -60 40 560 M540 -20 210 560 M670 40 370 560" stroke-width="30"/>
-    <path d="m330 280 74 105 m45-165 60 85 m-215 95 46 65" stroke-width="9"/>
+  <g stroke-linejoin="round">
+    <path d="M184 560 417 242 332 560Z" fill="#9bbad7" fill-opacity=".18"/>
+    <path d="M332 560 417 242 458 445 408 560Z" fill="#d6e6f2" fill-opacity=".55"/>
+    <path d="M367 560 565 323 565 560Z" fill="#aecae0" fill-opacity=".20"/>
+    <path d="m184 560 233-318-85 318m35 0 198-237" stroke="#729bbf" stroke-opacity=".25" stroke-width="1.5"/>
+    <path d="m417 242 41 203" stroke="white" stroke-opacity=".8" stroke-width="2"/>
   </g>`);
 
 export const moneroArt = backdrop('monero', `
-  <g stroke-width="22" opacity=".12">
-    <circle cx="510" cy="480" r="118" stroke="#ff9b45"/>
-    <circle cx="510" cy="480" r="168" stroke="#b5b7ba"/>
-    <circle cx="510" cy="480" r="218" stroke="#ff9b45"/>
-    <path d="M275 480v-100l65 65 65-65v100" stroke="#b5b7ba" stroke-linejoin="round"/>
-  </g>`);
+  <defs>
+    <radialGradient id="ember" cx="100%" cy="100%" r="70%">
+      <stop stop-color="#f77832" stop-opacity=".15"/>
+      <stop offset=".65" stop-color="#a44f32" stop-opacity=".05"/>
+      <stop offset="1" stop-color="#a44f32" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="etch" x1="0%" y1="80%" x2="100%" y2="35%">
+      <stop stop-color="#a8aaa8" stop-opacity="0"/>
+      <stop offset=".42" stop-color="#a8aaa8" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#ffa063" stop-opacity=".32"/>
+    </linearGradient>
+    <path id="contour" d="M-24 548C118 548 162 517 235 464S354 350 410 346s90 28 174-38"/>
+  </defs>
+  <path fill="url(#ember)" d="M0 0h560v560H0z"/>
+  <g stroke="url(#etch)" stroke-width="1.5">
+    <use href="#contour"/><use href="#contour" y="12"/><use href="#contour" y="24"/>
+    <use href="#contour" y="36"/><use href="#contour" y="60"/><use href="#contour" y="72"/>
+    <use href="#contour" y="84"/><use href="#contour" y="96"/>
+  </g>
+  <use href="#contour" y="48" stroke="#ed8851" stroke-width="2" opacity=".24"/>`);
 
 export const wowneroArt = backdrop('wownero', `
   <g stroke="#ffc44d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".14">
