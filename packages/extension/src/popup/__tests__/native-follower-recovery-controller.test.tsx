@@ -258,3 +258,16 @@ test('missing claim wire keeps the restored session usable and never requests ch
  assert.equal(owner.view().closed,false);assert.ok(!f.calls.includes('observe-claim-credit'));
  await owner.close();
 });
+
+
+test('a receipt-only restored controller refuses each action and relay acquisition',async()=>{
+ const f=await fixture(false,nativePairFromAssets('btc','xmr'));Object.assign(f.handle,{receiptOnly:true});
+ const controller=await f.open();assert.equal(controller.view().receiptOnly,true);
+ await assert.rejects(controller.request('dispatch-claim'),/receipt checks only/);
+ await assert.rejects(controller.request('prepare-claim'),/receipt checks only/);
+ assert.throws(()=>controller.scanMessages(['wss://selected.invalid/']),/receipt checks only/);
+ assert.throws(()=>controller.addMessage('untrusted frame'));
+ await controller.observeClaimCredit();assert.equal(controller.view().claimCredit?.state,'verified');
+ assert.ok(!f.calls.includes('authorize')&&!f.calls.some(call=>call.startsWith('execute-')));
+ await controller.close();
+});

@@ -1,0 +1,8 @@
+[
+  {
+    "nativeInputsDigest32": "28520a87f09c29fec52ce0bb8c0d8e960839390f7cd003cb120bd1e97278554d",
+    "productWasmDigest32": "bcb197b779a8360c0cdb7a343c5a2f7e95436c3b84fe9f53c0c4f52a2f2b1575",
+    "productGlueDigest32": "c6c11f7b8944102190a2a2f3935683feb7c12e0181e9ec985fc2ac033d798602",
+    "walletWasmDigest32": "2d0588355c7c9a7b228c2e14442e0521cd02bf08494b286c95d8938790f4a5e7"
+  }
+]

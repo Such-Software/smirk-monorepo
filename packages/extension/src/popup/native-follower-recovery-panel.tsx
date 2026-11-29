@@ -41,11 +41,11 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   onClick={()=>{if(live&&enabled&&(!money(name)||checked)&&view)props.onAction(name,digest32);}}>{label}</Button>;
  const step=recoveryStep(view);
  return <section data-testid="native-follower-recovery-panel" style={{display:'flex',flexDirection:'column',gap:10,minWidth:0}}>
-  <h2>{view ? `${privacy} for ${utxo} recovery` : 'Swap recovery'}</h2>
-  <ol data-testid="native-saved-steps" data-step={step} style={{margin:0,paddingLeft:20,display:'flex',flexDirection:'column',gap:4}}>
+  <h2>{view?.receiptOnly ? `${utxo} claim receipt` : view ? `${privacy} for ${utxo} recovery` : 'Swap recovery'}</h2>
+  {!view?.receiptOnly&&<ol data-testid="native-saved-steps" data-step={step} style={{margin:0,paddingLeft:20,display:'flex',flexDirection:'column',gap:4}}>
    {RECOVERY_STEPS.map((row,index)=><li key={row.id} data-state={index<step?'done':index===step?'current':'pending'} aria-current={index===step?'step':undefined}
     style={{fontWeight:index===step?600:400,opacity:index>step?0.6:1}}>{row.label}{index<step?' (done)':''}{index===step&&<span style={{display:'block',fontWeight:400,fontSize:13}}>{row.hint}</span>}</li>)}
-  </ol>
+  </ol>}
   {props.entryMode==='portable'?<p>A version 2 recovery file can import complete historical records into a pristine profile when this build explicitly enables portable recovery. Choose the archive's backend first. An occupied or quarantined profile refuses import. Reopening an imported profile reads its current records without replacing them.</p>
    :<p>Open the encrypted recovery file using the original wallet and its existing local swap data. Keep the original browser profile or desktop data directory. Version 1 files require this profile.</p>}
   {!props.available&&<p role="status">Keep your recovery file. This build cannot resume this swap generation; use a verified compatible recovery build.</p>}
@@ -54,11 +54,12 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
   {props.entryMode==='portable'&&props.busy&&<Button testid="native-saved-cancel-opening" variant="secondary" onClick={props.onClose}>Cancel recovery opening</Button>}
   {props.activeSession&&!view&&<p>Close the active swap session before opening a saved recovery file. Keep its verified file first.</p>}
   {view&&<>
-   <p role="status" data-phase={view.phase}>{RECOVERY_PHASE_TEXT[view.phase]??'Recovery is open.'} {view.busy?'Working on it...':''}</p>
+   {!view.receiptOnly&&<><p role="status" data-phase={view.phase}>{RECOVERY_PHASE_TEXT[view.phase]??'Recovery is open.'} {view.busy?'Working on it...':''}</p>
    <NativeSwapDeadlines observation={timing}/>
    <NativeSwapReminderPanel metadata={view.metadata} busy={props.busy||view.busy}/>
-   <p>{privacy} deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p>
+   <p>{privacy} deposit: {view.metadata.signedDeposit?.transaction32??'No signed deposit in this checkpoint'}.</p></>}
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
+   {view.receiptOnly?<p>This file is open for receipt checks only. Use the original compatible wallet build for other recovery actions.</p>:<>
    {!checked&&<p role="status" data-testid="native-saved-check-first">Check the swap against the chain first. Payment actions open after a check: verify the deposit, or prepare a claim or refund.</p>}
    {action('observe-deposit',`Verify original ${privacy} deposit`,Boolean(view.metadata.signedDeposit))}
    {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='unreachable' ? 'The backend did not answer. Check again shortly.'
@@ -88,6 +89,7 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
     {action('sign-sweep',`Review and sign retained ${privacy} recovery`)}
     {action('dispatch-wow-sweep',`Review and broadcast retained ${privacy} recovery`)}
    </details>
+   </>}
    {props.onClaimCredit&&<div><Button testid="native-saved-claim-credit" disabled={!live||!view.claimCreditAvailable} onClick={()=>{if(live&&view.claimCreditAvailable)props.onClaimCredit?.();}}>Check received {utxo}</Button>
      {!view.claimCreditAvailable&&<p>This checkpoint has no verifiable {utxo} claim receipt yet.</p>}
    {view.claimCredit?.state==='unknown'&&<p role="status">{utxo} receipt is unknown.</p>}

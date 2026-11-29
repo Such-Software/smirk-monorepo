@@ -28,6 +28,7 @@ export interface NativeFollowerRecoveryView {
  readonly pair:Readonly<NativeChainPair>;
  readonly metadata:NativeFollowerRecoveryMetadata;
  readonly effect:Readonly<{kind:'claim'|'swipe'|'wow-sweep'|'refund';wireDigest32:string;localId:string;outcome:'submitted'|'unknown'}>|null;
+ readonly receiptOnly?:boolean;
  readonly claimCreditAvailable?:boolean;
  readonly claimCredit:FollowerClaimCredit|null;
  readonly messages:readonly Readonly<{digest32:string}>[];
@@ -134,7 +135,7 @@ export class NativeFollowerRecoveryController {
  #trackTerminal(terminal:Promise<void>):void{this.#terminals.add(terminal);this.#scope.trackTerminal(terminal);void terminal.then(()=>this.#terminals.delete(terminal),()=>{void this.close().catch(()=>{});});}
  #emit():void{if(this.#emitting||!this.#metadata)return;this.#emitting=true;try{const view=this.view();for(const listener of this.#listeners)try{listener(view);}catch{/* Presentation cannot authorize recovery. */}}finally{this.#emitting=false;}}
  view():NativeFollowerRecoveryView {if(!this.#metadata)return fail('not opened');return Object.freeze({closed:Boolean(this.#closing),busy:this.#busy,foregroundSuspended:this.#suspended,mode:this.#historical?'historical-only':'same-profile',
-  pair:this.#pair,phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,claimCreditAvailable:this.#claimCreditAvailable,listening:this.#listening,messageScan:this.#messageScan,depositWait:this.#depositWait,skippedForeign:this.#skippedForeign,messages:Object.freeze([...this.#messages.keys()].sort((a,b)=>(this.#messageTimes.get(b)??0)-(this.#messageTimes.get(a)??0)).map(digest32=>Object.freeze({digest32})))});}
+  pair:this.#pair,phase:this.#closing?'closed':this.#phase,metadata:this.#metadata,effect:this.#effect,claimCredit:this.#claimCredit,claimCreditAvailable:this.#claimCreditAvailable,receiptOnly:this.#handle?.receiptOnly===true,listening:this.#listening,messageScan:this.#messageScan,depositWait:this.#depositWait,skippedForeign:this.#skippedForeign,messages:Object.freeze([...this.#messages.keys()].sort((a,b)=>(this.#messageTimes.get(b)??0)-(this.#messageTimes.get(a)??0)).map(digest32=>Object.freeze({digest32})))});}
  subscribe(listener:(view:NativeFollowerRecoveryView)=>void):()=>void{this.#check();this.#listeners.add(listener);return()=>{this.#listeners.delete(listener);};}
  #confirm(action:FollowerEconomicAction,epoch:NativeSwapForegroundScope):Promise<void>{
   this.#check();epoch.assertCurrent();const host=document.createElement('div');document.body.appendChild(host);
@@ -170,6 +171,7 @@ export class NativeFollowerRecoveryController {
  }
  request(action:FollowerEconomicAction,digest32?:string):Promise<void>{
   this.#check();if(this.#busy||this.#suspended||this.#emitting)return Promise.reject(new Error('Native recovery is busy or suspended.'));
+  if(this.#handle?.receiptOnly)return Promise.reject(new Error('This recovery file is open for receipt checks only.'));
   if(!Object.hasOwn(recoveryLabels(this.#pair),action)||(action==='prepare-claim'?typeof digest32!=='string'||!this.#messages.has(digest32):digest32!==undefined))return Promise.reject(new Error('Native recovery action is unavailable.'));
   if(action.startsWith('dispatch-')&&this.#dispatchAttempts.has(action))return Promise.reject(new Error('This recovery transaction already has a dispatch attempt.'));
   if(!this.#handle&&!this.#historical)return fail('not opened');const host=this.#handle?.host;
@@ -254,7 +256,7 @@ export class NativeFollowerRecoveryController {
   this.#track(work);const result=work.catch(async primary=>{try{await this.close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Claim observation and retirement failed');}throw primary;})
    .finally(()=>{clearTimeout(this.#actionTimer);this.#actionTimer=undefined;this.#active=undefined;this.#busy=false;this.#emit();});this.#emit();return result;
  }
- addMessage(text:string):void{this.#check();this.#foreground.assertCurrent();if(this.#busy||typeof text!=='string')return fail('message unavailable');
+ addMessage(text:string):void{this.#check();this.#foreground.assertCurrent();if(this.#handle?.receiptOnly||this.#busy||typeof text!=='string')return fail('message unavailable');
   const wire=new TextEncoder().encode(text);let retained=false;
   try{if(!wire.length||wire.length>72*1024)return fail('message bounds');const event=json(text,72*1024);if(typeof event.id!=='string'||!/^[0-9a-f]{64}$/.test(event.id))return fail('message encoding');
    const digest32=hash(wire);if(this.#messages.has(digest32))return;
@@ -269,7 +271,7 @@ export class NativeFollowerRecoveryController {
    this.#messages.set(digest32,wire);this.#messageTimes.set(digest32,createdAt);retained=true;this.#emit();
   }finally{if(!retained)wire.fill(0);}
  }
- scanMessages(urls:readonly string[]):void{this.#check();this.#foreground.assertCurrent();if(this.#busy||this.#listening)return fail('busy');const relays=nativeMakerRelaySelection(urls),epoch=this.#foreground.capture();
+ scanMessages(urls:readonly string[]):void{this.#check();this.#foreground.assertCurrent();if(this.#handle?.receiptOnly)return fail('receipt checks only');if(this.#busy||this.#listening)return fail('busy');const relays=nativeMakerRelaySelection(urls),epoch=this.#foreground.capture();
   const relay=new NativeMakerRelay({signal:epoch.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-172800),assertCurrent:()=>{epoch.assertCurrent();this.#check();},trackTerminal:terminal=>this.#trackTerminal(terminal)},relays);
   this.#relays.add(relay);
   try{const listener=relay.listen(message=>{try{this.addMessage(new TextDecoder('utf-8',{fatal:true}).decode(message.wire));}catch{/* Unverified ingress cannot authorize a recovery transition. */}},NATIVE_PEER_LISTEN_SECONDS);

@@ -3787,6 +3787,7 @@ export interface RestoredFollowerScope {
   action():FollowerFundingActionScope;
 }
 interface RestoredFollowerState {
+  readonly receiptOnly:boolean;
   readonly origin:'forward-requester'|'reverse-maker-follower-v1';
   readonly wallet:UnlockedWallet; readonly codec:NativeFollowerBackupCodec;
   readonly source:NativeFollowerBackupSource; readonly transport:SettlementTransportScope;
@@ -3839,6 +3840,7 @@ function economicRecoveryForAction(host:ProtocolBridgeHost):FollowerEconomicReco
 }
 function economicAction(state:State,action:FollowerFundingActionScope):void {
   if(!state.restoredFollower){followerAction(state,action);return;}
+  if(state.restoredFollower.receiptOnly&&action.kind!=='observe-claim-credit')throw refused();
   let pin=followerActionPins.get(action);
   if(!pin){const wall=Date.now(),mono=performance.now();if(!Number.isSafeInteger(action.deadline)||!Number.isFinite(action.monotonicDeadline)||action.deadline-wall>30000||action.monotonicDeadline-mono>30000)throw refused();pin={scope:Object.freeze({...action}),failed:false,wall,mono};followerActionPins.set(action,pin);}
   const saved=pin;
@@ -3884,7 +3886,7 @@ function restoredFollowerNativeRetirement(states:readonly State[],original:State
 }
 /** Only the fixed admitted product loader supplies restored native custody. */
 export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:NativeFollowerBackupCodec,archive:Uint8Array,
-  scope:RestoredFollowerScope):Promise<Readonly<{host:ProtocolBridgeHost;metadata:NativeFollowerRecoveryMetadata;close():Promise<void>}>> {
+  scope:RestoredFollowerScope):Promise<Readonly<{host:ProtocolBridgeHost;metadata:NativeFollowerRecoveryMetadata;receiptOnly:boolean;close():Promise<void>}>> {
   if(arguments.length!==4)throw refused();
   WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();
   const rawGeneration=codec.generation;
@@ -3893,11 +3895,15 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const generation=BigInt(rawGeneration)+1n;if(generation>MAX_U64)throw refused();
   const bundle=codec.open(archive),locator=nativeFollowerRecoveryLocator(followerJson(bundle.native.locatorJson)),base=nativeFollowerRecoveryMetadata(followerJson(bundle.native.metadataJson));
   const archivedPair=nativePairFromAlgorithm(bundle.source.algorithmId,'follower-recovery');
-  const historicalCurrent=()=>assertNativeSavedFollowerProduct(
-    locator.reverseOrigin==='reverse-maker-follower-v1'?'reverse-maker':'follower',nativeProductSurface(),
-    bundle.source,followerProductSource(archivedPair),archivedPair,
-    base.signedDeposit!==null&&!WalletKeystore.isPortableFollowerOnly(wallet));
-  historicalCurrent();
+  const historicalCurrent=()=>{
+    const mode=assertNativeSavedFollowerProduct(
+      locator.reverseOrigin==='reverse-maker-follower-v1'?'reverse-maker':'follower',nativeProductSurface(),
+      bundle.source,followerProductSource(archivedPair),archivedPair,
+      base.signedDeposit!==null&&!WalletKeystore.isPortableFollowerOnly(wallet));
+    if(mode==='receipt-only' && (!bundle.backend || bundle.backend.url!==api.getBaseUrl() || bundle.backend.apiStyle!==api.getWalletApiStyle()))throw refused();
+    return mode;
+  };
+  const receiptOnly = historicalCurrent()==='receipt-only';
   const product=await import('@smirk/internal/protocol-owner-wasm');
   await product.default();WalletKeystore.assertNativeFollowerBackupCodec(codec,wallet);codec.assertCurrent();historicalCurrent();
   const nativeFactory=product.PlatformFollowerRecovery;if(!nativeFactory||typeof nativeFactory.restore!=='function')throw refused();
@@ -3933,7 +3939,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
   const hosts=namespaces.map(namespace=>createProtocolBridgeHost(namespace,session,generation,{signal:codec.signal,validUntil:deadline,now:()=>{check();return Math.floor(Date.now()/1000);},assertCurrent:check}));
   const states=hosts.map(host=>owner(host,false)),original=states[1]!,host=hosts[2]!;
   for(const state of states)state.recoveryGroup={original};
-  const retained:RestoredFollowerState={origin:locator.reverseOrigin??'forward-requester',wallet,codec,source:bundle.source,transport,action:()=>{sameScope();return actionScope.call(scope);},check,predecessors:states.slice(0,2)};
+  const retained:RestoredFollowerState={receiptOnly,origin:locator.reverseOrigin??'forward-requester',wallet,codec,source:bundle.source,transport,action:()=>{sameScope();return actionScope.call(scope);},check,predecessors:states.slice(0,2)};
   original.restoredFollower=retained;
   const root=hkdf(sha256,seed,wallet32,concatBytes(new TextEncoder().encode('Smirk/native-wallet-root/v1\0'),wallet32),32);
   const capability=Object.freeze({type:'restored-follower-custody'}),claim:RestoredFollowerClaim={states,hosts,locator:bundle.native.locatorJson,root,check,deadline:BigInt(deadline),generation,claimed:false};
@@ -3963,7 +3969,7 @@ export async function restoreFollowerRecovery(wallet:UnlockedWallet,codec:Native
         ||canonicalJson(nativeFollowerRecoveryMetadata(followerJson(native.metadata())))!==canonicalJson(metadata))throw refused();
     }finally{currentArchive.checkpoint.fill(0);}
     retained.recovery={original,host,native,base:metadata,...(metadata.signedDeposit?{signed:metadata.signedDeposit.wireDigest32}:{}),busy:false};
-    economicTerms(original);return Object.freeze({host:hosts[1]!,metadata,close});
+    economicTerms(original);return Object.freeze({host:hosts[1]!,metadata,receiptOnly,close});
   }catch(primary){try{await close();}catch(cleanup){throw new AggregateError([primary,cleanup],'Follower restoration and retirement failed');}throw primary;}
   finally{root.fill(0);restoredFollowerClaims.delete(capability);}
 }
@@ -4217,7 +4223,7 @@ export function dispatchFollowerRecoveryEffect(host:ProtocolBridgeHost,grant:unk
 
 export function executeFollowerRecoveryAction(host:ProtocolBridgeHost,reference:FollowerRecoveryPreparedAction):Promise<string> {
   const prepared=followerEconomicPreparations.get(reference),recovery=economicRecoveryForAction(host);
-  if(!prepared||prepared.used||prepared.recovery!==recovery||recovery.busy)throw refused();
+  if(recovery.original.restoredFollower?.receiptOnly||!prepared||prepared.used||prepared.recovery!==recovery||recovery.busy)throw refused();
   const action=economicTerms(recovery.original).action();economicCurrent(prepared,action);
   if(recovery.native.metadata()!==prepared.metadata)throw refused();prepared.used=true;recovery.busy=true;
   const capability=Object.freeze({type:'follower-recovery-action-capability'});

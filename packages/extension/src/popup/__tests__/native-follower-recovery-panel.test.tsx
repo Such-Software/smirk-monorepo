@@ -16,6 +16,11 @@ test('a reopened recovery re-checks the chain before any payment action is offer
   assert.match(root.textContent,/no verifiable BTC claim receipt yet/);assert.deepEqual(actions,[]);
   render(h(NativeFollowerRecoveryPanel,{...props,view:{...view,claimCreditAvailable:true}} as never),root as never);
   assert.ok(!isDisabled(byTestId(root,'native-saved-claim-credit')!));
+  render(h(NativeFollowerRecoveryPanel,{...props,view:{...view,receiptOnly:true,claimCreditAvailable:true}} as never),root as never);
+  assert.ok(!isDisabled(byTestId(root,'native-saved-claim-credit')!));
+  assert.equal(byTestId(root,'native-saved-dispatch-claim'),null);assert.equal(byTestId(root,'native-saved-scan'),null);
+  assert.equal(byTestId(root,'native-saved-steps'),null);assert.match(root.textContent,/BTC claim receipt/);
+  render(h(NativeFollowerRecoveryPanel,props as never),root as never);
 
   assert.match(root.textContent,/XMR for BTC recovery/);
   assert.match(byTestId(root,'native-saved-observe-deposit')!.textContent,/XMR/);

@@ -1,3 +1,4 @@
+import receiptSuccessors from './v033-chrome-receipt-successors.json' with {type:'json'};
 import successorProducts from './v032-chrome-follower-successors.json' with {type:'json'};
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativePairAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Exact retained-generation compatibility, never initial funding authority. */
@@ -55,6 +56,23 @@ export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surf
  return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40
   &&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
 }
+// Run 21009's private release provenance. Its signed BTC/XMR archive is eligible only
+// for receipt inspection with a separately qualified successor native product.
+const receiptDonor = Object.freeze({
+ sourceCommit40:'0a430e5c6fc7c5c0b889f0c03dabcb85bf17d890',
+ nativeInputsDigest32:'6e632069773bcc5445613e51ae678c29de242dd0a5ebedaaaa3ab3075412ba64',
+ productWasmDigest32:'b3948c00625bb0bfc0b8ab5f9857ce6c304507ba687124c58e0bb3f8fbadb279',
+ productGlueDigest32:'5358f2c644b0608356afd3f298755f860e3509269eaf7d231aec5b146eccae64',
+ walletWasmDigest32:'2d0588355c7c9a7b228c2e14442e0521cd02bf08494b286c95d8938790f4a5e7',
+});
+export function matchesV033ClaimReceiptProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
+ if(role!=='follower'||surface!=='browser'||pair!==nativePairFromAssets('btc','xmr')||
+   !sameNativeHistoricalTuple(expected,receiptDonor)||!receiptSuccessors.some(target=>sameNativeHistoricalTuple(target,loaded)))return false;
+ const archived=Object.getOwnPropertyDescriptors(expected as Record<string,unknown>),current=Object.getOwnPropertyDescriptors(loaded as Record<string,unknown>);
+ const algorithm=nativePairAlgorithm(pair,'follower-recovery');
+ return archived.sourceCommit40?.value===receiptDonor.sourceCommit40&&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
+}
 function currentChromeWalletPage():boolean {
  const browser=(globalThis as typeof globalThis & {chrome?:{runtime?:{id?:string;getManifest?():{manifest_version?:number}}}}).chrome?.runtime;
  return typeof location!=='undefined'&&location.protocol==='chrome-extension:'&&typeof browser?.id==='string'
@@ -62,7 +80,9 @@ function currentChromeWalletPage():boolean {
   &&typeof window!=='undefined'&&window.top===window;
 }
 export function assertNativeSavedFollowerProduct(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
- expected:unknown,loaded:unknown,pair:NativeChainPair,fundedSameProfile:boolean):void {
+ expected:unknown,loaded:unknown,pair:NativeChainPair,fundedSameProfile:boolean):'receipt-only'|void {
+ if(fundedSameProfile&&matchesV033ClaimReceiptProducts(role,surface,expected,loaded,pair)
+  &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return 'receipt-only';
  if(fundedSameProfile&&matchesV032FundedFollowerProducts(role,surface,expected,loaded,pair)
   &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
  assertNativeHistoricalProduct(role,surface,expected,loaded,pair);

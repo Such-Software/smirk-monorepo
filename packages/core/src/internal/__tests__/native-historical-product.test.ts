@@ -1,7 +1,8 @@
 import successors from '../v032-chrome-follower-successors.json' with {type:'json'};
+import receiptTargets from '../v033-chrome-receipt-successors.json' with {type:'json'};
 import test from 'node:test';import assert from 'node:assert/strict';
 import {currentHistoricalFollowerSupport} from '../native-ordinary-follower-admission';
-import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV032FundedFollowerProducts} from '../native-historical-product';
+import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV033ClaimReceiptProducts,matchesV032FundedFollowerProducts} from '../native-historical-product';
 const policy=currentHistoricalFollowerSupport('browser')!;
 const old=policy.source,fresh={...old,walletWasmDigest32:'f'.repeat(64)};
 test('retained generation supports its exact tuple and surface only, with no source data rewrite',()=>{
@@ -90,4 +91,23 @@ test('v032 funded follower migration binds both native products and the original
  assert.equal(matchesV032FundedFollowerProducts('follower','desktop',archived,successor,pair),false);
  assert.equal(matchesV032FundedFollowerProducts('follower','browser',archived,successor,nativePairFromAssets('btc','xmr')),false);
  for(const funded of [true,false])assert.throws(()=>assertNativeSavedFollowerProduct('follower','browser',archived,successor,pair,funded));
+});
+
+
+test('21009 BTC receipt admission requires both exact products, original Chrome commit, role and algorithm',()=>{
+ const algorithmId='BasicSwap/BTC-XMR/follower-recovery/v1',pair=nativePairFromAssets('btc','xmr');
+ const donor={algorithmId,sourceCommit40:'0a430e5c6fc7c5c0b889f0c03dabcb85bf17d890',
+  nativeInputsDigest32:'6e632069773bcc5445613e51ae678c29de242dd0a5ebedaaaa3ab3075412ba64',productWasmDigest32:'b3948c00625bb0bfc0b8ab5f9857ce6c304507ba687124c58e0bb3f8fbadb279',
+  productGlueDigest32:'5358f2c644b0608356afd3f298755f860e3509269eaf7d231aec5b146eccae64',walletWasmDigest32:'2d0588355c7c9a7b228c2e14442e0521cd02bf08494b286c95d8938790f4a5e7'};
+ assert.equal(receiptTargets.length,1);
+ const target={...receiptTargets[0],algorithmId};
+ assert.ok(matchesV033ClaimReceiptProducts('follower','browser',donor,target,pair));
+ for(const k of ['sourceCommit40','nativeInputsDigest32','productWasmDigest32','productGlueDigest32','walletWasmDigest32','algorithmId']){
+  assert.equal(matchesV033ClaimReceiptProducts('follower','browser',{...donor,[k]:'f'.repeat(64)},target,pair),false);
+  if(k!=='sourceCommit40')assert.equal(matchesV033ClaimReceiptProducts('follower','browser',donor,{...target,[k]:'f'.repeat(64)},pair),false);
+ }
+ assert.equal(matchesV033ClaimReceiptProducts('follower','desktop',donor,target,pair),false);
+ assert.equal(matchesV033ClaimReceiptProducts('reverse-maker','browser',donor,target,pair),false);
+ assert.equal(matchesV033ClaimReceiptProducts('follower','browser',donor,target,LEGACY_NATIVE_CHAIN_PAIR),false);
+ assert.throws(()=>assertNativeSavedFollowerProduct('follower','browser',donor,target,pair,false));
 });
