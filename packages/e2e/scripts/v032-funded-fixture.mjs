@@ -151,11 +151,18 @@ try {
   worker = spawn(
     'python3',
     [join(root, 'packages/core/scripts/check-v032-native-recovery.py'), '--synthetic-profile', dir, '--pair', pair],
-    { cwd: root, stdio: 'ignore' },
+    { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  let errorTail = '';
+  worker.stderr.setEncoding('utf8');
+  worker.stderr.on('data', (chunk) => { errorTail = (errorTail + chunk).slice(-2048); });
+  const nativeFailure = (stage) => {
+    const location = errorTail.match(/did not pass at (crates\/[a-zA-Z0-9_./-]+\.rs:\d+:\d+)\./)?.[1];
+    return Error(`Original native producer stopped ${stage}${location ? ' at ' + location : ''}.`);
+  };
   workerExit = new Promise((resolve, reject) => {
     worker.once('error', reject);
-    worker.once('exit', (code, signal) => resolve({ code, signal }));
+    worker.once('close', (code, signal) => resolve({ code, signal }));
   });
   const waitFor = async (name) => {
     while (true) {
@@ -166,10 +173,10 @@ try {
         if (e.code !== 'ENOENT') throw e;
       }
       const ended = await Promise.race([workerExit, delay(100).then(() => null)]);
-      if (ended) throw Error('The original native producer stopped before ' + name + '.');
+      if (ended) throw nativeFailure('before ' + name);
     }
   };
-  await waitFor('preparation.json');
+  await waitFor('base-ready');
   const wallet = await unlockKeystore(key, hex(pw));
   const meta = await read('base-metadata.json'),
     request = await read('preparation.json'),
@@ -316,7 +323,7 @@ try {
   });
   await rename(join(bound, 'signed-association.tmp'), join(bound, 'signed-association.json'));
   const done = await workerExit;
-  assert.equal(done.code, 0, 'Original native producer failed');
+  if (done.code !== 0) throw nativeFailure('after signing');
   const storage = new InMemoryStorage();
   await storage.set('smirk_keystore_v1', key);
   const owner = new WalletKeystore(storage),
