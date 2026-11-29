@@ -236,3 +236,19 @@ test('each forward row exposes only its own public offer identity for exact sele
   assert.deepEqual(taken,[second.digest32]);
  }finally{m.done();}
 });
+
+test('manual bid preparation and publication describe the action for both forward pairs',()=>{
+ const m=mount();
+ try {
+  for (const selectedPair of [pair,nativePairFromAssets('btc','xmr')]) {
+   for (const [phase,id,text] of [['ack-accepted','prepare-bid','Prepare your bid'],['bid-prepared','publish-bid','Send your bid']] as const) {
+    const actions:string[]=[];
+    m.draw(props({pair:selectedPair,view:{...baseView,taker:{...baseTaker,phase},takerTerms:terms},onAction:action=>actions.push(action)}));
+    const button=byTestId(m.root,'native-taker-'+id)!;
+    assert.equal(button.textContent,text);
+    click(button);
+    assert.deepEqual(actions,[id]);
+   }
+  }
+ } finally {m.done();}
+});

@@ -51,7 +51,9 @@ test('actual trade-stage approval renders theme-aware usable controls and cancel
  class Refusal extends Error{constructor(readonly cause:string){super(cause);}}
  const ac=new AbortController(),scope={signal:ac.signal,assertCurrent(){}},session={foregroundEpoch:{capture:()=>scope},checkOwner(){}};
  try{const start=new Function('require','exports','render','foreground','ProtocolOwnerRefusal','fail',js)(require,{},render,()=>{},Refusal,(cause:string)=>{throw new Refusal(cause);});
-  const work=start('Synthetic approval',session);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));
+  const work=start('Review this BTC offer',session,'You pay 0.1535 XMR and receive 0.0011 BTC.',scope,[['BTC fee rate','1000 sat/kvB'],['BTC return address','test address']]);void work.catch(()=>{});await new Promise(resolve=>setImmediate(resolve));
+  assert.match(body.textContent,/You pay 0.1535 XMR and receive 0.0011 BTC/);
+  assert.match(body.textContent,/Offer details.*BTC fee rate.*1000 sat\/kvB.*BTC return address.*test address/);
   const approve=byTestId(body,'protocol-stage-confirm')!,cancel=byTestId(body,'protocol-stage-cancel')!;
   assert.ok(parseInt(approve.style.minHeight)>=44);assert.ok(parseInt(cancel.style.minHeight)>=44);assert.equal(approve.style.background,'var(--smirk-accent)');
   click(cancel);await assert.rejects(work);assert.equal(body.childNodes.length,0);

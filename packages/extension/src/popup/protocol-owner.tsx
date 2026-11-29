@@ -1868,7 +1868,7 @@ function confirmLtcLeaderTemplate(template:LeaderTemplate,amountAtoms:string,fee
   });
 }
 
-async function confirmTradeStage(label:string,s:Session,description?:string,scope?:NativeSwapForegroundScope):Promise<void>{
+async function confirmTradeStage(label:string,s:Session,description?:string,scope?:NativeSwapForegroundScope,terms?:ReadonlyArray<readonly [string,string]>):Promise<void>{
   const promptScope=scope??s.foregroundEpoch.capture();
   promptScope.assertCurrent();foreground();s.checkOwner();if(promptOpen)return fail('busy');promptOpen=true;
   const root=document.createElement('div');root.className='modal-root';document.body.appendChild(root);
@@ -1877,6 +1877,7 @@ async function confirmTradeStage(label:string,s:Session,description?:string,scop
     const finish=(accepted:boolean)=>{promptScope.signal.removeEventListener('abort',abort);if(accepted)resolve();else reject(new ProtocolOwnerRefusal('canceled'));};
     render(<div style={{position:'fixed',inset:0,zIndex:100001,display:'flex',alignItems:'center',justifyContent:'center',padding:12,boxSizing:'border-box',background:'rgba(0,0,0,0.55)'}}>
       <section role="dialog" aria-modal="true" aria-label="Native trade stage" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}><h2>{label}</h2><p>{description??'Approve this one step on this device. The approval lasts up to 30 seconds. No funds move in this step.'}</p>
+      {terms && <details><summary>Offer details</summary><dl>{terms.map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl></details>}
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-stage-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button><button type="button" data-testid="protocol-stage-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Approve</button></div></section></div>,root);
   });promptScope.assertCurrent();foreground();s.checkOwner();}finally{render(null,root);root.remove();promptOpen=false;}
 }
@@ -3384,6 +3385,7 @@ interface FollowerStage {
   readonly foreground:NativeSwapForegroundScope;claimed:boolean;
 }
 interface FollowerOwner {
+  reviewedBidPreparation?: Readonly<{foreground:NativeSwapForegroundScope; remaining:Set<FollowerAction>}>;
   approvedFunding?: Readonly<{terms:CreatedFollowerTerms;operation32:string;receiveAddress:string}>;
   readonly session:Session;readonly ownerSession32:string;readonly descriptor:FollowerDescriptor;readonly intent32?:string;
   readonly reverse?:Readonly<{proposal:OwnedJournalProposal;offerEventId32:string;peerAuthor32:string;stageCapability(inner:object):object}>;
@@ -3700,22 +3702,35 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     if(target.address!==wallet.addresses[s.pair.utxo]||target.script.length!==22||target.script[0]!==0||target.script[1]!==20)return fail('wallet');
     const p=proposal({...offer.proposal,deadline:String(cutoff)},true);
     if(initialActive&&(s.walletExpiryMs!==capturedExpiry||s.deadline-s.checkOwner()<=budget))return fail('clock');
-    const details=`Receive ${amount(p.amount_from,pair.utxoDecimals)} ${pair.utxo.toUpperCase()} and give ${amount(p.amount_to,pair.privacyDecimals)} ${pair.privacy.toUpperCase()}. ${pair.utxo.toUpperCase()} fee ${p.fee_from} sat/kvB; ${pair.privacy.toUpperCase()} fee ${p.fee_to} atoms/kvB. Return address `+target.address+(initialActive?'. This approval ends ':'. Initial authoring ends ')+new Date(cutoff*1000).toISOString()+
-      (initialActive?'. Recovery preparation and deposit approval are separate steps.':'. Only local CONNECT, BID and MSG3 preparation is enabled.')+
-      (campaign?' This private test may set up protected Litecoin and WOW spending records. Regular WOW payments are unavailable in this build after enrollment. Native swap deposit and recovery remain available.':
-      initialActive&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED?` This also sets up protected ${pair.utxo.toUpperCase()} and ${pair.privacy.toUpperCase()} spending records for this wallet. Future ${pair.privacy.toUpperCase()} payments will use the protected record.`:'');
-    await confirmTradeStage(`Approve taking this ${pair.utxo.toUpperCase()} offer`,s,details);
+    const bidReview = initialActive && !campaign ? s.foregroundEpoch.capture() : undefined;
+    const utxo = pair.utxo.toUpperCase(), privacy = pair.privacy.toUpperCase();
+    const reviewRows: ReadonlyArray<readonly [string,string]> = [
+      [`${utxo} fee rate`,`${p.fee_from} sat/kvB`],
+      [`${privacy} fee rate`,`${p.fee_to} atoms/kvB`],
+      [`${utxo} return address`,target.address],
+      ['Approval expires',new Date(cutoff*1000).toISOString()],
+    ];
+    const mechanics = bidReview ? ' While the wallet stays in focus, it can prepare the connection request, verify the maker’s reply and build your bid. You will review recovery and funding separately.'
+      : initialActive ? ' You will review recovery and funding separately.' : ' Prepare the connection request, bid and recovery message on this device.';
+    const enrollment = campaign ? ` This private test may set up protected ${utxo} and ${privacy} spending records. Regular ${privacy} payments are unavailable in this build after enrollment. Native swap deposit and recovery remain available.`
+      : initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? ` This also sets up protected spending records. Future ${privacy} payments will use the protected record.` : '';
+    const details = `You pay ${amount(p.amount_to,pair.privacyDecimals)} ${privacy} and receive ${amount(p.amount_from,pair.utxoDecimals)} ${utxo}.${mechanics}${enrollment}`;
+    await confirmTradeStage(`Review this ${utxo} offer`,s,details,bidReview,reviewRows);
     const campaignCurrent=()=>{if(campaign){foreground();s.checkOwner();forwardCampaignCheck(campaign,s.wallet,offer,context!);}};
     if(campaign){campaignCurrent();await enrollForwardCampaign(s,campaignCurrent);campaignCurrent();}
     else {
       await authorizeOperation('send',s.wallet,initialActive&&LTC_SPEND_LEDGER_INSTALLATION_ENABLED&&WOW_SPEND_LEDGER_INSTALLATION_ENABLED?
-        `Set up protected ${s.pair.utxo.toUpperCase()} and ${s.pair.privacy.toUpperCase()} spending records and prepare this swap.`:'Prepare the local native follower for these exact offer terms.',s.foregroundEpoch.capture().signal);
+        `Set up protected ${s.pair.utxo.toUpperCase()} and ${s.pair.privacy.toUpperCase()} spending records and prepare this swap.`:'Prepare your bid for this offer.',s.foregroundEpoch.capture().signal);
       if(initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED){
         await ensureOrdinarySwapEnrollment(walletKeystore,s.wallet,()=>{foreground();s.checkOwner();assertFollowerSource();},s.pair);
       }
     }
     foreground();s.checkOwner();assertFollowerSource();campaignCurrent();if(clock()>=Number(uint(offer.validUntil))*1000)return fail('clock');
     state=followerBinding(s,p,offer,wire,new Uint8Array(target.script.slice(2)),initialActive,assertFollowerSource);
+    if (bidReview) {
+      bidReview.assertCurrent();
+      state.reviewedBidPreparation = {foreground:bidReview, remaining:new Set(['prepare-connect','prepare-bid','materialize-bid'])};
+    }
     if(campaign)state.campaign=Object.freeze({assertCurrent:campaignCurrent,maxWowFeeAtoms:context!.maxWowFeeAtoms});
     const capability=Object.freeze({type:'foreground-follower-owner-capability'});followerOwners.set(capability,state);
     try{actor=initialActive?wasm.PlatformOwnedFollower.createInitialActive(capability):new wasm.PlatformOwnedFollower(capability);}finally{state.root.fill(0);followerOwners.delete(capability);}
@@ -3784,7 +3799,11 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
       current.busy=true;let entered=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
-        await confirmTradeStage(label,s,undefined,scope);scope.assertCurrent();
+        const reviewed = current.reviewedBidPreparation;
+        if (!reviewed || reviewed.foreground.signal !== scope.signal || !reviewed.remaining.delete(action)) {
+          await confirmTradeStage(label,s,undefined,scope);
+        }
+        scope.assertCurrent();
         await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();s.checkOwner();
         const stage:FollowerStage={owner:current,action,binding,deadline:s.beginStage(action,binding),foreground:scope,claimed:false};current.active=stage;
         const cap=Object.freeze({type:'foreground-follower-stage-capability'});followerStages.set(cap,stage);entered=true;
@@ -3940,11 +3959,11 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
     const candidate=(parts:readonly Uint8Array[])=>followerRead(()=>followerCandidate(native.inspectAcceptCandidate(parts[0]!,parts.slice(1)),'accept',s) as NativeFollowerCandidate);
     const handle=Object.freeze({
       observe,
-      prepareConnectOnce(){const m=observe();if(!m.prepareConnectBinding32)return Promise.reject(new ProtocolOwnerRefusal('capability'));return run('prepare-connect',m.prepareConnectBinding32,'Prepare one local CONNECT',cap=>native.prepareConnectOnce(cap),raw=>followerFrame(raw,'connect',s));},
+      prepareConnectOnce(){const m=observe();if(!m.prepareConnectBinding32)return Promise.reject(new ProtocolOwnerRefusal('capability'));return run('prepare-connect',m.prepareConnectBinding32,'Prepare your connection request',cap=>native.prepareConnectOnce(cap),raw=>followerFrame(raw,'connect',s));},
       inspectAck(value:Uint8Array){return ack(followerWire(value));},
-      acceptAckOnce(value:Uint8Array){const owned=followerWire(value),checked=ack(owned);return run('prepare-bid',checked.digest32,'Accept this ACK and create the original BID state',cap=>native.acceptAckOnce(cap,owned),()=>observe());},
+      acceptAckOnce(value:Uint8Array){const owned=followerWire(value),checked=ack(owned);return run('prepare-bid',checked.digest32,'Verify the maker’s reply and start your bid',cap=>native.acceptAckOnce(cap,owned),()=>observe());},
       materializeBid(){const m=observe();if(!m.materializeBidBinding32)return Promise.reject(new ProtocolOwnerRefusal('capability'));
-        return run('materialize-bid',m.materializeBidBinding32,'Prepare the local BID and four proof frames',cap=>native.materializeBid(cap),raw=>{
+        return run('materialize-bid',m.materializeBidBinding32,'Prepare your bid and its proofs',cap=>native.materializeBid(cap),raw=>{
           const v=plain(followerJson(raw),['schema','tag','frames','fundingReady']);
           if(v.schema!==1||v.tag!=='bid-bundle'||v.fundingReady!==false||!Array.isArray(v.frames)||v.frames.length!==5)return fail('artifact');
           const frames=v.frames.map((frame,index)=>followerFrame(frame,index===0?'bid':'split',s));

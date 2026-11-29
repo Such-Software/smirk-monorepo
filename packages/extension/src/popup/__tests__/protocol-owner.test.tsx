@@ -823,7 +823,7 @@ test('actual publication failure has no public case and a changed client cannot 
 });
 
 /** Actual source bodies under synthetic sessions/native dependencies, no browser or original-wallet qualification. */
-async function followerBridgeFixture() {
+async function followerBridgeFixture(confirmTradeStage = async () => {}, authorizeOperation = async () => {}) {
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const functions=['plain','uint','u64','h32','followerHex','followerWire','followerParts','followerJson','followerDeadline','followerExpose','checkFollowerStage','claimFollowerConstruction','claimFollowerOwner','claimInitialActiveFollowerOwner','claimFollowerStage','observeFollowerStage','claimFollowerSibling','followerBinding','followerPartsDigest','initialActiveFollowerCutoff','throwFollowerFailure','followerRead','followerRefusal','followerFrame','followerCandidate','followerLockSpend','followerLtcRequest','followerLtcSnapshot','createFollower','configureFollowerRecovery','followerOwnedHandle'];
  const nodes=source.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.includes(n.name?.text??''));for(const name of functions)assert(nodes.some(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
@@ -849,7 +849,7 @@ claimStage:claimFollowerStage,create:createFollower,owner:state=>{const cap={};f
  const deps={LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,nativeChainPair,ProtocolOwnerRefusal,NativeSwapForegroundRefusal:class extends Error{},fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);},sha256:hashes.sha256,hkdf:kdf.hkdf,...utils,
  crypto:{getRandomValues(value:Uint8Array){value.fill(11);return value;}},createProtocolBridgeHost(...args:unknown[]){captures.push(args);return Object.freeze({});},
  walletKeystore:{getUnlocked:()=>wallet,assertUnlockedWallet(value:unknown){assert.equal(value,wallet);}},clock:()=>900000,artifact:async()=>{artifactReads++;throw Error('Synthetic artifact boundary');},
- confirmTradeStage:async()=>{},authorizeOperation:async()=>{},foreground:()=>{}};
+ confirmTradeStage,authorizeOperation,foreground:()=>{}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${code}`)(deps);
  return {api,wallet,captures,artifactReads:()=>artifactReads,utils,hashes};
 }
@@ -1018,6 +1018,28 @@ function followerBridgeModel(f:any,nowValue:number) {
  time(value:number){now=value;},hook(work:()=>void){hook=work;},close(work:()=>Promise<void>){closeWork=work;},revoke(){live=false;},
  counts:()=>({inspect,msg3Writes,snapshotWrites,closed}),session};
 }
+test('reviewed local bid preparation consumes one confirmation in the same foreground and still checks wallet security',async()=>{
+ const calls:string[]=[];
+ const f=await followerBridgeFixture(async()=>{calls.push('review');},async()=>{
+   calls.push('wallet policy');
+   throw new Error('stop before native work');
+ });
+ const m=followerBridgeModel(f,990);
+ const signal=new AbortController().signal;
+ m.session.foregroundEpoch.capture=()=>({signal,assertCurrent(){}});
+ m.state.reviewedBidPreparation={foreground:{signal},remaining:new Set(['materialize-bid'])};
+ await assert.rejects(m.handle.materializeBid());
+ assert.deepEqual(calls,['wallet policy']);
+ calls.length=0;
+ await assert.rejects(m.handle.materializeBid());
+ assert.deepEqual(calls,['review','wallet policy']);
+ calls.length=0;
+ m.state.reviewedBidPreparation.remaining.add('materialize-bid');
+ m.session.foregroundEpoch.capture=()=>({signal:new AbortController().signal,assertCurrent(){}});
+ await assert.rejects(m.handle.materializeBid());
+ assert.deepEqual(calls,['review','wallet policy']);
+});
+
 test('actual controller keeps the first MSG3 short cutoff and joins failure cleanup',async()=>{
  const f=await followerBridgeFixture(),m=followerBridgeModel(f,990);let release!:()=>void,entered!:()=>void;
  const joined=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});

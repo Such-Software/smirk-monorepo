@@ -155,8 +155,8 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {phase==='selected'&&action('prepare-connect','Start swap')}
    {phase==='connect-prepared'&&action('publish-connect','Send swap request')}
    {phase==='awaiting-ack'&&<>{action('publish-connect','Resend cached connection')}{taker.acks.map(ack=><div key={ack.digest32}>{action('accept-ack','Accept maker reply',true,ack.digest32)}</div>)}</>}
-   {phase==='ack-accepted'&&action('prepare-bid',props.reverseMaker?'Prepare maker response':'Review swap terms')}
-   {phase==='bid-prepared'&&action('publish-bid',props.reverseMaker?'Send maker response':'Send signed offer')}
+   {phase==='ack-accepted'&&action('prepare-bid',props.reverseMaker?'Prepare maker response':'Prepare your bid')}
+   {phase==='bid-prepared'&&action('publish-bid',props.reverseMaker?'Send maker response':'Send your bid')}
    {phase==='awaiting-accept'&&<>{action('publish-bid',props.reverseMaker?'Resend cached response':'Resend cached bid')}{taker.accepts.map(group=><article key={group.parentId28}><p>{group.state==='verified'?'Peer terms verified':group.state==='incomplete'?'Waiting for the complete peer response':group.state==='conflict'?'Conflicting peer responses':'Peer response ready for verification'}.</p><details><summary>Technical details</summary><p>{group.splitSequences.length}/4 proof parts. State: {group.state}.</p></details>
     {action('verify-accept','Verify peer terms',group.state==='complete-unverified',group.parentId28)}
     {action('prepare-msg3','Secure refund path',group.state==='verified',group.parentId28)}</article>)}</>}
