@@ -33,7 +33,8 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - Home and Swap can return to the existing peer-to-peer swap window for the selected wallet and backend. The follower session retains the agreed amounts and continues approved steps when you navigate to another wallet screen. Keep the wallet window open. Protected steps wait for focus, verified recovery files, and any password your wallet requires.
 - Multiple wallet views can share a Trocador or THORChain status check for the same order. A provider outage leaves the agreed amounts and last known status on screen. The wallet retries expired checks.
 - Desktop private-transport builds route Trocador and THORChain requests over Tor when you select it. A failed private connection pauses those requests until the route recovers or you turn it off.
-- On macOS, a registered Smirk extension in Chrome or Brave can ask whether Desktop is available. Turn on sharing in Desktop for the current launch and check from extension Settings. The reply contains only availability.
+- Open the full wallet in its own browser tab from the extension popup or the browser’s extension settings.
+- On macOS, a registered Chrome or Brave extension can check whether Smirk Desktop is available. A separate Desktop permission lets the extension check which chains the selected backend supports through desktop Tor. Changing backends requires a new grant.
 - The BTC-to-XMR eigenswap taker reports saved trade terms and recovery stages in regtest. On reconnect it checks the saved maker and route before dialing. Desktop can restore an authenticated checkpoint for the unlocked wallet and show its saved stage and amounts. Starting or taking an eigenswap in the standalone browser extension is planned for a later release.
 
 ## [0.3.2] - beta

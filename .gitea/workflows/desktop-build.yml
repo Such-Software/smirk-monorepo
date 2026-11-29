@@ -876,11 +876,18 @@ jobs:
 
       - name: Stage artifacts
         run: |
-          node scripts/release-artifacts.mjs record --dir packages/extension/releases \
-            --platform extension --version "${{ steps.ver.outputs.version }}"
-          mkdir -p artifacts-out
-          cp -v packages/extension/releases/* artifacts-out/
-          ls -la artifacts-out
+          set -euo pipefail
+          version="${{ steps.ver.outputs.version }}"
+          staged="$(mktemp -d)"
+          trap 'rm -rf "$staged"' EXIT
+          release=packages/extension/releases
+          cp "$release"/smirk-wallet-{chrome,firefox,source}-v"$version".zip \
+             "$release"/{SHA256SUMS,TOOLCHAIN}-v"$version".txt \
+             "$release/SOURCE-ARCHIVE-PROVENANCE-v$version.json" \
+             "$release"/PUBLIC-NATIVE-PROVENANCE-{chrome,firefox}.json "$staged/"
+          node scripts/release-artifacts.mjs record --dir "$staged" --platform extension --version "$version"
+          mkdir artifacts-out
+          cp "$staged"/* artifacts-out/
 
       - name: Upload extension archives
         # See the note on the desktop upload: a release upload must not fail
