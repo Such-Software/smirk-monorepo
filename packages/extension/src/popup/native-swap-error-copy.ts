@@ -13,6 +13,7 @@ export interface SwapErrorCopy { readonly what: string; readonly next: string; r
 
 type Row = readonly [what: string, next: string];
 const owner: Readonly<Record<string, Row>> = Object.freeze({
+  'deposit-preparation-stopped': ['Deposit preparation stopped before broadcast.', 'Keep your recovery file. Check this swap in Saved swaps before starting another deposit.'],
   arguments: ['The swap details did not pass the wallet\'s checks.', 'Review the amounts and settings, then try again.'],
   wallet: ['The wallet locked or changed while this step was running.', 'Unlock the wallet again and reopen this swap.'],
   backend: ['The backend did not answer, or its answer could not be verified.', 'Check your connection and try again in a moment.'],

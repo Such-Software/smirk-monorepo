@@ -77,7 +77,7 @@ import { LTC_SPEND_LEDGER_INSTALLATION_ENABLED, WOW_SPEND_LEDGER_INSTALLATION_EN
 
 import { settlementBackendIdentity, consumeNativeSettlementRestartProbe, consumeNativeSettlementMultiRestartProbe, confirmNativeSettlementMultiRestartCase, captureNativeOriginalChildProof, closeNativeOriginalChildProof, trackNativeSettlementRestartProbe, verifyNativeSettlementRestartRows, completeNativeSettlementRestart, closeNativeSettlementRestart, lwsProviderGeneration, type NativeSettlementRestartRef, type NativeSettlementRestartProjection } from '@smirk/core/internal/wallet-authority';
 
-type Cause = 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
+type Cause = 'deposit-preparation-stopped' | 'arguments' | 'wallet' | 'backend' | 'clock' | 'foreground' | 'canceled' | 'password' | 'entropy' | 'capability' | 'artifact' | 'storage' | 'peer' | 'busy' | 'retirement';
 type SessionFailure = 'unknown'|'clock-read'|'wall-value'|'wall-rollback'|'monotonic-value'|'monotonic-rollback'|'owner-monotonic-expired'|'owner-wall-expired'|'wallet-expired'|'stage-wall-expired'|'stage-monotonic-expired'|'stage-timer-fired'|'owner-timer-fired'|'wallet-signal'|'controller-aborted'|'wallet-generation'|'wallet-identity'|'wallet-check'|'backend'|'foreground';
 interface ContinuationDiagnostic {readonly firstSubcause:SessionFailure;readonly cleanupFailed:boolean}
 const continuationFailures=new WeakMap<object,{primary:unknown;cleanup:unknown;normalization:unknown;normalizationFailed:boolean;snapshot:ContinuationDiagnostic}>();
@@ -3394,7 +3394,7 @@ interface FollowerOwner {
   sibling?:ProtocolBridgeHost;protocolSession32?:string;
   recoveryTerms?:CreatedFollowerTerms;recoveryAction?:FollowerFundingActionScope;recoveryFile?:FollowerRecoveryBackupFile;
   recoveryHost?:ProtocolBridgeHost;
-  wowDepositOperation32?:string;wowDepositBroadcastStarted?:boolean;
+  wowDepositOperation32?:string;wowDepositSigned?:boolean;wowDepositBroadcastStarted?:boolean;
   campaign?:Readonly<{assertCurrent():void;maxWowFeeAtoms:string}>;
 }
 const followerOwners=new WeakMap<object,FollowerOwner>(),followerParents=new WeakMap<ProtocolBridgeHost,FollowerOwner>();
@@ -3587,8 +3587,9 @@ function followerPartsDigest(parts:readonly Uint8Array[]):string {
   return bytesToHex(sha256(concatBytes(...parts.map(part=>concatBytes(u64(BigInt(part.length)),part)))));
 }
 const followerFailures=new WeakMap<object,Readonly<{primary:unknown;cleanup:readonly unknown[]}>>();
-function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]):never {
+function throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],depositPreparationStopped=false):never {
   let error:ProtocolOwnerRefusal;try{error=followerRefusal(primary);}catch{error=new ProtocolOwnerRefusal('artifact');}
+  if(depositPreparationStopped)error=new ProtocolOwnerRefusal('deposit-preparation-stopped');
   followerFailures.set(error,Object.freeze({primary,cleanup:Object.freeze([...cleanup])}));
   // Preserve only the fixed refusal needed to recognize unrelated relay traffic.
   try{if((primary as {cause?:unknown})?.cause==='SMSG authentication failed')Object.defineProperty(error,'diagnosticCause',{value:'SMSG authentication failed',enumerable:false});
@@ -3802,7 +3803,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
     async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string,authorization:'spend'|'observe'='spend',newBroadcast=false):Promise<T>{
       if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted
         ||authorization==='observe'&&!['observe-deposit','observe-claim-credit'].includes(kind))return fail('capability');
-      current.busy=true;let capability:object|undefined,staged=false;
+      current.busy=true;let capability:object|undefined,staged=false,preparingDeposit=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
         if(authorization==='spend'){
@@ -3840,8 +3841,8 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           const stage:FollowerStage={owner:current,action:'prepare-recovery',binding:digest,deadline,foreground:scope,claimed:false};
           current.active=stage;capability=Object.freeze({type:'foreground-follower-stage-capability'});followerStages.set(capability,stage);return current.reverse?current.reverse.stageCapability(capability):capability;
         };
-        recoveryClaims.set(current,claim);action.assertCurrent();const result=await work();action.assertCurrent();return result;
-      }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup);}
+        recoveryClaims.set(current,claim);action.assertCurrent();preparingDeposit=kind==='fund-wow';const result=await work();action.assertCurrent();return result;
+      }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup,preparingDeposit);}
       finally{if(capability)followerStages.delete(capability);recoveryClaims.delete(current);delete current.active;delete current.recoveryAction;if(staged)s.endStage();current.busy=false;}
     }
     async function economicAction(action:FollowerEconomicAction,label:string,frame?:Uint8Array):Promise<NativeFollowerEconomicResult>{
@@ -3901,6 +3902,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           await completeFollowerC1Reservation(sibling,admission,reserved.reference);
           const signed=await gate.prepareFollowerAndSignExact(admission,reserved.reference,binding);
           await completeFollowerSignedDeposit(sibling,admission,reserved.reference);
+          current.wowDepositSigned=true;
           if (continueThroughClaim && terms && receiveAddress && signed.operation32 === current.wowDepositOperation32) {
             current.approvedFunding = Object.freeze({terms, operation32:signed.operation32, receiveAddress});
           }
@@ -3909,7 +3911,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
       },description);
     }
     function broadcastWowDeposit():Promise<WowSignedBroadcastSummary>{
-      if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32||current.wowDepositBroadcastStarted)return Promise.reject(new ProtocolOwnerRefusal('capability'));
+      if(!current.initialActive||!current.sibling||!current.recoveryHost||!current.wowDepositOperation32||!current.wowDepositSigned||current.wowDepositBroadcastStarted)return Promise.reject(new ProtocolOwnerRefusal('capability'));
       return recoveryAction('broadcast-wow',`Broadcast the retained ${s.pair.privacy.toUpperCase()} swap deposit`,async()=>{
         const sibling=current.sibling!;await refreshFollowerFunding(sibling);
         return withFollowerWowAdmission(async admission=>{
@@ -3983,7 +3985,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         const prepared=await prepareFixedFollowerRecovery(current.sibling);current.recoveryHost=prepared.host;
       },"Your selected backend will receive this swap's joint view key to scan its deposit. Spending keys stay on this device. Funding requires separate approval.");},
       // The second save is intentional: after signing, the file must also hold the signed deposit so it can claim or refund.
-      prepareRecoveryBackupFile(folder?: FollowerBackupFolder){const updated=Boolean(current.wowDepositOperation32);return recoveryAction('export-recovery-backup',updated?'Save the updated swap recovery':'Save encrypted swap recovery',async()=>{
+      prepareRecoveryBackupFile(folder?: FollowerBackupFolder){const updated=current.wowDepositSigned===true;return recoveryAction('export-recovery-backup',updated?'Save the updated swap recovery':'Save encrypted swap recovery',async()=>{
         if(!current.sibling||!current.recoveryHost)return fail('capability');
         if(current.recoveryFile){if(followerRecoveryBackupFileView(current.recoveryFile).phase!=='verified')return fail('capability');await closeFollowerRecoveryBackupFile(current.recoveryFile);delete current.recoveryFile;}
         current.recoveryFile=await prepareFollowerRecoveryBackupFile(current.sibling,folder);

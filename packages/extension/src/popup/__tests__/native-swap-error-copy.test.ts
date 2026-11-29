@@ -28,3 +28,10 @@ test('the copy never claims where funds are: a refusal alone does not prove whet
  for (const family of ['Protocol journal refused', 'Native swap session refused']) for (const cause of ['backend', 'artifact', 'storage', 'outcome-unknown', 'busy', 'closed'])
   assert.doesNotMatch(swapErrorText(`${family}: ${cause}.`), /funds|nothing (was|has) (sent|left)|still in your wallet/i);
 });
+
+test('interrupted deposit preparation directs recovery without offering another attempt',()=>{
+ const text=swapErrorText('Protocol journal refused: deposit-preparation-stopped.');
+ assert.match(text,/before broadcast/);
+ assert.match(text,/Saved swaps/);
+ assert.doesNotMatch(text,/try again/i);
+});

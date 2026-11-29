@@ -1486,6 +1486,21 @@ capsule preparation digest precedes that acknowledgement. Original-parent checks
 and the strict completion margin cover the final issuer callbacks. Later C1
 operation/plan/purpose and Signed deposit associations are immutable, one-use steps.
 
+Follower deposit preparation reads the selected chains, reserves wallet inputs,
+signs one exact deposit and records its identity in native custody. Broadcasting
+is a separate action after verification of the updated recovery file. If
+preparation stops after reserving inputs, the ledger can contain a reservation
+or signed wire even though preparation never sent the transaction.
+
+On BTC/XMR, an XMR decoy lookup can consume up to 30 seconds. The foreground
+funding approval, ledger admission and native UTXO proof each have their own
+30-second lifetime, and preceding work reduces the time available. A slow
+successful lookup can therefore leave too little time for signing and native
+readback. Supporting longer lookups requires a separate read-only sampling
+stage and renewed authorization and chain evidence for the same wallet, swap,
+inputs and selected transaction before it can be signed. A stopped preparation
+retires its owner and directs the user to Saved swaps with the recovery file.
+
 Recovery reconstructs the original admission and read-only requester messaging;
 it verifies the full Accept, MSG3 and MSG4 history and canonical graph. It cannot
 create CONNECT, BID, MSG3 or a new deposit. Original message deadlines authenticate

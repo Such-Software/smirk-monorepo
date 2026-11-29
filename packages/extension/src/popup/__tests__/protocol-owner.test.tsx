@@ -1234,7 +1234,7 @@ async function followerWowControllerModel(){
  const admission:any={async close(){events.push('close')}},reference={},summary={operation32:'11'.repeat(32),planDigest32:'22'.repeat(32),phase:'Signed'};
  const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
  const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
- const deps={current,s,p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[]){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal('artifact')}};
+ const deps={current,s,p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit}`)(deps);
  return {api,current,prompts,passwordChecks,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
 }
@@ -1256,6 +1256,31 @@ test('approved funding covers the exact signed broadcast and preserves the walle
  assert.equal(g.prompts.length,2,'manual signing grants no later action');
 });
 
+test('an expired preparation keeps the reservation and never broadcasts or authorizes another signature',async()=>{
+ const f=await followerWowControllerModel();
+ f.ports.completeFollowerC1Reservation=async()=>{f.advance();f.current.recoveryAction.assertCurrent();};
+ await assert.rejects(f.api.prepareWowDeposit(true),(error:any)=>error.cause==='deposit-preparation-stopped');
+ assert.ok(f.current.wowDepositOperation32);
+ assert.equal(f.current.wowDepositSigned,undefined);
+ assert.equal(f.current.approvedFunding,undefined);
+ await assert.rejects(f.api.prepareWowDeposit());
+ await assert.rejects(f.api.broadcastWowDeposit());
+ assert.equal(f.events.filter(x=>x==='reserve').length,1);
+ assert.ok(!f.events.includes('sign')&&!f.events.includes('broadcast'));
+ assert.ok(f.events.includes('close')&&f.events.includes('owner-close'));
+});
+
+test('a signed ledger row without native acknowledgment cannot trigger funding or broadcast again',async()=>{
+ const f=await followerWowControllerModel();
+ f.ports.completeFollowerSignedDeposit=async()=>{throw Error('modeled native readback refusal');};
+ await assert.rejects(f.api.prepareWowDeposit(true),(error:any)=>error.cause==='deposit-preparation-stopped');
+ assert.equal(f.current.approvedFunding,undefined);
+ await assert.rejects(f.api.prepareWowDeposit());
+ await assert.rejects(f.api.broadcastWowDeposit());
+ assert.equal(f.events.filter(x=>x==='sign').length,1);
+ assert.equal(f.events.filter(x=>x==='reserve').length,1);
+ assert.ok(!f.events.includes('broadcast'));
+});
 test('fixed follower controller prepares Signed only after native reservation and Signed ACK, then closes admission',async()=>{
  const f=await followerWowControllerModel();const signed=await f.api.prepareWowDeposit();assert.equal(signed.phase,'Signed');
  assert.deepEqual(f.events,['refresh','enter','binding','reserve','native-reserved','sign','native-signed','close']);
@@ -1270,7 +1295,7 @@ test('fixed follower controller awaits native reservation before signing and pre
  assert.equal(f.failures[0]?.primary,undefined);assert.deepEqual(f.failures[0]?.cleanup,[false]);assert.ok(f.events.includes('close'));
 });
 test('fixed follower broadcast resumes only its retained operation once and later reconciliation never calls broadcast',async()=>{
- const f=await followerWowControllerModel();f.current.wowDepositOperation32='11'.repeat(32);
+ const f=await followerWowControllerModel();f.current.wowDepositOperation32='11'.repeat(32);f.current.wowDepositSigned=true;
  const first=await f.api.broadcastWowDeposit();assert.equal(first.state,'unknown');await assert.rejects(f.api.broadcastWowDeposit());
  await f.api.reconcileWowDeposit();assert.deepEqual(f.events,['refresh','enter','binding','resume','broadcast','close','refresh','enter','binding','resume','reconcile','close']);
  assert.ok(!f.events.includes('reserve'));assert.ok(!f.events.includes('sign'));
