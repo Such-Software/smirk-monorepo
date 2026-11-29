@@ -36,7 +36,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - Multiple wallet views can share a Trocador or THORChain status check for the same order. A provider outage leaves the agreed amounts and last known status on screen. The wallet retries expired checks.
 - Desktop private-transport builds route Trocador and THORChain requests over Tor when you select it. A failed private connection pauses those requests until the route recovers or you turn it off.
 - On macOS, a registered Smirk extension in Chrome or Brave can ask whether Desktop is available. Turn on sharing in Desktop for the current launch and check from extension Settings. The reply contains only availability.
-- The BTC-to-XMR eigenswap taker reports saved trade terms and recovery stages in regtest. On reconnect it checks the saved maker and route before dialing. Desktop can restore an authenticated checkpoint for the unlocked wallet and show its saved stage and amounts.
+- The BTC-to-XMR eigenswap taker reports saved trade terms and recovery stages in regtest. On reconnect it checks the saved maker and route before dialing. Desktop can restore an authenticated checkpoint for the unlocked wallet and show its saved stage and amounts. Starting or taking an eigenswap in the standalone browser extension is planned for a later release.
 
 ## [0.3.2] - beta
 
