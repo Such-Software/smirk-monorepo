@@ -15,7 +15,7 @@ import {currentOrdinaryLeaderAdmission,assertOrdinaryLeaderTerms,ordinaryLeaderA
 import type { WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 import { assertOwnedOperation, assertWowSpendAdmission, type WowSpendAdmission, type WowSpendOperationRef, type WowOwnedOperationView } from '../../payments/wow-spend-ledger';
 import { nativeFollowerRecoveryLocator, nativeFollowerOriginalNamespace, nativeFollowerRecoveryMetadata, nativeFollowerPurposeDigest, nativeFollowerBackupSourceFacts, validateNativeFollowerBackupBundle, validateCurrentFollowerCheckpointBundle, type NativeFollowerBackupSource, type NativeFollowerRecoveryMetadata, type NativeFollowerBackupBundle } from './follower-backup';
-import type { WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
+import { privacySpendKind, type WowFollowerPurpose } from '../../payments/wow-spend-ledger-record';
 import type { ProtocolSuccessorCandidate } from './protocol-storage-supervisor';
 import { nativeLeaderApprovalCommitment, assertFirstNativeLeaderPlan } from '../../internal/native-first-leader-admission';
 import type { FirstOriginalLeaderAdmission } from '../../internal/first-original-leader-admission';
@@ -3510,7 +3510,9 @@ function actualFollowerBinding(binding: NativeFollowerWowFundingBinding, wallet:
 }
 function validateFollowerRow(state: FollowerFundingBindingState, row: Readonly<WowOwnedOperationView>, query: string): void {
   const terms = followerTerms(state.recovery.original);
-  if (row.kind !== 'FollowerWow' || row.walletFingerprint !== state.wallet.fingerprint || !row.purpose
+  const asset = nativePairFromAlgorithm(terms.source.algorithmId, 'follower-recovery').privacyAsset;
+  if (terms.gate.asset !== asset || row.kind !== privacySpendKind(asset, 'Follower')
+    || row.walletFingerprint !== state.wallet.fingerprint || !row.purpose
     || canonicalJson(row.purpose) !== canonicalJson({ ...state.purpose, queryDigest32: followerHash(query) })
     || row.recipient.address !== state.recovery.preparation.address || row.recipient.amount !== state.recovery.preparation.amount
     || row.maxFee !== terms.maxFee || row.feeMask !== terms.feeMask || BigInt(row.feeRate) * 1000n > BigInt(terms.negotiatedFeeRateCeiling)) throw refused();
