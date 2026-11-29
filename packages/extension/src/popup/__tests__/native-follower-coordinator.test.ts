@@ -25,7 +25,7 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
   inspectLeaderMessage(wire:Uint8Array){count('inspectAccept');const value=known.get(hash(wire));if(!value)throw Error('Unknown leader frame');return value;},
   inspectAcceptCandidate(accept:Uint8Array,splits:readonly Uint8Array[]){count('verifyAccept');return{schema:1,kind:'accept',digest32:acceptDigest(session,[accept,...splits]),graphDigest32:h('graph'),validUntil:String(now+20000)};},
   async prepareRefundOnce(){count('msg3');return frame('msg3');},async retainLockSpend(wire:Uint8Array){count('msg4');if(JSON.parse(new TextDecoder().decode(wire)).kind!=='msg4')throw Error('Wrong maker lock');},
-  ltcLockEvidenceRequest:()=>({}),async retainLtcLockEvidenceOnce(){count('ltc');},async configureRecovery(){count('configure');},async prepareRecovery(){count('recovery');},
+  ltcLockEvidenceRequest:()=>({}),async retainLtcLockEvidenceOnce(){count('ltc');return {fundingDeadline:now+8000};},async configureRecovery(){count('configure');},async prepareRecovery(){count('recovery');},
   recoveryBackupFileView:()=>({phase:file,platform:file==='not-prepared'?null:'browser'}),async prepareRecoveryBackupFile(folder?:object){count('file');file=folder?'verify':'save';},
   async saveRecoveryBackupFile(){count('save');file='reopen';},async reopenRecoveryBackupFile(){count('reopen');file='verify';},async verifyRecoveryBackupFile(){count('verifyFile');file='verified';},
   async prepareWowDeposit(){count('signDeposit');await holdDeposit?.promise;return{operation32:h('operation'),phase:'Signed',txid32:h('deposit'),feeAtoms:'50'};},
@@ -45,6 +45,17 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
  return {coordinator,owner,io,abort,calls,sent,parent,frame,acceptance,peer:()=>peer,deliver(wire:Uint8Array){assert(receiver);receiver(wire);},advance:(seconds:number)=>{now+=seconds;},listenHook:(hook:()=>void)=>{listenHook=hook;},holdDeposit(){holdDeposit=deferred();return holdDeposit;}};
 }
 async function accepted(f:ReturnType<typeof fixture>){await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();await f.coordinator.publish('bid');for(const n of [4,2,null,1,3])f.deliver(f.acceptance(n));f.coordinator.verifyAccept(f.parent);await f.coordinator.prepareMsg3(f.parent);await f.coordinator.publish('msg3');}
+test('a fresh follower learns the funding cutoff only after retaining the verified peer lock', async()=>{
+ const f=fixture();
+ await accepted(f);
+ assert.equal(f.coordinator.fundingDeadline,null);
+ f.deliver(f.frame('msg4').wire);
+ assert.equal(f.coordinator.fundingDeadline,null);
+ const digest=f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32;
+ await f.coordinator.retainLock(digest);
+ assert.equal(f.coordinator.fundingDeadline,f.io.assertCurrent()+8000);
+ await f.coordinator.close();
+});
 async function ready(f:ReturnType<typeof fixture>){await accepted(f);f.deliver(f.frame('msg4').wire);await f.coordinator.retainLock(f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32);await f.coordinator.prepareRecovery();}
 async function backup(f:ReturnType<typeof fixture>){await f.coordinator.prepareFile();const saving=f.coordinator.fileGesture('save');assert.ok(f.calls.save);await saving;await f.coordinator.fileGesture('reopen');await f.coordinator.verifyFile();}
 test('constructing, viewing and subscribing perform no message production, network or funding operation',async()=>{const f=fixture();assert.equal(f.coordinator.view().phase,'selected');const remove=f.coordinator.subscribe(()=>{});remove();assert.deepEqual(f.calls,{});assert.throws(()=>f.coordinator.listen());await f.coordinator.close();});

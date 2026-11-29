@@ -3349,7 +3349,7 @@ export interface NativeFollowerLtcSnapshot {
   readonly schema:1;readonly kind:'follower-ltc-lock-snapshot';readonly session32:string;readonly graph32:string;readonly msg4Receipt32:string;
   readonly receiptDigest32:string;readonly requestDigest32:string;readonly targetDigest32:string;readonly wowAddress:string;
   readonly amountAtoms:string;readonly feeRateCeiling:string;readonly sourceId32:string;readonly tipHeight:string;readonly tipHash32:string;
-  readonly observedAt:string;readonly validUntil:string;readonly fundingReady:false;readonly requiresFreshEvidence:true;
+  readonly observedAt:string;readonly validUntil:string;readonly fundingDeadline:number;readonly fundingReady:false;readonly requiresFreshEvidence:true;
 }
 export interface NativeFollowerEconomicResult {
   readonly metadata:NativeFollowerRecoveryMetadata;
@@ -4732,7 +4732,10 @@ function followerLtcSnapshot(text:unknown,state:FollowerOwner):NativeFollowerLtc
   for(const key of ['session32','graph32','msg4Receipt32','receiptDigest32','requestDigest32','targetDigest32','sourceId32','tipHash32'])h32(v[key]);
   for(const key of ['amountAtoms','feeRateCeiling','tipHeight','observedAt','validUntil'])uint(v[key]);
   if(uint(v.amountAtoms)===0n||uint(v.feeRateCeiling)===0n||typeof v.wowAddress!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{95,110}$/.test(v.wowAddress))return fail('artifact');
-  if(followerDeadline(v.validUntil)>state.session.deadline)return fail('artifact');
+  const validUntil=followerDeadline(v.validUntil);
+  if(validUntil>state.session.deadline)return fail('artifact');
   if(followerDeadline(v.observedAt)>state.session.checkOwner())return fail('clock');
-  return followerExpose(Object.freeze({...v}) as unknown as NativeFollowerLtcSnapshot,state.session);
+  // The native recovery capsule derives its exclusive first-exposure cutoff from this verified MSG4 expiry.
+  const fundingDeadline=validUntil-nativePairCompletionBudgetSeconds(state.session.pair);
+  return followerExpose(Object.freeze({...v,fundingDeadline}) as unknown as NativeFollowerLtcSnapshot,state.session);
 }

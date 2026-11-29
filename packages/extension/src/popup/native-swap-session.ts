@@ -354,6 +354,9 @@ export class NativeSwapSession {
     }
     if (maker?.phase === 'closed' && this.#backupFile.phase !== 'unavailable')
       this.#backupFile = Object.freeze({phase: 'closed', platform: this.#backupFile.platform});
+    const originalTerms=this.#taker && this.#takerTerms?.coordinator===this.#taker ? this.#takerTerms.terms : null;
+    const fundingDeadline=this.#taker?.fundingDeadline;
+    const takerTerms=originalTerms && fundingDeadline!=null ? Object.freeze({...originalTerms,fundingDeadline}) : originalTerms;
     const captureCase32=this.#captureCase(),failure=this.#backupPreparationFailure;
     const backupPreparationRefusal=failure&&this.#privateAliceAvailable()&&failure.handle===this.#settlement
       &&failure.case32===captureCase32?failure.refusal:undefined;
@@ -370,7 +373,7 @@ export class NativeSwapSession {
       sessionContinuation: Boolean(this.#taker),
       fundingContinuation: Boolean(this.#taker && this.#authorizedFollower === this.#taker),
       continuationPaused: Boolean(this.#taker && this.#continuationPaused),
-      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms:this.#taker&&this.#takerTerms?.coordinator===this.#taker?this.#takerTerms.terms:null,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
+      maker, taker:this.#taker?.view()??null,followerRecovery:this.#followerRecovery?.view()??null,takerAvailability:this.#takerAvailability(),offers:Object.freeze(this.#closing?[]:[...this.#offers.values()].filter(row=>Number(row.offer.validUntil)>Math.floor(Date.now()/1000)).map(row=>row.offer)),takerTerms,offerScan:this.#offerScan, settlement: this.#settlementView, wowDepositCandidates:this.#currentDepositCandidates(), fundedRecovery:this.#fundedRecoveryView,
       ...(this.#privateRetainedHistoryAvailable()?{privateRetainedHistory:Object.freeze({result:!this.#busy&&this.#privateRetainedHistory?.revision===this.#revision?this.#privateRetainedHistory.result:null})}:{}),
       privateContinuationAvailable:this.#privateAliceAvailable(),privateContinuation:this.#closing||!this.#settlement?null:this.#privateContinuation,
       privateDepositObservation:this.#closing||this.#busy||!this.#privateAliceAvailable()?null:this.#privateDepositObservation,backupFile: this.#backupFile, recoveries: this.#recoveries,

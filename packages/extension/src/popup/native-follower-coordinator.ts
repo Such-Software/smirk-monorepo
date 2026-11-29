@@ -95,6 +95,8 @@ export class NativeFollowerCoordinator {
   readonly #listeners=new Set<(view:NativeFollowerView)=>void>(); readonly #jobs=new Set<Promise<unknown>>();
   readonly #retirements=new Set<Promise<void>>(); readonly #dispatched=new Set<string>();
   readonly #queued:Uint8Array[]=[]; readonly #seen=new Set<string>();
+  #fundingDeadline:number|null=null;
+  get fundingDeadline():number|null { return this.#fundingDeadline; }
   #phase:NativeFollowerPhase='selected'; #tradeDeadline:number|null=null; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
   #backupVersion:NativeFollowerView['backupVersion']='none'; #signedDeposit:NativeFollowerView['signedDeposit']=null;
@@ -248,7 +250,16 @@ export class NativeFollowerCoordinator {
     }
   }
   retainLock(digest32:string):Promise<void>{this.#require('awaiting-msg4');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='lock')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
-    return this.#run(async()=>{await this.#owner.retainLockSpend(selected.wire);this.#check();const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);const raw=await this.#awaitLockEvidence(this.#owner.ltcLockEvidenceRequest());this.#check();await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();for(const value of this.#messages.values())value.wire.fill(0);this.#messages.clear();this.#phase='lock-retained';});}
+    return this.#run(async()=>{
+      await this.#owner.retainLockSpend(selected.wire);this.#check();
+      const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);
+      const raw=await this.#awaitLockEvidence(this.#owner.ltcLockEvidenceRequest());this.#check();
+      const snapshot=await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();
+      this.#fundingDeadline=snapshot.fundingDeadline;
+      for(const value of this.#messages.values())value.wire.fill(0);
+      this.#messages.clear();this.#phase='lock-retained';
+    });
+  }
   prepareRecovery():Promise<void>{this.#require('lock-retained');return this.#run(async()=>{await this.#owner.prepareRecovery();this.#check();this.#phase='recovery-ready';});}
   async setBackupFolder(enable: boolean): Promise<void> {
     this.#check();

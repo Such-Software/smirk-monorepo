@@ -995,11 +995,11 @@ test('actual active binding fixes source identity before policy hashing and reje
  assert.equal(prototype.descriptor.approvalCommitment32,hex(oldApproval));assert.equal(prototype.descriptor.codec,'owned-request-v1');prototype.root.fill(0);
 });
 
-function followerBridgeModel(f:any,nowValue:number) {
+function followerBridgeModel(f:any,nowValue:number,pair=LEGACY_NATIVE_CHAIN_PAIR) {
  let now=nowValue,live=true,stage:any,returned=false,hook:(()=>void)|undefined,closeWork:()=>Promise<void>=async()=>{};
  const state:any={protocolSession32:'11'.repeat(32),initialActive:true,busy:false,snapshotExposed:false};
  const scope={assertCurrent(){if(returned&&hook){const work=hook;hook=undefined;work();}if(!live)throw new ProtocolOwnerRefusal('wallet');}};
- const session:any={pair:LEGACY_NATIVE_CHAIN_PAIR,deadline:100000,generation:5n,controller:new AbortController(),checkOwner(){if(!live||session.controller.signal.aborted)throw new ProtocolOwnerRefusal('wallet');return now;},
+ const session:any={pair,deadline:100000,generation:5n,controller:new AbortController(),checkOwner(){if(!live||session.controller.signal.aborted)throw new ProtocolOwnerRefusal('wallet');return now;},
   foregroundEpoch:{resume(){},capture:()=>scope},drain:async()=>{},beginStage(action:string,binding:string){stage={action,binding,until:now+30,used:false};returned=false;return stage.until;},
   consumeStage(action:string,binding:string){assert.equal(stage.action,action);assert.equal(stage.binding,binding);assert.equal(stage.used,false);stage.used=true;return stage.until;},
   assertStage(action:string,binding:string){assert.equal(stage.action,action);assert.equal(stage.binding,binding);assert(stage.used);if(now>=stage.until)throw new ProtocolOwnerRefusal('clock');return session.checkOwner();},finishFollowerStage(action:string,binding:string){return session.assertStage(action,binding);},endStage(){stage=undefined;}};
@@ -1063,9 +1063,19 @@ test('actual controller blocks reentrant first snapshot and retains the completi
 test('actual controller returns fixed historical query/snapshot data and accepted retry',async()=>{
  const f=await followerBridgeFixture(),m=followerBridgeModel(f,88590);await assert.rejects(m.handle.retainLtcLockEvidenceOnce('{}'));
  const live=followerBridgeModel(f,88590);await live.handle.retainLockSpend(new Uint8Array([8]));assert.equal(live.handle.ltcLockEvidenceRequest().lock_txid,'71'.repeat(32));
- const first=await live.handle.retainLtcLockEvidenceOnce('{}');assert.equal(first.fundingReady,false);assert.equal(first.requiresFreshEvidence,true);live.time(88600);
+ const first=await live.handle.retainLtcLockEvidenceOnce('{}');assert.equal(first.fundingReady,false);assert.equal(first.requiresFreshEvidence,true);assert.equal(first.fundingDeadline,88600);live.time(88600);
  assert.deepEqual(await live.handle.retainLtcLockEvidenceOnce('{}'),first);assert.equal(live.counts().snapshotWrites,1);
  const ordinary=followerBridgeModel(f,900);ordinary.state.initialActive=false;await assert.rejects(ordinary.handle.retainLockSpend(new Uint8Array([1])),check('capability'));assert.throws(()=>ordinary.handle.ltcLockEvidenceRequest(),check('capability'));
+});
+test('verified peer lock deadline leaves the completion window for each negotiated pair',async()=>{
+ const f=await followerBridgeFixture();
+ for(const [from,to,budget] of [['2','6',13200],['2','9',16800],['3','6',7800],['3','9',11400]] as const){
+  const pair=nativeChainPair(from,to).pair;
+  const m=followerBridgeModel(f,900,pair);
+  await m.handle.retainLockSpend(new Uint8Array([8]));
+  const snapshot=await m.handle.retainLtcLockEvidenceOnce('{}');
+  assert.equal(snapshot.fundingDeadline,Number(snapshot.validUntil)-budget);
+ }
 });
 test('actual controller preserves unknown first failure separately from cleanup and revocation',async()=>{
  const f=await followerBridgeFixture(),m=followerBridgeModel(f,990);m.native.prepareRefundOnce=async()=>{throw false;};m.close(async()=>{throw undefined;});let caught:unknown;
