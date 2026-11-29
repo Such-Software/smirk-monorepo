@@ -330,6 +330,8 @@ export class ApiClient {
     const limit = boundedReadTimeoutLimit(endpoint, options, this.walletApiStyle, read);
     if (!Number.isSafeInteger(read.maxResponseBytes) || read.maxResponseBytes < 1 ||
         !Number.isFinite(read.timeoutMs) || read.timeoutMs <= 0 || read.timeoutMs > limit) {
+      // This transport owns dispatch. A refusal here has no fetch or body left to retire.
+      read.trackTerminal?.(Promise.resolve());
       return { error: 'Invalid bounded read limits', code: 'BOUNDED_INVALID_OPTIONS' };
     }
     const startedAt = performance.now();

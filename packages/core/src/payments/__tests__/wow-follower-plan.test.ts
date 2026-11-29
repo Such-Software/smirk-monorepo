@@ -276,8 +276,8 @@ test('ordinary XMR decoy reads use the remaining owned clock budget on their rea
     }
     if (buckets === 66) {
       await assert.rejects(query(session, kind, 'view', count),
-        (error: unknown) => error instanceof AggregateError && error.errors.some(
-          cause => cause instanceof WowLedgerRefusal && cause.cause === 'io_terminal_unobserved'));
+        (error: unknown) => error instanceof WowLedgerRefusal && error.cause === 'ordinary_query_unavailable');
+      assert.equal(session.tasks.size, 0);
       assert.equal(requests.length, before);
       continue;
     }
