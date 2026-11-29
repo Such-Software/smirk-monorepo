@@ -37,7 +37,10 @@ if [ "$target" = universal-apple-darwin ]; then
   build_slice x86_64-apple-darwin
   lipo -create "$out/smirk-connector-aarch64-apple-darwin" "$out/smirk-connector-x86_64-apple-darwin" \
     -output "$out/smirk-connector-$target"
-  lipo -verify_arch arm64 x86_64 "$out/smirk-connector-$target"
+  case "$(lipo -archs "$out/smirk-connector-$target")" in
+    "arm64 x86_64"|"x86_64 arm64") ;;
+    *) echo "build-connector-sidecar: the packaged connector needs both macOS architectures" >&2; exit 1 ;;
+  esac
 else
   build_slice "$target"
 fi
