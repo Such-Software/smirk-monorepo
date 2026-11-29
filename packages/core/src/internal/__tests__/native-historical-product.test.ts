@@ -42,12 +42,22 @@ test('v032 funded follower migration binds both native products and the original
   "productGlueDigest32": "5358f2c644b0608356afd3f298755f860e3509269eaf7d231aec5b146eccae64",
   "walletWasmDigest32": "7dcbd380beeeb03c2e5ac6500420862f8196d01158c0bde1af82054bb6301723"
 };
+ const deterministicLinux = {
+  "nativeInputsDigest32": "6e632069773bcc5445613e51ae678c29de242dd0a5ebedaaaa3ab3075412ba64",
+  "productWasmDigest32": "b3948c00625bb0bfc0b8ab5f9857ce6c304507ba687124c58e0bb3f8fbadb279",
+  "productGlueDigest32": "5358f2c644b0608356afd3f298755f860e3509269eaf7d231aec5b146eccae64",
+  "walletWasmDigest32": "2d0588355c7c9a7b228c2e14442e0521cd02bf08494b286c95d8938790f4a5e7"
+};
  const btcXmr=nativePairFromAssets('btc','xmr');
  const btcSource={...archived,algorithmId:'BasicSwap/BTC-XMR/follower-recovery/v1'};
  for (const [pair, source] of [[LEGACY_NATIVE_CHAIN_PAIR,archived],[btcXmr,btcSource]] as const) {
   const matches=(product:unknown)=>matchesV032FundedFollowerProducts('follower','browser',source,product,pair);
   const target={...linux,algorithmId:source.algorithmId};
   assert.ok(matches(target));
+  const deterministic = {...deterministicLinux, algorithmId:source.algorithmId};
+  assert.ok(matches(deterministic));
+  assert.equal(matches({...deterministic, walletWasmDigest32:linux.walletWasmDigest32}), false);
+  assert.equal(matches({...deterministic, nativeInputsDigest32:linux.nativeInputsDigest32}), false);
   for(const key of ['productGlueDigest32','walletWasmDigest32','productWasmDigest32'] as const){
    assert.equal(matches({...target,[key]:successor[key]}),false,key);
   }

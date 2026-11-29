@@ -1,15 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,mkdirSync,rmSync,symlinkSync,existsSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,symlinkSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {assertPublicNativeProvenance,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
+import {assertPublicNativeProvenance,checkChromeFollowerSuccessor,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
 import {publicProvenance,writePublicNativeArchive,hash} from './public-native-fixture.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const buildCommit='a'.repeat(40),expected={buildCommit};
 const fixture=()=>publicProvenance(buildCommit);
+
+test('Chrome packaging requires all four recovery digests from the same qualified build', () => {
+ const rows = JSON.parse(readFileSync(new URL('../../packages/core/src/internal/v032-chrome-follower-successors.json', import.meta.url), 'utf8'));
+ assert.ok(rows.length > 0);
+ for (const row of rows) {
+  const recovered = {
+   sourceManifestSha256: row.nativeInputsDigest32,
+   wasmSha256: row.productWasmDigest32,
+   moduleSha256: row.productGlueDigest32,
+   walletWasmSha256: row.walletWasmDigest32,
+  };
+  assert.doesNotThrow(() => checkChromeFollowerSuccessor(recovered));
+  for (const field of Object.keys(recovered)) {
+   assert.throws(() => checkChromeFollowerSuccessor({...recovered, [field]: '0'.repeat(64)}), /no qualified/);
+  }
+ }
+});
+
 test('public provenance rejects private fields and initial authority, independent of financialActivation',()=>{
  const value=fixture();assert.doesNotThrow(()=>assertPublicNativeProvenance(value,expected));
  for(const patch of [{publicRelease:false},{candidateEnabled:false},{candidateEnabled:true,financialActivation:false},{candidateEvidenceSha256:'a'.repeat(64)},{selectedRoles:[]},{publicRoles:{initial:['requester'],historical:[]}}])assert.throws(()=>assertPublicNativeProvenance({...value,...patch},expected));

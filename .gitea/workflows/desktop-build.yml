@@ -87,7 +87,7 @@ jobs:
           test "$(dpkg-query -W -f='${Version}' llvm-19)" = '1:19.1.7-3+b1' || { echo 'Release LLVM package differs.' >&2; exit 1; }
           export AR_wasm32_unknown_unknown=/usr/bin/llvm-ar-19
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
-          cargo install -f wasm-bindgen-cli --version "$WB_VERSION"
+          cargo install --locked -f wasm-bindgen-cli --version "$WB_VERSION"
           cargo fetch --locked
           export CARGO_TARGET_DIR="$RUNNER_TEMP/native-release-target"
           export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s' "--remap-path-prefix=$GITHUB_WORKSPACE=/smirk" "--remap-path-prefix=$CARGO_HOME=/cargo" "--remap-path-prefix=$RUSTUP_HOME=/rustup")"
@@ -406,7 +406,7 @@ jobs:
         shell: bash
         run: |
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
-          cargo install -f wasm-bindgen-cli --version "${WB_VERSION}"
+          cargo install --locked -f wasm-bindgen-cli --version "${WB_VERSION}"
 
       - name: Install workspace deps
         run: npm ci
@@ -811,7 +811,7 @@ jobs:
       - name: Install wasm-bindgen-cli
         run: |
           WB_VERSION=$(cargo pkgid wasm-bindgen | sed 's/.*@//')
-          cargo install -f wasm-bindgen-cli --version "${WB_VERSION}"
+          cargo install --locked -f wasm-bindgen-cli --version "${WB_VERSION}"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

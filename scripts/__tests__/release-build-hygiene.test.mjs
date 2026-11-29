@@ -1,6 +1,4 @@
-// Two reproducibility properties of release builds: the wasm must not embed
-// where cargo lives, and the build stamp's only exclusion (the release output
-// directory) must hold from the directory vite actually runs in.
+// Release input and output reproducibility guards.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,6 +8,16 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+test('all release jobs install the locked wasm-bindgen tool dependency graph', () => {
+  const workflow = readFileSync(join(root, '.gitea/workflows/desktop-build.yml'), 'utf8');
+  const installs = workflow.split('\n').filter(line => /cargo install\b.*\bwasm-bindgen-cli\b/.test(line));
+  assert.ok(installs.length > 0);
+  for (const line of installs) {
+    assert.match(line, /(?:^|\s)--locked(?:\s|$)/);
+    assert.match(line, /--version "\$\{?WB_VERSION\}?"/);
+  }
+});
 
 test('the wasm build remaps the cargo and rustup homes in use, not only the defaults', () => {
   const makefile = readFileSync(join(root, 'Makefile'), 'utf8');

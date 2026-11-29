@@ -10,6 +10,11 @@ crate-type = ["cdylib"]
 default = []
 wallet-wow-spend-preparation = ["dep:hmac", "dep:sha2", "dep:rand_chacha", "dep:js-sys"]
 
+# age embeds six translated resource files through rust-embed. Without this
+# feature their extraction/creation times become part of the signed wallet.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rust-embed = { version = "=8.11.0", features = ["deterministic-timestamps"] }
+
 [dependencies]
 wasm-bindgen = "0.2"
 hex = { version = "0.4.3", default-features = false, features = ["alloc"] }

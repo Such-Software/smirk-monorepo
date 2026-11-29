@@ -4556,6 +4556,7 @@ dependencies = [
  "js-sys",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
+ "rust-embed 8.11.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
