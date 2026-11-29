@@ -4051,35 +4051,68 @@ export function captureFollowerRecoveryAction(host:ProtocolBridgeHost,action:Fol
     return Object.freeze({reference,preview});
   }catch(error){owned?.fill(0);throw error;}
 }
+interface FollowerClaimReadReceipt {
+  readonly request: string;
+  readonly txid: string;
+  readonly wireDigest: string;
+  readonly verify: NonNullable<FollowerRecoveryNative['observeClaimCredit']>;
+}
+const followerEconomicClaimReceipts = new WeakMap<FollowerEconomicRecoveryState, FollowerClaimReadReceipt>();
+
+function retainFollowerClaimReadReceipt(prepared: FollowerEconomicPreparation): FollowerClaimReadReceipt {
+  const { recovery, preview } = prepared;
+  const verify = recovery.native.observeClaimCredit;
+  if (!verify || !preview.localId || !preview.wireDigest32) throw refused();
+  const receipt = Object.freeze({ request: prepared.ltcRequest, txid: preview.localId, wireDigest: preview.wireDigest32, verify });
+  followerEconomicClaimReceipts.set(recovery, receipt);
+  return receipt;
+}
+
 export type FollowerClaimCredit =
  | Readonly<{state:'unknown';reason:'evidence-unavailable'|'verification-refused'}>
  | Readonly<{state:'waiting'|'verified';transaction32:string;receivedAtoms:string;feeAtoms:string;confirmations:number;minimumConfirmations:number;chainTrust:'selected-backend-node';chainworkVerified:false;financialAuthority:false}>;
 /** Read only: the genuine native actor supplies both graph and retained signed-claim identity. */
 export function observeFollowerClaimCredit(host:ProtocolBridgeHost):Promise<FollowerClaimCredit> {
-  const captured=captureFollowerRecoveryAction(host,'dispatch-claim');
-  const prepared=followerEconomicPreparations.get(captured.reference), recovery=economicRecoveryForAction(host);
-  if(!prepared||prepared.recovery!==recovery||recovery.busy||typeof recovery.native.observeClaimCredit!=='function')throw refused();
-  const terms=economicTerms(recovery.original), action=terms.action(), native=recovery.native, verify=native.observeClaimCredit!;
+  const recovery=economicRecoveryForAction(host);
+  if(recovery.busy)throw refused();
+  const terms=economicTerms(recovery.original), action=terms.action(), native=recovery.native;
   if(action.kind!=='observe-claim-credit')throw refused();
-  economicAction(recovery.original,action); economicCurrent(prepared); action.assertCurrent();
+  economicAction(recovery.original,action);
+  let receipt=followerEconomicClaimReceipts.get(recovery);
+  if(!receipt){
+    // A restored archive can establish a receipt only if it contains the signed claim.
+    const captured=captureFollowerRecoveryAction(host,'dispatch-claim');
+    const prepared=followerEconomicPreparations.get(captured.reference);
+    if(!prepared||prepared.recovery!==recovery)throw refused();
+    receipt=retainFollowerClaimReadReceipt(prepared);
+  }
+  const pinned=receipt;
+  const checkReceipt=()=>{
+    economicAction(recovery.original,action);action.assertCurrent();terms.transport.assertCurrent();
+    const child=owner(recovery.host);
+    if(child.stopped||child.admission.signal.aborted||child.recoveryGroup?.original!==recovery.original||
+      economicRecoveryForAction(host)!==recovery||followerEconomicClaimReceipts.get(recovery)!==pinned||
+      native.observeClaimCredit!==pinned.verify)throw refused();
+    if(!child.grant)throw refused();
+    child.supervisor.assertPublicReceiptOwner(child.grant);
+  };
   recovery.busy=true;
   try { return ownedFollowerJob(recovery.original,async()=>{
     try {
       const joined=followerEconomicSignal(terms.transport.signal,action.signal);
       try {
       const terminals=ownFollowerWatchTerminals(recovery.original,terminal=>terms.transport.trackTerminal(terminal));
-      const current=()=>{economicCurrent(prepared);economicAction(recovery.original,action);action.assertCurrent();terms.transport.assertCurrent();
-        if(joined.signal.aborted||native.observeClaimCredit!==verify||native.metadata()!==prepared.metadata||canonicalJson(followerJson(native.ltcRequest!()))!==prepared.ltcRequest)throw refused();};
+      const current=()=>{checkReceipt();if(joined.signal.aborted)throw refused();};
       const scope:SettlementTransportScope={...terms.transport,signal:joined.signal,trackTerminal:terminal=>terminals.trackTerminal(terminal),assertCurrent:current};
       let response:Awaited<ReturnType<typeof transportLtc>>|undefined,primary:unknown;
-      try{current();response=await transportLtc(scope,followerJson(prepared.ltcRequest) as unknown as LtcEvidenceRequest);current();}catch(error){primary=error;}
+      try{current();response=await transportLtc(scope,followerJson(pinned.request) as unknown as LtcEvidenceRequest);current();}catch(error){primary=error;}
       const terminal=await terminals.finish();if(!terminal){const cleanup=followerWatchRefusal(recovery.original);throw new AggregateError([...(primary?[primary]:[]),cleanup],'Follower claim observation I/O retirement unknown');}
       if(primary)throw primary; current();
       if(!response||response.error||!response.data)return Object.freeze({state:'unknown' as const,reason:'evidence-unavailable' as const});
       try{
-        const value=settlementObject(followerJson(verify.call(native,JSON.stringify(response.data))),['schema','kind','status','transaction32','wireDigest32','receivedAtoms','feeAtoms','confirmations','minimumConfirmations','chainTrust','chainworkVerified','financialAuthority']);
+        const value=settlementObject(followerJson(pinned.verify.call(native,JSON.stringify(response.data))),['schema','kind','status','transaction32','wireDigest32','receivedAtoms','feeAtoms','confirmations','minimumConfirmations','chainTrust','chainworkVerified','financialAuthority']);
         if(value.schema!==1||value.kind!=='follower-ltc-claim-credit'||!['waiting','verified'].includes(String(value.status))
-          ||value.transaction32!==captured.preview.localId||value.wireDigest32!==captured.preview.wireDigest32
+          ||value.transaction32!==pinned.txid||value.wireDigest32!==pinned.wireDigest
           ||typeof value.receivedAtoms!=='string'||! /^[1-9][0-9]*$/.test(value.receivedAtoms)
           ||typeof value.feeAtoms!=='string'||! /^[1-9][0-9]*$/.test(value.feeAtoms)
           ||!Number.isSafeInteger(value.confirmations)||Number(value.confirmations)<0||value.minimumConfirmations!==6
@@ -4193,7 +4226,9 @@ export function executeFollowerRecoveryAction(host:ProtocolBridgeHost,reference:
       else if(name.startsWith('retry-')&&native.dispatchPreparedRecovery)result=await native.dispatchPreparedRecovery(capability,name);
       else throw refused();
       economicCurrent(prepared,action);if(!followerEconomicCapabilities.get(capability)?.consumed)throw refused();
-      if(typeof result!=='string'||result.length>64*1024)throw refused();return result;
+      if(typeof result!=='string'||result.length>64*1024)throw refused();
+      if(name==='dispatch-claim'||name==='retry-claim')retainFollowerClaimReadReceipt(prepared);
+      return result;
     }catch(error){stop(recovery.original);throw error;}
     finally{followerEconomicCapabilities.delete(capability);prepared.frame?.fill(0);recovery.busy=false;}
   });

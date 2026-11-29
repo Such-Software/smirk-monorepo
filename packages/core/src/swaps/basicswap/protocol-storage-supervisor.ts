@@ -311,6 +311,13 @@ export class ProtocolStorageSupervisor {
     catch (error) { this.revoke(); throw error; }
   }
 
+  /** Check the identity that captured public evidence, without opening the store or renewing its lease. */
+  assertPublicReceiptOwner(grant: ProtocolGrant): void {
+    if (this.revoked || this.admission.signal.aborted || !this.ownsLock || this.role !== 'author' || !this.grants.has(grant)) {
+      throw new ProtocolStoreError('LeaseLost', this.lastOperation, 'revoked');
+    }
+  }
+
   /** Internal read under an existing author grant. No native operation counter is consumed. */
   snapshotOwnedForBackup(grant: ProtocolGrant): Promise<ProtocolOwnedBackupSnapshot> {
     let token: Uint8Array;

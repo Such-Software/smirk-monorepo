@@ -417,6 +417,7 @@ impl PlatformFollowerRecoveryIssued {
             }
             parent.active.borrow_mut().take();
             Ok(PlatformFollowerRecovery {
+                claim_credit: RefCell::new(None),
                 control: Rc::new(RecoveryControl {
                     owner: RefCell::new(Some(owner)),
                     store,
@@ -624,6 +625,7 @@ impl RecoveryControl {
 }
 #[wasm_bindgen]
 pub struct PlatformFollowerRecovery {
+    claim_credit: RefCell<Option<economic::ClaimCreditReceipt>>,
     control: Rc<RecoveryControl>,
 }
 #[wasm_bindgen]
@@ -713,6 +715,7 @@ impl PlatformFollowerRecovery {
                     error
                 })?;
             Ok(Self {
+                claim_credit: RefCell::new(None),
                 control: Rc::new(RecoveryControl {
                     owner: RefCell::new(Some(owner)),
                     store,
@@ -1128,7 +1131,13 @@ impl PlatformFollowerRecovery {
     #[wasm_bindgen(js_name=observeClaimCredit)]
     pub fn observe_claim_credit(&self, raw: &str) -> std::result::Result<String, JsValue> {
         if raw.len() > 2 * 1024 * 1024 { return Err(failure(Failure::Encoding)); }
-        public_json(&self.control.read(|owner| owner.observe_claim_credit(raw.as_bytes()))?)
+        let _entry = self.control.enter()?;
+        if self.control.closed.get() || self.control.closing.borrow().is_some() || self.control.active.borrow().is_some() {
+            return Err(failure(Failure::Revoked));
+        }
+        let receipt = self.claim_credit.borrow();
+        let receipt = receipt.as_ref().ok_or_else(|| failure(Failure::Reserved))?;
+        public_json(&receipt.observe(raw.as_bytes()).map_err(failure)?)
     }
     #[wasm_bindgen(js_name=previewAction)]
     pub fn preview_action(
@@ -1141,6 +1150,10 @@ impl PlatformFollowerRecovery {
             if !self.control.read(|owner| owner.release_for_trade(frame))? {
                 return Ok("unrelated-release".into());
             }
+        }
+        if matches!(&op, EconomicMutation::Dispatch(state::EffectKind::Claim) | EconomicMutation::Retry(state::EffectKind::Claim)) {
+            let receipt = self.control.read(NativeRecovery::claim_credit_receipt)?;
+            self.claim_credit.replace(Some(receipt));
         }
         let (metadata, request, identity) = self.control.read(|owner| {
             let identity = match &op {

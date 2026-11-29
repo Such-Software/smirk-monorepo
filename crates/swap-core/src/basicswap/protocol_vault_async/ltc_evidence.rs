@@ -137,7 +137,7 @@ mod pair_budget_tests {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct LtcAnchor {
     pub(super) height: u64,

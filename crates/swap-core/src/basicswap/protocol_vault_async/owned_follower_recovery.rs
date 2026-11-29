@@ -1296,8 +1296,8 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         Ok(())
     }
 
-    /// Read-only selected-source observation of the exact retained signed LTC claim.
-    pub(super) fn observe_claim_credit(&mut self, raw: &[u8]) -> Result<serde_json::Value> {
+    /// Capture public confirmation evidence while the signed claim and its owner are current.
+    pub(super) fn claim_credit_receipt(&mut self) -> Result<ClaimCreditReceipt> {
         self.current()?;
         let signed = self.state.wire(state::EffectKind::Claim)?;
         let signed_tx: bitcoin::Transaction = bitcoin::consensus::deserialize(signed).map_err(|_| Failure::Encoding)?;
@@ -1316,28 +1316,15 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         let received = signed_tx.output[0].value.to_sat();
         let fee = input.value.to_sat().checked_sub(received).ok_or(Failure::Identity)?;
         if received == 0 || fee == 0 { return Err(Failure::Identity); }
-        let (source, tip, _) = ltc_evidence::inspect_ltc_source(raw, Some(&self.state.anchor))?;
-        let id = signed_tx.compute_txid().to_string();
-        let (status, confirmations) = match source.claim.as_ref() {
-            None => ("waiting", 0),
-            Some(row) => {
-                if row.transaction != id || ltc_evidence::bounded_hex(&row.raw, 100_000)? != signed { return Err(Failure::Identity); }
-                let checked = ltc_evidence::raw_transaction(row, tip.height, false)?;
-                match checked.block_height {
-                    None => ("waiting", 0),
-                    Some(height) => {
-                        let count = tip.height.checked_sub(ltc_evidence::decimal(&height)?).and_then(|n| n.checked_add(1)).ok_or(Failure::Clock)?;
-                        (if count >= 6 { "verified" } else { "waiting" }, count)
-                    }
-                }
-            }
+        let receipt = ClaimCreditReceipt {
+            anchor: self.state.anchor.clone(),
+            transaction: signed_tx.compute_txid().to_string(),
+            wire_digest: hash(signed),
+            received,
+            fee,
         };
-        let signed_digest = hex::encode(hash(signed));
         self.current()?;
-        Ok(serde_json::json!({"schema":1,"kind":"follower-ltc-claim-credit","status":status,
-            "transaction32":id,"wireDigest32":signed_digest,"receivedAtoms":received.to_string(),
-            "feeAtoms":fee.to_string(),"confirmations":confirmations,"minimumConfirmations":6,
-            "chainTrust":"selected-backend-node","chainworkVerified":false,"financialAuthority":false}))
+        Ok(receipt)
     }
 
     /// Exact cached effect data only; no wire or authoring capability leaves this projection.
@@ -1355,5 +1342,41 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         let value = serde_json::json!({"wireDigest32":digest,"localId":local});
         self.current()?;
         Ok(value)
+    }
+}
+
+/// Public facts only. This verifier has no wallet, store, signing or broadcast handle.
+pub(super) struct ClaimCreditReceipt {
+    anchor: ltc_evidence::LtcAnchor,
+    transaction: String,
+    wire_digest: [u8; 32],
+    received: u64,
+    fee: u64,
+}
+impl ClaimCreditReceipt {
+    pub(super) fn observe(&self, raw: &[u8]) -> Result<serde_json::Value> {
+        let (source, tip, _) = ltc_evidence::inspect_ltc_source(raw, Some(&self.anchor))?;
+        let (status, confirmations) = match source.claim.as_ref() {
+            None => ("waiting", 0),
+            Some(row) => {
+                if row.transaction != self.transaction
+                    || hash(&ltc_evidence::bounded_hex(&row.raw, 100_000)?) != self.wire_digest
+                {
+                    return Err(Failure::Identity);
+                }
+                let checked = ltc_evidence::raw_transaction(row, tip.height, false)?;
+                match checked.block_height {
+                    None => ("waiting", 0),
+                    Some(height) => {
+                        let count = tip.height.checked_sub(ltc_evidence::decimal(&height)?).and_then(|n| n.checked_add(1)).ok_or(Failure::Clock)?;
+                        (if count >= 6 { "verified" } else { "waiting" }, count)
+                    }
+                }
+            }
+        };
+        Ok(serde_json::json!({"schema":1,"kind":"follower-ltc-claim-credit","status":status,
+            "transaction32":self.transaction,"wireDigest32":hex::encode(self.wire_digest),"receivedAtoms":self.received.to_string(),
+            "feeAtoms":self.fee.to_string(),"confirmations":confirmations,"minimumConfirmations":6,
+            "chainTrust":"selected-backend-node","chainworkVerified":false,"financialAuthority":false}))
     }
 }

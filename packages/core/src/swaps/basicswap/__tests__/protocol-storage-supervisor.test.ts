@@ -165,6 +165,25 @@ test('a normally returning admission callback cannot revive a synchronously revo
   } finally { restore(); }
 });
 
+test('an expired writer may confirm its public receipt identity without acquiring another lease', async (t) => {
+  const f = fixture();
+  t.mock.method(ProtocolDatabase.prototype, 'open', async () => {});
+  t.mock.method(ProtocolDatabase.prototype, 'create', async () => {});
+  t.mock.method(ProtocolDatabase.prototype, 'release', async () => {});
+  const restore = installNavigator({ locks: { request(_name: string, _options: object,
+    callback: (lock: unknown) => Promise<void>) { return callback({ name: 'fixture' }); } } });
+  try {
+    const store = new ProtocolStorageSupervisor(bytes(), f.admission);
+    const grant = await store.acquireCreate(1n);
+    f.time(4001);
+    store.assertPublicReceiptOwner(grant);
+    assert.throws(() => store.assertPublicReceiptOwner({} as typeof grant));
+    assert.throws(() => store.checkLive(grant), refusal(1n, 'clock'));
+    assert.throws(() => store.assertPublicReceiptOwner(grant), refusal(1n, 'revoked'));
+    await store.quiesceAndRelease();
+  } finally { restore(); }
+});
+
 test('throwing clock callbacks have a typed cause and cannot revive binding or a granted session', async (t) => {
   const clockError = new Error('PRIVATE_CANARY');
   const failClock = (): never => { throw clockError; };

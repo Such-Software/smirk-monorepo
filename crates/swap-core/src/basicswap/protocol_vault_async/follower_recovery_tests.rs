@@ -1030,15 +1030,16 @@ pub(super) fn exercise(
     let mut credit = claim_chain.clone();
     credit["prior_anchor"] = anchor(&claim_chain);
     let before_credit = backend.borrow().record.clone();
-    let waiting = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    let receipt = recovered.claim_credit_receipt().unwrap();
+    let waiting = receipt.observe(credit.to_string().as_bytes()).unwrap();
     assert_eq!(waiting["status"], "waiting");
     assert_eq!(waiting["transaction32"], tx.compute_txid().to_string());
     assert_eq!(waiting["wireDigest32"], hex::encode(hash(wire)));
     assert_eq!(backend.borrow().record, before_credit);
     credit["claim"] = json!({"transaction":tx.compute_txid().to_string(),"raw":hex::encode(wire),"inclusion":null,"birth_previous_headers":[]});
-    assert_eq!(recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap()["confirmations"],0);
+    assert_eq!(receipt.observe(credit.to_string().as_bytes()).unwrap()["confirmations"],0);
     credit["claim"]["raw"] = json!("00");
-    assert!(recovered.observe_claim_credit(credit.to_string().as_bytes()).is_err());
+    assert!(receipt.observe(credit.to_string().as_bytes()).is_err());
     credit["claim"]["raw"] = json!(hex::encode(wire));
     let header = bitcoin::block::Header {
         version: bitcoin::block::Version::ONE,
@@ -1049,11 +1050,12 @@ pub(super) fn exercise(
     credit["claim"]["inclusion"] = json!({"height":"100","header":hex::encode(serialize(&header)),
         "block_hash":header.block_hash().to_string(),"position":"0","merkle":[]});
     credit["claim"]["inclusion"]["height"] = json!("101");
-    let immature = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    let immature = receipt.observe(credit.to_string().as_bytes()).unwrap();
     assert_eq!(immature["status"], "waiting");
     assert_eq!(immature["confirmations"], 5);
     credit["claim"]["inclusion"]["height"] = json!("100");
-    let verified = recovered.observe_claim_credit(credit.to_string().as_bytes()).unwrap();
+    let included_credit = credit.to_string();
+    let verified = receipt.observe(included_credit.as_bytes()).unwrap();
     assert_eq!(verified["status"], "verified");
     assert_eq!(verified["confirmations"], 6);
     assert_eq!(verified["receivedAtoms"], tx.output[0].value.to_sat().to_string());
@@ -1062,9 +1064,9 @@ pub(super) fn exercise(
     assert_eq!(verified["chainworkVerified"], false);
     let mut reorg = credit.clone();
     reorg["prior_anchor"]["hash"] = json!("22".repeat(32));
-    assert!(recovered.observe_claim_credit(reorg.to_string().as_bytes()).is_err());
+    assert!(receipt.observe(reorg.to_string().as_bytes()).is_err());
     credit["claim"]["inclusion"]["merkle"] = json!(["11".repeat(32)]);
-    assert!(recovered.observe_claim_credit(credit.to_string().as_bytes()).is_err());
+    assert!(receipt.observe(credit.to_string().as_bytes()).is_err());
     assert_eq!(backend.borrow().record, before_credit);
     let claim_intent = advance(
         &backend,
@@ -1479,8 +1481,11 @@ pub(super) fn exercise(
     assert_eq!(retry,first);
     assert_eq!(recovered.take_effect(durable::EffectKind::WowSweep,retry).unwrap().into_wire(),first_wire);
     advance(&backend,recovered.finish_effect(durable::EffectKind::WowSweep,durable::Outcome::Unknown)).unwrap();
-    recovery_ctx.now.set(recovery_ctx.until.get());
+    recovery_ctx.now.set(recovery_ctx.until.get() + 3601);
     assert!(recovered.archive().is_err());
+    assert_eq!(receipt.observe(included_credit.as_bytes()).unwrap(), verified);
+    assert!(receipt.observe(reorg.to_string().as_bytes()).is_err());
+    assert!(receipt.observe(credit.to_string().as_bytes()).is_err());
     advance(&backend, recovered.close()).unwrap();
 }
 

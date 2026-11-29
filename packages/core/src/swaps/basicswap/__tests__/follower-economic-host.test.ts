@@ -21,7 +21,7 @@ function gate() {
 function selectedBodies(source: string): string {
   const tree = ts.createSourceFile('host.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const functions = new Set(['followerAction', 'followerHash', 'followerJson', 'actualRecovery', 'wowEconomicRequest',
-    'captureFollowerRecoveryAction', 'observeFollowerClaimCredit', 'claimFollowerRecoveryAction', 'observeFollowerRecoveryAction',
+    'captureFollowerRecoveryAction', 'retainFollowerClaimReadReceipt', 'observeFollowerClaimCredit', 'claimFollowerRecoveryAction', 'observeFollowerRecoveryAction',
     'observeFollowerEconomicLtc', 'readFollowerRecoveryWowEvidence', 'dispatchFollowerRecoveryEffect',
     'executeFollowerRecoveryAction', 'ownFollowerWatchTerminals', 'followerWatchRefusal', 'ownedFollowerJob',
     'consumeFollowerRecoveryIssued']);
@@ -63,10 +63,14 @@ async function model(kind: Action = 'dispatch-claim') {
   const child: any = { stopped: false, claimed: true, grant: {}, fence: bytes(5), generation: 1n,
     session: bytes(4), now: 1, deadline: 1000n, committedDigest: bytes(6), readbackDigest: bytes(6), recoveryGroup: { original },
     admission: { signal: walletAbort.signal, assertCurrent() { childHook?.(); if (child.stopped) throw new Error('child closed'); } },
-    supervisor: { checkLive(value: object) { if (value !== child.grant || !live) throw new Error('lease lost'); } } };
+    supervisor: {
+      assertPublicReceiptOwner(value: object) { if (value !== child.grant || !live) throw new Error('lease lost'); },
+      checkLive(value: object) { this.assertPublicReceiptOwner(value); if (BigInt(Math.floor(wall / 1000)) >= child.deadline) throw new Error('lease expired'); }
+    } };
   const states = new WeakMap([[originalHost, original], [childHost, child]]);
-  const action = Object.freeze({ kind, signal: actionAbort.signal, deadline: 31000, monotonicDeadline: 31000,
-    assertCurrent() { if (actionAbort.signal.aborted || original.stopped || wall >= 31000 || mono >= 31000) throw new Error('action closed'); } });
+  const newAction = (kind: Action, until: number) => Object.freeze({ kind, signal: actionAbort.signal, deadline: until, monotonicDeadline: until,
+    assertCurrent() { if (actionAbort.signal.aborted || original.stopped || wall >= until || mono >= until) throw new Error('action closed'); } });
+  let action = newAction(kind, 31000);
   const checkWallet = () => { if (original.stopped || walletAbort.signal.aborted) throw new Error('wallet closed'); };
   const sdk = async (read: any) => {
     assert.ok(original.followerJobs.size > 0, 'host ownership precedes SDK invocation');
@@ -113,7 +117,7 @@ async function model(kind: Action = 'dispatch-claim') {
       assert.ok(value instanceof Uint8Array && value.length >= minimum && value.length <= maximum);
       const copy = new Uint8Array(value); copies.push(copy); return copy;
     },
-    transportLtc: kind==='observe-claim-credit' ? async (scope:any) => { reads++;scope.assertCurrent();scope.trackTerminal(Promise.resolve());scope.assertCurrent();return {data:{schema_version:1}}; } : transport.readSettlementLtcEvidence, transportWow: transport.readSettlementWowEvidence,
+    transportLtc: async (scope:any, request:any) => { if(action.kind!=='observe-claim-credit')return transport.readSettlementLtcEvidence(scope,request);reads++;scope.assertCurrent();scope.trackTerminal(Promise.resolve());scope.assertCurrent();return {data:{schema_version:1}}; }, transportWow: transport.readSettlementWowEvidence,
     sampleSettlementWowRingIndices: transport.sampleSettlementWowRingIndices,
     broadcastSettlementLtc: transport.broadcastSettlementLtc, broadcastSettlementWow: transport.broadcastSettlementWow,
     stop(state: any) { state.stopped = true; },
@@ -129,7 +133,7 @@ async function model(kind: Action = 'dispatch-claim') {
     issued<T extends object>(value:T):T{issuedObjects.add(value);return value;},
     counts: () => ({ posts, reads }), requestSignal: () => requestSignal,
     final(work: () => void) { finalHook = work; }, childCallback(work: () => void) { childHook = work; },
-    revokeChild() { live = false; }, advance() { wall = 31000; mono = 31000; },
+    revokeChild() { live = false; }, nextAction(next: Action, at: number) { wall=mono=at; action=newAction(next,at+30000); }, advance() { wall = 31000; mono = 31000; },
     hold(mode: typeof bodyMode) { bodyMode = mode; } };
 }
 
@@ -300,4 +304,22 @@ test('an unrelated native claim preview produces no capability or chain read and
  assert.throws(f.capture,/does not match/);assert.equal(f.original.stopped,false);
  assert.deepEqual(f.counts(),{posts:0,reads:0});assert.ok(f.copies.at(-1)!.every(byte=>byte===0));
  f.native.previewAction=preview;await f.start();assert.equal(f.original.stopped,false);
+});
+
+test('the original signed BTC claim remains observable after the one-hour recovery writer expires', async () => {
+  const f = await model('dispatch-claim');
+  f.child.deadline = 3601n;
+  await f.start();
+  f.nextAction('dispatch-claim', 3602000);
+  assert.throws(() => f.capture());
+  f.nextAction('observe-claim-credit', 3602000);
+  f.native.previewAction = () => { throw new Error('Expired economic actor'); };
+  const result = await f.api.observeFollowerClaimCredit(f.originalHost);
+  assert.equal(result.state, 'verified');
+  assert.equal(result.transaction32, f.localId);
+  assert.equal(result.financialAuthority, false);
+  assert.deepEqual(f.counts(), { posts: 1, reads: 1 });
+  f.walletAbort.abort();
+  await assert.rejects(async () => f.api.observeFollowerClaimCredit(f.originalHost));
+  assert.equal(f.counts().reads, 1);
 });
