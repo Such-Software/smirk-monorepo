@@ -31,6 +31,7 @@ async function model(f:ReturnType<typeof fixture>){
  const methods=['#run','#takerContext','#forwardFollowerHistorical','#takerAvailability','requestTaker','takerFileGesture'].map(extract).join('\n');
  const code=ts.transpileModule(`class ActualSession {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
+ #style='namespaced';#continuationPaused=false;#controller=new AbortController();#walletSignal=new AbortController().signal;
  #authorizedFollower;#taker=f.taker;#reverseMaker=undefined;#forwardTakerCapture={digest32:digest,eventId32:event,offer:{},owner:f.native,coordinator:f.taker,historicalIdentity:JSON.stringify(f.policy()),source:{source:artifact,assertCurrent(){if(!f.source())throw Error('source changed');}}};
  #scopeKey='scope';#revision=0;#closing=undefined;#busy=false;#foregroundJobs=0;#notice=null;#backupPreparationFailure;#jobs=new Set();#wallet={seed:new Uint8Array(64)};#walletExpiry=Date.now()+20000000;
  #check(){if(!f.wallet())throw Error('wallet changed');}#hasReverse(){return f.reverse();}#reverseCurrent(){return false;}#emit(){f.emit();return ++this.#revision;}#recordFailure(){}

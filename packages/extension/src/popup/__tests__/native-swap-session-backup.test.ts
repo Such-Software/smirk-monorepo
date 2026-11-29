@@ -1,3 +1,4 @@
+import {swapSuspendsOnBlur} from '../swap-focus-policy';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
 /** Actual manager class with inert lifecycle boundaries only, never genuine wallet/native authority. */
 import test, {type TestContext} from 'node:test';
@@ -14,7 +15,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
  const m={wallet,walletAbort,phase,available:true,current:true,suspended:false,makerClosed:false,metadataReads:0,calls:[]as string[],save:gate(),reopen:gate(),verify:gate(),pause:gate(),closing:gate(),observation:gate(),holdClose:false,
   changed:undefined as ((key?:string)=>void)|undefined,backupRefusal:undefined as Error|undefined,captureCase:'02'.repeat(32),pin:false};
  const api={getBackendGeneration:()=>1,getBaseUrl:()=> 'https://inert.example.invalid',getWalletApiStyle:()=> 'namespaced'};binding.client=api;
- const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
+ const key='__inertBackupManager'+identity++;Object.defineProperty(globalThis,key,{value:{m,api,provider,binding,swapSuspendsOnBlur,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds},configurable:true});cleanup.push(()=>{Reflect.deleteProperty(globalThis,key);});
  const previousWindow=Object.getOwnPropertyDescriptor(globalThis,'window'),previousDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
  const window=new EventTarget(),document=Object.assign(new EventTarget(),{visibilityState:'visible'});
  Object.defineProperty(globalThis,'window',{configurable:true,value:window});Object.defineProperty(globalThis,'document',{configurable:true,value:document});
@@ -30,7 +31,7 @@ async function model(t:TestContext,phase='ready-to-save',expiry?:number){
   fixturePrivateCapture(){const view=()=>({phase:'awaiting-accept',busy:false,foregroundSuspended:false}),close=async()=>{};this.#reverseRequester={view,close};this.#reverseRequesterOwner={transportBinding:()=>({offerEventId32:m.captureCase})};}`;
   return text.slice(0,-1)+attach+'}';
  }).join('\n');
- const prefix=`const{m,api,provider,binding,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds}=globalThis[${JSON.stringify(key)}];
+ const prefix=`const{m,api,provider,binding,swapSuspendsOnBlur,LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds}=globalThis[${JSON.stringify(key)}];
  const chainProviders={utxo:()=>provider},utxoProviderGeneration=()=>1,smirkBackendBinding=()=>binding;
  const walletKeystore={assertUnlockedWallet(w){if(w!==m.wallet||m.walletAbort.signal.aborted)throw Error('Inert wallet revoked');},captureSessionSignal:()=>m.walletAbort.signal,captureSessionGeneration:()=>1};
  const storage={subscribe(fn){m.changed=fn;return()=>{m.changed=undefined;};}},BACKEND_CONFIG_KEY='backend';

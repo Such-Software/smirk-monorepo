@@ -1,3 +1,4 @@
+import {assertNativeEvidenceSupport} from '../native-evidence-backend';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
 const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
 /** Actual forward Session scheduling and handoff with modeled owner and transport. */
@@ -6,24 +7,24 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import ts from 'typescript';
 
-async function model(factory:(wire:Uint8Array,signal:AbortSignal,context:unknown)=>Promise<unknown>,coins={coin_from:'3',coin_to:'9'}){
+async function model(factory:(wire:Uint8Array,signal:AbortSignal,context:unknown)=>Promise<unknown>,coins={coin_from:'3',coin_to:'9'},evidenceAvailable=true){
  const text=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('session.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const original=tree.statements.find(row=>ts.isClassDeclaration(row)&&row.name?.text==='NativeSwapSession');assert(original&&ts.isClassDeclaration(original));
  const extract=(name:string)=>{const row=original.members.find(member=>ts.isMethodDeclaration(member)&&member.name.getText(tree)===name);assert(row);return row.getText(tree);};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
-  #maker;#taker;#followerRecovery;#fundedRecovery;#settlement;#forwardTakerCapture;#proposal;#removeTakerListener;
+  #maker;#taker;#followerRecovery;#fundedRecovery;#settlement;#forwardTakerCapture;#takerTerms;#proposal;#removeTakerListener;
   #offers=new Map([[fixtureOffer.digest32,{offer:fixtureOffer,wire:new Uint8Array([1,2,3])}]]);#relays=['wss://selected.invalid/'];revoked=false;
   #check(){if(this.revoked)throw Error('revoked');} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){}
   #takerAvailability(){return 'available';} #hasReverse(){return false;} async #stopDiscovery(){} #takerForeground(){this.#check();}
   revoke(){this.revoked=true;this.#controller.abort();}
-  ${extract('#matchesPair')} ${extract('#run')} ${extract('takeOffer')}
+  ${extract('#assertNativeEvidenceBackend')} ${extract('#matchesPair')} ${extract('#run')} ${extract('takeOffer')}
  }`;
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  const offer={digest32:'12'.repeat(32),eventId32:'34'.repeat(32),validUntil:String(Math.floor(Date.now()/1000)+600),proposal:{...coins,amount_from:'100',amount_to:'200'}};
- let transports=0;const Model=compileWithPair('fixtureOffer','NativeSwapSessionRefusal','refuse','inspectNativeFollowerOffer','createInitialActiveOwnedFollower','nativeFollowerTransport','NativeFollowerCoordinator','currentHistoricalFollowerSupport','ordinaryPublicNativeSource',code+';return Model;')(
-  offer,class extends Error{},()=>{throw Error('refused');},async()=>offer,factory,()=>{transports++;return {async close(){}};},class{captureOfferEvent(){}subscribe(){return()=>{};}async close(){}},()=>null,async()=>{throw Error('not requested');});
+ let transports=0;const Model=compileWithPair('assertNativeEvidenceSupport','api','fixtureOffer','NativeSwapSessionRefusal','refuse','inspectNativeFollowerOffer','createInitialActiveOwnedFollower','nativeFollowerTransport','NativeFollowerCoordinator','currentHistoricalFollowerSupport','ordinaryPublicNativeSource',code+';return Model;')(
+  assertNativeEvidenceSupport,{getCapabilities:async()=>({data:{features:{native_ltc_evidence:true,native_wow_evidence:evidenceAvailable}}})},offer,class extends Error{},()=>{throw Error('refused');},async()=>offer,factory,()=>{transports++;return {async close(){}};},class{captureOfferEvent(){}subscribe(){return()=>{};}async close(){}},()=>null,async()=>{throw Error('not requested');});
  return {session:new Model(),offer,get transports(){return transports;}};
 }
 test('actual forward Session passes its selected relays and fee to the genuine owner before transport',async()=>{
@@ -39,4 +40,12 @@ test('actual forward Session retires a late owner and never creates transport af
 test('an inspected offer for another pair refuses before any follower owner or transport',async()=>{
  let opens=0;const f=await model(async()=>{opens++;throw Error('Unexpected owner');},{coin_from:'2',coin_to:'6'});
  await assert.rejects(f.session.takeOffer(f.offer.digest32,'42',{}));assert.equal(opens,0);assert.equal(f.transports,0);
+});
+
+
+test('the selected backend must affirm both chains before the session acquires the owner',async()=>{
+ let opens=0;
+ const f=await model(async()=>{opens++;throw Error('Unexpected owner');},undefined,false);
+ await assert.rejects(f.session.takeOffer(f.offer.digest32,'42',{}),/verify LTC\/WOW/);
+ assert.equal(opens,0);assert.equal(f.transports,0);
 });
