@@ -214,6 +214,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         popup: resolve(__dirname, 'popup.html'),
+        wallet: resolve(__dirname, 'wallet.html'),
         background: resolve(__dirname, 'src/background/index.ts'),
         // Offscreen document for the background job runner. Chrome
         // MV3 creates this via `chrome.offscreen.createDocument`;
