@@ -15,7 +15,12 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
-### v0.3.3 development
+## [0.3.3] - release candidate
+
+- Smirk accepts stock BasicSwap offers with a smaller minimum bid and bids the full amount. The offer form shows the minimum for each coin before review.
+- BTC/XMR is experimental. The follower checks the BTC evidence route, accepts an XMR refund address and allows more time for Monero decoy selection. A full live BTC/XMR settlement is still pending.
+- Saved swaps shows the recovery steps in order. The original Chrome wallet can reopen a supported v0.3.2 funded forward-follower file for LTC/WOW or BTC/XMR.
+- Direct messages can reach external recipients. The wallet asks permission before trying public relays, limits each relay wait to seven seconds and reports which relays accepted delivery.
 
 - Feed can follow a relay, an author on that relay, or a hashtag. Personal feeds are read-only. A community post goes to the selected backend's feed relay and stays in the composer if that relay declines it.
 - Open a public Nostr room from Feed, choose its relay, and read or reply using your active Nostr identity. Room messages are public.
@@ -33,7 +38,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - On macOS, a registered Smirk extension in Chrome or Brave can ask whether Desktop is available. Turn on sharing in Desktop for the current launch and check from extension Settings. The reply contains only availability.
 - The BTC-to-XMR eigenswap taker reports saved trade terms and recovery stages in regtest. On reconnect it checks the saved maker and route before dialing. Desktop can restore an authenticated checkpoint for the unlocked wallet and show its saved stage and amounts.
 
-## [0.3.2] - unreleased candidate
+## [0.3.2] - beta
 
 ### Release status and swap safety
 

@@ -183,6 +183,35 @@ test('ordinary WOW query refuses a changed wallet or backend before using return
   assert.equal(returned,true);assert.equal(session.tasks.size,0);
  }
 });
+test('follower XMR decoy selection reaches the backend and retires its ledger obligation in both API styles', async t => {
+  const client = new ApiClient('https://backend.example.invalid/api/v1');
+  const methods = createWalletLwsMethods(client);
+  const signal = new AbortController().signal;
+  const facts = { signal, deadline: 140_000, monotonicDeadline: 40_500 };
+  const ownWowBoundedIo = await actualLedgerFunction('ownWowBoundedIo', { WowLedgerRefusal });
+  const query = await actualLedgerFunction('followerQuery', {
+    ownWowBoundedIo, ownOrdinaryXmrDecoyRead, api: client, followerFacts: () => facts,
+    Date: { now: () => 100_000 }, performance: { now: () => 500 },
+    fail: (cause: string): never => { throw new WowLedgerRefusal(cause); },
+  });
+  const fetch = t.mock.method(globalThis, 'fetch', async () =>
+    new Response(JSON.stringify({ amount_outs: [{ outputs: [] }], outputs: [] })));
+  for (const style of ['namespaced', 'flat'] as const) {
+    client.setWalletApiStyle(style);
+    const session = {
+      signal, gate: { asset: 'xmr' }, deadline: facts.deadline, monotonicDeadline: facts.monotonicDeadline,
+      tasks: new Set(), provider: {},
+      getRandomOutputs(count: number, options: BoundedReadOptions) {
+        assert.equal(options.timeoutMs, style === 'namespaced' ? 30_000 : 10_000);
+        return methods.getRandomOuts('xmr', count, options);
+      },
+    };
+    const before = fetch.mock.callCount();
+    await query(session, {}, 'decoys', '', 30);
+    assert.equal(fetch.mock.callCount(), before + 1);
+    assert.equal(session.tasks.size, 0);
+  }
+});
 test('ordinary XMR decoy reads use the remaining owned clock budget on their real transport', async t => {
   const client = new ApiClient('https://backend.example.invalid/api/v1');
   client.setWalletApiStyle('namespaced');

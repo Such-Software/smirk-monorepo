@@ -327,6 +327,13 @@ export interface MessagingCapability {
   inbound_pow_bits: number;
   /** NIPs the relay speaks, e.g. [1, 17, 44, 59]. */
   supported_nips: number[];
+  /**
+   * Public relays the operator chose for reaching people outside this server.
+   * The wallet contacts them only after the user consents. Optional: a backend
+   * that predates the field omits it, and the wallet then offers its built-in
+   * list (`DEFAULT_PUBLIC_RELAYS`) behind the same consent.
+   */
+  public_relays?: string[];
 }
 
 // ============================================================================

@@ -8,6 +8,9 @@ pub enum UtxoAsset { Bitcoin, Litecoin }
 impl UtxoAsset {
     pub const fn coin_id(self) -> u64 { match self { Self::Bitcoin => 2, Self::Litecoin => 3 } }
     pub const fn symbol(self) -> &'static str { match self { Self::Bitcoin => "btc", Self::Litecoin => "ltc" } }
+    /// Stock BasicSwap chainparams `min_amount` (0.001 coin). An offer total must be strictly greater.
+    /// Mirrored in packages/core/src/swaps/basicswap/offer-amount-limits.ts; change both together.
+    pub const fn min_offer_atoms(self) -> u64 { 100_000 }
     pub const fn max_money(self) -> u64 { match self { Self::Bitcoin => 21_000_000 * 100_000_000, Self::Litecoin => 84_000_000 * 100_000_000 } }
     pub const fn block_seconds(self) -> u64 { match self { Self::Bitcoin => 600, Self::Litecoin => 150 } }
     pub const fn bip44_coin_type(self) -> u32 { match self { Self::Bitcoin => 0, Self::Litecoin => 2 } }
@@ -21,6 +24,9 @@ impl PrivacyAsset {
     pub const fn coin_id(self) -> u64 { match self { Self::Monero => 6, Self::Wownero => 9 } }
     pub const fn symbol(self) -> &'static str { match self { Self::Monero => "xmr", Self::Wownero => "wow" } }
     pub const fn decimals(self) -> u32 { match self { Self::Monero => 12, Self::Wownero => 11 } }
+    /// Stock BasicSwap chainparams `min_amount` (0.001 coin). An offer total must be strictly greater.
+    /// The atomic value follows the coin's decimals: 0.001 XMR is ten times as many atoms as 0.001 WOW.
+    pub const fn min_offer_atoms(self) -> u64 { match self { Self::Monero => 1_000_000_000, Self::Wownero => 100_000_000 } }
     pub const fn ring_len(self) -> usize { match self { Self::Monero => 16, Self::Wownero => 22 } }
     pub const fn block_seconds(self) -> u64 { match self { Self::Monero => 120, Self::Wownero => 300 } }
     pub const fn from_coin_id(value: u64) -> Option<Self> { match value { 6 => Some(Self::Monero), 9 => Some(Self::Wownero), _ => None } }

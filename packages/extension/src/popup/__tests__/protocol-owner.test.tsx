@@ -1,4 +1,4 @@
-import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,nativeChainPair} from '@smirk/core';
+import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,nativeChainPair,nativeOfferAmountsAccepted} from '@smirk/core';
 import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 /** Real disposable wallet and foreground controller guards, no browser storage actor. */
 import './_chrome-stub';
@@ -934,7 +934,7 @@ test('reverse public projections preserve offer order and independently bind the
  const constants=new Set(['digits','proposalKeys','MAX_U64']);
  const nodes=ast.statements.filter(node=>ts.isFunctionDeclaration(node)&&node.name&&functions.has(node.name.text)||ts.isVariableStatement(node)&&node.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&constants.has(d.name.text)));
  const js=ts.transpileModule(nodes.map(node=>node.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const {hexToBytes}=await import('@noble/hashes/utils');const deps={nativeChainPair,encoder:new TextEncoder(),hexToBytes,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
+ const {hexToBytes}=await import('@noble/hashes/utils');const deps={nativeChainPair,nativeOfferAmountsAccepted,encoder:new TextEncoder(),hexToBytes,fail:(cause:string):never=>{throw new ProtocolOwnerRefusal(cause as never);}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {reverseProposal,reverseView,reverseTransport};`)(deps);
  const proposal={...p(),protocol_version:'8',coin_from:'9',coin_to:'3',amount_from:'50000000000',amount_to:'101000',min_bid_amount:'50000000000',fee_from:'260000000',fee_to:'1000',deadline:'10000'};
  const checked=api.reverseProposal(proposal);assert(Object.isFrozen(checked));assert.equal(checked.amount_from,proposal.amount_from);

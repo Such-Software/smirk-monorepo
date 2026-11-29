@@ -10,6 +10,7 @@
  */
 import {
   initSmirkMessaging,
+  messagingInitFromCapabilities,
   loadCapabilities,
   type BackendCapabilities,
   type CapabilitiesApi,
@@ -32,9 +33,8 @@ export async function adoptBackendCapabilities(api: CapabilitiesApi): Promise<Ad
   // called this) published gift-wraps to damus/nos.lol on an instance whose
   // operator may run neither. The fallback is gone, so this init is
   // load-bearing: without it those paths correctly have no relay.
-  initSmirkMessaging({
-    ...(caps?.messaging?.relay_url ? { relayUrl: caps.messaging.relay_url } : {}),
-    publicRelays: [],
-  });
+  // The operator's `public_relays` (absent on an older backend) ride along as
+  // candidates only: they are contacted after the user consents, never here.
+  initSmirkMessaging(messagingInitFromCapabilities(caps?.messaging));
   return { stale: false, caps };
 }

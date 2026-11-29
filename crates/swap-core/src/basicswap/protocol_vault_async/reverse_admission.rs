@@ -21,7 +21,14 @@ struct ReverseTerms {
     fee_to: u64,
 }
 impl ReverseTerms {
-    fn new(t: &Offer, fee_from: u64, fee_to: u64) -> Result<Self> {
+    /// `own` is true for an offer this wallet authors. A new approval must clear the stock per-coin floor;
+    /// `validate` keeps the older decode bound because it also re-reads saved approvals.
+    fn new(t: &Offer, fee_from: u64, fee_to: u64, own: bool) -> Result<Self> {
+        let pair=crate::basicswap::negotiation::Direction::from_offer_ids(t.coin_from,t.coin_to)?.pair();
+        if t.amount_to <= pair.utxo.min_offer_atoms() || t.amount_from <= pair.privacy.min_offer_atoms()
+            || (own && t.min_bid_amount != t.amount_from) {
+            return Err(Error("reverse offer approval bounds refused"));
+        }
         let value = Self {
             numbers: [t.protocol_version, t.coin_from, t.coin_to, t.amount_from,
                 t.amount_to, t.min_bid_amount, t.time_valid, t.lock_type,
@@ -37,7 +44,8 @@ impl ReverseTerms {
         if !matches!(t.protocol_version, 7 | 8) || direction.utxo_first() || (!direction.pair().is_legacy() && t.protocol_version!=8)
             || t.amount_to <= 100_000 || t.amount_to >= 1_000_000_000_000_000
             || t.amount_from <= 100_000_000 || t.amount_from >= 1_000_000_000_000_000_000
-            || t.min_bid_amount != t.amount_from || !(600..=172800).contains(&t.time_valid)
+            // A peer's offer may set a lower minimum bid; we always take the full amount.
+            || t.min_bid_amount == 0 || t.min_bid_amount > t.amount_from || !(600..=172800).contains(&t.time_valid)
             || t.swap_type != 5 || t.lock_type != 2 || !(7200..=345600).contains(&t.lock_value)
             || t.message_nets != "nostr" || self.fee_from == 0 || self.fee_to == 0 {
             return Err(Error("reverse offer approval bounds refused"));
@@ -77,11 +85,13 @@ impl ReverseMakerApproval {
     pub(in crate::basicswap) fn new(wallet: [u8; 32], approval: [u8; 32], terms: &Offer,
         fees: (u64, u64), destination: [u8; 20], deadline: u64) -> Result<Self> {
         let value = Self { reverse_maker_codec:"reverse-maker-follower-v1".into(), wallet,
-            approval, terms:ReverseTerms::new(terms, fees.0, fees.1)?, destination, deadline };
+            approval, terms:ReverseTerms::new(terms, fees.0, fees.1, true)?, destination, deadline };
         value.validate()?; Ok(value)
     }
     pub(in crate::basicswap) fn validate(&self) -> Result<()> {
         self.terms.validate()?;
+        // Offers this wallet authors stay full-fill only.
+        if self.terms.numbers[5] != self.terms.numbers[3] { return Err(Error("reverse offer approval bounds refused")); }
         if self.reverse_maker_codec != "reverse-maker-follower-v1" || self.wallet == [0;32]
             || self.approval == [0;32] || self.destination == [0;20] || self.deadline == 0 {
             return Err(Error("reverse maker follower approval required"));
@@ -123,7 +133,7 @@ impl ReverseRequesterApproval {
         if wallet==[0;32] || approval==[0;32] || deadline==0 {
             return Err(Error("reverse requester leader approval required"));
         }
-        Ok(Self {reverse_requester_codec:"reverse-requester-leader-v1".into(),wallet,approval,terms:ReverseTerms::new(terms,fees.0,fees.1)?,deadline})
+        Ok(Self {reverse_requester_codec:"reverse-requester-leader-v1".into(),wallet,approval,terms:ReverseTerms::new(terms,fees.0,fees.1,false)?,deadline})
     }
     pub(in crate::basicswap) fn commitment(&self)->[u8;32] {
         let mut h=Sha256::new(); h.update(b"Smirk/reverse-requester-leader/approval/v1\0");
@@ -417,4 +427,51 @@ impl AdmittedReverseFollower {
     pub(super) fn route_checked_at(&self)->u64 {self.origin.route.checked_at}
     pub(super) fn terms(&self)->Offer {self.origin.approval.terms()}
     pub(super) fn approval_commitment(&self)->[u8;32] {self.origin.approval.commitment()}
+}
+
+#[cfg(test)]
+mod minimum_bid_tests {
+    use super::*;
+    fn offer(from: u64, to: u64, amount_from: u64, amount_to: u64, min_bid_amount: u64) -> Offer {
+        Offer { protocol_version: 8, coin_from: from, coin_to: to, amount_from, amount_to, min_bid_amount, time_valid: 3600,
+            lock_type: 2, lock_value: 172800, swap_type: 5, message_nets: "nostr".into() }
+    }
+    fn requester(t: &Offer) -> Result<ReverseRequesterApproval> { ReverseRequesterApproval::new([7; 32], [8; 32], t, (260_000_000, 1000), 5000) }
+    fn maker(t: &Offer) -> Result<ReverseMakerApproval> { ReverseMakerApproval::new([1; 32], [2; 32], t, (260_000_000, 1000), [5; 20], 5000) }
+
+    #[test]
+    fn requester_takes_a_peer_offer_whose_minimum_bid_is_below_its_amount_as_a_full_fill() {
+        // 0.5 WOW for 0.005 LTC with the stock form's 0.001 default minimum bid.
+        let stock = offer(9, 3, 50_000_000_000, 500_000, 100_000_000);
+        let approval = requester(&stock).unwrap();
+        approval.validate().unwrap();
+        assert_eq!(approval.terms.offer().amount_from, 50_000_000_000);
+        assert_eq!(approval.terms.economics().wow_amount, 50_000_000_000);
+        assert_eq!(approval.terms.economics().ltc_amount, 500_000);
+        for minimum in [1, 49_999_999_999, 50_000_000_000] { assert!(requester(&offer(9, 3, 50_000_000_000, 500_000, minimum)).is_ok()); }
+        for minimum in [0, 50_000_000_001] { assert!(requester(&offer(9, 3, 50_000_000_000, 500_000, minimum)).is_err()); }
+    }
+    #[test]
+    fn an_offer_this_wallet_authors_stays_full_fill_only() {
+        assert!(maker(&offer(9, 3, 50_000_000_000, 500_000, 50_000_000_000)).is_ok());
+        assert!(maker(&offer(9, 3, 50_000_000_000, 500_000, 100_000_000)).is_err());
+        // A saved maker approval is re-validated on restore and must not pass with a lower minimum either.
+        let mut saved = maker(&offer(9, 3, 50_000_000_000, 500_000, 50_000_000_000)).unwrap();
+        saved.terms.numbers[5] = 100_000_000;
+        assert!(saved.validate().is_err());
+    }
+    #[test]
+    fn new_approvals_use_each_coins_floor_and_saved_ones_keep_the_decode_bound() {
+        // 0.0005 XMR is under the 0.001 XMR stock floor; the same atoms are 0.005 WOW and pass.
+        assert!(requester(&offer(6, 2, 500_000_000, 500_000, 500_000_000)).is_err());
+        assert!(requester(&offer(6, 2, 1_000_000_000, 500_000, 1_000_000_000)).is_err());
+        assert!(requester(&offer(6, 2, 1_000_000_001, 500_000, 1_000_000_001)).is_ok());
+        assert!(requester(&offer(9, 3, 500_000_000, 500_000, 500_000_000)).is_ok());
+        assert!(requester(&offer(9, 3, 100_000_000, 500_000, 100_000_000)).is_err());
+        assert!(requester(&offer(9, 3, 50_000_000_000, 100_000, 50_000_000_000)).is_err());
+        // An approval saved by an earlier build stays readable for recovery.
+        let mut saved = requester(&offer(6, 2, 1_000_000_001, 500_000, 1_000_000_001)).unwrap();
+        saved.terms.numbers[3] = 500_000_000; saved.terms.numbers[5] = 500_000_000;
+        assert!(saved.validate().is_ok());
+    }
 }

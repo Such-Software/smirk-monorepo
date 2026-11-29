@@ -112,5 +112,7 @@ export type { FirstOriginalLeaderAdmission } from './internal/first-original-lea
 
 export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS,nativeRefundTiming,nextAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
 export { nativePairCompletionBudgetSeconds, nativePairMinimumFundingCsvSeconds, nativeChainPair, nativePairFromAssets, nativePairFromDirection, nativePairAlgorithm, nativePairFromAlgorithm, LEGACY_NATIVE_CHAIN_PAIR, NativeChainPairRefusal } from './swaps/basicswap/chain-pair';
+export { BASICSWAP_MIN_AMOUNT_ATOMS, BASICSWAP_DECIMALS, NATIVE_MAX_UTXO_ATOMS, NATIVE_MAX_PRIVACY_ATOMS, basicSwapMinAmountAtoms, basicSwapSmallestAmountAtoms, swapAmountText, swapAmountLabel, swapMinimumHint, nativeOfferAmountIssues, nativeOfferAmountsAccepted } from './swaps/basicswap/offer-amount-limits';
+export type { BasicSwapFloorAsset, SwapAmountSide, SwapAmountIssue } from './swaps/basicswap/offer-amount-limits';
 export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId, NativePairDirection, NativePairRole } from './swaps/basicswap/chain-pair';
 export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock,NativeRefundTiming,NativeAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";

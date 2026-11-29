@@ -1,5 +1,5 @@
 /** Bounded public navigation data only. This is never custody or protocol authority. */
-import { nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage } from '@smirk/core';
+import { nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
@@ -70,6 +70,18 @@ export function readNativeSwapIntent(text: string, context: { fingerprint: strin
  return intent;
 }
 
+/**
+ * Which entered totals a stock BasicSwap peer would refuse, for live form feedback.
+ * `complete` is false until both amounts parse; an empty or half-typed field is not an error yet.
+ */
+export function nativeDraftAmountCheck(draft: Pick<NativeSwapDraft, 'pair' | 'sendLtc' | 'receiveWow'>): Readonly<{ complete: boolean; issues: readonly SwapAmountIssue[] }> {
+ const pair = nativeDraftPair(draft);
+ let utxo: bigint | null = null, privacy: bigint | null = null;
+ try { utxo = parseAmount(pair.utxo, draft.sendLtc); privacy = parseAmount(pair.privacy, draft.receiveWow); } catch { /* unparseable text is incomplete, not too small */ }
+ // Each side is judged as soon as it parses, so the message appears under the field being typed.
+ const issues = nativeOfferAmountIssues(pair, utxo ?? 1n << 40n, privacy ?? 1n << 40n).filter(issue => issue.side === 'utxo' ? utxo !== null : privacy !== null);
+ return Object.freeze({ complete: utxo !== null && privacy !== null, issues: Object.freeze(issues) });
+}
 export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: NATIVE_SWAP_DEFAULTS.offerSeconds,
  lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: NATIVE_DEFAULT_RELAYS });
 /** Public terms only; native authoring independently validates every field and clock. */
@@ -92,7 +104,9 @@ export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,wa
  const ltcFee=fee?BigInt(fee[1]!)*1000n+BigInt((fee[2]??'').padEnd(3,'0')||'0'):null;
  if(!/^[1-9][0-9]{0,5}$/.test(checked.offerSeconds))throw Error('Offer lifetime must be a whole number of seconds.');
  const lifetime=BigInt(checked.offerSeconds);
- if(wow===null||wow<=100000000n||wow>=1000000000000000000n||ltc===null||ltc<=100000n||ltc>=1000000000000000n
+ const reverseAmounts=wow===null||ltc===null?[]:nativeOfferAmountIssues(pair,ltc,wow);
+ if(reverseAmounts.length)throw Error(reverseAmounts.map(issue=>issue.message).join(' '));
+ if(wow===null||ltc===null
   ||wowFee===null||wowFee<=0n||wowFee>0xffffffffffffffffn||ltcFee===null||ltcFee<=0n||ltcFee>0xffffffffffffffffn
   ||lifetime<600n||lifetime>172800n||checked.lockSeconds!=='172800'||!checked.relays.length)throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
  const budget=nativePairCompletionBudgetSeconds(pair),now=Math.floor(nowMs/1000),deadline=Math.min(now+budget+3000,Math.floor(walletExpiryMs/1000));
@@ -110,7 +124,9 @@ function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:nu
  const feeFrom = fee ? BigInt(fee[1]!) * 1000n + BigInt((fee[2] ?? '').padEnd(3, '0') || '0') : null;
  if (!/^[1-9][0-9]{0,5}$/.test(checked.offerSeconds)) throw Error('Offer lifetime must be a whole number of seconds.');
  const lifetime = BigInt(checked.offerSeconds);
- if (amountFrom === null || amountFrom <= 100000n || amountFrom >= 1000000000000000n || amountTo === null || amountTo <= 100000000n || amountTo >= 1000000000000000000n
+ const amountIssues = amountFrom === null || amountTo === null ? [] : nativeOfferAmountIssues(pair, amountFrom, amountTo);
+ if (amountIssues.length) throw Error(amountIssues.map(issue => issue.message).join(' '));
+ if (amountFrom === null || amountTo === null
   || feeFrom === null || feeFrom <= 0n || feeFrom > 0xffffffffffffffffn || feeTo === null || feeTo <= 0n || feeTo > 0xffffffffffffffffn
   || lifetime < 600n || lifetime > 172800n || checked.lockSeconds !== '172800' || checked.relays.length === 0) throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
  const now = Math.floor(nowMs / 1000), deadline = Math.min(now + maximumSeconds, walletExpiryMs === undefined ? now + maximumSeconds : Math.floor(walletExpiryMs / 1000));

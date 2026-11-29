@@ -51,6 +51,12 @@ impl MakerApproval {
         if role != SignerRole::Leader || !direction.utxo_first() || direction != Direction::from_offer_ids(terms.coin_from, terms.coin_to)? {
             return Err(Error("ordinary maker approval required"));
         }
+        // A new offer must clear the stock per-coin floor or every stock peer drops it. `validate` keeps the
+        // older decode bound because it also re-reads saved approvals, which must stay recoverable.
+        let pair = direction.pair();
+        if terms.amount_from <= pair.utxo.min_offer_atoms() || terms.amount_to <= pair.privacy.min_offer_atoms() {
+            return Err(Error("owned offer below the chain minimum"));
+        }
         value.validate()?;
         Ok(value)
     }
@@ -198,5 +204,33 @@ impl FrozenResponderRoute {
         // Consume the exact committed ACK product; no reusable authoring token escapes.
         drop(ack);
         Ok(frozen)
+    }
+}
+
+#[cfg(test)]
+mod chain_floor_tests {
+    use super::*;
+    fn approval(from: u64, to: u64, amount_from: u64, amount_to: u64, min_bid_amount: u64) -> Result<MakerApproval> {
+        let terms = Offer { protocol_version: 8, coin_from: from, coin_to: to, amount_from, amount_to, min_bid_amount, time_valid: 3600,
+            lock_type: 2, lock_value: 172800, swap_type: 5, message_nets: "nostr".into() };
+        MakerApproval::new([1; 32], [2; 32], &terms, 1000, 260_000_000, 5000, SignerRole::Leader, Direction::from_offer_ids(from, to)?)
+    }
+    #[test]
+    fn a_new_offer_must_clear_each_coins_stock_floor() {
+        assert!(approval(3, 9, 100_001, 100_000_001, 100_001).is_ok());
+        assert!(approval(3, 9, 100_000, 100_000_001, 100_000).is_err());
+        assert!(approval(3, 9, 100_001, 100_000_000, 100_001).is_err());
+        // The XMR floor is 0.001 XMR, ten times the WOW floor in atoms.
+        assert!(approval(2, 6, 100_001, 500_000_000, 100_001).is_err());
+        assert!(approval(2, 6, 100_001, 1_000_000_000, 100_001).is_err());
+        assert!(approval(2, 6, 100_001, 1_000_000_001, 100_001).is_ok());
+        assert!(approval(2, 6, 100_000, 1_000_000_001, 100_000).is_err());
+    }
+    #[test]
+    fn our_own_offer_stays_full_fill_only_and_a_saved_one_stays_readable() {
+        assert!(approval(3, 9, 500_000, 25_000_000_000_000, 100_000).is_err());
+        let mut saved = approval(2, 6, 100_001, 1_000_000_001, 100_001).unwrap();
+        saved.numbers[4] = 500_000_000;
+        assert!(saved.validate().is_ok());
     }
 }

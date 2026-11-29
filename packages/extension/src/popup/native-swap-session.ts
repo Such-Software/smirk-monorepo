@@ -109,6 +109,7 @@ export interface NativeTakerTerms {
   readonly payPrivacyAtoms:string; readonly receiveUtxoAtoms:string;
   readonly offerValidUntil:number|null;
   /** Unix seconds. The session refuses every step, funding included, at or after this time. */
+  /** Only an independently verified deposit cutoff can be displayed as a funding deadline. */
   readonly fundingDeadline:number|null;
 }
 export interface NativeTakerContext {readonly scopeKey:string;readonly revision:number}
@@ -1031,7 +1032,7 @@ export class NativeSwapSession {
             taker=NativeFollowerCoordinator.fromReverseMakerHandoff(child,io,parent.view());this.#check();
             const after=owner.transportBinding();if(this.#reverseMaker!==parent||this.#reverseMakerMaxFee!==maxWowFeeAtoms||after.peerAuthor32!==binding.peerAuthor32||after.offerEventId32!==binding.offerEventId32||!this.#reverseCurrent('maker'))return refuse('changed');
             const amounts=parent.view().economicAmounts;
-            this.#takerTerms=Object.freeze({coordinator:taker,terms:Object.freeze({digest32:null,payPrivacyAtoms:amounts.wowAtoms,receiveUtxoAtoms:amounts.ltcAtoms,offerValidUntil:null,fundingDeadline:taker.view().tradeDeadline})});
+            this.#takerTerms=Object.freeze({coordinator:taker,terms:Object.freeze({digest32:null,payPrivacyAtoms:amounts.wowAtoms,receiveUtxoAtoms:amounts.ltcAtoms,offerValidUntil:null,fundingDeadline:null})});
             this.#taker=taker;this.#removeTakerListener=taker.subscribe(()=>this.#emit());
           }catch(error){if(this.#taker===taker){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;}
             const closed=await Promise.allSettled([taker?taker.close():io?io.close():Promise.resolve(),parent.close()]);if(closed.some(row=>row.status==='rejected'))this.#cleanupFailed=true;throw error;}break;
@@ -1156,7 +1157,7 @@ export class NativeSwapSession {
         }catch{/* Capture is optional and grants no trade authority. */}
         this.#check();if(this.#takerAvailability()!=='available')return refuse('changed');this.#taker=coordinator;this.#forwardTakerCapture=capture;
         this.#proposal=Object.freeze({...current.proposal,deadline:owner.observe().validUntil});
-        this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:current.proposal.amount_from,offerValidUntil:Number(current.validUntil),fundingDeadline:Number(owner.observe().validUntil)||null})});
+        this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:current.proposal.amount_from,offerValidUntil:Number(current.validUntil),fundingDeadline:null})});
         this.#removeTakerListener=coordinator.subscribe(()=>{this.#emit();});
       }catch(primary){if(this.#taker===coordinator){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;this.#forwardTakerCapture=undefined;}
         const results=await Promise.allSettled([coordinator?coordinator.close():owner?owner.close():Promise.resolve(),io?io.close():Promise.resolve()]);

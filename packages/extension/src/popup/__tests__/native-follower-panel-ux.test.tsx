@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {h,render} from 'preact';
 import {nativePairFromAssets} from '@smirk/core';
-import {NativeFollowerPanel,clockTime,type NativeFollowerPanelProps} from '../native-follower-panel';
+import {NativeFollowerPanel,clockTime,satPerVb,type NativeFollowerPanelProps} from '../native-follower-panel';
 import {followerPollDelay, takerStages} from '../native-follower-progress';
 import {byTestId,buttonsByText,click,installMiniDom,miniDocument} from '../../../../ui/src/components/__tests__/mini-dom';
 
@@ -138,6 +138,18 @@ test('after the deposit broadcast the funds line says the WOW is locked, even on
  }finally{m.done();}
 });
 
+test('a session-owned swap delegates funding approval and runs no protocol steps from the panel',async()=>{
+ const m=mount();const actions:string[]=[],approvals:(string|undefined)[]=[];
+ try{
+  const ready={...baseTaker,phase:'connect-prepared'};
+  m.draw(props({view:{...baseView,taker:ready,takerTerms:terms,sessionContinuation:true},autoAdvance:true,onAction:a=>actions.push(a),onContinueFunding:()=>approvals.push(undefined)}));
+  await new Promise(resolve=>setTimeout(resolve,1700));
+  assert.deepEqual(actions,[],'the panel does not drive protocol steps');
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'recovery-ready',listening:false},takerTerms:terms,sessionContinuation:true},onContinueFunding:()=>approvals.push(undefined)}));
+  click(byTestId(m.root,'swap-primary')!);assert.deepEqual(approvals,[undefined]);
+ }finally{m.done();}
+});
+
 test('the deposit wait shows the observed confirmation count',()=>{
  const m=mount();
  try{
@@ -152,4 +164,61 @@ test('pending deposits back off to a minute and unreachable backends wait the fu
   assert.equal(followerPollDelay({}), 20000);
   assert.deepEqual([1,2,3,4,5].map(attempts => followerPollDelay({depositWait:{attempts,reason:'pending',confirmations:2}})), [30000,40000,50000,60000,60000]);
   assert.equal(followerPollDelay({depositWait:{attempts:1,reason:'unreachable',confirmations:null}}, true), 60000);
+});
+test('a paused session can resume and a screen with no retry can return to Swap',()=>{
+ const m=mount();let retries=0,back=0;
+ try{
+  const view={...baseView,taker:baseTaker,takerTerms:terms,continuationPaused:true};
+  // A paused session has a manager-owned resume action.
+  m.draw(props({view,message:'The backend did not answer.',onRetryContinuation:()=>{retries++;},onBack:()=>{back++;}}));
+  const retry=buttonsByText(m.root,/^Resume swap$/);assert.equal(retry.length,1);click(retry[0]!);assert.equal(retries,1);
+  // With nothing to re-run, the button is not offered and the notice says what to do.
+  m.draw(props({view:{...baseView,taker:baseTaker,takerTerms:terms},message:'The backend did not answer.',onBack:()=>{back++;}}));
+  assert.equal(buttonsByText(m.root,/^Try again$/).length,0);
+  assert.match(byTestId(m.root,'swap-notice')!.textContent,/Next: Go back to Swap and start again\. Nothing is lost\./);
+  const primary=byTestId(m.root,'swap-primary')!;assert.equal(primary.textContent,'Back to Swap');click(primary);assert.equal(back,1);
+  // Once the lock may be on-chain there is no button that leads away from the swap.
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'deposit-observed',depositOutcome:'submitted',listening:true},takerTerms:terms},message:'The backend did not answer.',onBack:()=>{back++;}}));
+  assert.equal(byTestId(m.root,'swap-primary'),null);assert.match(byTestId(m.root,'swap-notice')!.textContent,/Next: Keep this window open\./);
+ }finally{m.done();}
+});
+test('offer rows show fee rates in sat/vB and a maker key short enough for a narrow screen',()=>{
+ assert.equal(satPerVb('1000'),'1');assert.equal(satPerVb('1234'),'1.234');assert.equal(satPerVb('500'),'0.5');assert.equal(satPerVb('25000'),'25');
+ const m=mount();
+ try{
+  m.draw(props({view:baseView}));
+  assert.match(m.root.textContent,/Network fee rates: 1 sat\/vB for LTC, 0\.001 WOW per kB for WOW\./);
+  assert.doesNotMatch(m.root.textContent,/satoshis per 1000 virtual bytes/);
+  assert.match(m.root.textContent,/Maker 02222222…222222/);
+ }finally{m.done();}
+});
+
+test('offers with an unset XMR fee show its entry and keep it open while editing',()=>{
+ const m=mount(),xmrPair=nativePairFromAssets('btc','xmr');
+ try{
+  m.draw(props({pair:xmrPair,view:baseView,maxFee:'',canTake:false}));
+  assert.match(m.root.textContent,/Enter a maximum XMR fee to review an offer/);
+  assert.notEqual(byTestId(m.root,'native-taker-fee-settings')!.getAttribute('open'),null);
+  assert.notEqual(byTestId(m.root,'native-taker-select')!.getAttribute('disabled'),null);
+  m.draw(props({pair:xmrPair,view:baseView,maxFee:'0.0001',canTake:true}));
+  assert.notEqual(byTestId(m.root,'native-taker-fee-settings')!.getAttribute('open'),null);
+  assert.equal(byTestId(m.root,'native-taker-select')!.getAttribute('disabled'),null);
+ }finally{m.done();}
+});
+test('a phase deadline alone is never presented as the last safe funding time',()=>{
+ const m=mount();
+ try{
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'recovery-ready',tradeDeadline:NOW+5},takerTerms:{...terms,fundingDeadline:null}}}));
+  assert.doesNotMatch(m.root.textContent,/Lock your WOW before/);
+ }finally{m.done();}
+});
+
+test('an expired offer stops selection and leaves an already connected swap in progress',()=>{
+ const m=mount(),expired={...terms,offerValidUntil:NOW-1,fundingDeadline:null};
+ try{
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'selected'},takerTerms:expired},nowMs:NOW*1000}));
+  assert.match(m.root.textContent,/Swap expired/);
+  m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'awaiting-accept'},takerTerms:expired},nowMs:NOW*1000}));
+  assert.doesNotMatch(m.root.textContent,/Swap expired/);
+ }finally{m.done();}
 });

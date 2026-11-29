@@ -17,7 +17,7 @@ test('an active swap takes priority over fresh discovery', async () => {
 });
 async function transferFixture(options:{active?:boolean;changeRoute?:boolean;changeWallet?:boolean;changeBackend?:boolean;lateActor?:boolean;lateRoute?:boolean}={}){
  const events:string[]=[],wallet={fingerprint:'synthetic'},other={fingerprint:'other'};let route='swap/native/saved',currentWallet=wallet,epoch=1,stored:any;
- const deps={ACTION_POPUP:true,findActiveSwapWindow:()=>null,activeWindowScope:'test',nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
+ const deps={ACTION_POPUP:true,findActiveSwapWindow:()=>null,activeWindowScope:'test',nativeCurrentWallet:()=>currentWallet,backendScope:()=>({url:'https://example.invalid/',current:()=>true}),api:{getBackendGeneration:()=>epoch,getWalletApiStyle:()=> 'namespaced'},nativeManagerRef:{current:options.active?{}:null},captureNativeDraft:()=>({snapshot:{draft:{}}}),router:{async get(){return {current:route};}},assertNativeDraft(){},initialNativeDraftState:()=>({draft:{}}),nativeDraftPair:()=>({id:'btc-xmr'}),nativeSwapDraft:(x:unknown)=>x,readNativeBackendChoice:async()=>{if(options.changeRoute)route='swap/native/my-offers';if(options.changeWallet)currentWallet=other;if(options.changeBackend)epoch++;return 1;},nativeSwapIntent:(x:unknown)=>x,crypto:{randomUUID:()=> 'synthetic-id'},writeNativeSwapIntent:async(_:unknown,_id:unknown,intent:unknown)=>{events.push('write');stored=intent;if(options.lateActor)deps.nativeManagerRef.current={};},sessionStorage:{},chrome:{runtime:{getURL:(x:string)=>x},tabs:{async create(){events.push('tab');if(options.lateRoute)route='swap/native/my-offers';}}},window:{close(){events.push('close');}}};
  const fn=new Function(...Object.keys(deps),callback('openNativePersistent'))(...Object.values(deps));return {fn,events,get stored(){return stored;}};
 }
 test('cold saved handoff transfers only a saved-index intent after explicit click',async()=>{
@@ -52,4 +52,16 @@ test('saved handoff opens the saved index without adopting a draft or an actor',
 
 test('route change during tab creation never closes the original surface',async()=>{
  const f=await transferFixture({lateRoute:true});await assert.rejects(f.fn());assert.deepEqual(f.events,['write','tab']);
+});
+
+test('persistent handoff focuses the existing scoped owner before touching the draft', async () => {
+ const events:string[]=[];
+ for(const available of [true,false]){
+  events.length=0;
+  const owner={async open(){events.push('focus');if(!available)throw new Error('window closed');}};
+  const open=new Function('ACTION_POPUP','activeWindowScope','findActiveSwapWindow',callback('openNativePersistent'))(
+   true,'test-scope',(scope:string)=>{assert.equal(scope,'test-scope');return owner;});
+  if(available)await open();else await assert.rejects(open(),/window closed/);
+  assert.deepEqual(events,['focus']);
+ }
 });

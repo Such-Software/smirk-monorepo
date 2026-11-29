@@ -27,3 +27,12 @@ test('copied owner and one-use stage labels do not invoke callbacks or return cu
 test('public reverse descriptor refuses forward order, extra authority labels and noncanonical numbers',()=>{
  for(const value of [{...maker,role:'leader'},{...maker,proposal:{...proposal,protocol_version:'7'}},{...maker,proposal:{...proposal,coin_from:'3',coin_to:'9'}},{...maker,proposal:{...proposal,fee_from:'01'}},{...maker,deadline:'5001'}])assert.throws(()=>deriveReverseMakerDescriptor(JSON.stringify(value)));
 });
+test('a requester takes a peer offer whose minimum bid is below its amount; our own offer stays full-fill only',()=>{
+ // Stock BasicSwap's form defaults the minimum bid to 0.001 coin. The requester still bids the whole amount.
+ const lower={...proposal,min_bid_amount:'100000000'},full=deriveReverseRequesterDescriptor(JSON.stringify(requester));
+ const taken=deriveReverseRequesterDescriptor(JSON.stringify({...requester,proposal:lower}));
+ assert.equal(taken.role,'leader');assert.notEqual(taken.approvalCommitment32,full.approvalCommitment32);
+ for(const minimum of ['1','49999999999','50000000000'])assert.ok(deriveReverseRequesterDescriptor(JSON.stringify({...requester,proposal:{...proposal,min_bid_amount:minimum}})));
+ for(const minimum of ['50000000001','0','','01',' 1'])assert.throws(()=>deriveReverseRequesterDescriptor(JSON.stringify({...requester,proposal:{...proposal,min_bid_amount:minimum}})));
+ assert.throws(()=>deriveReverseMakerDescriptor(JSON.stringify({...maker,proposal:lower})));
+});

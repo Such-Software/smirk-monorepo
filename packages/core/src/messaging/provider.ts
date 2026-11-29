@@ -9,6 +9,14 @@ import type { BoundedReadOptions } from '../api/client';
 import type { NostrIdentity } from '../nostr';
 import type { DirectMessage, DmSubscription, GiftWrapEvent } from './types';
 
+/** No relay acknowledged a publish. `reasons` is what the relays said, if anything. */
+export class DmRelayError extends Error {
+  constructor(message: string, readonly reasons: string[] = [], readonly attemptedRelays = 0) {
+    super(message);
+    this.name = 'DmRelayError';
+  }
+}
+
 export interface MessagingProvider {
   /** Adapter kind, e.g. `nostr`. */
   readonly kind: string;
@@ -32,7 +40,7 @@ export interface MessagingProvider {
     senderPowBits?: number;
     /** Recheck custody before signing a separate history copy after delivery. */
     assertSession?: () => void;
-  }): Promise<{ senderCopyStored: boolean } | void>;
+  }): Promise<{ senderCopyStored: boolean; acceptedRelays?: number; attemptedRelays?: number } | void>;
 
   /**
    * Publish an ALREADY-BUILT gift-wrap (kind 1059) to `relays`. Unlike
@@ -74,6 +82,14 @@ export interface MessagingProvider {
   queryDmRelayList(params: { pubkeyHex: string; relays: string[] }): Promise<string[]>;
 
   /**
+   * Read a user's general relay list (NIP-65 / kind 10002). `write` is where
+   * they publish (so where their kind 10050 would be), `read` is where they
+   * look for events addressed to them. A hint only: NIP-17 clients read DMs
+   * from their kind-10050 relays. Optional so alternate providers may omit it.
+   */
+  queryRelayList?(params: { pubkeyHex: string; relays: string[] }): Promise<{ read: string[]; write: string[] }>;
+
+  /**
    * Publish our DM-inbox relay list (NIP-17 / kind 10050) so senders know where
    * to deliver, advertising `inboxRelays` as our preferred inbox.
    */
@@ -81,7 +97,7 @@ export interface MessagingProvider {
     identity: NostrIdentity;
     relays: string[];
     inboxRelays: string[];
-  }): Promise<void>;
+  }): Promise<{ acceptedRelays: string[] } | void>;
 
   /** Signed kind-0 name hint for this exact author, on already configured relays. */
   querySenderNip05?(params: { pubkeyHex: string; relays: string[] }): Promise<string | undefined>;

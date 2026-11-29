@@ -39,6 +39,8 @@ const labels:Record<string,string>={selected:'Offer selected','connect-prepared'
 /** Flip to true when swap-engine ships scheduled auto-refund; until then the copy says the user can refund. */
 const AUTO_REFUND_SHIPPED=false;
 const explorerFor=(asset:string,id:string)=>explorerUrlForPendingOutgoing(asset,id);
+/** Offers carry satoshis per 1000 virtual bytes; people read sat/vB. */
+export const satPerVb=(perKvb:string)=>{const n=BigInt(perKvb),frac=(n%1000n).toString().padStart(3,'0').replace(/0+$/,'');return frac?`${n/1000n}.${frac}`:`${n/1000n}`;};
 export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const [consent,setConsent]=useState(false),[retry,setRetry]=useState(0),[tick,setTick]=useState(0),fired=useRef(''),timing=useRef<{start:number;last:number}|null>(null);
  const logStep=(name:string)=>{const now=Date.now(),t=timing.current??(timing.current={start:now,last:now});console.info(`[swap-timing] step=${name} sinceLastStepMs=${now-t.last} sinceStartMs=${now-t.start}`);t.last=now;};
@@ -53,6 +55,9 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const action=(name:NativeTakerAction,labelText:string,allowed=true,id?:string)=><Button testid={`native-taker-${name}`} disabled={!active||!allowed}
   onClick={()=>{if(active&&allowed)run(name,id);}}>{label(labelText)}</Button>;
  const phase=taker?.phase;
+ const needsFee=Boolean(!taker && view?.offers.length && !props.canTake);
+ const [showFeeSettings,setShowFeeSettings]=useState(needsFee);
+ useEffect(()=>{if(needsFee)setShowFeeSettings(true);},[needsFee]);
  const managed = view?.fundingContinuation === true;
  const step=taker&&active&&!managed&&!view?.sessionContinuation&&props.autoAdvance!==false?nextAutoStep(taker,consent):null;
  const gesture=taker&&active&&(managed||consent)&&props.autoAdvance!==false&&(phase==='recovery-ready'||phase==='deposit-signed')?fileGesture(taker.backupFile.phase):null;
@@ -67,25 +72,30 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  },[view?.revision,step?.action,step?.id,step?.poll,gesture,retry,tick,active,taker?.foregroundSuspended]);
  // The header, funding review and receipt show the selected trade's own terms, never the live discovery list.
  const terms=view?.takerTerms??null,send=terms?`${atomicToText(terms.payPrivacyAtoms,pair.privacy)} ${q}`:q,get=terms?`${atomicToText(terms.receiveUtxoAtoms,pair.utxo)} ${u}`:u;
- const nowMs=props.nowMs??Date.now(),deadline=terms?.fundingDeadline??taker?.tradeDeadline??null;
+ const nowMs=props.nowMs??Date.now();
+ const beforeConnect=phase==='selected'||(phase==='closed'&&taker?.closedFrom==='selected');
+ const deadline=terms?.fundingDeadline??taker?.tradeDeadline??(beforeConnect?terms?.offerValidUntil:null)??null;
  const outcome=taker?takerOutcome(taker,q,closed,Math.floor(nowMs/1000),deadline):null,terminal=Boolean(outcome&&outcome.kind!=='in-progress');
  const fundStage=taker&&(phase==='recovery-ready'||phase==='deposit-signed')&&!consent&&!managed;
  const retryNow=()=>{
   if(!active)return;
   if(step?.poll){run(step.action,step.id);return;}
   if(step||gesture){fired.current='';setRetry(n=>n+1);return;}
-  const failed=last.current;if(failed&&failed.phase===phase)failed.run();
+  const failed=last.current;if(failed&&failed.phase===phase){failed.run();return;}
  };
+ // Try again is offered only when pressing it does something.
+ const canRetry=Boolean(step||gesture||last.current&&last.current.phase===phase);
  const back=props.onBack?{label:'Back to Swap',onClick:props.onBack}:undefined;
  const saved=props.onOpenSaved?{label:'Continue in Saved swaps',onClick:props.onOpenSaved}:back;
  const primary=!taker?undefined:terminal?(outcome!.kind==='complete'?undefined:outcome!.kind==='monitoring-paused'?saved:back)
   :phase==='selected'?{label:'Confirm and start swap',disabled:!active,onClick:()=>{if(active){timing.current=null;logStep('start');run('prepare-connect');}}}
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;if(props.onContinueFunding){props.onContinueFunding();return;}setConsent(true);setRetry(n=>n+1);}}
   :view?.continuationPaused&&props.onRetryContinuation?{label:'Resume swap',disabled:!active,onClick:props.onRetryContinuation}
-  :props.message?{label:'Try again',disabled:!active,onClick:retryNow}:undefined;
+  :props.message?(canRetry?{label:'Try again',disabled:!active,onClick:retryNow}:takerFundsMayHaveLeft(taker)?undefined:back):undefined;
  const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
-  :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures')):undefined;
- const actionDeadline=taker&&!terminal&&deadline!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(deadline*1000)}`:undefined;
+  :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures'),canRetry||Boolean(fundStage)):undefined;
+ const fundingCutoff=terms?.fundingDeadline??null;
+ const actionDeadline=taker&&!terminal&&fundingCutoff!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(fundingCutoff*1000)}`:undefined;
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
  const postDeposit=phase&&['deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
@@ -99,12 +109,13 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {reason==='needs-duration'&&<div><p>This swap can take up to {Math.ceil(nativePairCompletionBudgetSeconds(pair)/3600)} hours, and your wallet would lock sooner. Keep it unlocked for the swap and you will not need to leave this screen.</p><Button onClick={props.onSettings}>Keep wallet unlocked for this swap</Button></div>}
    {reason==='needs-full-unlock'&&<Button variant="secondary" onClick={props.onUnlock}>Unlock fully</Button>}
    {reason==='needs-persistent-window'&&<p>Find offers opens the swap window, or brings it forward if it is already open.</p>}
-   <details class="native-swap-card"><summary>Advanced settings · fee limit {props.maxFee || 'not set'} {q}</summary><div class="native-swap-stack">
+   <details class="native-swap-card" data-testid="native-taker-fee-settings" open={showFeeSettings} onToggle={event=>setShowFeeSettings(event.currentTarget.open)}><summary>Advanced settings · fee limit {props.maxFee || 'not set'} {q}</summary><div class="native-swap-stack">
    <label>Selected relays, one URL per line (WSS, or WS for loopback)
     <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
      onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
      rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
    </label>
+   {needsFee&&<p>Enter a maximum {q} fee to review an offer.</p>}
    <label>Maximum fee per {q} transaction<input data-testid="native-taker-fee" style={{boxSizing:'border-box',display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}} inputMode="decimal" maxLength={32} value={props.maxFee} disabled={busy}
     onInput={event=>{if(!busy)props.onMaxFee(event.currentTarget.value);}}/></label>
     <p>Fee limits are editable. The exact transaction fee is reviewed before signing.</p>
@@ -112,8 +123,8 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    </div></details>
    {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
     <p>Receive {atomicToText(offer.proposal.amount_from,pair.utxo)} {u} for {atomicToText(offer.proposal.amount_to,pair.privacy)} {q}.</p>
-    <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker key {offer.sender33.slice(0,12)}…</p>
-    <p>{u} fee: {offer.proposal.fee_from} satoshis per 1000 virtual bytes. {q} fee: {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per 1000 bytes.</p>
+    <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker <code title={offer.sender33}>{offer.sender33.slice(0,8)}…{offer.sender33.slice(-6)}</code></p>
+    <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p>
     <Button testid="native-taker-select" disabled={!active||!props.canTake} onClick={()=>{if(active&&props.canTake){lastTake.current=offer.digest32;props.onTake(offer.digest32);}}}>Review and take offer</Button>
    </article>)}
    {!view?.offers.length&&view?.offerScan==='elapsed'&&<p>No compatible offers were returned by the selected relays.</p>}

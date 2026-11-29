@@ -4,9 +4,9 @@
  */
 
 import { decodeNpub, resolveNip05, type NostrIdentity } from '../nostr';
-import { messagingProvider, messagingRelays } from './registry';
+import { MAX_FOREIGN_RELAYS, messagingProvider, messagingRelays, publicDmRelays } from './registry';
 import { wrapToDirectMessage } from './nostr';
-import type { MessagingProvider } from './provider';
+import { DmRelayError, type MessagingProvider } from './provider';
 import type { DirectMessage, DmSubscription, GiftWrapEvent } from './types';
 import { DmChatLimiter, DmSendAttempt, assertOutgoingChatText, boundedDmCiphertext } from './chat-policy';
 import { MAX_WRAP_POW_BITS } from '../nostr/pow-wrap';
@@ -35,15 +35,46 @@ export function recipientToHex(recipient: string): string {
   throw new Error('recipient must be an npub or 64-char hex pubkey');
 }
 
+/** Which rule chose the delivery relays, in the order they are tried. */
+export type DmRoute =
+  /** The recipient's NIP-17 inbox (kind 10050). */
+  | 'inbox'
+  /** The relay hints in their NIP-05 document. */
+  | 'nip05'
+  /** Their general NIP-65 read relays (kind 10002): a hint, not a DM inbox. */
+  | 'nip65'
+  /** Nothing found: our own relay, which reaches a user of this server only. */
+  | 'home'
+  /** Nothing found and our relay refused: the consented public relays. */
+  | 'public';
+
+export interface DmRelayPlan {
+  pubkeyHex: string;
+  relays: string[];
+  /** Whether we learned where THEY read (any route but `home`). */
+  inboxFound: boolean;
+  route: Exclude<DmRoute, 'public'>;
+}
+
 /**
  * Resolve a recipient (npub, hex, or `name@domain`) to their x-only pubkey + the
- * relays to DELIVER to: their NIP-17 DM inbox (kind 10050), falling back to their
- * NIP-05 relay hints, then explicitly configured relays. This is what makes DMs
- * reach non-Smirk (e.g. Goblin) users: you must publish where they read.
+ * relays to DELIVER to, in this order:
+ *
+ *   1. their NIP-17 DM inbox (kind 10050),
+ *   2. their NIP-05 relay hints,
+ *   3. their NIP-65 read relays (kind 10002),
+ *   4. our own relay (reaches a user of this server, nobody else).
+ *
+ * This is what makes DMs reach non-Smirk users: you must publish where they
+ * read. The lookups run on their hint relays and our relay. The public interop
+ * relays join the lookup ONLY when `allowPublicRelays` is set, which a shell
+ * does from the user's consent: asking damus where an npub reads tells damus
+ * who the user is about to write to.
  */
 export async function resolveDmRelays(
   recipient: string,
-): Promise<{ pubkeyHex: string; relays: string[]; inboxFound: boolean }> {
+  options: { allowPublicRelays?: boolean } = {},
+): Promise<DmRelayPlan> {
   let pubkeyHex: string;
   let hintRelays: string[] = [];
   if (recipient.includes('@')) {
@@ -54,41 +85,90 @@ export async function resolveDmRelays(
   } else {
     pubkeyHex = recipientToHex(recipient);
   }
-  // Look for their kind-10050 across their hint relays + whatever we are
-  // configured to use. `DEFAULT_PUBLIC_RELAYS` is deliberately NOT appended:
+  // `publicDmRelays()` is deliberately NOT appended by default:
   // unconditionally querying damus/nos.lol leaked who the user is looking up,
-  // on an instance whose operator may run no third-party relays at all. The
-  // recipient's own NIP-05 hints already carry cross-wallet reachability.
-  const lookupRelays = dedup([...hintRelays, ...messagingRelays()]);
+  // on an instance whose operator may run no third-party relays at all.
+  const publicRelays = options.allowPublicRelays === true ? publicDmRelays() : [];
+  const lookupRelays = dedup([...hintRelays, ...messagingRelays(), ...publicRelays]);
+  const provider = messagingProvider();
+  const foreign = (relays: string[]) => dedup(relays).slice(0, MAX_FOREIGN_RELAYS);
   let inbox: string[] = [];
   try {
-    inbox = await messagingProvider().queryDmRelayList({ pubkeyHex, relays: lookupRelays });
+    inbox = foreign(await provider.queryDmRelayList({ pubkeyHex, relays: lookupRelays }));
   } catch {
-    /* no kind-10050 / unreachable: fall back to the NIP-05 hints */
+    /* no kind-10050 / unreachable: fall back to the hints below */
   }
-  // Same reasoning for the fallback: if we resolved nothing, say so. Silently
-  // substituting third-party relays sends the gift-wrap somewhere the operator
-  // never sanctioned, and the caller cannot tell that it happened.
-  const relays = dedup(inbox.length ? inbox : hintRelays.length ? hintRelays : messagingRelays());
+  let readRelays: string[] = [];
+  if (!inbox.length && provider.queryRelayList) {
+    try {
+      const general = await provider.queryRelayList({ pubkeyHex, relays: lookupRelays });
+      // People publish their kind 10050 where they write, so look there before
+      // settling for the general read relays. These are relays the recipient
+      // named, the same standing as the inbox list itself.
+      const outbox = foreign(general.write).filter((r) => !lookupRelays.includes(r));
+      if (outbox.length) {
+        try { inbox = foreign(await provider.queryDmRelayList({ pubkeyHex, relays: outbox })); } catch { /* hint only */ }
+      }
+      readRelays = foreign(general.read);
+    } catch {
+      /* no kind 10002 / unreachable */
+    }
+  }
+  // If we resolved nothing, say so (`route: 'home'`). Silently substituting
+  // third-party relays sends the gift-wrap somewhere nobody sanctioned, and the
+  // caller cannot tell that it happened. `sendDm` asks before going further.
+  const route = inbox.length ? 'inbox' : hintRelays.length ? 'nip05' : readRelays.length ? 'nip65' : 'home';
+  const relays = dedup(route === 'inbox' ? inbox : route === 'nip05' ? hintRelays
+    : route === 'nip65' ? readRelays : messagingRelays());
   // Did we learn where THEY read, or are we only publishing where WE read?
   // The second still reaches someone on this same server, which is why it is
   // not an error, but across servers it lands where the recipient never looks.
-  const inboxFound = inbox.length > 0 || hintRelays.length > 0;
-  return { pubkeyHex, relays, inboxFound };
+  return { pubkeyHex, relays, inboxFound: route !== 'home', route };
 }
 
 /** What a send learned about reaching the recipient. */
 export interface DmSendResult {
   /**
-   * `false` when neither the recipient's kind-10050 inbox nor their NIP-05
-   * relay hints were found, so the message went only to our own relays. That
-   * reaches a user of this same server and nobody else: a caller should warn
-   * rather than report plain success.
+   * `false` when no relay list of the recipient's was found, so the message
+   * went to our own relay (`route: 'home'`) or the public relays
+   * (`route: 'public'`).
    */
   inboxFound: boolean;
+  /** Which rule chose the relays the message was delivered to. */
+  route: DmRoute;
+  /** Relays that acknowledged the message, when the provider reports it. */
+  acceptedRelays?: number;
+  /** Relays the message was offered to. */
+  attemptedRelays: number;
   /** False when delivery succeeded but the encrypted sent-history copy failed. */
   senderCopyStored?: boolean;
 }
+
+/**
+ * A send that did not deliver, with the reason in plain words. `message` is
+ * safe to show on its own. `detail` carries what the relays said, for a second
+ * line: it is the relay's wording, not ours, and never the whole explanation.
+ */
+export class DmDeliveryError extends Error {
+  constructor(
+    /**
+     * `public-relays-consent`: nothing was delivered, and the only remaining
+     * route is the public relays in `publicRelays`. Ask the user, then retry
+     * the same attempt with `allowPublicRelays: true`.
+     */
+    readonly code: 'public-relays-consent' | 'not-delivered',
+    message: string,
+    readonly detail?: string,
+    readonly publicRelays: string[] = [],
+  ) {
+    super(message);
+    this.name = 'DmDeliveryError';
+  }
+}
+
+const relayDetail = (e: DmRelayError): string | undefined =>
+  e.reasons.length ? `The relay said: ${e.reasons.join('; ').slice(0, 300)}` : undefined;
+const relayCount = (n: number): string => `${n} relay${n === 1 ? '' : 's'}`;
 
 /**
  * Send a direct message to a recipient (npub, hex, or `name@domain`). Resolves
@@ -108,59 +188,155 @@ export async function sendDm(
   powBits?: number,
   /** Recheck foreground authorization after asynchronous recipient lookup. */
   assertSession?: () => void,
-  options: { replyToId?: string; senderNip05?: string; expectedRecipientPubkeyHex?: string; attempt?: DmSendAttempt } = {},
+  options: {
+    replyToId?: string; senderNip05?: string; expectedRecipientPubkeyHex?: string; attempt?: DmSendAttempt;
+    /**
+     * The user agreed to use {@link publicDmRelays} for this send: to look up
+     * the recipient's relay lists there, and to deliver there when nothing
+     * else is known and our own relay refuses. Never set it by default.
+     */
+    allowPublicRelays?: boolean;
+  } = {},
 ): Promise<DmSendResult> {
   assertOutgoingChatText(text);
   assertSession?.();
   const provider = messagingProvider();
+  // Consent is not part of the binding: answering the prompt retries the SAME
+  // attempt, so the local rate limiter does not count the question as a message.
   const binding = JSON.stringify([recipient, options.replyToId, options.senderNip05,
     options.expectedRecipientPubkeyHex, messagingRelays()]);
+  const allowPublic = options.allowPublicRelays === true;
   return chatLimiter().run(identity.pubkeyHex, binding, text, options.attempt ?? DmSendAttempt.create(), async () => {
-    const { pubkeyHex, relays, inboxFound } = await resolveDmRelays(recipient);
+    const plan = await resolveDmRelays(recipient, { allowPublicRelays: allowPublic });
+    const { pubkeyHex, inboxFound } = plan;
     if (options.expectedRecipientPubkeyHex && options.expectedRecipientPubkeyHex !== pubkeyHex) {
       throw new Error('The recipient name now resolves to a different key. Reply cancelled.');
     }
     assertSession?.();
     const senderRelays = [...messagingRelays()];
-    const foreignRelays = relays.filter((r) => !senderRelays.includes(r));
-    const destinationPow = await dmRelayPowBits(foreignRelays, powBits ?? 0);
-    assertSession?.();
-    if (provider !== messagingProvider()) throw new Error('Messaging provider changed');
-    const result = await provider.sendDm({
-      identity,
-      recipientPubkeyHex: pubkeyHex,
-      text,
-      relays,
-      powBits: destinationPow,
-      senderRelays,
-      senderPowBits: powBits ?? 0,
-      ...(assertSession ? { assertSession } : {}),
-      ...(options.replyToId ? { replyToId: options.replyToId } : {}),
-      ...(options.senderNip05 ? { senderNip05: options.senderNip05 } : {}),
-    });
-    return { inboxFound, ...(result ? { senderCopyStored: result.senderCopyStored } : {}) };
+    const deliver = async (relays: string[], route: DmRoute): Promise<DmSendResult> => {
+      const foreignRelays = relays.filter((r) => !senderRelays.includes(r));
+      const destinationPow = await dmRelayPowBits(foreignRelays, powBits ?? 0);
+      assertSession?.();
+      if (provider !== messagingProvider()) throw new Error('Messaging provider changed');
+      const result = await provider.sendDm({
+        identity,
+        recipientPubkeyHex: pubkeyHex,
+        text,
+        relays,
+        powBits: destinationPow,
+        senderRelays,
+        senderPowBits: powBits ?? 0,
+        ...(assertSession ? { assertSession } : {}),
+        ...(options.replyToId ? { replyToId: options.replyToId } : {}),
+        ...(options.senderNip05 ? { senderNip05: options.senderNip05 } : {}),
+      });
+      return {
+        inboxFound, route, attemptedRelays: result?.attemptedRelays ?? relays.length,
+        ...(result?.acceptedRelays !== undefined ? { acceptedRelays: result.acceptedRelays } : {}),
+        ...(result ? { senderCopyStored: result.senderCopyStored } : {}),
+      };
+    };
+    try {
+      return await deliver(plan.relays, plan.route);
+    } catch (e) {
+      // Only a relay-level failure is reinterpreted. A locked wallet, a changed
+      // backend or a policy error keeps its own message.
+      if (!(e instanceof DmRelayError)) throw e;
+      if (plan.route !== 'home') {
+        throw new DmDeliveryError('not-delivered',
+          `Not delivered. None of the recipient's ${relayCount(plan.relays.length)} accepted the message.`, relayDetail(e));
+      }
+      // Our relay takes mail for its own users only, so a refusal here most
+      // likely means the recipient is on another server and has no relay list
+      // where we were allowed to look.
+      const publicRelays = publicDmRelays();
+      if (!publicRelays.length) {
+        throw new DmDeliveryError('not-delivered',
+          'Not delivered. The recipient is not on this server and their inbox relays could not be found. Ask for their name@domain address.',
+          relayDetail(e));
+      }
+      if (!allowPublic) {
+        throw new DmDeliveryError('public-relays-consent',
+          'Not delivered yet. This person is not on this server and their inbox relays are not known here.',
+          relayDetail(e), publicRelays);
+      }
+      try {
+        return await deliver(publicRelays, 'public');
+      } catch (second) {
+        if (!(second instanceof DmRelayError)) throw second;
+        throw new DmDeliveryError('not-delivered',
+          `Not delivered. None of the ${relayCount(publicRelays.length)} tried accepted the message.`, relayDetail(second));
+      }
+    }
   });
 }
 
-/** Subscribe to incoming DMs for `identity`, delivering each to `onMessage`. */
+const receiveRelays = (includePublic: boolean | undefined): string[] =>
+  dedup([...messagingRelays(), ...(includePublic === true ? publicDmRelays() : [])]);
+
+/**
+ * Subscribe to incoming DMs for `identity`, delivering each to `onMessage`.
+ * `includePublicRelays` (user opt-in only) also reads the public relays, where
+ * someone outside this server will reply.
+ */
 export function subscribeDms(
   identity: NostrIdentity,
   onMessage: (dm: DirectMessage) => void,
+  options: { includePublicRelays?: boolean } = {},
 ): DmSubscription {
   return messagingProvider().subscribeDms({
     identity,
-    relays: messagingRelays(),
+    relays: receiveRelays(options.includePublicRelays),
     onMessage,
   });
 }
 
-/** Advertise the active relay set as our NIP-17 DM inbox (kind 10050). */
-export async function publishDmInbox(identity: NostrIdentity): Promise<void> {
-  await messagingProvider().publishDmRelayList({
-    identity,
-    relays: messagingRelays(),
-    inboxRelays: messagingRelays(),
-  });
+/**
+ * Advertise where we read DMs (kind 10050): our relay, plus the public relays
+ * under the user's opt-in, published to that same set so a sender outside this
+ * server can find it. Returns the list now advertised and which relays took it.
+ *
+ * Kind 10050 is replaceable, and the identity may be in use in another client,
+ * so relays it already advertises are kept, and nothing is signed when the
+ * existing list already matches. `withdrawPublicRelays` is the opt-out: it
+ * removes the public candidates from the list, so senders stop delivering to
+ * relays this wallet no longer reads.
+ */
+export interface DmInboxPublication {
+  /** The relay list now advertised. */
+  inboxRelays: string[];
+  /** False when the published list already matched and nothing was signed. */
+  published: boolean;
+  /** Relays the list was offered to (empty when nothing was published). */
+  attemptedRelays: string[];
+  /** Relays that acknowledged it, when the provider reports them. */
+  acceptedRelays?: string[];
+}
+
+export async function publishDmInbox(
+  identity: NostrIdentity,
+  options: { includePublicRelays?: boolean; withdrawPublicRelays?: boolean } = {},
+): Promise<DmInboxPublication> {
+  const include = options.includePublicRelays === true;
+  const relays = receiveRelays(include);
+  if (!relays.length) throw new Error('No relay is configured for messaging');
+  const withdrawn = !include && options.withdrawPublicRelays === true ? publicDmRelays() : [];
+  // Read (and rewrite) on the withdrawn relays too: that is where the stale list lives.
+  const reach = dedup([...relays, ...withdrawn]);
+  const provider = messagingProvider();
+  let existing: string[] = [];
+  try {
+    existing = dedup(await provider.queryDmRelayList({ pubkeyHex: identity.pubkeyHex, relays: reach }));
+  } catch { /* nothing published yet, or unreachable: publish ours */ }
+  const kept = existing.filter((r) => !withdrawn.includes(r));
+  if (kept.length === existing.length && relays.every((r) => existing.includes(r))) {
+    return { inboxRelays: existing, published: false, attemptedRelays: [] };
+  }
+  const inboxRelays = dedup([...relays, ...kept]).slice(0, relays.length + MAX_FOREIGN_RELAYS);
+  const result = await provider.publishDmRelayList({ identity, relays: reach, inboxRelays });
+  return { inboxRelays, published: true, attemptedRelays: reach,
+    ...(result ? { acceptedRelays: result.acceptedRelays } : {}) };
 }
 
 /**
