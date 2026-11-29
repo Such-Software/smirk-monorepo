@@ -819,7 +819,8 @@ export async function openLeaderSettlement(host: ProtocolBridgeHost, descriptorJ
   const backupAction = terms.assertBackupAction, backupSignal = terms.backupSignal;
   const descriptor = validateSettlementDescriptor(descriptorJson), policy = validateSettlementPolicy(descriptor.policyJson);
   const recovery = validateRecoveryDescriptor(original.recoveryDescriptor);
-  const ownerDescriptor = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string; walletScope32: string };
+  const ownerDescriptor = JSON.parse(recovery.ownerDescriptorJson) as { backendIdentity32: string; walletScope32: string; direction: string };
+  const { pair } = nativePairFromDirection(ownerDescriptor.direction);
   const readyDigest = settlementDigest(new TextEncoder().encode(JSON.stringify(ready)));
   if (descriptor.recoveryDescriptorJson !== original.recoveryDescriptor || descriptor.session32 !== association.session
     || descriptor.graphDigest32 !== association.graph || descriptor.sourceV5Digest32 !== ready.checkpointDigest32
@@ -827,12 +828,12 @@ export async function openLeaderSettlement(host: ProtocolBridgeHost, descriptorJ
     || descriptor.readyAcknowledgementDigest32 !== readyDigest || descriptor.reservationOperation32 !== reservation.operationId
     || descriptor.planDigest32 !== reservation.planDigest || descriptor.authorityHistory32 !== reservation.authorityHistory
     || descriptor.backendIdentity32 !== ownerDescriptor.backendIdentity32 || descriptor.unsignedLockTxid !== original.createdLockTxid
-    || policy.wowDestination !== terms.wallet.addresses.wow) throw refused();
+    || policy.wowDestination !== terms.wallet.addresses[pair.privacyAsset]) throw refused();
   await checkFirstOriginalState(original);terms.assertOwner(); terms.assertSettlementAction(settlementStageBinding(descriptor));
   const relayUrls=settlementRelaySnapshot(terms.captureSettlementRelays());
   // A failed or uncertain first registration cannot allocate another live producer owner.
   original.settlementOpened = true;
-  const runtime = await SettlementRuntime.capture(terms.settlementStore, descriptor.backendIdentity32);
+  const runtime = await SettlementRuntime.capture(terms.settlementStore, descriptor.backendIdentity32, pair);
   let record: Awaited<ReturnType<SettlementStore['registerPending']>>;
   try { record = await terms.settlementStore.registerPending(descriptorJson); }
   catch (error) { await runtime.close(); throw error; }
@@ -1716,7 +1717,7 @@ export async function openHistoricalLeaderSettlement(wallet: UnlockedWallet, sto
     hexToBytes(wallet.fingerprint), new Uint8Array([1])));
   if (owner.walletScope32 !== wallet32 || descriptor.session32 !== recovery.session32 || descriptor.graphDigest32 !== recovery.graphDigest32
     || descriptor.backendIdentity32 !== owner.backendIdentity32) throw refused();
-  const runtime = await SettlementRuntime.capture(store, descriptor.backendIdentity32);
+  const runtime = await SettlementRuntime.capture(store, descriptor.backendIdentity32, pair);
   try {
     const readback = await store.readCase(id); runtime.assertCurrent();
     if (readback.descriptor !== record.descriptor || readback.phase !== 'Ready' || readback.revision !== record.revision
