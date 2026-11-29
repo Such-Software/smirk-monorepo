@@ -1,3 +1,4 @@
+import successors from '../v032-chrome-follower-successors.json' with {type:'json'};
 import test from 'node:test';import assert from 'node:assert/strict';
 import {currentHistoricalFollowerSupport} from '../native-ordinary-follower-admission';
 import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV032FundedFollowerProducts} from '../native-historical-product';
@@ -53,6 +54,11 @@ test('v032 funded follower migration binds both native products and the original
  for (const [pair, source] of [[LEGACY_NATIVE_CHAIN_PAIR,archived],[btcXmr,btcSource]] as const) {
   const matches=(product:unknown)=>matchesV032FundedFollowerProducts('follower','browser',source,product,pair);
   const target={...linux,algorithmId:source.algorithmId};
+  for (const successor of successors) {
+    const current = {...successor, algorithmId: source.algorithmId};
+    assert.ok(matches(current));
+    assert.equal(matches({...current, productWasmDigest32: '0'.repeat(64)}), false);
+  }
   assert.ok(matches(target));
   const deterministic = {...deterministicLinux, algorithmId:source.algorithmId};
   assert.ok(matches(deterministic));
