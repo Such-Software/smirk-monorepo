@@ -97,3 +97,17 @@ test('the global WebSocket follows the route: Tor while set, native otherwise', 
   assert.equal(WebSocket.OPEN, 1, 'the constants stay on the class');
   setWebSocketRoute(null);
 });
+
+test('enabling Tor retires every direct socket before creating new routed sockets', () => {
+  setWebSocketRoute(null);
+  const direct = [new WebSocket('ws://127.0.0.1:0/one'), new WebSocket('ws://127.0.0.1:0/two')];
+  const replacement = { readyState: 0, send() {}, close() {} } as unknown as WebSocket;
+  try {
+    setWebSocketRoute(() => replacement);
+    for (const socket of direct) assert.ok(socket.readyState >= WebSocket.CLOSING);
+    assert.equal(new WebSocket('wss://relay.invalid/'), replacement);
+  } finally {
+    setWebSocketRoute(null);
+    for (const socket of direct) socket.close();
+  }
+});

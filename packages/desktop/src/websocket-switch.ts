@@ -28,7 +28,7 @@ export function setWebSocketRoute(next: Route | null): void {
   for (const reference of direct) {
     const socket = reference.deref();
     direct.delete(reference);
-    if (socket && socket.readyState < 2) socket.close(1001, 'reconnecting through Tor');
+    if (socket && socket.readyState < 2) socket.close(1000, 'reconnecting through Tor');
   }
 }
 
