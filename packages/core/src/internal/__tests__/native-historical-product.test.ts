@@ -36,6 +36,20 @@ test('v032 funded follower migration binds both native products and the original
   "algorithmId": "BasicSwap/LTC-WOW/follower-recovery/v1"
 };
 
+ const btcXmr=nativePairFromAssets('btc','xmr');
+ const btcSource={...archived,algorithmId:'BasicSwap/BTC-XMR/follower-recovery/v1'};
+ const btcTarget={...successor,algorithmId:btcSource.algorithmId};
+ assert.ok(matchesV032FundedFollowerProducts('follower','browser',btcSource,btcTarget,btcXmr));
+ for (const other of [LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets('ltc','xmr'),nativePairFromAssets('btc','wow')]) {
+  assert.equal(matchesV032FundedFollowerProducts('follower','browser',btcSource,btcTarget,other),false);
+ }
+ for(const other of [nativePairFromAssets('ltc','xmr'),nativePairFromAssets('btc','wow')]){
+  const algorithmId='BasicSwap/'+other.id.toUpperCase()+'/follower-recovery/v1';
+  assert.equal(matchesV032FundedFollowerProducts('follower','browser',{...archived,algorithmId},{...successor,algorithmId},other),false);
+ }
+ assert.equal(matchesV032FundedFollowerProducts('follower','browser',btcSource,successor,btcXmr),false);
+ assert.equal(matchesV032FundedFollowerProducts('reverse-maker','browser',btcSource,btcTarget,btcXmr),false);
+ assert.equal(matchesV032FundedFollowerProducts('follower','desktop',btcSource,btcTarget,btcXmr),false);
  const pair=LEGACY_NATIVE_CHAIN_PAIR;
  const match=(left:unknown,right:unknown)=>matchesV032FundedFollowerProducts('follower','browser',left,right,pair);
  assert.ok(match(archived,successor));

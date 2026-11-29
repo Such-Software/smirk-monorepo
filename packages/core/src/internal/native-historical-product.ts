@@ -1,4 +1,4 @@
-import { LEGACY_NATIVE_CHAIN_PAIR, type NativeChainPair } from '../swaps/basicswap/chain-pair';
+import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativePairAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Exact retained-generation compatibility, never initial funding authority. */
 import {currentHistoricalLeaderSupport} from './native-ordinary-leader-admission';
 import {currentHistoricalFollowerSupport} from './native-ordinary-follower-admission';
@@ -53,9 +53,9 @@ const v033ChromeFollower = Object.freeze({
 });
 export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
- const algorithm='BasicSwap/LTC-WOW/follower-recovery/v1';
- if(role!=='follower'||surface!=='browser'||pair!==LEGACY_NATIVE_CHAIN_PAIR
+ if(role!=='follower'||surface!=='browser'||(pair!==LEGACY_NATIVE_CHAIN_PAIR && pair!==nativePairFromAssets('btc','xmr'))
   ||!sameNativeHistoricalTuple(expected,v032ChromeFollower)||!sameNativeHistoricalTuple(loaded,v033ChromeFollower))return false;
+ const algorithm=nativePairAlgorithm(pair,'follower-recovery');
  const archived=Object.getOwnPropertyDescriptors(expected as Record<string,unknown>),current=Object.getOwnPropertyDescriptors(loaded as Record<string,unknown>);
  return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40
   &&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
