@@ -30,15 +30,17 @@ execution selection. This example does not supply those missing inputs:
 
 ```sh
 FOOTAGE=guarded node --import tsx packages/e2e/scripts/native-p2p-public-record.mjs \
-  --activate native-p2p-public-v1 \
-  --staged "$HOME/Build/smirk-release/v0.3.2-run-RUN/staged" \
+  --activate native-p2p-public-v1 --version 0.3.3 \
+  --staged "$HOME/Build/smirk-release/v0.3.3-run-RUN/staged" \
   --run RUN --source PROTECTED_SOURCE_PIN \
-  --dist "$HOME/Build/smirk-release/v0.3.2-run-RUN/chrome" \
+  --dist "$HOME/Build/smirk-release/v0.3.3-run-RUN/chrome" \
   --profile "$HOME/Build/smirk-native-video/private/selected-profile" \
   --out "$HOME/Build/smirk-native-video/private/new-observation" \
   --case PUBLIC_OFFER_EVENT_ID --role ordinary-follower \
   --wait-seconds 900 --seconds 1800
 ```
+
+Use the same version at staging and recording. For 0.3.3, pass `--activate stage-collected-v033-v1 --version 0.3.3` to `scripts/stage-collected-candidate.mjs`. Omitting the version keeps the existing 0.3.2 selection.
 
 The admitted command prints only its process ID and static instructions. After
 the desired public result and its hold, finish the clip from another terminal with

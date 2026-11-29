@@ -38,11 +38,12 @@ function native(){
  members.set('original/admission.json',admission);members.set('original/source-manifest.json',sourceManifest);members.set('original/qualification.json',qualification);for(const row of product)members.set('product/'+row.name,row.data);for(const row of wallet)members.set('wallet/'+row.name,row.data);
  const rows=[...members].map(([path,data])=>({path,bytes:data.length,sha256:hash(data)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);members.set('manifest.json',Buffer.from(JSON.stringify({schema:1,kind:'native-release-product-bundle',buildCommit40:wrapper,selector,originalAdmissionSha256:hash(admission),files:rows})));return members;
 }
-function fixture(t){
+function fixture(t,version='0.3.2'){
+ const sourceArchiveSidecar='SOURCE-ARCHIVE-PROVENANCE-v'+version+'.json';
  const build=join(homedir(),'Build');mkdirSync(build,{recursive:true,mode:0o700});const root=mkdtempSync(join(build,'smirk-stage-test-'));chmodSync(root,0o700);const collection=join(root,'collection');mkdirSync(collection,{mode:0o700});
  const run=randomInt(1000000000,9999999999),parent=join(build,'smirk-release','v'+version+'-run-'+run);mkdirSync(parent,{recursive:true,mode:0o700});chmodSync(parent,0o700);
  t.after(()=>{rmSync(root,{recursive:true,force:true});rmSync(parent,{recursive:true,force:true});});
- const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-0.3.2.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};
+ const raw=join(root,'raw');mkdirSync(raw);const names={extension:['chrome','firefox','source'].map(name=>'smirk-wallet-'+name+'-v'+version+'.zip'),macos:['Smirk-Wallet-'+version+'.dmg','Smirk-Wallet.app.tar.gz'],linux:['Smirk.AppImage','Smirk.deb'],windows:['Smirk-setup.exe','Smirk-portable.exe','Smirk-setup-unsigned.exe','Smirk-portable-unsigned.exe']};
  const members={native:native()};
  const original=JSON.parse(members.native.get('original/admission.json'));
  const nativeTuple=publicNativeTuple(original,hash(members.native.get('wallet/smirk_wasm_bg.wasm')),hash(members.native.get('wallet/smirk_wasm.js')));
@@ -61,7 +62,7 @@ function fixture(t){
   members[role]=new Map(readdirSync(folder).map(name=>[name,readFileSync(join(folder,name))]));
  }
  const receipt={schema_version:2,state:'complete-candidate-archives-collected',run_id:run,source_commit:source,build_commit:wrapper,source_tree:tree,whole_run_success:true,macos_available:true,signatures_verified:false,release_qualified:false,published:false,credential_values_included:false,review_sha256:'e'.repeat(64),workflow_sha256:workflow,completed_outcome:'success',job_outcomes:Object.fromEntries(jobs.map(name=>[name,'success'])),collected_roles:roles,observed_job_ids:Object.fromEntries(jobs.map((name,i)=>[name,i+1])),platform_verification_required:{macos:['artifact-provenance','code-signature','notarization','update-payload-signature'],windows:['artifact-provenance','authenticode','update-payload-signature'],linux:['artifact-provenance','update-payload-signature'],extension:['artifact-provenance','deterministic-packaging']},dispatch_selection:{result_sha256:'f'.repeat(64),plan_sha256:'e'.repeat(64)},receipt_origin_authenticated:false,files:{}};
- const options={collection:join(collection,'collection.json'),run,source,wrapper,ingressBase,dest:join(parent,'staged')};
+ const options={version,collection:join(collection,'collection.json'),run,source,wrapper,ingressBase,dest:join(parent,'staged')};
  function save(){for(const role of roles){const contents=role==='native'||role==='extension'?zip(memberRows(members[role])):zip([{name:'smirk-desktop-'+role+'-v'+version+'-'+wrapper+'.tar.gz',data:tar(memberRows(members[role]))}]);writeFileSync(join(collection,role+'.zip'),contents,{mode:0o600});receipt.files[role]={archive:role+'.zip',artifact_id:100+roles.indexOf(role),archive_sha256:hash(contents),archive_bytes:contents.length};}const bytes=Buffer.from(JSON.stringify(receipt));writeFileSync(options.collection,bytes,{mode:0o600});options.collectionSha256=hash(bytes);}
  save();return {root,collection,receipt,options,members,save};
 }
@@ -140,7 +141,7 @@ test('actual duplicate-key collection, platform and native metadata refuse befor
 test('recorded cross-platform artifacts cannot cross a role boundary',t=>{
  for(const [role,name]of [['linux','foreign-portable.exe'],['macos','foreign.deb'],['windows','foreign.AppImage'],['extension','foreign.dmg']]){const f=fixture(t),data=Buffer.from('public cross-role sentinel');f.members[role].set(name,data);const key='RELEASE-PROVENANCE-'+role+'-v'+version+'.json',provenance=JSON.parse(f.members[role].get(key));provenance.artifacts.push({name,sha256:hash(data)});f.members[role].set(key,Buffer.from(JSON.stringify(provenance)));f.save();assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
 });
-test('the fixed staging CLI admits no version, network, upload or alternate activation selector',()=>{
+test('staging refuses unsupported versions, repeated arguments and network or upload switches',()=>{
  const args=['--activate','stage-collected-v032-v1','--collection','/public/collection.json','--collection-sha256','a'.repeat(64),'--run','42','--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest','/public/staged'];assert.equal(stageOptions(args).run,42);
  for(const extra of [['--version','0.3.1'],['--upload','true'],['--token','public dummy'],['--run','43']])assert.throws(()=>stageOptions(args.concat(extra)),StageRefusal);
 });
@@ -225,4 +226,21 @@ test('source archive owning schema, flags and bounded path/projection records st
  ];
  for(const mutate of mutations){const f=fixture(t),value=JSON.parse(f.members.extension.get(sourceArchiveSidecar));mutate(value);f.members.extension.set(sourceArchiveSidecar,Buffer.from(JSON.stringify(value)));f.save();assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);}
  const f=fixture(t),raw=f.members.extension.get(sourceArchiveSidecar).toString();f.members.extension.set(sourceArchiveSidecar,Buffer.from('{"schema":1,'+raw.slice(1)));f.save();assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);assert.equal(existsSync(f.options.dest),false);
+});
+
+test('both extension manifests and recording inputs must match the selected v0.3.3 release',t=>{
+ const f=fixture(t,'0.3.3');
+ const args=['--activate','stage-collected-v033-v1','--version','0.3.3','--collection',f.options.collection,'--collection-sha256',f.options.collectionSha256,'--run',String(f.options.run),'--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest',f.options.dest];
+ const valid=stageOptions(args);
+ assert.equal(valid.version,'0.3.3');
+ assert.throws(()=>stageOptions(args.map(arg=>arg==='0.3.3'?'0.3.2':arg)),StageRefusal);
+ assert.throws(()=>stageCollectedCandidate({...valid,version:'0.3.2'}),StageRefusal);
+ const archive='smirk-wallet-firefox-v0.3.3.zip',original=f.members.extension.get(archive);
+ const inner=zipMembers(original);inner.set('manifest.json',Buffer.from(JSON.stringify({version:'0.3.2'})));
+ f.members.extension.set(archive,zip(memberRows(inner)));f.save();
+ assert.throws(()=>stageCollectedCandidate(f.options),/source\/transport\/variant differs/);
+ f.members.extension.set(archive,original);f.save();
+ const result=stageCollectedCandidate(f.options);
+ assert.equal(result.version,'0.3.3');
+ assert.equal(JSON.parse(readFileSync(join(f.options.dest,'STAGING-RECEIPT.json'))).version,'0.3.3');
 });

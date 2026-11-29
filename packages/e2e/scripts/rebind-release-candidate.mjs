@@ -63,7 +63,7 @@ export function bundleStamps(zipPath, shortCommits) {
  * The candidate document for a staged release, or a refusal. `verify` is
  * scripts/release-artifacts.mjs verifyArtifacts (tests pass their own).
  */
-export function candidateFromStaged({ staged, run, source, verify = verifyArtifacts }) {
+export function candidateFromStaged({ staged, run, source, expectedVersion, verify = verifyArtifacts }) {
   const dir = resolve(staged ?? '');
   if (!staged || !existsSync(dir)) refuse('--staged must name the collected release directory');
   if (!/^[1-9]\d{0,9}$/.test(String(run ?? ''))) refuse('--run must be the numeric release run id');
@@ -72,6 +72,7 @@ export function candidateFromStaged({ staged, run, source, verify = verifyArtifa
   const provenanceFile = extensionReceipt(dir);
   const provenance = JSON.parse(readFileSync(join(dir, provenanceFile), 'utf8'));
   const version = provenance.version;
+  if (expectedVersion !== undefined && version !== expectedVersion) refuse('the staged provenance version differs from the selected version');
   const wrapper = provenance.source_commit;
   if (!FULL_COMMIT.test(wrapper ?? '')) refuse('the extension provenance names no full build commit');
 

@@ -24,10 +24,12 @@ export function recordOptions(argv){
  const options={};
  for(let i=0;i<argv.length;i+=2){
   const key=argv[i],value=argv[i+1];
-  if(!['--activate','--staged','--run','--source','--dist','--profile','--out','--case','--role','--seconds','--wait-seconds'].includes(key)
+  if(!['--activate','--version','--staged','--run','--source','--dist','--profile','--out','--case','--role','--seconds','--wait-seconds'].includes(key)
     ||Object.hasOwn(options,key)||!value||value.startsWith('--'))refuse('unknown, repeated or missing argument');
   options[key]=value;
  }
+ options['--version'] ??= '0.3.2';
+ if(!['0.3.2','0.3.3'].includes(options['--version']))refuse('unsupported release version');
  if(options['--activate']!=='native-p2p-public-v1'||!ROLES.has(options['--role'])
    ||!/^[1-9][0-9]{0,9}$/.test(options['--run']??'')||!/^[0-9a-f]{40}$/.test(options['--source']??'')
    ||!/[1-9a-f]/.test(options['--source'])||!/^[0-9a-f]{64}$/.test(options['--case']??'')||!/[1-9a-f]/.test(options['--case']))refuse('activation or exact public case/source/role identity');
@@ -62,8 +64,10 @@ export function separateRecordingRoots(options){
 
 export function stagedRecordingProof(options,{candidate=candidateFromStaged,prove=proveBuild,git=(args)=>execFileSync('/usr/bin/git',args,{cwd:ROOT,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()}={}){
  if(git(['rev-parse','HEAD'])!==options['--source']||git(['status','--porcelain','--untracked-files=normal'])!=='')refuse('recording source must be clean at the selected candidate source');
- const selected=candidate({staged:options['--staged'],run:options['--run'],source:options['--source']});
- if(selected.version!=='0.3.2'||selected.sourceCommit!==options['--source']||selected.run!==options['--run'])refuse('staged release candidate identity differs');
+ const version=options['--version']??'0.3.2';
+ if(!['0.3.2','0.3.3'].includes(version))refuse('unsupported release version');
+ const selected=candidate({expectedVersion:version,staged:options['--staged'],run:options['--run'],source:options['--source']});
+ if(selected.version!==version||selected.sourceCommit!==options['--source']||selected.run!==options['--run'])refuse('staged release candidate identity differs');
  const proof=prove({distDir:options['--dist'],zipPath:join(options['--staged'],selected.chromeZip.file),expectZipSha256:selected.chromeZip.sha256});
  if(proof.manifestVersion!==selected.version||proof.zip?.matchesDist!==true||proof.zip.sha256!==selected.chromeZip.sha256)refuse('extension ZIP and unpacked tree differ');
  return Object.freeze({candidate:selected,build:proof});
@@ -170,7 +174,7 @@ export async function recordNativePublic(options){
  const disk=statfsSync(dirname(out));if(Number(disk.bavail)*Number(disk.bsize)<2*1024*1024*1024)refuse('less than two GiB of recording headroom');
  const proof=stagedRecordingProof(options);
  mkdirSync(out,{mode:0o700});
- const receipt={schema:1,kind:'native-p2p-public-observation',source:options['--source'],run:options['--run'],wrapper:proof.candidate.buildsWrapper,role:options['--role'],case32:options['--case'],build:proof.build,
+ const receipt={schema:1,kind:'native-p2p-public-observation',version:proof.candidate.version,source:options['--source'],run:options['--run'],wrapper:proof.candidate.buildsWrapper,role:options['--role'],case32:options['--case'],build:proof.build,
   operatorDriven:true,fixtureProjection:false,syntheticChain:false,liveChainVerified:false,protocolResultVerified:false,platformSignaturesVerified:false,releaseQualified:false,published:false,automaticHoldPolicyVerified:false,buildRevalidated:false,visualRedaction:'solid-dark-card',
   lifecycle:'incomplete',browserRetired:false,video:null};
  let context,recorder,timeline,bound,launchStarted=false;const control=publicRecordingControl();

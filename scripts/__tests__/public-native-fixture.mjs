@@ -13,6 +13,7 @@ export function publicProvenance(buildCommit,tuple={}) {
 export function writePublicNativeArchive(directory,variant,version,buildCommit,tuple={}) {
  const tree=mkdtempSync(join(directory,'.native-zip-')),archive=resolve(directory,`smirk-wallet-${variant}-v${version}.zip`);
  try{
+  writeFileSync(join(tree,'manifest.json'),JSON.stringify({manifest_version:3,name:'Public test extension',version}));
   mkdirSync(join(tree,'native-swap'));mkdirSync(join(tree,'wasm'));
   const wasm=Buffer.from('public wasm'),module=Buffer.from('public module '+variant);
   const value=publicProvenance(buildCommit,tuple);value.wasmSha256=tuple.wasmSha256??hash(wasm);

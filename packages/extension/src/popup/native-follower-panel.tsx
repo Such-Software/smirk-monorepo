@@ -99,7 +99,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const waiting=taker&&!terminal?takerWaiting(taker,u,q,clockTime):undefined;
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
  const postDeposit=phase&&['deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
- return <section data-testid="native-follower-panel" style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
+ return <section data-testid="native-follower-panel" data-native-pair={pair.id} data-native-phase={taker?.phase} data-native-busy={taker?String(busy):undefined} style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
   {!taker&&<h2>{props.reverseMaker?`Your ${q} offer`:'Browse peer offers'}</h2>}{view?.maker&&<p>A maker session is active. Return to My offers to continue it.</p>}{(!taker||props.reverseMaker)&&<p>{props.reverseMaker?`Pay ${q} and receive ${u}. You are the offer maker and protocol follower.`:`Receive ${u} and pay ${q}. Looking for offers on the relays selected under Advanced. This takes up to a minute and a half.`}</p>}
   {!taker&&<>
    <div><Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}

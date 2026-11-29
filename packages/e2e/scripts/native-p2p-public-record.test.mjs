@@ -83,3 +83,16 @@ test('actual synthetic encoding preserves the public interval and withholds the 
   const concat=readFileSync(join(out,'frames.concat'),'utf8');assert.ok(concat.includes('withheld.jpg'));assert.ok(concat.includes(frame));
  }finally{rmSync(out,{recursive:true,force:true});}
 });
+
+test('explicit recorder version binds staged provenance and the unpacked manifest',()=>{
+ const original=options();assert.equal(original['--version'],'0.3.2');
+ const args=Object.entries(original).flat();args[args.indexOf('--version')+1]='0.3.3';
+ const o=recordOptions(args),hash='d'.repeat(64);
+ const candidate=({expectedVersion})=>{assert.equal(expectedVersion,'0.3.3');return {version:expectedVersion,sourceCommit:o['--source'],run:o['--run'],chromeZip:{file:'chrome.zip',sha256:hash}};};
+ const prove=()=>({manifestVersion:'0.3.3',zip:{matchesDist:true,sha256:hash}});
+ const git=([op])=>op==='rev-parse'?o['--source']:'';
+ assert.equal(stagedRecordingProof(o,{candidate,prove,git}).candidate.version,'0.3.3');
+ refuses(()=>stagedRecordingProof(o,{candidate:arg=>({...candidate(arg),version:'0.3.2'}),prove,git}));
+ refuses(()=>stagedRecordingProof(o,{candidate,prove:()=>({...prove(),manifestVersion:'0.3.2'}),git}));
+ for(const version of ['0.3.4','0.3.3-beta','latest']){args[args.indexOf('--version')+1]=version;refuses(()=>recordOptions(args));}
+});
