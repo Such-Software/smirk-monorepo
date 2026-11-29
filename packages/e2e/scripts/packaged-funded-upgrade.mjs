@@ -1,4 +1,4 @@
-// Installed Chrome qualification for a disposable, old-source forward LTC/WOW follower.
+// Installed Chrome qualification for a disposable, old-source forward LTC/WOW or BTC/XMR follower.
 // Run --check-refusal with two unpacked builds to verify the untrusted-file boundary alone.
 // A synthetic producer calls qualifyFundedUpgrade directly; profile secrets stay in memory.
 import assert from 'node:assert/strict';
@@ -17,6 +17,10 @@ import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
 const backend = 'https://127.0.0.1:18443/api/v1';
 const endpoint = new URL(backend).origin;
 const hex = /^[0-9a-f]{64}$/;
+const assetsByPair = new Map([
+  ['ltc-wow', { privacy: 'WOW', utxo: 'LTC' }],
+  ['btc-xmr', { privacy: 'XMR', utxo: 'BTC' }],
+]);
 const baselineCommit = 'c598d23636a6d5d999565881cfad95502e404f2d';
 
 async function seedForRefusal({ worker, password }) {
@@ -65,6 +69,8 @@ export async function qualifyFundedUpgrade({
   candidate,
   closedControl,
   prepareOriginal,
+  pair = 'ltc-wow',
+  checkCounts = false,
   password,
 }) {
   if (typeof prepareOriginal !== 'function')
@@ -73,7 +79,17 @@ export async function qualifyFundedUpgrade({
     throw Error('Provide separate eligible candidate and closed control packages.');
   if (password !== undefined && (typeof password !== 'string' || !password.length))
     throw Error('Invalid disposable fixture password.');
-  return run({ baseline, candidate, closedControl, prepareOriginal, positive: true, password });
+  if (!assetsByPair.has(pair)) throw Error('Unsupported funded recovery pair.');
+  return run({
+    baseline,
+    candidate,
+    closedControl,
+    prepareOriginal,
+    positive: true,
+    pair,
+    checkCounts,
+    password,
+  });
 }
 
 async function run({
@@ -82,9 +98,14 @@ async function run({
   closedControl,
   prepareOriginal,
   positive,
+  pair = 'ltc-wow',
+  checkCounts = false,
   password = randomBytes(32).toString('base64url'),
 }) {
   assertPrivateCapture();
+  const { privacy, utxo } = assetsByPair.get(pair);
+  const evidencePath = '/api/v1/wallet/lws/' + privacy.toLowerCase() + '_evidence';
+  const otherEvidencePath = '/api/v1/wallet/lws/' + (privacy === 'XMR' ? 'wow' : 'xmr') + '_evidence';
   const dir = await mkdtemp(join(tmpdir(), 'smirk-funded-upgrade-'));
   const extension = join(dir, 'extension'),
     profile = join(dir, 'profile');
@@ -137,6 +158,8 @@ async function run({
         duringVerification = { xmr: 0, wow: 0 };
       let observing = false,
         exactReads = 0,
+        wrongChainReads = 0,
+        confirmationsFixture = false,
         unexpectedRequests = 0;
       await context.route(/^https?:/, (route) => {
         const request = route.request(),
@@ -174,9 +197,10 @@ async function run({
           return route.abort();
         }
         if (observing) {
+          if (url.origin === endpoint && url.pathname === otherEvidencePath) wrongChainReads++;
           const isDepositRead =
             url.origin === endpoint &&
-            url.pathname === '/api/v1/wallet/lws/wow_evidence' &&
+            url.pathname === evidencePath &&
             !url.search &&
             request.headers().authorization === 'Bearer ' + token &&
             request.method() === 'POST';
@@ -190,6 +214,25 @@ async function run({
               !body.ring_indices.length
             ) {
               exactReads++;
+              if (confirmationsFixture) {
+                // Simulated daemon-reported heights only. Native verification never runs below ten.
+                return route.fulfill({
+                  json: {
+                    asset: 'xmr',
+                    schema_version: 1,
+                    transaction: fixture.transactionId,
+                    transaction_blob: fixture.signedWireHex,
+                    inclusion_height: 100,
+                    tip_height: 108,
+                    output_indices: [1],
+                    tip_hash: 'ab'.repeat(32),
+                    blocks: [],
+                    outputs: [],
+                    ring: [],
+                  },
+                  headers: { 'access-control-allow-origin': '*' },
+                });
+              }
               return route.fulfill({
                 status: 503,
                 json: {
@@ -228,12 +271,23 @@ async function run({
             fixture.archive.length <= 32 * 1024 * 1024,
         );
         if (positive)
-          assert.ok(fixture.sourceCommit === baselineCommit && hex.test(fixture.transactionId));
+          assert.ok(
+            fixture.sourceCommit === baselineCommit &&
+              hex.test(fixture.transactionId) &&
+              (fixture.pair ?? 'ltc-wow') === pair,
+          );
+        if (pair === 'btc-xmr')
+          assert.ok(
+            pair === 'btc-xmr' &&
+              typeof fixture.signedWireHex === 'string' &&
+              fixture.signedWireHex.length <= 2_000_000 &&
+              /^(?:[a-f0-9]{2})+$/.test(fixture.signedWireHex),
+          );
         stage = 'independently identify synthetic startup keys';
         startupKeys = await expectedStartupRegistrationKeys(worker, password);
         stage = 'baseline wallet identity';
         await worker.evaluate(
-          async ({ fingerprint, backend }) => {
+          async ({ fingerprint, backend, pair }) => {
             const { smirk_keystore_v1: key } = await chrome.storage.local.get('smirk_keystore_v1');
             if (key?.fingerprint !== fingerprint) throw Error('Fixture identity differs.');
             await chrome.storage.local.set({
@@ -241,13 +295,13 @@ async function run({
               'smirk.swap-resume.v1': {
                 schema: 1,
                 fingerprint,
-                pair: 'ltc-wow',
+                pair,
                 fundsMayHaveLeft: true,
                 savedAt: Date.now(),
               },
             });
           },
-          { fingerprint: fixture.fingerprint, backend },
+          { fingerprint: fixture.fingerprint, backend, pair },
         );
       }
       stage = build + ' profile unlock';
@@ -272,6 +326,10 @@ async function run({
       await page.getByTestId('lockscreen-password-input').fill(password);
       await page.getByTestId('lockscreen-unlock-btn').click();
       stage = build + ' saved swap navigation';
+      if (i && pair === 'btc-xmr')
+        await expect(
+          page.getByTestId('legacy-swap-reminder').filter({ visible: true }).first(),
+        ).toContainText('BTC/XMR');
       await page
         .getByTestId(i ? 'review-legacy-swap' : 'native-resume-swap')
         .filter({ visible: true })
@@ -328,9 +386,24 @@ async function run({
           await expect(page.getByTestId(control)).toHaveCount(0);
         }
       } else if (positive) {
+        // The c598 wallet labels all follower archives WOW/LTC, even for an authenticated BTC/XMR owner.
+        // Demand the actual pair in the new UI and the actual privacy-chain evidence endpoint in both.
+        const displayedPrivacy = i === 0 ? 'WOW' : privacy,
+          displayedUtxo = i === 0 ? 'LTC' : utxo;
+        await expect(
+          section.getByRole('heading', {
+            name: displayedPrivacy + ' for ' + displayedUtxo + ' recovery',
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(section.getByTestId('native-saved-observe-deposit')).toHaveText(
+          'Verify original ' + displayedPrivacy + ' deposit',
+        );
         await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
         await expect(
-          section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
+          section.getByText(displayedPrivacy + ' deposit: ' + fixture.transactionId + '.', {
+            exact: true,
+          }),
         ).toBeVisible();
         await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
         await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
@@ -338,14 +411,44 @@ async function run({
         stage = build + ' verify original deposit against unavailable synthetic evidence';
         observing = true;
         await section.getByTestId('native-saved-observe-deposit').click();
-        await expect(section.getByTestId('native-saved-deposit-wait')).toContainText(
-          /not mined yet|waiting for confirmation/i,
-        );
+        await expect(section.getByTestId('native-saved-deposit-wait')).toBeVisible();
+        stage = build + ' verify authenticated transaction on ' + privacy + ' only';
+        assert.equal(wrongChainReads, 0);
         assert.equal(exactReads, 1);
+        const waiting = section.getByTestId('native-saved-deposit-wait');
+        if (!i) await expect(waiting).toContainText('The WOW lock is not mined yet');
+        else if (checkCounts)
+          await expect(waiting).toContainText('Waiting for confirmation evidence for the XMR deposit.');
+        else
+          await expect(waiting).toContainText(
+            new RegExp(
+              'The ' +
+                privacy +
+                ' deposit is waiting for confirmation|Waiting for confirmation evidence for the ' +
+                privacy +
+                ' deposit',
+            ),
+          );
+        if (pair === 'btc-xmr') {
+          stage = build + ' bounded XMR confirmation count below the payment floor';
+          confirmationsFixture = true;
+          await section.getByTestId('native-saved-observe-deposit').click();
+          await expect.poll(() => exactReads).toBe(2);
+          await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
+          if (i === 1 && checkCounts)
+            await expect(waiting).toContainText('XMR deposit: 9 of 10 confirmations.');
+          else
+            await expect(waiting).toContainText(
+              i === 0 ? 'The WOW lock is not mined yet' : 'The XMR deposit is waiting for confirmation',
+            );
+          assert.equal(wrongChainReads, 0);
+        }
         assert.equal(unexpectedRequests, 0);
         await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
         await expect(
-          section.getByText('WOW deposit: ' + fixture.transactionId + '.', { exact: true }),
+          section.getByText(displayedPrivacy + ' deposit: ' + fixture.transactionId + '.', {
+            exact: true,
+          }),
         ).toBeVisible();
         await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
         await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
@@ -389,7 +492,11 @@ async function run({
     }
     console.log(
       positive
-        ? 'The old and eligible packages restored the same synthetic signed deposit and kept payment actions gated after unavailable evidence. The eligible candidate rejected the tampered copy. The closed control refused that same archive as an incompatible generation.'
+        ? 'The old and eligible packages restored the same synthetic signed ' +
+            privacy +
+            ' deposit and kept payment actions gated after unavailable ' +
+            privacy +
+            ' evidence. The eligible candidate rejected the tampered copy. The closed control refused that same archive as an incompatible generation.'
         : 'Both installed packages refused the untrusted recovery file for the same synthetic wallet after Chrome restart. No funded checkpoint was tested.',
     );
   } catch (error) {
@@ -418,7 +525,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const [mode, baseline, candidate, ...extra] = process.argv.slice(2);
   if (mode === '--check-refusal' && baseline && candidate && !extra.length) {
     await run({ baseline, candidate, prepareOriginal: seedForRefusal, positive: false });
-  } else if (mode === '--check-original' && baseline && candidate && extra.length === 3) {
+  } else if (
+    ['--check-original', '--check-original-btc-xmr', '--check-original-btc-xmr-counts'].includes(mode) &&
+    baseline &&
+    candidate &&
+    extra.length === 3
+  ) {
     const [closedControl, donorDirectory, disposablePasswordFile] = extra;
     const { originalFundedProfile } = await import('./v032-funded-profile.mjs');
     const passwordBytes = await readFile(disposablePasswordFile);
@@ -429,6 +541,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         baseline,
         candidate,
         closedControl,
+        pair: mode.startsWith('--check-original-btc-xmr') ? 'btc-xmr' : 'ltc-wow',
+        checkCounts: mode === '--check-original-btc-xmr-counts',
         prepareOriginal: originalFundedProfile(donorDirectory),
         password: passwordBytes.toString('hex'),
       });
@@ -437,7 +551,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     }
   } else {
     throw Error(
-      'Use --check-refusal OLD NEW or --check-original OLD ELIGIBLE CLOSED_CONTROL SYNTHETIC_ROWS DISPOSABLE_PASSWORD_FILE.',
+      'Use --check-refusal OLD NEW or --check-original[-btc-xmr[-counts]] OLD ELIGIBLE CLOSED_CONTROL SYNTHETIC_ROWS DISPOSABLE_PASSWORD_FILE.',
     );
   }
 }
