@@ -1,6 +1,6 @@
 /**
  * Generate synthetic funded v0.3.2 custody, signed by the shipped wallet WASM.
- * Invoke with: node --import tsx packages/e2e/scripts/v032-funded-fixture.mjs <unpacked-old-Chrome> <new-private-directory>
+ * Invoke with: node --import tsx packages/e2e/scripts/v032-funded-fixture.mjs <unpacked-old-Chrome> <new-private-directory> [ltc-wow|btc-xmr]
  * Requires the repository Node dependencies and the offline Rust dependencies used by check-v032-native-recovery.py.
  * Keep only the three encrypted/credential test inputs that remain; remove the directory after both package checks.
  */
@@ -24,9 +24,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const revision = 'c598d23636a6d5d999565881cfad95502e404f2d';
-const [baselineArg, dirArg] = process.argv.slice(2);
-if (!baselineArg || !dirArg || process.argv.length !== 4)
-  throw Error('Supply the unpacked shipped Chrome release and a new private fixture directory.');
+const [baselineArg, dirArg, pair = 'ltc-wow'] = process.argv.slice(2);
+if (!baselineArg || !dirArg || process.argv.length > 5 || !['ltc-wow', 'btc-xmr'].includes(pair))
+  throw Error('Supply the unpacked shipped Chrome release and a new private fixture directory, optionally followed by ltc-wow or btc-xmr.');
+const asset = pair === 'btc-xmr' ? 'xmr' : 'wow';
 const baseline = resolve(baselineArg),
   dir = resolve(dirArg);
 const checkout = join(dir, 'source'),
@@ -100,13 +101,14 @@ try {
   );
   const { generateMnemonicPhrase, mnemonicToSeed } = await old('core/src/hd.ts');
   const { createKeystore, unlockKeystore, WalletKeystore } = await old('core/src/keystore.ts');
-  const { initializeWithArtifactDigest, walletWowSpend, monero } = await old('wasm/src/index.ts');
+  const { initializeWithArtifactDigest, walletPrivacySpend, monero } = await old('wasm/src/index.ts');
   const { selectFollowerWowInputs, buildFollowerWowPlan } = await old(
     'core/src/payments/wow-follower-plan.ts',
   );
   const {
     wowSpendPlanDigest,
-    wowLedgerNamespace,
+    privacyLedgerNamespace,
+    privacySpendKind,
     wowSpendContext,
     validateWowNativeSummary,
     validateWowLedgerSnapshot,
@@ -116,12 +118,14 @@ try {
     nativeFollowerOriginalNamespace,
     nativeFollowerBackupSourceFacts,
   } = await old('core/src/swaps/basicswap/follower-backup.ts');
+  const { nativePairFromAlgorithm } = await old('core/src/swaps/basicswap/chain-pair.ts');
   const { encodeSpendLedgerBackup } = await old('core/src/payments/spend-ledger-backup.ts');
   const { InMemoryStorage } = await old('core/src/state/platform.ts');
   const { publicOutputFixture } = await import(
     pathToFileURL(join(checkout, 'public-input.ts')).href
   );
   await initializeWithArtifactDigest(raw);
+  const signer = walletPrivacySpend.forAsset(asset);
   const phrase = generateMnemonicPhrase(),
     seed = mnemonicToSeed(phrase),
     pw = randomBytes(24);
@@ -146,7 +150,7 @@ try {
   secret.fill(0);
   worker = spawn(
     'python3',
-    [join(root, 'packages/core/scripts/check-v032-native-recovery.py'), '--synthetic-profile', dir],
+    [join(root, 'packages/core/scripts/check-v032-native-recovery.py'), '--synthetic-profile', dir, '--pair', pair],
     { cwd: root, stdio: 'ignore' },
   );
   workerExit = new Promise((resolve, reject) => {
@@ -169,7 +173,7 @@ try {
   const wallet = await unlockKeystore(key, hex(pw));
   const meta = await read('base-metadata.json'),
     request = await read('preparation.json'),
-    keys = wallet.keys.wow;
+    keys = wallet.keys[asset];
   const payment = {
     address: request.address,
     amount: request.amountAtoms,
@@ -201,9 +205,10 @@ try {
     {
       walletPublicSpend32: publicSpend,
       walletPublicView32: publicView,
-      changeAddress: wallet.addresses.wow,
+      changeAddress: wallet.addresses[asset],
     },
     payment,
+    asset,
   );
   const scopeParts = [id(), meta.baseCapsuleDigest32, meta.policyDigest32];
   const sha = createHash('sha256');
@@ -220,7 +225,7 @@ try {
     baseCapsuleDigest32: meta.baseCapsuleDigest32,
     queryDigest32,
   };
-  const namespace = wowLedgerNamespace(wallet.fingerprint),
+  const namespace = privacyLedgerNamespace(wallet.fingerprint, asset),
     genesis = id(),
     fence = id();
   const authority = {
@@ -237,7 +242,7 @@ try {
   };
   const row = {
     id32: id(),
-    kind: 'FollowerWow',
+    kind: privacySpendKind(asset, 'Follower'),
     phase: 'Reserved',
     plan,
     planDigest32: wowSpendPlanDigest(plan),
@@ -247,15 +252,23 @@ try {
     signed: null,
     observation: null,
   };
-  const snapshot = { schema: 1, namespace, genesis, revision: 1, fence, operations: [row] };
+  const snapshot = {
+    schema: 1,
+    ...(asset === 'xmr' ? { asset } : {}),
+    namespace,
+    genesis,
+    revision: 1,
+    fence,
+    operations: [row],
+  };
   const context = wowSpendContext(snapshot, row);
-  const prepared = walletWowSpend.prepare(
+  const prepared = signer.prepare(
     context,
     keys.privateViewKey.slice(),
     keys.privateSpendKey.slice(),
   );
   const ps = validateWowNativeSummary(prepared.summary, snapshot, row, prepared.prepared);
-  const signed = walletWowSpend.signExact(
+  const signed = signer.signExact(
     context,
     prepared.prepared.slice(),
     keys.privateViewKey.slice(),
@@ -268,7 +281,7 @@ try {
     prepared.prepared,
     signed.wire,
   );
-  walletWowSpend.validateSigned(
+  signer.validateSigned(
     context,
     prepared.prepared.slice(),
     signed.wire.slice(),
@@ -310,11 +323,12 @@ try {
     reopened = await owner.unlock(hex(pw));
   reopened.sessionExpiresAtMs = Date.now() + 180000;
   const ledger = snapshot,
-    codec = await owner.captureWowLedgerCodec(reopened);
+    codec = await owner.capturePrivacyLedgerCodec(reopened, asset);
   const encrypted = encodeSpendLedgerBackup(codec.seal(ledger));
   const source = await read('source.json'),
     locator = await read('locator.json'),
     metadata = await read('funded-metadata.json');
+  assert.equal(nativePairFromAlgorithm(source.algorithmId, 'follower-recovery').id, pair);
   const facts = nativeFollowerBackupSourceFacts(source);
   assert.ok(
     facts.source32 === metadata.source32 && facts.artifact32 === metadata.artifact32,
@@ -359,6 +373,7 @@ try {
       bytes: (await readFile(join(bound, 'funded-' + name))).toString('base64'),
     });
   await putJson('profile-install.json', {
+    pair,
     key,
     rows,
     ledger: encrypted,
