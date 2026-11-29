@@ -205,10 +205,13 @@ export async function recordGrinTx(entry: GrinTxJournalEntry): Promise<void> {
 export async function updateGrinTxStatus(
   slateId: string,
   status: GrinTxStatus,
+  fingerprint = scopeFingerprint,
 ): Promise<void> {
   try {
     await enqueue(async () => {
+      if (!fingerprint || scopeFingerprint !== fingerprint) return;
       const j = await loadJournal();
+      if (scopeFingerprint !== fingerprint) return;
       const existing = j.entries[slateId];
       if (!existing) return;
       j.entries[slateId] = { ...existing, status };

@@ -1,3 +1,4 @@
+import { updateGrinTxStatus } from './grin-tx-journal';
 import { parseRelayRef } from './relay-ref';
 import {
   api, ApiClient, WalletKeystore, chainProviders, BackendRelayChannel, selectSendChannel,
@@ -432,6 +433,22 @@ export class GrinSessionController {
       ...(['submission_intent', 'submission_unknown', 'submitted', 'legacy_preserved'].includes(record.phase) ? { broadcast: true } : {}) });
     this.assertCurrent();
   }
+  /** Activity is display-only. Resolve the exact slate inside the current wallet's sealed namespace. */
+  async openActivitySend(slateId: string, amount: bigint): Promise<GrinSessionSummary> {
+    this.assertCurrent();
+    const ref = { namespace: this.codec.namespace, slateId };
+    let record: GrinSessionRecord;
+    try { record = await this.store.read(ref); this.assertCurrent(); }
+    catch { throw new Error('This wallet could not open a saved exchange for this slate ID. Its activity entry is still available.'); }
+    const saved = grinSessionSummary(record);
+    if (saved.role !== 'initiator' || saved.flow !== 'send' || BigInt(saved.amount) !== amount)
+      throw new Error('The saved exchange does not match this outgoing payment. Check the slate ID and amount.');
+    if (saved.phase === 'legacy_preserved') throw new Error('This historical exchange has no verified signing history. Its record is available for inspection.');
+    if (saved.phase === 'cancelled') throw new Error('This exchange was already cancelled.');
+    try { this.assertRecordRoute(record); }
+    catch { throw new Error('Select the backend used for this exchange and open it again.'); }
+    return saved;
+  }
   async resume(ref: GrinSessionRef): Promise<GrinSessionSummary> {
     return await this.withSelection(async () => {
       let record = await this.store.read(ref); this.assertCurrent();
@@ -451,6 +468,7 @@ export class GrinSessionController {
       const cancelled = await this.store.cancelBeforeExposure(ref, record.revision); this.assertCurrent();
       if (grinReservationProjection(cancelled).spentCommits.length) await this.cleanupInactive(cancelled);
       else await grinOverlay.remove(ref.slateId);
+      this.assertCurrent(); await updateGrinTxStatus(ref.slateId, 'cancelled', this.codec.fingerprint);
       this.assertCurrent(); return grinSessionSummary(cancelled);
     });
   }

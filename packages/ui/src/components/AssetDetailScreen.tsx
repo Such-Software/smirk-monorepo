@@ -228,6 +228,7 @@ export interface AssetDetailScreenProps {
    *  mined deposit offers both actions, so a shell that wants both separate
    *  passes this. */
   onOpenSwap?: (row: AssetDetailTxRow) => void;
+  onOpenGrinSend?: (slateId: string, amount: bigint, signal: AbortSignal) => Promise<void>;
   /** Whether the shell has an explorer URL for this row. */
   hasExplorer?: (row: AssetDetailTxRow) => boolean;
   /** Fetch the transaction key for one of this wallet's sends, or null. */
@@ -272,6 +273,7 @@ export function AssetDetailScreen({
   onRetryHistory,
   onOpenExplorer,
   onOpenSwap,
+  onOpenGrinSend,
   hasExplorer,
   onRevealTxKey,
   tipHeight,
@@ -493,6 +495,9 @@ export function AssetDetailScreen({
             : onOpenExplorer
               ? { onOpenSwap: () => onOpenExplorer(selected) }
               : {})}
+          {...(onOpenGrinSend && selected.kind === 'grin' && selected.direction === 'out'
+            && selected.status === 'pending' && !selected.kernelExcess
+            ? { onOpenGrinSend: (signal: AbortSignal) => onOpenGrinSend(selected.slateId, selected.amountAtomic, signal) } : {})}
           {...(onRevealTxKey ? { onRevealTxKey: () => onRevealTxKey(selected) } : {})}
         />
       )}

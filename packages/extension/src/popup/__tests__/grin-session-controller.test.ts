@@ -7,7 +7,7 @@ import { InMemoryStorage } from '@smirk/core';
 import { SmirkApi } from '@smirk/core';
 import { createChainProviders } from '@smirk/core';
 import { SmirkGrinProvider } from '@smirk/core';
-import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
+import { GrinSessionStore, type GrinSessionRecord, GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
 import { GrinSessionController, grinBroadcastAccepted } from '../grin-session-controller';
 
 async function fixture() {
@@ -143,4 +143,31 @@ test('A 200 with the backend broadcast reply { ok: true } counts as submitted; a
   assert.equal(grinBroadcastAccepted({ status: 503, data: { ok: true } }), false);
   assert.equal(grinBroadcastAccepted({ status: 200, data: { ok: true }, error: 'x' }), false);
   assert.equal(grinBroadcastAccepted({ data: { ok: true } }), false);
+});
+
+
+test('Activity reads one outgoing slate from the current wallet namespace, even when two amounts match', async t => {
+  const f = await fixture();
+  const ctl = await GrinSessionController.open({ keystore: f.owner, wallet: f.wallet, client: f.client, registry: f.registry });
+  const codec = await f.owner.captureGrinSessionCodec(f.wallet);
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  const requested: string[] = [];
+  let phase: GrinSessionRecord['phase'] = 'awaiting_response';
+  t.mock.method(GrinSessionStore.prototype, 'read', async (ref: { namespace: string; slateId: string }) => {
+    assert.equal(ref.namespace, codec.namespace); requested.push(ref.slateId);
+    if (![first,second].some(id => id === ref.slateId)) throw new GrinSessionRefusal('storage');
+    return { namespace:codec.namespace, slateId:ref.slateId, role:'initiator', flow:'send', phase, exposed:true,
+      original:{ slateJson:JSON.stringify({amt:'2500000000',fee:'1000'}), armored:'public test slate',
+        counterparty:{channel:'manual',backendUrl:f.client.getBaseUrl(),apiStyle:f.client.getWalletApiStyle()} } };
+  });
+  try {
+    assert.equal((await ctl.openActivitySend(second, 2500000000n)).sessionRef.slateId,second);
+    assert.equal((await ctl.openActivitySend(first, 2500000000n)).sessionRef.slateId,first);
+    await assert.rejects(ctl.openActivitySend(second, 3n),/does not match/);
+    const absent = crypto.randomUUID();
+    await assert.rejects(ctl.openActivitySend(absent,2500000000n),/could not open/);
+    phase = 'legacy_preserved';
+    await assert.rejects(ctl.openActivitySend(second,2500000000n),/historical/);
+    assert.deepEqual(requested,[second,first,second,absent,second]);
+  } finally { await ctl.close(); f.owner.lock(); }
 });

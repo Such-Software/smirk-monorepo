@@ -156,3 +156,27 @@ for (const confirming of [true, false, undefined]) {
     else assert.doesNotMatch(root.textContent, /Claim sent, confirming/);
   });
 }
+
+test('pending GRIN sends of the same amount open only the selected slate after a reorder', async () => {
+  const first = 'aaaaaaaa-1234-4123-8123-aaaaaaaaaaaa';
+  const second = 'bbbbbbbb-1234-4123-8123-bbbbbbbbbbbb';
+  const row = (slateId: string): AssetDetailTxRow => ({ kind: 'grin', direction: 'out', amountAtomic: 2500000000n,
+    feeAtomic: 1000n, kernelExcess: null, slateId, status: 'pending', timestamp: '2026-11-29T12:00:00Z' });
+  const opened: string[] = [];
+  const display = (slates: string[]) => render(h(AssetDetailScreen, { assetId:'grin', balanceAtomic:0n,
+    history:slates.map(row), onBack() {}, async onOpenGrinSend(slateId, amount) {
+      assert.equal(amount,2500000000n); opened.push(slateId);
+      throw new Error('This wallet could not open a saved exchange for this slate ID.');
+    } }),root as never);
+  display([first,second]);
+  click(buttonsByText(root,/bbbbbb/)[0]!); await tick();
+  display([second,first]); await tick();
+  assert.match(byTestId(root,'tx-detail-sheet')!.textContent,new RegExp(second));
+  click(byTestId(root,'tx-detail-grin-send')!); await tick();
+  assert.deepEqual(opened,[second]);
+  assert.match(byTestId(root,'tx-detail-sheet')!.textContent,/could not open a saved exchange/);
+  click(byTestId(root,'tx-detail-close')!); await tick();
+  click(buttonsByText(root,/aaaaaa/)[0]!); await tick();
+  click(byTestId(root,'tx-detail-grin-send')!); await tick();
+  assert.deepEqual(opened,[second,first]);
+});

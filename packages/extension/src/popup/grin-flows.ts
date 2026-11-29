@@ -57,7 +57,7 @@ export function grinRecoveryTarget(saved: GrinSessionSummary): { id: string; rou
     : (saved.flow === 'send' ? 'grin-paste-incoming' : 'grin-pay-invoice');
   const fields = saved.role === 'initiator' && saved.flow === 'send'
     ? { fromAssetId: 'grin', amountText, toAddress: saved.counterparty?.slatepackAddress ?? saved.counterparty?.pubkeyHex ?? saved.counterparty?.userId ?? 'Saved counterparty',
-      grinSessionRef: saved.sessionRef, grinArmoredOutgoing: saved.armored, grinPhase: saved.phase,
+      grinSessionRef: saved.sessionRef, grinSlateId: saved.sessionRef.slateId, grinArmoredOutgoing: saved.armored, grinPhase: saved.phase,
       ...(saved.phase === 'legacy_preserved' ? { grinLegacyPreserved: true } : {}) }
     : { sessionRef: saved.sessionRef, phase: saved.phase, amountText, armoredIncoming: '',
       ...(saved.phase === 'reply_committed' || saved.role === 'initiator' ? { armoredOutgoing: saved.armored } : {}),

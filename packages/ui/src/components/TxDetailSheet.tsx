@@ -12,7 +12,7 @@
  * sees is testable without rendering; the component only lays it out.
  */
 
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { formatAmount } from '../format';
 import { copyText } from '../clipboard';
 import type { AssetDetailTxRow } from './AssetDetailScreen';
@@ -147,7 +147,7 @@ export function buildTxDetail(
       push('Kernel', row.kernelExcess, true);
       push('Slate ID', row.slateId, true);
       if (opts.explorerAvailable) actions.push('explorer');
-      return { title: out ? 'Sent GRIN' : 'Received GRIN', fields, actions };
+      return { title: out && row.status === 'pending' ? 'Pending GRIN send' : out ? 'Sent GRIN' : 'Received GRIN', fields, actions };
     }
     case 'pending-outgoing': {
       push('Direction', 'Sent');
@@ -218,15 +218,21 @@ export function TxDetailSheet({
   onClose,
   onOpenExplorer,
   onOpenSwap,
+  onOpenGrinSend,
   onRevealTxKey,
 }: {
   model: TxDetailModel;
   onClose: () => void;
   onOpenExplorer?: () => void;
   onOpenSwap?: () => void;
+  onOpenGrinSend?: (signal: AbortSignal) => Promise<void>;
   /** Resolve the transaction key, or null when none is on file or the wallet is locked. */
   onRevealTxKey?: () => Promise<string | null>;
 }) {
+  const [scope] = useState(() => new AbortController());
+  const [opening, setOpening] = useState(false);
+  const [grinError, setGrinError] = useState('');
+  useEffect(() => () => scope.abort(), [scope]);
   const [txKey, setTxKey] = useState<string | null>(null);
   const [txKeyMsg, setTxKeyMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -355,6 +361,13 @@ export function TxDetailSheet({
               Show transaction key
             </button>
           )}
+          {onOpenGrinSend && <button data-testid="tx-detail-grin-send" style={linkButton} disabled={opening} onClick={async () => {
+            setOpening(true); setGrinError('');
+            try { await onOpenGrinSend(scope.signal); }
+            catch (error) { if (!scope.signal.aborted) setGrinError(error instanceof Error ? error.message : 'The saved exchange could not be opened.'); }
+            finally { if (!scope.signal.aborted) setOpening(false); }
+          }}>Open pending exchange</button>}
+          {grinError && <p role="status">{grinError}</p>}
           {model.actions.includes('open-swap') && onOpenSwap && (
             <button style={linkButton} onClick={onOpenSwap}>
               Open swap status

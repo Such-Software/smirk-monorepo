@@ -56,6 +56,7 @@ export function AssetDetailRoute({
   onReceive,
   onTip,
   onTipClaim,
+  onOpenGrinSend,
   resolveIcon,
 }: {
   assetId: string;
@@ -67,6 +68,7 @@ export function AssetDetailRoute({
   onRefresh: () => Promise<void>;
   onBack: () => void;
   onSend: () => void;
+  onOpenGrinSend?: (slateId: string, amount: bigint, signal: AbortSignal) => Promise<void>;
   onReceive: () => void;
   onTip: () => void;
   /** Claim a received tip from this asset's history. Reuses the
@@ -277,6 +279,7 @@ export function AssetDetailRoute({
       {...(historyError !== null
         ? { historyError, onRetryHistory: () => setReloadKey((k) => k + 1) }
         : {})}
+      {...(onOpenGrinSend ? { onOpenGrinSend } : {})}
       onBack={onBack}
       onSend={onSend}
       onReceive={onReceive}

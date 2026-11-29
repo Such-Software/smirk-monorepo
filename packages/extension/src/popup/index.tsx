@@ -3306,7 +3306,9 @@ function HomeRouter({
   </div>;
 
   // route.current is e.g. "home", "home/send", "home/receive", "home/asset/btc"
-  if (route.current === 'home/send' || route.current.startsWith('home/send/asset/')) {
+  const activitySlateId = /^home\/send\/grin-exchange\/([a-f0-9-]{36})$/.exec(route.current)?.[1];
+  const activityWizardId = (slateId: string) => `grin-exchange-${wallet.fingerprint}-${slateId}`;
+  if (route.current === 'home/send' || route.current.startsWith('home/send/asset/') || activitySlateId) {
     // Same as Receive: arriving from a coin's detail screen preselects that
     // coin. Without it, tapping a coin and then Send drops you on the asset
     // chooser, asking which coin you meant when you just told it.
@@ -3318,6 +3320,8 @@ function HomeRouter({
       <WowPaymentRecoveryPanel wallet={wallet} />
       <WowPaymentRecoveryPanel wallet={wallet} asset="xmr" />
       <SendWizard
+        key={activitySlateId ?? 'send'}
+        {...(activitySlateId ? { savedGrin: { slateId: activitySlateId, wizardId: activityWizardId(activitySlateId) } } : {})}
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}
         // Filter to assets that are both (a) sendable per registry AND
         // (b) not hidden by the user. The chooser should never list
@@ -3692,7 +3696,7 @@ function HomeRouter({
         onGrinCancel={async ({ sessionRef }) => {
           assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
-        onExit={() => void navigate('home')}
+        onExit={() => void navigate(activitySlateId ? 'home/asset/grin' : 'home')}
         resolveIcon={resolveIcon}
       />
       </>
@@ -3812,6 +3816,27 @@ function HomeRouter({
         onBack={() => void navigate('home')}
         onSend={() => void navigate(`home/send/asset/${drilldownAssetId}`)}
         onReceive={() => void navigate(`home/receive/asset/${drilldownAssetId}`)}
+        {...(drilldownAssetId === 'grin' ? { onOpenGrinSend: async (slateId: string, amount: bigint, signal: AbortSignal) => {
+          const current = () => { if (signal.aborted) throw new Error('The activity selection changed.'); assertDialogCurrent(); };
+          current(); const controller = await getGrinController();
+          try {
+            const saved = await controller.openActivitySend(slateId, amount);
+            current(); controller.assertCurrent();
+            const { wizard } = grinRecoveryTarget(saved);
+            const id = activityWizardId(slateId);
+            await store.update(state => {
+              current(); controller.assertCurrent();
+              // Preserve a typed response only for this authenticated wallet and slate.
+              const prior = [state.wizards[id], state.wizards.send].find(w => {
+                const ref = w?.fields.grinSessionRef as { namespace?: unknown; slateId?: unknown } | undefined;
+                return ref?.slateId === slateId && ref.namespace === saved.sessionRef.namespace;
+              });
+              if (typeof prior?.fields.grinPastedS2 === 'string') wizard.fields.grinPastedS2 = prior.fields.grinPastedS2;
+              state.wizards[id] = wizard;
+            });
+            current(); await navigate(`home/send/grin-exchange/${slateId}`);
+          } finally { await controller.close(); }
+        } } : {})}
         // Carry the asset id forward as a route segment so the Tip
         // composer pre-selects this coin instead of defaulting to
         // whatever has the largest balance.

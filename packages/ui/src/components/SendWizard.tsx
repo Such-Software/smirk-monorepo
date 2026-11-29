@@ -167,6 +167,8 @@ export interface SendWizardProps {
    * Ignored if a draft is already in progress, so resuming never retargets.
    */
   initialAssetId?: string;
+  /** An Activity entry reuses this wizard under its own wallet and slate, preserving the ordinary Send draft. */
+  savedGrin?: { wizardId: string; slateId: string };
   assetIds: string[];
 
   /**
@@ -327,7 +329,7 @@ const TOTAL_STEPS = SEND_RECEIPT_STEP; // 0=asset 1=address 2=compose 3=review (
 const AUTO_DISMISS_SECS = 12;
 
 export function SendWizard(props: SendWizardProps) {
-  const wizard = useWizard<SendFields>(WIZARD_ID, {});
+  const wizard = useWizard<SendFields>(props.savedGrin?.wizardId ?? WIZARD_ID, {});
   const fields = wizard.fields;
 
   const [grinLoaded, setGrinLoaded] = useState(false);
@@ -336,10 +338,12 @@ export function SendWizard(props: SendWizardProps) {
     if (!fields.grinSessionRef) { setGrinLoaded(true); return; }
     setGrinLoaded(false);
     const ref = fields.grinSessionRef;
+    if (props.savedGrin && ref.slateId !== props.savedGrin.slateId) { setOpenError('The saved slate changed. Reopen the payment from Activity.'); return; }
     void (async () => {
       if (!props.onGrinResume) throw new Error('Saved Grin exchange cannot be opened.');
       const saved = await props.onGrinResume(ref);
       if (!live) return;
+      if (saved.phase === 'cancelled') { setOpenError('This Grin exchange was already cancelled.'); return; }
       await wizard.patchFields({ grinArmoredOutgoing: saved.armored, grinFeeAtomic: saved.fee, grinPhase: saved.phase });
       if (live) setGrinLoaded(true);
     })().catch(() => { if (live) setOpenError('Saved Grin state is preserved but could not be opened.'); });
@@ -362,6 +366,9 @@ export function SendWizard(props: SendWizardProps) {
     return () => { alive = false; };
   }, []);
 
+  if (props.savedGrin && (!fields.grinSessionRef || fields.grinSessionRef.slateId !== props.savedGrin.slateId || !fields.grinPhase || fields.fromAssetId !== 'grin')) {
+    return <div><FieldError>This saved payment is unavailable. Reopen it from Grin Activity.</FieldError><Button onClick={props.onExit}>Close</Button></div>;
+  }
   if (openError) return <div><FieldError>{openError}</FieldError><Button onClick={props.onExit}>Close</Button></div>;
   if (!ready || !wizard.active || (fields.grinSessionRef && !grinLoaded)) {
     return <FullPageStatus>Loading…</FullPageStatus>;
@@ -386,7 +393,7 @@ export function SendWizard(props: SendWizardProps) {
         step={step}
         totalSteps={TOTAL_STEPS}
         onCancel={() => void exit(wizard, props.onExit)}
-        {...(step > 0 ? { onBack: () => {
+        {...(props.savedGrin ? { onBack: props.onExit } : step > 0 ? { onBack: () => {
           if (step === 1 && props.initialAssetId === fields.fromAssetId) void exit(wizard, props.onExit);
           else void wizard.back();
         } } : {})}
@@ -543,6 +550,7 @@ export function SendWizard(props: SendWizardProps) {
               ? { feeAtomic: BigInt(fields.grinFeeAtomic) }
               : {})}
             onBuild={async ({ amountAtomic, toAddress }) => {
+              if (props.savedGrin) return { ok: false, error: 'The saved slate is unavailable. Reopen this payment from Activity.' };
               if (!props.onGrinBuildSlate) {
                 return {
                   ok: false,
@@ -598,9 +606,11 @@ export function SendWizard(props: SendWizardProps) {
             }}
             onCancel={async () => {
               if (props.onGrinCancel && fields.grinSessionRef) {
-                await props.onGrinCancel({
-                  sessionRef: fields.grinSessionRef,
-                });
+                try { await props.onGrinCancel({ sessionRef: fields.grinSessionRef }); }
+                catch {
+                  await wizard.patchFields({ grinExchangeError: 'This exchange could not be cancelled. Reopen it from Activity to check its current state.' });
+                  return;
+                }
               }
               // Clear the Grin-specific persisted state before exiting.
               await wizard.patchFields({
