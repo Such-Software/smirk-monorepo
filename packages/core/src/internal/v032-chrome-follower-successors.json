@@ -1,0 +1,14 @@
+[
+  {
+    "nativeInputsDigest32": "e92747b54e4406cb8c1c026e18d96234436d29c909ecb8f759a78bf207aa9079",
+    "productWasmDigest32": "f99588393a38a894ca872c40fe7d669e8891acde1a16325d4e885422aacb8d2e",
+    "productGlueDigest32": "66ec8eb221f6b75f29ee11286822ceb356e0d478497b82b98c3fe4798d1df376",
+    "walletWasmDigest32": "0338277d290498ffb87c85abd0f3631b0c4ff498ef94a20bc63e1b904c84457b"
+  },
+  {
+    "nativeInputsDigest32": "e92747b54e4406cb8c1c026e18d96234436d29c909ecb8f759a78bf207aa9079",
+    "productWasmDigest32": "1cbe655983af7c22e9aa3608a2e69e734f19e2ec9a61ca9e24995a22698953b9",
+    "productGlueDigest32": "5358f2c644b0608356afd3f298755f860e3509269eaf7d231aec5b146eccae64",
+    "walletWasmDigest32": "7dcbd380beeeb03c2e5ac6500420862f8196d01158c0bde1af82054bb6301723"
+  }
+]

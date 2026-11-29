@@ -1,3 +1,4 @@
+import successorProducts from './v032-chrome-follower-successors.json' with {type:'json'};
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativePairAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
 /** Exact retained-generation compatibility, never initial funding authority. */
 import {currentHistoricalLeaderSupport} from './native-ordinary-leader-admission';
@@ -44,17 +45,11 @@ const v032ChromeFollower = Object.freeze({
  productGlueDigest32:'d732baa3f230bd922a4c6627e8714f5a373ab4120a566ebc9a61288a8dda2ab1',
  walletWasmDigest32:'d986cbcc324aed244b948ef28f9b5ae78429f8baf61aab72ace26e952c8f310f',
 });
-// Exact native and wallet products from the 68879aae Chrome native product.
-const v033ChromeFollower = Object.freeze({
- nativeInputsDigest32:'e92747b54e4406cb8c1c026e18d96234436d29c909ecb8f759a78bf207aa9079',
- productWasmDigest32:'f99588393a38a894ca872c40fe7d669e8891acde1a16325d4e885422aacb8d2e',
- productGlueDigest32:'66ec8eb221f6b75f29ee11286822ceb356e0d478497b82b98c3fe4798d1df376',
- walletWasmDigest32:'0338277d290498ffb87c85abd0f3631b0c4ff498ef94a20bc63e1b904c84457b',
-});
+const v033ChromeFollowers = successorProducts.map(product => Object.freeze({...product}));
 export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
  if(role!=='follower'||surface!=='browser'||(pair!==LEGACY_NATIVE_CHAIN_PAIR && pair!==nativePairFromAssets('btc','xmr'))
-  ||!sameNativeHistoricalTuple(expected,v032ChromeFollower)||!sameNativeHistoricalTuple(loaded,v033ChromeFollower))return false;
+  ||!sameNativeHistoricalTuple(expected,v032ChromeFollower)||!v033ChromeFollowers.some(product => sameNativeHistoricalTuple(loaded,product)))return false;
  const algorithm=nativePairAlgorithm(pair,'follower-recovery');
  const archived=Object.getOwnPropertyDescriptors(expected as Record<string,unknown>),current=Object.getOwnPropertyDescriptors(loaded as Record<string,unknown>);
  return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40

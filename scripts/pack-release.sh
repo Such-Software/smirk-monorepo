@@ -60,7 +60,9 @@ pack() {                    # pack <output.zip>
 build_variant() {           # build_variant <chrome|firefox>
   local variant="$1"
   make "ext-$variant" >/dev/null
-  node scripts/check-public-native-product.mjs "$DIST"
+  local recovery_args=()
+  if [[ "$variant" == chrome && "$VERSION" == 0.3.3 ]]; then recovery_args+=(--v032-chrome-recovery); fi
+  node scripts/check-public-native-product.mjs "$DIST" ${recovery_args[@]+"${recovery_args[@]}"}
   cp "$DIST/native-swap/provenance.json" "$OUT/PUBLIC-NATIVE-PROVENANCE-$variant.json"
   pack "$OUT/smirk-wallet-$variant-v$VERSION.zip"
 }

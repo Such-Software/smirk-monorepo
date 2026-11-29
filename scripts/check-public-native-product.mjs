@@ -11,6 +11,12 @@ const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const commit=value=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(value)&&/[1-9a-f]/.test(value);
 const tupleKeys=['selector','bindingsVersion','sourceManifestSha256','moduleSha256','wasmSha256','qualificationSha256','walletWasmSha256','walletJavascriptSha256'];
+export function checkChromeFollowerSuccessor(value) {
+ const successors=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v032-chrome-follower-successors.json',import.meta.url),'utf8'));
+ const fields={nativeInputsDigest32:'sourceManifestSha256',productWasmDigest32:'wasmSha256',productGlueDigest32:'moduleSha256',walletWasmDigest32:'walletWasmSha256'};
+ need(successors.some(row=>Object.entries(fields).every(([policy,provenance])=>hex(row[policy])&&row[policy]===value[provenance])),
+  'Chrome binaries have no qualified v0.3.2 funded follower recovery tuple');
+}
 export function provenanceNativeTuple(value) {return Object.fromEntries(tupleKeys.map(key=>[key,value[key]]));}
 export function publicNativeTuple(original,walletWasmSha256,walletJavascriptSha256) {
  return {selector:original.selector,bindingsVersion:original.bindingsVersion,sourceManifestSha256:original.sourceManifest.sha256,
@@ -104,6 +110,7 @@ export function checkPublicNativeProduct(directory,expected) {
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
- try{need(process.argv.length===3,'one staged frontend directory required');const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');checkPublicNativeProduct(process.argv[2],publicNativeEnvironment(root));console.log('Verified staged public native product; initial authoring is closed.');}
+ try{const checkRecovery=process.argv[3]==='--v032-chrome-recovery';
+  need(process.argv.length===(checkRecovery?4:3),'expected staged frontend directory and optional Chrome recovery check');const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');const value=checkPublicNativeProduct(process.argv[2],publicNativeEnvironment(root));if(checkRecovery)checkChromeFollowerSuccessor(value);console.log('Verified staged public native product; initial authoring is closed.');}
  catch(error){console.error(error.message);process.exitCode=1;}
 }
