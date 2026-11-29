@@ -205,12 +205,13 @@ export class ApiClient {
   }
 
   /** Pin one authenticated destination for an explicitly approved future disclosure. */
-  captureAuthenticatedBackend(): Readonly<{ url: string; current(): boolean }> | null {
+  captureAuthenticatedBackend(): Readonly<{ url: string; sameDestination(): boolean; current(): boolean }> | null {
     const identity = () => (globalThis as Record<string, unknown>)[GLOBAL_AUTH_SESSION_KEY];
     const session = identity(), generation = this.backendGeneration, url = this.baseUrl;
     if (!session || !getGlobalToken() || this.isSessionRejected()) return null;
     return Object.freeze({
       url,
+      sameDestination: () => this.backendGeneration === generation,
       current: () => identity() === session && this.backendGeneration === generation && !this.isSessionRejected(),
     });
   }

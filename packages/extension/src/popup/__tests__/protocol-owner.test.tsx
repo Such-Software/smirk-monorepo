@@ -1,3 +1,4 @@
+import { TakerWatchReviewPending } from '../native-watch-consent';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,nativeChainPair,nativeOfferAmountsAccepted} from '@smirk/core';
 import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 /** Real disposable wallet and foreground controller guards, no browser storage actor. */
@@ -1262,7 +1263,9 @@ test('existing scoped initializer fast path does not touch full-root or WASM inp
 
 
 /** Actual fixed controller orchestration with typed-port models, no native or funding grant. */
-async function followerWowControllerModel(){
+async function followerWowControllerModel(authReview?:{
+ capture():{url:string;sameDestination():boolean;current():boolean}|null;review?(label:string):void;
+}){
  const source=ts.createSourceFile('owner.tsx',await readFile(new URL('../protocol-owner.tsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),selected:ts.FunctionDeclaration[]=[];
  const names=['withFollowerWowAdmission','prepareWowDeposit','broadcastWowDeposit','reconcileWowDeposit','recoveryAction'];
  const visit=(node:ts.Node)=>{if(ts.isFunctionDeclaration(node)&&names.includes(node.name?.text??''))selected.push(node);ts.forEachChild(node,visit)};visit(source);
@@ -1275,7 +1278,7 @@ async function followerWowControllerModel(){
  const admission:any={async close(){events.push('close')}},reference={},summary={operation32:'11'.repeat(32),planDigest32:'22'.repeat(32),phase:'Signed'};
  const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
  const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
- const deps={current,s,p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
+ const deps={TakerWatchReviewPending,current,s,api:{captureAuthenticatedBackend:()=>authReview?.capture()},p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label);authReview?.review?.(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
  const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,recoveryAction}`)(deps);
  return {api,current,prompts,passwordChecks,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
 }
@@ -1285,7 +1288,7 @@ test('a fresh offer watch approval only covers its own authenticated recovery re
   let authenticated=true, sent=0;
   f.current.offerDigest32='ab'.repeat(32);f.current.ownerSession32='cd'.repeat(32);
   if(mode!=='historical')f.current.watchConsent={offerDigest32:f.current.offerDigest32,
-   ownerSession32:f.current.ownerSession32,backend:{current:()=>authenticated}};
+   ownerSession32:f.current.ownerSession32,backend:{url:'https://selected.example/api',sameDestination:()=>true,current:()=>authenticated}};
   // Matching interest in an offer only records consent. Registration occurs inside native preparation.
   assert.equal(sent,0);
   if(mode==='changed-offer')f.current.offerDigest32='ef'.repeat(32);
@@ -1305,6 +1308,30 @@ test('a fresh offer watch approval only covers its own authenticated recovery re
   }
  };
  for(const mode of ['same','changed-offer','changed-session','changed-auth','during-register','historical'] as const)await run(mode);
+});
+test('same-offer credential refresh requires explicit current-session approval before any watch write',async()=>{
+ const url='https://selected.example/api';
+ let accepted=false, issued=0, permitted=true, writes=0, destination=true;
+ const refreshed={url,sameDestination:()=>destination,current:()=>permitted&&destination};
+ const f=await followerWowControllerModel({
+  capture(){issued++;return permitted?refreshed:null},
+  review(label){assert.equal(label,'Review swap deposit access');if(!accepted)throw new Error('declined');},
+ });
+ f.current.offerDigest32='ab'.repeat(32);f.current.ownerSession32='cd'.repeat(32);
+ f.current.watchConsent={offerDigest32:f.current.offerDigest32,ownerSession32:f.current.ownerSession32,
+  backend:{url,sameDestination:()=>destination,current:()=>false}};
+ const register=()=>f.api.recoveryAction('prepare-recovery','Prepare recovery',async()=>{
+  f.current.recoveryAction.assertCurrent();writes++;
+ });
+ permitted=false;await assert.rejects(register());
+ assert.deepEqual(f.prompts,[]);assert.equal(writes,0);
+ permitted=true;await assert.rejects(register());
+ assert.deepEqual(f.prompts,['Review swap deposit access']);assert.equal(writes,0);
+ assert.ok(!f.events.includes('owner-close'));
+ accepted=true;await register();
+ assert.equal(writes,1);assert.equal(issued,3);assert.equal(f.current.watchConsent.backend,refreshed);
+ assert.deepEqual(f.passwordChecks,['Prepare recovery']);
+ destination=false;await assert.rejects(register());assert.equal(writes,1);assert.equal(issued,3);
 });
 test('approved funding covers the exact signed broadcast and preserves the wallet password policy',async()=>{
  const f=await followerWowControllerModel();

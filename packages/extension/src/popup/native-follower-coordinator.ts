@@ -11,6 +11,7 @@ export type EvidenceProbeAnswer=EvidenceProbe|ProbeOutcome;
 import type { NativeMakerCachedFrame } from './native-maker-coordinator';
 import type { NativeMakerRelayDelivery, NativeMakerRelayListener } from './native-maker-relay';
 import { UnrelatedFollowerRelease, type FollowerClaimCredit } from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
+import { TakerWatchReviewPending } from './native-watch-consent';
 import type { OwnedInitialActiveFollowerHandle, NativeFollowerFrame, NativeFollowerEconomicResult, NativeFollowerLtcRequest } from './protocol-owner';
 import type {ReversePresentation} from './native-reverse-coordinator-base';
 
@@ -139,7 +140,7 @@ export class NativeFollowerCoordinator {
   #run(operation:()=>Promise<void>,producer=true):Promise<void>{
     this.#check();if(this.#busy||this.#receiving||this.#emitting||this.#acquiring)return Promise.reject(new NativeFollowerCoordinatorRefusal('busy'));this.#busy=true;
     const pending=Promise.resolve().then(()=>{this.#check();return operation();}).then(()=>{this.#check();}).catch(error=>{
-      if(producer)void this.close().catch(()=>{});throw error;
+      if(producer && !(this.#phase==='lock-retained' && error instanceof TakerWatchReviewPending))void this.close().catch(()=>{});throw error;
     }).finally(()=>{this.#busy=false;this.#drain();this.#emit();}).then(()=>{this.#check();});
     this.#track(pending);this.#emit();return pending;
   }

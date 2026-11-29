@@ -44,6 +44,7 @@ import { assertFirstNativeLeaderOriginal, bindFirstNativeLeaderOriginal, claimFi
 /** Foreground-owned native swap journals and settlement operations. */
 import { render } from 'preact';
 import { readyBackupMetadata, assertBackupMetadataUnchanged, nativeBackupArtifactSource } from './native-settlement-backup-export';
+import { TakerWatchReviewPending } from './native-watch-consent';
 import { NativeSwapForeground, NativeSwapForegroundRefusal, type NativeSwapForegroundScope } from './native-swap-foreground';
 import {NativeMakerIssuedFrames as MakerFrames} from './native-maker-issued-frames';
 import { NativeMakerCoordinator, type NativeMakerPublication, type NativeMakerCachedFrame, type NativeMakerIo } from './native-maker-coordinator';
@@ -3832,13 +3833,18 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
     async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string,authorization:'spend'|'observe'='spend',newBroadcast=false):Promise<T>{
       if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted
         ||authorization==='observe'&&!['observe-deposit','observe-claim-credit'].includes(kind))return fail('capability');
-      const watch = kind === 'prepare-recovery' ? current.watchConsent : undefined;
-      const checkWatch = () => {
+      let watch = kind === 'prepare-recovery' ? current.watchConsent : undefined;
+      const checkWatchOwner = () => {
         if (watch && (current.watchConsent !== watch || current.reverse || current.campaign ||
             current.ownerSession32 !== watch.ownerSession32 || current.offerDigest32 !== watch.offerDigest32 ||
-            !watch.backend.current())) return fail('capability');
+            !watch.backend.sameDestination())) return fail('capability');
+      };
+      const checkWatch = () => {
+        checkWatchOwner();
+        if (watch && !watch.backend.current()) return fail('backend');
       };
       current.busy=true;let capability:object|undefined,staged=false,preparingDeposit=false;
+      let reviewingWatch=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
         if(authorization==='spend'){
@@ -3851,6 +3857,21 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
               || approved.receiveAddress !== s.wallet.addresses[s.pair.utxo])) return fail('capability');
           };
           checkApproval();
+          checkWatchOwner();
+          if (watch && !watch.backend.current()) {
+            // A credential refresh can occur while the peer lock confirms. Only explicit
+            // consent can attach this original offer to the new authenticated session.
+            reviewingWatch=true;
+            const refreshed=api.captureAuthenticatedBackend();
+            if (!refreshed || refreshed.url!==watch.backend.url) return fail('backend');
+            await confirmTradeStage('Review swap deposit access',s,
+              `Your sign-in changed. Allow ${refreshed.url} to use this swap’s joint view key to see its ${s.pair.privacy.toUpperCase()} deposits?`,scope);
+            scope.assertCurrent();s.checkOwner();checkWatchOwner();
+            if (!refreshed.current()) return fail('backend');
+            watch=Object.freeze({...watch,backend:refreshed});
+            current.watchConsent=watch;
+            reviewingWatch=false;
+          }
           checkWatch();
           if (!watch && (!approved || !coveredAction)) await confirmTradeStage(label,s,description,scope);
           scope.assertCurrent();
@@ -3879,7 +3900,11 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           current.active=stage;capability=Object.freeze({type:'foreground-follower-stage-capability'});followerStages.set(capability,stage);return current.reverse?current.reverse.stageCapability(capability):capability;
         };
         recoveryClaims.set(current,claim);action.assertCurrent();preparingDeposit=kind==='fund-wow';const result=await work();action.assertCurrent();return result;
-      }catch(error){const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup,preparingDeposit);}
+      }catch(error){
+        // No native recovery work has started while re-reviewing refreshed credentials.
+        if(reviewingWatch)throw new TakerWatchReviewPending();
+        const cleanup:unknown[]=[];try{await managed.close();}catch(failure){cleanup.push(failure);}return throwFollowerFailure(error,cleanup,preparingDeposit);
+      }
       finally{if(capability)followerStages.delete(capability);recoveryClaims.delete(current);delete current.active;delete current.recoveryAction;if(staged)s.endStage();current.busy=false;}
     }
     async function economicAction(action:FollowerEconomicAction,label:string,frame?:Uint8Array):Promise<NativeFollowerEconomicResult>{

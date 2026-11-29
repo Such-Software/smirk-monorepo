@@ -1,3 +1,4 @@
+import { TakerWatchReviewPending } from '../native-watch-consent';
 /** Coordinator properties use modeled native handles and relay terminals, not cryptographic authority. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,6 +46,20 @@ function fixture(){const abort=new AbortController(),calls:Record<string,number>
  return {coordinator,owner,io,abort,calls,sent,parent,frame,acceptance,peer:()=>peer,deliver(wire:Uint8Array){assert(receiver);receiver(wire);},advance:(seconds:number)=>{now+=seconds;},listenHook:(hook:()=>void)=>{listenHook=hook;},holdDeposit(){holdDeposit=deferred();return holdDeposit;}};
 }
 async function accepted(f:ReturnType<typeof fixture>){await f.coordinator.prepareConnect();await f.coordinator.publish('connect');f.coordinator.listen();f.deliver(f.frame('ack').wire);await f.coordinator.acceptAck(f.coordinator.view().acks[0]!.digest32);await f.coordinator.prepareBid();await f.coordinator.publish('bid');for(const n of [4,2,null,1,3])f.deliver(f.acceptance(n));f.coordinator.verifyAccept(f.parent);await f.coordinator.prepareMsg3(f.parent);await f.coordinator.publish('msg3');}
+test('a refreshed watch review can be retried on the retained lock without publishing another bid',async()=>{
+ const f=fixture();
+ await accepted(f);
+ f.deliver(f.frame('msg4').wire);
+ await f.coordinator.retainLock(f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32);
+ const original=f.owner.prepareRecovery.bind(f.owner);
+ let approved=false;
+ f.owner.prepareRecovery=async()=>{if(!approved)throw new TakerWatchReviewPending();await original();};
+ await assert.rejects(f.coordinator.prepareRecovery(),TakerWatchReviewPending);
+ assert.equal(f.coordinator.view().phase,'lock-retained');
+ approved=true;await f.coordinator.prepareRecovery();
+ assert.equal(f.coordinator.view().phase,'recovery-ready');
+ await f.coordinator.close();
+});
 test('a fresh follower learns the funding cutoff only after retaining the verified peer lock', async()=>{
  const f=fixture();
  await accepted(f);

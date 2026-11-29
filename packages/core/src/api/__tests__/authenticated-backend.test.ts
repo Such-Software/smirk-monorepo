@@ -15,6 +15,7 @@ test('authenticated backend approval expires on credential replacement, rejectio
     b.setAccessToken('fixture-b');
     b.setAccessToken('fixture-a');
     assert.equal(original.current(), false);
+    assert.equal(original.sameDestination(), true);
 
     const beforeRejection = a.captureAuthenticatedBackend()!;
     b.setTransport(async () => new Response('{}', {status:401}));
@@ -29,6 +30,7 @@ test('authenticated backend approval expires on credential replacement, rejectio
     a.setBaseUrl('https://a.example/api');
     a.setAccessToken('fixture-a');
     assert.equal(beforeSelection.current(), false);
+    assert.equal(beforeSelection.sameDestination(), false);
 
     let writes = 0;
     a.setTransport(async () => { writes++; return new Response('{}'); });
