@@ -17,6 +17,11 @@ test('a reopened recovery re-checks the chain before any payment action is offer
   assert.match(byTestId(root,'native-saved-dispatch-claim')!.textContent,/BTC/);
   for(const id of ['native-saved-dispatch-claim','native-saved-retry-claim','native-saved-dispatch-wow-sweep','native-saved-sign-sweep'])assert.ok(isDisabled(byTestId(root,id)!),id);
   assert.ok(!isDisabled(byTestId(root,'native-saved-observe-deposit')!));click(byTestId(root,'native-saved-observe-deposit')!);assert.deepEqual(actions,['observe-deposit']);
+  for (const [confirmations, label] of [[null,'Waiting for confirmation evidence for the XMR deposit.'], [0,'XMR deposit: 0 of 10 confirmations.'], [9,'XMR deposit: 9 of 10 confirmations.']] as const) {
+   render(h(NativeFollowerRecoveryPanel,{...props,view:{...view,depositWait:{state:'pending',confirmations,checkedAt:null}}} as never),root as never);
+   assert.equal(byTestId(root,'native-saved-deposit-wait')!.textContent,label);
+   assert.ok(isDisabled(byTestId(root,'native-saved-dispatch-claim')!));
+  }
   render(h(NativeFollowerRecoveryPanel,{...props,view:{...view,phase:'deposit-verified'}} as never),root as never);
   assert.equal(byTestId(root,'native-saved-check-first'),null);assert.ok(!isDisabled(byTestId(root,'native-saved-retry-claim')!));
  }finally{render(null,root as never);restore();}

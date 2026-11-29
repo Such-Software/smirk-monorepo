@@ -3,6 +3,7 @@ import {useState} from 'preact/hooks';
 import {Button,NativeSwapDeadlines,type NativeSwapSettlementMetadata} from '@smirk/ui';
 import {NativeSwapReminderPanel} from './native-swap-reminder-panel';
 import {atomicToText} from './format';
+import {PRIVACY_DEPOSIT_MIN_CONFIRMATIONS} from './native-evidence-probe';
 import type {NativeFollowerRecoveryView} from './native-follower-recovery-controller';
 import type {FollowerEconomicAction} from '../../../core/dist/swaps/basicswap/protocol-bridge-host.js';
 export interface NativeFollowerRecoveryPanelProps {
@@ -39,7 +40,9 @@ export function NativeFollowerRecoveryPanel(props:NativeFollowerRecoveryPanelPro
    {view.foregroundSuspended&&<Button testid="native-saved-resume" disabled={props.busy||view.closed||view.busy} onClick={()=>{if(!props.busy&&!view.closed&&!view.busy)props.onResume();}}>Resume recovery</Button>}
    {!checked&&<p role="status" data-testid="native-saved-check-first">Check the swap against the chain first. Payment actions open after a check: verify the deposit, or prepare a claim or refund.</p>}
    {action('observe-deposit',`Verify original ${privacy} deposit`,Boolean(view.metadata.signedDeposit))}
-   {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='pending'?`The ${privacy} deposit is waiting for confirmation.`:'The backend did not answer. Nothing changed. Check again shortly.'}{view.depositWait.checkedAt?` Last checked at ${new Date(view.depositWait.checkedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}.`:''}</p>}
+   {view.depositWait&&<p role="status" data-testid="native-saved-deposit-wait">{view.depositWait.state==='unreachable' ? 'The backend did not answer. Check again shortly.'
+    : view.depositWait.confirmations == null ? `Waiting for confirmation evidence for the ${privacy} deposit.`
+    : `${privacy} deposit: ${view.depositWait.confirmations} of ${PRIVACY_DEPOSIT_MIN_CONFIRMATIONS} confirmations.`}{view.depositWait.checkedAt?` Last checked at ${new Date(view.depositWait.checkedAt).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}.`:''}</p>}
    <details><summary>Maker release</summary><p>Release messages remain unverified until the native recovery verifier authenticates them for this swap. Invalid messages cannot authorize a broadcast.</p>
     <p role="status">Release scan: {view.messageScan}.</p>
     {Boolean(view.skippedForeign)&&<p role="status" data-testid="native-saved-skipped-foreign">Skipped {view.skippedForeign} release {view.skippedForeign===1?'message':'messages'} from other swaps on this relay.</p>}
