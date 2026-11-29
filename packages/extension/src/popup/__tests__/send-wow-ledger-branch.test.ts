@@ -1,3 +1,4 @@
+import {prefetchPublicXmrDecoys} from '../xmr-decoy-prefetch';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -37,7 +38,7 @@ async function sendBranch(
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },
     async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
-  const send = new Function('WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', 'approveExactFee', body)(
+  const send = new Function('prefetchPublicXmrDecoys', 'WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', 'approveExactFee', body)(prefetchPublicXmrDecoys,
     { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string) => {assert.equal(selected,asset);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
     () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }),
     api, { captureSessionSignal: () => walletSession.signal }, async () => ({consume() {}}));

@@ -1,3 +1,4 @@
+import {prefetchPublicXmrDecoys} from './xmr-decoy-prefetch';
 import {PaymentFeeRefusal} from './fee-plan-refusal';
 import {assertUnsignedUtxoFeePlan,assertSignedUtxoFeePlan} from './utxo-fee-plan';
 import {captureSendFeeScope,approveExactFee,approveFeeOrMandate,type SendFeeScope,type FeeAsset} from './send-fee-consent';
@@ -672,14 +673,7 @@ async function sendXmrWow(
     // can take more time than the ledger grants for approving a payment.
     const walletSignal = walletKeystore.captureSessionSignal(wallet);
     const signal = feeScope.signal ? AbortSignal.any([walletSignal, feeScope.signal]) : walletSignal;
-    const decoys = await api.getRandomOuts('xmr', 15, {
-      signal,
-      timeoutMs: 60_000,
-      maxResponseBytes: 1024 * 1024,
-      assertCurrent: feeScope.current,
-    });
-    feeScope.current();
-    if (decoys.error || !decoys.data?.outputs.length) {
+    if (!await prefetchPublicXmrDecoys(api, signal, feeScope.current)) {
       return { ok: false, error: 'Could not fetch Monero decoys. Try again in a moment.' };
     }
   }

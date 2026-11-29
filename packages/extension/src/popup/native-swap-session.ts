@@ -1,6 +1,7 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
+import {prepareSwapXmrDecoys} from './xmr-decoy-prefetch';
 import { assertNativeEvidenceSupport, type NativeEvidenceBackendRefusal } from './native-evidence-backend';
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativeChainPair, nativePairCompletionBudgetSeconds, type NativeChainPair, type NativeUtxoAsset, type NativePrivacyAsset, api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
 import { settlementBackendIdentity, smirkBackendBinding, utxoProviderGeneration, type SettlementRecoverySummaryResult } from '@smirk/core/internal/wallet-authority';
@@ -1238,7 +1239,28 @@ export class NativeSwapSession {
         case 'verify-accept':taker.verifyAccept(id!);break;case 'prepare-msg3':await taker.prepareMsg3(id!);break;case 'publish-msg3':await taker.publish('msg3');break;
         case 'listen':taker.listen();break;case 'stop-listening':await taker.stopListening();break;case 'retain-lock':await taker.retainLock(id!);break;
         case 'prepare-recovery':await taker.prepareRecovery();break;case 'prepare-file':await taker.prepareFile();break;case 'verify-file':await taker.verifyFile();break;
-        case 'prepare-deposit':await taker.prepareDeposit(this.#authorizedFollower === taker);break;case 'broadcast-deposit':await taker.broadcastDeposit();break;case 'reconcile-deposit':await taker.reconcileDeposit();break;
+        case 'prepare-deposit': {
+          const fundingCurrent = () => {
+            this.#check();
+            const view = taker.view();
+            if (this.#taker !== taker || this.#reverseMaker !== reverse || !allowed() ||
+                view.phase !== 'recovery-ready' || view.backupVersion !== 'base' || view.foregroundSuspended)
+              return refuse('changed');
+          };
+          if (this.pair.id === 'btc-xmr' && this.#style === 'namespaced') {
+            fundingCurrent();
+            if (this.#continuationPaused) return refuse('phase');
+            try {
+              await prepareSwapXmrDecoys(api, AbortSignal.any([this.#walletSignal, this.#controller.signal]), fundingCurrent);
+            } catch (error) {
+              if (this.#taker === taker) this.#continuationPaused = true;
+              throw error;
+            }
+            fundingCurrent();
+          }
+          await taker.prepareDeposit(this.#authorizedFollower === taker);
+          break;
+        }case 'broadcast-deposit':await taker.broadcastDeposit();break;case 'reconcile-deposit':await taker.reconcileDeposit();break;
         case 'observe-deposit':await taker.observeDeposit();break;case 'prepare-claim':await taker.prepareClaim(id!);break;case 'dispatch-claim':await taker.dispatch('claim');break;case 'observe-claim-credit':await taker.observeClaimCredit();break;
         case 'prepare-swipe':await taker.prepareSwipe();break;case 'dispatch-swipe':await taker.dispatch('swipe');break;
         case 'prepare-sweep':await taker.prepareSweep();break;case 'sign-sweep':await taker.signSweep();break;case 'dispatch-wow-sweep':await taker.dispatch('wow-sweep');break;
