@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import type {UnlockedWallet,UtxoChainProvider,LwsChainProvider} from '@smirk/core';
-const {generateMnemonicPhrase,WalletKeystore,api,chainProviders,SmirkApi,SmirkUtxoProvider,SmirkLwsProvider} = await import('@smirk/core');
+const {generateMnemonicPhrase,WalletKeystore,UTXO_RELAY_NOTICE,api,chainProviders,SmirkApi,SmirkUtxoProvider,SmirkLwsProvider} = await import('@smirk/core');
 const {bitcoin,monero} = await import('@smirk/wasm');
 const {walletKeystore} = await import('../singletons');
 const {send} = await import('../send-handler');
@@ -334,7 +334,10 @@ for(const mode of ['matching','altered','warning','foreign-id','network-error'] 
  if (!result.ok) {
   assert.ok(!result.error.includes('PRIVATE_RELAY_WARNING'));
   assert.equal(result.submissionUnknown, altered ? undefined : true);
-  if (mode === 'warning') assert.match(result.relayWarning ?? '', /^A relay warning$/);
+  if (mode === 'warning') {
+    assert.equal(result.relayWarning, UTXO_RELAY_NOTICE);
+    assert.ok(!JSON.stringify(result).includes('A relay warning'));
+  }
   else assert.equal(result.relayWarning, undefined);
  }
  await settleHistory();

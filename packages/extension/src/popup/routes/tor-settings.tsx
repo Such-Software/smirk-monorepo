@@ -30,6 +30,7 @@ function describe(status: TorStatusView, choice: TorChoice | null): string {
  */
 export function TorSettings({ controller = privateTransport }: { controller?: PrivateTransportController }) {
   const [status, setStatus] = useState<TorStatusView | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
   const [choice, setChoice] = useState<TorChoice | null>(null);
   const [local, setLocal] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
@@ -38,19 +39,28 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
   useEffect(() => {
     if (!controller) return;
     let stale = false;
+    let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      const [next, remembered] = await Promise.all([controller.status(), controller.choice()]);
-      if (stale) return;
-      setStatus(next);
-      setChoice(remembered);
+      let delay = 5000;
+      try {
+        const [next, remembered] = await Promise.all([controller.status(), controller.choice()]);
+        if (stale) return;
+        setStatus(next);
+        setChoice(remembered);
+        setUnavailable(false);
+        delay = next.state === 'starting' ? 1500 : 15000;
+      } catch {
+        if (stale) return;
+        setStatus(null);
+        setUnavailable(true);
+      }
+      timer = setTimeout(() => void refresh(), delay);
     };
-    void refresh().catch(() => {});
+    void refresh();
     void controller.probeLocal().then((ports) => !stale && setLocal(ports), () => {});
-    // Bootstrap progress: poll while it moves.
-    const timer = setInterval(() => void refresh().catch(() => {}), 1500);
     return () => {
       stale = true;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, [controller]);
 
@@ -61,6 +71,7 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
     setError(null);
     try {
       setStatus(await action());
+      setUnavailable(false);
       setChoice(await controller.choice());
     } catch (cause) {
       setChoice(await controller.choice().catch(() => null));
@@ -75,10 +86,10 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
     <section data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
       <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: 0 }}>
-        Route wallet backend requests, Trocador and THORChain requests, and connections to Nostr and swap relays through Tor.
+        Route wallet backend requests, Trocador and THORChain requests, and connections to Nostr and swap relays through Tor. Links and dapp pages use their browser’s connection.
       </p>
       <p data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
-        {status ? describe(status, choice) : 'Checking…'}
+        {status ? describe(status, choice) : unavailable ? 'Tor status is unavailable. Checking again…' : 'Checking…'}
       </p>
       {error && (
         <p style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: 0 }}>{error}</p>

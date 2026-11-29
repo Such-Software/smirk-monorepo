@@ -197,11 +197,29 @@ export async function installPrivateTransport(
   }
 
   let unsubscribe: (() => void) | null = null;
-  // The backend's routes, and the transport, follow the selected backend.
-  const route = async () => {
+  // Serialize native allowlist changes. A wallet can switch backends again
+  // while set_routes is in flight, including back to the original origin.
+  let backendFetch: (url: string, init: RequestInit) => Promise<Response> = refuseAll;
+  let routeGeneration = 0;
+  let registered: Promise<unknown> = Promise.resolve();
+  const route = () => {
+    const generation = ++routeGeneration;
     const canonical = target.getBaseUrl();
-    await commands.setRoutes([new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]);
-    target.setTransport(torTransport({ canonical }, 'backend', invoke));
+    const transport = torTransport({ canonical }, 'backend', invoke);
+    const ready = registered.catch(() => {}).then(async () => {
+      if (generation !== routeGeneration) return;
+      await commands.setRoutes([new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]);
+    });
+    registered = ready;
+    backendFetch = async (url, init) => {
+      await ready;
+      if (generation !== routeGeneration || canonical !== target.getBaseUrl()) {
+        throw new Error('private-transport: backend changed');
+      }
+      return transport(url, init);
+    };
+    target.setTransport(backendFetch);
+    return ready;
   };
   /** Starts Tor. Requests made meanwhile wait for it, then go over Tor;
    *  if it fails they fail. None goes out directly. */
@@ -210,6 +228,11 @@ export async function installPrivateTransport(
       if (remember) await store.set(choice);
       const status =
         choice.mode === 'managed' ? await commands.enableManaged() : await commands.adopt(choice.port);
+      unsubscribe?.();
+      unsubscribe = target.subscribeBackendChanges(() => {
+        // Consumers of backendFetch observe the same registration failure.
+        void route().catch(() => {});
+      });
       await route();
       return status;
     })();
@@ -221,7 +244,7 @@ export async function installPrivateTransport(
       if (new URL(request.url).origin !== new URL(canonical).origin) return providerFetch(request);
       await startup;
       if (canonical !== target.getBaseUrl()) throw new Error('private-transport: backend changed');
-      return torTransport({ canonical }, 'backend', invoke)(request.url, {
+      return backendFetch(request.url, {
         method: request.method,
         headers: request.headers,
         body: request.body ? await request.arrayBuffer() : null,
@@ -230,7 +253,7 @@ export async function installPrivateTransport(
     });
     target.setTransport(async (url, init) => {
       await startup;
-      return torTransport({ canonical: target.getBaseUrl() }, 'backend', invoke)(url, init);
+      return backendFetch(url, init);
     });
     // Sockets too: every new one goes through Tor, each host in its own
     // isolation group, and waits for Tor like the requests do.
@@ -239,15 +262,11 @@ export async function installPrivateTransport(
         new TorWebSocket(url, { ...socketDeps, invoke, ready: startup }) as unknown as WebSocket,
     );
     try {
-      const status = await startup;
-      unsubscribe?.();
-      unsubscribe = target.subscribeBackendChanges(() => {
-        // A route that cannot be registered leaves requests refused; never
-        // a direct connection.
-        void route().catch(() => target.setTransport(refuseAll));
-      });
-      return status;
+      return await startup;
     } catch (error) {
+      unsubscribe?.();
+      unsubscribe = null;
+      backendFetch = refuseAll;
       setPrivateHttpRoute(refuseAll);
       setWalletFetchRoute(refuseAll);
       target.setTransport(refuseAll);
@@ -266,6 +285,7 @@ export async function installPrivateTransport(
     async disable() {
       unsubscribe?.();
       unsubscribe = null;
+      ++routeGeneration;
       const status = await commands.disable();
       await store.set(null);
       setPrivateHttpRoute(null);

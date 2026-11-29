@@ -299,3 +299,25 @@ test('wallet fetch retained before Tor activation routes backend and provider tr
     await (globalThis as unknown as { __smirk_private_transport__: { disable(): Promise<unknown> } }).__smirk_private_transport__.disable();
   }
 });
+
+test('requests waiting on a superseded backend registration never dispatch', async () => {
+  const target = fakeTarget();
+  const plugin = fakePlugin();
+  plugin.release();
+  let release = () => {};
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  const invoke = async <T,>(name: string, args?: Record<string, unknown>) => {
+    if (name.endsWith('|set_routes') && (args?.origins as string[]).includes('https://second.example')) await delay;
+    return plugin.invoke<T>(name, args);
+  };
+  await installPrivateTransport(target, fakeStore({ mode: 'managed' }), invoke);
+  target.switchTo('https://second.example/api/v1');
+  const second = target.transport!('https://second.example/api/v1/prices', {});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  target.switchTo('https://third.example/api/v1');
+  const third = target.transport!('https://third.example/api/v1/prices', {});
+  release();
+  await assert.rejects(second, /backend changed/);
+  assert.equal((await third).status, 200);
+  assert.equal(plugin.calls.filter(c => c === 'fetch').length, 1);
+});
