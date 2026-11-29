@@ -21,6 +21,16 @@ if [ "${2:-}" = --managed-tor ]; then
     printf '%s\n' "$identity" | grep -q '^Authority=Developer ID Application:' || fail "$name lacks a Developer ID Application signature"
     printf '%s\n' "$identity" | grep -q '^CodeDirectory .*flags=.*runtime' || fail "$name lacks hardened runtime"
   done
+  connector="$APP/Contents/MacOS/smirk-connector"
+  for arch in arm64 x86_64; do
+    dependencies="$(otool -arch "$arch" -L "$connector")" || fail "cannot read $arch connector dependencies"
+    printf '%s\n' "$dependencies" | awk 'NR > 1 && $1 !~ /^\/(usr\/lib|System\/Library)\// { print "Unexpected connector dependency: " $1; bad=1 } END { exit bad }' \
+      || fail "$arch connector requires a library outside macOS"
+  done
+  status=0
+  usage="$("$connector" 2>&1)" || status=$?
+  [ "$status" = 2 ] && [ "$usage" = 'usage: smirk-connector tor --state DIR --cache DIR' ] \
+    || fail 'the signed connector failed its startup check'
 elif [ "$#" -ne 1 ]; then
   fail 'expected an app path and optional --managed-tor'
 fi

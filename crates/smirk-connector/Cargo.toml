@@ -49,6 +49,11 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "io-std", "macros"] }
 
+# The hardened macOS process can load Apple system libraries and code signed by
+# our team. Build Arti's XZ decompressor from the locked crate on both slices.
+[target.'cfg(target_os = "macos")'.dependencies]
+liblzma = { version = "0.4.9", default-features = false, features = ["static"] }
+
 [dev-dependencies]
 tokio = { version = "1", default-features = false, features = ["net", "rt", "rt-multi-thread", "sync", "time", "io-util", "macros"] }
 
