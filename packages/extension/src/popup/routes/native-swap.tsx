@@ -357,6 +357,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const edit = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, value: string) => { if (alive.current && latest.current === props && value.length <= 32) props.onDraftPatch(props.draftScope, { field: key, value }); };
  // Both totals must clear the other wallets' per-coin floor, so the form says so before anything is prepared.
  const amountCheck=nativeDraftAmountCheck(props.draft),amountsReady=amountCheck.complete&&amountCheck.issues.length===0;
+ const peerMinimumHint = amountCheck.peerMinimumHint && <small data-testid="native-draft-peer-minimum">{amountCheck.peerMinimumHint}</small>;
  const field = (key: keyof Omit<NativeSwapDraft, 'pair' | 'relays' | 'lockSeconds'>, label: string, side?: 'utxo' | 'privacy') => {
   const issue=side?amountCheck.issues.find(row=>row.side===side):undefined;
   return <label style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>{label}
@@ -493,7 +494,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button>
   </div> : effectiveDirection==='wow-for-ltc' ? <div style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
    {!view?.reverseMaker&&<><h2>Create an offer</h2>
-    {field('receiveWow',`${privacySymbol} to give`,'privacy')}{field('sendLtc',`${utxoSymbol} to receive`,'utxo')}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
+    {field('receiveWow',`${privacySymbol} to give`,'privacy')}{field('sendLtc',`${utxoSymbol} to receive`,'utxo')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
@@ -544,7 +545,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    </div>}
    {!view?.maker && !firstMaker && <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minWidth: 0 }}>
     <h2>Create an offer</h2>
-    {field('sendLtc', `You give · ${utxoSymbol}`,'utxo')}{field('receiveWow', `You receive · ${privacySymbol}`,'privacy')}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
+    {field('sendLtc', `You give · ${utxoSymbol}`,'utxo')}{field('receiveWow', `You receive · ${privacySymbol}`,'privacy')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
     <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to 3)

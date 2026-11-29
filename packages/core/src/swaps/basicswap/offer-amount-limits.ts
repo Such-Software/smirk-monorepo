@@ -6,7 +6,7 @@
  * Stock `validateOfferAmounts` (`basicswap.py:4220-4223`) requires BOTH totals of an
  * offer to be STRICTLY greater than the coin's floor, and it runs again when a peer
  * receives the offer. An offer at or below a floor is therefore refused on publish
- * ("From/To amount below min value for chain") and silently dropped by every stock peer.
+ * ("From/To amount below min value for chain") and dropped by a stock 0.19.2 peer.
  *
  * Every coin's floor happens to be 0.001 coin, but the atomic value differs with the
  * coin's decimals: 0.001 XMR is ten times as many atoms as 0.001 WOW.
@@ -23,12 +23,27 @@ export const BASICSWAP_MIN_AMOUNT_ATOMS: Readonly<Record<BasicSwapFloorAsset, bi
   xmr: 1_000_000_000n, // 0.001 XMR, 12 decimals
   wow: 100_000_000n, // 0.001 WOW, 11 decimals
 });
+/** Proposed chainparams in BasicSwap PR 880, revision a2446a0b. Advisory for new drafts only.
+ * No peer capability on the offer identifies its chainparams version. */
+const PROPOSED_MIN_AMOUNT_ATOMS: Readonly<Record<BasicSwapFloorAsset, bigint>> = Object.freeze({
+  btc: 10_000n, ltc: 1_000_000n, part: 10_000_000n, xmr: 1_000_000_000n, wow: 100_000_000_000n,
+});
+
+/** For a draft accepted by our tagged baseline, name only stricter proposed peer limits it misses. */
+export function swapPeerMinimumHint(pair: Pick<NativeChainPair, 'utxo' | 'privacy'>, utxo: bigint, privacy: bigint): string | null {
+  const limits = ([[pair.utxo, utxo], [pair.privacy, privacy]] as const).flatMap(([asset, atoms]) => {
+    const proposed = PROPOSED_MIN_AMOUNT_ATOMS[floorAsset(asset)];
+    return atoms > basicSwapMinAmountAtoms(asset) && atoms <= proposed ? [swapAmountLabel(proposed, asset)] : [];
+  });
+  return limits.length ? `Peers testing the proposed BasicSwap limits require more than ${limits.join(' and more than ')}.` : null;
+}
+
 /** Mirrors chainparams `decimal_places`; the test pins it to the asset registry. */
 export const BASICSWAP_DECIMALS: Readonly<Record<BasicSwapFloorAsset, number>> = Object.freeze({ btc: 8, ltc: 8, part: 8, xmr: 12, wow: 11 });
 
 /**
  * Native authoring ceilings (exclusive). These predate this module and are at or below
- * stock `max_amount` (10,000,000 coins) for every coin, so a stock peer accepts anything under them.
+ * stock `max_amount` (10,000,000 coins) for every coin.
  */
 export const NATIVE_MAX_UTXO_ATOMS = 1_000_000_000_000_000n;
 export const NATIVE_MAX_PRIVACY_ATOMS = 1_000_000_000_000_000_000n;
@@ -77,7 +92,7 @@ function sideIssue(side: SwapAmountSide, asset: string, atoms: bigint, maximum: 
   if (atoms <= floor) {
     const smallest = floor + 1n;
     return Object.freeze({ side, asset, reason: 'too-small' as const, boundAtoms: floor, smallestAtoms: smallest,
-      message: `The ${symbol} amount is too small. Other swap wallets reject offers at or below ${swapAmountLabel(floor, asset)}. The smallest ${symbol} amount that works is ${swapAmountLabel(smallest, asset)}.` });
+      message: `The ${symbol} amount is too small. BasicSwap 0.19.2 rejects offers at or below ${swapAmountLabel(floor, asset)}. The smallest ${symbol} amount for this version is ${swapAmountLabel(smallest, asset)}.` });
   }
   if (atoms >= maximum) return Object.freeze({ side, asset, reason: 'too-large' as const, boundAtoms: maximum, smallestAtoms: null,
     message: `The ${symbol} amount is too large. Enter less than ${swapAmountText(maximum, asset)} ${symbol}.` });

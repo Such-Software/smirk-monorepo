@@ -118,10 +118,10 @@ test('a Browse handoff carries the paid coin and lands on Browse; a browse inten
 
 test('an offer total at or below the stock floor refuses with the side and the smallest amount that works', () => {
  // The tester report: 100 WOW at 21 sats is a 0.000021 LTC total.
- assert.throws(() => nativeSwapProposal({ ...draft(), sendLtc: '0.000021', receiveWow: '100' }, now), /The LTC amount is too small\..*at or below 0\.001 LTC \(100,000 sats\)\. The smallest LTC amount that works is 0\.00100001 LTC \(100,001 sats\)\./);
+ assert.throws(() => nativeSwapProposal({ ...draft(), sendLtc: '0.000021', receiveWow: '100' }, now), /The LTC amount is too small\..*at or below 0\.001 LTC \(100,000 sats\)\. The smallest LTC amount for this version is 0\.00100001 LTC \(100,001 sats\)\./);
  assert.throws(() => nativeSwapProposal({ ...draft(), sendLtc: '0.001' }, now), /The LTC amount is too small/);
  assert.equal(nativeSwapProposal({ ...draft(), sendLtc: '0.00100001' }, now).amount_from, '100001');
- assert.throws(() => nativeSwapProposal({ ...draft(), receiveWow: '0.001' }, now), /The WOW amount is too small\..*smallest WOW amount that works is 0\.00100000001 WOW\./);
+ assert.throws(() => nativeSwapProposal({ ...draft(), receiveWow: '0.001' }, now), /The WOW amount is too small\..*smallest WOW amount for this version is 0\.00100000001 WOW\./);
  assert.equal(nativeSwapProposal({ ...draft(), receiveWow: '0.00100000001' }, now).amount_to, '100000001');
  assert.throws(() => nativeSwapProposal({ ...draft(), sendLtc: '0.0001', receiveWow: '0.0001' }, now), /The LTC amount is too small.*The WOW amount is too small/);
  const expiry = now + 6 * 3600000;
@@ -131,7 +131,7 @@ test('an offer total at or below the stock floor refuses with the side and the s
 test('the XMR floor is 0.001 XMR, not the WOW-sized atomic constant', () => {
  const xmr = { ...draft(), pair: 'btc-xmr' as const, sendLtc: '0.002', feeWow: '0.00002' };
  // 0.0005 XMR is 5e8 atoms: above the old shared 1e8 bound, below the 1e9 stock floor.
- assert.throws(() => nativeSwapProposal({ ...xmr, receiveWow: '0.0005' }, now), /The XMR amount is too small\..*at or below 0\.001 XMR\. The smallest XMR amount that works is 0\.001000000001 XMR\./);
+ assert.throws(() => nativeSwapProposal({ ...xmr, receiveWow: '0.0005' }, now), /The XMR amount is too small\..*at or below 0\.001 XMR\. The smallest XMR amount for this version is 0\.001000000001 XMR\./);
  assert.throws(() => nativeSwapProposal({ ...xmr, receiveWow: '0.001' }, now), /The XMR amount is too small/);
  assert.equal(nativeSwapProposal({ ...xmr, receiveWow: '0.001000000001' }, now).amount_to, '1000000001');
 });
@@ -140,6 +140,6 @@ test('live form feedback judges each side as soon as it parses and stays quiet o
  assert.deepEqual(nativeDraftAmountCheck({ sendLtc: '0.0005', receiveWow: '' }).issues.map(issue => [issue.side, issue.reason]), [['utxo', 'too-small']]);
  assert.equal(nativeDraftAmountCheck({ sendLtc: '0.0005', receiveWow: '' }).complete, false);
  assert.deepEqual(nativeDraftAmountCheck({ sendLtc: 'abc', receiveWow: '1' }), { complete: false, issues: [] });
- assert.deepEqual(nativeDraftAmountCheck({ sendLtc: '0.002', receiveWow: '0.02' }), { complete: true, issues: [] });
+ assert.deepEqual(nativeDraftAmountCheck({ sendLtc: '0.002', receiveWow: '0.02' }), { complete: true, issues: [], peerMinimumHint: 'Peers testing the proposed BasicSwap limits require more than 0.01 LTC (1,000,000 sats) and more than 1 WOW.' });
  assert.deepEqual(nativeDraftAmountCheck({ pair: 'btc-xmr', sendLtc: '0.002', receiveWow: '0.0005' }).issues.map(issue => issue.asset), ['xmr']);
 });

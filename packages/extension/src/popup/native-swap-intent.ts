@@ -1,5 +1,5 @@
 /** Bounded public navigation data only. This is never custody or protocol authority. */
-import { nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
+import { swapPeerMinimumHint, nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
@@ -74,13 +74,14 @@ export function readNativeSwapIntent(text: string, context: { fingerprint: strin
  * Which entered totals a stock BasicSwap peer would refuse, for live form feedback.
  * `complete` is false until both amounts parse; an empty or half-typed field is not an error yet.
  */
-export function nativeDraftAmountCheck(draft: Pick<NativeSwapDraft, 'pair' | 'sendLtc' | 'receiveWow'>): Readonly<{ complete: boolean; issues: readonly SwapAmountIssue[] }> {
+export function nativeDraftAmountCheck(draft: Pick<NativeSwapDraft, 'pair' | 'sendLtc' | 'receiveWow'>): Readonly<{ complete: boolean; issues: readonly SwapAmountIssue[]; peerMinimumHint?: string }> {
  const pair = nativeDraftPair(draft);
  let utxo: bigint | null = null, privacy: bigint | null = null;
  try { utxo = parseAmount(pair.utxo, draft.sendLtc); privacy = parseAmount(pair.privacy, draft.receiveWow); } catch { /* unparseable text is incomplete, not too small */ }
  // Each side is judged as soon as it parses, so the message appears under the field being typed.
  const issues = nativeOfferAmountIssues(pair, utxo ?? 1n << 40n, privacy ?? 1n << 40n).filter(issue => issue.side === 'utxo' ? utxo !== null : privacy !== null);
- return Object.freeze({ complete: utxo !== null && privacy !== null, issues: Object.freeze(issues) });
+ const hint = utxo !== null && privacy !== null && issues.length === 0 ? swapPeerMinimumHint(pair, utxo, privacy) : null;
+ return Object.freeze({ complete: utxo !== null && privacy !== null, issues: Object.freeze(issues), ...(hint ? { peerMinimumHint: hint } : {}) });
 }
 export const emptyNativeSwapDraft = (): NativeSwapDraft => Object.freeze({ sendLtc: '', receiveWow: '', offerSeconds: NATIVE_SWAP_DEFAULTS.offerSeconds,
  lockSeconds: '172800', feeLtc: NATIVE_SWAP_DEFAULTS.feeLtc, feeWow: NATIVE_SWAP_DEFAULTS.feeWow, relays: NATIVE_DEFAULT_RELAYS });

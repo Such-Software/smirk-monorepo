@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { registry } from '@smirk/assets';
 import { nativePairFromAssets } from '../chain-pair';
 import { BASICSWAP_DECIMALS, BASICSWAP_MIN_AMOUNT_ATOMS, basicSwapMinAmountAtoms, basicSwapSmallestAmountAtoms, nativeOfferAmountIssues,
-  nativeOfferAmountsAccepted, swapAmountLabel, swapAmountText, swapMinimumHint } from '../offer-amount-limits';
+  nativeOfferAmountsAccepted, swapAmountLabel, swapAmountText, swapMinimumHint, swapPeerMinimumHint } from '../offer-amount-limits';
 
 test('floors mirror stock BasicSwap 0.19.2 mainnet chainparams: 0.001 coin on every chain', () => {
   // basicswap/interface/<coin>/chainparams.py, key min_amount.
@@ -32,8 +32,8 @@ test('the tester report: 100 WOW at 21 sats is a 0.000021 LTC total and names th
   const pair = nativePairFromAssets('ltc', 'wow');
   const [issue, ...rest] = nativeOfferAmountIssues(pair, 2100n, 100n * 10n ** 11n);
   assert.equal(rest.length, 0); assert.equal(issue!.side, 'utxo'); assert.equal(issue!.asset, 'ltc');
-  assert.equal(issue!.message, 'The LTC amount is too small. Other swap wallets reject offers at or below 0.001 LTC (100,000 sats). The smallest LTC amount that works is 0.00100001 LTC (100,001 sats).');
-  assert.match(nativeOfferAmountIssues(pair, 200000n, 1n)[0]!.message, /smallest WOW amount that works is 0\.00100000001 WOW\.$/);
+  assert.equal(issue!.message, 'The LTC amount is too small. BasicSwap 0.19.2 rejects offers at or below 0.001 LTC (100,000 sats). The smallest LTC amount for this version is 0.00100001 LTC (100,001 sats).');
+  assert.match(nativeOfferAmountIssues(pair, 200000n, 1n)[0]!.message, /smallest WOW amount for this version is 0\.00100000001 WOW\.$/);
 });
 test('ceilings stay exclusive and say so', () => {
   const pair = nativePairFromAssets('ltc', 'wow');
@@ -46,4 +46,17 @@ test('amount text trims trailing zeros and sats appear only for Bitcoin-style co
   assert.equal(swapAmountText(100000000n, 'btc'), '1'); assert.equal(swapAmountText(0n, 'xmr'), '0');
   assert.equal(swapAmountLabel(1234567n, 'btc'), '0.01234567 BTC (1,234,567 sats)'); assert.equal(swapAmountLabel(11000000000n, 'wow'), '0.11 WOW');
   assert.equal(swapMinimumHint('btc'), 'Minimum: more than 0.001 BTC (100,000 sats)'); assert.equal(swapMinimumHint('xmr'), 'Minimum: more than 0.001 XMR');
+});
+
+test('draft guidance distinguishes the proposed exclusive floors from tagged admission', () => {
+  const pair = nativePairFromAssets('ltc', 'wow');
+  const ltc = 1_000_000n, wow = 100_000_000_000n;
+  assert.ok(nativeOfferAmountsAccepted(pair, 110000n, 11000000000n));
+  assert.match(swapPeerMinimumHint(pair, ltc, wow)!, /0\.01 LTC.*1 WOW/);
+  assert.doesNotMatch(swapPeerMinimumHint(pair, ltc + 1n, wow)!, /LTC/);
+  assert.doesNotMatch(swapPeerMinimumHint(pair, ltc, wow + 1n)!, /WOW/);
+  assert.equal(swapPeerMinimumHint(pair, ltc + 1n, wow + 1n), null);
+  const btc = nativePairFromAssets('btc','xmr');
+  assert.equal(swapPeerMinimumHint(btc, 100001n, 1000000001n), null);
+  assert.equal(nativeOfferAmountsAccepted(btc, 10000n + 1n, 1000000001n), false);
 });

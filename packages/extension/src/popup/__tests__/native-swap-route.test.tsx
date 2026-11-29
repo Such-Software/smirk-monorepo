@@ -567,12 +567,13 @@ test('the offer form shows each minimum and blocks review while a total is at or
  let starts=0;show({...ready,onInitialize:async()=>{starts++;}});await flush();
  assert.equal(byTestId(root,'native-draft-sendLtc-minimum')!.textContent,'Minimum: more than 0.001 LTC (100,000 sats)');
  assert.equal(byTestId(root,'native-draft-receiveWow-minimum')!.textContent,'Minimum: more than 0.001 WOW');
+ assert.match(byTestId(root,'native-draft-peer-minimum')!.textContent,/more than 0\.01 LTC.*more than 1 WOW/);
  assert.equal(byTestId(root,'native-draft-sendLtc-refused'),null);assert.ok(!isDisabled(byTestId(root,'native-maker-initialize')!));
  // The tester report: 100 WOW at 21 sats each asks for 0.000021 LTC in total.
  show({...ready,draft:{...draft(),sendLtc:'0.000021',receiveWow:'100'},onInitialize:async()=>{starts++;}});await flush();
  const refused=byTestId(root,'native-draft-sendLtc-refused')!;
  assert.equal(refused.getAttribute('data-side'),'utxo');
- assert.match(refused.textContent,/The LTC amount is too small\..*The smallest LTC amount that works is 0\.00100001 LTC \(100,001 sats\)\./);
+ assert.match(refused.textContent,/The LTC amount is too small\..*The smallest LTC amount for this version is 0\.00100001 LTC \(100,001 sats\)\./);
  assert.equal(byTestId(root,'native-draft-receiveWow-refused'),null);
  assert.match(byTestId(root,'native-draft-rate')!.textContent,/1 WOW = 21 sats/);
  assert.ok(isDisabled(byTestId(root,'native-maker-initialize')!));click(byTestId(root,'native-maker-initialize')!);await flush();assert.equal(starts,0);
@@ -594,4 +595,7 @@ test('the pay-privacy offer form cannot start with a missing or too-small total'
  assert.match(byTestId(root,'reverse-maker-amounts-needed')!.textContent,/Enter both amounts/);assert.ok(isDisabled(byTestId(root,'reverse-maker-initialize')!));
  show({...ready,draft:{...draft(),pay:'privacy' as const}});await flush();
  assert.equal(byTestId(root,'reverse-maker-amounts-needed'),null);assert.ok(!isDisabled(byTestId(root,'reverse-maker-initialize')!));
+ assert.match(byTestId(root,'native-draft-peer-minimum')!.textContent,/more than 1 WOW/);
+ show({...ready,draft:{...draft(),pay:'privacy' as const,sendLtc:'0.01000001',receiveWow:'1.00000000001'}});await flush();
+ assert.equal(byTestId(root,'native-draft-peer-minimum'),null);
 });
