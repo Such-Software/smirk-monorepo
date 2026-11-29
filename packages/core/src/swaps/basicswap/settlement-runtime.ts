@@ -5,6 +5,7 @@ import { api } from '../../api';
 import { chainProviders, lwsProviderGeneration, utxoProviderGeneration } from '../../chain/registry';
 import { smirkBackendBinding } from '../../chain/smirk-backend';
 import { SettlementRefusal, settlementFail } from './settlement-record';
+import { nativePairFromAssets, type NativeChainPair } from './chain-pair';
 import type { SettlementStore } from './settlement-store';
 
 const clock = Date.now.bind(Date);
@@ -26,12 +27,12 @@ export class SettlementRuntime {
   private readonly generation = api.getBackendGeneration();
   private readonly url = api.getBaseUrl();
   private readonly style = api.getWalletApiStyle();
-  private readonly ltc = chainProviders.utxo('ltc');
-  private readonly wow = chainProviders.lws('wow');
-  private readonly ltcBinding = smirkBackendBinding(this.ltc);
-  private readonly wowBinding = smirkBackendBinding(this.wow);
-  private readonly ltcEpoch = utxoProviderGeneration(chainProviders, 'ltc');
-  private readonly wowEpoch = lwsProviderGeneration(chainProviders, 'wow');
+  private readonly utxoProvider;
+  private readonly privacyProvider;
+  private readonly utxoBinding;
+  private readonly privacyBinding;
+  private readonly utxoEpoch;
+  private readonly privacyEpoch;
   private unsubscribe: (() => void) | undefined;
   private lastNow = -1;
   private lastMono = -1;
@@ -41,11 +42,17 @@ export class SettlementRuntime {
   private readonly setup: Promise<void>;
   private finishSetup!: () => void;
   private readonly revoked = () => this.revoke();
-  private constructor(readonly store: SettlementStore, readonly backend32: string) {
+  private constructor(readonly store: SettlementStore, readonly backend32: string, private readonly pair: NativeChainPair) {
+    this.utxoProvider = chainProviders.utxo(pair.utxo);
+    this.privacyProvider = chainProviders.lws(pair.privacy);
+    this.utxoBinding = smirkBackendBinding(this.utxoProvider);
+    this.privacyBinding = smirkBackendBinding(this.privacyProvider);
+    this.utxoEpoch = utxoProviderGeneration(chainProviders, pair.utxo);
+    this.privacyEpoch = lwsProviderGeneration(chainProviders, pair.privacy);
     this.setup = new Promise<void>(resolve => { this.finishSetup = resolve; });
   }
-  static async capture(store: SettlementStore, backend32: string): Promise<SettlementRuntime> {
-    const runtime = new SettlementRuntime(store, backend32);
+  static async capture(store: SettlementStore, backend32: string, pair: NativeChainPair): Promise<SettlementRuntime> {
+    const runtime = new SettlementRuntime(store, backend32, nativePairFromAssets(pair.utxo, pair.privacy));
     try {
       try {
         store.signal.addEventListener('abort', runtime.revoked, { once: true });
@@ -72,13 +79,13 @@ export class SettlementRuntime {
       if (this.revokedState || this.closing || this.signal.aborted || api !== this.client || api.getBackendGeneration() !== this.generation
         || api.getBaseUrl() !== this.url || api.getWalletApiStyle() !== this.style || this.style !== 'namespaced'
         || settlementBackendIdentity(this.url, this.style) !== this.backend32
-        || this.ltcEpoch === undefined || this.wowEpoch === undefined
-        || chainProviders.utxo('ltc') !== this.ltc || chainProviders.lws('wow') !== this.wow
-        || utxoProviderGeneration(chainProviders, 'ltc') !== this.ltcEpoch
-        || lwsProviderGeneration(chainProviders, 'wow') !== this.wowEpoch
-        || smirkBackendBinding(this.ltc) !== this.ltcBinding || smirkBackendBinding(this.wow) !== this.wowBinding
-        || !this.ltcBinding || !this.wowBinding || this.ltcBinding.client !== this.client || this.wowBinding.client !== this.client
-        || this.ltcBinding.asset !== 'ltc' || this.wowBinding.asset !== 'wow') settlementFail('backend');
+        || this.utxoEpoch === undefined || this.privacyEpoch === undefined
+        || chainProviders.utxo(this.pair.utxo) !== this.utxoProvider || chainProviders.lws(this.pair.privacy) !== this.privacyProvider
+        || utxoProviderGeneration(chainProviders, this.pair.utxo) !== this.utxoEpoch
+        || lwsProviderGeneration(chainProviders, this.pair.privacy) !== this.privacyEpoch
+        || smirkBackendBinding(this.utxoProvider) !== this.utxoBinding || smirkBackendBinding(this.privacyProvider) !== this.privacyBinding
+        || !this.utxoBinding || !this.privacyBinding || this.utxoBinding.client !== this.client || this.privacyBinding.client !== this.client
+        || this.utxoBinding.asset !== this.pair.utxo || this.privacyBinding.asset !== this.pair.privacy) settlementFail('backend');
     } catch (error) { return this.failAfterRevocation(error); }
   }
   private failAfterRevocation(error: unknown): never {

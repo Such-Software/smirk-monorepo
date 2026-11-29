@@ -17,6 +17,7 @@ const { api, SmirkApi } = await import('../../../api');
 const { BACKEND_CONFIG_KEY, writeBackendConfig } = await import('../../../api/backend-config');
 const { chainProviders, createChainProviders, lwsProviderGeneration } = await import('../../../chain/registry');
 const { SmirkLwsProvider, SmirkUtxoProvider } = await import('../../../chain/smirk-backend');
+const { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets } = await import('../chain-pair');
 const { SettlementStore } = await import('../settlement-store');
 
 const selected = 'https://selected-runtime.invalid/api/v1';
@@ -37,7 +38,7 @@ async function fixture(storage = new InMemoryStorage()) {
   wallNow = originalNow();
   const captures: InstanceType<typeof SettlementRuntime>[] = [];
   return { storage, keystore, wallet, codec, store,
-    async capture() { const runtime = await SettlementRuntime.capture(store, settlementBackendIdentity(selected, 'namespaced')); captures.push(runtime); return runtime; },
+    async capture(pair = LEGACY_NATIVE_CHAIN_PAIR) { const runtime = await SettlementRuntime.capture(store, settlementBackendIdentity(selected, 'namespaced'), pair); captures.push(runtime); return runtime; },
     async close() {
       const failures: unknown[] = [];
       try {
@@ -73,6 +74,32 @@ for (const mutation of ['wow-provider', 'ltc-provider', 'url', 'dialect'] as con
     } finally { await f.close(); }
   });
 }
+
+test('BTC/XMR settlement tracks either selected provider across replacement and ignores unrelated routes', async () => {
+  const f = await fixture();
+  const pair = nativePairFromAssets('btc', 'xmr');
+  const btc = chainProviders.utxo('btc'), xmr = chainProviders.lws('xmr');
+  try {
+    const checkBitcoin = await f.capture(pair);
+    chainProviders.setLws('wow', new SmirkLwsProvider('wow', new SmirkApi(selected)));
+    chainProviders.setUtxo('ltc', new SmirkUtxoProvider('ltc', new SmirkApi(selected)));
+    checkBitcoin.assertCurrent();
+    chainProviders.setUtxo('btc', new SmirkUtxoProvider('btc', api));
+    chainProviders.setUtxo('btc', btc);
+    assert.throws(() => checkBitcoin.assertCurrent());
+    assert.equal(checkBitcoin.signal.aborted, true);
+    const checkMonero = await f.capture(pair);
+    chainProviders.setLws('xmr', new SmirkLwsProvider('xmr', new SmirkApi(selected)));
+    await assert.rejects(f.capture(pair));
+    chainProviders.setLws('xmr', xmr);
+    assert.throws(() => checkMonero.assertCurrent());
+    assert.equal(checkMonero.signal.aborted, true);
+  } finally {
+    chainProviders.setUtxo('btc', btc);
+    chainProviders.setLws('xmr', xmr);
+    await f.close();
+  }
+});
 
 test('genuine capture refuses mismatched saved route and a provider bound to another client', async () => {
   const f = await fixture();
