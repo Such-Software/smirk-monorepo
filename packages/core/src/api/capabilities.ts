@@ -89,6 +89,8 @@ export function planRegistration(reg?: RegistrationCapability): RegistrationPlan
 }
 
 export interface BackendCapabilities {
+  canonical_api_url?: string;
+  onion_api_url?: string;
   /** The domain this instance's handles live at (the `<domain>` in
    *  `name@<domain>`, and the host serving `/.well-known/nostr.json`).
    *

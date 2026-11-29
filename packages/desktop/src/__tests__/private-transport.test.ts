@@ -321,3 +321,37 @@ test('requests waiting on a superseded backend registration never dispatch', asy
   assert.equal((await third).status, 200);
   assert.equal(plugin.calls.filter(c => c === 'fetch').length, 1);
 });
+
+test('Tor learns an onion route only from the selected canonical HTTPS backend', async () => {
+  const { advertisedOnionRoute } = await import('@smirk/core');
+  const canonical = 'https://api.example.org/api/v1';
+  const onion = 'http://gmztgmztgmztgmztgmztgmztgmztgmztgmztgmztgmztgmztgmzuygqd.onion/api/v1';
+  const advertised = { canonical_api_url: canonical, onion_api_url: onion };
+  assert.equal(advertisedOnionRoute(canonical, advertised), onion);
+  for (const invalid of [onion.replace('gmzt', 'amzt'), onion.replace('/api/', '/other/'), onion + '?route=1', onion.replace('http://', 'http://user@')]) {
+    assert.equal(advertisedOnionRoute(canonical, { ...advertised, onion_api_url: invalid }), undefined);
+  }
+  assert.equal(advertisedOnionRoute('https://other.example/api/v1', advertised), undefined);
+  const plugin = fakePlugin();
+  plugin.release();
+  const urls: string[] = [];
+  const invoke = async <T,>(command: string, args?: Record<string, unknown>) => {
+    if (command.endsWith('|fetch')) {
+      urls.push((args!.request as { url: string }).url);
+      return { status: 200, headers: [], body: btoa(JSON.stringify(advertised)) } as T;
+    }
+    return plugin.invoke<T>(command, args);
+  };
+  const target = fakeTarget();
+  await installPrivateTransport(target, fakeStore({ mode: 'managed' }), invoke);
+  const get = (url: string) => target.transport!(url, { method: 'GET' });
+  await get(canonical + '/health');
+  await get(canonical + '/prices');
+  await get(canonical + '/capabilities');
+  await get(canonical + '/prices');
+  await get('https://api.example.org/other');
+  target.switchTo('https://another.example/api/v1');
+  await get('https://another.example/api/v1/prices');
+  assert.deepEqual(urls, [canonical + '/health', canonical + '/prices', canonical + '/capabilities',
+    onion + '/prices', 'https://api.example.org/other', 'https://another.example/api/v1/prices']);
+});

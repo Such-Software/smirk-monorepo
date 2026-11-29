@@ -19,7 +19,7 @@ import { setPrivateHttpRoute } from './native-http';
 import { setWebSocketRoute } from './websocket-switch';
 import { setWalletFetchRoute } from './wallet-fetch';
 
-import { providerRoutes, resolveProviderRoute, routeUrl, type BackendRoutes, type PrivateTransportController,
+import { advertisedOnionRoute, providerRoutes, resolveProviderRoute, routeUrl, type BackendRoutes, type PrivateTransportController,
   type TorChoice, type TorStatusView as TorStatus } from '@smirk/core';
 export { routeUrl } from '@smirk/core';
 export type { BackendRoutes, TorChoice, TorStatusView as TorStatus } from '@smirk/core';
@@ -205,10 +205,12 @@ export async function installPrivateTransport(
   const route = () => {
     const generation = ++routeGeneration;
     const canonical = target.getBaseUrl();
-    const transport = torTransport({ canonical }, 'backend', invoke);
+    const routes: BackendRoutes = { canonical };
+    const origins = [new URL(canonical).origin, ...providerRoutes.map(r => r.origin)];
+    const transport = torTransport(routes, 'backend', invoke);
     const ready = registered.catch(() => {}).then(async () => {
       if (generation !== routeGeneration) return;
-      await commands.setRoutes([new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]);
+      await commands.setRoutes(origins);
     });
     registered = ready;
     backendFetch = async (url, init) => {
@@ -216,7 +218,22 @@ export async function installPrivateTransport(
       if (generation !== routeGeneration || canonical !== target.getBaseUrl()) {
         throw new Error('private-transport: backend changed');
       }
-      return transport(url, init);
+      const response = await transport(url, init);
+      if (!routes.onion && url === canonical.replace(/\/$/, '') + '/capabilities'
+          && (init.method ?? 'GET') === 'GET' && response.status === 200) {
+        const data: unknown = await response.clone().json().catch(() => null);
+        const onion = advertisedOnionRoute(canonical, data);
+        if (onion && generation === routeGeneration) {
+          const updated = registered.then(async () => {
+            if (generation !== routeGeneration || routes.onion) return;
+            await commands.setRoutes([...origins, new URL(onion).origin]);
+            if (generation === routeGeneration) routes.onion = onion;
+          });
+          registered = updated;
+          await updated;
+        }
+      }
+      return response;
     };
     target.setTransport(backendFetch);
     return ready;
