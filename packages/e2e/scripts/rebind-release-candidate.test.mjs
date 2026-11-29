@@ -165,3 +165,17 @@ test('a dry run writes nothing; --write replaces only the candidate file, and th
     assert.throws(() => main(['--staged', staged, '--bogus'], file), /unknown argument/);
   });
 });
+
+test('an available staging receipt must identify the exact selected release',()=>{
+ withStage({},({dir})=>{
+  const args={staged:dir,run:RUN,source:SOURCE,expectedVersion:VERSION,verify:()=>{}};
+  const receipt={kind:'staged-smirk-schema2-candidate',version:VERSION,run:Number(RUN),source:SOURCE,wrapper:WRAPPER};
+  writeFileSync(join(dir,'STAGING-RECEIPT.json'),JSON.stringify(receipt));
+  assert.equal(candidateFromStaged(args).version,VERSION);
+  for(const delta of [{version:'0.3.0'},{run:Number(RUN)+1},{source:WRAPPER},{wrapper:SOURCE}]){
+   writeFileSync(join(dir,'STAGING-RECEIPT.json'),JSON.stringify({...receipt,...delta}));
+   assert.throws(()=>candidateFromStaged(args),/staging receipt differs/);
+  }
+  assert.throws(()=>candidateFromStaged({...args,expectedVersion:'0.3.0'}),/provenance version differs/);
+ });
+});

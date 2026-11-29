@@ -76,6 +76,14 @@ export function candidateFromStaged({ staged, run, source, expectedVersion, veri
   const wrapper = provenance.source_commit;
   if (!FULL_COMMIT.test(wrapper ?? '')) refuse('the extension provenance names no full build commit');
 
+  const stagingReceipt = join(dir, 'STAGING-RECEIPT.json');
+  if (existsSync(stagingReceipt)) {
+    const receipt = JSON.parse(readFileSync(stagingReceipt, 'utf8'));
+    if (receipt.kind !== 'staged-smirk-schema2-candidate' || receipt.version !== version ||
+        String(receipt.run) !== String(run) || receipt.source !== source || receipt.wrapper !== wrapper)
+      refuse('the staging receipt differs from the selected release, run or source');
+  }
+
   const label = `v${version}-run-${run}`;
   if (basename(dir) !== 'staged' || basename(dirname(dir)) !== label) {
     refuse(`--staged must be ~/Build/smirk-release/${label}/staged, where every lane looks for this candidate`);
