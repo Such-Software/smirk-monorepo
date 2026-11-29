@@ -222,6 +222,9 @@ export function installChromeShim(): void {
         return `/${clean}`;
       },
       id: 'smirk-desktop',
+      connectNative(): never {
+        throw new Error('Extension native messaging is unavailable in the desktop wallet.');
+      },
 
       getManifest(): never {
         throw new Error(
@@ -262,12 +265,18 @@ export function installChromeShim(): void {
         );
       },
     },
+    permissions: {
+      async request(): Promise<boolean> { return false; },
+    },
     storage: {
       local: localApi,
       session: sessionApi,
       onChanged: stableOnChanged,
     },
     windows: {
+      async update(): Promise<never> {
+        throw new Error('Browser window selection is unavailable in the desktop wallet.');
+      },
       async create(_options: unknown): Promise<void> {
         // Desktop is a single first-class window: the wallet IS the
         // popped-out experience. The action-popup "pop out" button
@@ -276,6 +285,10 @@ export function installChromeShim(): void {
       },
     },
     tabs: {
+      async getCurrent(): Promise<undefined> { return undefined; },
+      async update(): Promise<never> {
+        throw new Error('Browser tab selection is unavailable in the desktop wallet.');
+      },
       async create(_options: unknown): Promise<never> {
         throw new Error(
           'Opening the wallet in a browser tab is unavailable on desktop. ' +
