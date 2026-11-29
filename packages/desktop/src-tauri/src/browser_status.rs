@@ -1,5 +1,4 @@
-//! macOS Chromium native messaging. The one operation reports that the paired
-//! desktop process is running and opted in during this launch.
+//! macOS Chromium native messaging with separate, session-only desktop grants.
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, DirBuilder, OpenOptions},
@@ -94,6 +93,10 @@ struct Listener {
 
 impl Listener {
     fn start(path: PathBuf) -> io::Result<Self> {
+        Self::serve(path, || STATUS.to_vec())
+    }
+
+    fn serve(path: PathBuf, reply: impl Fn() -> Vec<u8> + Send + 'static) -> io::Result<Self> {
         private_directory(path.parent().unwrap())?;
         // The wallet store already excludes another desktop process for this
         // profile. Remove only our stale socket after an unclean shutdown.
@@ -123,7 +126,10 @@ impl Listener {
                                 .set_write_timeout(Some(Duration::from_secs(1)))
                                 .is_ok()
                             {
-                                let _ = stream.write_all(STATUS);
+                                let body = reply();
+                                if running.load(Ordering::Acquire) {
+                                    let _ = stream.write_all(&body);
+                                }
                             }
                         }
                         Err(e) if e.kind() != ErrorKind::Interrupted => break,
@@ -153,7 +159,7 @@ impl Drop for Listener {
 }
 
 #[derive(Default)]
-struct Service(Mutex<Option<Listener>>);
+struct Service(Mutex<Option<Listener>>, Mutex<Option<Listener>>);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,21 +178,36 @@ fn host(input: &mut impl Read, output: &mut impl Write, path: &Path) -> io::Resu
     let mut frame = vec![0; len as usize];
     input.read_exact(&mut frame)?;
     let request: Request = serde_json::from_slice(&frame)?;
-    if request.version != 1 || request.action != "status" {
+    if request.version != 1 || !matches!(request.action.as_str(), "status" | "readBackendChainsTor")
+    {
         return Err(io::Error::other("Unsupported browser status request."));
     }
-    let available = UnixStream::connect(path).is_ok_and(|mut stream| {
-        let mut received = [0u8; STATUS.len()];
-        same_executable(&stream)
-            && stream
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .is_ok()
-            && stream.read_exact(&mut received).is_ok()
-            && received == STATUS
-    });
-    let body = serde_json::to_vec(
-        &serde_json::json!({"version":1,"desktop": if available {"available"} else {"unavailable"}}),
-    )?;
+    let body = if request.action == "status" {
+        let available = UnixStream::connect(path).is_ok_and(|mut stream| {
+            let mut received = [0u8; STATUS.len()];
+            same_executable(&stream)
+                && stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .is_ok()
+                && stream.read_exact(&mut received).is_ok()
+                && received == STATUS
+        });
+        serde_json::json!({"version":1,"desktop": if available {"available"} else {"unavailable"}})
+    } else {
+        let mask = UnixStream::connect(path.with_file_name("backend-read"))
+            .ok()
+            .and_then(|mut stream| {
+                if !same_executable(&stream) {
+                    return None;
+                }
+                stream.set_read_timeout(Some(Duration::from_secs(6))).ok()?;
+                let mut byte = [0u8];
+                stream.read_exact(&mut byte).ok()?;
+                (byte[0] < 32).then_some(byte[0])
+            });
+        serde_json::json!({"version":1,"enabledChains":mask})
+    };
+    let body = serde_json::to_vec(&body)?;
     output.write_all(&(body.len() as u32).to_ne_bytes())?;
     output.write_all(&body)?;
     output.flush()
@@ -305,6 +326,11 @@ fn set(
         .map_err(|_| "Browser status state is unavailable.")?;
     match choice {
         "off" => {
+            state
+                .1
+                .lock()
+                .map_err(|_| "Browser read state unavailable.")?
+                .take();
             service.take();
             return Ok(false);
         }
@@ -335,13 +361,79 @@ fn set(
     Ok(true)
 }
 
+#[tauri::command]
+fn read_enabled(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<bool, String> {
+    caller(&webview)?;
+    Ok(state
+        .1
+        .lock()
+        .map_err(|_| "Browser read state unavailable.")?
+        .is_some())
+}
+
+#[tauri::command]
+async fn allow_read(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Service>,
+    allow: bool,
+) -> Result<bool, String> {
+    caller(&webview)?;
+    if !allow {
+        state
+            .1
+            .lock()
+            .map_err(|_| "Browser read state unavailable.")?
+            .take();
+        return Ok(false);
+    }
+    #[cfg(not(feature = "private-transport"))]
+    return Err("Tor is unavailable in this build.".into());
+    #[cfg(feature = "private-transport")]
+    {
+        let app = webview.app_handle().clone();
+        let approved = crate::private_transport::linked_backend(
+            &app.state::<crate::private_transport::Owner>(),
+        )
+        .await
+        .map_err(|_| "Enable desktop Tor and select a supported backend first.")?;
+        let status = state.0.lock().map_err(|_| "Browser status unavailable.")?;
+        if status.is_none() {
+            return Err("Enable browser status sharing first.".into());
+        }
+        let mut read = state
+            .1
+            .lock()
+            .map_err(|_| "Browser read state unavailable.")?;
+        if read.is_none() {
+            let path = socket_path(app.config())?.with_file_name("backend-read");
+            *read =
+                Some(
+                    Listener::serve(path, move || {
+                        let owner = app.state::<crate::private_transport::Owner>();
+                        vec![tauri::async_runtime::block_on(
+                            crate::private_transport::linked_chains(&owner, &approved),
+                        )
+                        .unwrap_or(255)]
+                    })
+                    .map_err(|_| "Could not start browser reads.")?,
+                );
+        }
+        Ok(true)
+    }
+}
+
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("browser-status")
         .setup(|app, _| {
             app.manage(Service::default());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![enabled, set])
+        .invoke_handler(tauri::generate_handler![
+            enabled,
+            set,
+            read_enabled,
+            allow_read
+        ])
         .build()
 }
 
@@ -359,6 +451,9 @@ mod tests {
             request(br#"{"version":2,"action":"status"}"#),
             request(br#"{"version":1,"action":"status","url":"anything"}"#),
             request(br#"{"version":1,"action":"sign"}"#),
+            request(
+                br#"{"version":1,"action":"readBackendChainsTor","url":"https://bad.invalid"}"#,
+            ),
             257u32.to_ne_bytes().to_vec(),
         ] {
             let mut output = Vec::new();
@@ -366,6 +461,29 @@ mod tests {
             assert!(output.is_empty());
         }
     }
+    #[test]
+    fn status_alone_never_grants_a_backend_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private").join("link");
+        let _status = Listener::start(path.clone()).unwrap();
+        let probe = || {
+            let mut output = Vec::new();
+            host(
+                &mut &request(br#"{"version":1,"action":"readBackendChainsTor"}"#)[..],
+                &mut output,
+                &path,
+            )
+            .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&output[4..]).unwrap()["enabledChains"]
+                .clone()
+        };
+        assert!(probe().is_null());
+        let grant = Listener::serve(path.with_file_name("backend-read"), || vec![10]).unwrap();
+        assert_eq!(probe(), 10);
+        drop(grant);
+        assert!(probe().is_null());
+    }
+
     #[test]
     fn status_requires_a_live_desktop_opt_in() {
         let dir = tempfile::tempdir().unwrap();

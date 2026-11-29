@@ -44,7 +44,7 @@ fn main() {
             )
             .plugin(
                 "browser-status",
-                tauri_build::InlinedPlugin::new().commands(&["enabled", "set"]),
+                tauri_build::InlinedPlugin::new().commands(&["enabled", "set", "read_enabled", "allow_read"]),
             )
             .plugin(
                 "private-transport",

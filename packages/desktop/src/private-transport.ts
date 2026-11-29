@@ -40,7 +40,7 @@ export function torCommands(invoke: Invoke = tauriInvoke as Invoke) {
     adopt: (port: number) => invoke<TorStatus>(command('adopt'), { port }),
     disable: () => invoke<TorStatus>(command('disable')),
     /** The origins requests may go to: the canonical one and the onion. */
-    setRoutes: (origins: string[]) => invoke<string[]>(command('set_routes'), { origins }),
+    setRoutes: (origins: string[], backendBase?: string) => invoke<string[]>(command('set_routes'), { origins, backendBase }),
   };
 }
 
@@ -233,7 +233,10 @@ export async function installPrivateTransport(
   // The backend's routes, and the transport, follow the selected backend.
   const route = async () => {
     const canonical = target.getBaseUrl();
-    await commands.setRoutes([new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]);
+    let origin: string;
+    try { origin = new URL(canonical).origin; }
+    catch (error) { await commands.setRoutes([]); throw error; }
+    await commands.setRoutes([origin, ...providerRoutes.map(r => r.origin)], canonical);
     target.setTransport(torTransport({ canonical }, 'backend', invoke));
   };
   /** Starts Tor. Requests made meanwhile wait for it, then go over Tor;

@@ -107,6 +107,8 @@ async function boot(): Promise<void> {
       (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
         enabled: () => invoke('plugin:browser-status|enabled'),
         set: choice => invoke('plugin:browser-status|set', { choice }),
+        readEnabled: () => invoke('plugin:browser-status|read_enabled'),
+        allowRead: allow => invoke('plugin:browser-status|allow_read', { allow }),
       };
     }
     installEigenCheckpointReader(async request => {

@@ -17,6 +17,25 @@ function replyStatus(raw: unknown): DesktopStatusResult {
 
 /** Called only from the user's click. A reply grants no signing or payment authority. */
 export async function probeDesktopStatus(signal: AbortSignal): Promise<DesktopStatusResult> {
+  return nativeRead(signal, 'status', replyStatus, REQUEST_TIMEOUT_MS);
+}
+
+export type ChainRead = { chains: string[] } | Exclude<DesktopStatusResult, 'available'>;
+
+export function probeDesktopChains(signal: AbortSignal): Promise<ChainRead> {
+  return nativeRead<ChainRead>(signal, 'readBackendChainsTor', raw => {
+    if (!raw || typeof raw !== 'object' || Object.keys(raw).length !== 2) return 'invalid';
+    const reply = raw as Record<string, unknown>;
+    if (reply.version !== 1) return 'invalid';
+    if (reply.enabledChains === null) return 'unavailable';
+    const mask = reply.enabledChains;
+    if (typeof mask !== 'number' || !Number.isInteger(mask) || mask < 0 || mask > 31) return 'invalid';
+    return { chains: ['BTC', 'LTC', 'XMR', 'WOW', 'GRIN'].filter((_, i) => mask & (1 << i)) };
+  }, 8000);
+}
+
+async function nativeRead<T>(signal: AbortSignal, action: string, parse: (raw: unknown) => T, timeout: number):
+  Promise<T | 'denied' | 'host-unavailable' | 'timeout'> {
   try {
     if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) return 'denied';
   } catch { return 'denied'; }
@@ -24,7 +43,7 @@ export async function probeDesktopStatus(signal: AbortSignal): Promise<DesktopSt
   let port: chrome.runtime.Port;
   try { port = chrome.runtime.connectNative(HOST); }
   catch { return 'host-unavailable'; }
-  return new Promise<DesktopStatusResult>((resolve, reject) => {
+  return new Promise<T | 'denied' | 'host-unavailable' | 'timeout'>((resolve, reject) => {
     const finish = () => {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
@@ -33,18 +52,18 @@ export async function probeDesktopStatus(signal: AbortSignal): Promise<DesktopSt
       port.disconnect();
     };
     const abort = () => { finish(); reject(signal.reason); };
-    const onMessage = (value: unknown) => { finish(); resolve(replyStatus(value)); };
+    const onMessage = (value: unknown) => { finish(); resolve(parse(value)); };
     const onDisconnect = () => {
       // Chrome sets lastError during disconnect. Keep native/browser diagnostics out of the UI.
       void chrome.runtime.lastError;
       finish();
       resolve('host-unavailable');
     };
-    const timer = setTimeout(() => { finish(); resolve('timeout'); }, REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(() => { finish(); resolve('timeout'); }, timeout);
     signal.addEventListener('abort', abort, { once: true });
     port.onMessage.addListener(onMessage);
     port.onDisconnect.addListener(onDisconnect);
-    try { port.postMessage({ version: 1, action: 'status' }); }
+    try { port.postMessage({ version: 1, action }); }
     catch { onDisconnect(); }
   });
 }

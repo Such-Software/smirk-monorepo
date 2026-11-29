@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button } from '@smirk/ui';
-import { probeDesktopStatus, type DesktopStatusResult } from '../desktop-status';
+import { probeDesktopStatus, probeDesktopChains, type DesktopStatusResult } from '../desktop-status';
 
 const feedback: Record<DesktopStatusResult, string> = {
   available: 'Smirk Desktop is running. This extension handles its own swaps and signing.',
@@ -13,14 +13,25 @@ const feedback: Record<DesktopStatusResult, string> = {
 
 export function DesktopStatusSettings() {
   const [status, setStatus] = useState<DesktopStatusResult | 'checking' | null>(null);
+  const [chains, setChains] = useState('');
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => { pending.current?.abort(); }, []);
-  const check = async () => {
+  const check = async (backend = false) => {
     if (pending.current) return;
     const operation = new AbortController();
     pending.current = operation;
     setStatus('checking');
+    setChains('');
     try {
+      if (backend) {
+        const result = await probeDesktopChains(operation.signal);
+        if (!operation.signal.aborted) {
+          setStatus(null);
+          setChains(typeof result === 'object' ? (result.chains.length ? 'Enabled through desktop Tor: ' + result.chains.join(', ') : 'This backend reports no enabled chains.')
+            : result === 'unavailable' ? 'Enable Tor and allow backend chain checks in Smirk Desktop for the selected backend.' : feedback[result]);
+        }
+        return;
+      }
       const result = await probeDesktopStatus(operation.signal);
       if (!operation.signal.aborted) setStatus(result);
     } catch {
@@ -34,6 +45,8 @@ export function DesktopStatusSettings() {
     <Button variant="secondary" testid="check-desktop-status" disabled={status === 'checking'} onClick={() => void check()}>
       {status === 'checking' ? 'Checking…' : 'Check Smirk Desktop'}
     </Button>
+    <Button variant="secondary" testid="check-desktop-chains" disabled={status === 'checking'} onClick={() => void check(true)}>Check backend chains through desktop Tor</Button>
+    {chains && <p role="status" data-testid="desktop-chains-result">{chains}</p>}
     {status && status !== 'checking' && <p role="status" data-testid="desktop-status-result">{feedback[status]}</p>}
   </section>;
 }
