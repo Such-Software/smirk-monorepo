@@ -24,6 +24,8 @@ mod windows_acl;
 use unix::Disk;
 #[cfg(windows)]
 use windows::Disk;
+#[cfg(all(windows, feature = "private-transport"))]
+pub(crate) use windows::connector_image;
 #[cfg(test)]
 mod tests;
 

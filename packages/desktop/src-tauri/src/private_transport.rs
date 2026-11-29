@@ -52,6 +52,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// continues in the background and is reported as status.
 const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// The sidecar's name in `bundle.externalBin`.
+#[cfg(not(windows))]
 const SIDECAR: &str = "smirk-connector";
 
 /// Whether a SOCKS5 server answers at `address`: a greeting offering no
@@ -208,11 +209,17 @@ fn parse_sidecar_line(line: &[u8]) -> Option<SidecarLine> {
 async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result<Sidecar> {
     let state = root.join("state");
     let cache = root.join("cache");
-    let (mut events, child) = app
+    #[cfg(windows)]
+    let image = crate::wallet_store::connector_image(root, include_bytes!(env!("SMIRK_EMBEDDED_CONNECTOR")))
+        .map_err(|e| fail(format!("tor-sidecar-unavailable: {e}")))?;
+    #[cfg(windows)]
+    let command = app.shell().command(&image.path).current_dir(image.path.parent().expect("connector directory"));
+    #[cfg(not(windows))]
+    let command = app
         .shell()
         .sidecar(SIDECAR)
-        .map_err(|error| fail(format!("tor-sidecar-unavailable: {error}")))?
-        .args([
+        .map_err(|error| fail(format!("tor-sidecar-unavailable: {error}")))?;
+    let (mut events, child) = command.args([
             "tor".as_ref(),
             "--state".as_ref(),
             state.as_os_str(),

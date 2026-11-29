@@ -480,3 +480,89 @@ impl Disk {
         })
     }
 }
+
+// Hold each directory against rename and keep the executable locked against
+// writing/deletion across CreateProcess. The bytes come from the wallet image.
+#[cfg(feature = "private-transport")]
+pub(crate) struct ConnectorImage {
+    pub(crate) path: PathBuf,
+    _file: File,
+    _directory: Disk,
+}
+
+#[cfg(feature = "private-transport")]
+pub(crate) fn connector_image(root: &Path, bytes: &[u8]) -> Result<ConnectorImage> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let path = root.with_file_name(format!("tor-connector-{}", hex::encode(digest)));
+    let directory = Disk::open(&path, true)?;
+    let path = path.join("smirk-connector.exe");
+    let security = private_security(&directory.user)?;
+    if !path
+        .try_exists()
+        .map_err(|e| io("tor-connector-exists", e))?
+    {
+        // Only a completely written, synced file becomes executable. An
+        // interrupted previous copy leaves a replaceable staging file.
+        let temp = path.with_extension("staging");
+        let mut writer = open(&temp, GENERIC_WRITE, 0, OPEN_ALWAYS, false, Some(&security))?;
+        identity(&writer, false)?;
+        custody(&writer, &directory.user, true, true)?;
+        writer
+            .set_len(0)
+            .and_then(|_| writer.write_all(bytes))
+            .and_then(|_| writer.sync_all())
+            .map_err(|e| io("tor-connector-install", e))?;
+        drop(writer);
+        if unsafe {
+            MoveFileExW(
+                wide(&temp)?.as_ptr(),
+                wide(&path)?.as_ptr(),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(error("tor-connector-install"));
+        }
+    }
+    let mut file = open(
+        &path,
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        OPEN_EXISTING,
+        false,
+        None,
+    )?;
+    if identity(&file, false)?[3] != bytes.len() as u64 {
+        return Err(fail("tor-connector-size"));
+    }
+    custody(&file, &directory.user, true, true)?;
+    directory.current()?;
+    let mut digest_read = Sha256::new();
+    std::io::copy(&mut file, &mut digest_read).map_err(|e| io("tor-connector-read", e))?;
+    if digest_read.finalize() != digest {
+        return Err(fail("tor-connector-digest"));
+    }
+    Ok(ConnectorImage {
+        path,
+        _file: file,
+        _directory: directory,
+    })
+}
+
+#[cfg(all(test, feature = "private-transport"))]
+#[test]
+fn connector_image_reopens_only_identical_private_bytes() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("tor");
+    let bytes = b"synthetic connector";
+    let installed = connector_image(&root, bytes).unwrap();
+    let path = installed.path.clone();
+    assert!(std::fs::write(&path, b"xxxxxxxxxxxxxxxxxxx").is_err());
+    drop(installed);
+    drop(connector_image(&root, bytes).unwrap());
+    std::fs::write(&path, vec![0; bytes.len()]).unwrap();
+    assert!(
+        matches!(connector_image(&root, bytes), Err(error) if error.cause == "tor-connector-digest")
+    );
+}

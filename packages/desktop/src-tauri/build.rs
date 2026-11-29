@@ -1,4 +1,15 @@
 fn main() {
+    // A portable Windows wallet has no install directory for an externalBin.
+    // Include the separately locked helper unchanged in the signed wallet image.
+    #[cfg(feature = "private-transport")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let target = std::env::var("TARGET").unwrap();
+        let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join(format!("binaries/smirk-connector-{target}.exe"));
+        assert!(path.is_file(), "Build the target-specific Windows Tor connector before building private-transport.");
+        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rustc-env=SMIRK_EMBEDDED_CONNECTOR={}", path.display());
+    }
     #[cfg(feature = "local-swap-engine")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/local_swap/connected_owner.c");

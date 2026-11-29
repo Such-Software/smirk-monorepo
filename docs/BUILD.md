@@ -118,7 +118,7 @@ npm run build       -w @smirk/desktop       # vite frontend -> dist/
 npm run tauri:build -w @smirk/desktop        # native app + installers
 ```
 
-The macOS release bundles the Tor connector for the selected architecture. A universal build requires both macOS Rust targets and `lipo`. The owner can enable Tor in Settings after launch. Linux and Windows releases currently use the standard transport.
+The desktop release builds the locked Tor connector for the selected target. macOS and Linux install the helper beside the wallet. A universal macOS build requires both Apple Rust targets and `lipo`. The Windows wallet carries its helper inside the executable so the portable download works by itself. On first use, the wallet verifies the helper against its embedded bytes and launches it in an owner-only directory. The signed Windows build embeds a separately Authenticode-signed helper. Users can enable Tor in Settings after launch.
 
 Output: `packages/desktop/src-tauri/target/release/`, the raw binary
 (`smirk-desktop`) and, under `bundle/`, the platform artifacts as configured by

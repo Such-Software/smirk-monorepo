@@ -150,14 +150,14 @@ jobs:
           - runner: ubuntu-latest
             # Explicit --target so the bundle lands in target/<target>/release,
             # matching the macOS path (an empty target builds to target/release).
-            args: '--features native-ready-backup-file --target x86_64-unknown-linux-gnu -- --locked'
+            args: '--config src-tauri/tauri.private-transport.conf.json --features native-ready-backup-file,private-transport --target x86_64-unknown-linux-gnu -- --locked'
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             os_label: linux
           - runner: windows
             # Explicit --target so the output lands in target/<triple>/release
             # (matching the staging path); an empty target builds to target/release.
-            args: '--features native-ready-backup-file --target x86_64-pc-windows-msvc -- --locked'
+            args: '--features native-ready-backup-file,private-transport --target x86_64-pc-windows-msvc -- --locked'
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
             os_label: windows
@@ -482,10 +482,8 @@ jobs:
       # This pass runs first and with --no-sign, so it never touches the shared
       # signing queue. The signed pass follows and reuses the compiled objects,
       # so the second build is mostly re-bundling.
-      - name: Build universal macOS Tor connector
-        if: matrix.os_label == 'macos'
-        shell: bash
-        run: packages/desktop/scripts/build-connector-sidecar.sh universal-apple-darwin
+      - name: Build the locked platform Tor connector
+        run: node packages/desktop/scripts/build-connector-sidecar.mjs ${{ matrix.target }}
 
       - name: Test Windows encrypted backup ownership
         if: matrix.os_label == 'windows'
@@ -493,6 +491,12 @@ jobs:
         run: |
           cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
             --no-default-features --features native-ready-backup-file --lib native_ready_backup
+
+      - name: Test Windows connector extraction and custody
+        if: matrix.os_label == 'windows'
+        run: |
+          cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
+            --target ${{ matrix.target }} --features private-transport --lib connector_image_reopens
 
       - name: Build unsigned Windows artifacts
         if: matrix.os_label == 'windows'
@@ -502,7 +506,7 @@ jobs:
           # -w: the tauri script lives in the @smirk/desktop workspace, not the
           # root package. The signed pass goes through tauri-action, which resolves
           # that itself, which is why only this hand-written pass needed telling.
-          npm run tauri -w @smirk/desktop -- build --features native-ready-backup-file --target ${{ matrix.target }} --no-sign -- --locked
+          npm run tauri -w @smirk/desktop -- build --features native-ready-backup-file,private-transport --target ${{ matrix.target }} --no-sign -- --locked
           dest="$RUNNER_TEMP/smirk-unsigned-v${{ steps.ver.outputs.version }}"
           rm -rf "$dest"; mkdir -p "$dest"
           base="packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
@@ -512,7 +516,17 @@ jobs:
             [ -e "$f" ] || continue
             cp -v "$f" "$dest/$(basename "${f%-setup.exe}")-setup-unsigned.exe"
           done
-          ls -la "$dest"
+          node packages/desktop/scripts/verify-windows-connector.mjs \
+            "packages/desktop/src-tauri/target/${{ matrix.target }}/release/smirk-desktop.exe" \
+            "packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}.exe"
+          cp "packages/desktop/src-tauri/target/${{ matrix.target }}/release/smirk-desktop.exe" "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable-unsigned.exe"
+
+      - name: Sign the Windows connector before embedding it in the signed wallet
+        if: matrix.os_label == 'windows'
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass \
+            -File packages/desktop/src-tauri/scripts/sign-windows.ps1 \
+            -Path "packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}.exe"
 
       - name: Build + sign Tauri bundles
         uses: tauri-apps/tauri-action@v0
@@ -557,6 +571,13 @@ jobs:
           echo "tauri build failed on ${{ matrix.os_label }} (outcome=${{ steps.tauri.outcome }})"
           exit 1
 
+      - name: Verify the connector in both Linux packages
+        if: matrix.os_label == 'linux'
+        run: |
+          bash packages/desktop/scripts/verify-linux-connector.sh \
+            packages/desktop/src-tauri/target/${{ matrix.target }}/release/bundle \
+            packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}
+
       - name: Verify macOS signature and notarization
         if: matrix.os_label == 'macos'
         env:
@@ -568,7 +589,7 @@ jobs:
           [ "${#apps[@]}" -eq 1 ] || {
             echo 'Expected one built macOS app for release validation.' >&2; exit 1;
           }
-          bash scripts/verify-macos-release.sh "${apps[0]}"
+          bash scripts/verify-macos-release.sh "${apps[0]}" --managed-tor
 
       # The app inside is notarized, but the disk image around it must be signed,
       # notarized and stapled too, or Gatekeeper rejects the image itself. This
@@ -640,7 +661,6 @@ jobs:
               # unsigned even though the bundler reported signing smirk-desktop.exe.
               # Verified by size: the staged file was byte-for-byte the length of the
               # unsigned build, and a signed PE is larger.
-              cp -v "$exe" "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable-unsigned.exe"
               cp -v "$exe" "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable.exe"
               # Sign the shipping one through the same broker the bundler uses. A user
               # who runs the portable build gets the same publisher as one who runs the
@@ -648,6 +668,9 @@ jobs:
               powershell.exe -NoProfile -ExecutionPolicy Bypass \
                 -File packages/desktop/src-tauri/scripts/sign-windows.ps1 \
                 -Path "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable.exe"
+              node packages/desktop/scripts/verify-windows-connector.mjs \
+                "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable.exe" \
+                "packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}.exe"
             else
               echo "no portable exe at $exe"
             fi

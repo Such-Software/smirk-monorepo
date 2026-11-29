@@ -101,7 +101,7 @@ base=packages/desktop/src-tauri/target/universal-apple-darwin/release/bundle
 shopt -s nullglob
 apps=("$base"/macos/*.app)
 [ "${#apps[@]}" -eq 1 ] || fail 'exactly one built app is required'
-bash scripts/verify-macos-release.sh "${apps[0]}"
+bash scripts/verify-macos-release.sh "${apps[0]}" --managed-tor
 
 dmg="$out/Smirk-Wallet-$version.dmg"
 APPLE_CERTIFICATE="$dmg_cert" APPLE_CERTIFICATE_PASSWORD="$dmg_pass" \
