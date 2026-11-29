@@ -33,6 +33,7 @@ export * from './parse';
 export * from './capabilities';
 export * from './capabilities-cache';
 export * from './backend-config';
+export * from './private-transport';
 export * from './sign-in-backend';
 
 export type { AuthMethods } from './auth';

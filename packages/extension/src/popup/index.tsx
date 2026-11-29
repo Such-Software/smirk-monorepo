@@ -199,7 +199,7 @@ import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import { confirmAction, useActionDialogScope } from './action-dialog';
 import { bootstrapAuthInExtension } from './jobs/bootstrap-in-extension';
-import { canHostOnboarding, openOnboardingTab } from './onboarding-surface';
+import { canHostOnboarding, onboardingUrl, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
 import { openOrCreateOnboardingWallet } from './onboarding-keystore';
 import {
@@ -664,7 +664,7 @@ function openInTab(unlocked?: UnlockedWallet) {
 
   void (async () => {
     if (unlocked) await writeSessionHandoff(unlocked);
-    await chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+    await chrome.tabs.create({ url: onboardingUrl(), active: true });
     window.close();
   })();
 }
@@ -2577,6 +2577,7 @@ function App() {
   if (walletState.kind === 'locked') {
     return (
       <WalletGateLayout recovery={<PortableFollowerRecoveryLink />}>
+      {ACTION_POPUP && <Button variant="secondary" onClick={() => openInTab()}>Open wallet in a tab</Button>}
       <LockScreen
         iconUrl={chrome.runtime.getURL('icons/icon-128.png')}
         onUnlock={async (password) => {
@@ -2988,7 +2989,7 @@ function App() {
       <AppShell
         layout={ACTION_POPUP ? 'popup' : 'auto'}
         onPopOut={() => openPopOut(walletState?.kind === 'unlocked' ? walletState.wallet : undefined)}
-        {...(IS_DESKTOP
+        {...(IS_DESKTOP || canHostOnboarding()
           ? {}
           : {
               onOpenInTab: () =>

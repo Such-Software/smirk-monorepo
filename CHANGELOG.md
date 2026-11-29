@@ -26,8 +26,6 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - Open a public Nostr room from Feed, choose its relay, and read or reply using your active Nostr identity. Room messages are public.
 - A delayed direct-message acknowledgement preserves any new text or recipient entered while the previous message was sending.
 
-- The internal mobile preview lets testers review a sample BasicSwap request, accept or decline it on the phone, and return to the saved decision after reopening the app. It uses local test data and requires no desktop connection.
-
 - Opening Peer-to-peer prioritizes the active swap, an unfinished maker draft, or available offers for the selected pay coin. A new trade from the extension popup opens in a persistent wallet tab.
 - Publishing a BasicSwap offer starts listening until the signed offer expires, up to 15 minutes at a time. For longer offers, My offers shows when to select Listen again. My offers shows the expiry and whether a relay acknowledged the offer and confirmed its subscription. Keep the wallet window open and focused to receive bids.
 - Chromium extension users taking a BasicSwap offer can choose a recovery folder for the active swap. The wallet writes and verifies separate recovery files before deposit signing and before broadcast. Manual save and reopen remain available.
@@ -42,8 +40,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ### Release status and swap safety
 
-- This is an unreleased candidate. Source checks do not establish signing,
-  notarization, distribution or a completed protocol 8 swap.
+- The v0.3.2 desktop beta was published on GitHub and distributed through the desktop updater.
 - Native peer-to-peer swaps (LTC/WOW and BTC/XMR, against a stock BasicSwap
   peer) are open in builds that carry the native product. Admission is derived
   from the compiled product and wallet digests, so nothing is re-pinned per

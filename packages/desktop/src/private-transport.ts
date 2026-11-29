@@ -17,12 +17,12 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private-transport-ws';
 import { setPrivateHttpRoute } from './native-http';
 import { setWebSocketRoute } from './websocket-switch';
+import { setWalletFetchRoute } from './wallet-fetch';
 
-export type TorStatus =
-  | { state: 'off' }
-  | { state: 'starting'; fraction: number; blocked: string | null }
-  | { state: 'ready'; adopted: boolean }
-  | { state: 'failed'; reason: string };
+import { providerRoutes, resolveProviderRoute, routeUrl, type BackendRoutes, type PrivateTransportController,
+  type TorChoice, type TorStatusView as TorStatus } from '@smirk/core';
+export { routeUrl } from '@smirk/core';
+export type { BackendRoutes, TorChoice, TorStatusView as TorStatus } from '@smirk/core';
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -42,31 +42,6 @@ export function torCommands(invoke: Invoke = tauriInvoke as Invoke) {
     /** The origins requests may go to: the canonical one and the onion. */
     setRoutes: (origins: string[]) => invoke<string[]>(command('set_routes'), { origins }),
   };
-}
-
-/** A backend and its routes. `onion` is the backend's own onion origin,
- *  when the operator publishes one; requests then never leave Tor. */
-export interface BackendRoutes {
-  /** The canonical API base, as `ApiClient` builds URLs from it. */
-  canonical: string;
-  /** e.g. `http://<56 chars>.onion/api/v1`. */
-  onion?: string;
-}
-
-/** The URL a request travels to: the onion's origin with the canonical
- *  path, or the canonical URL itself. Anything that is not for this backend
- *  is refused; this transport carries the backend only. */
-export function routeUrl(url: string, routes: BackendRoutes): string {
-  const target = new URL(url);
-  const canonical = new URL(routes.canonical);
-  if (target.origin !== canonical.origin) {
-    throw new Error('private-transport: not this backend');
-  }
-  if (!routes.onion) return target.toString();
-  const onion = new URL(routes.onion);
-  target.protocol = onion.protocol;
-  target.host = onion.host;
-  return target.toString();
 }
 
 function headerPairs(headers: HeadersInit | undefined): Array<[string, string]> {
@@ -147,18 +122,11 @@ export function torTransport(
   };
 }
 
-// Match the desktop native HTTP capability. Keep each service on its own circuit.
-const providerRoutes = [
-  { origin: 'https://api.trocador.app', path: '/', isolation: 'provider-trocador' },
-  { origin: 'https://gateway.liquify.com', path: '/chain/thorchain_api/thorchain/', isolation: 'provider-thorchain' },
-  { origin: 'https://backend.smirk.cash', path: '/api/v1/', isolation: 'legacy-tips' },
-];
-
 function providerTransport(ready: Promise<unknown>, invoke: Invoke): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    const route = providerRoutes.find(r => r.origin === url.origin && url.pathname.startsWith(r.path));
+    const route = resolveProviderRoute(url);
     if (!route) throw new Error('private-transport: unregistered provider route');
     await ready;
     return torTransport({ canonical: route.origin }, route.isolation, invoke)(request.url, {
@@ -169,9 +137,6 @@ function providerTransport(ready: Promise<unknown>, invoke: Invoke): typeof fetc
     });
   };
 }
-
-/** What the user chose. Mirrors the popup's `TorChoice`. */
-export type TorChoice = { mode: 'managed' } | { mode: 'adopt'; port: number };
 
 /** Where the choice is remembered (the desktop's chrome.storage shim). */
 export interface ChoiceStore {
@@ -210,6 +175,7 @@ export async function installPrivateTransport(
     // downgrade). Keep the wallet accessible so the owner can turn it off.
     target.setTransport(refuseAll);
     setPrivateHttpRoute(refuseAll);
+    setWalletFetchRoute(refuseAll);
     setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
     let status: TorStatus = { state: 'failed', reason: 'Private transport is unavailable in this desktop build.' };
     (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = {
@@ -221,6 +187,7 @@ export async function installPrivateTransport(
         await store.set(null);
         target.setTransport(null);
         setPrivateHttpRoute(null);
+        setWalletFetchRoute(null);
         setWebSocketRoute(null);
         status = { state: 'off' };
         return status;
@@ -246,7 +213,21 @@ export async function installPrivateTransport(
       await route();
       return status;
     })();
-    setPrivateHttpRoute(providerTransport(startup, invoke));
+    const providerFetch = providerTransport(startup, invoke);
+    setPrivateHttpRoute(providerFetch);
+    setWalletFetchRoute(async (input, init) => {
+      const request = new Request(input, init);
+      const canonical = target.getBaseUrl();
+      if (new URL(request.url).origin !== new URL(canonical).origin) return providerFetch(request);
+      await startup;
+      if (canonical !== target.getBaseUrl()) throw new Error('private-transport: backend changed');
+      return torTransport({ canonical }, 'backend', invoke)(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: request.body ? await request.arrayBuffer() : null,
+        signal: request.signal,
+      });
+    });
     target.setTransport(async (url, init) => {
       await startup;
       return torTransport({ canonical: target.getBaseUrl() }, 'backend', invoke)(url, init);
@@ -268,13 +249,14 @@ export async function installPrivateTransport(
       return status;
     } catch (error) {
       setPrivateHttpRoute(refuseAll);
+      setWalletFetchRoute(refuseAll);
       target.setTransport(refuseAll);
       setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
       throw error;
     }
   };
 
-  const controller = {
+  const controller: PrivateTransportController = {
     status: () => commands.status(),
     probeLocal: () => commands.probeLocal(),
     choice: () => store.get(),
@@ -287,6 +269,7 @@ export async function installPrivateTransport(
       const status = await commands.disable();
       await store.set(null);
       setPrivateHttpRoute(null);
+      setWalletFetchRoute(null);
       target.setTransport(null);
       setWebSocketRoute(null);
       return status;

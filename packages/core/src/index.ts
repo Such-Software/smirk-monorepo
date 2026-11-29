@@ -26,7 +26,7 @@
  * step with this package's `package.json` version by hand: `scripts/bump-version.mjs`
  * does not rewrite it.
  */
-export const CORE_PACKAGE_VERSION = '0.3.2';
+export const CORE_PACKAGE_VERSION = '0.3.3';
 
 // API client
 export * from './api';

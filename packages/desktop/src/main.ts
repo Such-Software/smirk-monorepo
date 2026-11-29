@@ -24,6 +24,7 @@
 // FIRST: libraries read the global WebSocket when their modules load, so
 // the switchable one must be in place before anything else is imported.
 import './websocket-switch';
+import './wallet-fetch-install';
 import { getPageApiInjectionScript } from '@such-software/smirk-dapp-api';
 import {
   IframeBrowserController,

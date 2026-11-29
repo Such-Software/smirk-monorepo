@@ -21,6 +21,14 @@ test('the route changes the origin only; path and query stay canonical', () => {
   assert.throws(() => routeUrl('https://elsewhere.example/api/v1/prices', routes));
 });
 
+test('onion routing replaces the canonical port and rejects untrusted destinations', () => {
+  const canonical = 'https://api.example.org:8443/api/v1';
+  assert.equal(routeUrl(canonical, { canonical, onion: ONION }), ONION);
+  assert.throws(() => routeUrl(canonical, { canonical, onion: 'https://example.org/' }));
+  assert.throws(() => routeUrl(canonical, { canonical, onion: 'http://short.onion/' }));
+  assert.throws(() => routeUrl(canonical.replace('https://', 'https://user@'), { canonical }));
+});
+
 test('a request goes to the plugin with the signed headers and an isolation group', async () => {
   const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
   const invoke = async <T,>(command: string, args?: Record<string, unknown>) => {
@@ -260,5 +268,34 @@ test('existing desktop clients use isolated Tor routes for provider requests and
   } finally {
     if (previous === undefined) delete platform.__TAURI_INTERNALS__;
     else platform.__TAURI_INTERNALS__ = previous;
+  }
+});
+
+test('wallet fetch retained before Tor activation routes backend and provider traffic and refuses unregistered hosts', async () => {
+  const { routedWalletFetch } = await import('../wallet-fetch');
+  const direct: string[] = [];
+  const native = routedWalletFetch(async (input, init) => {
+    direct.push(String(input));
+    assert.equal(init?.redirect, 'error');
+    return new Response();
+  }, 'https://tauri.localhost/popup.html');
+  const plugin = fakePlugin();
+  const calls: string[] = [];
+  plugin.release();
+  const invoke = async <T,>(command: string, args?: Record<string, unknown>) => {
+    if (command.endsWith('|fetch')) calls.push((args!.request as { isolation: string }).isolation);
+    return plugin.invoke<T>(command, args);
+  };
+  await installPrivateTransport(fakeTarget(), fakeStore({ mode: 'managed' }), invoke);
+  try {
+    await native('https://api.example.org/api/v1/prices');
+    await native('https://api.trocador.app/new_rate');
+    await assert.rejects(native('//unregistered.example/image'), /unregistered/);
+    await native('/wallet.wasm');
+    await native('ipc://localhost/plugin:test');
+    assert.deepEqual(calls, ['backend', 'provider-trocador']);
+    assert.deepEqual(direct, ['/wallet.wasm', 'ipc://localhost/plugin:test']);
+  } finally {
+    await (globalThis as unknown as { __smirk_private_transport__: { disable(): Promise<unknown> } }).__smirk_private_transport__.disable();
   }
 });
