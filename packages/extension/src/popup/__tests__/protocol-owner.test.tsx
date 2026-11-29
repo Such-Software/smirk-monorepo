@@ -54,7 +54,9 @@ test('strict committed-field parser rejects forged authority and unbound destina
  assert.throws(()=>claimOwner({type:'foreground-owner-capability'}),check('capability'));
  await assert.rejects(observeOwnedJournal(undefined),check('arguments'));
 });
-test('unresolved backend refuses before a prompt or network access',async()=>{
+test('unresolved backend refuses before a prompt or network access',{timeout:5_000},async t=>{
+ // Close any unexpected dialog so a regression cannot outlive this test.
+ t.after(()=>{const cancel=byTestId(body,'protocol-owner-cancel');if(cancel)click(cancel);});
  const previous=api.getBaseUrl();
  try{
   // An unconfigured default URL is valid. A nondefault client with no saved selection is unresolved.
