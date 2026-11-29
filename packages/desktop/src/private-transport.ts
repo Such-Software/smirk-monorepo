@@ -40,7 +40,7 @@ export function torCommands(invoke: Invoke = tauriInvoke as Invoke) {
     adopt: (port: number) => invoke<TorStatus>(command('adopt'), { port }),
     disable: () => invoke<TorStatus>(command('disable')),
     /** The origins requests may go to: the canonical one and the onion. */
-    setRoutes: (origins: string[]) => invoke<string[]>(command('set_routes'), { origins }),
+    setRoutes: (origins: string[], backendBase?: string, backendOnion?: string) => invoke<string[]>(command('set_routes'), { origins, backendBase, backendOnion }),
   };
 }
 
@@ -206,11 +206,13 @@ export async function installPrivateTransport(
     const generation = ++routeGeneration;
     const canonical = target.getBaseUrl();
     const routes: BackendRoutes = { canonical };
-    const origins = [new URL(canonical).origin, ...providerRoutes.map(r => r.origin)];
+    let origins: string[];
     const transport = torTransport(routes, 'backend', invoke);
     const ready = registered.catch(() => {}).then(async () => {
       if (generation !== routeGeneration) return;
-      await commands.setRoutes(origins);
+      try { origins = [new URL(canonical).origin, ...providerRoutes.map(r => r.origin)]; }
+      catch (error) { await commands.setRoutes([]); throw error; }
+      await commands.setRoutes(origins, canonical);
     });
     registered = ready;
     backendFetch = async (url, init) => {
@@ -226,7 +228,7 @@ export async function installPrivateTransport(
         if (onion && generation === routeGeneration) {
           const updated = registered.then(async () => {
             if (generation !== routeGeneration || routes.onion) return;
-            await commands.setRoutes([...origins, new URL(onion).origin]);
+            await commands.setRoutes([...origins, new URL(onion).origin], canonical, onion);
             if (generation === routeGeneration) routes.onion = onion;
           });
           registered = updated;

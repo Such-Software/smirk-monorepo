@@ -4,5 +4,5 @@
   "description": "The bundled macOS wallet window controls availability sharing.",
   "platforms": ["macOS"],
   "webviews": ["main"],
-  "permissions": ["browser-status:allow-enabled", "browser-status:allow-set"]
+  "permissions": ["browser-status:allow-enabled", "browser-status:allow-set", "browser-status:allow-read-enabled", "browser-status:allow-allow-read"]
 }

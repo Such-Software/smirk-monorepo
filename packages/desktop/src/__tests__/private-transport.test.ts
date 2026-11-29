@@ -352,6 +352,10 @@ test('Tor learns an onion route only from the selected canonical HTTPS backend',
   await get('https://api.example.org/other');
   target.switchTo('https://another.example/api/v1');
   await get('https://another.example/api/v1/prices');
+  const registrations = plugin.calls.filter(call => call.startsWith('set_routes ')).map(call => JSON.parse(call.slice('set_routes '.length)));
+  assert.deepEqual(registrations.map(({backendBase, backendOnion}) => [backendBase, backendOnion]), [
+    [canonical, undefined], [canonical, onion], ['https://another.example/api/v1', undefined],
+  ]);
   assert.deepEqual(urls, [canonical + '/health', canonical + '/prices', canonical + '/capabilities',
     onion + '/prices', 'https://api.example.org/other', 'https://another.example/api/v1/prices']);
 });

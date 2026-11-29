@@ -115,6 +115,7 @@ enum Mode {
 struct Inner {
     mode: Mode,
     routes: BTreeSet<String>,
+    browser_backend: Option<LinkedBackend>,
 }
 
 /// The transport's state, owned by the plugin.
@@ -125,6 +126,7 @@ impl Default for Owner {
         Self(Mutex::new(Inner {
             mode: Mode::Off,
             routes: BTreeSet::new(),
+            browser_backend: None,
         }))
     }
 }
@@ -210,16 +212,23 @@ async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result
     let state = root.join("state");
     let cache = root.join("cache");
     #[cfg(windows)]
-    let image = crate::wallet_store::connector_image(root, include_bytes!(env!("SMIRK_EMBEDDED_CONNECTOR")))
-        .map_err(|e| fail(format!("tor-sidecar-unavailable: {e}")))?;
+    let image = crate::wallet_store::connector_image(
+        root,
+        include_bytes!(env!("SMIRK_EMBEDDED_CONNECTOR")),
+    )
+    .map_err(|e| fail(format!("tor-sidecar-unavailable: {e}")))?;
     #[cfg(windows)]
-    let command = app.shell().command(&image.path).current_dir(image.path.parent().expect("connector directory"));
+    let command = app
+        .shell()
+        .command(&image.path)
+        .current_dir(image.path.parent().expect("connector directory"));
     #[cfg(not(windows))]
     let command = app
         .shell()
         .sidecar(SIDECAR)
         .map_err(|error| fail(format!("tor-sidecar-unavailable: {error}")))?;
-    let (mut events, child) = command.args([
+    let (mut events, child) = command
+        .args([
             "tor".as_ref(),
             "--state".as_ref(),
             state.as_os_str(),
@@ -398,6 +407,7 @@ async fn disable(
     caller(&webview)?;
     ws::close_all(&sockets).await;
     let mut inner = state.0.lock().await;
+    inner.browser_backend = None;
     inner.mode = Mode::Off;
     Ok(view(&inner.mode))
 }
@@ -408,8 +418,12 @@ async fn set_routes(
     webview: tauri::Webview,
     state: tauri::State<'_, Owner>,
     origins: Vec<String>,
+    backend_base: Option<String>,
+    backend_onion: Option<String>,
 ) -> Result<Vec<String>> {
     caller(&webview)?;
+    let mut inner = state.0.lock().await;
+    inner.browser_backend = None;
     if origins.len() > 16 {
         return Err(fail("too-many-routes"));
     }
@@ -417,9 +431,112 @@ async fn set_routes(
         .iter()
         .map(|origin| route_origin(origin))
         .collect::<Result<BTreeSet<_>>>()?;
-    let mut inner = state.0.lock().await;
+    inner.browser_backend = backend_base.and_then(|base| {
+        let canonical = linked_endpoint(&base, origins.first()?)?;
+        LinkedBackend::new(canonical, backend_onion.as_deref(), &routes)
+    });
     inner.routes = routes;
     Ok(inner.routes.iter().cloned().collect())
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinkedBackend {
+    canonical: url::Url,
+    destination: url::Url,
+}
+
+impl LinkedBackend {
+    fn new(
+        canonical: url::Url,
+        onion: Option<&str>,
+        registered: &BTreeSet<String>,
+    ) -> Option<Self> {
+        let destination = match onion {
+            Some(alias) => {
+                let origin = route_origin(alias).ok()?;
+                let endpoint = linked_endpoint(alias, &origin)?;
+                if !registered.contains(&origin) || !is_onion_host(endpoint.host_str()?) {
+                    return None;
+                }
+                endpoint
+            }
+            None => canonical.clone(),
+        };
+        Some(Self {
+            canonical,
+            destination,
+        })
+    }
+}
+
+// Expose only a canonical version-one public capabilities resource. Backends using
+// custom API paths remain available to the desktop wallet.
+fn linked_endpoint(base: &str, first_origin: &str) -> Option<url::Url> {
+    let url = url::Url::parse(base).ok()?;
+    if route_origin(base).ok()? != first_origin
+        || url.path().trim_end_matches('/') != "/api/v1"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    url.join("/api/v1/capabilities").ok()
+}
+
+#[cfg(target_os = "macos")]
+pub async fn linked_backend(owner: &Owner) -> Result<LinkedBackend> {
+    let inner = owner.0.lock().await;
+    if !matches!(view(&inner.mode), StatusView::Ready { .. }) {
+        return Err(fail("tor-not-ready"));
+    }
+    inner
+        .browser_backend
+        .clone()
+        .ok_or_else(|| fail("no-canonical-backend"))
+}
+
+#[cfg(target_os = "macos")]
+pub async fn linked_chains(owner: &Owner, approved: &LinkedBackend) -> Result<u8> {
+    if &linked_backend(owner).await? != approved {
+        return Err(fail("backend-changed"));
+    }
+    let socks = socks_address(owner).await?;
+    let client = tor_client(socks, "browser-capabilities", Duration::from_secs(5))?;
+    let mut response = client
+        .get(approved.destination.clone())
+        .send()
+        .await
+        .map_err(|_| fail("read-failed"))?;
+    if !response.status().is_success() {
+        return Err(fail("read-refused"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| fail("read-failed"))? {
+        if bytes.len() + chunk.len() > 65536 {
+            return Err(fail("response-too-large"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mask = enabled_chains(&bytes)?;
+    if &linked_backend(owner).await? != approved {
+        return Err(fail("backend-changed"));
+    }
+    Ok(mask)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn enabled_chains(bytes: &[u8]) -> Result<u8> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| fail("invalid-capabilities"))?;
+    ["btc", "ltc", "xmr", "wow", "grin"]
+        .iter()
+        .enumerate()
+        .try_fold(0, |mask, (index, chain)| {
+            let enabled = value["chains"][*chain]["enabled"]
+                .as_bool()
+                .ok_or_else(|| fail("invalid-capabilities"))?;
+            Ok(mask | ((enabled as u8) << index))
+        })
 }
 
 /// A request from the wallet.
@@ -463,6 +580,17 @@ fn forwarded(name: &str) -> bool {
     )
 }
 
+fn tor_client(socks: SocketAddr, isolation: &str, timeout: Duration) -> Result<reqwest::Client> {
+    let proxy = reqwest::Proxy::all(format!("socks5h://{isolation}:smirk@{socks}"))
+        .map_err(|_| fail("proxy-refused"))?;
+    reqwest::Client::builder()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+        .map_err(|_| fail("client-refused"))
+}
+
 #[tauri::command]
 async fn fetch(
     webview: tauri::Webview,
@@ -494,14 +622,7 @@ async fn fetch(
     // socks5h: the name goes to Tor, never to a local resolver. The
     // credentials name the isolation group (smirk-connector, and Tor's own
     // IsolateSOCKSAuth for an adopted daemon).
-    let proxy = reqwest::Proxy::all(format!("socks5h://{isolation}:smirk@{socks}"))
-        .map_err(|_| fail("proxy-refused"))?;
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| fail("client-refused"))?;
+    let client = tor_client(socks, isolation, REQUEST_TIMEOUT)?;
     let mut builder = client.request(method, url);
     for (name, value) in request.headers.iter().filter(|(name, _)| forwarded(name)) {
         builder = builder.header(name, value);
@@ -570,6 +691,65 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_read_is_canonical_public_and_requires_explicit_chain_flags() {
+        let origin = "https://backend.invalid";
+        assert_eq!(
+            linked_endpoint("https://backend.invalid/api/v1", origin)
+                .unwrap()
+                .path(),
+            "/api/v1/capabilities"
+        );
+        for base in [
+            "https://other.invalid/api/v1",
+            "https://backend.invalid/private/api/v1",
+            "https://backend.invalid/api/v1?token=x",
+            "https://user@backend.invalid/api/v1",
+        ] {
+            assert!(linked_endpoint(base, origin).is_none());
+        }
+        let mut caps = serde_json::json!({"chains": {"btc":{"enabled":false},"ltc":{"enabled":true},"xmr":{"enabled":false},"wow":{"enabled":true},"grin":{"enabled":false}}});
+        assert_eq!(
+            enabled_chains(&serde_json::to_vec(&caps).unwrap()).unwrap(),
+            10
+        );
+        caps["chains"]["xmr"] = serde_json::Value::Null;
+        assert!(enabled_chains(&serde_json::to_vec(&caps).unwrap()).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn linked_read_refuses_before_network_when_off_or_backend_changed() {
+        let owner = Owner::default();
+        let canonical = url::Url::parse("https://test.invalid/api/v1/capabilities").unwrap();
+        let approved = LinkedBackend::new(canonical.clone(), None, &BTreeSet::new()).unwrap();
+        owner.0.lock().await.browser_backend = Some(approved.clone());
+        assert!(linked_chains(&owner, &approved)
+            .await
+            .unwrap_err()
+            .contains("tor-not-ready"));
+        let mut inner = owner.0.lock().await;
+        inner.mode = Mode::Adopted("127.0.0.1:1".parse().unwrap());
+        let alias = format!("http://{}.onion", "b".repeat(56));
+        let registered = [alias.clone()].into_iter().collect();
+        inner.browser_backend =
+            LinkedBackend::new(canonical, Some(&format!("{alias}/api/v1")), &registered);
+        assert_eq!(
+            inner
+                .browser_backend
+                .as_ref()
+                .unwrap()
+                .destination
+                .host_str(),
+            url::Url::parse(&alias).unwrap().host_str()
+        );
+        drop(inner);
+        assert!(linked_chains(&owner, &approved)
+            .await
+            .unwrap_err()
+            .contains("backend-changed"));
+    }
 
     #[test]
     fn routes_are_https_or_onion_origins_only() {

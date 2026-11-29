@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { probeDesktopStatus, supportsDesktopStatus } from '../desktop-status';
+import { probeDesktopChains, probeDesktopStatus, supportsDesktopStatus } from '../desktop-status';
 
 function browser(grant = true) {
   const calls: unknown[] = [];
@@ -68,4 +68,23 @@ test('only the supported macOS store release offers the desktop status check', (
   assert.equal(supportsDesktopStatus('Win32', store), false);
   assert.equal(supportsDesktopStatus('MacIntel', 'wallet@smirk.cash'), false);
   assert.equal(supportsDesktopStatus('MacIntel', 'smirk-desktop'), false);
+});
+
+test('linked chain reads use a fixed request and accept only the five public chain flags', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'chrome', previous); else Reflect.deleteProperty(globalThis, 'chrome'); });
+  for (const [reply, expected] of [
+    [{ version: 1, enabledChains: 10 }, { chains: ['LTC', 'WOW'] }],
+    [{ version: 1, enabledChains: null }, 'unavailable'],
+    [{ version: 1, enabledChains: 32 }, 'invalid'],
+    [{ version: 1, enabledChains: 1, backend: 'unexpected' }, 'invalid'],
+  ] as const) {
+    const b = browser();
+    Object.defineProperty(globalThis, 'chrome', { configurable: true, value: b.api });
+    const result = probeDesktopChains(new AbortController().signal);
+    await Promise.resolve();
+    assert.deepEqual(b.calls, [{ permissions: ['nativeMessaging'] }, 'cash.smirk.wallet_status', { version: 1, action: 'readBackendChainsTor' }]);
+    b.receive.forEach(fn => fn(reply));
+    assert.deepEqual(await result, expected);
+  }
 });
