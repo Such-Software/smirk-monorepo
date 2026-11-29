@@ -338,6 +338,10 @@ async function run({
       const section = page.getByTestId('native-recovery-file-section').filter({ visible: true }).first();
       await section.locator('summary').click();
       const input = section.getByTestId('native-saved-open');
+      // The guided recovery view exposes its native phase. Earlier shipped builds
+      // rendered the same phase as a sentence in the status row.
+      const restoredStatus = section.locator('[role="status"][data-phase="restored"]')
+        .or(section.getByText(/^Recovery: restored\./));
       stage = build + ' same-wallet recovery picker admission';
       await expect(input).toBeEnabled();
       const alerts = page
@@ -374,7 +378,7 @@ async function run({
       if (closedMode) {
         stage = build + ' incompatible native-generation refusal';
         await expect(alerts).toContainText('This build cannot resume this swap generation');
-        await expect(section.getByText(/^Recovery: restored\./)).toHaveCount(0);
+        await expect(restoredStatus).toHaveCount(0);
         await expect(section.getByTestId('native-saved-observe-deposit')).toHaveCount(0);
         await expect(section.getByTestId('native-saved-dispatch-claim')).toHaveCount(0);
         await expect(input).toBeEnabled();
@@ -399,7 +403,7 @@ async function run({
         await expect(section.getByTestId('native-saved-observe-deposit')).toHaveText(
           'Verify original ' + displayedPrivacy + ' deposit',
         );
-        await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
+        await expect(restoredStatus).toBeVisible();
         await expect(
           section.getByText(displayedPrivacy + ' deposit: ' + fixture.transactionId + '.', {
             exact: true,
@@ -444,7 +448,7 @@ async function run({
           assert.equal(wrongChainReads, 0);
         }
         assert.equal(unexpectedRequests, 0);
-        await expect(section.getByText(/^Recovery: restored\./)).toBeVisible();
+        await expect(restoredStatus).toBeVisible();
         await expect(
           section.getByText(displayedPrivacy + ' deposit: ' + fixture.transactionId + '.', {
             exact: true,

@@ -44,11 +44,11 @@ const v032ChromeFollower = Object.freeze({
  productGlueDigest32:'d732baa3f230bd922a4c6627e8714f5a373ab4120a566ebc9a61288a8dda2ab1',
  walletWasmDigest32:'d986cbcc324aed244b948ef28f9b5ae78429f8baf61aab72ace26e952c8f310f',
 });
-// Exact native and wallet products from the 43603426 Chrome candidate.
+// Exact native and wallet products from the 68879aae Chrome native product.
 const v033ChromeFollower = Object.freeze({
- nativeInputsDigest32:'087ecaed66d9558a7b0a3021f3dbb9d9a27fa34b360a3756ea71aceb4d0a23e3',
- productWasmDigest32:'4e876d82b3778e584b41be04a20400abda713c6a39c170fdaa7490fce422e038',
- productGlueDigest32:'7a749645d76a9eb20d293f466e8715ea910ccf1323782eeafc4f105c004d0bcb',
+ nativeInputsDigest32:'e92747b54e4406cb8c1c026e18d96234436d29c909ecb8f759a78bf207aa9079',
+ productWasmDigest32:'f99588393a38a894ca872c40fe7d669e8891acde1a16325d4e885422aacb8d2e',
+ productGlueDigest32:'66ec8eb221f6b75f29ee11286822ceb356e0d478497b82b98c3fe4798d1df376',
  walletWasmDigest32:'0338277d290498ffb87c85abd0f3631b0c4ff498ef94a20bc63e1b904c84457b',
 });
 export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
