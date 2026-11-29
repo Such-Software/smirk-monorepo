@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-28 · Applies to: Smirk client source
+> Status: stable · Updated 2026-11-29 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -15,10 +15,12 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
-## [0.3.3] - release candidate
+## [0.3.3]
 
 - Smirk accepts stock BasicSwap offers with a smaller minimum bid and bids the full amount. The offer form shows the minimum for each coin before review.
-- BTC/XMR is experimental. The follower checks the BTC evidence route, accepts an XMR refund address and allows more time for Monero decoy selection. A full live BTC/XMR settlement is still pending.
+- BTC/XMR remains experimental. A mainnet swap against a stock BasicSwap maker settled in both wallets. The wallet checks Bitcoin confirmations and allows more time for Monero decoy selection.
+- Before bidding, review the amounts and which backend can watch the swap deposit. The wallet handles the peer handshake and bid preparation. After verifying the peer lock, it shows the deadline to fund.
+- Open a pending Grin send from Activity to resume that exact exchange. A send still waiting for a reply can be cancelled. A signed send shows whether it is ready to submit or a previous submission needs checking.
 - Saved swaps shows the recovery steps in order. The original Chrome wallet can reopen a supported v0.3.2 funded forward-follower file for LTC/WOW or BTC/XMR.
 - Direct messages can reach external recipients. The wallet asks permission before trying public relays, limits each relay wait to seven seconds and reports which relays accepted delivery.
 
