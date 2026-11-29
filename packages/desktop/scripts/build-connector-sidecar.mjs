@@ -12,8 +12,14 @@ const output = join(here, 'src-tauri/binaries');
 mkdirSync(output, { recursive: true });
 function build(triple) {
   const suffix = triple.includes('-windows-') ? '.exe' : '';
-  execFileSync('cargo', ['build', '--locked', '--release', '--manifest-path', join(crate, 'Cargo.toml'),
-    '--target-dir', cache, '--target', triple, '--bin', 'smirk-connector'], { stdio: 'inherit' });
+  const args = ['rustc', '--locked', '--release', '--manifest-path', join(crate, 'Cargo.toml'),
+    '--target-dir', cache, '--target', triple, '--bin', 'smirk-connector'];
+  // linuxdeploy sets this runpath on AppDir executables. Link it into the
+  // original ELF so the Debian and AppImage packages retain identical bytes.
+  if (triple === 'x86_64-unknown-linux-gnu') {
+    args.push('--', '-C', 'link-arg=-Wl,-rpath,$ORIGIN/../lib');
+  }
+  execFileSync('cargo', args, { stdio: 'inherit' });
   const sidecar = join(output, 'smirk-connector-' + triple + suffix);
   copyFileSync(join(cache, triple, 'release', 'smirk-connector' + suffix), sidecar);
   return sidecar;
