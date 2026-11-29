@@ -8,7 +8,7 @@ import {followerPollDelay, takerStages} from '../native-follower-progress';
 import {byTestId,buttonsByText,click,installMiniDom,miniDocument} from '../../../../ui/src/components/__tests__/mini-dom';
 
 const pair=nativePairFromAssets('ltc','wow'),NOW=1_900_000_000;
-const offer=(n:string,ltc:string,wow:string,validUntil:number)=>({digest32:n.repeat(64),eventId32:'ee'.repeat(32),validUntil:String(validUntil),sender33:'02'+'22'.repeat(32),
+const offer=(n:string,ltc:string,wow:string,validUntil:number)=>({digest32:n.repeat(64),eventId32:n.repeat(63)+'e',offerId28:n.repeat(56),validUntil:String(validUntil),sender33:'02'+'22'.repeat(32),
  proposal:{coin_from:pair.utxoCoinId,coin_to:pair.privacyCoinId,amount_from:ltc,amount_to:wow,fee_from:'1000',fee_to:'100000000'}});
 const first=offer('a','100000','10000000000',NOW+300),second=offer('b','220000','22000000000',NOW+400);
 const baseTaker={phase:'awaiting-accept',busy:false,listening:true,foregroundSuspended:false,tradeDeadline:null,messages:[],deliveries:[],acks:[],accepts:[],
@@ -220,5 +220,19 @@ test('an expired offer stops selection and leaves an already connected swap in p
   assert.match(m.root.textContent,/Swap expired/);
   m.draw(props({view:{...baseView,taker:{...baseTaker,phase:'awaiting-accept'},takerTerms:expired},nowMs:NOW*1000}));
   assert.doesNotMatch(m.root.textContent,/Swap expired/);
+ }finally{m.done();}
+});
+
+test('each forward row exposes only its own public offer identity for exact selection',()=>{
+ const m=mount(),taken:string[]=[];
+ try{
+  m.draw(props({view:{...baseView,offers:[second]},onTake:id=>taken.push(id)}));
+  const row=byTestId(m.root,'native-taker-offer')!;
+  assert.equal(row.getAttribute('data-native-offer-id'),second.offerId28);
+  assert.equal(row.getAttribute('data-native-offer-event'),second.eventId32);
+  assert.equal(row.getAttribute('data-native-offer-digest'),second.digest32);
+  assert.equal(row.getAttribute('data-native-offer-sender'),second.sender33);
+  click(byTestId(row,'native-taker-select')!);
+  assert.deepEqual(taken,[second.digest32]);
  }finally{m.done();}
 });

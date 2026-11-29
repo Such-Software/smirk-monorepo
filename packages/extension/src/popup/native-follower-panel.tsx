@@ -121,7 +121,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     <p>Fee limits are editable. The exact transaction fee is reviewed before signing.</p>
     {!props.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
    </div></details>
-   {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
+   {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33} style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
     <p>Receive {atomicToText(offer.proposal.amount_from,pair.utxo)} {u} for {atomicToText(offer.proposal.amount_to,pair.privacy)} {q}.</p>
     <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker <code title={offer.sender33}>{offer.sender33.slice(0,8)}…{offer.sender33.slice(-6)}</code></p>
     <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p>
