@@ -109,19 +109,28 @@ function savedHistoryFailure(error: unknown) {
 }
 /** Route lifetime owns presentation subscriptions only, never the wallet-scoped actor. */
 export function NativeSwapRoute(props: NativeSwapRouteProps) {
- const pair=nativeDraftPair(props.draft),utxoSymbol=pair.utxo.toUpperCase(),privacySymbol=pair.privacy.toUpperCase();
  const { route, navigate } = useRoute();
  const [snapshot, setSnapshot] = useState<{ manager: NativeSwapSession | null; view: NativeSwapSessionView | null }>(() => {
   try{return{manager:props.manager,view:props.manager?.view()??null};}catch{return{manager:props.manager,view:null};}
  });
+ const selectedPair = nativeDraftPair(props.draft);
+ const ownerView = snapshot.manager === props.manager ? snapshot.view : null;
+ const tradeFixed = Boolean(ownerView?.maker || ownerView?.taker || ownerView?.reverseMaker || ownerView?.reverseRequester || ownerView?.reverseLeader || ownerView?.settlement.state === 'ready');
+ const browsing = route.current === 'swap/native/browse';
+ const ownerPair = props.manager?.pair;
+ const pair = browsing && tradeFixed && ownerPair ? ownerPair : selectedPair;
+ const utxoSymbol = pair.utxo.toUpperCase(), privacySymbol = pair.privacy.toUpperCase();
+ // An idle manager may still hold the previous pair's public scan until the next discovery.
+ const browseOwner = browsing && ownerPair && ownerPair.id !== pair.id ? null : props.manager;
+ const view = browseOwner ? ownerView : null;
  const latest = useRef(props); latest.current = props;
  const alive = useRef(true),scanAbort=useRef<AbortController|null>(null);
  const cancelScan=()=>{scanAbort.current?.abort();scanAbort.current=null;};
- useLayoutEffect(()=>{cancelScan();return cancelScan;},[route.current,props.draftScope?.fingerprint,props.draftScope?.backendUrl,props.draftScope?.apiStyle,props.draftScope?.apiEpoch]);
- const previousScanManager=useRef(props.manager);useLayoutEffect(()=>{const previous=previousScanManager.current;previousScanManager.current=props.manager;if(previous&&previous!==props.manager)cancelScan();},[props.manager]);
+ useLayoutEffect(()=>{cancelScan();return cancelScan;},[route.current,props.draftScope?.fingerprint,props.draftScope?.backendUrl,props.draftScope?.apiStyle,props.draftScope?.apiEpoch,selectedPair.id]);
+ const previousScanManager=useRef(browseOwner);useLayoutEffect(()=>{const previous=previousScanManager.current;previousScanManager.current=browseOwner;if(previous&&previous!==browseOwner)cancelScan();},[browseOwner]);
  useLayoutEffect(() => { alive.current = true; return () => { alive.current = false; latest.current.onCancelUnlock(); }; }, []);
  const [sweepFee,setSweepFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');
- useEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
+ useLayoutEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
  const validWowFee=(text:string)=>{try{const value=parseAmount(pair.privacy,text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
  const reverseWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
   &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>nativePairCompletionBudgetSeconds(pair)*1000;
@@ -143,7 +152,6 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   try { setSnapshot({manager,view:manager?.view()??null});if(manager)return manager.subscribe(view => setSnapshot({ manager, view })); }
   catch { setSnapshot({manager,view:null});setMessage('The wallet or backend changed. Return to Swap and reopen this view.'); }
  }, [props.manager]);
- const view = snapshot.manager === props.manager ? snapshot.view : null;
  const privatePin=activePrivateBrowserCandidate();
  const pairQualified=pair.id==='ltc-wow'||pair.id==='btc-xmr';
  const reverseActive=Boolean(view?.reverseMaker||view?.reverseRequester||view?.reverseLeader);
@@ -321,8 +329,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const defaultMakerPay = props.availability.state === 'unavailable' && props.reverseMakerAvailable ? 'privacy' : 'utxo';
  const pays = props.draft.pay ?? (section === 'browse' ? defaultBrowsePay : defaultMakerPay);
  const direction=(section==='browse'?pays==='privacy':pays==='utxo')?'ltc-for-wow' as const:'wow-for-ltc' as const;
- const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':direction;
- const tradeFixed=Boolean(view?.maker||view?.taker||reverseActive||view?.settlement.state==='ready');
+ const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':section==='browse'&&view?.taker?'ltc-for-wow':direction;
  const payReceive=(key:'ltc-for-wow'|'wow-for-ltc')=>(section==='browse')===(key==='ltc-for-wow')?[privacySymbol,utxoSymbol] as const:[utxoSymbol,privacySymbol] as const;
  const takerTerms=view?.takerTerms,fixedPay=takerTerms?`${atomicToText(takerTerms.payPrivacyAtoms,pair.privacy)} ${privacySymbol}`:payReceive(effectiveDirection)[0],fixedReceive=takerTerms?`${atomicToText(takerTerms.receiveUtxoAtoms,pair.utxo)} ${utxoSymbol}`:payReceive(effectiveDirection)[1];
  const historyScope = useMemo(() => ({ manager: props.manager, key: view?.scopeKey }), [
@@ -426,7 +433,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel onBackupFolder={setBackupFolder} message={message} pair={props.manager?.pair??pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div><NativeFollowerPanel key={pair.id} onBackupFolder={setBackupFolder} message={message} pair={pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount(pair.privacy,takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}

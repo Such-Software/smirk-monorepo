@@ -292,6 +292,34 @@ test('Browse connects only on explicit scan and detached scan callbacks cannot f
  show(props);await flush();assert.equal(scans,0);const old=byTestId(root,'native-taker-scan')!;assert.ok(old,root.textContent);click(old);await flush();assert.equal(scans,1);
  const next=presentation('next');Object.assign(next.view,{maker:null,takerAvailability:'available'});render(null,root as unknown as Element);show({...props,manager:next.manager});await flush();click(old);await flush();assert.equal(scans,1);
 });
+test('switching Browse pairs retires the previous offer and fee before the new scan starts',async()=>{
+ await router.navigate('swap/native/browse');
+ const previous=presentation(),next=presentation();
+ const stockOffer={digest32:hash(1),eventId32:hash(2),offerId28:'01'.repeat(28),sender33:'02'.repeat(33),validUntil:'2000000000',proposal:nativeSwapProposal(draft(),Date.now())};
+ Object.assign(previous.manager,{pair:nativePairFromAssets('ltc','wow'),takeOffer:async()=>{previous.calls.push('take');}});
+ Object.assign(previous.view,{maker:null,takerAvailability:'available',offerScan:'elapsed',offers:[stockOffer]});
+ Object.assign(next.manager,{pair:nativePairFromAssets('btc','xmr')});
+ Object.assign(next.view,{maker:null,takerAvailability:'available'});
+ let scan:AbortSignal|undefined;
+ const props={...base(),manager:previous.manager,availability:{state:'ready' as const},takerAuthoringAvailable:true,onScanOffers:async(_relays:readonly string[],signal:AbortSignal)=>{scan=signal;}};
+ show(props);await flush();
+ const oldOffer=byTestId(root,'native-taker-select')!;
+ assert.ok(oldOffer);
+ input(byTestId(root,'native-taker-fee')!,'0.019');await flush();
+ const switched={...props,draft:{...props.draft,pair:'btc-xmr' as const}};
+ show(switched);await flush();
+ assert.equal(byTestId(root,'native-follower-panel')!.getAttribute('data-native-pair'),'btc-xmr');
+ assert.equal(byTestId(root,'native-taker-offer'),null);
+ assert.match(root.textContent,/You pay XMR, you receive BTC/);
+ assert.match(root.textContent,/fee limit not set XMR/);
+ assert.doesNotMatch(root.textContent,/Receive LTC and pay WOW|Search finished/);
+ click(oldOffer);await flush();assert.ok(!previous.calls.includes('take'));
+ click(byTestId(root,'native-taker-scan')!);await flush();assert.ok(scan);
+ show({...switched,manager:next.manager});await flush();assert.equal(scan.aborted,false);
+ Object.assign(next.view,{offerScan:'elapsed',offers:[{...stockOffer,digest32:hash(3)}]});
+ show({...switched,manager:next.manager});await flush();
+ assert.equal(byTestId(root,'native-taker-offer')!.getAttribute('data-native-offer-digest'),hash(3));
+});
 test('Signed backup gate rejects a forced deposit broadcast click',async()=>{
  await router.navigate('swap/native/browse');const actual=presentation();Object.assign(actual.view,{maker:null,takerAvailability:'available',taker:{phase:'deposit-signed',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'verified',platform:'browser'},backupVersion:'base',signedDeposit:{operation32:hash(1),txid32:hash(2),feeAtoms:'1'},depositOutcome:'none',economic:null}});
  Object.assign(actual.manager,{requestTaker:async()=>{actual.calls.push('fund');}});show({...base(),manager:actual.manager,availability:{state:'ready'},takerAuthoringAvailable:true});await flush();
@@ -558,7 +586,9 @@ test('an active trade replaces the pair and direction selectors with its fixed t
  await router.navigate('swap/native/browse');const actual=presentation();
  Object.assign(actual.view,{maker:null,takerAvailability:'available',takerTerms:{digest32:hash(9),payPrivacyAtoms:'22000000000',receiveUtxoAtoms:'220000',offerValidUntil:null,fundingDeadline:null},
   taker:{phase:'awaiting-accept',busy:false,listening:true,foregroundSuspended:false,tradeDeadline:null,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'not-prepared',platform:null},backupVersion:'none',signedDeposit:null,depositOutcome:'none',economic:null,claimCredit:null,lockWait:null}});
- show({...base(),manager:actual.manager,availability:{state:'ready'}});await flush();
+ Object.assign(actual.manager,{pair:nativePairFromAssets('ltc','wow')});
+ show({...base(),draft:{...draft(),pair:'btc-xmr',pay:'utxo'},manager:actual.manager,availability:{state:'ready'}});await flush();
+ assert.equal(byTestId(root,'native-follower-panel')!.getAttribute('data-native-pair'),'ltc-wow');
  assert.equal(byTestId(root,'native-pair-utxo'),null);assert.equal(byTestId(root,'native-direction-pay-utxo'),null);
  assert.match(byTestId(root,'native-trade-summary')!.textContent,/^You pay 0\.22 WOW · You receive 0\.0022 LTC$/);
 });
