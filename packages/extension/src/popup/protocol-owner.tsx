@@ -3386,6 +3386,8 @@ interface FollowerStage {
 }
 interface FollowerOwner {
   reviewedBidPreparation?: Readonly<{foreground:NativeSwapForegroundScope; remaining:Set<FollowerAction>}>;
+  /** In-memory approval attached only to the fresh ordinary forward offer's original native owner. */
+  watchConsent?: Readonly<{offerDigest32:string;ownerSession32:string;backend:NonNullable<ReturnType<typeof api.captureAuthenticatedBackend>>}>;
   approvedFunding?: Readonly<{terms:CreatedFollowerTerms;operation32:string;receiveAddress:string}>;
   readonly session:Session;readonly ownerSession32:string;readonly descriptor:FollowerDescriptor;readonly intent32?:string;
   readonly reverse?:Readonly<{proposal:OwnedJournalProposal;offerEventId32:string;peerAuthor32:string;stageCapability(inner:object):object}>;
@@ -3703,6 +3705,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     const p=proposal({...offer.proposal,deadline:String(cutoff)},true);
     if(initialActive&&(s.walletExpiryMs!==capturedExpiry||s.deadline-s.checkOwner()<=budget))return fail('clock');
     const bidReview = initialActive && !campaign ? s.foregroundEpoch.capture() : undefined;
+    const watchBackend = bidReview ? api.captureAuthenticatedBackend() : null;
     const utxo = pair.utxo.toUpperCase(), privacy = pair.privacy.toUpperCase();
     const reviewRows: ReadonlyArray<readonly [string,string]> = [
       [`${utxo} fee rate`,`${p.fee_from} sat/kvB`],
@@ -3715,7 +3718,10 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     const enrollment = campaign ? ` This private test may set up protected ${utxo} and ${privacy} spending records. Regular ${privacy} payments are unavailable in this build after enrollment. Native swap deposit and recovery remain available.`
       : initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? ` This also sets up protected spending records. Future ${privacy} payments will use the protected record.` : '';
     const details = `You pay ${amount(p.amount_to,pair.privacyDecimals)} ${privacy} and receive ${amount(p.amount_from,pair.utxoDecimals)} ${utxo}.${mechanics}${enrollment}`;
-    await confirmTradeStage(`Review this ${utxo} offer`,s,details,bidReview,reviewRows);
+    const watchDisclosure = watchBackend
+      ? ` Allow ${watchBackend.url} to use this swap’s joint view key to see its ${privacy} deposits after the peer locks funds.`
+      : '';
+    await confirmTradeStage(`Review this ${utxo} offer`,s,details+watchDisclosure,bidReview,reviewRows);
     const campaignCurrent=()=>{if(campaign){foreground();s.checkOwner();forwardCampaignCheck(campaign,s.wallet,offer,context!);}};
     if(campaign){campaignCurrent();await enrollForwardCampaign(s,campaignCurrent);campaignCurrent();}
     else {
@@ -3730,6 +3736,10 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     if (bidReview) {
       bidReview.assertCurrent();
       state.reviewedBidPreparation = {foreground:bidReview, remaining:new Set(['prepare-connect','prepare-bid','materialize-bid'])};
+    }
+    if (watchBackend) {
+      if (!watchBackend.current()) return fail('backend');
+      state.watchConsent=Object.freeze({offerDigest32:state.offerDigest32,ownerSession32:state.ownerSession32,backend:watchBackend});
     }
     if(campaign)state.campaign=Object.freeze({assertCurrent:campaignCurrent,maxWowFeeAtoms:context!.maxWowFeeAtoms});
     const capability=Object.freeze({type:'foreground-follower-owner-capability'});followerOwners.set(capability,state);
@@ -3757,7 +3767,7 @@ async function configureFollowerRecovery(current:FollowerOwner,p:OwnedJournalPro
       const maximum=makerSweepFeeCap(maxFeeAtoms,wowAmount),wowDestination=s.wallet.addresses[s.pair.privacy];current.busy=true;let staged=false;
       try{
         foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
-        await confirmTradeStage('Prepare swap recovery',s,`Maximum ${s.pair.privacy.toUpperCase()} fee ${amount(maximum,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Refunds return to ${wowDestination}.`,scope);
+        await confirmTradeStage('Prepare swap recovery',s,`Maximum ${s.pair.privacy.toUpperCase()} fee ${amount(maximum,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Refunds return to ${wowDestination}. To check its fee, ${api.getBaseUrl()} receives your ${s.pair.privacy.toUpperCase()} wallet address and private view key and can see incoming payments.`,scope);
         await authorizeOperation('send',s.wallet,'Prepare the recovery policy for this exact swap.',scope.signal);scope.assertCurrent();s.checkOwner();
         s.beginStage('configure-recovery',current.offerDigest32);staged=true;s.consumeStage('configure-recovery',current.offerDigest32);
         const grant=s.captureMakerRead('configure-recovery',current.offerDigest32),check=()=>{grant.assertCurrent();scope.assertCurrent();s.checkOwner();current.campaign?.assertCurrent();if(s.wallet.addresses[s.pair.privacy]!==wowDestination)return fail('wallet');};
@@ -3822,6 +3832,12 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
     async function recoveryAction<T>(kind:FollowerFundingActionScope['kind'],label:string,work:()=>Promise<T>,description?:string,authorization:'spend'|'observe'='spend',newBroadcast=false):Promise<T>{
       if(!current.initialActive||!current.recoveryTerms||current.busy||s.controller.signal.aborted
         ||authorization==='observe'&&!['observe-deposit','observe-claim-credit'].includes(kind))return fail('capability');
+      const watch = kind === 'prepare-recovery' ? current.watchConsent : undefined;
+      const checkWatch = () => {
+        if (watch && (current.watchConsent !== watch || current.reverse || current.campaign ||
+            current.ownerSession32 !== watch.ownerSession32 || current.offerDigest32 !== watch.offerDigest32 ||
+            !watch.backend.current())) return fail('capability');
+      };
       current.busy=true;let capability:object|undefined,staged=false,preparingDeposit=false;
       try{
         await s.drain();s.checkOwner();foreground();s.foregroundEpoch.resume();const scope=s.foregroundEpoch.capture();
@@ -3835,7 +3851,8 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
               || approved.receiveAddress !== s.wallet.addresses[s.pair.utxo])) return fail('capability');
           };
           checkApproval();
-          if (!approved || !coveredAction) await confirmTradeStage(label,s,description,scope);
+          checkWatch();
+          if (!watch && (!approved || !coveredAction)) await confirmTradeStage(label,s,description,scope);
           scope.assertCurrent();
           await authorizeOperation('send',s.wallet,label,scope.signal);scope.assertCurrent();
           checkApproval();
@@ -3851,6 +3868,7 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
           const nextWall=clock(),nextMono=performance.now();
           if(!Number.isSafeInteger(nextWall)||nextWall<lastWall||nextWall>=deadline||!Number.isFinite(nextMono)||nextMono<lastMono||nextMono>=monotonicDeadline)return fail('clock');
           lastWall=nextWall;lastMono=nextMono;scope.assertCurrent();
+          checkWatch();
           if(current.recoveryAction!==action||!current.busy||s.controller.signal.aborted)return fail('capability');
         }});
         current.recoveryAction=action;

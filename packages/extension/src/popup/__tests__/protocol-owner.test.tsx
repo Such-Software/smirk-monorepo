@@ -1276,9 +1276,36 @@ async function followerWowControllerModel(){
  const gate:any={async reserveFollower(){events.push('reserve');return {reference,summary:{...summary,phase:'Reserved'}}},async prepareFollowerAndSignExact(){events.push('sign');return summary},async resumeFollower(_a:unknown,_b:unknown,id:string){assert.equal(id,current.wowDepositOperation32);events.push('resume');return reference},async broadcastFollowerSignedOnce(){events.push('broadcast');return {operation32:summary.operation32,state:'unknown'}},async reconcileFollowerSignedAttempt(){events.push('reconcile');return {operation32:summary.operation32,state:'unknown'}}};
  const ports:any={async refreshFollowerFunding(){events.push('refresh')},async completeFollowerC1Reservation(){events.push('native-reserved')},async completeFollowerSignedDeposit(){events.push('native-signed')}};
  const deps={current,s,p:{amount_to:'1000',amount_from:'50'},amount:(v:string)=>v,managed:{async close(){events.push('owner-close')}},walletKeystore:{async beginPrivacySpend(_wallet:unknown,asset:string){assert.equal(asset,'wow');events.push('enter');return admission}},WalletKeystore:{privacySpendGateFor:(_wallet:unknown,asset:string)=>{assert.equal(asset,'wow');return gate}},createNativeFollowerWowFundingBinding(){events.push('binding');return{}},...Object.fromEntries(Object.keys(ports).map(name=>[name,(...args:unknown[])=>ports[name](...args)])),foreground(){},confirmTradeStage:async(label:string)=>{prompts.push(label)},authorizeOperation:async(_op:string,_wallet:unknown,label:string)=>{passwordChecks.push(label)},clock:()=>wall,performance:{now:()=>100},recoveryClaims:new WeakMap(),ProtocolOwnerRefusal,fail(cause:string){throw new ProtocolOwnerRefusal(cause as never)},throwFollowerFailure(primary:unknown,cleanup:readonly unknown[],stopped=false){failures.push({primary,cleanup});throw new ProtocolOwnerRefusal(stopped?'deposit-preparation-stopped':'artifact')}};
- const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit}`)(deps);
+ const api=new Function('deps',`const{${Object.keys(deps).join(',')}}=deps;${js};return {prepareWowDeposit,broadcastWowDeposit,reconcileWowDeposit,recoveryAction}`)(deps);
  return {api,current,prompts,passwordChecks,admission,gate,ports,events,failures,abort,tracked,keystore:deps.walletKeystore,advance(){wall+=30001}};
 }
+test('a fresh offer watch approval only covers its own authenticated recovery registration',async()=>{
+ const run = async (mode:'same'|'changed-offer'|'changed-session'|'changed-auth'|'during-register'|'historical')=>{
+  const f=await followerWowControllerModel();
+  let authenticated=true, sent=0;
+  f.current.offerDigest32='ab'.repeat(32);f.current.ownerSession32='cd'.repeat(32);
+  if(mode!=='historical')f.current.watchConsent={offerDigest32:f.current.offerDigest32,
+   ownerSession32:f.current.ownerSession32,backend:{current:()=>authenticated}};
+  // Matching interest in an offer only records consent. Registration occurs inside native preparation.
+  assert.equal(sent,0);
+  if(mode==='changed-offer')f.current.offerDigest32='ef'.repeat(32);
+  if(mode==='changed-session')f.current.ownerSession32='12'.repeat(32);
+  if(mode==='changed-auth')authenticated=false;
+  const action=f.api.recoveryAction('prepare-recovery','Prepare recovery',async()=>{
+   if(mode==='during-register')authenticated=false;
+   // The real bounded watch writer invokes this same original action authority immediately before fetch.
+   f.current.recoveryAction.assertCurrent();sent++;
+  });
+  if(mode==='same'||mode==='historical'){
+   await action;assert.equal(sent,1);
+   assert.deepEqual(f.prompts,mode==='historical'?['Prepare recovery']:[]);
+   assert.deepEqual(f.passwordChecks,['Prepare recovery']);
+  }else{
+   await assert.rejects(action);assert.equal(sent,0);
+  }
+ };
+ for(const mode of ['same','changed-offer','changed-session','changed-auth','during-register','historical'] as const)await run(mode);
+});
 test('approved funding covers the exact signed broadcast and preserves the wallet password policy',async()=>{
  const f=await followerWowControllerModel();
  await f.api.prepareWowDeposit(true);

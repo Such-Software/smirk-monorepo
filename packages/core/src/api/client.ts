@@ -13,13 +13,18 @@ const DEFAULT_API_BASE = 'https://api.smirk.cash/api/v1';
 // copies of this module, each with its own `let accessToken` if we held the
 // token in a module-level closure.
 const GLOBAL_TOKEN_KEY = '__smirk_api_token__';
+// Shared across bundled ApiClient copies. The marker contains no credential.
+const GLOBAL_AUTH_SESSION_KEY = '__smirk_api_session_identity__';
 
 function getGlobalToken(): string | null {
   return ((globalThis as Record<string, unknown>)[GLOBAL_TOKEN_KEY] as string | null) ?? null;
 }
 
 function setGlobalToken(token: string | null): void {
-  (globalThis as Record<string, unknown>)[GLOBAL_TOKEN_KEY] = token;
+  const globals = globalThis as Record<string, unknown>;
+  if (getGlobalToken() !== token || getRejectedToken() === token)
+    globals[GLOBAL_AUTH_SESSION_KEY] = token ? Object.freeze({}) : null;
+  globals[GLOBAL_TOKEN_KEY] = token;
 }
 
 // The access token the backend last refused, held beside the token itself for
@@ -197,6 +202,17 @@ export class ApiClient {
   setAccessToken(token: string | null): void {
     setGlobalToken(token);
     setRejectedToken(null);
+  }
+
+  /** Pin one authenticated destination for an explicitly approved future disclosure. */
+  captureAuthenticatedBackend(): Readonly<{ url: string; current(): boolean }> | null {
+    const identity = () => (globalThis as Record<string, unknown>)[GLOBAL_AUTH_SESSION_KEY];
+    const session = identity(), generation = this.backendGeneration, url = this.baseUrl;
+    if (!session || !getGlobalToken() || this.isSessionRejected()) return null;
+    return Object.freeze({
+      url,
+      current: () => identity() === session && this.backendGeneration === generation && !this.isSessionRejected(),
+    });
   }
 
   getAccessToken(): string | null {
