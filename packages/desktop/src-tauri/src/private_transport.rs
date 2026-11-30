@@ -666,10 +666,70 @@ async fn fetch(
     })
 }
 
+#[derive(Default)]
+struct EigenQuoteInFlight(Mutex<()>);
+
+#[tauri::command]
+async fn eigen_quote(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    in_flight: tauri::State<'_, EigenQuoteInFlight>,
+    address: String,
+    peer: String,
+) -> Result<serde_json::Value> {
+    use eigenswap_net::{
+        client::MakerClient, identity::NetworkIdentity, provider::Requirement,
+        socks5::Socks5Provider, target::AddressSource, transport::DialPlan,
+    };
+
+    caller(&webview)?;
+    if address.len() > 512 || peer.len() > 128 {
+        return Err(fail("eigen-invalid-maker"));
+    }
+    let address = address.parse().map_err(|_| fail("eigen-invalid-maker"))?;
+    let expected_peer = peer.parse().map_err(|_| fail("eigen-invalid-maker"))?;
+    let _request = in_flight
+        .0
+        .try_lock()
+        .map_err(|_| fail("eigen-quote-busy"))?;
+    let socks = socks_address(&state).await?;
+    let provider = Socks5Provider::local_tor(socks).map_err(|_| fail("eigen-tor-unavailable"))?;
+    let plan = DialPlan {
+        provider: Arc::new(provider),
+        requirements: vec![
+            Requirement::HideAddressFromPeer,
+            Requirement::HidePeerFromOperator,
+        ],
+        address,
+        expected_peer,
+        source: AddressSource::Untrusted,
+        upgrade_timeout: None,
+    };
+    let mut client = MakerClient::connect(&plan, &NetworkIdentity::generate())
+        .await
+        .map_err(|_| fail("eigen-connect-failed"))?;
+    let received = client.quote().await.map_err(|_| fail("eigen-quote-failed"));
+    let maker = client.peer().to_string();
+    client.close().await;
+    let received = received?;
+    if received.accept().is_err() {
+        return Err(fail("eigen-no-offer"));
+    }
+    let quote = received.quote;
+    Ok(serde_json::json!({
+        "makerPeer": maker,
+        "priceSatPerXmr": quote.price.to_string(),
+        "minSat": quote.min_quantity.to_string(),
+        "maxSat": quote.max_quantity.to_string(),
+        "depositRatio": quote.refund_policy.anti_spam_deposit_ratio.to_string(),
+    }))
+}
+
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("private-transport")
         .setup(|app, _| {
             app.manage(Owner::default());
+            app.manage(EigenQuoteInFlight::default());
             app.manage(ws::Sockets::default());
             Ok(())
         })
@@ -681,6 +741,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             disable,
             set_routes,
             fetch,
+            eigen_quote,
             ws::ws_open,
             ws::ws_send,
             ws::ws_close

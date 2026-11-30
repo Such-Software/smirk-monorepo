@@ -28,7 +28,7 @@ local-swap-enrollment = ["local-swap-native", "dep:core-foundation", "dep:securi
 # smirk-connector sidecar (crates/smirk-connector, its own process and lock) or
 # a Tor the user already runs. No default activation; at run time nothing
 # starts until the user turns it on.
-private-transport = ["dep:reqwest", "tokio/net", "tokio/io-util", "dep:tokio-tungstenite", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
+private-transport = ["dep:eigenswap-net", "dep:reqwest", "tokio/net", "tokio/io-util", "dep:tokio-tungstenite", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
 # Explicit operator mode in the same enrollment executable. No default activation.
 local-swap-operator = ["local-swap-engine", "local-swap-enrollment"]
 
@@ -48,6 +48,7 @@ cc = { version = "1", optional = true }
 
 [dependencies]
 eigenswap-core = { path = "../../../crates/eigenswap-core" }
+eigenswap-net = { path = "../../../crates/eigenswap-net", optional = true }
 # Tauri 2.x — stable feature set. We tried the `unstable` multi-
 # webview-per-window API (`Window::add_child`) for the embedded
 # browser; on Linux/WebKitGTK wry packs add_child webviews into the
