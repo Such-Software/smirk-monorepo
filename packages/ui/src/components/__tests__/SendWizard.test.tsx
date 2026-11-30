@@ -97,13 +97,13 @@ test('a saved UTXO receipt with server text stays open and has no success or tra
   for (const assetId of ['btc', 'ltc']) {
     const onClose = () => undefined;
     const unverified = render(h(DoneStep, { txid: oldReply, assetId, onClose }));
-    assert.match(unverified, /Submission unverified/);
+    assert.match(unverified, /Payment status unknown/);
     assert.match(unverified, /Check Activity/);
     assert.match(unverified, /Payment details/);
     assert.match(unverified, /did not return a transaction ID/);
     assert.doesNotMatch(unverified, /Warning text from the relay|See the relay notice|&lt;br|<a\b|href=|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
     const coerced = render(h(DoneStep, { txid: ['ab'.repeat(32)] as unknown as string, assetId, onClose }));
-    assert.match(coerced, /Submission unverified/);
+    assert.match(coerced, /Payment status unknown/);
     assert.doesNotMatch(coerced, /Open in Explorer/);
     const verified = render(h(DoneStep, { txid: 'ab'.repeat(32), assetId, onClose }));
     assert.match(verified, />Sent</);

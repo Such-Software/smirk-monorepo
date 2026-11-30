@@ -780,7 +780,7 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
   await settle();
   assert.equal(m.submits.length, 1);
   assert.equal(shown(m.root, 'send-review-submit'), false);
-  assert.match(m.root.textContent, /Submission unverified/);
+  assert.match(m.root.textContent, /Payment status unknown/);
   assert.match(m.root.textContent, /Check Activity/);
   assert.match(m.root.textContent, /did not return a transaction ID/);
   assert.doesNotMatch(m.root.textContent, /relay reported a warning/);
@@ -794,7 +794,7 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
 test('reopened unverified submissions keep the original asset and offer Activity without resubmitting', async () => {
   for (const assetId of ['btc', 'ltc', 'xmr', 'wow']) {
     const m = await mount(4, { ...BTC_DRAFT, fromAssetId: assetId, submissionUnverified: true, signedTxid: 'ab'.repeat(32) });
-    assert.match(m.root.textContent, /Submission unverified/);
+    assert.match(m.root.textContent, /Payment status unknown/);
     assert.match(m.root.textContent, /Payment details/);
     assert.equal(shown(m.root, 'send-review-submit'), false);
     click(byTestId(m.root, 'send-check-activity')!);
@@ -822,7 +822,7 @@ test('closing during a broadcast leaves an unverified checkpoint before its repl
   render(null, m.root as unknown as Element);
   render(h(StateProvider, { store: m.store, router: new RouteController(m.store) }, h(Host, m)), m.root as unknown as Element);
   await settle();
-  assert.match(m.root.textContent, /Submission unverified/);
+  assert.match(m.root.textContent, /Payment status unknown/);
   assert.equal(shown(m.root, 'send-review-submit'), false);
   reply.resolve({ ok: true, txid }); await settle();
   assert.equal((await m.store.load()).wizards.send!.fields.submissionUnverified, false);

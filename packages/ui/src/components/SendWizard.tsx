@@ -2178,7 +2178,7 @@ export function DoneStep({
   // explicit so the user doesn't refresh-loop expecting an instant
   // confirmation. Other chains finalize faster and "Sent" is accurate.
   const isGrin = assetId === 'grin';
-  const headline = !txid ? 'Submission unverified' : isGrin ? 'Broadcast' : 'Sent';
+  const headline = !txid ? 'Payment status unknown' : isGrin ? 'Broadcast' : 'Sent';
   const sublabel = isGrin && txid
     ? 'Awaiting on-chain confirmation. Refresh in a few minutes.'
     : null;
