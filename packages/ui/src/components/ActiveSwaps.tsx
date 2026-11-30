@@ -128,6 +128,12 @@ export function ActiveSwaps({
       {row.hidden ? 'Unhide on this wallet' : 'Hide on this wallet'}
     </button>;
   };
+  const recordDetails = (row: Row) => row.detail && (
+    <details>
+      <summary style={{ cursor: 'pointer', paddingBlock: 8 }}>About this record</summary>
+      {row.detail}
+    </details>
+  );
   return (
     <section aria-label="Active swaps" style={{ display: 'grid', gap: 8 }}>
       {(rows.length > 0 || peer || readError) && (
@@ -143,7 +149,7 @@ export function ActiveSwaps({
           {row.displayTerms !== false && <div>Pay {row.pay} · Receive {row.receive}</div>}
           <div>{row.status}</div>
           {row.deadline && <div>Deposit deadline: {new Date(row.deadline).toLocaleString()}</div>}
-          {row.detail && <details><summary style={{ cursor: 'pointer', paddingBlock: 8 }}>About this record</summary>{row.detail}</details>}
+          {recordDetails(row)}
           <button style={{ font: 'inherit', minHeight: 40 }} data-testid={row.testId} onClick={() => act(row.resume)}>
             {row.actionLabel ?? 'View status'}
           </button>
@@ -158,6 +164,7 @@ export function ActiveSwaps({
               <button data-testid={row.testId} onClick={() => act(row.resume)}>
                 {row.provider} · {row.displayTerms !== false && <>{row.pay} → {row.receive} · </>}{row.status} · View details
               </button>
+              {recordDetails(row)}
               {visibilityButton(row)}
             </div>
           ))}
@@ -167,6 +174,7 @@ export function ActiveSwaps({
         <button data-testid="swap-hidden-toggle" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}>Hidden swaps ({hidden.length})</button>
         {showHidden && hidden.map(row => <div key={row.testId + row.id}>
           <button data-testid={row.testId} onClick={() => act(row.resume)}>{row.provider} · {row.displayTerms !== false && <>{row.pay} → {row.receive} · </>}{row.status} · View details</button>
+          {recordDetails(row)}
           {visibilityButton(row)}
         </div>)}
       </div>}
