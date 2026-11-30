@@ -12,7 +12,7 @@ const target = targetIndex < 0
 if (targetIndex >= 0 && !target) throw Error('Expected an explicit Rust target');
 const windows = target ? target.includes('-windows-') : process.platform === 'win32';
 execFileSync(process.execPath, ['scripts/build-connector-sidecar.mjs', ...(target ? [target] : [])], { stdio: 'inherit' });
-buildFlags.push('--features', 'private-transport');
+buildFlags.push('--features', 'native-ready-backup-file,private-transport');
 if (!windows) buildFlags.push('--config', 'src-tauri/tauri.private-transport.conf.json');
 
 const require = createRequire(import.meta.url);
