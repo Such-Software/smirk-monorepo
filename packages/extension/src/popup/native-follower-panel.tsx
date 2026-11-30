@@ -100,17 +100,24 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
  const mayListen=phase&&['awaiting-ack','awaiting-accept','awaiting-msg4','deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
  const postDeposit=phase&&['deposit-submitted','deposit-unknown','deposit-observed'].includes(phase);
  return <section data-testid="native-follower-panel" data-native-pair={pair.id} data-native-phase={taker?.phase} data-native-busy={taker?String(busy):undefined} style={{display:'flex',flexDirection:'column',gap:12,minWidth:0}}>
-  {!taker&&<h2>{props.reverseMaker?`Your ${q} offer`:'Browse peer offers'}</h2>}{view?.maker&&<p>A maker session is active. Return to My offers to continue it.</p>}{(!taker||props.reverseMaker)&&<p>{props.reverseMaker?`Pay ${q} and receive ${u}. You are the offer maker and protocol follower.`:`Receive ${u} and pay ${q}. Looking for offers on the relays selected under Advanced. This takes up to a minute and a half.`}</p>}
+  {!taker&&<h2>{props.reverseMaker ? `Your ${q} offer` : 'Offers'}</h2>}
+  {props.reverseMaker&&<p>Your offer · Pay {q} and receive {u}</p>}
+  {view?.maker&&<p>Return to My offers to continue your active offer.</p>}
   {!taker&&<>
-   <div><Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
-    onClick={()=>{if(reason==='needs-persistent-window'){props.onPersistent();return;}if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Find offers</Button>
-    <Button variant="secondary" disabled={busy||view?.offerScan!=='scanning'} onClick={()=>{if(!busy&&view?.offerScan==='scanning')props.onStopScan();}}>Stop scan</Button></div>
-   <p role="status">{reason==='unavailable'?'Browsing offers is not available right now. Open the wallet window again, or use Trocador or THORChain to swap in the meantime.':view?.offerScan==='scanning'?'Looking for offers...':view?.offerScan==='elapsed'?'Search finished.':'Tap Find offers to look for peers.'}</p>
+   <div class="native-offer-browser">
+    {view?.offerScan==='scanning' ? <>
+     <p role="status">Searching for offers…</p>
+     <Button variant="secondary" disabled={busy} onClick={props.onStopScan}>Stop search</Button>
+    </> : <Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
+     onClick={()=>{if(reason==='needs-persistent-window'){props.onPersistent();return;}if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Find offers</Button>}
+    {reason==='unavailable'&&<p role="status">Offer search is unavailable. Reopen the wallet to try again.</p>}
+    {view?.offerScan==='elapsed'&&!view.offers.length&&<p role="status">No matching offers found.</p>}
+   </div>
    {reason==='needs-duration'&&<div><p>This swap can take up to {Math.ceil(nativePairCompletionBudgetSeconds(pair)/3600)} hours, and your wallet would lock sooner. Keep it unlocked for the swap and you will not need to leave this screen.</p><Button onClick={props.onSettings}>Keep wallet unlocked for this swap</Button></div>}
    {reason==='needs-full-unlock'&&<Button variant="secondary" onClick={props.onUnlock}>Unlock fully</Button>}
    {reason==='needs-persistent-window'&&<p>Find offers opens the swap window, or brings it forward if it is already open.</p>}
-   <details class="native-swap-card" data-testid="native-taker-fee-settings" open={showFeeSettings} onToggle={event=>setShowFeeSettings(event.currentTarget.open)}><summary>Advanced settings · fee limit {props.maxFee || 'not set'} {q}</summary><div class="native-swap-stack">
-   <label>Selected relays, one URL per line (WSS, or WS for loopback)
+   <details class="native-swap-card" data-testid="native-taker-fee-settings" open={showFeeSettings} onToggle={event=>setShowFeeSettings(event.currentTarget.open)}><summary>Search settings</summary><div class="native-swap-stack">
+   <label>Offer relays (one per line)
     <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
      onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
      rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
@@ -118,7 +125,6 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {needsFee&&<p>Enter a maximum {q} fee to review an offer.</p>}
    <label>Maximum fee per {q} transaction<input data-testid="native-taker-fee" style={{boxSizing:'border-box',display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}} inputMode="decimal" maxLength={32} value={props.maxFee} disabled={busy}
     onInput={event=>{if(!busy)props.onMaxFee(event.currentTarget.value);}}/></label>
-    <p>Fee limits are editable. The exact transaction fee is reviewed before signing.</p>
     {!props.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
    </div></details>
    {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33} style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>

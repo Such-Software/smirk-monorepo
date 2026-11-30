@@ -83,7 +83,7 @@ export function createOrdinarySessionDriver({state,relay,raw,association}){
     await page.getByTestId('native-taker-fee').fill('0.01');
     assert.equal(await page.getByTestId('native-taker-relays').inputValue(),relay);
     await page.getByTestId('native-taker-scan').click();await settle(page,current=>current.offers.length===1);
-    const stop=page.getByRole('button',{name:'Stop scan',exact:true});if(await stop.isEnabled())await stop.click();
+    const stop=page.getByRole('button',{name:'Stop search',exact:true});if(await stop.isVisible()&&await stop.isEnabled())await stop.click();
     await settle(page,current=>!current.busy&&current.offers.length===1);
     await click(page,'native-taker-select',current=>Boolean(current.taker));
     await click(page,'native-taker-prepare-connect',phase('connect-prepared'));

@@ -109,7 +109,7 @@ test('detached action cannot operate on a replaced parent manager', async () => 
 });
 test('Browse states unavailable without discovery; Saved loads only on explicit request', async () => {
  let loads = 0; const props = { ...base(), onLoadRecoveries: async () => { loads++; } }; show(props); await flush();
- click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Browsing offers is not available right now/); assert.equal(loads, 0);
+ click(buttonsByText(root, /^Browse$/)[0]!); await flush(); assert.match(root.textContent, /Offer search is unavailable/); assert.equal(loads, 0);
  click(buttonsByText(root, /^Saved swaps$/)[0]!); await flush(); assert.equal(loads, 0); click(byTestId(root, 'native-recovery-refresh')!); await flush(); assert.equal(loads, 1);
  assert.ok(!root.textContent.includes('No recovery records were found'));
 });
@@ -216,7 +216,7 @@ test('reverse maker continuation remains visibly the WOW-paying follower',async(
  const actual=presentation();Object.assign(actual.view,{maker:null,reverseAvailability:{maker:true,requester:false},reverseMaker:{phase:'handed-off',busy:false,listening:false,foregroundSuspended:false,inboxLimited:false,listenOutcome:'idle',connects:[],intents:[],deliveries:[],tradeDeadline:Math.floor(Date.now()/1000)+1000,
   economicAmounts:{ltcAtoms:'200000000',wowAtoms:'300000000000'},offerAmounts:{coinFrom:'9',coinTo:'3',amountFrom:'300000000000',amountTo:'200000000'}},
   takerAvailability:'available',taker:{phase:'ack-accepted',busy:false,listening:false,foregroundSuspended:false,acks:[],accepts:[],messages:[],deliveries:[],backupFile:{phase:'not-prepared',platform:null},backupVersion:'none',signedDeposit:null,depositOutcome:'none',economic:null,claimCredit:null}});
- show({...base(),manager:actual.manager});await flush();assert.match(root.textContent,/offer maker and protocol follower/);assert.ok(byTestId(root,'native-taker-prepare-bid'));assert.match(root.textContent,/Prepare maker response/);
+ show({...base(),manager:actual.manager});await flush();assert.match(root.textContent,/Your offer · Pay WOW and receive LTC/);assert.ok(byTestId(root,'native-taker-prepare-bid'));assert.match(root.textContent,/Prepare maker response/);
 });
 
 test('settlement fee input is a draft and cannot activate preparation in the normal source build',async()=>{
@@ -310,8 +310,8 @@ test('switching Browse pairs retires the previous offer and fee before the new s
  show(switched);await flush();
  assert.equal(byTestId(root,'native-follower-panel')!.getAttribute('data-native-pair'),'btc-xmr');
  assert.equal(byTestId(root,'native-taker-offer'),null);
- assert.match(root.textContent,/You pay XMR, you receive BTC/);
- assert.match(root.textContent,/fee limit not set XMR/);
+ assert.equal(byTestId(root,'native-pair-privacy')!.getAttribute('aria-label'),'You pay');
+ assert.equal(byTestId(root,'native-taker-fee')!.getAttribute('value'),'');
  assert.doesNotMatch(root.textContent,/Receive LTC and pay WOW|Search finished/);
  click(oldOffer);await flush();assert.ok(!previous.calls.includes('take'));
  click(byTestId(root,'native-taker-scan')!);await flush();assert.ok(scan);
@@ -554,14 +554,15 @@ test('view and direction choices show their current state and preserve explicit 
  let patches=0;show({...base(),onDraftPatch:()=>{patches++;}});await flush();
  const my=buttonsByText(root,/^My offers$/)[0]!,browse=buttonsByText(root,/^Browse$/)[0]!;
  assert.equal(my.getAttribute('aria-current'),'page');assert.equal(browse.getAttribute('aria-current'),null);
- const forward=buttonsByText(root,/^You pay LTC, you receive WOW$/)[0]!,reverse=buttonsByText(root,/^You pay WOW, you receive LTC$/)[0]!;
- assert.equal(forward.getAttribute('aria-pressed'),'true');assert.equal(reverse.getAttribute('aria-pressed'),'false');
+ assert.equal(byTestId(root,'native-pair-utxo')!.getAttribute('aria-label'),'You pay');
+ const reverse = byTestId(root,'native-direction-pay-privacy')!;
+ assert.equal(reverse.getAttribute('aria-label'),'Reverse trade direction');
  // The direction is part of the persisted draft, so choosing it patches the draft.
  click(reverse);await flush();assert.equal(patches,1);
  show({...base(),draft:{...base().draft,pay:'utxo'},onDraftPatch:()=>{patches++;}});await flush();
  click(buttonsByText(root,/^Browse$/)[0]!);await flush();assert.equal(buttonsByText(root,/^Browse$/)[0]!.getAttribute('aria-current'),'page');
- assert.equal(buttonsByText(root,/^You pay LTC, you receive WOW$/)[0]!.getAttribute('aria-pressed'),'true');
- const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/WS for loopback/);assert.equal(patches,1);
+ assert.equal(byTestId(root,'native-pair-utxo')!.getAttribute('aria-label'),'You pay');
+ const relays=byTestId(root,'reverse-browse-relays')!;assert.ok(relays);assert.match(root.textContent,/Offer relays/);assert.equal(patches,1);
 });
 
 test('cold popup and grace-unlocked saved views guide without reading a catalog',async()=>{

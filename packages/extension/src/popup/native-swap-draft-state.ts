@@ -14,7 +14,8 @@ export interface NativeSwapDraftState {
  readonly editedFields: readonly NativeSwapDraftPatch['field'][];
 }
 export type NativeSwapDraftPatch =
- | { readonly field: Exclude<keyof NativeSwapDraft, 'relays' | 'lockSeconds'>; readonly value: string }
+ | { readonly field: 'pair'; readonly value: string; readonly pay?: 'utxo' | 'privacy' }
+ | { readonly field: Exclude<keyof NativeSwapDraft, 'relays' | 'lockSeconds' | 'pair'>; readonly value: string }
  | { readonly field: 'relays'; readonly value: readonly string[] };
 export interface NativeSwapContextOwner {
  readonly wallet: object | null;
@@ -76,12 +77,16 @@ export function patchNativeDraftState(state: NativeSwapDraftState, scope: Native
  const current = reconcileNativeDraftState(state, scope);
  if (patch.field === 'pair') {
   const pair = nativeDraftPair({ pair: patch.value as NonNullable<NativeSwapDraft['pair']> });
-  if (pair.id === nativeDraftPair(current.draft).id) return current;
+  if (pair.id === nativeDraftPair(current.draft).id) {
+   return patch.pay && patch.pay !== current.draft.pay
+    ? patchNativeDraftState(current, scope, {field:'pay',value:patch.pay}) : current;
+  }
+  const pay = patch.pay ?? current.draft.pay;
   // Amounts and privacy fee rates must never inherit another coin's units.
-  const draft = copyPartialDraft({ ...emptyNativeSwapDraft(), pair: pair.id, ...(current.draft.pay ? { pay: current.draft.pay } : {}), relays: current.draft.relays,
+  const draft = copyPartialDraft({ ...emptyNativeSwapDraft(), pair: pair.id, ...(pay ? { pay } : {}), relays: current.draft.relays,
    feeWow: pair.privacy === 'wow' ? emptyNativeSwapDraft().feeWow : '' });
   return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft,
-   editedFields: Object.freeze([...(current.editedFields.includes('relays') ? ['relays'] as const : []), ...(current.editedFields.includes('pay') ? ['pay'] as const : [])]) });
+   editedFields: Object.freeze(['pair' as const, ...(current.editedFields.includes('relays') ? ['relays'] as const : []), ...(pay ? ['pay'] as const : [])]) });
  }
  return Object.freeze({ scope: current.scope, revision: nextRevision(current), draft: copyPartialDraft({ ...current.draft, [patch.field]: patch.value }),
   editedFields: Object.freeze([...new Set([...current.editedFields, patch.field])]) });

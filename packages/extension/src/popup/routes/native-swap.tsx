@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
 import { nativeSwapLayoutCss } from '../native-swap-layout';
@@ -52,13 +53,6 @@ export interface NativeSwapRouteProps {
  readonly onCancelUnlock: () => void;
  readonly onOpenPersistent: () => Promise<void>;
 }
-const choiceStyle = (selected:boolean) => ({
- flex: '1 1 100px', minWidth: 0, minHeight: 44, padding: '8px 12px', borderRadius: 'var(--smirk-radius, 10px)',
- border: '1px solid var(--smirk-border-strong, var(--smirk-border))',
- background: selected ? 'var(--smirk-accent)' : 'var(--smirk-bg-elevated, var(--smirk-bg))',
- color: selected ? 'var(--smirk-accent-fg)' : 'var(--smirk-fg)', font: 'inherit', fontWeight: 600,
- cursor: 'pointer',
-});
 const inputStyle = {boxSizing:'border-box' as const,display:'block',width:'100%',minWidth:0,minHeight:44,padding:10,marginTop:4,
  border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:'var(--smirk-radius, 8px)',background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'};
 const relayStyle = {...inputStyle,resize:'vertical' as const};
@@ -386,21 +380,40 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   <h1>Peer-to-peer swaps</h1>
   <NativePrechargeIdentityPanel manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
   <NativeOrdinaryPublicDetails manager={props.manager} view={view} route={route.current} unlocking={unlocking} walletExpiryMs={props.walletExpiryMs} />
-  <nav aria-label="Peer-to-peer views" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-   {([['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']] as const).map(([key, label]) => <button key={key} type="button" aria-current={section===key?'page':undefined} style={choiceStyle(section===key)} onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</button>)}
+  <nav class="native-trade-nav" aria-label="Peer-to-peer views">
+   {([['my-offers', 'My offers'], ['browse', 'Browse'], ['saved', 'Saved swaps']] as const).map(([key, label]) => <button key={key} type="button" aria-current={section===key?'page':undefined} onClick={() => { invalidatePublicOffer();cancelScan();props.onCancelUnlock(); setUnlocking(false); void navigate(`swap/native/${key}`); }}>{label}</button>)}
   </nav>
-  {section!=='saved'&&!tradeFixed&&<div class="native-swap-card native-swap-pair" role="group" aria-label="Swap assets" style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(150px,1fr))',gap:12}}>
-   <label>Bitcoin or Litecoin<select data-testid="native-pair-utxo" style={inputStyle} value={pair.utxo} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${event.currentTarget.value}-${pair.privacy}`});}}>
-    <option value="btc">Bitcoin (BTC)</option><option value="ltc">Litecoin (LTC)</option></select></label>
-   <label>Privacy asset<select data-testid="native-pair-privacy" style={inputStyle} value={pair.privacy} disabled={Boolean(view?.maker||view?.taker||reverseActive||view?.busy)} onChange={event=>{cancelScan();props.onDraftPatch(props.draftScope,{field:'pair',value:`${pair.utxo}-${event.currentTarget.value}`});}}>
-    <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option></select></label>
+  {section!=='saved'&&!tradeFixed&&<div class="native-trade-picker" role="group" aria-label="Trade pair">
+   {(['pay','receive'] as const).map((side, index) => {
+    const utxoSide = (side === 'pay') === (pays === 'utxo');
+    const locked = Boolean(view?.maker || view?.taker || reverseActive || view?.busy);
+    return <Fragment key={side}>
+     {index === 1 && <button class="native-flip" type="button" aria-label="Reverse trade direction" data-testid={`native-direction-pay-${pays === 'utxo' ? 'privacy' : 'utxo'}`} disabled={locked} onClick={() => {
+      if (locked) return;
+      cancelScan();
+      props.onDraftPatch(props.draftScope, {field:'pay', value:pays === 'utxo' ? 'privacy' : 'utxo'});
+     }}>⇄</button>}
+     <label class="native-trade-leg"><span>{side === 'pay' ? 'You pay' : 'You receive'}</span>
+      <select aria-label={side === 'pay' ? 'You pay' : 'You receive'} data-testid={utxoSide ? 'native-pair-utxo' : 'native-pair-privacy'} disabled={locked} value={utxoSide ? pair.utxo : pair.privacy} onChange={event => {
+       const asset = event.currentTarget.value;
+       if (locked || !['btc', 'ltc', 'xmr', 'wow'].includes(asset)) return;
+       cancelScan();
+       const pickedUtxo = asset === 'btc' || asset === 'ltc';
+       props.onDraftPatch(props.draftScope, {
+        field: 'pair', value: asset === 'btc' || asset === 'xmr' ? 'btc-xmr' : 'ltc-wow',
+        pay: (side === 'pay') === pickedUtxo ? 'utxo' : 'privacy',
+       });
+      }}>
+       <option value="btc">Bitcoin (BTC)</option><option value="ltc">Litecoin (LTC)</option>
+       <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option>
+      </select>
+     </label>
+    </Fragment>;
+   })}
   </div>}
   {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
-  {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start with a small amount and keep your recovery file. If the swap stops, open Saved swaps to check your recovery options.</p>}
+  {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start small and keep your recovery file.</p>}
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
-  {section!=='saved'&&!tradeFixed&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{(['ltc-for-wow','wow-for-ltc'] as const).map(key=>{const [give,get]=payReceive(key),pay=give===utxoSymbol?'utxo':'privacy';
-   return <button type="button" key={key} data-testid={`native-direction-pay-${pay}`} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.busy)}
-    onClick={()=>{cancelScan();if(props.draft.pay!==pay||effectiveDirection!==key)props.onDraftPatch(props.draftScope,{field:'pay',value:pay});}}>You pay {give}, you receive {get}</button>;})}</div>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
   {unlocking ? <div data-testid="native-full-unlock"><p>{extendMode?`Enter your password to keep the wallet unlocked while this swap runs (about ${Math.ceil((nativePairCompletionBudgetSeconds(pair)+1800)/3600)} hours). It locks again after that.`:'A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.'}</p>
@@ -411,11 +424,13 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     const fee=action==='prepare-settlement'?parseAmount(pair.privacy,sweepFee):undefined;if(action==='prepare-settlement'&&(fee===null||fee===undefined||fee<=0n))return;
     report(invoke(manager=>manager.requestReverseLeader(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee?.toString())));}} />
     :view?.reverseRequester?<NativeReverseRequesterPanel view={view.reverseRequester} sourceAvailable={view.reverseAvailability.requester} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestReverseRequester(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}} />
-    :<div><h2>Browse {privacySymbol} offers</h2><p>Receive {privacySymbol} and pay {utxoSymbol}. Scan only the selected relays.</p>
-     <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Scan selected relays</Button>
-     <Button variant="secondary" disabled={view?.offerScan!=='scanning'||view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop scan</Button>
-     <details class="native-swap-card"><summary>Connection settings</summary><div class="native-swap-stack">
-     <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+    :<div class="native-offer-browser"><h2>Offers</h2>
+     {view?.offerScan !== 'scanning' && <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Find offers</Button>}
+     {view?.offerScan==='scanning' && <Button variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop search</Button>}
+     {view?.offerScan==='scanning'&&<p role="status">Searching for offers…</p>}
+     {view?.offerScan==='elapsed'&&!view.reverseOffers.length&&<p role="status">No matching offers found.</p>}
+     <details class="native-swap-card"><summary>Search settings</summary><div class="native-swap-stack">
+     <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
      </div></details>
      {!props.reverseRequesterAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
@@ -504,7 +519,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('receiveWow',`${privacySymbol} to give`,'privacy')}{field('sendLtc',`${utxoSymbol} to receive`,'utxo')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one URL per line (WSS, or WS for loopback)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
+    <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}

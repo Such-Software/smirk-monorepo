@@ -79,3 +79,15 @@ test('the paid coin persists with the draft, survives a pair change and a restor
  assert.throws(() => patchNativeDraftState(state, a, { field: 'pay', value: 'both' }));
  assert.equal(reconcileNativeDraftState(state, b).draft.pay, undefined);
 });
+
+
+test('selecting a pay asset saves the pair and direction together and clears old amounts', () => {
+ let state = patchNativeDraftState(initialNativeDraftState(a), a, {field:'sendLtc', value:'3'});
+ state = patchNativeDraftState(state, a, {field:'pair', value:'btc-xmr', pay:'privacy'});
+ assert.equal(state.draft.pair, 'btc-xmr');
+ assert.equal(state.draft.pay, 'privacy');
+ assert.notEqual(state.draft.sendLtc, '3');
+ assert.ok(state.editedFields.includes('pair'));
+ state = patchNativeDraftState(state, a, {field:'pair', value:'btc-xmr', pay:'utxo'});
+ assert.equal(state.draft.pay, 'utxo');
+});
