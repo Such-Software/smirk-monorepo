@@ -1158,7 +1158,7 @@ export async function send(
     const feeScope=['btc','ltc','xmr','wow'].includes(fields.fromAssetId)?captureSendFeeScope(wallet,fields.fromAssetId as FeeAsset,beforeEffect?.signal):undefined;
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightWowBackendSelection(wallet);
     if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
-    if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.begin(wallet,fields.fromAssetId);
+    if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.begin(wallet,fields.fromAssetId,beforeEffect?.signal);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);
   } catch (error) {
     if (error instanceof PaymentFeeRefusal) return control?controlledFailure(error):{ok:false,error:error.message};

@@ -45,5 +45,5 @@ export const ltcSpendLedger = Object.freeze({
 
 /** The selected asset fixes the wallet custodian; sends cannot replace its sink. */
 export const utxoSpendLedger=Object.freeze({
- begin:(wallet:Parameters<WalletKeystore['beginUtxoSpend']>[0],asset:'btc'|'ltc')=>walletKeystore.beginUtxoSpend(wallet,asset),
+ begin:(wallet:Parameters<WalletKeystore['beginUtxoSpend']>[0],asset:'btc'|'ltc',signal?:AbortSignal)=>walletKeystore.beginUtxoSpend(wallet,asset,signal),
 });

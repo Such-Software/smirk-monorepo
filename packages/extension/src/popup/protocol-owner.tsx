@@ -394,8 +394,23 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
         check();if(ledgerAcquisition)return fail('capability');
         // Register the handoff before opening the wallet resource. Close owns
         // its eventual result even when the original authoring owner expires.
-        ledgerAcquisition=Promise.resolve().then(()=>{check();return walletKeystore.beginUtxoSpend(wallet,pair.utxo);}).then(lease=>{
-          heldLedger=lease;check();lease.assertCurrent();return lease;
+        ledgerAcquisition = Promise.resolve().then(async () => {
+          check();
+          const waiting = new AbortController();
+          const cancelWaiting = () => waiting.abort();
+          controller.signal.addEventListener('abort', cancelWaiting, { once: true });
+          try {
+            return await walletKeystore.beginUtxoSpend(wallet, pair.utxo, waiting.signal);
+          } finally {
+            // Once acquired, the owner still needs the lease for unsigned
+            // reservation cleanup. Action authority remains checked by the stage.
+            controller.signal.removeEventListener('abort', cancelWaiting);
+          }
+        }).then(lease => {
+          heldLedger = lease;
+          check();
+          lease.assertCurrent();
+          return lease;
         });
         return ledgerAcquisition;
       },
