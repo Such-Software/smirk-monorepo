@@ -12,14 +12,10 @@ import { assertLtcBookInstallationPermit, LtcLedgerRefusal, readUtxoBookEnrollme
  * receive addresses (unlinkable on-chain receives) and FRESH change
  * addresses (change no longer clusters back onto the receive address).
  *
- * ## Ship-dark contract
- *
- * The whole feature is gated behind {@link btcLtcFreshAddrsEnabled}
- * (`ENABLE_BTCLTC_FRESH_ADDRS`, default OFF). With the flag OFF the wallet
- * never advances past index 0: receive stays `m/84'/coin'/0'/0/0`, balance /
- * UTXO / history read that single address, and change returns to it, exactly
- * today's behavior. Existing index-0 funds stay visible and spendable
- * regardless of the flag, because index 0 is always in the scan range.
+ * The wallet host checks the backend's per-chain receive capability before
+ * issuing addresses. Scan sets include index 0 and previously recorded paths
+ * so the wallet can read older funds after a backend change. The legacy flag
+ * below still controls callers that supply precomputed balance scan refs.
  *
  * ## Money gates
  *

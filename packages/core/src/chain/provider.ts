@@ -80,11 +80,7 @@ export interface UtxoChainProvider extends BaseChainProvider {
   broadcast(txHex: string): Promise<UtxoBroadcastResponse<UtxoBroadcastResult>>;
   getHistory(address: string, readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoHistory>>;
 
-  // --- Multi-address (BIP84 gap-limit fresh addresses; gated OFF by default) ---
-  // These target the backend's FEATURE_UTXO_MULTI_ADDRESS routes, which 404
-  // when the backend feature is off. Callers only use them when the client
-  // flag ENABLE_BTCLTC_FRESH_ADDRS is on; with it off the single-address
-  // methods above are the only ones invoked, so behavior is unchanged.
+  // Batch reads across known BIP84 receive and change addresses.
 
   /** Aggregate balance across several owned addresses (one round-trip). */
   getBalanceMulti(addresses: string[]): Promise<ApiResponse<UtxoBalance>>;

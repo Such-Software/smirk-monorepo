@@ -54,9 +54,8 @@ export function ltcAddress(publicKey: Uint8Array): string {
  * Bitcoin P2WPKH address at a specific BIP84 receive/change index, from the
  * account xpub (`m/84'/0'/0'`). `change` is 0 (receive) or 1 (change);
  * `index` is the leaf. `(0, 0)` reproduces {@link btcAddress} for the same
- * wallet. Feeds the gap-limit fresh-address book (Lane 5, gated behind
- * `ENABLE_BTCLTC_FRESH_ADDRS`). Reuses the same audited bech32 encoder as
- * the primary address, so a fresh address is byte-identical to what an
+ * wallet. Used by the gap-limit address book. It shares the P2WPKH encoder
+ * with the primary address and derives the same address as an
  * external BIP84 wallet (Sparrow, Electrum) derives from the same seed.
  */
 export function btcAddressAt(accountXpub: string, change: 0 | 1, index: number): string {

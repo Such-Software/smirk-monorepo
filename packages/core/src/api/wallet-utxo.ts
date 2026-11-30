@@ -183,15 +183,10 @@ const utxoPath = (client: ApiClient, key: keyof (typeof UTXO_PATHS)['flat']): st
   UTXO_PATHS[client.getWalletApiStyle()][key];
 
 /**
- * Multi-address route table. Only the namespaced (smirk-backend-core) dialect
- * exposes these: they map to the FEATURE_UTXO_MULTI_ADDRESS routes and 404
- * when that backend flag is off. The flat/legacy backend has no equivalent,
- * so the client flag (ENABLE_BTCLTC_FRESH_ADDRS) should only be turned on
- * against a namespaced backend that advertises the feature.
- *
- * Both "too many addresses" and "route not mounted" are handled below rather
- * than surfaced: an oversized ask is chunked, and a 404 falls back to the
- * per-address routes that exist on every dialect.
+ * Namespaced multi-address route table. The backend can serve batch reads
+ * for known addresses even when fresh issuance is disabled. The flat API
+ * has no equivalent. Reads split oversized batches and retry a missing route
+ * with per-address requests.
  */
 const UTXO_MULTI_PATHS = {
   balance: '/wallet/utxo/balance_multi',

@@ -120,10 +120,7 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
     return readOptions === undefined ? this.#api.getHistory(this.asset, address) : this.#api.getHistory(this.asset, address, readOptions);
   }
 
-  // Multi-address delegators. Each forwards to the api's `*_multi` method
-  // (FEATURE_UTXO_MULTI_ADDRESS backend routes) and re-maps the envelope into
-  // the chain `Utxo*` shape. Only invoked under the ENABLE_BTCLTC_FRESH_ADDRS
-  // client flag; unused (and the routes 404) otherwise.
+  // Map batch API responses to the chain provider's UTXO types.
   async getBalanceMulti(addresses: string[]) {
     const asset = this.asset;
     return mapData(

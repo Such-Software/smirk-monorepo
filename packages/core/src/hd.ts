@@ -217,16 +217,9 @@ function deriveBip84Key(
 /**
  * Neutered BIP84 ACCOUNT extended public key (`xpub`) at `m/84'/coin'/0'`.
  *
- * The account xpub is the enabler for the gap-limit fresh-address feature
- * (Lane 5, gated behind `ENABLE_BTCLTC_FRESH_ADDRS`): it lets the wallet
- * derive any receive (`/0/i`) or change (`/1/j`) PUBLIC key, and thus the
- * bech32 address, on a WARM session (session-cache restore, mnemonic +
- * seed absent) WITHOUT the recovery phrase. Signing still requires the
- * mnemonic (the wasm PSBT path), so this xpub is a view-only credential:
- * disclosure derives addresses, never a spend authority.
- *
- * Index 0 (`m/84'/coin'/0'/0/0`) remains the unchanged primary receive
- * address, so a wallet with the feature OFF behaves exactly as before.
+ * The account xpub derives receive (`/0/i`) and change (`/1/j`) public
+ * keys and addresses without a recovery phrase. Signing requires private
+ * key material. Index 0 remains the primary receive address.
  */
 export function deriveBip84AccountXpub(masterSeed: Uint8Array, coinType: number): string {
   const account = HDKey.fromMasterSeed(masterSeed).derive(`m/84'/${coinType}'/0'`);

@@ -26,24 +26,20 @@ claims, clawbacks and swap deposits. It does not renew that period. An explicit
 lock or expired session during an asynchronous lookup prevents later signing or
 broadcast. See [the session contract](ARCHITECTURE.md#wallet-unlock-lifetime).
 
-## Smirk's single-address scheme: read this first
+## Receive and change addresses
 
-By default Smirk derives **exactly one address per chain** for every
-user: no gap-limit receive-address rotation (BIP44-style), no separate
-change index. Two opt-in paths relax that, both shipped dark: BTC/LTC
-fresh receive plus `/1/j` change addresses behind
-`ENABLE_BTCLTC_FRESH_ADDRS` (default off, `@smirk/core/utxo-addressbook`),
-and XMR/WOW subaddress receive behind `ENABLE_SUBADDRESS_RECEIVE`
-(default off, `popup/receive-subaddress-index.ts`).
+Bitcoin and Litecoin start on the primary address. When the selected backend
+advertises `receive.btc` or `receive.ltc`, **New address** checks address
+history before advancing to the next receive index. The wallet scans receive
+and change paths within its gap limit and signs spends from discovered paths
+locally. A supported batch activity read allows the wallet to send change to a
+fresh change address. If the activity endpoint is missing, the wallet can
+check history by address and uses the primary address for change.
 
-The subaddress path needs BOTH sides: the client flag above AND the instance
-advertising `features.xmr_subaddr_provisioning` in `/capabilities`, which in turn
-requires its monero-lws/wownero-lws to run with `--max-subaddresses` above zero
-(it defaults to 0, disabling subaddresses entirely). With the flag on and the
-capability off the wallet keeps the primary address rather than issuing one the
-LWS was never told to scan, which is the fail-closed behaviour money gate G4
-requires: funds sent to an unprovisioned index are invisible and unspendable
-until someone provisions that range and rescans.
+Monero and Wownero use the primary receive address by default. Issuing fresh
+subaddresses requires `ENABLE_SUBADDRESS_RECEIVE` and a backend advertising
+`features.xmr_subaddr_provisioning`. The backend's light-wallet scanner must
+support and provision the subaddress before the wallet hands it out.
 
 The v3 leaf paths are fixed:
 
@@ -55,14 +51,9 @@ The v3 leaf paths are fixed:
 | WOW   | `m/44'/2086'/0'/0/0`  | Cryptonote primary | Cake-compatible by the same derivation. |
 | Grin  | HMAC-SHA512 over BIP39 entropy with key `"IamVoldemort"` → ed25519 leaf | Slatepack | grin-wallet / Grim compatible. |
 
-**Implication for Send:** with both flags off, change goes back to the
-**same** address the funds came from. The `changeAddress` parameter in
-`buildPsbt` (BTC/LTC) and the change recipient in the Monero signer
-(XMR/WOW) are literally the user's own primary address. With
-`ENABLE_BTCLTC_FRESH_ADDRS` on, BTC/LTC change instead goes to a
-reserved `/1/j` change address; XMR/WOW change returns to the primary
-address either way. Grin's slate protocol handles change at the kernel
-level: no address needed.
+BTC/LTC change uses a reserved `/1/j` address when fresh change is
+available, and the primary address otherwise. XMR/WOW change returns to the
+primary address. Grin's slate protocol handles change at the kernel level.
 
 The client retains the BIP84 account root during an unlocked session. It
 derives only the input paths admitted by the address book, including fresh
@@ -177,18 +168,14 @@ Keep `@smirk/ui` pure presentation: all chain logic in
 ### Stages
 
 1. **PREPARE**
-   - `api.getUtxos(asset, fromAddress)` → list of `{ txid, vout, value, height }`.
-   - Greedy UTXO selection: sort by value descending, accumulate until
-     `selected_sum >= amount + estimated_fee`. Reject if not enough.
-   - Build unsigned PSBT (BIP174):
-     - Inputs: each selected UTXO with `witness_utxo`, `bip32_derivation`
-       (origin = our master xprv fingerprint + path **`m/84'/coin'/0'/0/0`**,
-       native segwit BIP84; same path for every input, since Smirk uses
-       a single-address scheme).
-     - Outputs: `[recipient: amount, change: selected_sum - amount - fee]`
-       where `change_address` = `fromAddress` (single-address scheme;
-       no separate change-index derivation). Skip the change output if
-       it would be below the P2WPKH dust limit (294 sat per BIP-376).
+   - Read spendable outputs from the wallet's known receive and change
+     addresses. Each UTXO supplies its transaction ID, output index, value,
+     and height.
+   - Greedy UTXO selection sorts by value descending and accumulates until
+     the selected sum covers the amount and estimated fee.
+   - Build an unsigned PSBT (BIP174) with each input's witness UTXO and BIP84
+     derivation path. Add a recipient output and any change output above the
+     P2WPKH dust threshold.
 2. **ESTIMATE**
    - `api.estimateFee(asset)` → `{ fast, normal, slow }` sat/vB.
    - Compute virtual size: `inputs * 68 + outputs * 31 + 10` (rough P2WPKH
@@ -222,11 +209,8 @@ Four layers:
 - Address validation: `@smirk/core/address` already handles bech32 +
   P2TR + legacy. The send UI should reject obvious garbage at the form
   level; `build_psbt` does a final network-match check.
-- **Single-address scheme**: with `ENABLE_BTCLTC_FRESH_ADDRS` off,
-  every spend's change goes back to the same address the UTXOs came
-  from. With the flag on, the send reserves a fresh `/1/j` change
-  address before broadcast, and only when there actually is change, so
-  a dust-dropped send never burns an index.
+- The wallet reserves a fresh change address before broadcast only when
+  the transaction has a change output and fresh change is available.
 
 ---
 

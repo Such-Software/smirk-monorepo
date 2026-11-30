@@ -73,7 +73,7 @@ export { estimateP2wpkhVsize } from './payments/utxo-size';
 // HD wallet derivation
 export * from './hd';
 
-// BTC/LTC HD gap-limit address book (Lane 5, gated behind ENABLE_BTCLTC_FRESH_ADDRS)
+// BTC/LTC BIP84 gap-limit address book
 export { GAP_LIMIT, ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT, btcLtcFreshAddrsEnabled, GapLimitError, UtxoAddressBook, bip84MasterPath, utxoAddressAt, buildUtxoScanRefs, discoverUtxoAddresses, parseBip84MasterPath, recordUtxoActivity } from './utxo-addressbook';
 export type { UtxoAddressBookState, UtxoBookAsset } from './utxo-addressbook';
 

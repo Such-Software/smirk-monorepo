@@ -40,9 +40,10 @@ registration or payment. A server advertising restore planning version 1 permits
 explicit heights where its policy allows them. Saved history is the default;
 block 0 is an explicit choice. Public limits are checked before wallet creation
 or a registration invoice, then authenticated admission rechecks policy and scan
-identity. A read-only plan is not scan acknowledgment. A Grin backfill may continue after
-registration only when an authenticated follow-up plan confirms its durable
-acknowledged origin; the balance remains pending until scan completion.
+identity. A successful read-only plan still requires scanner acknowledgment.
+The backend offers version 1 planning only on instances with a canonical public
+API URL and suitably configured XMR or WOW scanners. An instance that serves
+Grin omits this capability.
 
 New-wallet Create intent also persists before keystore or authentication work.
 Retries retain the original birthday. Planning-capable servers retain initial
@@ -60,9 +61,7 @@ address scans.
 Legacy servers support only verified existing CryptoNote accounts through this
 flow. An unknown account stops before registration or payment. Grin requires
 verified planning or an explicit skip. Calendar-date selection is unavailable
-without server date-to-height resolution; the client neither estimates a height
-nor queries another service. Restore planning is disabled by default in the
-backend and this source change does not activate production services.
+in version 1. Enter a block height to request historical coverage.
 
 ## Wownero differences from Monero
 

@@ -529,14 +529,8 @@ export interface FetchBalancesOptions {
   backendUrl?: string;
 
   /**
-   * BTC/LTC multi-address scan refs (Lane 5, `ENABLE_BTCLTC_FRESH_ADDRS`).
-   * When the flag is ON, the host builds these from the wallet's address
-   * book ({@link buildUtxoScanRefs}) and passes the full receive+change scan
-   * set per asset; the balance for that asset is then aggregated across all
-   * of them in a single `balance_multi` round-trip. When absent (the default,
-   * and always when the flag is off), each asset reads its single primary
-   * address exactly as before. Index 0 is always in the ref set, so primary
-   * funds stay visible either way.
+   * Precomputed BTC/LTC scan refs for callers using the legacy client flag.
+   * Wallet hosts with capability-based discovery use resolveUtxoAddressRefs.
    */
   utxoAddressRefs?: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] };
 

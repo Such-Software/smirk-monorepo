@@ -16,7 +16,10 @@ reuses their work items; it does not restate them.
 
 ## Current reach
 
-Desktop private-transport builds can send Trocador and THORChain HTTP reads through Tor. The macOS native-messaging link exposes desktop availability. Carrying swap traffic or requesting desktop signatures over that link requires further work.
+Desktop private-transport builds can send Trocador and THORChain HTTP reads through Tor. A registered Chrome or Brave extension on macOS can check desktop
+availability through native messaging. With a separate grant in Smirk Desktop,
+the extension can check chain capabilities on the selected backend through
+desktop Tor. The grant applies to that backend. Carrying swap traffic or requesting desktop signatures over that link requires further work.
 
 Extension-only swaps remain a supported product path. For an eigenswap maker reachable only through Tor, the proposed backend stream can run on Smirk’s backend or a compatible backend the user selects. The gateway can observe the client address, requested peer and connection timing. The wallet must authenticate the maker end to end. Production gateway service and browser protocol interoperability still need verification.
 

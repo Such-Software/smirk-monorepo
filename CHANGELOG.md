@@ -15,6 +15,12 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
+- Bitcoin and Litecoin can issue a new receive address when the selected backend advertises support for that coin. The wallet checks receive and change history so funds on discovered addresses remain available to spend.
+- Import can check saved Monero and Wownero scan origins or use an explicit block height when the backend advertises restore planning and its policy permits the height.
+- BasicSwap discovery and relay selection support all five stock Nostr relays.
+- Feed shows available author names and groups replies into conversations. The relay picker lets you choose a listed relay or enter your own.
+- Wallet themes apply to the desktop shell.
+
 ## [0.3.3]
 
 - Smirk accepts stock BasicSwap offers with a smaller minimum bid and bids the full amount. The offer form shows the minimum for each coin before review.
