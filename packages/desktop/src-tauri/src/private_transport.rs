@@ -483,7 +483,6 @@ fn linked_endpoint(base: &str, first_origin: &str) -> Option<url::Url> {
     url.join("/api/v1/capabilities").ok()
 }
 
-#[cfg(target_os = "macos")]
 pub async fn linked_backend(owner: &Owner) -> Result<LinkedBackend> {
     let inner = owner.0.lock().await;
     if !matches!(view(&inner.mode), StatusView::Ready { .. }) {
@@ -495,7 +494,6 @@ pub async fn linked_backend(owner: &Owner) -> Result<LinkedBackend> {
         .ok_or_else(|| fail("no-canonical-backend"))
 }
 
-#[cfg(target_os = "macos")]
 pub async fn linked_chains(owner: &Owner, approved: &LinkedBackend) -> Result<u8> {
     if &linked_backend(owner).await? != approved {
         return Err(fail("backend-changed"));
@@ -524,7 +522,6 @@ pub async fn linked_chains(owner: &Owner, approved: &LinkedBackend) -> Result<u8
     Ok(mask)
 }
 
-#[cfg(any(test, target_os = "macos"))]
 fn enabled_chains(bytes: &[u8]) -> Result<u8> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| fail("invalid-capabilities"))?;
@@ -779,7 +776,6 @@ mod tests {
         assert!(enabled_chains(&serde_json::to_vec(&caps).unwrap()).is_err());
     }
 
-    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn linked_read_refuses_before_network_when_off_or_backend_changed() {
         let owner = Owner::default();
