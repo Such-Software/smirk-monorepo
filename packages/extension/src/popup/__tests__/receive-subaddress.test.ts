@@ -442,3 +442,26 @@ test('non-CryptoNote assets are untouched by the flag', async () => {
   assert.equal(await resolveAddressForAsset(w, 'btc'), 'bc1qbtc');
   assert.equal(await resolveAddressForAsset(w, 'ltc'), 'ltc1qltc');
 });
+
+
+test('an earlier grant cannot issue an XMR or WOW address after a failed grant', async () => {
+  for (const asset of ['xmr', 'wow'] as const) {
+    const idx = new ReceiveSubaddressIndex(storage, 'fp-prior-grant', asset);
+    assert.equal(await idx.advance(capped(199)), 1);
+    await assert.rejects(() => idx.advance(failing), ProvisionCeilingError);
+    assert.equal(await idx.currentIssued(), 1);
+  }
+});
+
+test('XMR and WOW provisioning and issuance stop at minor 199', async () => {
+  for (const asset of ['xmr', 'wow'] as const) {
+    const idx = new ReceiveSubaddressIndex(storage, 'fp-full-range', asset);
+    const requested: number[] = [];
+    const provision = async (minor: number) => { requested.push(minor); return 500; };
+    for (let i = 1; i <= 199; i++) assert.equal(await idx.advance(provision), i);
+    await assert.rejects(() => idx.advance(provision), ProvisionCeilingError);
+    assert.equal(Math.max(...requested), 199);
+    assert.equal(requested.length, 199);
+    assert.equal(await idx.currentIssued(), 199);
+  }
+});

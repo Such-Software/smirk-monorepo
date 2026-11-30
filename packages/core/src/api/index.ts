@@ -128,6 +128,7 @@ export class SmirkApi
   broadcastTx: WalletUtxoMethods['broadcastTx'];
   getHistory: WalletUtxoMethods['getHistory'];
   estimateFee: WalletUtxoMethods['estimateFee'];
+  getUtxoActivityMulti: WalletUtxoMethods['getUtxoActivityMulti'];
   getUtxoBalanceMulti: WalletUtxoMethods['getUtxoBalanceMulti'];
   getUtxosMulti: WalletUtxoMethods['getUtxosMulti'];
   getHistoryMulti: WalletUtxoMethods['getHistoryMulti'];
@@ -221,6 +222,7 @@ export class SmirkApi
     this.broadcastTx = utxo.broadcastTx;
     this.getHistory = utxo.getHistory;
     this.estimateFee = utxo.estimateFee;
+    this.getUtxoActivityMulti = utxo.getUtxoActivityMulti;
     this.getUtxoBalanceMulti = utxo.getUtxoBalanceMulti;
     this.getUtxosMulti = utxo.getUtxosMulti;
     this.getHistoryMulti = utxo.getHistoryMulti;

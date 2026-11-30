@@ -247,6 +247,7 @@ export class UtxoAddressBook {
       const current = parseState(enrolled && raw?.present ? raw.value : await this.storage.get(this.key));
       const { next, result } = mutator(current);
       if (enrolled && (!validState(next) || next.receiveHigh < current.receiveHigh || next.usedReceiveHigh < current.usedReceiveHigh || next.changeNext < current.changeNext || next.changeUsedHigh < current.changeUsedHigh)) throw new LtcLedgerRefusal('address_book_regression');
+      if (next === current) return result;
       await this.storage.set(this.key, next);
       if (enrolled) {
         const back = await this.storage.readPresence?.(this.key);
@@ -281,7 +282,7 @@ export class UtxoAddressBook {
    */
   async advanceReceive(): Promise<number> {
     return this.runExclusive((s) => {
-      const candidate = s.receiveHigh + 1;
+      const candidate = Math.max(s.receiveHigh, s.usedReceiveHigh) + 1;
       if (candidate > s.usedReceiveHigh + GAP_LIMIT) {
         throw new GapLimitError(candidate, s.usedReceiveHigh);
       }
@@ -301,7 +302,7 @@ export class UtxoAddressBook {
       if (index <= s.usedReceiveHigh) return { next: s, result: undefined };
       // Keep the visible receive pointer at/ahead of the highest used index so
       // the user is never shown an address that already received funds.
-      const receiveHigh = Math.max(s.receiveHigh, index);
+      const receiveHigh = Math.max(s.receiveHigh, index + 1);
       return { next: { ...s, usedReceiveHigh: index, receiveHigh }, result: undefined };
     });
   }

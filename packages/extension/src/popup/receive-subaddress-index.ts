@@ -88,6 +88,7 @@ export function subaddressReceiveEnabled(): boolean {
  *  the LWS's provisioned range comfortably ahead of issuance; it never lets the
  *  client skip confirming the ceiling. */
 export const PROVISION_BATCH = 32;
+const MAX_RECEIVE_MINOR = 199;
 
 /** Persisted per-(fingerprint,asset) counter. Plain JSON, all numbers. */
 export interface ReceiveSubaddrState {
@@ -287,18 +288,21 @@ export class ReceiveSubaddressIndex {
 
     const outcome = await this.runExclusive<Outcome>(async (s) => {
       const candidate = s.issued + 1;
+      if (candidate > MAX_RECEIVE_MINOR) {
+        throw new ProvisionCeilingError(candidate, MAX_RECEIVE_MINOR, 'All available receive addresses have been issued.');
+      }
       let ceiling = s.provisionedCeiling;
       let note: string | undefined;
 
       try {
-        const granted = await provision(candidate + PROVISION_BATCH);
+        const granted = await provision(Math.min(MAX_RECEIVE_MINOR, candidate + PROVISION_BATCH));
         if (Number.isInteger(granted) && granted >= 0) {
           // ASSIGN, do not max() with the local value: the server's answer is
           // the truth about what the LWS scans. If it comes back lower than
           // what we had cached (an LWS reset, a lowered --max-subaddresses),
           // taking the max would keep issuing into a range nobody is
           // watching. Assigning instead blocks issuance until it recovers.
-          ceiling = granted;
+          ceiling = Math.min(granted, MAX_RECEIVE_MINOR);
         } else {
           note = `server returned an unusable ceiling (${String(granted)})`;
         }
@@ -306,7 +310,7 @@ export class ReceiveSubaddressIndex {
         note = e instanceof Error ? e.message : String(e);
       }
 
-      if (candidate > ceiling) {
+      if (note !== undefined || candidate > ceiling) {
         // Refuse, but STILL persist the observed ceiling (with `issued`
         // untouched). A ceiling the server just told us is lower than what we
         // had cached must stick, or the next call could sit inside the stale

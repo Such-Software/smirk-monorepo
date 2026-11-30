@@ -262,3 +262,22 @@ test('the single-address methods still make exactly one plain request', async ()
   assert.equal(log[0]!.path, '/wallet/utxo/balance');
   assert.deepEqual(log[0]!.body, { asset: 'btc', address: 'bc1qaddr0' });
 });
+
+
+test('address discovery batches at the advertised limit and retains spent address history', async () => {
+  const { client, log } = mockClient((path, body) => {
+    assert.equal(path, '/wallet/utxo/activity_multi');
+    const rows = (body.addresses as string[]).map(address => ({ address, used: true, confirmed: 0, unconfirmed: 0 }));
+    return { data: { asset: body.asset, addresses: rows } };
+  });
+  const rows = await createWalletUtxoMethods(client).getUtxoActivityMulti('btc', addrs(5), 2);
+  assert.deepEqual(log.map(r => (r.body.addresses as string[]).length), [2, 2, 1]);
+  assert.deepEqual(rows.data?.addresses.filter(r => r.used).map(r => r.address), addrs(5));
+});
+
+test('address discovery never returns partial progress as a complete scan', async () => {
+  const { client } = mockClient((_path, body) => ({ data: { asset: body.asset, addresses: [] } }));
+  const result = await createWalletUtxoMethods(client).getUtxoActivityMulti('ltc', ['a'], 1);
+  assert.equal(result.data, undefined);
+  assert.match(result.error!, /incomplete/);
+});

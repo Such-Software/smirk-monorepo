@@ -37,7 +37,20 @@ export interface TaggedUtxo {
   height: number;
 }
 
+export interface UtxoAddressActivity {
+  address: string;
+  used: boolean;
+  confirmed: number;
+  unconfirmed: number;
+}
+
 export interface WalletUtxoMethods {
+  getUtxoActivityMulti(
+    asset: 'btc' | 'ltc',
+    addresses: string[],
+    maxAddresses: number,
+  ): Promise<ApiResponse<{ asset: string; addresses: UtxoAddressActivity[] }>>;
+
   getUtxoBalance(
     asset: 'btc' | 'ltc',
     address: string,
@@ -375,6 +388,28 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
     //      correct balance and can still spend, instead of reading zero.
     //   3. ANY other per-batch failure fails the whole call. A partial merge
     //      would silently under-report the balance and hide spendable funds.
+
+    async getUtxoActivityMulti(asset, addresses, maxAddresses) {
+      if (client.getWalletApiStyle() !== 'namespaced' || !Number.isSafeInteger(maxAddresses) || maxAddresses < 1) {
+        return { error: 'Address discovery is unavailable on this backend.' };
+      }
+      const rows: UtxoAddressActivity[] = [];
+      const limit = Math.min(maxAddresses, UTXO_MULTI_MAX_ADDRESSES);
+      for (const batch of batched([...new Set(addresses)], limit)) {
+        const response = await client.request<{ asset: string; addresses: UtxoAddressActivity[] }>(
+          '/wallet/utxo/activity_multi', { method: 'POST', body: JSON.stringify({ asset, addresses: batch }) },
+        );
+        if (response.error || !response.data) return errorEnvelope(response, 'Address discovery failed.');
+        const page = response.data.addresses;
+        if (response.data.asset !== asset || !Array.isArray(page) || page.length !== batch.length ||
+            !page.every((row, i) => row && row.address === batch[i] && typeof row.used === 'boolean' &&
+              Number.isSafeInteger(row.confirmed) && row.confirmed >= 0 && Number.isSafeInteger(row.unconfirmed))) {
+          return { error: 'The backend returned incomplete or invalid address activity.' };
+        }
+        rows.push(...page);
+      }
+      return { data: { asset, addresses: rows } };
+    },
 
     async getUtxoBalanceMulti(asset, addresses) {
       const unique = dedupeBy(addresses, (a) => a);

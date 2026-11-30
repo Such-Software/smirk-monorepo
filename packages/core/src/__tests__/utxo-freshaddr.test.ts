@@ -161,6 +161,19 @@ test('markReceiveUsed is monotonic; a lower index is a no-op', async () => {
   assert.equal(s.usedReceiveHigh, 5);
 });
 
+test('BTC and LTC keep a fresh display address after payment and restart', async () => {
+  for (const asset of ['btc', 'ltc'] as const) {
+    const storage = new InMemoryStorage();
+    const book = new UtxoAddressBook(storage, 'fp-test', asset);
+    assert.equal(await book.advanceReceive(), 1);
+    await book.markReceiveUsed(1);
+    await book.markReceiveUsed(1);
+    const reopened = new UtxoAddressBook(storage, 'fp-test', asset);
+    assert.equal(await reopened.currentReceiveIndex(), 2);
+    assert.equal(await reopened.advanceReceive(), 3);
+  }
+});
+
 test('reserveChange is monotonic and collision-free under concurrency (mutex)', async () => {
   const book = freshBook();
   const N = 50;
@@ -271,7 +284,8 @@ test('recordUtxoActivity slides BOTH windows from the addresses that hold funds'
   assert.equal(s.changeNext, 4);
   // The receive window slid too, so fresh receive addresses are grantable again.
   const recv = await book.receiveScanIndices();
-  assert.equal(recv[recv.length - 1], 5 + GAP_LIMIT);
+  assert.equal(s.receiveHigh, 6);
+  assert.equal(recv[recv.length - 1], s.receiveHigh + GAP_LIMIT);
 });
 
 test('recordUtxoActivity is idempotent and ignores unknown addresses', async () => {
