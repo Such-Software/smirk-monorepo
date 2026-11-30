@@ -253,6 +253,7 @@ export interface SendWizardProps {
     sweep: boolean;
     beforeBroadcast: (txid: string) => Promise<void>;
   }) => Promise<SendSubmitResult>;
+  onOpenBackend?: (draftId: string) => void;
   onCheckActivity?: (assetId: string, startedAt: number, draftFields: string) => void;
 
   /**
@@ -490,6 +491,7 @@ export function SendWizard(props: SendWizardProps) {
         fields.feeTier &&
         mustGetAsset(fields.fromAssetId).family.family !== 'mimblewimble' && (
           <Review
+            {...(props.onOpenBackend && fields.draftId ? { onOpenBackend: () => props.onOpenBackend!(fields.draftId!) } : {})}
             assetId={fields.fromAssetId}
             amountText={fields.amountText}
             toAddress={fields.toAddress}
@@ -1505,6 +1507,7 @@ function Review({
   resolveFeeRates,
   resolveUsdPrice,
   resolveSendFeeEstimate,
+  onOpenBackend,
   onSubmit,
 }: {
   assetId: string;
@@ -1521,12 +1524,13 @@ function Review({
     assetId: string,
     options?: { sweep?: boolean },
   ) => Promise<bigint | null>;
+  onOpenBackend?: () => void;
   onSubmit: (args: { amountAtomic: bigint; feeRateSatPerVb: number }) => Promise<SendSubmitResult>;
 }) {
   const asset = mustGetAsset(assetId);
   const usesFeePicker = asset.family.family === 'utxo';
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Extract<SendSubmitResult, {ok: false}> | null>(null);
   // Re-fetch tiers on mount: rates may have shifted since Compose loaded
   // them. Cheap insurance against signing a stale fee. (Skipped for custom
   // tier: user explicitly set their rate; and for non-picker assets: their
@@ -1658,7 +1662,7 @@ function Review({
     });
     submittingRef.current = false;
     setSubmitting(false);
-    if (!result.ok && !result.submissionUnknown) setError(result.error);
+    if (!result.ok && !result.submissionUnknown) setError(result);
   };
 
   return (
@@ -1715,10 +1719,14 @@ function Review({
         </FeeRetry>
       )}
       {!recipientValid && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
-      {error && <FieldError>{error}</FieldError>}
-      <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
-        {submitting ? 'Sending…' : sweep ? 'Send Max 🔓' : 'Send 🔓'}
-      </PrimaryButton>
+      {error && <FieldError>{error.error}</FieldError>}
+      {error?.refusalCode === 'backend_selection_required' && onOpenBackend ? (
+        <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>
+      ) : (
+        <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
+          {submitting ? 'Sending…' : sweep ? 'Send Max 🔓' : 'Send 🔓'}
+        </PrimaryButton>
+      )}
     </div>
   );
 }

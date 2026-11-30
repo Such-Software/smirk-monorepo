@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import {
   AUTO_LOCK_MAX_MINUTES,
+  api,
   withAssetVisibility,
   type UnlockedWallet,
 } from '@smirk/core';
@@ -438,7 +439,16 @@ export function SettingsRouter({
     return (
       <BackendRoute
         onSwitched={onBackendSwitched}
-        onBack={() => void navigate('settings')}
+        onBack={() => {
+          void store.update(state => {
+            if (state.route.current !== 'settings/backend') return;
+            const params = state.route.params;
+            const sameDraft = typeof params?.sendDraft === 'string' && params.sendDraft === state.wizards.send?.fields.draftId &&
+              state.wizards.send.step === 3 && params.sendWallet === wallet.fingerprint &&
+              params.sendServer === api.getBaseUrl() && params.sendApiStyle === api.getWalletApiStyle();
+            state.route = { current: sameDraft ? 'home/send' : 'settings', params: {} };
+          });
+        }}
       />
     );
   }

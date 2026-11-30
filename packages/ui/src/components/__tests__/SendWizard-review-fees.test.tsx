@@ -141,6 +141,7 @@ function Host({ assetId, balance, fees, estimates, counts, submits, submitResult
       if (submit) return submit(f.beforeBroadcast);
       return submitResult ?? { ok: false, error: 'stub: nothing is broadcast in this test' };
     },
+    onOpenBackend: id => { activity.push('backend/' + id); },
     onCheckActivity: (id) => { activity.push(id); },
     onExit: () => undefined,
   });
@@ -767,6 +768,19 @@ test('restored invalid UTXO recipients cannot continue or submit', async () => {
   }
 });
 
+
+test('XMR server selection opens settings for the same draft without resubmitting', async () => {
+  const m = await mount(3, { fromAssetId: 'xmr', toAddress: DESTINATION, amountText: '0.01', feeTier: 'normal' },
+    undefined, undefined, { ok: false, refusalCode: 'backend_selection_required', error: 'Confirm your wallet server before sending XMR.' });
+  m.estimates.calls[0]!.resolve(30_000_000n); await settle();
+  const original = (await m.store.load()).wizards.send!;
+  click(sendButton(m)); await settle();
+  assert.equal(shown(m.root, 'send-review-submit'), false);
+  click(byTestId(m.root, 'send-review-open-backend')!); await settle();
+  assert.deepEqual(m.activity, ['backend/' + original.fields.draftId]);
+  assert.deepEqual((await m.store.load()).wizards.send, original);
+  assert.equal(m.submits.length, 1);
+});
 
 test('an uncertain broadcast retires the open send draft with an unverified receipt', async () => {
   const m = await mount(3, { ...BTC_DRAFT, lastTxid: 'ab'.repeat(32) }, async () => TIERS, undefined, {

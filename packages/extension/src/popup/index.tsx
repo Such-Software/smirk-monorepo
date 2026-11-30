@@ -3648,6 +3648,13 @@ function HomeRouter({
         onGrinCancel={async ({ sessionRef }) => {
           assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
+        onOpenBackend={(draftId) => {
+          void store.update(state => {
+            if (state.wizards.send?.fields.draftId !== draftId || state.wizards.send.step !== 3) return;
+            state.route = { current: 'settings/backend', params: { sendDraft: draftId, sendWallet: wallet.fingerprint,
+              sendServer: api.getBaseUrl(), sendApiStyle: api.getWalletApiStyle() } };
+          });
+        }}
         onCheckActivity={(assetId, startedAt, draftFields) => {
           void store.update((state) => {
             const draft = state.wizards.send;

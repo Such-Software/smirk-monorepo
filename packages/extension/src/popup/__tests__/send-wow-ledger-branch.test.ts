@@ -152,6 +152,10 @@ test('privacy spend errors describe the selected coin and how to check its payme
     assert.match(failed.error,/Check Activity/);
     assert.doesNotMatch(failed.error,/operation_lifetime_or_module_changed/);
   }
+  refusal = 'backend_selection_required';
+  const missing = await send({}, {fromAssetId:'xmr',amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
+  assert.equal(missing.refusalCode, refusal);
+  assert.equal(missing.error, 'Confirm your wallet server before sending XMR.');
   refusal = 'ordinary_operation_unresolved';
   for (const asset of ['xmr', 'wow']) {
     const failed = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});

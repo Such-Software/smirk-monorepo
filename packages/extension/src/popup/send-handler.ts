@@ -1168,9 +1168,10 @@ export async function send(
       return { ok: false, error: 'The payment amount, fee, or selected funds changed while you reviewed. Review the updated payment before sending.' };
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_review_source_changed')
       return { ok: false, error: 'The wallet, server, or signing library changed while you reviewed. Review the payment again.' };
-    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
-      ? `In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending ${symbol}.`
-      : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'
+    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();
+      if (error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required')
+        return { ok: false, refusalCode: error.cause, error: `Confirm your wallet server before sending ${symbol}.` };
+      return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'
       ? 'Could not read your saved server selection. Check Settings > Backend and try again.'
       : error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
       ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
