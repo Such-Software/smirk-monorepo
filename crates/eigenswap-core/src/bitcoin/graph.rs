@@ -500,6 +500,30 @@ impl TransactionGraph {
         self.complete(kind, &taker_signature, &maker_signature)
     }
 
+    /// Completes the maker's Bitcoin redeem with the taker's adaptor
+    /// signature. Callers must establish the confirmed Monero lock before
+    /// generating or releasing this transaction.
+    pub fn complete_redeem_as_maker(
+        &self,
+        maker_key: &BitcoinSecretKey,
+        maker_share: &CrossCurveSecret,
+        taker_encsig: &EncryptedSignature,
+    ) -> Result<Transaction, GraphError> {
+        let kind = TxKind::Redeem;
+        if &maker_key.public_key() != self.shared.maker_key() {
+            return Err(GraphError::InvalidMakerSignature(kind));
+        }
+        adaptor::verify_encrypted(
+            self.shared.taker_key(),
+            &maker_share.public_secp(),
+            &self.template(kind)?.digest,
+            taker_encsig,
+        )?;
+        let taker_signature = adaptor::decrypt(maker_share, taker_encsig);
+        let maker_signature = self.sign_any(kind, maker_key)?;
+        self.complete(kind, &taker_signature, &maker_signature)
+    }
+
     /// Assembles a fully signed transaction from both plain signatures.
     ///
     /// Both are verified on the locally built digest first, then normalized

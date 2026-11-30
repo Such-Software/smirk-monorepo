@@ -38,6 +38,9 @@ use crate::{
 
 pub use crate::checkpoint::ArchiveError;
 
+mod settlement;
+pub use settlement::{LiveMakerOrder, MoneroLockPlan, SettlementError};
+
 #[derive(Debug, thiserror::Error)]
 pub enum MakerSetupError {
     #[error(transparent)]
@@ -307,7 +310,7 @@ impl SignedSetup {
         inventory: &mut Inventory,
         id: &SwapId,
         key: &[u8; 32],
-    ) -> Result<(Self, Message4), MakerSetupError> {
+    ) -> Result<LiveMakerOrder, MakerSetupError> {
         let invalid = ArchiveError::Format;
         let reservation = inventory.reservation(id)?.ok_or(ArchiveError::Format)?;
         if reservation.stage == ReservationStage::Aborted {
@@ -372,7 +375,7 @@ impl SignedSetup {
             .ok_or(ArchiveError::Format)?;
         let peer: PeerId = record.peer.parse().map_err(|_| ArchiveError::Format)?;
         inventory.finish_recovered_commit(id, &peer)?;
-        Ok((signed, taker))
+        Ok(LiveMakerOrder::new(signed, taker))
     }
 }
 
@@ -545,13 +548,41 @@ mod tests {
         let mut inventory = Inventory::open(dir.path(), &"a".repeat(64)).unwrap();
         assert!(inventory.abort_setup(&id, &peer).is_err());
         assert!(SignedSetup::restore_committed(&mut inventory, &id, &[0; 32]).is_err());
-        let (restored, stored) = SignedSetup::restore_committed(&mut inventory, &id, &key).unwrap();
-        assert_eq!(stored, fourth);
-        assert_eq!(restored.outpoint, signed.outpoint);
+        let restored = SignedSetup::restore_committed(&mut inventory, &id, &key).unwrap();
+        assert_eq!(restored.taker_signatures(), &fourth);
+        assert_eq!(restored.lock_outpoint(), signed.outpoint);
         assert_eq!(
             inventory.reservation(&id).unwrap().unwrap().stage,
             ReservationStage::Committed,
         );
+        let encrypted = signed
+            .graph
+            .encrypted_sign_redeem(&taker, &maker.s_a_bitcoin)
+            .unwrap();
+        let redeem = signed
+            .graph
+            .complete_redeem_as_maker(
+                &signed.setup.keys.bitcoin,
+                &signed.setup.keys.spend,
+                &encrypted,
+            )
+            .unwrap();
+        let recovered = eigenswap_core::bitcoin::extract::extract_maker_share(
+            &redeem,
+            &signed.graph,
+            &encrypted,
+            &maker.s_a_bitcoin,
+            &monero,
+        )
+        .unwrap();
+        assert_eq!(
+            recovered.to_le_bytes(),
+            signed.setup.keys.spend.to_le_bytes()
+        );
+        assert!(signed
+            .graph
+            .complete_redeem_as_maker(&taker, &signed.setup.keys.spend, &encrypted,)
+            .is_err());
         fourth.tx_punish_sig = sign(TxKind::Cancel);
         assert!(signed
             .verify_taker(
