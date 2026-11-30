@@ -396,7 +396,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option></select></label>
   </div>}
   {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
-  {section!=='saved'&&pairQualified&&!(pair.utxo==='ltc'&&pair.privacy==='wow')&&<p role="note" data-testid="native-pair-experimental" class="native-swap-card"><strong>Experimental.</strong> {utxoSymbol}/{privacySymbol} has not yet completed a live test swap; only LTC/WOW has. A swap may stop partway. Coins you have not locked stay in your wallet, and a lock can be finished or refunded from Saved swaps with your recovery file. Use only tiny amounts.</p>}
+  {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start with a small amount and keep your recovery file. If the swap stops, open Saved swaps to check your recovery options.</p>}
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
   {section!=='saved'&&!tradeFixed&&<div role="group" aria-label="Swap direction" style={{display:'flex',flexWrap:'wrap',gap:8}}>{(['ltc-for-wow','wow-for-ltc'] as const).map(key=>{const [give,get]=payReceive(key),pay=give===utxoSymbol?'utxo':'privacy';
    return <button type="button" key={key} data-testid={`native-direction-pay-${pay}`} aria-pressed={effectiveDirection===key} style={choiceStyle(effectiveDirection===key)} disabled={Boolean(view?.busy)}
