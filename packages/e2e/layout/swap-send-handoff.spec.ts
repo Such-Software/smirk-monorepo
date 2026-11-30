@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import type { SubmittedDeposit } from './swap-send-harness';
 
 /**
@@ -89,7 +90,7 @@ test.beforeAll(async ({ browserName }) => {
     define: {
       'import.meta.env': JSON.stringify({ VITE_TROCADOR_API_KEY: 'harness-dummy-key', MODE: 'production', DEV: false, PROD: true }),
     },
-    plugins: [workspaceSources()],
+    plugins: [closedPrivateNativeModule(root), workspaceSources()],
   });
   writeFileSync(
     join(extDir, 'manifest.json'),
@@ -176,10 +177,8 @@ test('Open Send after a THORChain confirm prefills the binding deposit, and Send
     await page.goto(`chrome-extension://${new URL(worker.url()).host}/harness.html`);
     await page.waitForFunction(() => window.__mounted === true);
 
-    // THORChain: one tap checks it, the next opens its wizard.
+    // Opening the provider checks available pairs inside its wizard.
     const card = page.getByTestId('swap-provider-thorchain');
-    await card.click();
-    await expect(card).toContainText('Live now', { timeout: 15_000 });
     await card.click();
     const step = page.getByTestId('swap-wizard-step');
     await expect(step).toHaveText('1/4');

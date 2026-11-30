@@ -13,7 +13,7 @@
 import { h, render } from 'preact';
 import { SendWizard, StateProvider, useRoute, type SendSubmitResult } from '@smirk/ui';
 import type { PendingOutgoingContext } from '@smirk/core';
-import { store, router } from '../../extension/src/popup/singletons';
+import { store, router, walletKeystore } from '../../extension/src/popup/singletons';
 import { SwapRouter } from '../../extension/src/popup/routes/swap';
 import { checkMemoDeposit } from '../../extension/src/popup/thorchain';
 import { parseAmount } from '../../extension/src/popup/format';
@@ -44,6 +44,11 @@ const wallet = {
   },
   keys: {},
 } as never;
+
+// This storage fixture owns one synthetic session and has no signing keys.
+walletKeystore.assertUnlockedWallet = candidate => {
+  if (candidate !== wallet) throw Error('The fixture wallet changed.');
+};
 
 /** Confirmed balances the Send step sees, in atomic units. */
 const BALANCES: Record<string, bigint> = { btc: 39_841n, ltc: 50_000_000n };
