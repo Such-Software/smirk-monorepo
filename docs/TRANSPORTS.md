@@ -1,6 +1,6 @@
 # Outbound streams to swap counterparties
 
-> Status on the v0.3.3 branch · Updated 2026-11-27 · Applies to Smirk desktop and extension clients
+> Status on the v0.3.4 branch · Updated 2026-11-29 · Applies to Smirk desktop and extension clients
 
 This document owns one thing: how wallet code obtains a byte stream to a swap
 counterparty that only listens on TCP or a Tor onion service. Its first
@@ -16,10 +16,13 @@ reuses their work items; it does not restate them.
 
 ## Current reach
 
-Desktop private-transport builds can send Trocador and THORChain HTTP reads through Tor. A registered Chrome or Brave extension on macOS can check desktop
-availability through native messaging. With a separate grant in Smirk Desktop,
-the extension can check chain capabilities on the selected backend through
-desktop Tor. The grant applies to that backend. Carrying swap traffic or requesting desktop signatures over that link requires further work.
+Desktop private-transport builds can send Trocador and THORChain HTTP reads
+through Tor. Smirk Desktop can register the Chrome Web Store extension in
+Chrome or Brave on macOS, Windows, and Linux. Status sharing lasts for the
+desktop session. A separate grant lets the extension check chain capabilities
+on the selected backend through desktop Tor. The Windows installer and portable
+runtime and live Linux browser linking still need qualification. Carrying swap
+traffic or requesting desktop signatures over this link requires further work.
 
 Extension-only swaps remain a supported product path. For an eigenswap maker reachable only through Tor, the proposed backend stream can run on Smirk’s backend or a compatible backend the user selects. The gateway can observe the client address, requested peer and connection timing. The wallet must authenticate the maker end to end. Production gateway service and browser protocol interoperability still need verification.
 

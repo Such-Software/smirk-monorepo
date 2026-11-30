@@ -20,6 +20,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - BasicSwap discovery and relay selection support all five stock Nostr relays.
 - Feed shows available author names and groups replies into conversations. The relay picker lets you choose a listed relay or enter your own.
 - Wallet themes apply to the desktop shell.
+- Windows and Linux desktop builds add Chrome and Brave registration for the Chrome Web Store extension. Desktop status and backend chain checks through Tor require separate session grants.
 
 ## [0.3.3]
 
