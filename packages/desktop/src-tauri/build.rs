@@ -67,6 +67,7 @@ fn main() {
                     "disable",
                     "set_routes",
                     "fetch",
+                    "eigen_quote",
                     "ws_open",
                     "ws_send",
                     "ws_close",

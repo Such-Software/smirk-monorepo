@@ -106,6 +106,15 @@ observes on the wire.
 - Bitcoin transaction building (`crates/btc-ext`).
 - Durable swap storage, leases, the recovery file and consent dialogs.
 
+## Desktop quote inspection
+
+In Smirk Desktop, enable Tor in Settings. Open **Peer-to-peer swaps → Browse**,
+select BTC to pay and XMR to receive, then open **Check an eigenswap quote**.
+Paste the maker multiaddress and peer ID from your maker listing. Smirk
+authenticates that peer and displays its quoted price, BTC range and refund
+deposit ratio. Quote inspection has no direct network fallback and cannot
+start or fund a trade.
+
 ## Desktop checkpoint inspection
 
 With the wallet fully unlocked, select **Saved swaps → Saved eigenswaps** to

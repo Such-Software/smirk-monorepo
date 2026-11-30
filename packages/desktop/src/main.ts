@@ -40,6 +40,7 @@ import { installDesktopLocalSwaps } from './local-swaps';
 import type { BrowserStatusController } from '../../extension/src/popup/browser-status-settings';
 import { installDesktopHttp } from './native-http';
 import { invoke } from '@tauri-apps/api/core';
+import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
 import { chromeChoiceStore, installPrivateTransport } from './private-transport';
@@ -136,7 +137,11 @@ async function boot(): Promise<void> {
     // it back now, and nothing goes out directly meanwhile. A build without
     // the native plugin installs nothing.
     stage = 'private transport';
-    await installPrivateTransport(api, chromeChoiceStore());
+    const transport = await installPrivateTransport(api, chromeChoiceStore());
+    if (transport !== 'absent') {
+      installEigenQuoteReader((address, peer) =>
+        invoke<EigenQuote>('plugin:private-transport|eigen_quote', { address, peer }));
+    }
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
     stage = 'wallet interface';
