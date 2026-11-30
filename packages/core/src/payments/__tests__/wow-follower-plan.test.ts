@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { LwsUnspent, LwsRandomOuts } from '../../chain/types';
-import { selectFollowerWowInputs, buildFollowerWowPlan, normalizeFollowerWowDecoys } from '../wow-follower-plan';
+import { selectFollowerWowInputs, buildFollowerWowPlan, followerWowSourceOutputs, normalizeFollowerWowDecoys } from '../wow-follower-plan';
 import { fetchDecoyRings } from '../../decoy-ring';
 import { ApiClient, type BoundedReadOptions } from '../../api/client';
 import { createWalletLwsMethods } from '../../api/wallet-lws';
@@ -49,6 +49,15 @@ test('unsafe source precision, malformed points, duplicate ownership and subaddr
  for(const change of changes){const source=structuredClone(f.source);change(source);assert.throws(()=>selectFollowerWowInputs(source,f.keyImages,new Set(),f.payment));}
  let touched=false;const row={...f.source.outputs[0]!};Object.defineProperty(row,'amount',{get(){touched=true;throw new Error('synthetic getter');}});
  assert.throws(()=>selectFollowerWowInputs({...f.source,outputs:[row]},f.keyImages,new Set(),f.payment));assert.equal(touched,false);
+});
+test('both source paths require an explicit subaddress index and accept primary', () => {
+ const f=fixture();
+ assert.deepEqual(followerWowSourceOutputs(f.source)[0]!.subaddr_index, {major:0,minor:0});
+ assert.deepEqual(selectFollowerWowInputs(f.source,f.keyImages,new Set(),f.payment).inputs[0]!.subaddress,{major:0,minor:0});
+ delete f.source.outputs[0]!.subaddr_index;
+ const refusesMissing = (error: unknown) => error instanceof WowLedgerRefusal && error.cause === 'follower_source_schema';
+ assert.throws(()=>followerWowSourceOutputs(f.source),refusesMissing);
+ assert.throws(()=>selectFollowerWowInputs(f.source,f.keyImages,new Set(),f.payment),refusesMissing);
 });
 test('decoy collisions never introduce other real inputs, short or conflicting rings',()=>{
  const f=fixture(),selection=selectFollowerWowInputs(f.source,f.keyImages,new Set(),f.payment);

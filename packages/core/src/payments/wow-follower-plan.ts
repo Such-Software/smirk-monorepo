@@ -55,7 +55,7 @@ function paymentScope(payment: FollowerWowPayment): void {
 export function followerWowSourceOutputs(source: LwsUnspent): readonly LwsUnspentOutput[] {
   data(source); integer(source.per_byte_fee, true); integer(source.fee_mask, true);
   return Object.freeze(list(source.outputs, MAX_OUTPUTS).map(raw => {
-    data(raw); const sub = raw.subaddr_index ?? { major: 0, minor: 0 }; data(sub);
+    data(raw); const sub = raw.subaddr_index; data(sub);
     return Object.freeze({ amount: atoms(raw.amount), public_key: point(raw.public_key), tx_pub_key: point(raw.tx_pub_key),
       index: integer(raw.index, false, 0xffff_ffff), global_index: integer(raw.global_index), height: integer(raw.height),
       rct: commitment(raw.rct), spend_key_images: list(raw.spend_key_images, MAX_OUTPUTS).map(point),
@@ -72,7 +72,7 @@ export function selectFollowerWowInputs(source: LwsUnspent, keyImages: ReadonlyM
     const publicKey32 = point(raw.public_key), transactionPublicKey32 = point(raw.tx_pub_key), globalIndex = String(integer(raw.global_index));
     const outputIndex = integer(raw.index, false, 0xffff_ffff), amount = atoms(raw.amount), height = integer(raw.height);
     const commitment32 = commitment(raw.rct), keyImage32 = point(keyImages.get(publicKey32));
-    const sub = raw.subaddr_index ?? { major: 0, minor: 0 }; data(sub);
+    const sub = raw.subaddr_index; data(sub);
     const subaddress = Object.freeze({ major: integer(sub.major, false, 0xffff_ffff), minor: integer(sub.minor, false, 0xffff_ffff) });
     const spent = list(raw.spend_key_images, MAX_OUTPUTS).map(point);
     for (const id of ['key:' + publicKey32, 'index:' + globalIndex, 'image:' + keyImage32, 'output:' + transactionPublicKey32 + ':' + outputIndex]) {
