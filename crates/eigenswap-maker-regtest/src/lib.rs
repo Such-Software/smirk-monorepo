@@ -1,0 +1,7 @@
+//! Durable maker intake for isolated EigenSwap regtest experiments.
+#![forbid(unsafe_code)]
+
+pub mod funding;
+pub mod intake;
+
+pub mod inventory;
