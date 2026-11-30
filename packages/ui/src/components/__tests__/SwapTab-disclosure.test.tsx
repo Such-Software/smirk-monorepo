@@ -88,7 +88,7 @@ function quoteStep(quote: SwapQuoteSummary): string {
       refundAddress: '',
       refundAddressAutoFilledFor: undefined,
       onPatch: () => {},
-      onReQuote: () => {},
+      onReQuote: async () => quote,
       onConfirm: async () => {},
     }),
   );
@@ -137,4 +137,12 @@ test('the deposit step shows what this deposit was quoted to deliver', () => {
   const start = html.indexOf('data-testid="swap-deposit-receive"');
   assert.ok(start >= 0, 'receive row rendered');
   assert.match(html.slice(start, html.indexOf('</span>', start)), /11\.45982619\s*LTC/);
+});
+
+test('restored quotes distinguish usable terms from an expired draft', () => {
+  const expired = quoteStep({ ...thorQuote, expiresAtMs: Date.now() - 1000 });
+  assert.match(expired, />Expired</);
+  assert.match(expired, /Get a new quote/);
+  assert.doesNotMatch(expired, /Confirm swap/);
+  assert.match(quoteStep(thorQuote), /Valid until/);
 });

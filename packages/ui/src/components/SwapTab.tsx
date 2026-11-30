@@ -12,6 +12,7 @@ import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { LocalSwapControl, type LocalSwapHandlers } from './LocalSwapControl';
 import { formatAmountWithTicker, formatAmount } from '../format';
+import { formatClock } from './swap-time';
 
 // ============================================================================
 // Public types
@@ -913,14 +914,10 @@ function TrocadorWizard(props: TrocadorWizardProps) {
           refundAddressAutoFilledFor={fields.refundAddressAutoFilledFor}
           {...(props.resolveAddress ? { resolveAddress: props.resolveAddress } : {})}
           {...(props.validateAddress ? { validateAddress: props.validateAddress } : {})}
-          onPatch={(p) => void props.patchFields(p)}
-          onReQuote={() => {
-            // Quote expired (or user pressed the explicit re-quote
-            // path). Clear the quote so PairStep re-quotes fresh,
-            // and bounce back to step 0. fromAsset/toAsset/
-            // amountText/toAddress/refundAddress survive in fields
-            // so the user just re-confirms a fresh rate.
-            void props.patchFields({ quote: undefined, step: 0 });
+          onPatch={props.patchFields}
+          onReQuote={async () => {
+            const { fromAsset, toAsset, fromAmountAtomic } = fields.quote!;
+            return props.onQuote({ fromAsset, toAsset, fromAmountAtomic });
           }}
           onConfirm={async (args) => {
             const sw = await props.onConfirm(args);
@@ -1241,12 +1238,9 @@ export function QuoteStep({
   refundAddressAutoFilledFor: string | undefined;
   resolveAddress?: (assetId: string) => string | null;
   validateAddress?: (assetId: string, address: string) => string | null;
-  onPatch: (p: Partial<TrocadorFields>) => void;
-  /** Called when the user wants a fresh quote: either explicitly via
-   *  the "Quote expired — re-quote" CTA or implicitly when the wizard
-   *  needs to bounce back to step 0. Consumer clears `quote` and
-   *  resets step so PairStep can re-fetch. */
-  onReQuote: () => void;
+  onPatch: (p: Partial<TrocadorFields>) => void | Promise<void>;
+  /** Fetch terms for the same pair and amount without creating a trade. */
+  onReQuote: () => Promise<SwapQuoteSummary>;
   onConfirm: (args: {
     quote: SwapQuoteSummary;
     toAddress: string;
@@ -1268,11 +1262,38 @@ export function QuoteStep({
     const handle = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(handle);
   }, []);
-  const secondsLeft = Math.max(0, Math.round((quote.expiresAtMs - now) / 1000));
+  const secondsLeft = Math.max(0, Math.ceil((quote.expiresAtMs - now) / 1000));
   // A confirm the provider refused as stale (`quote_expired`: the rate moved,
   // the vault rotated) needs a new quote just as an expired one does.
   const [stale, setStale] = useState(false);
-  const expired = secondsLeft === 0 || stale;
+  const expired = !Number.isFinite(secondsLeft) || secondsLeft === 0 || stale;
+  const refreshing = useRef(false);
+  const currentQuote = useRef<SwapQuoteSummary | null>(quote);
+  useLayoutEffect(() => {
+    currentQuote.current = quote;
+    return () => { currentQuote.current = null; };
+  }, [quote]);
+  async function refreshQuote() {
+    if (refreshing.current || busy) return;
+    refreshing.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const fresh = await onReQuote();
+      if (currentQuote.current !== quote) return;
+      if (fresh.fromAsset !== quote.fromAsset || fresh.toAsset !== quote.toAsset ||
+          fresh.fromAmountAtomic !== quote.fromAmountAtomic || !Number.isFinite(fresh.expiresAtMs) ||
+          fresh.expiresAtMs <= Date.now()) throw Error('No current quote for this amount. Try again.');
+      await onPatch({ quote: fresh });
+      setStale(false);
+      setNow(Date.now());
+    } catch (e) {
+      if (currentQuote.current === quote) setError(e instanceof Error ? e.message : 'Could not refresh the quote.');
+    } finally {
+      refreshing.current = false;
+      if (currentQuote.current) setBusy(false);
+    }
+  }
   const feeAsset = mustGetAsset(quote.feeAssetId ?? quote.fromAsset);
 
   // Wallet-owned addresses for the from / to assets. Used to
@@ -1354,7 +1375,8 @@ export function QuoteStep({
     // the wallet should refuse to call /new_trade with what it
     // knows is expired.
     if (Date.now() >= quote.expiresAtMs) {
-      setError('Quote expired. Re-quote to confirm at the current rate.');
+      setStale(true);
+      setError(null);
       return;
     }
     setBusy(true);
@@ -1400,13 +1422,9 @@ export function QuoteStep({
         </Row>
         <Row label="Provider">{quote.provider}</Row>
         <Row label="ETA">{Math.max(1, Math.round(quote.etaSeconds / 60))} min</Row>
-        <Row label="Quote valid for">
-          <span
-            style={{
-              color: secondsLeft < 30 ? 'var(--smirk-negative, #ff6b6b)' : 'inherit',
-            }}
-          >
-            {secondsLeft}s
+        <Row label="Quote">
+          <span data-testid="swap-quote-validity" data-seconds-left={expired ? 0 : secondsLeft}>
+            {stale ? 'Rate no longer available' : expired ? 'Expired' : `Valid until ${formatClock(quote.expiresAtMs / 1000, now)}`}
           </span>
         </Row>
       </div>
@@ -1490,21 +1508,10 @@ export function QuoteStep({
         <div style={{ fontSize: '0.875rem', color: 'var(--smirk-negative, #ff6b6b)' }}>{error}</div>
       )}
 
-      {/*
-        When the quote is live, the CTA is "Confirm swap" and runs
-        the address-validating, expiry-rechecking confirm flow.
-        When the quote has expired, the CTA flips to "Quote expired
-        — re-quote" and routes to the parent's re-quote handler
-        (clears quote + step=0). Pre-2026-06-13 the expired button
-        kept its `onClick=handleConfirm` and stayed disabled: the
-        label promised an action and the button refused. The
-        chevron back-arrow in the header was the only escape and
-        users didn't read it as "restart the quote".
-      */}
       <button
         onClick={() => {
           if (expired) {
-            onReQuote();
+            void refreshQuote();
             return;
           }
           void handleConfirm();
@@ -1516,7 +1523,7 @@ export function QuoteStep({
           busy,
         )}
       >
-        {busy ? 'Creating trade…' : stale ? 'Get a new quote' : expired ? 'Quote expired — re-quote' : 'Confirm swap'}
+        {busy ? (refreshing.current ? 'Getting quote…' : 'Creating trade…') : expired ? 'Get a new quote' : 'Confirm swap'}
       </button>
     </div>
   );

@@ -316,7 +316,7 @@ export async function readQuote(w: LiveWallet): Promise<QuoteView> {
     receiveTicker: num(/You receive \(est\.\)\s+[\d.,]+\s+([A-Z]+)/),
     fee: ((await w.page.getByTestId('swap-quote-fee').textContent({ timeout: 10_000 })) ?? '').replace(/\s+/g, ' ').trim(),
     provider: num(/\nProvider\s+(\S+)/),
-    validForS: Number(num(/Quote valid for\s+(\d+)s/) || '0'),
+    validForS: Number(await w.page.getByTestId('swap-quote-validity').getAttribute('data-seconds-left')),
     notices: notices.map((n) => n.replace(/\s+/g, ' ').trim()),
     book,
   };

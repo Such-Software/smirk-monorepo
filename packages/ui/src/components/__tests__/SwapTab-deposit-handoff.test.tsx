@@ -130,6 +130,7 @@ async function mountOnDepositStep(
   providerConfirm?: () => Promise<SwapInFlight>,
   dismissedThorCheck?: NonNullable<ThorchainHandlers['discovery']>['check'],
   fetchStatus?: (id: string) => Promise<SwapInFlight>,
+  fetchQuote?: ThorchainHandlers['onQuote'],
 ): Promise<Mounted> {
   const storage = new InMemoryStorage();
   let store = new SessionStateStore(storage);
@@ -150,7 +151,7 @@ async function mountOnDepositStep(
         toAssets: ['ltc'],
         resolveBalance: () => null,
         parseAmount: () => null,
-        onTrocadorQuote: notInThisTest,
+        onTrocadorQuote: fetchQuote ?? notInThisTest,
         onTrocadorConfirm: notInThisTest,
         ...(fetchStatus ? { onTrocadorFetchStatus: fetchStatus } : {}),
         onOpenSend: (d: SwapInFlight) => {
@@ -569,4 +570,29 @@ test('expiry with a known deposit stays active and cannot be hidden', async () =
   assert.ok(current.root.textContent.includes('Active swaps'));
   assert.ok(byTestId(current.root, 'swap-retained-0-0'));
   assert.equal(byTestId(current.root, 'swap-retained-0-0-visibility'), null);
+});
+
+test('refreshing an expired draft keeps both addresses and waits for a separate confirmation', async () => {
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { setInterval, clearInterval } });
+  const terms = { fromAsset: 'btc', toAsset: 'ltc', fromAmountAtomic: '300000' };
+  const old = { ...terms, tradeId: 'old', provider: 'trocador', toAmountEstimateAtomic: '61000000',
+    feeEstimateAtomic: '10', etaSeconds: 60, expiresAtMs: Date.now() - 1000 };
+  const fresh = { ...old, tradeId: 'fresh', toAmountEstimateAtomic: '62000000', expiresAtMs: Date.now() + 60000 };
+  const calls: unknown[] = [];
+  const m = await mountOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, () => false,
+    undefined, undefined, undefined, async request => { calls.push(request); return fresh; });
+  await m.store.update(state => { state.wizards[TROCADOR_WIZARD_ID]!.fields = {
+    step: 1, quote: old, toAddress: 'saved-recipient', refundAddress: 'saved-refund',
+  }; });
+  await settle();
+  click(byTestId(m.root, 'swap-quote-confirm')!);
+  await settle();
+  const fields = (await m.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.deepEqual(calls, [terms]);
+  assert.deepEqual(fields.quote, fresh);
+  assert.equal(fields.step, 1);
+  assert.equal(fields.toAddress, 'saved-recipient');
+  assert.equal(fields.refundAddress, 'saved-refund');
+  assert.equal(fields.inFlight, undefined);
+  assert.equal(byTestId(m.root, 'swap-quote-confirm')!.textContent, 'Confirm swap');
 });
