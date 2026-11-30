@@ -13,18 +13,19 @@ The fixed command consumes only `collection.json` and the five original
 `native.zip`, `macos.zip`, `linux.zip`, `windows.zip` and `extension.zip` files.
 It rejects partial/failed selections, mixed identities, changed archive bytes,
 unknown collection members and duplicate JSON keys. The selected workflow is the
-reviewed private v0.3.2 desktop workflow; there is no version, repository, network,
-signing, credential or publication option.
+reviewed private desktop workflow. Supply the matching version and activation
+selector for 0.3.2, 0.3.3 or 0.3.4. The command has no repository, network, signing,
+credential or publication option.
 
 Prepare the private run parent below Build. From the exact reviewed source,
 substitute the actual independently reviewed public identifiers and paths:
 
 ```sh
-node scripts/stage-collected-candidate.mjs --activate stage-collected-v032-v1 \
+node scripts/stage-collected-candidate.mjs --version 0.3.4 --activate stage-collected-v034-v1 \
   --collection "$HOME/Build/EXACT_COLLECTION/collection.json" \
   --collection-sha256 REVIEWED_COLLECTION_SHA256 --run ACTUAL_RUN_ID \
   --source PROTECTED_SOURCE_PIN --wrapper BUILDS_WRAPPER --ingress-base BUILDS_BASE \
-  --dest "$HOME/Build/smirk-release/v0.3.2-run-ACTUAL_RUN_ID/staged"
+  --dest "$HOME/Build/smirk-release/v0.3.4-run-ACTUAL_RUN_ID/staged"
 ```
 
 The run parent must already exist, be mode 0700, owned by the current user and
@@ -47,7 +48,9 @@ are accepted. Source-owned historical v0.3.0 toolchain/checksum text carried by
 the existing extension exporter stays explicitly named; no prior binary or run
 is borrowed. The native bundle preserves every original byte and passes the
 existing portable native source/qualification validator for this Builds wrapper
-and combined selector. No admission receipt or original producer path is rewritten.
+and combined selector. The v0.3.4 Chrome package must also preserve the qualified
+v0.3.2 funded-follower transition and run-21009 receipt-only transition. The
+original admission receipt and producer path remain intact.
 
 Files are copied create-only under private directories and read back. Linux
 AppImages receive mode 0700 for later separately authorized execution; other

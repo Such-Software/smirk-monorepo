@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,symlinkSync,exis
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {assertPublicNativeProvenance,checkChromeFollowerSuccessor,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
+import {assertPublicNativeProvenance,checkChromeFollowerSuccessor,checkChromeReleaseRecovery,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
 import {publicProvenance,writePublicNativeArchive,hash} from './public-native-fixture.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -25,6 +25,23 @@ test('Chrome packaging requires all four recovery digests from the same qualifie
   for (const field of Object.keys(recovered)) {
    assert.throws(() => checkChromeFollowerSuccessor({...recovered, [field]: '0'.repeat(64)}), /no qualified/);
   }
+ }
+});
+
+test('v0.3.4 Chrome retains both the funded follower and receipt-only transitions',()=>{
+ const load=(file)=>JSON.parse(readFileSync(new URL('../../packages/core/src/internal/'+file,import.meta.url),'utf8'));
+ const funds=load('v032-chrome-follower-successors.json');
+ const receipts=load('v033-chrome-receipt-successors.json');
+ const provenance=row=>({sourceManifestSha256:row.nativeInputsDigest32,wasmSha256:row.productWasmDigest32,
+  moduleSha256:row.productGlueDigest32,walletWasmSha256:row.walletWasmDigest32});
+ const selected=provenance(receipts[0]);
+ assert.doesNotThrow(()=>checkChromeReleaseRecovery(selected));
+ const old=funds.map(provenance).find(row=>Object.keys(selected).some(key=>row[key]!==selected[key]));
+ assert.ok(old);
+ assert.doesNotThrow(()=>checkChromeFollowerSuccessor(old));
+ assert.throws(()=>checkChromeReleaseRecovery(old),/run-21009 receipt-only/);
+ for(const field of Object.keys(selected)){
+  assert.throws(()=>checkChromeReleaseRecovery({...selected,[field]:'0'.repeat(64)}),/no qualified/);
  }
 });
 

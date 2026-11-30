@@ -124,6 +124,17 @@ test('actual staging safely writes and verifies one complete synthetic candidate
  assert.equal(verifyArtifacts(f.options.dest,version,wrapper).approvedSourceCommit,source);assert.ok(existsSync(join(f.options.dest,'native-bundle','manifest.json')));assert.ok(existsSync(join(f.collection,'native.zip')));
  assert.throws(()=>stageCollectedCandidate(f.options),StageRefusal);
 });
+test('v0.3.4 staging requires the version-specific selector and refuses an unqualified Chrome tuple before writing',t=>{
+ const f=fixture(t,'0.3.4');
+ const options=['--version','0.3.4','--collection',f.options.collection,'--collection-sha256',f.options.collectionSha256,
+  '--run',String(f.options.run),'--source',source,'--wrapper',wrapper,'--ingress-base',ingressBase,'--dest',f.options.dest];
+ assert.throws(()=>stageOptions(['--activate','stage-collected-v033-v1',...options]),/explicit staging activation/);
+ const parsed=stageOptions(['--activate','stage-collected-v034-v1',...options]);
+ assert.deepEqual(parsed,f.options);
+ assert.throws(()=>stageCollectedCandidate(parsed),/lacks a qualified follower or receipt-only recovery tuple/);
+ assert.equal(existsSync(parsed.dest),false);
+});
+
 test('changed archive bytes, unknown collection members and linked input refuse before destination creation',t=>{
  for(const mode of ['changed','extra','symlink','hardlink']){const f=fixture(t),file=join(f.collection,'linux.zip');if(mode==='changed')writeFileSync(file,'changed public');if(mode==='extra')writeFileSync(join(f.collection,'extra'),'public');if(mode==='symlink'){rmSync(file);symlinkSync(join(f.collection,'macos.zip'),file);}if(mode==='hardlink'){rmSync(file);linkSync(join(f.collection,'macos.zip'),file);}assert.throws(()=>stageCollectedCandidate(f.options));assert.equal(existsSync(f.options.dest),false);}
 });

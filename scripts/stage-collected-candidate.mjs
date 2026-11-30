@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {assertPublicNativeProvenance,checkPublicNativeReader,publicNativeTuple} from './check-public-native-product.mjs';
+import {assertPublicNativeProvenance,checkChromeReleaseRecovery,checkPublicNativeReader,publicNativeTuple} from './check-public-native-product.mjs';
 /** Stage one reviewed schema 2 collection. No network, signing or publication. */
 import {createHash} from 'node:crypto';
 import {constants,closeSync,fstatSync,lstatSync,mkdirSync,openSync,readFileSync,readSync,readdirSync,realpathSync,statfsSync,writeFileSync} from 'node:fs';
@@ -10,11 +10,18 @@ import {crc32,gunzipSync,inflateRawSync} from 'node:zlib';
 import {verifyArtifacts} from './release-artifacts.mjs';
 import {validatePortableNativeBundle,nativeReleaseRefusalCause} from './native-release-product.mjs';
 
+const STAGING_ACTIVATION=new Map([
+ ['0.3.2','stage-collected-v032-v1'],
+ ['0.3.3','stage-collected-v033-v1'],
+ ['0.3.4','stage-collected-v034-v1'],
+]);
 const ROLES=['native','macos','linux','windows','extension'];
 const JOBS=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
 const WORKFLOWS=new Set(['918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e',
  '19297687956f77ff4b419bc315621d82adede29c49a7de0bc50bf9784c51f835',
- '2d77a5a6d86d88e1d583ae7c15afa3281b5397544d4a65972de83c08ad604798']);
+ '2d77a5a6d86d88e1d583ae7c15afa3281b5397544d4a65972de83c08ad604798',
+ '321e0006b0ff1122a229a00cfa5ae37abe7e1b00660181d7501184bb605848ad',
+ 'c2da2a03c3997494657037144fb6d7d992f7f31df546a8729c53d304d17f0848']);
 export const STAGE_LIMITS=Object.freeze({archive:512*1024**2,role:1024**3,total:2*1024**3,entries:256,pax:65536});
 export class StageRefusal extends Error{}
 const need=(value,cause)=>{if(!value)throw new StageRefusal('Candidate staging refused: '+cause+'.');};
@@ -174,6 +181,7 @@ function platformMembers(role,members,receipt,ingressBase,nativeTuple,version){
  for(const variant of variants){
   const sidecar='PUBLIC-NATIVE-PROVENANCE'+(variant?'-'+variant:'')+'.json';need(members.has(sidecar),'public product provenance absent');
   const expected={buildCommit:receipt.build_commit,nativeTuple};
+  let chromeRecovery;
   try{
    assertPublicNativeProvenance(strictStageJson(members.get(sidecar)),expected);
    if(variant){
@@ -183,9 +191,14 @@ function platformMembers(role,members,receipt,ingressBase,nativeTuple,version){
     need(manifest && manifest.length<=1024*1024 && strictStageJson(manifest).version===version,'extension manifest version differs');
     need(inner.has('native-swap/provenance.json')&&inner.get('native-swap/provenance.json').equals(members.get(sidecar)),'variant provenance differs');
     strictStageJson(inner.get('native-swap/provenance.json'));
-    checkPublicNativeReader((file,maximum)=>{const raw=inner.get(file);need(raw&&raw.length<=maximum,'inner public product file absent or oversized');return raw;},expected);
+    const checked=checkPublicNativeReader((file,maximum)=>{const raw=inner.get(file);need(raw&&raw.length<=maximum,'inner public product file absent or oversized');return raw;},expected);
+    if(variant==='chrome'&&version==='0.3.4')chromeRecovery=checked;
    }
   }catch{throw new StageRefusal('Candidate staging refused: public product source/transport/variant differs.');}
+  if(chromeRecovery){
+   try{checkChromeReleaseRecovery(chromeRecovery);}
+   catch{need(false,'v0.3.4 Chrome product lacks a qualified follower or receipt-only recovery tuple');}
+  }
  }
  const allowed=new Set([name]);
  for(const row of evidence.artifacts){
@@ -204,7 +217,7 @@ function loadCollection(options){
 }
 export function stageCollectedCandidate(options){
  const version=options.version??'0.3.2';
- need(['0.3.2','0.3.3'].includes(version),'unsupported release version');
+ need(STAGING_ACTIVATION.has(version),'unsupported release version');
  need(['darwin','linux'].includes(process.platform),'staging requires macOS or Linux');
  need(hex(options.collectionSha256,64)&&positive(options.run)&&hex(options.source,40)&&hex(options.wrapper,40)&&hex(options.ingressBase,40)&&![options.source,options.wrapper].includes(options.ingressBase),'explicit reviewed collection/run/source/wrapper required');
  const expected=join(homedir(),'Build','smirk-release','v'+version+'-run-'+options.run,'staged');need(options.dest===expected,'fixed create-only candidate layout required');
@@ -227,8 +240,8 @@ export function stageOptions(args){
  const parsed={};for(let i=0;i<args.length;i+=2){need([...required,'--version'].includes(args[i])&&!Object.hasOwn(parsed,args[i])&&args[i+1]&&!args[i+1].startsWith('--'),'unknown, repeated or missing staging argument');parsed[args[i]]=args[i+1];}
  need(required.every(key=>Object.hasOwn(parsed,key)),'missing required staging argument');
  const version=parsed['--version']??'0.3.2';
- need(['0.3.2','0.3.3'].includes(version),'unsupported release version');
- need(parsed['--activate']===(version==='0.3.2'?'stage-collected-v032-v1':'stage-collected-v033-v1')&&/^[1-9][0-9]{0,9}$/.test(parsed['--run']??''),'explicit staging activation/run required');return {version,collection:parsed['--collection'],collectionSha256:parsed['--collection-sha256'],run:Number(parsed['--run']),source:parsed['--source'],wrapper:parsed['--wrapper'],ingressBase:parsed['--ingress-base'],dest:parsed['--dest']};
+ need(STAGING_ACTIVATION.has(version),'unsupported release version');
+ need(parsed['--activate']===STAGING_ACTIVATION.get(version)&&/^[1-9][0-9]{0,9}$/.test(parsed['--run']??''),'explicit staging activation/run required');return {version,collection:parsed['--collection'],collectionSha256:parsed['--collection-sha256'],run:Number(parsed['--run']),source:parsed['--source'],wrapper:parsed['--wrapper'],ingressBase:parsed['--ingress-base'],dest:parsed['--dest']};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try{stageCollectedCandidate(stageOptions(process.argv.slice(2)));console.log('Fresh candidate staged and provenance verified; signatures and release qualification remain separate.');}
