@@ -9,12 +9,14 @@ publish = false
 license = "MIT"
 
 [dependencies]
+chacha20poly1305 = "0.10"
 eigenswap-core = { path = "../eigenswap-core" }
 eigenswap-regtest = { path = "../eigenswap-regtest" }
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
 libp2p = { version = "=0.54.1", default-features = false, features = ["ed25519", "tokio", "tcp", "noise", "yamux", "rendezvous", "request-response", "json", "macros", "identify", "ping"] }
 futures = "0.3"
 tokio = { version = "1", features = ["macros", "rt", "time"] }

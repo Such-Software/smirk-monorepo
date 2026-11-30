@@ -12,6 +12,7 @@ use eigenswap_core::{
 use eigenswap_regtest::guard::Environment;
 use libp2p::PeerId;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::inventory::{Inventory, InventoryError, PricePolicy, Reservation};
 
@@ -39,6 +40,7 @@ pub struct PricedRequest {
 /// Verified taker keys and their matching durable reservation.
 pub struct PreparedIntake {
     pub(crate) message0: DecodedMessage0,
+    pub(crate) message0_bytes: Zeroizing<Vec<u8>>,
     pub(crate) reservation: Reservation,
 }
 
@@ -96,6 +98,7 @@ impl PricedRequest {
         )?;
         Ok(PreparedIntake {
             message0: message,
+            message0_bytes: Zeroizing::new(payload.to_vec()),
             reservation: order,
         })
     }

@@ -100,9 +100,9 @@ pub struct Reservation {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct FundingClaim {
-    lock_txid: String,
-    inputs: BTreeSet<(String, u32)>,
+pub(crate) struct FundingClaim {
+    pub(crate) lock_txid: String,
+    pub(crate) inputs: BTreeSet<(String, u32)>,
 }
 
 impl FundingClaim {
@@ -249,6 +249,9 @@ impl Inventory {
         xmr_piconero: u64,
         fresh_unlocked_piconero: u64,
     ) -> Result<Reservation, InventoryError> {
+        if self.archive_path(id).try_exists()? {
+            return Err(InventoryError::ConflictingSwap);
+        }
         let mut book = self.read()?;
         let id = id_text(id);
         let order = Reservation {
@@ -308,7 +311,7 @@ impl Inventory {
         self.bind_funding(id, reservation, claim)
     }
 
-    fn bind_funding(
+    pub(crate) fn bind_funding(
         &mut self,
         id: &SwapId,
         reservation: &Reservation,
@@ -348,9 +351,52 @@ impl Inventory {
         self.write(&book)
     }
 
+    pub(crate) fn archive_path(&self, id: &SwapId) -> PathBuf {
+        self.book
+            .with_file_name(format!("order-{}.smo", id_text(id)))
+    }
+
+    pub(crate) fn wallet_id(&self) -> &str {
+        &self.wallet_id
+    }
+
+    /// An authenticated checkpoint is inserted before the committed marker.
+    /// Its presence alone prevents abort from freeing either reservation.
+    pub(crate) fn archive_and_commit(
+        &mut self,
+        id: &SwapId,
+        peer: &PeerId,
+        lock_txid: &str,
+        archive: &[u8],
+    ) -> Result<(), InventoryError> {
+        let record = self
+            .reservation(id)?
+            .ok_or(InventoryError::InvalidTransition)?;
+        if record.peer != peer.to_string()
+            || record.stage != ReservationStage::Setup
+            || record.lock_txid() != Some(lock_txid)
+            || self.archive_path(id).try_exists()?
+        {
+            return Err(InventoryError::InvalidTransition);
+        }
+        store::write_atomic(&self.archive_path(id), archive)?;
+        self.commit(id, peer)
+    }
+
+    pub(crate) fn finish_recovered_commit(
+        &mut self,
+        id: &SwapId,
+        peer: &PeerId,
+    ) -> Result<(), InventoryError> {
+        if !self.archive_path(id).try_exists()? {
+            return Err(InventoryError::InvalidTransition);
+        }
+        self.commit(id, peer)
+    }
+
     /// Advance only after writing the independently recoverable setup state,
     /// before acknowledging persistence on the wire.
-    pub fn commit(&mut self, id: &SwapId, peer: &PeerId) -> Result<(), InventoryError> {
+    fn commit(&mut self, id: &SwapId, peer: &PeerId) -> Result<(), InventoryError> {
         let mut book = self.read()?;
         let order = book
             .orders
@@ -371,6 +417,9 @@ impl Inventory {
     /// Only call when the active setup definitively aborted before commit.
     /// After a restart, do not infer this condition from a disconnected peer.
     pub fn abort_setup(&mut self, id: &SwapId, peer: &PeerId) -> Result<(), InventoryError> {
+        if self.archive_path(id).try_exists()? {
+            return Err(InventoryError::InvalidTransition);
+        }
         let mut book = self.read()?;
         let id = id_text(id);
         let order = book

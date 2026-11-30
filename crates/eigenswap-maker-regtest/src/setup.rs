@@ -2,6 +2,8 @@
 //! The caller still owns durable trade-state persistence before acknowledging a
 //! commit, and all chain effects after setup.
 
+use std::{fs::File, io::Read};
+
 use eigenswap_core::{
     bitcoin::{
         fees::{
@@ -11,18 +13,30 @@ use eigenswap_core::{
         graph::{GraphError, GraphParams, TransactionGraph, TxKind},
         lock::CheckedLock,
         script::{ScriptError, ScriptPubkey, SharedScript},
+        tx::OutPoint,
     },
     crypto::dleq,
-    keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey},
+    keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SwapId},
     wire::setup::{
-        decode_decision, decode_message4, encode_message1, encode_message3, Decision, Envelope,
-        Message1, Message3, Message4, SetupError,
+        decode_decision, decode_message0, decode_message4, encode_decision, encode_message1,
+        encode_message3, encode_message4, Decision, Envelope, Message1, Message3, Message4,
+        SetupError,
     },
 };
 use eigenswap_regtest::guard::Environment;
+use libp2p::PeerId;
 use rand_core::OsRng;
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
-use crate::{funding::verify_and_reserve_lock, intake::PreparedIntake, inventory::Inventory};
+use crate::{
+    checkpoint::{self, Record},
+    funding::verify_and_reserve_lock,
+    intake::PreparedIntake,
+    inventory::{Inventory, InventoryError, ReservationStage},
+};
+
+pub use crate::checkpoint::ArchiveError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MakerSetupError {
@@ -34,6 +48,10 @@ pub enum MakerSetupError {
     Graph(#[from] GraphError),
     #[error("the taker's Bitcoin lock proposal was refused: {0:?}")]
     Lock(SetupError),
+    #[error(transparent)]
+    Inventory(#[from] InventoryError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
     #[error("the taker's setup signatures or decision were malformed")]
     Wire,
 }
@@ -76,12 +94,19 @@ pub struct MakerSetup {
 
 impl MakerSetup {
     pub fn begin(intake: PreparedIntake, terms: MakerTerms) -> Result<Self, MakerSetupError> {
+        Self::with_keys(intake, terms, MakerKeys::random())
+    }
+
+    fn with_keys(
+        intake: PreparedIntake,
+        terms: MakerTerms,
+        keys: MakerKeys,
+    ) -> Result<Self, MakerSetupError> {
         let profile = Environment::profile();
         let redeem_script = ScriptPubkey::from_address(&terms.redeem_address, &profile)?;
         let punish_script = ScriptPubkey::from_address(&terms.punish_address, &profile)?;
         let refund_script = ScriptPubkey::from_address(&intake.message0.refund_address, &profile)?;
         let btc = intake.reservation.btc_sat;
-        let keys = MakerKeys::random();
         let shared = SharedScript::new(&keys.bitcoin.public_key(), &intake.message0.b)?;
         let limits = LocalFeeLimits::from_estimate_per_kvb(terms.fee_sat_per_kvb, btc)?;
         check_amount_bounds(btc, 0)?;
@@ -153,18 +178,8 @@ impl MakerSetup {
     }
 
     fn sign_funding(self, lock: &CheckedLock) -> Result<(SignedSetup, Vec<u8>), MakerSetupError> {
-        let graph = TransactionGraph::build(&GraphParams {
-            profile: Environment::profile(),
-            maker_key: self.keys.bitcoin.public_key(),
-            taker_key: self.intake.message0.b,
-            lock_outpoint: lock.outpoint(),
-            lock_amount: self.intake.reservation.btc_sat,
-            deposit: 0,
-            fees: self.fees,
-            redeem_script: self.redeem_script.clone(),
-            punish_script: self.punish_script.clone(),
-            refund_script: self.refund_script.clone(),
-        })?;
+        let outpoint = lock.outpoint();
+        let graph = self.graph(outpoint)?;
         let message3 = Message3 {
             tx_cancel_sig: graph.sign(TxKind::Cancel, &self.keys.bitcoin)?,
             tx_full_refund_encsig: Some(graph.encrypted_sign_full_refund_as_maker(
@@ -175,9 +190,28 @@ impl MakerSetup {
             tx_reclaim_sig: None,
         };
         Ok((
-            SignedSetup { setup: self, graph },
+            SignedSetup {
+                setup: self,
+                graph,
+                outpoint,
+            },
             encode_message3(&message3),
         ))
+    }
+
+    fn graph(&self, outpoint: OutPoint) -> Result<TransactionGraph, GraphError> {
+        TransactionGraph::build(&GraphParams {
+            profile: Environment::profile(),
+            maker_key: self.keys.bitcoin.public_key(),
+            taker_key: self.intake.message0.b,
+            lock_outpoint: outpoint,
+            lock_amount: self.intake.reservation.btc_sat,
+            deposit: 0,
+            fees: self.fees,
+            redeem_script: self.redeem_script.clone(),
+            punish_script: self.punish_script.clone(),
+            refund_script: self.refund_script.clone(),
+        })
     }
 }
 
@@ -186,6 +220,7 @@ impl MakerSetup {
 pub struct SignedSetup {
     setup: MakerSetup,
     graph: TransactionGraph,
+    outpoint: OutPoint,
 }
 
 impl SignedSetup {
@@ -227,6 +262,117 @@ impl SignedSetup {
         signatures.tx_punish_sig = signatures.tx_punish_sig.normalized();
         signatures.tx_early_refund_sig = signatures.tx_early_refund_sig.normalized();
         Ok(Some(signatures))
+    }
+
+    /// Store a recoverable order before permitting any persistence response.
+    /// The acknowledgement itself remains the settlement owner's responsibility.
+    pub fn persist_commit(
+        &self,
+        inventory: &mut Inventory,
+        peer: &PeerId,
+        key: &[u8; 32],
+        message4: &[u8],
+        decision: &[u8],
+    ) -> Result<Option<SwapId>, MakerSetupError> {
+        let Some(signatures) = self.verify_taker(message4, decision)? else {
+            return Ok(None);
+        };
+        let intake = &self.setup.intake;
+        let id = intake.message0.swap_id;
+        let lock_txid = self.outpoint.txid.to_string();
+        let record = Record {
+            bitcoin: *self.setup.keys.bitcoin.to_be_bytes(),
+            spend: *self.setup.keys.spend.to_le_bytes(),
+            view: *self.setup.keys.view.to_bytes(),
+            peer: peer.to_string(),
+            message0: intake.message0_bytes.to_vec(),
+            message4: encode_message4(&signatures),
+            redeem_address: self.setup.terms.redeem_address.clone(),
+            punish_address: self.setup.terms.punish_address.clone(),
+            fee_sat_per_kvb: self.setup.terms.fee_sat_per_kvb,
+            redeem_multiplier: self.setup.terms.redeem_multiplier,
+            lock_txid: lock_txid.clone(),
+            lock_vout: self.outpoint.vout,
+            btc_sat: intake.reservation.btc_sat,
+            xmr_piconero: intake.reservation.xmr_piconero,
+        };
+        let archive = checkpoint::seal(inventory.wallet_id(), &id, key, &record)?;
+        inventory.archive_and_commit(&id, peer, &lock_txid, &archive)?;
+        Ok(Some(id))
+    }
+
+    /// Restore a verified setup record and repair a marker lost between
+    /// checkpoint insertion and commit. No wire acknowledgement is replayed.
+    pub fn restore_committed(
+        inventory: &mut Inventory,
+        id: &SwapId,
+        key: &[u8; 32],
+    ) -> Result<(Self, Message4), MakerSetupError> {
+        let invalid = ArchiveError::Format;
+        let reservation = inventory.reservation(id)?.ok_or(ArchiveError::Format)?;
+        if reservation.stage == ReservationStage::Aborted {
+            return Err(invalid.into());
+        }
+        let mut archive = Vec::new();
+        File::open(inventory.archive_path(id))
+            .map_err(InventoryError::Io)?
+            .take((checkpoint::MAX_ARCHIVE + 1) as u64)
+            .read_to_end(&mut archive)
+            .map_err(InventoryError::Io)?;
+        let mut record = checkpoint::open(inventory.wallet_id(), id, key, &archive)?;
+        let Envelope::Ok(message0) =
+            decode_message0(&record.message0).map_err(|_| ArchiveError::Format)?
+        else {
+            return Err(invalid.into());
+        };
+        let hash = eigenswap_regtest::hex::encode(&Sha256::digest(&record.message0));
+        if message0.swap_id != *id
+            || reservation.message0_sha256 != hash
+            || reservation.peer != record.peer
+            || reservation.btc_sat != record.btc_sat
+            || reservation.xmr_piconero != record.xmr_piconero
+            || reservation.lock_txid() != Some(record.lock_txid.as_str())
+        {
+            return Err(invalid.into());
+        }
+        let setup = MakerSetup::with_keys(
+            PreparedIntake {
+                message0,
+                message0_bytes: Zeroizing::new(std::mem::take(&mut record.message0)),
+                reservation,
+            },
+            MakerTerms {
+                redeem_address: std::mem::take(&mut record.redeem_address),
+                punish_address: std::mem::take(&mut record.punish_address),
+                fee_sat_per_kvb: record.fee_sat_per_kvb,
+                redeem_multiplier: record.redeem_multiplier,
+            },
+            MakerKeys {
+                bitcoin: BitcoinSecretKey::from_be_bytes(record.bitcoin)
+                    .map_err(|_| ArchiveError::Format)?,
+                spend: CrossCurveSecret::from_le_bytes(record.spend)
+                    .map_err(|_| ArchiveError::Format)?,
+                view: MoneroViewKey::from_canonical_bytes(record.view)
+                    .map_err(|_| ArchiveError::Format)?,
+            },
+        )?;
+        let outpoint = OutPoint {
+            txid: eigenswap_regtest::electrum::parse_txid(&record.lock_txid)
+                .ok_or(ArchiveError::Format)?,
+            vout: record.lock_vout,
+        };
+        let graph = setup.graph(outpoint)?;
+        let signed = Self {
+            setup,
+            graph,
+            outpoint,
+        };
+        let taker = signed
+            .verify_taker(&record.message4, &encode_decision(Decision::Commit))?
+            .ok_or(ArchiveError::Format)?;
+        let peer: PeerId = record.peer.parse().map_err(|_| ArchiveError::Format)?;
+        inventory.finish_recovered_commit(id, &peer)?;
+        Ok((signed, taker))
     }
 }
 
@@ -335,6 +481,13 @@ mod tests {
             btc,
         )
         .unwrap();
+        inventory
+            .reserve_verified_funding(
+                &setup.intake.message0.swap_id,
+                &setup.intake.reservation,
+                &checked,
+            )
+            .unwrap();
         let (signed, third) = setup.sign_funding(&checked).unwrap();
         let Envelope::Ok(maker_refund) = decode_message3(&third).unwrap() else {
             panic!("Message3")
@@ -372,6 +525,33 @@ mod tests {
             .verify_taker(&encode_message4(&fourth), &encode_decision(Decision::Abort))
             .unwrap()
             .is_none());
+        let key = Zeroizing::new([55u8; 32]);
+        let id = signed
+            .persist_commit(
+                &mut inventory,
+                &peer,
+                &key,
+                &encode_message4(&fourth),
+                &encode_decision(Decision::Commit),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(inventory.abort_setup(&id, &peer).is_err());
+        drop(inventory);
+        let book_path = dir.path().join("reservations.json");
+        let mut book = eigenswap_regtest::store::read_json(&book_path).unwrap();
+        book["orders"][hex::encode(id.as_bytes())]["stage"] = "setup".into();
+        eigenswap_regtest::store::write_json(&book_path, &book).unwrap();
+        let mut inventory = Inventory::open(dir.path(), &"a".repeat(64)).unwrap();
+        assert!(inventory.abort_setup(&id, &peer).is_err());
+        assert!(SignedSetup::restore_committed(&mut inventory, &id, &[0; 32]).is_err());
+        let (restored, stored) = SignedSetup::restore_committed(&mut inventory, &id, &key).unwrap();
+        assert_eq!(stored, fourth);
+        assert_eq!(restored.outpoint, signed.outpoint);
+        assert_eq!(
+            inventory.reservation(&id).unwrap().unwrap().stage,
+            ReservationStage::Committed,
+        );
         fourth.tx_punish_sig = sign(TxKind::Cancel);
         assert!(signed
             .verify_taker(

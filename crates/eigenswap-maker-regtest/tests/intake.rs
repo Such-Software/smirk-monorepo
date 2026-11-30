@@ -129,10 +129,6 @@ fn reservations_bind_terms_survive_reopen_and_cannot_overbook() {
         Err(InventoryError::Unavailable)
     ));
     assert!(Inventory::open(temp.path(), WALLET).is_err());
-    assert!(matches!(
-        book.commit(&first, &peer),
-        Err(InventoryError::InvalidTransition)
-    ));
     drop(book);
     let mut book = Inventory::open(temp.path(), WALLET).unwrap();
     assert_eq!(
@@ -163,10 +159,6 @@ fn aborted_ids_are_retained_and_corrupt_inventory_is_refused() {
     book.abort_setup(&first, &peer).unwrap();
     book.reserve(&second, &peer, [2; 32], 1000, amount, budget)
         .unwrap();
-    assert!(matches!(
-        book.commit(&first, &peer),
-        Err(InventoryError::InvalidTransition)
-    ));
     assert!(matches!(
         book.reserve(&first, &peer, [1; 32], 1000, amount, budget),
         Err(InventoryError::ConflictingSwap)
