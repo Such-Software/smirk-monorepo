@@ -74,6 +74,10 @@ fn main() {
                 ]),
             )
             .plugin(
+                "eigen-regtest",
+                tauri_build::InlinedPlugin::new().commands(&["order"]),
+            )
+            .plugin(
                 "native-first-leader",
                 tauri_build::InlinedPlugin::new().commands(&[
                     "begin_enrollment",

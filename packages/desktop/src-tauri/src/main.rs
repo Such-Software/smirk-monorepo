@@ -81,7 +81,7 @@ fn main() {
         builder = builder.plugin(smirk_desktop::wallet_store::plugin(None));
     }
     #[cfg(not(feature = "native-first-leader"))]
-    if !qualification {
+    if !qualification && !cfg!(feature = "eigen-regtest") {
         builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
     }
     #[cfg(feature = "native-first-leader")]
@@ -103,6 +103,14 @@ fn main() {
     #[cfg(feature = "private-transport")]
     {
         builder = builder.plugin(smirk_desktop::private_transport::plugin());
+    }
+    #[cfg(all(unix, feature = "eigen-regtest"))]
+    {
+        if context.config().identifier != "cash.smirk.wallet.eigen-regtest" {
+            eprintln!("EigenSwap regtest requires the isolated desktop application config.");
+            std::process::exit(1);
+        }
+        builder = builder.plugin(smirk_desktop::eigen_regtest::plugin());
     }
     builder
         // Embedded-browser plugin state. Commands registered in the

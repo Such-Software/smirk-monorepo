@@ -40,6 +40,7 @@ import { installDesktopLocalSwaps } from './local-swaps';
 import type { BrowserStatusController } from '../../extension/src/popup/browser-status-settings';
 import { installDesktopHttp } from './native-http';
 import { invoke } from '@tauri-apps/api/core';
+import { installEigenOrder, type EigenOrderReport } from '../../extension/src/popup/eigenswap-regtest-panel';
 import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
@@ -145,6 +146,12 @@ async function boot(): Promise<void> {
     }
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
+    const eigenOrder = (request: Record<string, string | number>) =>
+      invoke<EigenOrderReport>('plugin:eigen-regtest|order', { request });
+    await eigenOrder({ action: 'available' }).then(
+      () => installEigenOrder(eigenOrder),
+      () => { /* Private-chain test builds alone install the order panel. */ },
+    );
     stage = 'wallet interface';
     await import('@smirk/extension/popup');
   } catch {

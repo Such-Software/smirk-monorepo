@@ -1,0 +1,5 @@
+{
+  "identifier": "cash.smirk.wallet.eigen-regtest",
+  "productName": "Smirk EigenSwap Regtest",
+  "bundle": { "active": false }
+}

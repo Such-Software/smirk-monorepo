@@ -85,13 +85,15 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--fee-estimate-sat-per-kvb",
     "--wait-secs",
 ];
-const MORE_VALUE_OPTIONS: [&str; 6] = [
+const MORE_VALUE_OPTIONS: [&str; 8] = [
     "--poll-secs",
     "--expect-height",
     "--tip-wait-secs",
     "--request-timeout-secs",
     "--max-price-sat-per-xmr",
     "--min-xmr-piconero",
+    "--reviewed-quote",
+    "--max-btc-fee-sat",
 ];
 const FLAG_OPTIONS: [&str; 3] = ["--debug-secrets", "--cancel-refund", "--unfinished"];
 
@@ -395,6 +397,22 @@ async fn drive(
                 (Some(price), None) => Some(PriceLimit::MaxPriceSatPerXmr(price)),
                 (None, Some(amount)) => Some(PriceLimit::MinXmrPiconero(amount)),
                 (None, None) => None,
+            },
+            reviewed: match (
+                arguments.value("--reviewed-quote"),
+                arguments.number("--max-btc-fee-sat")?,
+            ) {
+                (Some(quote), Some(cap)) if cap > 0 => Some((
+                    serde_json::from_str(quote)
+                        .map_err(|_| HarnessError::Usage("invalid reviewed quote".into()))?,
+                    cap,
+                )),
+                (None, None) => None,
+                _ => {
+                    return Err(HarnessError::Usage(
+                        "a reviewed quote and a positive BTC fee cap are required together".into(),
+                    ))
+                }
             },
             request_timeout,
             test_keys: None,
