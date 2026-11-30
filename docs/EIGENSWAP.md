@@ -132,6 +132,25 @@ different archive for the same slot is refused to preserve the saved copy.
 Freshness requires independent chain observations before an execution owner
 could resume the swap.
 
+## Private-chain desktop taker orders
+
+The dedicated Linux and macOS regtest build can start and advance a BTC-to-XMR
+taker order. Open **EigenSwap private-chain test order** on the welcome screen
+or under the BTC-to-XMR Browse view. The test wallet uses loopback maker,
+Electrum, and Monero daemon endpoints. It checks Bitcoin regtest and Monero
+fakechain before trading.
+
+Review the authenticated maker quote, then approve the BTC principal, maximum
+BTC fees, and Monero destination. Desktop rechecks the quote and fee cap inside
+setup. It saves the order before transmitting the BTC lock and can reopen the
+same order after restart. Use **Advance saved test order** after the chains or
+maker advance. The test payout is subject to the Monero sweep fee.
+
+This flow is available only with `eigen-regtest` and
+`packages/desktop/src-tauri/tauri.eigen-regtest.conf.json`. The regtest app
+uses a separate local profile. Release builds provide quote and checkpoint
+inspection.
+
 ## Regtest execution checkpoints
 
 The loopback harness seals the full swap record, state and progress in one of
