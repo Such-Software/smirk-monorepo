@@ -2,10 +2,11 @@
 # Local Chrome extension build with native peer-to-peer swaps on. Mirrors the native_product job and
 # the frontend binding steps of .gitea/workflows/desktop-build.yml, on a Mac with Homebrew LLVM.
 # Needs: cargo 1.97.1, wasm-bindgen 0.2.121, /opt/homebrew/opt/llvm, a clean git tree, node deps installed.
-# Usage: scripts/build-local-p2p-extension.sh [out-dir]   (default ~/Build/smirk-v033-local)
+# Usage: scripts/build-local-p2p-extension.sh [out-dir]   (defaults to a versioned directory under ~/Build)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${1:-$HOME/Build/smirk-v033-local}"
+VERSION="$(node -p 'require(process.argv[1]).version' "$ROOT/packages/extension/manifest.json")"
+OUT="${1:-$HOME/Build/smirk-v${VERSION//./}-local}"
 LLVM="${LLVM_PREFIX:-/opt/homebrew/opt/llvm}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 WORK="$OUT/work-$STAMP"

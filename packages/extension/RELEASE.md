@@ -14,9 +14,9 @@ Begin from a clean, reviewed source commit with its required checks green.
 Record the full source SHA. Build all release artifacts from that same commit;
 do not substitute an old zip from a local release directory.
 
-Use `node scripts/bump-version.mjs <version>` for version changes and its
-`--check` mode to verify them. This updates the declared version sources and
-projections together. Commit and review the change before building. Do not
+Use `node scripts/bump-version.mjs <version>` to update the client manifests,
+then run `npm install --package-lock-only --ignore-scripts` to refresh the npm
+lockfile. Use the version script’s `--check` mode to verify the manifests. Commit and review the change before building. Do not
 commit new checksum records after building and then tag that different commit.
 Do not move an existing public tag to repair mismatched artifacts. An existing
 store version may require a new version number; verify the store's actual state

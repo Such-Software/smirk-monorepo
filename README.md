@@ -9,6 +9,8 @@ Start with [the documentation map](docs/README.md), [build instructions](docs/BU
 
 ## Status
 
+The desktop and browser extension source targets the v0.3.4 release.
+
 | Component | Status |
 |---|---|
 | `crates/monero-oxide/` | Working: Monero + Wownero transaction construction, in production via the smirk-extension v0.2.x stack |
@@ -56,8 +58,8 @@ smirk-monorepo/
 │   ├── dapp-browser/         # @smirk/dapp-browser: embedded-browser shell abstraction (Tauri + Capacitor)
 │   ├── keymap/               # @smirk/keymap: cross-platform keyboard-shortcut registry
 │   ├── swap/                 # @smirk/swap: Trocador swaps and interfaces for future implementations
-│   ├── extension/            # @smirk/extension: Chrome MV3 + Firefox (the v0.3.0 canonical client)
-│   ├── desktop/              # @smirk/desktop: Tauri 2.x wallet shell + embedded dapp browser (v0.3.0)
+│   ├── extension/            # @smirk/extension: Chrome MV3 + Firefox wallet
+│   ├── desktop/              # @smirk/desktop: Tauri 2.x wallet shell + embedded dapp browser
 │   └── e2e/                  # @smirk/e2e: Playwright end-to-end harness, not part of the unit test gate
 ├── docs/                     # design notes per crate
 ├── Cargo.toml                # flat Rust workspace, all crates listed at root
