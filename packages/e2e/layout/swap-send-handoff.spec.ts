@@ -217,6 +217,20 @@ test('Open Send after a THORChain confirm prefills the binding deposit, and Send
       decision: 'send-with-memo',
       memo: `=:l:${OWN_LTC}:1`,
     });
+    // Reopen at popup width. Secondary details stay reachable by keyboard,
+    // and opening them has no payment side effects.
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.reload();
+    const details = page.getByTestId('swap-trade-details');
+    await expect(details.locator('summary')).toHaveText('Trade details');
+    await expect(details).not.toHaveAttribute('open', '');
+    await details.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    await expect(details).toHaveAttribute('open', '');
+    await expect(details).toContainText('Trade id');
+    await page.keyboard.press('Space');
+    await expect(details).not.toHaveAttribute('open', '');
+    expect(await page.evaluate(() => window.__submitted.length)).toBe(0);
     expect([...hosts].sort(), 'only the wallet server and the THORChain gateway were asked').toEqual([BACKEND_HOST, GATEWAY_HOST].sort());
   } finally {
     await context.close();
