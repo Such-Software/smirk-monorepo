@@ -19,12 +19,14 @@ import { generateMnemonicPhrase } from './packages/core/src/hd';
 import { WebLocalStorage, InMemoryStorage } from './packages/core/src/state/platform';
 import { WalletKeystore } from './packages/core/src/keystore';
 import { Address, OutScript, Transaction } from '@scure/btc-signer';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { sha256 } from '@noble/hashes/sha256';
 import { initialize, bitcoin } from './packages/wasm/src/index';
 import { api } from './packages/core/src/api';
 import { invalidateCapabilities } from './packages/core/src/api/capabilities-cache';
 import { chainProviders } from './packages/core/src/chain/registry';
 import { SmirkUtxoProvider } from './packages/core/src/chain/smirk-backend';
-import { createLtcSpendPlan, ltcLedgerLatchKey, utxoLedgerLatchKey, utxoLedgerDatabase, LTC_LEDGER_DB } from './packages/core/src/payments/utxo-spend-ledger';
+import { createLtcSpendPlan, createUtxoSpendPlan, ltcLedgerLatchKey, utxoLedgerLatchKey, utxoLedgerDatabase, utxoLedgerNetwork, validateSignedProtocolLtcPlan, LTC_LEDGER_DB } from './packages/core/src/payments/utxo-spend-ledger';
 import { UtxoAddressBook, prepareLtcBookInstallation, utxoAddressAt, bip84MasterPath } from './packages/core/src/utxo-addressbook';
 import { authoritativeChromeStorage } from './packages/e2e/fixtures/authoritative-chrome-storage';
 const { area, storageBoundary } = authoritativeChromeStorage('smirk-ltc-fixture-platform-storage-v1');
@@ -51,7 +53,7 @@ const { send } = await import('./packages/extension/src/popup/send-handler');
 const { dispatchSocialTip } = await import('./packages/extension/src/popup/tip-handler');
 const { sweepLegacyBtcLtc } = await import('./packages/core/src/migration');
 let wallet, provider, posts = 0, candidate = '11'.repeat(32), response = 'success', fault, pendingLegacy, releaseLegacy, installed = false;
-let signs = 0, bookFailure, bookReads = 0, freshAddresses = false, secondary, queuedPayment, spendAsset = 'ltc';
+let signs = 0, bookFailure, bookReads = 0, freshAddresses = false, secondary, tertiary, queuedPayment, spendAsset = 'ltc';
 let tipDrafts = 0, tipAttachments = 0, tipCancels = 0, tipDestination;
 let ledgerRequests = 0, ledgerGrants = 0, heldInputObserved = false, holdBroadcast = false, broadcastReady = false, releaseBroadcast;
 const originalBeginUtxoSpend = owner.beginUtxoSpend.bind(owner);
@@ -118,7 +120,7 @@ async function boot(password, create, asset = 'ltc') {
   await new Promise(resolve => { releaseLegacy = resolve; });
  } return { data: { asset: spendAsset, address, utxos: [{ txid: candidate, vout: 0, value: 100000, height: 1 }] } }; };
  provider.listOutputsMulti = async () => {
-  return { data: { asset: spendAsset, utxos: [candidate, ...(secondary ? [secondary] : [])].map(txid => ({
+  return { data: { asset: spendAsset, utxos: [candidate, ...(secondary ? [secondary] : []), ...(tertiary ? [tertiary] : [])].map(txid => ({
     txid, vout: 0, value: 100000, height: 1, address: wallet.addresses[spendAsset], masterPath: bip84MasterPath(spendAsset, 0, 0),
   })) } };
  };
@@ -135,6 +137,7 @@ async function boot(password, create, asset = 'ltc') {
 async function spend(options = {}) {
   if (options.candidate) candidate = options.candidate;
   secondary = options.secondary;
+  tertiary = options.tertiary;
   const cancel = options.cancelable ? new AbortController() : undefined;
   queuedPayment = cancel;
   if (options.response) response = options.response;
@@ -194,6 +197,54 @@ async function seedPagedHistory() {
   tx.objectStore('wallets').put(encrypted, codec.namespace);
  }); } finally { db.close(); }
  return historySummary();
+}
+// Import only locally signed synthetic funding rows. Reopening and unrelated
+// ordinary spending below use the actual wallet and ledger gates.
+async function seedRetainedNativeLocks(inputs) {
+ const snapshot = await state();
+ if (snapshot.operations.length || inputs.length !== 2) throw new Error('fixture native lock precondition');
+ const codec = await owner.captureUtxoLedgerCodec(wallet, spendAsset);
+ const addr = wallet.addresses[spendAsset];
+ const digest = value => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))));
+ const field = () => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+ const operations = inputs.map(txid => {
+  const route = utxoLedgerNetwork(spendAsset);
+  const lock = Address(route).encode(OutScript.decode(hexToBytes('0020' + field())));
+  const plan = createUtxoSpendPlan(spendAsset, { inputs: [{ txid, vout: 0, ownerAddress: addr, value: 100000, sequence: 0xfffffffd }],
+    destination: lock, amount: 80000, changeAddress: addr, change: 19000, fee: 1000, feeRate: 2 });
+  const tx = new Transaction({ version: 2, lockTime: 0 });
+  for (const input of plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence,
+    witnessUtxo: { script: hexToBytes(input.ownerScript), amount: BigInt(input.valueAtoms) } });
+  for (const output of plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
+  tx.sign(wallet.keys[spendAsset].privateKey);
+  tx.finalize();
+  const wire = bytesToHex(tx.extract()), verified = validateSignedProtocolLtcPlan(plan, wire, tx.id);
+  const authority = { session: field(), generation: 1, providerGeneration: 1, clientGeneration: 1,
+    url: api.getBaseUrl(), dialect: api.getWalletApiStyle(), fence: field(), reservationRevision: 1, validUntil: Date.now() + 60000 };
+  const protocol = { association: { ownerScope: field(), makerApproval: field(), session: field(), graph: field(),
+    template: field(), namespace: field(), checkpoint: field(), checkpointRevision: '1' }, adoptions: [] };
+  return { authority, protocol, id: field(), state: 'Submitted', plan, planDigest: digest(plan), attempted: true, wire, ...verified,
+    funding: { capsuleDigest32: field(), authorityHistory32: digest({ authority, protocol }), unsignedLockTxid: verified.txid } };
+ });
+ const encrypted = codec.seal({ ...snapshot, revision: 1, operations });
+ const db = await new Promise((resolve, reject) => { const request = indexedDB.open(utxoLedgerDatabase(spendAsset), 1);
+  request.onsuccess = () => resolve(request.result); request.onerror = request.onblocked = () => reject(new Error('fixture native locks open')); });
+ try { await new Promise((resolve, reject) => { const tx = db.transaction('wallets', 'readwrite', { durability: 'strict' });
+  tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(new Error('fixture native locks set'));
+  tx.objectStore('wallets').put(encrypted, codec.namespace);
+ }); } finally { db.close(); }
+ return true;
+}
+async function nativeHoldSummary() {
+ const snapshot = await state(), native = snapshot.operations.filter(row => row.protocol && row.funding);
+ const ordinary = snapshot.operations.find(row => !row.protocol && row.state === 'Submitted');
+ const route = utxoLedgerNetwork(spendAsset);
+ const rotatedChange = utxoAddressAt(spendAsset, wallet.keys[spendAsset].accountXpub, 1, 0);
+ const changeScript = bytesToHex(OutScript.encode(Address(route).decode(rotatedChange)));
+ return { nativeLocks: new Set(native.map(row => row.funding.unsignedLockTxid)).size,
+  bothNativeSubmitted: native.length === 2 && native.every(row => row.state === 'Submitted'),
+  disjointInputs: new Set(snapshot.operations.flatMap(row => row.plan.inputs.map(input => input.txid + ':' + input.vout))).size,
+  exactOrdinaryChange: ordinary?.plan.outputs[1]?.script === changeScript };
 }
 async function historySummary() {
  const snapshot = await state(), history = (snapshot.history ?? []).flatMap(page => page.operations);
@@ -267,7 +318,7 @@ globalThis.ledgerFixture = {
     providerDeposit: rows.some(row => row.plan.outputs.length === 3 && row.plan.outputs[2].script.startsWith('6a')),
     exactScripts: rows.length === scripts.length && scripts.every(script => rows.some(row => row.plan.outputs[1].script === script)), next: book.changeNext };
  },
- boot, install, spend, tip, reserve, summary, seedPagedHistory, historySummary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
+ boot, install, spend, tip, reserve, summary, seedPagedHistory, seedRetainedNativeLocks, nativeHoldSummary, historySummary, migrate, bookReserve, storageBoundary, unsupportedInstallations, wrongLease, beginLegacy, releaseScan, enrollmentRequired,
  fault(mode, remaining) { fault = { mode, remaining }; return true; },
  counts() { return { posts, signs, observedIntent, ledgerRequests, ledgerGrants, heldInputObserved, tipDrafts, tipAttachments, tipCancels }; },
  publicFeeFacts(method) { return {destination:method==='tip'?tipDestination:wallet.addresses[spendAsset],amountAtomic:'80000',inputAtomic:'100000'}; },
@@ -674,4 +725,21 @@ for (const asset of ['btc', 'ltc'] as const) test(`enrolled ${asset} send and pr
     rows: 2, distinctInputs: 2, exactScripts: true, providerDeposit: true, next: 2,
   });
   expect(await approvedCall(restarted, 'spend', { fresh: true, secondary })).toMatchObject({ ok: false, posts: 0 });
+});
+
+
+for (const asset of ['btc', 'ltc'] as const) test(`two retained ${asset} native locks stay held across restart and an ordinary send uses only its own input`, async ({ page, context }) => {
+  const password = randomBytes(24).toString('hex');
+  const primary = '11'.repeat(32), secondary = 'bb'.repeat(32);
+  await load(page, password, true, false, asset);
+  expect(await call(page, 'install')).toBe(true);
+  expect(await call(page, 'seedRetainedNativeLocks', [primary, secondary])).toBe(true);
+  await page.close();
+  const restarted = await context.newPage();
+  await load(restarted, password, false, false, asset);
+  expect(await approvedCall(restarted, 'spend', { fresh: true, secondary })).toMatchObject({ ok: false, posts: 0 });
+  expect(await approvedCall(restarted, 'spend', { fresh: true, secondary, tertiary: 'cc'.repeat(32) })).toMatchObject({ ok: true, posts: 1 });
+  expect(await call(restarted, 'nativeHoldSummary')).toEqual({
+    nativeLocks: 2, bothNativeSubmitted: true, disjointInputs: 3, exactOrdinaryChange: true,
+  });
 });
