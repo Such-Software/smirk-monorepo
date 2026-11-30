@@ -39,7 +39,7 @@ use crate::{
 pub use crate::checkpoint::ArchiveError;
 
 mod settlement;
-pub use settlement::{LiveMakerOrder, MoneroLockPlan, SettlementError};
+pub use settlement::{LiveMakerOrder, MoneroLockPlan, RecoveryStatus, SettlementError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MakerSetupError {

@@ -4,12 +4,14 @@ use std::{fs::File, io::Read};
 
 use eigenswap_core::{
     bitcoin::{
-        graph::GraphError,
+        extract::find_signature_for_key,
+        graph::{GraphError, TxKind},
         tx::{OutPoint, Transaction, Txid},
     },
-    keys::{JointMoneroKeys, KeyError, MoneroPublicShare, SwapId},
+    crypto::adaptor,
+    keys::{JointMoneroKeys, KeyError, MakerSpendShare, MoneroPublicShare, MoneroSpendKey, SwapId},
     monero::{self, LockEvidence, LockTransactionBytes, MoneroLockRefusal},
-    params::{BITCOIN_FINALITY_CONFIRMATIONS, MONERO_RELEASE_CONFIRMATIONS},
+    params::{BITCOIN_FINALITY_CONFIRMATIONS, MONERO_RELEASE_CONFIRMATIONS, OUTCOME_CONFIRMATIONS},
     wire::{
         post_setup::{decode_encrypted_signature_request, TransferProof, TransferProofRequest},
         setup::Message4,
@@ -20,13 +22,15 @@ use eigenswap_regtest::{
     guard::Environment,
     monerod::MonerodError,
     store,
+    sweep::{self, SweepError},
     wallet_rpc::{WalletObserver, WalletRpcError},
 };
 use libp2p::PeerId;
+use sha2::{Digest, Sha256};
 
 use super::SignedSetup;
 use crate::{
-    checkpoint::{self, ArchiveError, BitcoinEffect, MoneroEffect},
+    checkpoint::{self, ArchiveError, BitcoinEffect, MoneroEffect, RecoveryEffect, SweepEffect},
     inventory::{Inventory, InventoryError, ReservationStage, SWEEP_RESERVE_PICONERO},
 };
 
@@ -58,6 +62,12 @@ pub enum SettlementError {
     MoneroFinality,
     #[error("the encrypted redeem signature does not belong to the committed peer and order")]
     WrongOrder,
+    #[error("a recovery transaction is already reserved for this order")]
+    RecoveryPending,
+    #[error("the committed Bitcoin refund is unavailable or has insufficient confirmations")]
+    RefundUnconfirmed,
+    #[error(transparent)]
+    Sweep(#[from] SweepError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,7 +109,7 @@ impl LiveMakerOrder {
         Ok((joint, taker))
     }
 
-    async fn bitcoin_depth(&self, env: &mut Environment) -> Result<u32, SettlementError> {
+    async fn confirmed_unspent_depth(&self, env: &mut Environment) -> Result<u32, SettlementError> {
         let script = self.signed.graph.shared().script_pubkey();
         let expected = self.signed.setup.intake.reservation.btc_sat;
         let before = env.electrum.tip_height().await?;
@@ -123,9 +133,18 @@ impl LiveMakerOrder {
             .checked_sub(height)
             .ok_or(SettlementError::BitcoinLock)?
             .saturating_add(1);
-        if before != after
-            || depth < BITCOIN_FINALITY_CONFIRMATIONS
-            || depth.saturating_add(2) >= Environment::profile().cancel_timelock
+        if before != after || depth < BITCOIN_FINALITY_CONFIRMATIONS {
+            return Err(SettlementError::BitcoinLock);
+        }
+        Ok(depth)
+    }
+
+    async fn bitcoin_depth(&self, env: &mut Environment) -> Result<u32, SettlementError> {
+        let depth = self.confirmed_unspent_depth(env).await?;
+        if Environment::profile()
+            .cancel_timelock
+            .checked_sub(depth)
+            .is_none_or(|left| left < 12)
         {
             return Err(SettlementError::BitcoinLock);
         }
@@ -180,6 +199,13 @@ impl LiveMakerOrder {
         wallet: &WalletObserver,
     ) -> Result<TransferProofRequest, SettlementError> {
         let id = self.require_reservation(inventory)?;
+        if inventory
+            .recovery_effect_path(&id)
+            .try_exists()
+            .map_err(InventoryError::Io)?
+        {
+            return Err(SettlementError::RecoveryPending);
+        }
         let plan = self.plan_monero_lock(env).await?;
         let (joint, taker) = self.joint_keys()?;
         let info = env.monerod.info().await?;
@@ -267,6 +293,13 @@ impl LiveMakerOrder {
         incoming: Option<(&PeerId, &[u8])>,
     ) -> Result<Txid, SettlementError> {
         let id = self.require_reservation(inventory)?;
+        if inventory
+            .recovery_effect_path(&id)
+            .try_exists()
+            .map_err(InventoryError::Io)?
+        {
+            return Err(SettlementError::RecoveryPending);
+        }
         let peer = self
             .signed
             .setup
@@ -327,6 +360,214 @@ impl LiveMakerOrder {
         Ok(expected)
     }
 
+    /// Recover a Bitcoin lock after its cancel deadline, or return it
+    /// early on explicit request if no Monero lock could have been submitted.
+    /// The exact signed effect is saved before any broadcast.
+    pub async fn advance_bitcoin_recovery(
+        &self,
+        env: &mut Environment,
+        inventory: &mut Inventory,
+        key: &[u8; 32],
+        allow_early_refund: bool,
+    ) -> Result<RecoveryStatus, SettlementError> {
+        let id = self.require_reservation(inventory)?;
+        let path = inventory.recovery_effect_path(&id);
+        let public = env
+            .electrum
+            .history(self.signed.graph.shared().script_pubkey())
+            .await?;
+        for kind in [
+            TxKind::Redeem,
+            TxKind::EarlyRefund,
+            TxKind::FullRefund,
+            TxKind::Punish,
+            TxKind::Cancel,
+        ] {
+            let template = self.signed.graph.template(kind)?;
+            if public.iter().any(|row| row.txid == template.txid()) {
+                let observed = env.electrum.transaction(&template.txid()).await?;
+                if observed.serialize_without_witness()
+                    != template.unsigned().serialize_without_witness()
+                {
+                    return Err(ArchiveError::Format.into());
+                }
+                return Ok(RecoveryStatus::Observed(kind, template.txid()));
+            }
+        }
+        let depth = self.confirmed_unspent_depth(env).await?;
+        let has_monero_effect = inventory
+            .monero_effect_path(&id)
+            .try_exists()
+            .map_err(InventoryError::Io)?;
+        let deadline = Environment::profile().cancel_timelock;
+        let redeem_pending = inventory
+            .bitcoin_effect_path(&id)
+            .try_exists()
+            .map_err(InventoryError::Io)?;
+        if redeem_pending && depth < deadline {
+            return Ok(RecoveryStatus::Waiting(deadline - depth));
+        }
+        if !path.try_exists().map_err(InventoryError::Io)? {
+            let Some(kind) = recovery_kind(depth, deadline, has_monero_effect, allow_early_refund)
+            else {
+                return Ok(RecoveryStatus::Waiting(deadline - depth));
+            };
+            let maker = self
+                .signed
+                .graph
+                .sign(kind, &self.signed.setup.keys.bitcoin)?;
+            let taker = if kind == TxKind::EarlyRefund {
+                &self.taker.tx_early_refund_sig
+            } else {
+                &self.taker.tx_cancel_sig
+            };
+            let transaction = self.signed.graph.complete(kind, taker, &maker)?;
+            let effect = RecoveryEffect {
+                early: kind == TxKind::EarlyRefund,
+                transaction: transaction.serialize(),
+            };
+            let archive = checkpoint::seal_recovery(inventory.wallet_id(), &id, key, &effect)?;
+            store::write_atomic(&path, &archive).map_err(InventoryError::Store)?;
+        }
+        let bytes = read_archive(&path)?;
+        let effect = checkpoint::open_recovery(inventory.wallet_id(), &id, key, &bytes)?;
+        if (effect.early && has_monero_effect) || (!effect.early && depth < deadline) {
+            return Err(SettlementError::RecoveryPending);
+        }
+        let kind = if effect.early {
+            TxKind::EarlyRefund
+        } else {
+            TxKind::Cancel
+        };
+        let template = self.signed.graph.template(kind)?;
+        let transaction =
+            Transaction::deserialize(&effect.transaction).map_err(|_| ArchiveError::Format)?;
+        if transaction.txid() != template.txid() {
+            return Err(ArchiveError::Format.into());
+        }
+        env.electrum.broadcast(&transaction).await?;
+        Ok(RecoveryStatus::Submitted(kind, transaction.txid()))
+    }
+
+    /// Recover the maker's Monero after a final Bitcoin full refund. The
+    /// completed Bitcoin witness reveals the taker's Monero share.
+    pub async fn advance_monero_refund(
+        &self,
+        env: &mut Environment,
+        inventory: &mut Inventory,
+        key: &[u8; 32],
+        destination: &str,
+    ) -> Result<[u8; 32], SettlementError> {
+        let id = self.require_reservation(inventory)?;
+        if eigenswap_regtest::hex::encode(&Sha256::digest(destination.as_bytes()))
+            != inventory.wallet_id()
+        {
+            return Err(SettlementError::WrongOrder);
+        }
+        let graph = &self.signed.graph;
+        let setup = &self.signed.setup;
+        let template = graph.template(TxKind::FullRefund)?;
+        let before = env.electrum.tip_height().await?;
+        let history = env.electrum.history(setup.refund_script.as_bytes()).await?;
+        let height = history
+            .iter()
+            .find(|entry| entry.txid == template.txid())
+            .and_then(|entry| entry.height)
+            .ok_or(SettlementError::RefundUnconfirmed)?;
+        let refund = env.electrum.transaction(&template.txid()).await?;
+        if before != env.electrum.tip_height().await?
+            || before
+                .checked_sub(height)
+                .is_none_or(|prior| prior.saturating_add(1) < OUTCOME_CONFIRMATIONS)
+            || refund.serialize_without_witness() != template.unsigned().serialize_without_witness()
+        {
+            return Err(SettlementError::RefundUnconfirmed);
+        }
+        let (joint, taker) = self.joint_keys()?;
+        let bitcoin_share = &setup.intake.message0.s_b_bitcoin;
+        let maker_refund =
+            graph.encrypted_sign_full_refund_as_maker(&setup.keys.bitcoin, bitcoin_share)?;
+        let witness = &refund
+            .inputs
+            .first()
+            .ok_or(SettlementError::RefundUnconfirmed)?
+            .witness;
+        let signature =
+            find_signature_for_key(witness, graph.shared().maker_key(), template.digest())
+                .ok_or(SettlementError::RefundUnconfirmed)?;
+        let recovered = adaptor::recover_decryption_key(bitcoin_share, &signature, &maker_refund)
+            .map_err(GraphError::from)?;
+        let taker_share = MakerSpendShare::from_recovered_secp(&recovered, &taker)?;
+        let combined = MoneroSpendKey::combine(&taker_share, &setup.keys.spend, &joint)?;
+
+        let archive = read_archive(&inventory.monero_effect_path(&id))?;
+        let lock = checkpoint::open_monero(inventory.wallet_id(), &id, key, &archive)?;
+        let observed = env
+            .monerod
+            .transaction(&lock.txid)
+            .await?
+            .ok_or(SettlementError::MoneroFinality)?;
+        let block = observed
+            .block_height
+            .ok_or(SettlementError::MoneroFinality)?;
+        let info = env.monerod.info().await?;
+        if observed.raw != lock.transaction || info.public_network || info.nettype != "fakechain" {
+            return Err(SettlementError::MoneroFinality);
+        }
+        let version = env.monerod.hardfork_version(block).await?;
+        let verified = monero::verify_lock(
+            &joint,
+            &taker,
+            setup.intake.reservation.xmr_piconero,
+            &LockEvidence {
+                candidate_txid: lock.txid,
+                transaction: LockTransactionBytes::Full(&observed.raw),
+                source_flagged_untrusted: observed.untrusted || info.untrusted,
+                block_hardfork_version: Some(version),
+                earlier_output_keys: &[],
+            },
+        )?;
+        let dir = inventory.monero_effect_path(&id).with_extension("refund");
+        store::create_private_dir(&dir).map_err(InventoryError::Store)?;
+        let path = dir.join("sweep.smo");
+        if !path.try_exists().map_err(InventoryError::Io)? {
+            let built = sweep::build_joint(
+                &env.monerod,
+                &joint,
+                &combined,
+                &verified,
+                destination,
+                &dir.join("ring.bin"),
+            )
+            .await?;
+            let archive = checkpoint::seal_sweep(
+                inventory.wallet_id(),
+                &id,
+                key,
+                &SweepEffect {
+                    txid: built.txid,
+                    transaction: built.bytes,
+                },
+            )?;
+            store::write_atomic(&path, &archive).map_err(InventoryError::Store)?;
+        }
+        let archived = read_archive(&path)?;
+        let effect = checkpoint::open_sweep(inventory.wallet_id(), &id, key, &archived)?;
+        if sweep::transaction_hash(&effect.transaction) != Some(effect.txid) {
+            return Err(ArchiveError::Format.into());
+        }
+        match env.monerod.transaction(&effect.txid).await? {
+            Some(tx) if tx.raw == effect.transaction && !tx.untrusted => {}
+            Some(_) => return Err(SettlementError::LockSubmission),
+            None => {
+                if env.monerod.submit(&effect.transaction).await?.is_some() {
+                    return Err(SettlementError::LockSubmission);
+                }
+            }
+        }
+        Ok(effect.txid)
+    }
+
     /// Verify a peer-bound adaptor signature and a mined Monero lock
     /// before constructing the maker redeem. The caller must durably
     /// record the effect before broadcasting the returned bytes.
@@ -383,6 +624,39 @@ impl LiveMakerOrder {
             .graph
             .complete_redeem_as_maker(&setup.keys.bitcoin, &setup.keys.spend, &encsig)
             .map_err(Into::into)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoveryStatus {
+    Waiting(u32),
+    Observed(TxKind, Txid),
+    Submitted(TxKind, Txid),
+}
+
+fn recovery_kind(depth: u32, deadline: u32, monero_effect: bool, early: bool) -> Option<TxKind> {
+    if depth >= deadline {
+        Some(TxKind::Cancel)
+    } else if early && !monero_effect {
+        Some(TxKind::EarlyRefund)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_refund_cannot_compete_with_a_possibly_submitted_monero_lock() {
+        assert_eq!(recovery_kind(1, 106, false, false), None);
+        assert_eq!(
+            recovery_kind(1, 106, false, true),
+            Some(TxKind::EarlyRefund)
+        );
+        assert_eq!(recovery_kind(105, 106, true, true), None);
+        assert_eq!(recovery_kind(106, 106, true, true), Some(TxKind::Cancel));
     }
 }
 

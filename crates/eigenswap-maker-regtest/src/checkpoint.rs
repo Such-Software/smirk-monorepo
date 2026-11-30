@@ -176,3 +176,57 @@ pub(crate) fn open_bitcoin(
 ) -> Result<BitcoinEffect, ArchiveError> {
     open_record(REDEEM_EFFECT, wallet, id, key, archive)
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecoveryEffect {
+    pub early: bool,
+    pub transaction: Vec<u8>,
+}
+
+const RECOVERY_EFFECT: &[u8; 8] = b"SMIRKEC1";
+
+pub(crate) fn seal_recovery(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    record: &RecoveryEffect,
+) -> Result<Vec<u8>, ArchiveError> {
+    seal_record(RECOVERY_EFFECT, wallet, id, key, record)
+}
+
+pub(crate) fn open_recovery(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+) -> Result<RecoveryEffect, ArchiveError> {
+    open_record(RECOVERY_EFFECT, wallet, id, key, archive)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SweepEffect {
+    pub txid: [u8; 32],
+    pub transaction: Vec<u8>,
+}
+
+const SWEEP_EFFECT: &[u8; 8] = b"SMIRKES1";
+
+pub(crate) fn seal_sweep(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    record: &SweepEffect,
+) -> Result<Vec<u8>, ArchiveError> {
+    seal_record(SWEEP_EFFECT, wallet, id, key, record)
+}
+
+pub(crate) fn open_sweep(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+) -> Result<SweepEffect, ArchiveError> {
+    open_record(SWEEP_EFFECT, wallet, id, key, archive)
+}
