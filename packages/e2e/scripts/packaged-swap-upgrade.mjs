@@ -66,7 +66,8 @@ function relayFixture() {
 
 async function checkFeedAndRoom(page, fixture) {
   await page.getByTestId('nav-tab-feed').click();
-  await page.getByRole('button', { name: 'Manage read feeds' }).click();
+  await page.getByRole('button', { name: 'Manage feeds' }).click();
+  await page.getByLabel('Relay', { exact: true }).selectOption('custom');
   await page.getByPlaceholder('wss://relay.example').fill(relay);
   await page.getByRole('button', { name: 'Add and read' }).click();
   await page.getByText(fixture.note.content, { exact: true }).waitFor();

@@ -5,6 +5,7 @@ import { useDraft } from '../ui-drafts-hook';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   api,
+  BASICSWAP_DEFAULT_RELAYS,
   postingRequirement,
   feedSourcesFromCapability,
   NostrClient,
@@ -23,6 +24,7 @@ import {
   parseFeeds,
   persistFeedChoice,
   readFeed,
+  readRelaySnapshot,
   sourceId,
   type FeedChoice,
   type FeedPreferences,
@@ -31,6 +33,7 @@ import {
 import { PublicRoom } from './public-room';
 import { publishReviewedNote } from '../feed-publish';
 import { IdentityPicker, type PickerIdentity } from '@smirk/ui';
+import { authorProfile, feedThreads } from '../feed-conversations';
 import { feedTimeAgo } from '../format';
 import { PremiumPurchase } from './premium-purchase';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
@@ -40,9 +43,8 @@ import {
   listNostrIdentitiesForPicker,
 } from '../nostr-vault';
 
-/** Compact relative time for a unix-seconds timestamp ("3m", "5h", "2d"). */
-/** One note in the feed. Author npub is shown truncated; content is inert text. */
-export function FeedNote({ note, nowMs }: { note: DisplayNote; nowMs: number }) {
+/** The signed author key remains available when a display name is present. */
+export function FeedNote({ note, nowMs, name }: { note: DisplayNote; nowMs: number; name?: string | undefined }) {
   const who = `${note.npub.slice(0, 12)}…${note.npub.slice(-4)}`;
   return (
     <div
@@ -58,7 +60,10 @@ export function FeedNote({ note, nowMs }: { note: DisplayNote; nowMs: number }) 
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)' }}>
-        <span style={{ fontFamily: 'var(--smirk-font-family-mono, monospace)' }}>{who}</span>
+        <details style={{ minWidth: 0 }}>
+          <summary style={{ cursor: 'pointer', paddingBlock: 4 }}><bdi>{name || who}</bdi></summary>
+          <code style={{ overflowWrap: 'anywhere' }}>{note.npub}</code>
+        </details>
         <span>{feedTimeAgo(note.createdAt, nowMs)}</span>
       </div>
       <div
@@ -68,6 +73,40 @@ export function FeedNote({ note, nowMs }: { note: DisplayNote; nowMs: number }) 
       </div>
     </div>
   );
+}
+
+function FeedConversations({ notes, relay, nowMs }: { notes: DisplayNote[]; relay?: string | undefined; nowMs: number }) {
+  const authors = [...new Set(notes.map(n => n.pubkeyHex))].sort().slice(0, 50).join(',');
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    setNames(new Map());
+    if (!relay || !authors) return;
+    const controller = new AbortController();
+    const keys = new Set(authors.split(','));
+    const profiles = new Map<string, { time: number; id: string; name: string }>();
+    void readRelaySnapshot(relay, { kinds: [0], authors: [...keys], limit: keys.size }, controller.signal, event => {
+      const name = authorProfile(event, keys);
+      const prev = profiles.get(event.pubkey);
+      if (name !== null && (!prev || event.created_at > prev.time || (event.created_at === prev.time && event.id < prev.id)))
+        profiles.set(event.pubkey, { time: event.created_at, id: event.id, name });
+    }).then(() => {
+      if (!controller.signal.aborted) setNames(new Map([...profiles].map(([key, p]) => [key, p.name])));
+    }).catch(() => { /* Notes remain readable without profile metadata. */ });
+    return () => controller.abort();
+  }, [authors, relay]);
+  const card = (n: DisplayNote) => <FeedNote key={n.id} note={n} nowMs={nowMs} name={names.get(n.pubkeyHex)} />;
+  return <div style={{ display: 'grid', gap: 12 }}>
+    {feedThreads(notes).map(thread => {
+      const rest = thread.root ? thread.replies : thread.replies.slice(1);
+      return <article key={thread.id}>
+      {thread.root ? card(thread.root) : <><small>Reply · original post outside this feed</small>{card(thread.replies[0]!)}</>}
+      {rest.length > 0 && <details style={{ paddingInlineStart: 12, borderInlineStart: '2px solid var(--smirk-border)' }}>
+          <summary style={{ cursor: 'pointer', paddingBlock: 10 }}>{rest.length} {thread.root ? '' : 'more '}{rest.length === 1 ? 'reply' : 'replies'}</summary>
+          <div style={{ display: 'grid', gap: 8 }}>{rest.map(card)}</div>
+        </details>}
+    </article>;
+    })}
+  </div>;
 }
 
 type FeedProps = { wallet: UnlockedWallet; caps: BackendCapabilities | null };
@@ -80,7 +119,8 @@ export function FeedRoute(props: FeedProps) {
 function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: string }) {
   const [prefs, setPrefs] = useState<FeedPreferences | null>(null),
     [error, setError] = useState('');
-  const [relay, setRelay] = useState(''),
+  const [relayChoice, setRelayChoice] = useState(''),
+    [customRelay, setCustomRelay] = useState(''),
     [filter, setFilter] = useState(''),
     [editing, setEditing] = useState(false),
     [room, setRoom] = useState(false);
@@ -124,6 +164,7 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
           setError(e instanceof Error ? e.message : 'Feed preferences could not be saved.');
       });
   }
+  const relay = relayChoice === 'custom' ? customRelay : relayChoice;
   const source = prefs?.sources.find((entry) => sourceId(entry) === prefs.selected);
   if (room) return <PublicRoom wallet={wallet} caps={caps} onBack={() => setRoom(false)} />;
   return (
@@ -159,21 +200,54 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
             </label>
           )}
           <button type="button" onClick={() => setEditing(!editing)} aria-expanded={editing}>
-            {editing ? 'Close feed settings' : 'Manage read feeds'}
+            {editing ? 'Close feed settings' : 'Manage feeds'}
           </button>
           {editing && (
             <div style={{ display: 'grid', gap: 8 }}>
-              <label>
-                Relay URL{' '}
-                <input
-                  type="url"
-                  style={{ width: '100%', boxSizing: 'border-box' }}
-                  value={relay}
-                  maxLength={2048}
-                  placeholder="wss://relay.example"
-                  onInput={(e) => setRelay(e.currentTarget.value)}
-                />
-              </label>
+              {prefs.sources.length > 0 && (
+                <section aria-label="Saved feeds">
+                  <h3 style={{ margin: 0 }}>Saved feeds</h3>
+                  <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+                    {prefs.sources.map(entry => {
+                      const name = entry.filter ? entry.relay + ' · ' + entry.filter : entry.relay;
+                      return <li key={sourceId(entry)} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingBlock: 4 }}>
+                        <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{name}</span>
+                        <button type="button" aria-label={`Remove ${name}`}
+                          onClick={() => report(() => change({ remove: sourceId(entry) }))}>
+                          Remove
+                        </button>
+                      </li>;
+                    })}
+                  </ul>
+                </section>
+              )}
+              <div>
+                <label for="feed-relay-choice">Relay</label>{' '}
+                <select
+                  id="feed-relay-choice"
+                  value={relayChoice}
+                  onChange={(e) => setRelayChoice(e.currentTarget.value)}
+                >
+                  <option value="">Choose a relay</option>
+                  {BASICSWAP_DEFAULT_RELAYS.map((url) => (
+                    <option key={url} value={url}>{new URL(url).hostname}</option>
+                  ))}
+                  <option value="custom">Custom relay…</option>
+                </select>
+              </div>
+              {relayChoice === 'custom' && (
+                <label>
+                  Relay URL{' '}
+                  <input
+                    type="url"
+                    style={{ width: '100%', boxSizing: 'border-box' }}
+                    value={customRelay}
+                    maxLength={2048}
+                    placeholder="wss://relay.example"
+                    onInput={(e) => setCustomRelay(e.currentTarget.value)}
+                  />
+                </label>
+              )}
               <label>
                 Author or hashtag (optional){' '}
                 <input
@@ -194,7 +268,8 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
                   report(async () => {
                     await change({ add: readFeed(relay, filter) });
                     if (alive.current) {
-                      setRelay('');
+                      setRelayChoice('');
+                      setCustomRelay('');
                       setFilter('');
                       setEditing(false);
                     }
@@ -203,14 +278,6 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
               >
                 Add and read
               </button>
-              {source && (
-                <button
-                  type="button"
-                  onClick={() => report(() => change({ remove: sourceId(source) }))}
-                >
-                  Remove selected feed
-                </button>
-              )}
             </div>
           )}
           {source ? (
@@ -266,9 +333,7 @@ function PersonalFeed({ source }: { source: ReadFeed }) {
       )}
       {loading && <p role="status">Reading public notes…</p>}
       {!error && !loading && !notes.length && <p>No matching public notes.</p>}
-      {notes.map((note) => (
-        <FeedNote key={note.id} note={note} nowMs={Date.now()} />
-      ))}
+      <FeedConversations notes={notes} relay={source.relay} nowMs={Date.now()} />
     </div>
   );
 }
@@ -644,11 +709,7 @@ function CommunityFeed({ wallet, caps }: FeedProps) {
           No posts in this feed yet.
         </p>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {notes.map((n) => (
-            <FeedNote key={n.id} note={n} nowMs={nowMs} />
-          ))}
-        </div>
+        <FeedConversations notes={notes} relay={feed?.relay_url} nowMs={nowMs} />
       )}
     </div>
   );
