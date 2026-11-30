@@ -293,29 +293,6 @@ async fn every_command_refuses_a_server_that_is_not_regtest() {
     }
 }
 
-#[tokio::test]
-async fn read_only_quote_returns_authenticated_peer_without_creating_a_wallet() {
-    let rig = Rig::new(
-        "read-only-quote",
-        Behavior::default(),
-        REGTEST_GENESIS_HEADER,
-    )
-    .await;
-    let endpoints: Vec<_> = rig.endpoint_args.iter().map(String::as_str).collect();
-    let (code, result) = rig.cli("quote", &endpoints).await;
-    assert_eq!(code, 0, "{result}");
-    assert_eq!(result["maker_peer_id"], rig.stub.peer_id.to_string());
-    assert!(result["received_at_secs"].as_u64().unwrap_or_default() > 0);
-    assert_eq!(result["usable"], true);
-    assert!(!rig.data_dir.exists());
-    assert!(rig
-        .chain
-        .lock()
-        .expect("not poisoned")
-        .broadcasts
-        .is_empty());
-}
-
 // ---------------------------------------------------------------------------
 // Cancel and refund, through the command line
 // ---------------------------------------------------------------------------

@@ -215,15 +215,6 @@ impl MakerClient {
         })
     }
 
-    /// Reads a single quote for display and closes the authenticated connection
-    /// on success or refusal. The peer ID comes from the Noise handshake.
-    pub async fn quote_and_close(mut self) -> Result<(PeerId, ReceivedQuote), StreamError> {
-        let maker = *self.peer();
-        let received = self.quote().await;
-        self.close().await;
-        received.map(|quote| (maker, quote))
-    }
-
     /// Runs the swap setup handshake through Message4, the decision and the
     /// maker's confirmation (SET-16). See [`run_setup`] for the timers and
     /// for what the result does and does not allow.

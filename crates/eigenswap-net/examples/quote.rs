@@ -75,14 +75,12 @@ async fn run(arguments: &[String]) -> Result<serde_json::Value, String> {
         upgrade_timeout: None,
     };
     let identity = NetworkIdentity::generate();
-    let client = MakerClient::connect(&plan, &identity)
+    let mut client = MakerClient::connect(&plan, &identity)
         .await
         .map_err(|error| error.to_string())?;
-    let (maker, received) = client
-        .quote_and_close()
-        .await
-        .map_err(|error| error.to_string())?;
-    let maker = maker.to_string();
+    let received = client.quote().await.map_err(|error| error.to_string())?;
+    let maker = client.peer().to_string();
+    client.close().await;
 
     let quote = &received.quote;
     // NET-60 items 2 to 4. The price check against a market reference
