@@ -22,6 +22,7 @@ pub mod store;
 pub mod swap;
 pub mod sweep;
 pub mod wallet;
+pub mod wallet_rpc;
 
 /// Why a command failed. See [`HarnessError::exit_code`] for the codes.
 #[derive(Debug, thiserror::Error)]

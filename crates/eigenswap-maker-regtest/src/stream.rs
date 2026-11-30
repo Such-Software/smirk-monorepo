@@ -14,7 +14,10 @@ use eigenswap_core::{
         WireError,
     },
 };
-use eigenswap_regtest::guard::Environment;
+use eigenswap_regtest::{
+    guard::Environment,
+    wallet_rpc::{WalletObserver, WalletRpcError},
+};
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use libp2p::PeerId;
 use tokio::time::{timeout, Instant};
@@ -32,6 +35,10 @@ pub enum ExchangeError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Wire(#[from] WireError),
+    #[error(transparent)]
+    Wallet(#[from] WalletRpcError),
+    #[error("the observed Monero wallet differs from the reservation book")]
+    WalletMismatch,
     #[error(transparent)]
     Inventory(#[from] InventoryError),
     #[error(transparent)]
@@ -95,8 +102,6 @@ pub enum ExchangeOutcome {
 pub struct SessionTerms {
     pub price: PricePolicy,
     pub maker: MakerTerms,
-    /// Fresh observation of the exclusive wallet bound to this Inventory.
-    pub unlocked_piconero: u64,
 }
 
 /// Run the stock setup framing to the point where the maker can start
@@ -107,6 +112,7 @@ pub async fn setup_until_persisted<T>(
     authenticated_peer: &PeerId,
     env: &mut Environment,
     inventory: &mut Inventory,
+    wallet: &WalletObserver,
     custody_key: &[u8; 32],
     terms: SessionTerms,
 ) -> Result<ExchangeOutcome, ExchangeError>
@@ -131,7 +137,11 @@ where
         }
         Err(error) => return Err(error.into()),
     };
-    if !inventory.can_reserve(priced.xmr_piconero(), terms.unlocked_piconero)? {
+    let observed = wallet.observe(env).await?;
+    if observed.wallet_id != inventory.wallet_id() {
+        return Err(ExchangeError::WalletMismatch);
+    }
+    if !inventory.can_reserve(priced.xmr_piconero(), observed.piconero)? {
         let reason = SpotPriceError::BalanceTooLow {
             buy: priced.btc_sat(),
         };
@@ -148,12 +158,12 @@ where
         )))
         .await?;
     let message0 = framed.receive(negotiation).await?;
-    let prepared = match priced.reserve(
-        inventory,
-        authenticated_peer,
-        &message0,
-        terms.unlocked_piconero,
-    ) {
+    let observed = wallet.observe(env).await?;
+    if observed.wallet_id != inventory.wallet_id() {
+        return Err(ExchangeError::WalletMismatch);
+    }
+    let prepared = match priced.reserve(inventory, authenticated_peer, &message0, observed.piconero)
+    {
         Ok(prepared) => prepared,
         Err(IntakeError::InvalidDleqProof) => {
             framed
