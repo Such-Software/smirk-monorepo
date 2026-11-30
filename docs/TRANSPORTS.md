@@ -20,9 +20,9 @@ Desktop private-transport builds can send Trocador and THORChain HTTP reads
 through Tor. Smirk Desktop can register the Chrome Web Store extension in
 Chrome or Brave on macOS, Windows, and Linux. Status sharing lasts for the
 desktop session. A separate grant lets the extension check chain capabilities
-on the selected backend through desktop Tor. The Windows installer and portable
-runtime and live Linux browser linking still need qualification. Carrying swap
-traffic or requesting desktop signatures over this link requires further work.
+on the selected backend through desktop Tor. The link supports desktop status
+and backend chain checks. Swap execution and signing stay in the wallet that
+started the trade.
 
 Extension-only swaps remain a supported product path. For an eigenswap maker reachable only through Tor, the proposed backend stream can run on Smirk’s backend or a compatible backend the user selects. The gateway can observe the client address, requested peer and connection timing. The wallet must authenticate the maker end to end. Production gateway service and browser protocol interoperability still need verification.
 

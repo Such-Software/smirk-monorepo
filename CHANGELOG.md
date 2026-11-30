@@ -19,6 +19,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - Import can check saved Monero and Wownero scan origins or use an explicit block height when the backend advertises restore planning and its policy permits the height.
 - BasicSwap discovery and relay selection support all five stock Nostr relays.
 - Feed shows available author names and groups replies into conversations. The relay picker lets you choose a listed relay or enter your own.
+- Desktop users can look up an EigenSwap maker’s BTC/XMR quote over Tor. EigenSwap trading is not available yet.
 - Wallet themes apply to the desktop shell.
 - Windows and Linux desktop builds add Chrome and Brave registration for the Chrome Web Store extension. Desktop status and backend chain checks through Tor require separate session grants.
 
