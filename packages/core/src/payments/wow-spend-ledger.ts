@@ -325,7 +325,8 @@ interface OperationSession {
   provider: LwsChainProvider; broadcast: LwsChainProvider['broadcast']; signal: AbortSignal; deadline: number; monotonicDeadline: number;
   gate: WalletWowSpendGate; wallet: UnlockedWallet; codec: WalletWowLedgerCodec; database: Database;
   snapshot: WalletWowLedgerSnapshot; envelope: WalletWowLedgerEnvelope; admission: WowSpendAdmission;
-  current(): void; authority(revision: number): WowRoutingAuthority; excluded: Set<string>;
+  current(): void; reviewNeedsRenewal(): boolean; reviewBinding: readonly unknown[];
+  authority(revision: number): WowRoutingAuthority; excluded: Set<string>;
   tasks: Set<Promise<unknown>>; confirmedOrdinary: Set<string>; busy: boolean; poisoned: boolean; rotated: boolean;
 }
 const sessions = new WeakMap<WowSpendAdmission, OperationSession>();
@@ -487,6 +488,10 @@ function ordinaryFee(inputCount: number, source: LwsUnspent): bigint {
   if (!value || typeof value !== 'object' || Object.keys(value).length !== 2 || (value as { success?: unknown }).success !== true
     || !Number.isSafeInteger((value as { data?: unknown }).data) || (value as { data: number }).data <= 0) return fail('ordinary_fee_unavailable');
   return BigInt((value as { data: number }).data);
+}
+/** The decoy ring is sampled again on a new lease. Bind every payment and real-input field. */
+function ordinaryReviewTerms(plan: WowSpendPlan): string {
+  return canonicalJson({ ...plan, inputs: plan.inputs.map(({ ring, ...input }) => input) });
 }
 const exactOrdinarySweepPlans = new WeakSet<WowSpendPlan>();
 /** Quote only an unsigned, memory-only candidate. No reservation or signing authority escapes. */
@@ -1056,16 +1061,22 @@ export class WalletWowSpendGate {
       let session32: string | undefined;
       let last = began, lastMono = beganMono;
       const validUntil = Math.min(began + 30000, wallet.sessionExpiresAtMs ?? Infinity);
-      const operationCurrent = () => {
+      const operationCurrent = (checkReviewBudget = false): boolean => {
         current(); const qualification = qualificationWallets.get(wallet); if (qualification) qualificationCurrent(qualification);
         const now = Date.now(), mono = performance.now();
-        if (!Number.isSafeInteger(began) || began < 0 || !Number.isFinite(beganMono) || beganMono < 0 || !Number.isSafeInteger(now) || now < last || !Number.isFinite(mono) || mono < lastMono || now >= validUntil
-          || mono - beganMono >= validUntil - began || this.owner.captureSessionGeneration() !== generation
+        if (!Number.isSafeInteger(began) || began < 0 || !Number.isFinite(beganMono) || beganMono < 0 || !Number.isSafeInteger(now) || now < last || !Number.isFinite(mono) || mono < lastMono
+          || this.owner.captureSessionGeneration() !== generation
           || canonicalJson(walletWasmArtifactDigest()) !== canonicalJson(capturedModule)
           || moduleMethods.some((fn, index) => fn !== [walletPrivacySpend.forAsset(this.asset).prepare, walletPrivacySpend.forAsset(this.asset).validatePreparation, walletPrivacySpend.forAsset(this.asset).signExact, walletPrivacySpend.forAsset(this.asset).validateSigned, monero.deriveOutputKeyImage, monero.estimateFee][index])) {
           revoked = true; return fail('operation_lifetime_or_module_changed');
         }
         last = now; lastMono = mono;
+        const expired = now >= validUntil || mono - beganMono >= validUntil - began;
+        if (expired && (!checkReviewBudget || validUntil === wallet.sessionExpiresAtMs)) {
+          revoked = true; return fail('operation_lifetime_or_module_changed');
+        }
+        // Leave at least half the operation budget for the durable signing path.
+        return Math.min(validUntil - now, validUntil - began - (mono - beganMono)) < 15_000;
       };
       const admission: WowSpendAdmission = Object.freeze({ asset:this.asset, mode, walletFingerprint: codec.fingerprint, assertCurrent: current,
         assertLegacySpend: () => { current(); if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
@@ -1082,7 +1093,11 @@ export class WalletWowSpendGate {
       admissions.set(admission, wallet);
       if (authenticated && saved && database) sessions.set(admission, {
         provider, broadcast, listOutputs: list, getRandomOutputs: random, getHistory: history, followerBindings: new Map(), controlledBindings: new Map(), signal, deadline: validUntil, monotonicDeadline: beganMono + validUntil - began,
-        gate: this, wallet, codec, database, snapshot: authenticated, envelope: saved, admission, current: operationCurrent,
+        gate: this, wallet, codec, database, snapshot: authenticated, envelope: saved, admission, current: () => { operationCurrent(); },
+        reviewNeedsRenewal: () => operationCurrent(true),
+        reviewBinding: [wallet, generation, authenticated.genesis, provider, epoch, binding, clientEpoch, canonicalJson(selected),
+          list, random, broadcast, history, clientList, clientRandom, clientSubmit, clientEvidence, clientPrivacyEvidence, clientHistory, clientRequest,
+          canonicalJson(capturedModule), ...moduleMethods],
         authority: revision => { operationCurrent(); return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
           backendIdentity32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(selected))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
           reservationRevision: revision, validUntil: String(Math.floor(validUntil / 1000)) }; },
@@ -1186,8 +1201,8 @@ export class WalletWowSpendGate {
     }
   }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
-  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void> }>, controlled?: AdmittedSend): Promise<Readonly<{ reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
-    const session = this.operationSession(admission);
+  async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void | (() => void)> }>, controlled?: AdmittedSend): Promise<Readonly<{ admission: WowSpendAdmission; reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
+    let session = this.operationSession(admission), renewed: WowSpendAdmission | undefined;
     if (!controlled && typeof request?.authorizeFee !== 'function') return fail('ordinary_fee_consent_required');
     const authorizeFee = request?.authorizeFee;
     if (typeof request?.recipient !== 'string' || !/^[1-9A-HJ-NP-Za-km-z]{1,256}$/.test(request.recipient)
@@ -1199,25 +1214,48 @@ export class WalletWowSpendGate {
       if (controlledClaims.has(controlled)) return fail('controlled_reference_required');
       controlledClaims.set(controlled, { session, reference: null, state: 'query' });
     }
+    const { recipient, sweep } = request;
+    const amount = BigInt(request.amountAtomic), excluded = new Set(request.excludedKeyImages);
+    const planFor = async (candidate: OperationSession) => {
+      if (candidate.busy) return fail('ordinary_operation_unresolved');
+      await refreshObservedOrdinary(candidate); candidate.current();
+      assertNoUnresolvedOrdinary(candidate);
+      if (candidate.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) await queueOperation(candidate, () => makeOrdinaryHistorySpace(candidate));
+      return queryOrdinaryPlan(candidate, recipient, amount, sweep, excluded);
+    };
     try {
-      if (session.busy) return fail('ordinary_operation_unresolved');
-      await refreshObservedOrdinary(session); session.current();
-      assertNoUnresolvedOrdinary(session);
-      if (session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) await queueOperation(session, () => makeOrdinaryHistorySpace(session));
-      const plan = await queryOrdinaryPlan(session, request.recipient, BigInt(request.amountAtomic), request.sweep, request.excludedKeyImages);
+      let plan = await planFor(session);
       session.current(); const planJson = JSON.stringify(plan);
+      let commitFeeApproval: void | (() => void) = undefined;
       if (controlled) await controlled.authorizeFeePlan({asset:this.asset,sourceAddress:session.wallet.addresses[this.asset],destination:plan.recipient.address,
-        amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee,inputIds:plan.inputs.map(input=>input.keyImage32),sweep:request.sweep});
-      else await authorizeFee!(planJson);
-      session.current();
+        amountAtomic:plan.recipient.amount,maxFeeAtomic:plan.maxFee,inputIds:plan.inputs.map(input=>input.keyImage32),sweep});
+      else commitFeeApproval = await authorizeFee!(planJson);
       if (request.authorizeFee !== authorizeFee || JSON.stringify(plan) !== planJson) return fail('ordinary_fee_plan_changed');
+
+      // A slow review can use one fresh lease. This branch runs before calling reserve,
+      // where even a rejected commit may already have written a durable reservation.
+      if (!controlled && session.reviewNeedsRenewal()) {
+        const binding = session.reviewBinding, terms = ordinaryReviewTerms(plan);
+        await admission.close();
+        renewed = await this.enter(session.wallet, session.signal);
+        session = this.operationSession(renewed);
+        if (binding.some((value, index) => value !== session.reviewBinding[index])) return fail('ordinary_fee_review_source_changed');
+        plan = await planFor(session);
+        if (ordinaryReviewTerms(plan) !== terms) return fail('ordinary_fee_plan_changed');
+      }
+      session.current();
       if (session.busy) return fail('ordinary_operation_unresolved');
       assertNoUnresolvedOrdinary(session);
-      const reserved = this.reserveOrdinary(admission, plan, controlled, controlled ? controlledQueryPermit : undefined);
-      return Object.freeze({ reference: reserved.reference, summary: await reserved.committed, amountAtomic: plan.recipient.amount });
+      commitFeeApproval?.();
+      const held = renewed ?? admission;
+      const reserved = this.reserveOrdinary(held, plan, controlled, controlled ? controlledQueryPermit : undefined);
+      return Object.freeze({ admission: held, reference: reserved.reference, summary: await reserved.committed, amountAtomic: plan.recipient.amount });
     } catch (error) {
       const claim = controlled && controlledClaims.get(controlled);
       if (claim?.state === 'query') claim.state = 'refused';
+      try { await renewed?.close(); } catch (cleanup) {
+        throw new AggregateError([error, cleanup], 'Privacy fee review and retirement failed.');
+      }
       throw error;
     }
   }

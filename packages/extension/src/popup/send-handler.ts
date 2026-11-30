@@ -627,7 +627,7 @@ async function sendXmrWow(
       return { ok: false, error: 'Could not fetch Monero decoys. Try again in a moment.' };
     }
   }
-  const admission = await enterOrdinaryPrivacySpend(wallet, asset, feeScope.signal).catch(error => {
+  let admission = await enterOrdinaryPrivacySpend(wallet, asset, feeScope.signal).catch(error => {
     feeScope.current();
     throw error;
   });
@@ -647,14 +647,15 @@ async function sendXmrWow(
           const approval = await approveExactFee(feeScope, {
             asset, destination: plan.recipient.address, amountAtomic: plan.recipient.amount, maxFeeAtomic: plan.maxFee,
           }, planJson);
-          approval.consume(planJson);
           // Core verifies this same plan before reserving. The local balance overlay
           // can retire the debit once LWS reflects these exact inputs.
           pendingInputs = {
             inputs: plan.inputs.map(input => input.keyImage32),
             inputsTotalAtomic: plan.inputs.reduce((total, input) => total + BigInt(input.amount), 0n),
           };
+          return () => approval.consume(planJson);
         } }, controlled);
+      admission = reserved.admission;
       feeScope.current();
       const signed = await gate.prepareAndSignExact(admission, reserved.reference);
       feeScope.current();
@@ -1150,6 +1151,10 @@ export async function send(
       return { ok: false, refusalCode: error.cause,
         error: `The wallet could not finish this ${symbol} payment in the original signing session. Check Activity for the payment before trying again.` };
     }
+    if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_plan_changed')
+      return { ok: false, error: 'The payment amount, fee, or selected funds changed while you reviewed. Review the updated payment before sending.' };
+    if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_review_source_changed')
+      return { ok: false, error: 'The wallet, server, or signing library changed while you reviewed. Review the payment again.' };
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
       ? `In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending ${symbol}.`
       : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'

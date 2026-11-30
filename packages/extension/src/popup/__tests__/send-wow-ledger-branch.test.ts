@@ -34,7 +34,7 @@ async function sendBranch(
     events.push('reserve');
     if (!controlled) await request.authorizeFee(JSON.stringify({recipient:{address:'WW',amount:'42'},maxFee:'7',
       inputs:[{keyImage32:'ab'.repeat(32),amount:'65'},{keyImage32:'bc'.repeat(32),amount:'11'}]}));
-    return { reference: {}, amountAtomic: '42' };
+    return { admission: _admission, reference: {}, amountAtomic: '42' };
   },
     async prepareAndSignExact() { events.push('sign'); return { phase: 'Signed', feeAtoms: '7', txid32: 'tx' }; },
     async broadcastSignedOnce() { events.push('broadcast'); return { state: outcome, txid32: 'tx' }; },

@@ -384,7 +384,7 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => { throw Error('unexpected confirmation read'); } });
   const Probe = sourceFunction('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(async () => { queries++; return plan(); }, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
   const probe = new Probe();
-  const session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [{ ...record(), kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {} };
+  const session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [{ ...record(), kind: 'OrdinaryWow', phase: 'Signed', signed: { attempts: [{ state: 'unknown' }] } }] }, current() {}, reviewNeedsRenewal: () => false };
   probe.operationSession = () => session;
   probe.reserveOrdinary = () => { reservations++; return { reference: {}, committed: Promise.resolve({ phase: 'Reserved' }) }; };
   const request = { recipient: 'WW', amountAtomic: '1000', sweep: false, excludedKeyImages: new Set<string>(), authorizeFee:async()=>{} };
@@ -401,6 +401,79 @@ test('fixed ordinary producer refuses unresolved intent before a fresh source qu
   assert.equal(queries,2);
 });
 
+test('slow ordinary fee review replans at most once with identical tender and no durable retry', async () => {
+  const ts = await import('typescript'), text = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('ledger.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const cls = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'WalletWowSpendGate');
+  assert.ok(cls && ts.isClassDeclaration(cls));
+  const method = cls.members.find(node => ts.isMethodDeclaration(node) && node.name.getText(ast) === 'reserveOrdinaryWalletSend');
+  assert.ok(method);
+  const code = ts.transpileModule(`class Probe {${method.getText(ast)}}; return Probe`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
+  const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
+  const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => assert.fail('unexpected confirmation read') });
+  const terms = await c1Private('ordinaryReviewTerms', {});
+  for (const asset of ['wow', 'xmr'] as const) {
+    for (const scenario of ['unchanged', 'almost-expired', 'fee', 'amount', 'input', 'source', 'cancel', 'replan-expired', 'commit-unknown'] as const) {
+      const events: string[] = [], wallet = {}, cancellation = new AbortController();
+      const first = { close: async () => { events.push('close original'); } };
+      const renewed = { close: async () => { events.push('close renewed'); } };
+      let elapsed = 0;
+      const flag = () => { if (cancellation.signal.aborted) fail('admission_revoked'); };
+      const session = { busy: false, confirmedOrdinary: new Set(), snapshot: { operations: [] }, wallet,
+        signal: cancellation.signal, reviewBinding: ['source'], reviewNeedsRenewal() { flag(); return elapsed >= 15_000; },
+        current() { flag(); if (elapsed >= 30_000) fail('operation_lifetime_or_module_changed'); } };
+      const next = { ...session, reviewBinding: [scenario === 'source' ? 'changed' : 'source'],
+        current() { flag(); if (scenario === 'replan-expired' && elapsed >= 61_000) fail('operation_lifetime_or_module_changed'); } };
+      const original = plan();
+      const Probe = sourceFunction('queryOrdinaryPlan', 'ordinaryReviewTerms', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(
+        async (lease: unknown) => {
+          events.push('plan');
+          if (lease === session) return original;
+          elapsed = 61_000;
+          return { ...original, maxFee: scenario === 'fee' ? '11' : original.maxFee,
+            recipient: { ...original.recipient, amount: scenario === 'amount' ? '2000' : original.recipient.amount },
+            inputs: original.inputs.map(input => ({ ...input, keyImage32: scenario === 'input' ? 'bc'.repeat(32) : input.keyImage32,
+              ring: [...input.ring].reverse() })) };
+        }, terms, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
+      const probe = new Probe();
+      probe.asset = asset;
+      probe.operationSession = (admission: unknown) => admission === first ? session : next;
+      probe.enter = async (owner: unknown, signal: unknown) => {
+        assert.equal(owner, wallet); assert.equal(signal, cancellation.signal);
+        events.push('enter renewed'); return renewed;
+      };
+      probe.reserveOrdinary = (admission: unknown) => {
+        assert.equal(admission, renewed);
+        events.push('reserve');
+        return { reference: {}, committed: scenario === 'commit-unknown'
+          ? Promise.reject(new WowLedgerRefusal('database_write_unknown')) : Promise.resolve({ phase: 'Reserved' }) };
+      };
+      const pending = probe.reserveOrdinaryWalletSend(first, { recipient: 'WW', amountAtomic: '1000', sweep: false,
+        excludedKeyImages: new Set(), authorizeFee: async () => {
+          events.push('review');
+          elapsed = scenario === 'almost-expired' ? 29_000 : 31_000;
+          if (scenario === 'cancel') cancellation.abort();
+          return () => { events.push('consume'); };
+        } });
+      if (scenario === 'unchanged' || scenario === 'almost-expired') {
+        assert.equal((await pending).admission, renewed);
+        assert.deepEqual(events, ['plan', 'review', 'close original', 'enter renewed', 'plan', 'consume', 'reserve']);
+        continue;
+      }
+      const cause = { cancel: 'admission_revoked', source: 'ordinary_fee_review_source_changed',
+        'replan-expired': 'operation_lifetime_or_module_changed', 'commit-unknown': 'database_write_unknown' }[scenario]
+        ?? 'ordinary_fee_plan_changed';
+      await assert.rejects(pending, (error: unknown) => error instanceof WowLedgerRefusal && error.cause === cause);
+      assert.equal(events.filter(event => event === 'review').length, 1);
+      assert.equal(events.filter(event => event === 'enter renewed').length, scenario === 'cancel' ? 0 : 1);
+      assert.equal(events.filter(event => event === 'reserve').length, scenario === 'commit-unknown' ? 1 : 0);
+      assert.equal(events.filter(event => event === 'consume').length, scenario === 'commit-unknown' ? 1 : 0);
+      if (scenario !== 'cancel') assert.equal(events.at(-1), 'close renewed');
+    }
+  }
+});
+
 test('held ordinary queries cannot reserve after another send becomes Reserved or SignedUnknown', async () => {
   const ts = await import('typescript'), source = await readFile(new URL('../wow-spend-ledger.ts', import.meta.url), 'utf8');
   const ast = ts.createSourceFile('ledger.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -412,7 +485,7 @@ test('held ordinary queries cannot reserve after another send becomes Reserved o
   const fail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
   const unresolved = await c1Private('assertNoUnresolvedOrdinary', { fail });
   for (const phase of ['Reserved', 'SignedUnknown', 'same-turn'] as const) {
-    const held: Array<() => void> = [], session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [] as Array<{kind:string;phase:string;signed?:{attempts:Array<{state:string}>}}> }, current() {} };
+    const held: Array<() => void> = [], session = { busy: false, confirmedOrdinary: new Set<string>(), snapshot: { operations: [] as Array<{kind:string;phase:string;signed?:{attempts:Array<{state:string}>}}> }, current() {}, reviewNeedsRenewal: () => false };
     let finishCommit!: () => void, reservations = 0;
     const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => { throw Error('unexpected confirmation read'); } });
     const Probe = sourceFunction('queryOrdinaryPlan', 'fail', 'assertNoUnresolvedOrdinary', 'refreshObservedOrdinary', 'WOW_LEDGER_MAX_OPERATIONS', code)(
