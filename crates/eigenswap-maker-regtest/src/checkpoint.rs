@@ -5,7 +5,7 @@ use chacha20poly1305::{
 };
 use eigenswap_core::keys::SwapId;
 use rand_core::{OsRng, RngCore};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const MAGIC: &[u8; 8] = b"SMIRKEM1";
@@ -40,23 +40,28 @@ pub(crate) struct Record {
     pub xmr_piconero: u64,
 }
 
-fn header(wallet_hex: &str, id: &SwapId) -> Result<[u8; HEADER_LEN], ArchiveError> {
+fn header(
+    magic: &[u8; 8],
+    wallet_hex: &str,
+    id: &SwapId,
+) -> Result<[u8; HEADER_LEN], ArchiveError> {
     let wallet =
         eigenswap_regtest::hex::decode_array::<32>(wallet_hex).ok_or(ArchiveError::Format)?;
     let mut header = [0; HEADER_LEN];
-    header[..8].copy_from_slice(MAGIC);
+    header[..8].copy_from_slice(magic);
     header[8..40].copy_from_slice(&wallet);
     header[40..].copy_from_slice(id.as_bytes());
     Ok(header)
 }
 
-pub(crate) fn seal(
+fn seal_record<T: Serialize>(
+    magic: &[u8; 8],
     wallet: &str,
     id: &SwapId,
     key: &[u8; 32],
-    record: &Record,
+    record: &T,
 ) -> Result<Vec<u8>, ArchiveError> {
-    let header = header(wallet, id)?;
+    let header = header(magic, wallet, id)?;
     let mut nonce = [0; NONCE_LEN];
     OsRng
         .try_fill_bytes(&mut nonce)
@@ -74,13 +79,14 @@ pub(crate) fn seal(
     Ok(archive)
 }
 
-pub(crate) fn open(
+fn open_record<T: DeserializeOwned>(
+    magic: &[u8; 8],
     wallet: &str,
     id: &SwapId,
     key: &[u8; 32],
     archive: &[u8],
-) -> Result<Record, ArchiveError> {
-    let header = header(wallet, id)?;
+) -> Result<T, ArchiveError> {
+    let header = header(magic, wallet, id)?;
     if !(HEADER_LEN + NONCE_LEN + 16..=MAX_ARCHIVE).contains(&archive.len())
         || archive[..HEADER_LEN] != header
     {
@@ -95,4 +101,51 @@ pub(crate) fn open(
         )
         .map_err(|_| ArchiveError::Authentication)?;
     serde_json::from_slice(&content).map_err(|_| ArchiveError::Format)
+}
+
+pub(crate) fn seal(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    record: &Record,
+) -> Result<Vec<u8>, ArchiveError> {
+    seal_record(MAGIC, wallet, id, key, record)
+}
+
+pub(crate) fn open(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+) -> Result<Record, ArchiveError> {
+    open_record(MAGIC, wallet, id, key, archive)
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MoneroEffect {
+    pub txid: [u8; 32],
+    pub transaction: Vec<u8>,
+    pub tx_key: [u8; 32],
+    pub fee: u64,
+}
+
+const LOCK_EFFECT: &[u8; 8] = b"SMIRKEL1";
+
+pub(crate) fn seal_monero(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    record: &MoneroEffect,
+) -> Result<Vec<u8>, ArchiveError> {
+    seal_record(LOCK_EFFECT, wallet, id, key, record)
+}
+
+pub(crate) fn open_monero(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+) -> Result<MoneroEffect, ArchiveError> {
+    open_record(LOCK_EFFECT, wallet, id, key, archive)
 }

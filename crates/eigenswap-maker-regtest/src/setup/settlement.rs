@@ -1,5 +1,7 @@
 //! Regtest settlement checks. Effects must be persisted and submitted by the
 //! future wallet execution owner.
+use std::{fs::File, io::Read};
+
 use eigenswap_core::{
     bitcoin::{
         graph::GraphError,
@@ -8,12 +10,25 @@ use eigenswap_core::{
     keys::{JointMoneroKeys, KeyError, MoneroPublicShare},
     monero::{self, LockEvidence, LockTransactionBytes, MoneroLockRefusal},
     params::{BITCOIN_FINALITY_CONFIRMATIONS, MONERO_RELEASE_CONFIRMATIONS},
-    wire::{post_setup::decode_encrypted_signature_request, setup::Message4},
+    wire::{
+        post_setup::{decode_encrypted_signature_request, TransferProof, TransferProofRequest},
+        setup::Message4,
+    },
 };
-use eigenswap_regtest::{electrum::ElectrumError, guard::Environment, monerod::MonerodError};
+use eigenswap_regtest::{
+    electrum::ElectrumError,
+    guard::Environment,
+    monerod::MonerodError,
+    store,
+    wallet_rpc::{WalletObserver, WalletRpcError},
+};
 use libp2p::PeerId;
 
 use super::SignedSetup;
+use crate::{
+    checkpoint::{self, ArchiveError, MoneroEffect},
+    inventory::{Inventory, InventoryError, ReservationStage, SWEEP_RESERVE_PICONERO},
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettlementError {
@@ -27,6 +42,14 @@ pub enum SettlementError {
     MoneroLock(#[from] MoneroLockRefusal),
     #[error(transparent)]
     Graph(#[from] GraphError),
+    #[error(transparent)]
+    Wallet(#[from] WalletRpcError),
+    #[error(transparent)]
+    Inventory(#[from] InventoryError),
+    #[error(transparent)]
+    Archive(#[from] ArchiveError),
+    #[error("the fakechain daemon refused the persisted Monero lock; check its chain state")]
+    LockSubmission,
     #[error(
         "the Bitcoin lock is not confirmed and unspent with sufficient time until cancellation"
     )]
@@ -125,6 +148,115 @@ impl LiveMakerOrder {
             address: joint.lock_address(Environment::profile().monero),
             piconero: self.signed.setup.intake.reservation.xmr_piconero,
             bitcoin_depth,
+        })
+    }
+
+    /// Prepare a lock with wallet relay disabled, save and authenticate the
+    /// exact signed bytes, then hand those same bytes to the private daemon.
+    /// A retry checks the chain for the saved transaction before resubmission.
+    pub async fn advance_monero_lock(
+        &self,
+        env: &mut Environment,
+        inventory: &mut Inventory,
+        key: &[u8; 32],
+        wallet: &WalletObserver,
+    ) -> Result<TransferProofRequest, SettlementError> {
+        let intake = &self.signed.setup.intake;
+        let id = intake.message0.swap_id;
+        let reservation = inventory
+            .reservation(&id)?
+            .ok_or(SettlementError::WrongOrder)?;
+        if reservation.stage != ReservationStage::Committed
+            || reservation.peer != intake.reservation.peer
+            || reservation.message0_sha256 != intake.reservation.message0_sha256
+            || reservation.btc_sat != intake.reservation.btc_sat
+            || reservation.xmr_piconero != intake.reservation.xmr_piconero
+            || reservation.lock_txid() != Some(self.signed.outpoint.txid.to_string().as_str())
+        {
+            return Err(SettlementError::WrongOrder);
+        }
+        let plan = self.plan_monero_lock(env).await?;
+        let (joint, taker) = self.joint_keys()?;
+        let info = env.monerod.info().await?;
+        let hardfork = env
+            .monerod
+            .hardfork_version(info.height.saturating_sub(1))
+            .await?;
+        let path = inventory.monero_effect_path(&id);
+
+        let check = |record: &MoneroEffect| -> Result<(), SettlementError> {
+            if record.fee == 0 || record.fee > SWEEP_RESERVE_PICONERO || record.tx_key == [0; 32] {
+                return Err(ArchiveError::Format.into());
+            }
+            monero::verify_lock(
+                &joint,
+                &taker,
+                plan.piconero,
+                &LockEvidence {
+                    candidate_txid: record.txid,
+                    transaction: LockTransactionBytes::Full(&record.transaction),
+                    source_flagged_untrusted: info.untrusted,
+                    block_hardfork_version: Some(hardfork),
+                    earlier_output_keys: &[],
+                },
+            )?;
+            Ok(())
+        };
+        let read = || -> Result<MoneroEffect, SettlementError> {
+            let mut bytes = Vec::new();
+            File::open(&path)
+                .map_err(InventoryError::Io)?
+                .take((checkpoint::MAX_ARCHIVE + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(InventoryError::Io)?;
+            let effect = checkpoint::open_monero(inventory.wallet_id(), &id, key, &bytes)?;
+            check(&effect)?;
+            Ok(effect)
+        };
+        if !path.try_exists().map_err(InventoryError::Io)? {
+            let draft = wallet
+                .prepare_unrelayed(
+                    env,
+                    inventory.wallet_id(),
+                    &plan.address,
+                    plan.piconero,
+                    SWEEP_RESERVE_PICONERO,
+                )
+                .await?;
+            let effect = MoneroEffect {
+                txid: draft.txid,
+                transaction: draft.transaction.to_vec(),
+                tx_key: *draft.transaction_key,
+                fee: draft.fee,
+            };
+            check(&effect)?;
+            let archive = checkpoint::seal_monero(inventory.wallet_id(), &id, key, &effect)?;
+            store::write_atomic(&path, &archive).map_err(InventoryError::Store)?;
+        }
+        let effect = read()?;
+        match env.monerod.transaction(&effect.txid).await? {
+            Some(observed) if observed.raw == effect.transaction && !observed.untrusted => {}
+            Some(_) => return Err(SettlementError::LockSubmission),
+            None => {
+                // Re-check Bitcoin after signing and on every retry. A stale
+                // transaction may have been canceled during wallet work.
+                self.bitcoin_depth(env).await?;
+                if env.monerod.submit(&effect.transaction).await?.is_some() {
+                    let seen = env.monerod.transaction(&effect.txid).await?;
+                    if !seen.is_some_and(|observed| {
+                        observed.raw == effect.transaction && !observed.untrusted
+                    }) {
+                        return Err(SettlementError::LockSubmission);
+                    }
+                }
+            }
+        }
+        Ok(TransferProofRequest {
+            swap_id: id,
+            tx_lock_proof: TransferProof {
+                tx_hash: effect.txid,
+                tx_key: effect.tx_key,
+            },
         })
     }
 

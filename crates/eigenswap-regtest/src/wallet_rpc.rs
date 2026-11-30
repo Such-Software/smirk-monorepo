@@ -97,3 +97,79 @@ impl WalletObserver {
         })
     }
 }
+
+/// One signed test transaction. This record must be held in native storage.
+pub struct WalletDraft {
+    pub txid: [u8; 32],
+    pub transaction: zeroize::Zeroizing<Vec<u8>>,
+    pub transaction_key: zeroize::Zeroizing<[u8; 32]>,
+    pub fee: u64,
+}
+
+impl WalletObserver {
+    /// Prepare a private fakechain transfer with relay disabled. The maker
+    /// verifies the returned bytes against its own shared output.
+    pub async fn prepare_unrelayed(
+        &self,
+        env: &Environment,
+        wallet_id: &str,
+        destination: &str,
+        amount: u64,
+        maximum_fee: u64,
+    ) -> Result<WalletDraft, WalletRpcError> {
+        super::sweep::parse_destination(destination).map_err(|_| WalletRpcError::Unknown)?;
+        let balance = self.observe(env).await?;
+        if balance.wallet_id != wallet_id
+            || amount == 0
+            || maximum_fee == 0
+            || amount
+                .checked_add(maximum_fee)
+                .is_none_or(|needed| needed > balance.piconero)
+        {
+            return Err(WalletRpcError::Unknown);
+        }
+        let result = self.call("transfer", json!({
+            "account_index": 0, "destinations": [{"address": destination, "amount": amount}],
+            "priority": 0, "unlock_time": 0, "do_not_relay": true,
+            "get_tx_key": true, "get_tx_hex": true,
+        })).await?;
+        let fee = result["fee"]
+            .as_u64()
+            .filter(|fee| (1..=maximum_fee).contains(fee))
+            .ok_or(WalletRpcError::Unknown)?;
+        if result["amount"].as_u64() != Some(amount)
+            || result["unsigned_txset"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+            || result["multisig_txset"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty())
+        {
+            return Err(WalletRpcError::Unknown);
+        }
+        let txid = result["tx_hash"]
+            .as_str()
+            .and_then(hex::decode_array)
+            .ok_or(WalletRpcError::Unknown)?;
+        let transaction = result["tx_blob"]
+            .as_str()
+            .filter(|encoded| (1..=2 * 128 * 1024).contains(&encoded.len()))
+            .and_then(hex::decode)
+            .map(zeroize::Zeroizing::new)
+            .ok_or(WalletRpcError::Unknown)?;
+        let transaction_key = result["tx_key"]
+            .as_str()
+            .and_then(hex::decode_array)
+            .map(zeroize::Zeroizing::new)
+            .ok_or(WalletRpcError::Unknown)?;
+        if *transaction_key == [0; 32] {
+            return Err(WalletRpcError::Unknown);
+        }
+        Ok(WalletDraft {
+            txid,
+            transaction,
+            transaction_key,
+            fee,
+        })
+    }
+}

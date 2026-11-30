@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_RESERVATIONS: usize = 4096;
 const MAX_BOOK_BYTES: u64 = 16 * 1024 * 1024;
-const SWEEP_RESERVE_PICONERO: u64 = 3_000_000_000;
+pub(crate) const SWEEP_RESERVE_PICONERO: u64 = 3_000_000_000;
 const PICONERO_PER_XMR: u128 = 1_000_000_000_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -371,6 +371,11 @@ impl Inventory {
     pub(crate) fn archive_path(&self, id: &SwapId) -> PathBuf {
         self.book
             .with_file_name(format!("order-{}.smo", id_text(id)))
+    }
+
+    pub(crate) fn monero_effect_path(&self, id: &SwapId) -> PathBuf {
+        self.book
+            .with_file_name(format!("lock-{}.smo", id_text(id)))
     }
 
     pub(crate) fn wallet_id(&self) -> &str {
