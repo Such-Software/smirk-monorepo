@@ -1,0 +1,8 @@
+@import "../../extension/src/popup/styles.css";
+
+/* Desktop can be resized below the popup breakpoints. Fill the native window. */
+html[data-surface="desktop"],
+html[data-surface="desktop"] body {
+  width: 100%;
+  height: 100%;
+}

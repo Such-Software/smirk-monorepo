@@ -247,8 +247,8 @@ function Header({ label, iconUrl, onPopOut, onOpenInTab, onLock, extra, identity
       {/* Let the wordmark give way while keeping the logo intact. The account
           label can shrink further when a narrow popup needs the space. */}
       <style>{HEADER_STYLES}</style>
-      <div style={{ minWidth: iconUrl ? 16 : 0, overflow: 'hidden', flex: '0 1 auto' }}>
-        <BrandMark label={label} {...(iconUrl ? { iconUrl } : {})} size={16} />
+      <div style={{ minWidth: iconUrl ? 24 : 0, overflow: 'hidden', flex: '0 1 auto' }}>
+        <BrandMark label={label} {...(iconUrl ? { iconUrl } : {})} size={24} />
       </div>
       <div
         data-testid="app-shell-header-actions"

@@ -275,13 +275,16 @@ test('the popup body is exactly 380x600 whatever the viewport claims', async ({ 
 test('at popup width the wordmark gives way to the logo, which stays visible', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 380, height: 600 } });
   const page = await context.newPage();
-  await open(page, { firefoxOuterWidth: 1440, layout: 'popup' });
+  await open(page, { firefoxOuterWidth: 1440, layout: 'popup', theme: 'gameboy', identity: 'long' });
   const state = await page.evaluate(() => ({
     label: getComputedStyle(document.querySelector('header .smirk-brand-label')!).display,
     icon: (document.querySelector('header .smirk-brand-mark img') as HTMLElement).getBoundingClientRect().width,
   }));
   expect(state.label, 'wordmark text hidden beside the identity chip').toBe('none');
-  expect(state.icon, 'logo visible').toBeGreaterThan(0);
+  expect(state.icon, 'logo retains its full width').toBe(24);
+  const logo = await page.locator('header .smirk-brand-mark img').boundingBox();
+  const controls = await page.getByTestId('app-shell-header-actions').boundingBox();
+  expect(logo!.x + logo!.width).toBeLessThanOrEqual(controls!.x);
   await expectCompactLayoutWithClickableHeader(page);
   await context.close();
 });

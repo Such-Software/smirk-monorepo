@@ -329,9 +329,10 @@ function ShowAddress({
 
           <div
             data-testid="receive-address"
-            style={{
+            data-no-uppercase
+              style={{
               fontFamily: 'monospace',
-              fontSize: 12,
+              fontSize: '0.875rem',
               wordBreak: 'break-all',
               padding: '10px 12px',
               background: 'rgba(255,255,255,0.03)',
@@ -389,9 +390,10 @@ function ShowAddress({
               {showPrimary && (
                 <div
                   data-testid="receive-primary-address"
+                  data-no-uppercase
                   style={{
                     fontFamily: 'monospace',
-                    fontSize: 11,
+                    fontSize: '0.875rem',
                     wordBreak: 'break-all',
                     padding: '8px 10px',
                     background: 'rgba(255,255,255,0.03)',
