@@ -323,7 +323,7 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         approved_quote.as_object_mut().unwrap().remove(key);
     }
     let mut changed_quote = approved_quote.clone();
-    changed_quote["price_sat_per_xmr"] = json!(1_000_001);
+    changed_quote["price_sat_per_xmr"] = serde_json::json!(1_000_001);
     for (quote, fee_cap, refusal) in [
         (changed_quote, "100000", "quote changed"),
         (approved_quote.clone(), "1", "reviewed BTC fee cap"),
