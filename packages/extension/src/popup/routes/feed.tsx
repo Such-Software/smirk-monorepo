@@ -619,7 +619,7 @@ function CommunityFeed({ wallet, caps }: FeedProps) {
           style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
         >
           <p style={{ ...muted, margin: 0 }}>
-            Posting to this feed needs a premium subscription. You can read it below.
+            Read for free. Premium lets you post to the community feed.
           </p>
           {/* Plans and payment methods come from THIS backend's /capabilities,
               so prices are the operator's, never hardcoded ours. */}

@@ -274,20 +274,12 @@ if (LIVE) {
       await openFeed(page, footage);
       const state = await feedPostingState(page);
       test.skip(state === 'composer', `${wallet.name} can already post (premium or write allowlist), so no purchase screen is offered`);
-      await expect(page.getByTestId('feed-needs-premium')).toContainText('Posting to this feed needs a premium subscription');
+      await expect(page.getByTestId('feed-needs-premium')).toContainText('Premium lets you post to the community feed');
       await planPicker(page, footage);
 
-      // Plans: the backend's label, else the name for the id, else the id.
-      for (const p of plans) {
-        await expect(page.getByTestId(`premium-plan-${p.id}`)).toHaveText(expectedPlanLabel(p, currency));
-      }
-      const unlabelled = (id: string) => plans.some((p) => p.id === id && !p.label?.trim());
-      if (unlabelled('founding')) await expect(page.getByTestId('premium-plan-founding')).toHaveText(/^Founding member, /);
-      if (unlabelled('year')) await expect(page.getByTestId('premium-plan-year')).toHaveText(/^Standard, /);
-      await expect(page.locator('[role="radio"][data-testid^="premium-plan-"]')).toHaveCount(plans.length);
-      const firstPlan = page.getByTestId(`premium-plan-${plans[0]!.id}`);
-      await expect(firstPlan, 'the first plan is chosen by default').toHaveAttribute('aria-checked', 'true');
-      for (const p of plans.slice(1)) await expect(page.getByTestId(`premium-plan-${p.id}`)).toHaveAttribute('aria-checked', 'false');
+      const offered = plans[0]!;
+      await expect(page.locator('[data-testid^="premium-plan-"]')).toHaveCount(1);
+      await expect(page.getByTestId(`premium-plan-${offered.id}`)).toHaveText(expectedPlanLabel(offered, currency));
 
       // Payment methods: none named, one named by its assets, or a choice.
       const railElements = page.locator('[data-testid^="premium-rail-"]');
@@ -304,18 +296,10 @@ if (LIVE) {
           await expect(page.getByTestId(`premium-rail-${r.id}`)).toHaveAttribute('aria-checked', i === 0 ? 'true' : 'false');
         }
       }
-      await expect(page.getByTestId('premium-buy')).toHaveText('Get premium');
+      await expect(page.getByTestId('premium-buy')).toHaveText('Unlock community posting');
       await expect(page.getByTestId('premium-buy')).toBeEnabled();
       await footage.result(page, 'Plans and payment methods');
 
-      // Choosing moves the selection, and choosing back restores it.
-      for (const p of plans.slice(1)) {
-        const id = p.id;
-        await footage.tap(page.getByTestId(`premium-plan-${id}`), id === 'year' ? 'Choose the Standard plan' : 'Choose another plan');
-        await expect(page.getByTestId(`premium-plan-${id}`)).toHaveAttribute('aria-checked', 'true');
-        await expect(firstPlan).toHaveAttribute('aria-checked', 'false');
-        await footage.result(page, 'Another plan chosen');
-      }
       for (const r of rails.slice(1)) {
         await footage.tap(page.getByTestId(`premium-rail-${r.id}`), 'Choose another payment method');
         await expect(page.getByTestId(`premium-rail-${r.id}`)).toHaveAttribute('aria-checked', 'true');
@@ -326,12 +310,7 @@ if (LIVE) {
         await expect(page.getByTestId(`premium-rail-${rails[0]!.id}`)).toHaveAttribute('aria-checked', 'true');
         await footage.settled(page, 'First payment method chosen');
       }
-      if (plans.length > 1) {
-        const id = plans[0]!.id;
-        await footage.tap(firstPlan, id === 'founding' ? 'Choose the Founding member plan' : 'Choose the first plan');
-        await expect(firstPlan).toHaveAttribute('aria-checked', 'true');
-        await footage.settled(page, 'First plan chosen');
-      }
+
     });
 
     test('each plan mints a btcpay invoice that auto-checks, checks now and is abandoned', async ({ live, footage }) => {
@@ -343,12 +322,10 @@ if (LIVE) {
       await openFeed(page, footage);
       test.skip((await feedPostingState(page)) === 'composer', `${wallet.name} can already post, so no purchase screen is offered`);
 
-      for (const chosen of plans) {
+      for (const chosen of plans.slice(0, 1)) {
         const id = chosen.id;
         footage.mark(id === 'founding' ? 'Founding member invoice' : 'Invoice for another plan', wallet.name);
         await planPicker(page, footage);
-        await footage.tap(page.getByTestId(`premium-plan-${id}`), id === 'founding' ? 'Choose the Founding member plan' : 'Choose another plan');
-        await expect(page.getByTestId(`premium-plan-${id}`)).toHaveAttribute('aria-checked', 'true');
         await expect(page.getByTestId(`premium-plan-${id}`)).toHaveText(expectedPlanLabel(chosen, currency));
         await footage.settled(page, 'Plan chosen');
         await chooseBtcpay(page, footage, caps);

@@ -80,11 +80,11 @@ export function PremiumPurchase({
   /** Called once premium is active, so the caller can re-read posting rights. */
   onActivated: () => void;
 }) {
-  const plans = premium.plans ?? [];
+  const plan = premium.plans?.[0];
   const rails = offeredRails(premium.rails);
   const apiBase = api.getBaseUrl();
 
-  const [planId, setPlanId] = useState(plans[0]?.id ?? '');
+  const planId = plan?.id;
   const [railIdx, setRailIdx] = useState(0);
   const [pending, setPending] = useState<PendingPremiumInvoice | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,7 +111,6 @@ export function PremiumPurchase({
     };
   }, [fingerprint, apiBase]);
 
-  if (plans.length === 0) return null;
 
   const pay = async () => {
     const rail = rails[railIdx];
@@ -229,6 +228,8 @@ export function PremiumPurchase({
         ? 'Automatic checking has stopped. Use Check now once your payment has confirmed.'
         : null;
 
+  if (!plan && !pending) return null;
+
   return (
     <div data-testid="premium-purchase" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       {pending ? (
@@ -296,21 +297,9 @@ export function PremiumPurchase({
         </>
       ) : (
         <>
-          <div role="radiogroup" aria-label="Plan" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {plans.map((pl) => (
-              <button
-                key={pl.id}
-                type="button"
-                role="radio"
-                aria-checked={pl.id === planId}
-                data-testid={`premium-plan-${pl.id}`}
-                onClick={() => setPlanId(pl.id)}
-                style={choice(pl.id === planId)}
-              >
-                {planLabel(pl, premium.currency)}
-              </button>
-            ))}
-          </div>
+          <p data-testid={`premium-plan-${plan!.id}`} style={{ margin: 0 }}>
+            {planLabel(plan!, premium.currency)}
+          </p>
           {rails.length > 1 ? (
             <div
               role="radiogroup"
@@ -345,7 +334,7 @@ export function PremiumPurchase({
               onClick={() => void pay()}
               style={button(!busy && !!planId)}
             >
-              {busy ? 'Creating invoice…' : 'Get premium'}
+              {busy ? 'Creating invoice…' : 'Unlock community posting'}
             </button>
           </div>
         </>
